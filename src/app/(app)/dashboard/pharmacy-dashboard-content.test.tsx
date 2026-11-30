@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
     marginMinor: number;
     refundsMinor: number;
     cashVarianceMinor: number;
+    closedBranches?: number;
     shortBranches: string[];
     overBranches: string[];
   }[],
@@ -572,6 +573,21 @@ describe('owner chart dashboard', () => {
     expect(within(chart).getByRole('status')).toHaveTextContent('Rs 123');
     fireEvent.click(within(chart).getByRole('button', { name: '30 days' }));
     expect(bars()).toHaveLength(30);
+  });
+  it('keeps missing cash distinct from a zero close and names the closed subset', () => {
+    state.branches = query({
+      owner: true,
+      branches: ['A', 'B', 'C'].map((id) => ({ id, name: id })),
+    });
+    const last = state.series.at(-1)!;
+    Object.assign(last, { salesMinor: 0, cashVarianceMinor: null, closedBranches: 0 });
+    const view = show();
+    const cash = () => screen.getByRole('link', { name: /Cash over or short/ });
+    expect(cash()).toHaveTextContent('No close yet today');
+    expect(cash()).not.toHaveTextContent('Rs 0');
+    Object.assign(last, { cashVarianceMinor: 0, closedBranches: 2 });
+    view.rerender(<PharmacyDashboardContent role="ADMIN" />);
+    expect(cash()).toHaveTextContent('Balanced at 2 of 3 branches closed');
   });
   it('reserves four separate trading tiles while the daily series is loading', () => {
     state.loadingSeries = true;

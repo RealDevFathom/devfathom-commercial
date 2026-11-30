@@ -65,20 +65,18 @@ export function TradeTiles({
   const affected = [...short, ...over];
   const cashText =
     last?.cashVarianceMinor == null
-      ? 'No final day close yet'
+      ? 'No close yet today'
       : affected.length
         ? `${short.length && over.length ? 'Out' : short.length ? 'Short' : 'Over'} at ${affected.length === 1 ? (branches.find((b) => b.id === affected[0])?.name ?? 'one branch') : affected.length + ' branches'}`
-        : 'Balanced at the last day close';
+        : last.closedBranches < branches.length
+          ? `Balanced at ${last.closedBranches} of ${branches.length} branches closed`
+          : 'Balanced at the last day close';
   const strips = points.slice(-14);
   return (
     <div className={styles.tiles}>
       {tiles.map(([key, label, color]) => {
         const max = Math.max(1, ...strips.map((p) => Math.abs(p[key] ?? 0)));
-        const value =
-          last?.[key] ??
-          (last?.salesMinor === 0 && (key === 'marginMinor' || key === 'cashVarianceMinor')
-            ? 0
-            : null);
+        const value = last?.[key] ?? (last?.salesMinor === 0 && key === 'marginMinor' ? 0 : null);
         const detail =
           key === 'salesMinor'
             ? yesterday

@@ -88,6 +88,7 @@ export type DailyTradePoint = {
   marginMinor: number | null;
   refundsMinor: number;
   cashVarianceMinor: number | null;
+  closedBranches: number;
   shortBranches: string[];
   overBranches: string[];
 };
@@ -138,12 +139,12 @@ export async function readDailyTrade(
       FROM windows w JOIN pharmacy_daily_closes c ON c."organizationId"=${organizationId} AND c."branchId"=w.id AND c."businessDate"=w.day
       ORDER BY w.day_offset,w.id,c.sequence DESC
     ), cash AS (
-      SELECT day_offset,SUM(variance) AS amount,array_agg(id ORDER BY id) FILTER (WHERE variance<0) AS short,
+      SELECT day_offset,COUNT(*)::int AS closed,SUM(variance) AS amount,array_agg(id ORDER BY id) FILTER (WHERE variance<0) AS short,
         array_agg(id ORDER BY id) FILTER (WHERE variance>0) AS over FROM closes WHERE "isFinal" GROUP BY 1
     )
     SELECT d.date,COALESCE(sales.amount,0)::float8 AS "salesMinor", margin."grossMarginMinor" AS "marginMinor",
       COALESCE(refunds.amount,0)::float8 AS "refundsMinor",cash.amount::float8 AS "cashVarianceMinor",
-      COALESCE(cash.short,'{}') AS "shortBranches",COALESCE(cash.over,'{}') AS "overBranches"
+      COALESCE(cash.closed,0) AS "closedBranches",COALESCE(cash.short,'{}') AS "shortBranches",COALESCE(cash.over,'{}') AS "overBranches"
     FROM (SELECT day_offset,MAX(day)::text AS date FROM windows GROUP BY day_offset) d
     LEFT JOIN sales USING(day_offset) LEFT JOIN margin ON margin.key=d.day_offset
     LEFT JOIN refunds USING(day_offset) LEFT JOIN cash USING(day_offset) ORDER BY d.day_offset`);

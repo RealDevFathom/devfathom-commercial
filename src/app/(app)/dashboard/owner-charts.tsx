@@ -203,7 +203,12 @@ export function OwnerCharts({
         0,
         styles.full,
         days.data ? (
-          <TradeTiles points={days.data} money={money} branches={branches} href={href} />
+          <TradeTiles
+            points={days.data}
+            money={money}
+            branches={selected ? [selected] : branches}
+            href={href}
+          />
         ) : days.error ? (
           <Pending query={days} label="Today’s trading figures" />
         ) : (
