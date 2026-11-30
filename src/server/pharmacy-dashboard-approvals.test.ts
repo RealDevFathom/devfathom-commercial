@@ -157,7 +157,12 @@ it('applies each clinical, inventory and register branch gate independently', as
     where: { organizationId: 'org', id: { in: ['unsigned'] } },
   });
   expect(m.stockCount).toHaveBeenCalledWith({
-    where: expect.objectContaining({ branchId: 'admitted' }),
+    where: {
+      organizationId: 'org',
+      branchId: 'admitted',
+      status: 'AWAITING_COAUTH',
+      createdById: { not: 'reviewer' },
+    },
   });
 });
 
