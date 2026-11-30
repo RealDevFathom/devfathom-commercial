@@ -51,6 +51,8 @@ export type ValuationRow = {
   unitCostMinor: number | null;
   valueMinor: number;
   inTransitValueMinor?: bigint;
+  unreceivedProductName?: string | null;
+  unreceivedBatchNumber?: string | null;
 };
 
 /**
@@ -81,7 +83,9 @@ export async function perpetualValuation(
              options.splitTransit
                ? Prisma.sql`,
              COALESCE(SUM(CASE WHEN line."side" = 'DEBIT' THEN line."amountMinor"::bigint ELSE -line."amountMinor"::bigint END)
-               FILTER (WHERE line."accountCode" = 'INVENTORY_IN_TRANSIT'), 0)::bigint AS "inTransitValueMinor"`
+               FILTER (WHERE line."accountCode" = 'INVENTORY_IN_TRANSIT'), 0)::bigint AS "inTransitValueMinor",
+             unreceived_product."productName" AS "unreceivedProductName",
+             CASE WHEN unreceived_product.id IS NOT NULL THEN batch."batchNumber" END AS "unreceivedBatchNumber"`
                : Prisma.empty
            }
       FROM "finance_journal_lines" line
@@ -91,6 +95,14 @@ export async function perpetualValuation(
         ON lot."organizationId" = line."organizationId" AND lot."id" = line."lotId"
       LEFT JOIN "pharmacy_manufacturing_batches" batch
         ON batch."organizationId" = lot."organizationId" AND batch."id" = lot."manufacturingBatchId"
+      ${
+        options.splitTransit
+          ? Prisma.sql`
+      LEFT JOIN "pharmacy_medicines" unreceived_product
+        ON unreceived_product."organizationId" = lot."organizationId"
+       AND unreceived_product.id = batch."medicineId" AND lot."receivedAt" IS NULL`
+          : Prisma.empty
+      }
      WHERE line."organizationId" = ${scope.organizationId}
        AND line."accountCode" IN ('INVENTORY', 'INVENTORY_IN_TRANSIT')
        AND line."lotId" IS NOT NULL
@@ -98,6 +110,7 @@ export async function perpetualValuation(
        ${branchFilter(scope)}
      GROUP BY line."branchId", line."lotId", line."locationId",
               batch."medicineId", lot."manufacturingBatchId", lot."unitCostMinor"
+              ${options.splitTransit ? Prisma.sql`, unreceived_product.id, unreceived_product."productName", batch."batchNumber"` : Prisma.empty}
     HAVING SUM(CASE WHEN line."side" = 'DEBIT' THEN line."amountMinor" ELSE -line."amountMinor" END) <> 0
      ORDER BY line."branchId", line."lotId", line."locationId"`);
 }

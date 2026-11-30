@@ -31,6 +31,7 @@ import {
   pharmacyActionErrorMessage,
 } from '@/lib/pharmacy/action-error-message';
 import { formatLotExpiry } from '@/lib/pharmacy/product-class';
+import { formatOrderMoney } from '@/lib/pharmacy/customer-order-format';
 import { lotStockBreakdown } from '@/lib/pharmacy/stock-breakdown';
 import { writeOffWitnessOptions } from '@/lib/pharmacy/write-off-witness';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
@@ -96,8 +97,6 @@ const stockLabels: Record<string, string> = {
 };
 const label = (value: string) => stockLabels[value] ?? 'Unknown status';
 const description = 'See what is in stock, check expiry dates, and manage stock at each branch.';
-const money = (minor: number) =>
-  `PKR ${(minor / 100).toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 const when = (value: Date | string) =>
   new Intl.DateTimeFormat('en-PK', { dateStyle: 'medium' }).format(new Date(value));
 const tone = (value: string): 'neutral' | 'success' | 'warning' | 'danger' =>
@@ -851,7 +850,7 @@ export default async function PharmacyInventoryPage({
                 <div>
                   <p className="font-medium text-text-strong">{location.name}</p>
                   <p className="text-xs text-text-muted">
-                    {label(location.kind)}
+                    {label(location.kind)} · code {location.code}
                     {location.coldChain
                       ? ` · ${location.minimumTemperatureC}–${location.maximumTemperatureC} °C`
                       : ''}
@@ -1524,14 +1523,20 @@ export default async function PharmacyInventoryPage({
                 key={bucket.bucketDays}
               >
                 <p className="font-mono text-xs uppercase text-text-muted">
-                  Expires within {bucket.bucketDays} days
+                  Available stock expiring within {bucket.bucketDays} days
                 </p>
                 {/* DEV-965: the PKR value is landed cost, sent only with financial reports. */}
                 <p className="mt-2 text-2xl font-semibold tabular-nums text-text-strong">
                   {bucket.valueAtRiskMinor === null
                     ? `${bucket.units.toLocaleString('en-PK')} units`
-                    : money(bucket.valueAtRiskMinor)}
+                    : formatOrderMoney(
+                        bucket.valueAtRiskMinor,
+                        ctx.organization?.currency ?? 'PKR'
+                      )}
                 </p>
+                {bucket.valueAtRiskMinor !== null ? (
+                  <p className="text-sm text-text-muted">At batch cost, sellable stock only</p>
+                ) : null}
                 <p className="text-sm text-text-muted">
                   {bucket.valueAtRiskMinor === null ? 'At risk' : `${bucket.units} units at risk`} ·{' '}
                   {bucket.withinSupplierReturnWindow

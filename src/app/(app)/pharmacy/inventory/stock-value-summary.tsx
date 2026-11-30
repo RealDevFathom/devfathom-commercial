@@ -13,6 +13,8 @@ import {
 } from '@/components/ui/table';
 import { VALUATION_EXPIRY_DAYS, type StockValueRow } from '@/lib/pharmacy/inventory-valuation';
 import type { pharmacyInventoryRouter } from '@/server/routers/pharmacy-inventory';
+import { formatOrderMoney } from '@/lib/pharmacy/customer-order-format';
+import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
 
 type Valuation = Awaited<
   ReturnType<ReturnType<typeof pharmacyInventoryRouter.createCaller>['stockValuation']>
@@ -20,10 +22,7 @@ type Valuation = Awaited<
 
 function amount(minor: bigint | null, currency: string | null) {
   if (minor === null || !currency) return 'Not available';
-  const magnitude = minor < BigInt(0) ? -minor : minor;
-  const whole = (magnitude / BigInt(100)).toLocaleString('en-PK');
-  const cents = (magnitude % BigInt(100)).toString().padStart(2, '0');
-  return `${currency === 'PKR' ? 'Rs' : currency} ${minor < BigInt(0) ? '−' : ''}${whole}.${cents}`;
+  return formatOrderMoney(minor, currency);
 }
 
 const valueClasses = 'break-words text-xl';
@@ -201,7 +200,7 @@ export function StockValueSummary({
                   label="Held or in transit"
                   value={amount(money.heldMinor, currency)}
                   valueClassName={valueClasses}
-                  sub="At cost, including stock set aside or damaged"
+                  sub="At cost, including stock set aside, damaged, recalled, or not yet received into stock"
                 />
               </div>
             ) : null}
@@ -238,10 +237,31 @@ export function StockValueSummary({
                   selling price. That stock is not included in the selling-price total.
                 </p>
               ) : null}
+              {showBreakdown && money.unreceived.count > 0 ? (
+                <details className="group">
+                  <summary className={disclosureClass}>
+                    {amount(money.unreceived.costMinor, currency)} in batches with no received date
+                    ({money.unreceived.count.toLocaleString('en-PK')})
+                  </summary>
+                  <ul className="list-inside list-disc space-y-1 break-words">
+                    {money.unreceived.rows.map((row) => (
+                      <li key={row.id}>
+                        {row.name} · {batchPhrase(row.batchNumber, 'batch')} ·{' '}
+                        {amount(row.costMinor, currency)}
+                      </li>
+                    ))}
+                  </ul>
+                  {money.unreceived.count > money.unreceived.rows.length ? (
+                    <p className="mt-2">
+                      Showing the first {money.unreceived.rows.length} by posted cost.
+                    </p>
+                  ) : null}
+                </details>
+              ) : null}
               {showBreakdown && money.unassignedCostMinor !== BigInt(0) ? (
                 <p>
-                  {amount(money.unassignedCostMinor, currency)} of the Finance total could not be
-                  matched to products in stock.
+                  {amount(money.unassignedCostMinor, currency)} of the Finance total is not assigned
+                  to current batches.
                 </p>
               ) : null}
               {showBreakdown ? (

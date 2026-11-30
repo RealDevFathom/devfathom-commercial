@@ -56,6 +56,7 @@ const location = {
   id: 'rack',
   branchId: branch.id,
   name: 'Rack',
+  code: 'RACK-1',
   kind: 'RACK_BIN',
   active: true,
   coldChain: false,
@@ -1063,7 +1064,7 @@ describe('near-expiry value at risk (DEV-965)', () => {
   it('shows units, not a PKR figure, when the server withholds the value', async () => {
     nearExpiry.mockResolvedValue([{ ...bucket, valueAtRiskMinor: null }]);
     await show();
-    const card = screen.getByText('Expires within 30 days').parentElement!;
+    const card = screen.getByText('Available stock expiring within 30 days').parentElement!;
     expect(within(card).getByText('1,250 units')).toBeVisible();
     expect(within(card).getByText(/^At risk ·/)).toBeVisible();
     expect(card.textContent).not.toMatch(/PKR|Rs/);
@@ -1072,9 +1073,11 @@ describe('near-expiry value at risk (DEV-965)', () => {
   it('keeps the PKR value for a caller the server sends it to', async () => {
     nearExpiry.mockResolvedValue([{ ...bucket, valueAtRiskMinor: 480_000 }]);
     await show();
-    const card = screen.getByText('Expires within 30 days').parentElement!;
+    const card = screen.getByText('Available stock expiring within 30 days').parentElement!;
     expect(within(card).getByText(/1250 units at risk/)).toBeVisible();
     expect(within(card).queryByText('1,250 units')).toBeNull();
+    expect(within(card).getByText('At batch cost, sellable stock only')).toBeVisible();
+    expect(within(card).getByText('PKR 4,800.00')).toBeVisible();
   });
 });
 
@@ -1084,6 +1087,7 @@ it('DEV-1044 explains the inventory overview in shop language', async () => {
 
   expect(screen.getByRole('link', { name: 'Past stock imports' })).toBeVisible();
   expect(screen.getByText('From recorded stock movements')).toBeVisible();
+  expect(screen.getByText('Shelf or bin · code RACK-1')).toBeVisible();
   expect(screen.getByText('Stock counts waiting for a second person to approve')).toBeVisible();
   expect(screen.getByText('Stock tasks to do, most urgent first')).toBeVisible();
   expect(document.body).not.toHaveTextContent(
@@ -1117,6 +1121,18 @@ it('DEV-1044 links to uncatalogued costs and shows accessible category and produ
       unpostedProductCount: 0,
       missingPriceCount: 0,
       unassignedCostMinor: BigInt(0),
+      unreceived: {
+        count: 1,
+        costMinor: BigInt(2000),
+        rows: [
+          {
+            id: 'pending',
+            name: 'Expected tablets',
+            batchNumber: 'PEND-1',
+            costMinor: BigInt(2000),
+          },
+        ],
+      },
       categories: [{ id: 'medicines', name: 'Medicines', costMinor: BigInt(12000) }],
       topProducts: [{ id: 'product', name: 'Medicine A', costMinor: BigInt(12000) }],
       asOf: '2026-11-26T08:00:00.000Z',
@@ -1130,6 +1146,8 @@ it('DEV-1044 links to uncatalogued costs and shows accessible category and produ
     '/pharmacy/inventory?branch=branch-main&missingCost=1#missing-stock-cost'
   );
   expect(screen.getByText('Hand soap')).toBeVisible();
+  expect(screen.getByText('PKR 20.00 in batches with no received date (1)')).toBeVisible();
+  expect(screen.getByText('Expected tablets · batch PEND-1 · PKR 20.00')).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Open full valuation in Finance' })).toHaveAttribute(
     'href',
     '/pharmacy/finance?branch=branch-main&ledgerInstant=2026-11-26T08%3A00%3A00.000Z#stock-valuation'
@@ -1137,7 +1155,7 @@ it('DEV-1044 links to uncatalogued costs and shows accessible category and produ
   for (const name of ['Value by category table', 'Top 20 products by value table']) {
     const region = screen.getByRole('region', { name, hidden: true });
     expect(region).toHaveAttribute('tabindex', '0');
-    expect(within(region).getByRole('table', { hidden: true })).toHaveTextContent('Rs 120.00');
+    expect(within(region).getByRole('table', { hidden: true })).toHaveTextContent('PKR 120.00');
   }
 });
 

@@ -134,7 +134,7 @@ function sellingValue(position: Position): bigint | null {
 
 export type StockValueRow = { id: string; name: string; costMinor: bigint };
 
-function rank(rows: Iterable<StockValueRow>) {
+function rank<T extends StockValueRow>(rows: Iterable<T>) {
   return [...rows].sort(
     (a, b) =>
       (a.costMinor > b.costMinor ? -1 : a.costMinor < b.costMinor ? 1 : 0) ||
@@ -156,7 +156,19 @@ export async function currentInventoryValuation(
     readPositions(db, scope, at),
   ]);
   const posted = new Map<string, { amount: bigint; transit: boolean }>();
+  const unreceived = new Map<string, StockValueRow & { batchNumber: string | null }>();
   for (const row of rows) {
+    if (row.unreceivedProductName != null) {
+      // A posted cost does not mean goods have arrived. Keep the cost in the Finance
+      // total and held amount, but do not count the lot as physically in stock.
+      unreceived.set(row.lotId, {
+        id: row.lotId,
+        name: row.unreceivedProductName,
+        batchNumber: row.unreceivedBatchNumber ?? null,
+        costMinor: (unreceived.get(row.lotId)?.costMinor ?? BigInt(0)) + BigInt(row.valueMinor),
+      });
+      continue;
+    }
     const transit = row.inTransitValueMinor ?? BigInt(0);
     const values = [
       [false, BigInt(row.valueMinor) - transit],
@@ -224,6 +236,11 @@ export async function currentInventoryValuation(
   // A transit posting is itself evidence the value is held, even if physical counts cannot
   // match it to an open transfer. It is not assigned to an expiry or product breakdown.
   for (const row of posted.values()) if (row.transit) heldMinor += row.amount;
+  const unreceivedRows = rank(
+    [...unreceived.values()].filter((row) => row.costMinor !== BigInt(0))
+  );
+  const unreceivedCostMinor = unreceivedRows.reduce((sum, row) => sum + row.costMinor, BigInt(0));
+  heldMinor += unreceivedCostMinor;
   const costMinor = postedInventoryValue(rows, unallocatedMinor);
   const missing = [...missingCost].map(([id, name]) => ({ id, name }));
   missing.sort((a, b) => a.name.localeCompare(b.name, 'en-PK') || a.id.localeCompare(b.id));
@@ -258,7 +275,12 @@ export async function currentInventoryValuation(
       .slice(STOCK_VALUE_PAGE_SIZE)
       .reduce((sum, row) => sum + row.costMinor, BigInt(0)),
     otherCategoryCount: Math.max(0, categoryRows.length - STOCK_VALUE_PAGE_SIZE),
-    unassignedCostMinor: costMinor === null ? null : costMinor - mappedMinor,
+    unreceived: {
+      costMinor: unreceivedCostMinor,
+      count: unreceivedRows.length,
+      rows: unreceivedRows.slice(0, STOCK_VALUE_PAGE_SIZE),
+    },
+    unassignedCostMinor: costMinor === null ? null : costMinor - mappedMinor - unreceivedCostMinor,
   };
 }
 
