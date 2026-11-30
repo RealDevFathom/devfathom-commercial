@@ -16,5 +16,11 @@ export async function walletLogo(
     },
     select: { name: true },
   });
-  return row ? getUpload(organizationId, row.name) : design.logoPng;
+  if (!row) return design.logoPng;
+  try {
+    return await getUpload(organizationId, row.name);
+  } catch {
+    console.warn('Wallet logo unavailable.');
+    return null;
+  }
 }
