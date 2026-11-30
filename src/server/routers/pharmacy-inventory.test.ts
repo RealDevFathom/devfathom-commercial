@@ -3642,7 +3642,9 @@ describe('DEV-1044 November follow-up', () => {
       const result = await caller().stockValuation({ branchId: 'branch_a' });
       expect(result).toMatchObject({ productCount: 3, money: null });
       expect(db.$queryRaw).toHaveBeenCalledTimes(1);
-      expect(lastRawRead().text).not.toMatch(/finance_journal|unitCostMinor|printedMrpMinor/);
+      expect((db.$queryRaw.mock.lastCall?.[0] as Prisma.Sql).text).not.toMatch(
+        /finance_journal|unitCostMinor|printedMrpMinor/
+      );
     }
   );
 
@@ -3658,10 +3660,12 @@ describe('DEV-1044 November follow-up', () => {
 
     const result = await caller().stockValuation({ branchId: 'branch_a', allBranches: true });
     expect(result).toMatchObject({ businessTotal: true, productCount: 4 });
-    expect(lastRawRead().values).toEqual(expect.arrayContaining(['branch_a', 'branch_b']));
+    expect((db.$queryRaw.mock.lastCall?.[0] as Prisma.Sql).values).toEqual(
+      expect.arrayContaining(['branch_a', 'branch_b'])
+    );
     expect(db.auditLog.create).toHaveBeenCalledExactlyOnceWith({
       data: expect.objectContaining({
-        action: ADMIN_BRANCH_EXCEPTION_ACTION,
+        action: 'pharmacy.inventory.admin_branch_exception',
         metadata: expect.objectContaining({
           branchIds: ['branch_a', 'branch_b'],
           unassignedBranchIds: ['branch_a', 'branch_b'],

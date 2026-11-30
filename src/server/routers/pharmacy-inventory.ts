@@ -504,33 +504,43 @@ export async function readInventoryValuationAccess(ctx: TRPCContext) {
  */
 export async function admittedInventoryBranchIds(ctx: TRPCContext): Promise<Set<string>> {
   const { organizationId, actorId } = actorFor(ctx);
-  if (await tenantAdminException(ctx, organizationId, actorId)) {
-    const branches = await ctx.db.pharmacyBranch.findMany({
-      where: { organizationId, active: true },
-      select: { id: true },
-    });
-    return new Set(branches.map((branch) => branch.id));
-  }
+  return new Set(
+    (await tenantAdminException(ctx, organizationId, actorId))
+      ? await activeInventoryBranchIds(ctx, organizationId)
+      : await assignedInventoryBranchIds(ctx, organizationId, actorId)
+  );
+}
+
+async function activeInventoryBranchIds(ctx: TRPCContext, organizationId: string) {
+  const branches = await ctx.db.pharmacyBranch.findMany({
+    where: { organizationId, active: true },
+    select: { id: true },
+  });
+  return branches.map((branch) => branch.id);
+}
+
+async function assignedInventoryBranchIds(
+  ctx: TRPCContext,
+  organizationId: string,
+  actorId: string
+) {
   const rows = await ctx.db.pharmacyBranchAssignment.findMany({
     where: activeAssignmentOf(organizationId, actorId),
     select: { branchId: true },
   });
-  return new Set(rows.map((row) => row.branchId));
+  return rows.map((row) => row.branchId);
 }
 
 async function admittedBusinessValuationBranchIds(ctx: TRPCContext, scope: LedgerScope) {
-  const branchIds = [...(await admittedInventoryBranchIds(ctx))].sort();
+  const { organizationId, actorId } = scope;
+  const adminException = await tenantAdminException(ctx, organizationId, actorId);
+  const assigned = new Set(await assignedInventoryBranchIds(ctx, organizationId, actorId));
+  const branchIds = (
+    adminException ? await activeInventoryBranchIds(ctx, organizationId) : [...assigned]
+  ).sort();
   if (!branchIds.includes(scope.branchId)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
   }
-  const assignments = await ctx.db.pharmacyBranchAssignment.findMany({
-    where: {
-      ...activeAssignmentOf(scope.organizationId, scope.actorId),
-      branchId: { in: branchIds },
-    },
-    select: { branchId: true },
-  });
-  const assigned = new Set(assignments.map((row) => row.branchId));
   const unassignedBranchIds = branchIds.filter((id) => !assigned.has(id));
   if (unassignedBranchIds.length) {
     // There is one view and one exception entry, with its entire admitted scope.
