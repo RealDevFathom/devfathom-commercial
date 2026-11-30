@@ -27,6 +27,14 @@ export async function POST(request: Request) {
     return json({ error: 'Unauthorized.' }, 401);
   }
 
-  const [summary] = await Promise.all([drainDueOrganizations(), drainBusinessWallets()]);
-  return json(summary);
+  const [summary, wallet] = await Promise.all([
+    drainDueOrganizations(),
+    drainBusinessWallets()
+      .then(() => 'ok')
+      .catch(() => {
+        console.error('Wallet outbox drain failed.');
+        return 'failed';
+      }),
+  ]);
+  return json({ ...summary, wallet });
 }

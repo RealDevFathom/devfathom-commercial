@@ -2,12 +2,27 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   drain: vi.fn(),
+  wallet: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock('@/lib/side-effects/drain', () => ({
   drainDueOrganizations: mocks.drain,
 }));
 
+vi.mock('@/lib/wallet/drain', () => ({ drainBusinessWallets: mocks.wallet }));
+it('finishes the main job after wallet delivery fails', async () => {
+  mocks.wallet.mockRejectedValueOnce(new Error('synthetic private provider text'));
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const response = await POST(request());
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ organizations: 2, wallet: 'failed' });
+    expect(log.mock.calls).toEqual([['Wallet outbox drain failed.']]);
+    expect(mocks.drain).toHaveBeenCalledOnce();
+  } finally {
+    log.mockRestore();
+  }
+});
 import { POST } from './route';
 
 const originalSecret = process.env.CRON_SECRET;
@@ -58,7 +73,7 @@ describe('POST /api/cron/outbound-effects', () => {
   it('drains every due organization for the shared secret', async () => {
     const response = await POST(request());
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ organizations: 2 });
+    await expect(response.json()).resolves.toEqual({ organizations: 2, wallet: 'ok' });
     expect(mocks.drain).toHaveBeenCalledOnce();
     expect(response.headers.get('cache-control')).toBe('no-store');
   });
