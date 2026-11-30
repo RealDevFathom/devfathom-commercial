@@ -9,14 +9,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryDriver } from '@/lib/retail-terminal/local-store';
 import { PharmacyCounterRuntime } from '@/lib/pharmacy/counter-offline-runtime';
 
-import {
-  COUNTER_LEASE_PATH,
-  counterLeaseReserver,
-  useReceiptLeaseRenewal,
-} from './use-receipt-lease-renewal';
+import { reserveCounterReceipts } from '@/lib/pharmacy/counter-offline-transport';
+
+import { useReceiptLeaseRenewal } from './use-receipt-lease-renewal';
 
 const SCOPE = { organizationId: 'org_a', branchId: 'branch_a', deviceId: 'counter_1' };
-const CREDENTIALS = { deviceSecret: `pcd_${'a'.repeat(43)}`, sessionToken: 'payload.mac' };
+const SESSION = { sessionToken: 'payload.mac' };
 const BLOCK = {
   id: 'lease_2',
   deviceId: SCOPE.deviceId,
@@ -39,34 +37,38 @@ async function lowCounter() {
   return runtime;
 }
 
-const answer = (status: number, body: unknown) =>
-  vi.fn(async () => new Response(JSON.stringify(body), { status }));
+function answer(status: number, body: unknown) {
+  const fetchImpl = vi.fn(async () => new Response(JSON.stringify(body), { status }));
+  vi.stubGlobal('fetch', fetchImpl);
+  return fetchImpl;
+}
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
-describe('DEV-767 counterLeaseReserver', () => {
+describe('DEV-767 receipt lease transport', () => {
   it("asks the lease endpoint for this terminal's block with its own credentials", async () => {
     const fetchImpl = answer(200, BLOCK);
-    await expect(counterLeaseReserver(CREDENTIALS, fetchImpl)(100)).resolves.toEqual(BLOCK);
+    await expect(reserveCounterReceipts(SESSION.sessionToken, 100)).resolves.toEqual(BLOCK);
     expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
-      COUNTER_LEASE_PATH,
+      '/api/pharmacy/counter/lease',
       expect.objectContaining({
         method: 'POST',
-        headers: expect.objectContaining({
-          Authorization: `Bearer ${CREDENTIALS.deviceSecret}`,
-          'X-Terminal-Session': CREDENTIALS.sessionToken,
-        }),
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json', 'x-terminal-session': SESSION.sessionToken },
         body: JSON.stringify({ size: 100 }),
       })
     );
   });
 
   it('throws on a refusal so the runtime keeps the blocks it holds', async () => {
-    await expect(
-      counterLeaseReserver(CREDENTIALS, answer(403, { error: 'branch_forbidden' }))(100)
-    ).rejects.toThrow('lease_refused_403');
+    answer(403, { error: 'branch_forbidden' });
+    await expect(reserveCounterReceipts(SESSION.sessionToken, 100)).rejects.toMatchObject({
+      status: 403,
+      code: 'branch_forbidden',
+    });
   });
 });
 
@@ -74,9 +76,7 @@ describe('DEV-767 useReceiptLeaseRenewal', () => {
   it('renews a low runway in the background once the counter is established', async () => {
     const runtime = await lowCounter();
     const fetchImpl = answer(200, BLOCK);
-    const { result } = renderHook(() =>
-      useReceiptLeaseRenewal(runtime, CREDENTIALS, { fetchImpl })
-    );
+    const { result } = renderHook(() => useReceiptLeaseRenewal(runtime, SESSION));
     await waitFor(() => expect(result.current).toEqual({ status: 'RENEWED', remaining: 103 }));
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(runtime.snapshot().queue?.leases.map((lease) => lease.leaseId)).toEqual([
@@ -88,11 +88,8 @@ describe('DEV-767 useReceiptLeaseRenewal', () => {
   it('reports a refused renewal and keeps the held block', async () => {
     const runtime = await lowCounter();
     const before = runtime.snapshot().queue?.leases;
-    const { result } = renderHook(() =>
-      useReceiptLeaseRenewal(runtime, CREDENTIALS, {
-        fetchImpl: answer(403, { error: 'forbidden' }),
-      })
-    );
+    answer(403, { error: 'forbidden' });
+    const { result } = renderHook(() => useReceiptLeaseRenewal(runtime, SESSION));
     await waitFor(() => expect(result.current).toEqual({ status: 'FAILED', remaining: 3 }));
     expect(runtime.snapshot().queue?.leases).toEqual(before);
   });
@@ -102,7 +99,7 @@ describe('DEV-767 useReceiptLeaseRenewal', () => {
     const fetchImpl = answer(200, BLOCK);
     const { result, rerender } = renderHook(
       ({ ready }: { ready: boolean }) =>
-        useReceiptLeaseRenewal(ready ? runtime : null, ready ? CREDENTIALS : null, { fetchImpl }),
+        useReceiptLeaseRenewal(ready ? runtime : null, ready ? SESSION : null),
       { initialProps: { ready: false } }
     );
     await act(async () => {});
@@ -120,7 +117,7 @@ describe('DEV-767 useReceiptLeaseRenewal', () => {
     }));
     const runtime = { renewReceiptLeases };
     const { unmount } = renderHook(() =>
-      useReceiptLeaseRenewal(runtime, CREDENTIALS, { intervalMs: 1_000 })
+      useReceiptLeaseRenewal(runtime, SESSION, { intervalMs: 1_000 })
     );
     expect(renewReceiptLeases).toHaveBeenCalledTimes(1);
     act(() => {
@@ -141,7 +138,7 @@ describe('DEV-767 useReceiptLeaseRenewal', () => {
     }));
     const runtime = { renewReceiptLeases };
     const { result } = renderHook(() =>
-      useReceiptLeaseRenewal(runtime, CREDENTIALS, { intervalMs: 1_000 })
+      useReceiptLeaseRenewal(runtime, SESSION, { intervalMs: 1_000 })
     );
     await act(async () => {});
     const first = result.current;
