@@ -127,6 +127,42 @@ describe.skipIf(!url)('owner dashboard and reports on the same completed sale', 
         timeZone: 'Asia/Karachi',
       })
     );
+  it('groups posted margin and a next-day refund across local midnight without moving the sale', async () => {
+    const nextDay = new Date('2026-10-09T19:05:00Z');
+    await scoped.withTenantDb(org, async (db) => {
+      await db.pharmacyRefund.create({
+        data: {
+          organizationId: org,
+          branchId: id,
+          saleId: org,
+          originalTenderId: org,
+          amountMinor: 125,
+          businessDate: new Date('2026-10-10'),
+          createdAt: nextDay,
+          reason: 'Synthetic',
+          actorId: 'fixture',
+        },
+      });
+      const scope = dashboardPeriods([{ id, name: 'Main' }], 'Asia/Karachi', nextDay);
+      const rows = await readDailyTrade(db, org, scope, 2, at);
+      expect(rows).toMatchObject([
+        {
+          date: '2026-10-09',
+          salesMinor: 925,
+          marginMinor: 925,
+          refundsMinor: 0,
+          cashVarianceMinor: null,
+        },
+        {
+          date: '2026-10-10',
+          salesMinor: 0,
+          marginMinor: null,
+          refundsMinor: 125,
+          cashVarianceMinor: null,
+        },
+      ]);
+    });
+  });
   it('assigns sales, journal margin and refunds on both sides of Karachi midnight', async () => {
     const branchId = randomUUID();
     const { postJournalEntry } = await import('@/lib/finance/journal');
