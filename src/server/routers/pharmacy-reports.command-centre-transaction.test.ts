@@ -114,6 +114,13 @@ describe('command-centre transaction-local Khata context', () => {
       accountsReceivableMinor: 300,
     });
   });
+  it('returns a plain message when the dashboard ledger read fails', async () => {
+    mocks.read.mockRejectedValueOnce(new Error('Synthetic database diagnostic'));
+    await expect(caller().commandCentre({ ...input, dashboard: true })).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Dashboard figures could not be loaded.',
+    });
+  });
   it('preserves financial masking after the transaction read', async () => {
     mocks.can.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     const result = await caller().commandCentre(input);

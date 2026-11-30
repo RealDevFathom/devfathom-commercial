@@ -1354,6 +1354,12 @@ export const pharmacyReportsRouter = router({
                 : { ...metrics, safetyQueue: null },
         };
       } catch (error) {
+        if (input.dashboard) {
+          throw new TRPCError({
+            code: 'INTERNAL_SERVER_ERROR',
+            message: 'Dashboard figures could not be loaded.',
+          });
+        }
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: error instanceof Error ? error.message : 'Invalid report filters.',
