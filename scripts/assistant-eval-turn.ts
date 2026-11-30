@@ -116,11 +116,10 @@ export async function runEvalTurn(input: {
       : { provider: step.model.provider, modelId: step.response.modelId };
   });
   const answerer = crash ? null : (routes.at(-1) ?? null);
-  const text =
-    responseMessage?.parts
-      .filter((p) => p.type === 'text')
-      .map((p) => p.text)
-      .at(-1) ?? '';
+  const text = steps
+    .map((s) => s.text)
+    .filter(Boolean)
+    .join('\n');
   return {
     executed,
     proposed: steps.flatMap((s) => s.toolCalls.map((t) => t.toolName)),

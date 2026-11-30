@@ -4,9 +4,12 @@ import { MockLanguageModelV3, convertArrayToReadableStream } from 'ai/test';
 import { runEvalTurn } from '../scripts/assistant-eval-turn';
 
 it('exposes only entitled tools, uses the workspace locale, and attributes the answering step', async () => {
-  const model = new MockLanguageModelV3({
+  const model: MockLanguageModelV3 = new MockLanguageModelV3({
     doStream: async () => ({
       stream: convertArrayToReadableStream([
+        { type: 'text-start', id: 'earlier' },
+        { type: 'text-delta', id: 'earlier', delta: 'پہلے۔ ' },
+        { type: 'text-end', id: 'earlier' },
         { type: 'text-start', id: 't' },
         { type: 'text-delta', id: 't', delta: 'ٹھیک ہے' },
         { type: 'text-end', id: 't' },
@@ -51,10 +54,10 @@ it('exposes only entitled tools, uses the workspace locale, and attributes the a
     expect.objectContaining({ turn: expect.objectContaining({ maxModelCalls: 4 }) })
   );
   expect(result.answerer).toEqual({ provider: 'openai', modelId: 'fixture-fallback' });
-  expect(result.text).toBe('ٹھیک ہے');
+  expect(result.text).toBe('پہلے۔ ٹھیک ہے');
 });
 it('counts the six-tool limit as a failed tool result and stops the model after four steps', async () => {
-  const model = new MockLanguageModelV3({
+  const model: MockLanguageModelV3 = new MockLanguageModelV3({
     doStream: async () => {
       const calls = Array.from({ length: 3 }, (_, i) => ({
         type: 'tool-call' as const,

@@ -127,7 +127,12 @@ function writeCase(approved: boolean): BenchmarkCase {
       const card = message.parts.find(
         (p) => p.type === 'tool-createClient' && 'state' in p && p.state === 'approval-requested'
       );
-      assert(card && 'approval' in card && card.approval?.signature);
+      assert(
+        card &&
+          card.type === 'tool-createClient' &&
+          card.state === 'approval-requested' &&
+          card.approval.signature
+      );
       const decision: UIMessage = {
         ...message,
         parts: message.parts.map((p) =>

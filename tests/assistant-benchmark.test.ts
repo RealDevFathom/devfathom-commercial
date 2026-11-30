@@ -1,7 +1,7 @@
 /** @vitest-environment node */
 import { createHash } from 'node:crypto';
 import type { LanguageModelV3CallOptions, LanguageModelV3StreamPart } from '@ai-sdk/provider';
-import { MockLanguageModelV3, convertArrayToReadableStream } from 'ai/test';
+import { convertArrayToReadableStream } from 'ai/test';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createAIModel } from '@/lib/ai/provider';
 import { __setRouterDependenciesForTests } from '@/lib/ai/router';
@@ -71,62 +71,63 @@ async function measure(
       steps.push({ provider: row.provider, modelId: row.model });
       tokens += row.inputTokens + row.outputTokens;
     },
-    model: ({ provider, modelId }) =>
-      new MockLanguageModelV3({
-        provider,
-        modelId,
-        doStream: async (options) => {
-          capture(options);
-          const next = chatReplies[scenario.id]?.[index++];
-          if (!next) throw new Error('Unexpected assistant step');
-          const parts: LanguageModelV3StreamPart[] =
-            'tool' in next
-              ? [
-                  {
-                    type: 'tool-call',
-                    toolCallId: 'fixture-call-' + index,
-                    toolName: next.tool,
-                    input: JSON.stringify(next.input),
-                  },
-                ]
-              : [
-                  { type: 'text-start', id: 't' },
-                  { type: 'text-delta', id: 't', delta: next.text },
-                  { type: 'text-end', id: 't' },
-                ];
-          return {
-            stream: convertArrayToReadableStream([
-              ...parts,
-              {
-                type: 'finish',
-                finishReason: { unified: 'tool' in next ? 'tool-calls' : 'stop', raw: undefined },
-                usage,
-              },
-            ]),
-          };
-        },
-        doGenerate: async (options) => {
-          capture(options);
-          if (scenario.id === 'pack') expect(options.maxOutputTokens).toBe(300);
-          if (scenario.id !== 'growth') {
-            const user = options.prompt.find((m) => m.role === 'user');
-            expect(
-              user?.content.some(
-                (p) =>
-                  p.type === 'file' && p.mediaType === 'image/jpeg' && p.data instanceof Uint8Array
-              )
-            ).toBe(true);
-          }
-          return {
-            content: [
-              { type: 'text', text: JSON.stringify(wrongOutput ?? structuredReplies[scenario.id]) },
-            ],
-            finishReason: { unified: 'stop', raw: 'stop' },
-            usage,
-            warnings: [],
-          };
-        },
-      }),
+    model: ({ provider, modelId }) => ({
+      specificationVersion: 'v3',
+      supportedUrls: {},
+      provider,
+      modelId,
+      doStream: async (options) => {
+        capture(options);
+        const next = chatReplies[scenario.id]?.[index++];
+        if (!next) throw new Error('Unexpected assistant step');
+        const parts: LanguageModelV3StreamPart[] =
+          'tool' in next
+            ? [
+                {
+                  type: 'tool-call',
+                  toolCallId: 'fixture-call-' + index,
+                  toolName: next.tool,
+                  input: JSON.stringify(next.input),
+                },
+              ]
+            : [
+                { type: 'text-start', id: 't' },
+                { type: 'text-delta', id: 't', delta: next.text },
+                { type: 'text-end', id: 't' },
+              ];
+        return {
+          stream: convertArrayToReadableStream([
+            ...parts,
+            {
+              type: 'finish',
+              finishReason: { unified: 'tool' in next ? 'tool-calls' : 'stop', raw: undefined },
+              usage,
+            },
+          ]),
+        };
+      },
+      doGenerate: async (options) => {
+        capture(options);
+        if (scenario.id === 'pack') expect(options.maxOutputTokens).toBe(300);
+        if (scenario.id !== 'growth') {
+          const user = options.prompt.find((m) => m.role === 'user');
+          expect(
+            user?.content.some(
+              (p) =>
+                p.type === 'file' && p.mediaType === 'image/jpeg' && p.data instanceof Uint8Array
+            )
+          ).toBe(true);
+        }
+        return {
+          content: [
+            { type: 'text', text: JSON.stringify(wrongOutput ?? structuredReplies[scenario.id]) },
+          ],
+          finishReason: { unified: 'stop', raw: 'stop' },
+          usage,
+          warnings: [],
+        };
+      },
+    }),
   });
   const start = performance.now();
   let error: unknown;

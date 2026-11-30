@@ -13,6 +13,7 @@ if (!mock && (args.length > 1 || (args.length === 1 && !/^[1-9][0-9]*$/.test(arg
     ? [
         resolve(dirname(require.resolve('vitest/package.json')), 'vitest.mjs'),
         'run',
+        '--disableConsoleIntercept',
         'tests/assistant-benchmark.test.ts',
         'tests/assistant-eval.test.ts',
       ]
