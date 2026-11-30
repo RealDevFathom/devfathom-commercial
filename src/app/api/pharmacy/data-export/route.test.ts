@@ -13,6 +13,7 @@ const m = vi.hoisted(() => ({
   staged: [] as unknown[],
   committed: [] as unknown[],
   verifyPin: vi.fn(),
+  approvalRequired: false,
   getUploadStream: vi.fn(),
   putUploadFile: vi.fn(),
   session: {
@@ -57,7 +58,12 @@ vi.mock('@/server/trpc', () => ({
     organization: { id: 'org-a' },
     entitlements: { organizationId: 'org-a', enabledModules: ['pharmacy-core'] },
     requestMeta: { ip: '127.0.0.1', userAgent: 'vitest' },
-    db: { user: { findFirst: m.userFindFirst } },
+    db: {
+      user: { findFirst: m.userFindFirst },
+      organization: {
+        findFirst: async () => ({ requireApprovalAuthenticator: m.approvalRequired }),
+      },
+    },
   }),
 }));
 
@@ -341,6 +347,17 @@ describe('owner data export PIN, rate limit and list audit (DEV-783)', () => {
       }),
       expect.anything()
     );
+  });
+
+  it('names the authenticator code in refusal copy when approval codes are enabled', async () => {
+    m.approvalRequired = true;
+    m.verifyPin.mockResolvedValue('REJECTED');
+    const response = await POST(post({ from: null, to: null, pin: '000000' }));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({
+      code: 'PIN_REJECTED',
+      error: 'That authenticator code is not correct.',
+    });
   });
 
   it('answers a missing PIN with the shared message that links to Your PIN (DEV-931)', async () => {

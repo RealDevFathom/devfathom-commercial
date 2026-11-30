@@ -7,6 +7,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { PinAwareMessage } from '@/components/pharmacy/pin-aware-message';
+import { useOwnApprovalInput } from '@/components/pharmacy/own-approval-copy';
+import { acceptsApprovalInput } from '@/lib/approval-secret-input';
 import { StatusPill } from '@/components/ui/status-pill';
 import type { OwnerDataExportView } from '@/lib/pharmacy/owner-data-export-format';
 import { formatWorkspaceDateTime, workspaceZoneLabel } from '@/lib/timezone';
@@ -58,6 +60,7 @@ export function OwnerDataExportConsole({
   const [exports, setExports] = useState(initial);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
+  const approval = useOwnApprovalInput();
   const [pin, setPin] = useState('');
   const [busy, setBusy] = useState(false);
   const [downloading, setDownloading] = useState<string | null>(null);
@@ -80,9 +83,13 @@ export function OwnerDataExportConsole({
   }, [pending, refresh]);
 
   function takePin(): string | null {
-    if (!pin) {
+    if (!acceptsApprovalInput(pin, approval.pattern)) {
       setPinMissing(true);
-      setError('Enter your PIN to continue.');
+      setError(
+        approval.secret === 'staff PIN' && !pin
+          ? 'Enter your PIN to continue.'
+          : approval.description
+      );
       return null;
     }
     setPinMissing(false);
@@ -182,12 +189,15 @@ export function OwnerDataExportConsole({
           </div>
         </fieldset>
         <div className="space-y-1.5 sm:max-w-xs">
-          <Label htmlFor="data-export-pin">Your PIN</Label>
+          <Label htmlFor="data-export-pin">
+            {approval.secret === 'staff PIN' ? 'Your PIN' : approval.label}
+          </Label>
           <Input
             id="data-export-pin"
             type="password"
             inputMode="numeric"
             autoComplete="off"
+            maxLength={approval.maxLength}
             value={pin}
             onChange={(event) => {
               setPin(event.target.value);
@@ -198,7 +208,7 @@ export function OwnerDataExportConsole({
             className="h-11"
           />
           <p id="data-export-pin-help" className="text-sm text-text-muted">
-            Asked again for every request and every download.
+            {approval.description} Asked again for every request and every download.
           </p>
         </div>
         {rangeInvalid ? (

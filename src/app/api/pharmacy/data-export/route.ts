@@ -1,3 +1,4 @@
+import { approvalSecretKindFor } from '@/lib/approval-authenticator';
 import { hasModule } from '@/lib/entitlements';
 import { publicRequestOrigin } from '@/lib/http-origin';
 import { readBoundedJson } from '@/lib/http/read-bounded-body';
@@ -57,16 +58,17 @@ const JOB_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   Response.json(body, { status, headers: { ...NO_STORE, ...headers } });
 
-const PIN_REFUSAL: Record<Exclude<OwnerExportPinResult, 'OK'>, () => Response> = {
+const PIN_REFUSAL: Record<Exclude<OwnerExportPinResult, 'OK'>, (secret: string) => Response> = {
   NO_PIN: () =>
     json(403, {
       error: NO_PIN_SET_MESSAGE,
       code: 'PIN_NOT_SET',
     }),
-  REJECTED: () => json(401, { error: 'That PIN is not correct.', code: 'PIN_REJECTED' }),
+  REJECTED: (secret) =>
+    json(401, { error: `That ${secret} is not correct.`, code: 'PIN_REJECTED' }),
   LOCKED: () =>
     json(423, {
-      error: 'Too many wrong PINs. Your PIN is locked for 15 minutes.',
+      error: 'Too many wrong attempts. Approval is locked for 15 minutes.',
       code: 'PIN_LOCKED',
     }),
 };
@@ -169,7 +171,7 @@ export async function GET(request: Request) {
       target,
       json(
         405,
-        { error: 'Re-enter your PIN on the Download my data page to download this export.' },
+        { error: 'Confirm your identity on the Download my data page to download this export.' },
         { Allow: 'POST' }
       ),
       metadata
@@ -209,16 +211,26 @@ export async function POST(request: Request) {
 
   const pin = readOwnerExportPin(body.pin);
   if (pin === null) {
+    const codeRequired = (await approvalSecretKindFor(ctx.db, organizationId)) === 'CODE';
     return audited(
       ctx,
       target,
-      json(400, { error: 'Enter your PIN to continue.', code: 'PIN_REQUIRED' }),
+      json(400, {
+        error: codeRequired
+          ? 'Enter your authenticator code to continue.'
+          : 'Enter your PIN to continue.',
+        code: 'PIN_REQUIRED',
+      }),
       { ...jobMetadata, pinCheck: 'MISSING' }
     );
   }
   const pinCheck = await verifyOwnerExportPin({ organizationId, userId, pin });
   if (pinCheck !== 'OK') {
-    return audited(ctx, target, PIN_REFUSAL[pinCheck](), { ...jobMetadata, pinCheck });
+    const secret =
+      pinCheck === 'REJECTED' && (await approvalSecretKindFor(ctx.db, organizationId)) === 'CODE'
+        ? 'authenticator code'
+        : 'PIN';
+    return audited(ctx, target, PIN_REFUSAL[pinCheck](secret), { ...jobMetadata, pinCheck });
   }
 
   if (download) {
