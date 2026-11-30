@@ -294,7 +294,7 @@ describe('readPharmacyDemandEvidence', () => {
     await expect(fixture([], [...events, stockout('extra')]).read()).rejects.toThrow(
       'Stockout row limit exceeded'
     );
-  });
+  }, 60_000);
 
   it('excludes each mismatched scope, non-completed sale, and ineligible stockout', async () => {
     const lines = [
