@@ -8,6 +8,7 @@ import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { decryptSecret } from '@/lib/secret-crypto';
 import { claimMessageLog, sendClaimedMessage, type MessageLogEntry } from './message-log';
 import { drainWahaDeferred } from './waha-deferred';
+import * as eligibility from './waha-deferred-eligibility';
 import { guardedWahaSend } from './waha-policy';
 import { prepareWahaSession, readWahaSession } from './waha-session';
 import { wahaMessageId } from './waha-client';
@@ -25,6 +26,7 @@ const phone = '12025550101';
 const hiddenContact = '12345678@lid';
 let hiddenResolved = false;
 const secret = randomBytes(32).toString('hex');
+let lastText: string | undefined;
 let mode = 'ok',
   attempts = 0,
   lifecycle = 0;
@@ -48,6 +50,9 @@ const server = createServer(async (req, res) => {
   }
   if (path === '/api/sendText') {
     attempts++;
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    lastText = (JSON.parse(Buffer.concat(chunks).toString()) as { text?: string }).text;
     if (mode === 'ambiguous') {
       req.socket.destroy();
       return;
@@ -138,6 +143,7 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
   beforeAll(async () => {
     vi.stubEnv('DATABASE_URL', url);
     vi.stubEnv('PHARMACY_WHATSAPP_PROVIDER', 'waha');
+    vi.stubEnv('PHARMACY_WAHA_KHATA_EN', 'Dear {{1}}, your overdue balance is {{2}}.');
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const addr = server.address();
@@ -270,6 +276,7 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
     });
     return {
       org,
+      customer,
       async claim(kind: 'REFILL_REMINDER' | 'BACK_IN_STOCK', now: Date) {
         const entry: MessageLogEntry = {
           organizationId: org,
@@ -291,6 +298,211 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
       },
     };
   }
+
+  async function withFixtureBranch<T>(
+    org: string,
+    run: (db: import('@/lib/tenancy/scoped-db').ScopedDb, id: string) => Promise<T>
+  ) {
+    return withTenantDb(org, async (db) => {
+      const branch = await db.pharmacyBranch.upsert({
+        where: { id: org },
+        update: {},
+        create: {
+          id: org,
+          organizationId: org,
+          name: 'Synthetic branch',
+          code: 'fixture',
+          addressLine: '1 Road',
+          city: 'Lahore',
+          provinceCode: 'PB',
+        },
+      });
+      await db.$queryRaw`SELECT set_config('app.current_branch_id',${branch.id},true)`;
+      return run(db, branch.id);
+    });
+  }
+
+  async function holdFixture(
+    queue: Awaited<ReturnType<typeof timedQueue>>,
+    kind: MessageLogEntry['kind'],
+    key: string,
+    queuedAt: Date,
+    body = 'Synthetic reminder'
+  ) {
+    const entry: MessageLogEntry = {
+      organizationId: queue.org,
+      branchId: queue.org,
+      customerId: queue.customer,
+      kind,
+      dedupeKey: key,
+    };
+    const id = (await claimMessageLog({ ...entry, status: 'PENDING', direction: 'OUTBOUND' }))!;
+    await withTenantDb(queue.org, (db) =>
+      db.pharmacyMessageLog.update({ where: { id }, data: { createdAt: queuedAt } })
+    );
+    const purpose = kind === 'KHATA_REMINDER' ? 'khataReminder' : 'backInStock';
+    expect(
+      await sendClaimedMessage(entry, id, () =>
+        guardedWahaSend(queue.org, phone, purpose, { text: body }, queuedAt)
+      )
+    ).toBe('DEFERRED');
+    return id;
+  }
+
+  it.each([50000, 20000])(
+    'refreshes an overnight khata hold after payment of %s at 08:45',
+    async (paid) => {
+      const queue = await timedQueue();
+      const family = await withFixtureBranch(queue.org, async (db, branchId) => {
+        const account = await db.pharmacyFamilyAccount.create({
+          data: {
+            organizationId: queue.org,
+            branchId,
+            displayName: 'Synthetic account',
+            payerCustomerId: queue.customer,
+          },
+        });
+        const member = await db.pharmacyFamilyMember.create({
+          data: {
+            organizationId: queue.org,
+            branchId,
+            familyAccountId: account.id,
+            customerId: queue.customer,
+          },
+        });
+        const charge = await db.pharmacyKhataEvent.create({
+          data: {
+            organizationId: queue.org,
+            branchId,
+            familyAccountId: account.id,
+            memberId: member.id,
+            kind: 'CHARGE',
+            amountMinor: 50000,
+            occurredAt: new Date('2026-11-28'),
+            dueAt: new Date('2026-11-29'),
+            actorId: 'fixture',
+          },
+        });
+        return { account, charge };
+      });
+      const held = await holdFixture(
+        queue,
+        'KHATA_REMINDER',
+        'khata:' + family.account.id + ':fixture',
+        new Date('2026-11-30T22:30:00Z')
+      );
+      await withFixtureBranch(queue.org, (db, branchId) =>
+        db.pharmacyKhataEvent.create({
+          data: {
+            organizationId: queue.org,
+            branchId,
+            familyAccountId: family.account.id,
+            kind: 'PAYMENT',
+            amountMinor: paid,
+            settlesChargeId: family.charge.id,
+            occurredAt: new Date('2026-12-01T08:45:00Z'),
+            actorId: 'fixture',
+          },
+        })
+      );
+      const before = attempts;
+      await drainWahaDeferred(queue.org, ['KHATA_REMINDER'], 1, new Date('2026-12-01T09:00:00Z'));
+      if (paid === 50000) {
+        expect(attempts).toBe(before);
+        expect(await queue.log(held)).toMatchObject({
+          status: 'CANCELLED_STALE',
+          error: 'WAHA_KHATA_NO_OVERDUE_BALANCE',
+        });
+      } else {
+        expect(attempts - before).toBe(1);
+        expect(await queue.log(held)).toMatchObject({ status: 'SENT' });
+        expect(lastText).toContain('300.00');
+      }
+    }
+  );
+
+  it('cancels a held restock notification when its interest was withdrawn', async () => {
+    const queue = await timedQueue();
+    const now = new Date('2026-11-30T08:30:00Z');
+    const { interest, notice } = await withFixtureBranch(queue.org, async (db, branchId) => {
+      const customer = await db.pharmacyCustomer.findUniqueOrThrow({
+        where: { id: queue.customer },
+      });
+      const consent = await db.patientConsent.findFirstOrThrow({
+        where: { patientId: customer.patientId },
+      });
+      const demand = await db.unfulfilledDemandEvent.create({
+        data: {
+          organizationId: queue.org,
+          branchId,
+          requestedText: 'Synthetic item',
+          saleUnit: 'UNIT',
+          quantity: 1,
+          reason: 'STOCKOUT',
+          inventoryRuleSnapshot: {},
+          capturedByUserId: 'fixture',
+        },
+      });
+      const interest = await db.pharmacyRestockInterest.create({
+        data: {
+          organizationId: queue.org,
+          branchId,
+          demandEventId: demand.id,
+          patientId: customer.patientId,
+          quantityUnits: 1,
+          status: 'NOTIFIED',
+          channel: 'WHATSAPP',
+          createdByUserId: 'fixture',
+          createdAt: now,
+        },
+      });
+      const notice = await db.pharmacyRestockNotification.create({
+        data: {
+          organizationId: queue.org,
+          branchId,
+          interestId: interest.id,
+          channel: 'WHATSAPP',
+          destination: 'synthetic',
+          consentId: consent.id,
+          inventoryLotId: 'synthetic',
+          idempotencyKey: randomUUID(),
+        },
+      });
+      return { interest, notice };
+    });
+    const held = await holdFixture(queue, 'BACK_IN_STOCK', 'back-in-stock:' + notice.id, now);
+    await withFixtureBranch(queue.org, (db) =>
+      db.pharmacyRestockInterest.update({
+        where: { id: interest.id },
+        data: { status: 'OPTED_OUT' },
+      })
+    );
+    const before = attempts;
+    await drainWahaDeferred(queue.org, ['BACK_IN_STOCK'], 1, new Date('2026-11-30T09:00:00Z'));
+    expect(attempts).toBe(before);
+    expect(await queue.log(held)).toMatchObject({
+      status: 'CANCELLED_STALE',
+      error: 'WAHA_RESTOCK_NOT_OPEN',
+    });
+  });
+
+  it('expires a 25-hour-old held notice without attempting a send', async () => {
+    const queue = await timedQueue();
+    await withFixtureBranch(queue.org, async () => undefined);
+    const held = await holdFixture(
+      queue,
+      'BACK_IN_STOCK',
+      'back-in-stock:expired-fixture',
+      new Date('2026-11-30T08:00:00Z')
+    );
+    const before = attempts;
+    await drainWahaDeferred(queue.org, ['BACK_IN_STOCK'], 1, new Date('2026-12-01T09:00:00Z'));
+    expect(attempts).toBe(before);
+    expect(await queue.log(held)).toMatchObject({
+      status: 'EXPIRED',
+      error: 'WAHA_DEFERRED_EXPIRED',
+    });
+  });
 
   it('sends a customer-requested receipt ahead of 100 held reminders at the daily cap', async () => {
     const queue = await timedQueue(1);
@@ -317,53 +529,87 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
   });
 
   it('sends fifty claimed refill reminders in order at one per minute', async () => {
-    const queue = await timedQueue();
-    const now = new Date('2026-11-30T09:00:00Z');
-    const before = attempts;
-    const held: string[] = [];
-    expect((await queue.claim('REFILL_REMINDER', now)).result).toBe('SENT');
-    for (let i = 0; i < 49; i++) {
-      const item = await queue.claim('REFILL_REMINDER', now);
-      expect(item.result).toBe('DEFERRED');
-      held.push(item.id);
+    // These synthetic transport fixtures intentionally have no clinical source documents.
+    const live = vi
+      .spyOn(eligibility, 'refreshDeferredContent')
+      .mockImplementation(async (_db, _org, _source, _patient, _now, content) => content);
+    try {
+      const queue = await timedQueue();
+      const now = new Date('2026-11-30T09:00:00Z');
+      const before = attempts;
+      const held: string[] = [];
+      expect((await queue.claim('REFILL_REMINDER', now)).result).toBe('SENT');
+      for (let i = 0; i < 49; i++) {
+        const item = await queue.claim('REFILL_REMINDER', now);
+        expect(item.result).toBe('DEFERRED');
+        held.push(item.id);
+      }
+      expect((await queue.log(held[0])).error).toBe('WAHA_MINUTE_CAP');
+      for (const [index, id] of held.entries()) {
+        const time = new Date(+now + (index + 1) * 60_000);
+        expect((await drainWahaDeferred(queue.org, ['REFILL_REMINDER'], 1, time)).sent).toBe(1);
+        expect((await queue.log(id)).status).toBe('SENT');
+      }
+      expect(attempts - before).toBe(50);
+    } finally {
+      live.mockRestore();
     }
-    expect((await queue.log(held[0])).error).toBe('WAHA_MINUTE_CAP');
-    for (const [index, id] of held.entries()) {
-      const time = new Date(+now + (index + 1) * 60_000);
-      expect((await drainWahaDeferred(queue.org, ['REFILL_REMINDER'], 1, time)).sent).toBe(1);
-      expect((await queue.log(id)).status).toBe('SENT');
-    }
-    expect(attempts - before).toBe(50);
   }, 45_000);
 
   it('holds restock until 09:00 and sends daily overflow the next day', async () => {
-    const queue = await timedQueue(1);
-    const queued = await queue.claim('BACK_IN_STOCK', new Date('2026-11-30T08:30:00Z'));
-    expect(queued.result).toBe('DEFERRED');
-    expect(await queue.log(queued.id)).toMatchObject({
-      status: 'DEFERRED',
-      error: 'WAHA_QUIET_HOURS',
-      earliestSendAt: new Date('2026-11-30T09:00:00Z'),
-    });
-    expect(
-      (await drainWahaDeferred(queue.org, ['BACK_IN_STOCK'], 10, new Date('2026-11-30T08:59:00Z')))
-        .sent
-    ).toBe(0);
-    expect(
-      (await drainWahaDeferred(queue.org, ['BACK_IN_STOCK'], 10, new Date('2026-11-30T09:00:00Z')))
-        .sent
-    ).toBe(1);
-    const overflow = await queue.claim('BACK_IN_STOCK', new Date('2026-11-30T09:03:00Z'));
-    expect(overflow.result).toBe('DEFERRED');
-    expect(await queue.log(overflow.id)).toMatchObject({
-      status: 'DEFERRED',
-      error: 'WAHA_DAILY_CAP',
-      earliestSendAt: new Date('2026-12-01T09:00:00Z'),
-    });
-    expect(
-      (await drainWahaDeferred(queue.org, ['BACK_IN_STOCK'], 10, new Date('2026-12-01T09:00:00Z')))
-        .sent
-    ).toBe(1);
+    // These synthetic transport fixtures intentionally have no clinical source documents.
+    const live = vi
+      .spyOn(eligibility, 'refreshDeferredContent')
+      .mockImplementation(async (_db, _org, _source, _patient, _now, content) => content);
+    try {
+      const queue = await timedQueue(1);
+      const queued = await queue.claim('BACK_IN_STOCK', new Date('2026-11-30T08:30:00Z'));
+      expect(queued.result).toBe('DEFERRED');
+      expect(await queue.log(queued.id)).toMatchObject({
+        status: 'DEFERRED',
+        error: 'WAHA_QUIET_HOURS',
+        earliestSendAt: new Date('2026-11-30T09:00:00Z'),
+      });
+      expect(
+        (
+          await drainWahaDeferred(
+            queue.org,
+            ['BACK_IN_STOCK'],
+            10,
+            new Date('2026-11-30T08:59:00Z')
+          )
+        ).sent
+      ).toBe(0);
+      expect(
+        (
+          await drainWahaDeferred(
+            queue.org,
+            ['BACK_IN_STOCK'],
+            10,
+            new Date('2026-11-30T09:00:00Z')
+          )
+        ).sent
+      ).toBe(1);
+      const overflow = await queue.claim('BACK_IN_STOCK', new Date('2026-11-30T09:03:00Z'));
+      expect(overflow.result).toBe('DEFERRED');
+      expect(await queue.log(overflow.id)).toMatchObject({
+        status: 'DEFERRED',
+        error: 'WAHA_DAILY_CAP',
+        earliestSendAt: new Date('2026-12-01T09:00:00Z'),
+      });
+      expect(
+        (
+          await drainWahaDeferred(
+            queue.org,
+            ['BACK_IN_STOCK'],
+            10,
+            new Date('2026-12-01T09:00:00Z')
+          )
+        ).sent
+      ).toBe(1);
+    } finally {
+      live.mockRestore();
+    }
   });
 
   it('verifies the signed business before dispatch, persists STOP once, and preserves distinct ordered acknowledgements', async () => {

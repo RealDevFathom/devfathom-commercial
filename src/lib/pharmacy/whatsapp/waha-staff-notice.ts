@@ -9,6 +9,8 @@ export function deliveryNotice(outcome: string | null) {
       return 'A WhatsApp delivery is unconfirmed. Check the message log before trying another channel.';
     case 'WAHA_RECEIPT_EXPIRED':
       return 'A requested WhatsApp receipt could not be sent within 10 minutes. Open the sale and choose Print receipt.';
+    case 'WAHA_DEFERRED_EXPIRED':
+      return 'A WhatsApp reminder or stock notice expired after waiting 24 hours.';
     case 'WAHA_QUIET_HOURS':
       return 'Waiting to send: outside 9 am to 10 pm.';
     case 'WAHA_CUSTOMER_PRIORITY':

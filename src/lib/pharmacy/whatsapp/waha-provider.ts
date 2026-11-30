@@ -31,6 +31,38 @@ export function readWahaWording(env: Record<string, string | undefined>): WahaWo
   }
   return wording;
 }
+export function renderWahaTemplate(
+  config: WhatsAppConfig,
+  { template, language, parameters }: Omit<Parameters<WhatsAppProvider['sendTemplate']>[0], 'to'>
+): WahaContent {
+  const lang = language ?? (config.templateLanguage === 'ur' ? 'ur' : 'en');
+  const wording = config.wahaWording?.[template]?.[lang];
+  const expected =
+    template === 'khataReminder'
+      ? config.khataParameterOrder[lang]?.length
+      : ({ refillReminder: 1, receiptLink: 5, backInStock: 3, portalSignInCode: 1 } as const)[
+          template
+        ];
+  if (!wording || !expected || parameters.length !== expected)
+    throw new WhatsAppProviderError('TEMPLATE_NOT_CONFIGURED');
+  const used = new Set<number>();
+  const text = wording.replace(/\{\{(\d+)\}\}/g, (_, raw: string) => {
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 1 || n > expected)
+      throw new WhatsAppProviderError('TEMPLATE_NOT_CONFIGURED');
+    used.add(n);
+    return parameters[n - 1];
+  });
+  if (used.size !== expected || /[{}]/.test(text))
+    throw new WhatsAppProviderError('TEMPLATE_NOT_CONFIGURED');
+  if (template === 'receiptLink')
+    return {
+      mime: 'application/pdf',
+      bytes: receiptReferencePdf(parameters[1], parameters[4]),
+      caption: text,
+    };
+  return { text };
+}
 export class WahaWhatsAppProvider implements WhatsAppProvider {
   readonly name = 'waha' as const;
   constructor(private readonly config: WhatsAppConfig) {}
@@ -39,39 +71,8 @@ export class WahaWhatsAppProvider implements WhatsAppProvider {
     const { guardedWahaSend } = await import('./waha-policy');
     return guardedWahaSend(this.config.organizationId, to, purpose, content);
   }
-  async sendTemplate({
-    to,
-    template,
-    language,
-    parameters,
-  }: Parameters<WhatsAppProvider['sendTemplate']>[0]) {
-    const lang = language ?? (this.config.templateLanguage === 'ur' ? 'ur' : 'en');
-    const wording = this.config.wahaWording?.[template]?.[lang];
-    const expected =
-      template === 'khataReminder'
-        ? this.config.khataParameterOrder[lang]?.length
-        : ({ refillReminder: 1, receiptLink: 5, backInStock: 3, portalSignInCode: 1 } as const)[
-            template
-          ];
-    if (!wording || !expected || parameters.length !== expected)
-      throw new WhatsAppProviderError('TEMPLATE_NOT_CONFIGURED');
-    const used = new Set<number>();
-    const text = wording.replace(/\{\{(\d+)\}\}/g, (_, raw: string) => {
-      const n = Number(raw);
-      if (!Number.isInteger(n) || n < 1 || n > expected)
-        throw new WhatsAppProviderError('TEMPLATE_NOT_CONFIGURED');
-      used.add(n);
-      return parameters[n - 1];
-    });
-    if (used.size !== expected || /[{}]/.test(text))
-      throw new WhatsAppProviderError('TEMPLATE_NOT_CONFIGURED');
-    if (template === 'receiptLink')
-      return this.deliver(to, template, {
-        mime: 'application/pdf',
-        bytes: receiptReferencePdf(parameters[1], parameters[4]),
-        caption: text,
-      });
-    return this.deliver(to, template, { text });
+  async sendTemplate(input: Parameters<WhatsAppProvider['sendTemplate']>[0]) {
+    return this.deliver(input.to, input.template, renderWahaTemplate(this.config, input));
   }
   sendText({ to, body }: Parameters<WhatsAppProvider['sendText']>[0]) {
     return this.deliver(

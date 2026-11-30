@@ -5,10 +5,11 @@ import { decryptSecret, encryptSecret } from '@/lib/secret-crypto';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import { normalizeWhatsAppNumber } from './messages';
-import { WAHA_RECEIPT_MAX_WAIT_MS, type WahaHold } from './waha-hold';
+import { WAHA_RECEIPT_MAX_WAIT_MS, WahaStaleDelivery, type WahaHold } from './waha-hold';
 import { sendClaimedMessage, type MessageLogKind } from './message-log';
 import { guardedWahaSend } from './waha-policy';
 import { readWhatsAppConfig, WhatsAppProviderError } from './provider';
+import { refreshDeferredContent } from './waha-deferred-eligibility';
 import { runSenderJob } from './waha-jobs';
 
 type DeferredKind = Extract<
@@ -61,17 +62,19 @@ export async function saveWahaHold(
   return 'DEFERRED' as const;
 }
 
-async function expireDeferredReceipts(organizationId: string, now: Date) {
-  const cutoff = new Date(+now - WAHA_RECEIPT_MAX_WAIT_MS);
+async function expireDeferred(organizationId: string, kinds: DeferredKind[], now: Date) {
+  const receiptCutoff = new Date(+now - WAHA_RECEIPT_MAX_WAIT_MS);
+  const noticeCutoff = new Date(+now - 86_400_000);
   return withTenantDb(
     organizationId,
     (db) => db.$executeRaw`
     WITH expired AS (
       UPDATE pharmacy_message_logs log
-      SET status='FAILED', error='WAHA_RECEIPT_EXPIRED', "earliestSendAt"=NULL, "updatedAt"=now()
+      SET status=CASE WHEN log.kind='RECEIPT_LINK' THEN 'FAILED' ELSE 'EXPIRED' END,
+          error=CASE WHEN log.kind='RECEIPT_LINK' THEN 'WAHA_RECEIPT_EXPIRED' ELSE 'WAHA_DEFERRED_EXPIRED' END, "earliestSendAt"=NULL, "updatedAt"=now()
       FROM pharmacy_waha_attempts a
-      WHERE log."organizationId"=${organizationId} AND log.status='DEFERRED' AND log.kind='RECEIPT_LINK'
-        AND log."createdAt"<=${cutoff}
+      WHERE log."organizationId"=${organizationId} AND log.status='DEFERRED' AND log.kind=ANY(${kinds}::text[])
+        AND log."createdAt"<=CASE WHEN log.kind='RECEIPT_LINK' THEN ${receiptCutoff}::timestamp ELSE ${noticeCutoff}::timestamp END
         AND a."organizationId"=log."organizationId" AND a."deferredLogId"=log.id
         AND (a."deferredLeaseUntil" IS NULL OR a."deferredLeaseUntil"<=now())
       RETURNING log.id
@@ -88,9 +91,7 @@ export async function drainWahaDeferred(
   now = new Date(),
   connected = true
 ) {
-  const expired = kinds.includes('RECEIPT_LINK')
-    ? await expireDeferredReceipts(organizationId, now)
-    : 0;
+  const expired = await expireDeferred(organizationId, kinds, now);
   const summary = { scanned: 0, sent: 0, held: 0, unknown: 0, failed: expired };
   if (!connected) return summary;
   for (let index = 0; index < limit; index++) {
@@ -104,10 +105,11 @@ export async function drainWahaDeferred(
           customerId: string | null;
           branchId: string | null;
           dedupeKey: string;
+          refillCaptureId: string | null;
           encryptedDeferredPayload: string;
         }[]
       >`
-        SELECT log.id,log.kind,log."customerId",log."branchId",log."dedupeKey",a."encryptedDeferredPayload"
+        SELECT log.id,log.kind,log."customerId",log."branchId",log."dedupeKey",log."refillCaptureId",a."encryptedDeferredPayload"
         FROM pharmacy_message_logs log JOIN pharmacy_waha_attempts a
           ON a."organizationId"=log."organizationId" AND a."deferredLogId"=log.id
         WHERE log."organizationId"=${organizationId} AND log.status='DEFERRED'
@@ -129,7 +131,11 @@ export async function drainWahaDeferred(
         purpose: string;
         content: StoredContent;
       };
-      const permitted = await withTenantDb(organizationId, async (db) => {
+      const savedContent =
+        'bytes' in delivery.content
+          ? { ...delivery.content, bytes: Buffer.from(delivery.content.bytes, 'base64') }
+          : delivery.content;
+      const content = await withTenantDb(organizationId, async (db) => {
         const customer = row.customerId
           ? await db.pharmacyCustomer.findUnique({
               where: { id: row.customerId },
@@ -146,12 +152,20 @@ export async function drainWahaDeferred(
           !customer.whatsappOptIn ||
           normalizeWhatsAppNumber(customer.patient.phone) !== delivery.to
         )
-          return false;
-        if (row.kind === 'RECEIPT_LINK') return true;
+          throw new WahaStaleDelivery('WAHA_RECIPIENT_CHANGED');
+        if (row.kind === 'RECEIPT_LINK')
+          return refreshDeferredContent(
+            db,
+            organizationId,
+            row,
+            customer.patientId,
+            now,
+            savedContent
+          );
         if (
           !hasModule(await resolveOrganizationEntitlements(organizationId, db, now), 'pharmacy-crm')
         )
-          return false;
+          throw new WahaStaleDelivery('WAHA_CRM_NOT_AVAILABLE');
         const consent = await db.patientConsent.findFirst({
           where: {
             organizationId,
@@ -161,13 +175,17 @@ export async function drainWahaDeferred(
           },
           orderBy: { version: 'desc' },
         });
-        return !!consent?.granted && !consent.revokedAt && consent.recordedAt <= now;
+        if (!consent?.granted || consent.revokedAt || consent.recordedAt > now)
+          throw new WhatsAppProviderError('WAHA_POLICY');
+        return refreshDeferredContent(
+          db,
+          organizationId,
+          row,
+          customer.patientId,
+          now,
+          savedContent
+        );
       });
-      if (!permitted) throw new WhatsAppProviderError('WAHA_POLICY');
-      const content =
-        'bytes' in delivery.content
-          ? { ...delivery.content, bytes: Buffer.from(delivery.content.bytes, 'base64') }
-          : delivery.content;
       return guardedWahaSend(organizationId, delivery.to, delivery.purpose, content, now, {
         logId: row.id,
         token,

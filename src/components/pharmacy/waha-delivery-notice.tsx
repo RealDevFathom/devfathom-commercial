@@ -37,6 +37,7 @@ async function readNotices() {
       ELSE log.error END
     FROM pharmacy_message_logs log JOIN session s USING ("organizationId")
     WHERE log.status='DEFERRED' OR
+      (log.status='EXPIRED' AND log."updatedAt">now()-interval '1 day') OR
       (log.error='WAHA_RECEIPT_EXPIRED' AND log."createdAt">now()-interval '1 day')`;
     return [
       ...new Set(

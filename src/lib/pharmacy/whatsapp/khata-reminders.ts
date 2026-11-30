@@ -680,7 +680,7 @@ export async function readDueKhataAccounts(
   now: Date,
   limit: number,
   minBalanceMinor?: number,
-  only?: { branchId: string; familyAccountId: string }
+  only?: { branchId: string; familyAccountId: string; retryLogId?: string }
 ): Promise<DueAccount[]> {
   const override =
     minBalanceMinor === undefined
@@ -695,7 +695,8 @@ export async function readDueKhataAccounts(
     : Prisma.empty;
   // The owner's on/off switch governs the scheduled job; an owner's explicit
   // one-account send (DEV-730) still goes out through every other gate.
-  const scheduleSwitch = only ? Prisma.empty : Prisma.sql`AND br."khataReminderEnabled" = true`;
+  const scheduleSwitch =
+    only && !only.retryLogId ? Prisma.empty : Prisma.sql`AND br."khataReminderEnabled" = true`;
   return db.$queryRaw<DueAccount[]>(Prisma.sql`
     WITH settlements AS (
       -- A dishonoured cheque re-opens what it bounced, as readKhataBalance counts it: linked
@@ -758,7 +759,8 @@ export async function readDueKhataAccounts(
         SELECT 1 FROM "pharmacy_message_logs" ml
         WHERE ml."organizationId" = acct."organizationId"
           AND ml."direction" = 'OUTBOUND' AND ml."kind" = 'KHATA_REMINDER'
-          AND ml."status" <> 'FAILED'
+          AND ml."status" NOT IN ('FAILED', 'CANCELLED_STALE', 'EXPIRED')
+          ${only?.retryLogId ? Prisma.sql`AND ml.id <> ${only.retryLogId}` : Prisma.empty}
           AND ml."error" IS DISTINCT FROM ${DEDUPE_ALIAS_ERROR}
           AND (starts_with(ml."dedupeKey", 'khata:' || acct."id" || ':')
             OR starts_with(ml."dedupeKey", 'sms:khata:' || acct."id" || ':'))

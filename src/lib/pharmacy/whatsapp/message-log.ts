@@ -3,7 +3,7 @@ import 'server-only';
 import { lockCustomerConsent } from '@/lib/pharmacy/consent-writer';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 
-import { WahaDeferredClaimLost, WahaHold } from './waha-hold';
+import { WahaDeferredClaimLost, WahaHold, WahaStaleDelivery } from './waha-hold';
 import { SmsProviderError } from '../sms/provider';
 import { WhatsAppProviderError, type WhatsAppSendResult } from './provider';
 
@@ -128,7 +128,7 @@ export async function updateMessageLog(
   organizationId: string,
   id: string,
   data: {
-    status?: 'PENDING' | 'SENT' | 'FAILED' | 'IGNORED';
+    status?: 'PENDING' | 'SENT' | 'FAILED' | 'IGNORED' | 'CANCELLED_STALE';
     providerMessageId?: string;
     error?: string;
     customerId?: string;
@@ -242,10 +242,13 @@ async function sendAndRecord(
     if (error instanceof WahaDeferredClaimLost) return 'DEFERRED';
     if (error instanceof WahaHold) {
       const { saveWahaHold } = await import('./waha-deferred');
-      if (db) await saveWahaHold(db, organizationId, logId, error);
-      else
-        await withTenantDb(organizationId, (tx) => saveWahaHold(tx, organizationId, logId, error));
-      return 'DEFERRED';
+      return db
+        ? saveWahaHold(db, organizationId, logId, error)
+        : withTenantDb(organizationId, (tx) => saveWahaHold(tx, organizationId, logId, error));
+    }
+    if (error instanceof WahaStaleDelivery) {
+      await update({ status: 'CANCELLED_STALE', error: error.reason });
+      return 'FAILED';
     }
     if (error instanceof WhatsAppProviderError && error.reason === 'WAHA_POLICY') {
       await update({ status: 'IGNORED', error: 'WAHA_POLICY' });

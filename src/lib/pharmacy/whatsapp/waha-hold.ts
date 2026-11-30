@@ -29,3 +29,9 @@ export class WahaHold extends WhatsAppProviderError {
 }
 
 export class WahaDeferredClaimLost extends Error {}
+
+export class WahaStaleDelivery extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+  }
+}
