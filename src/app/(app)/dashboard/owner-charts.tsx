@@ -9,6 +9,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { trpc } from '@/lib/trpc';
 import {
   PHARMACY_WIDGET_REGISTRY,
+  approvalReturnExclusions,
+  dashboardApprovalCount,
   type PharmacyDashboardPreference,
   type PharmacyWidgetKey,
 } from '@/lib/pharmacy/dashboard';
@@ -111,7 +113,7 @@ export function OwnerCharts({
     { ...scope, section: 'approvals' },
     dashboardRefresh
   );
-  const waiting = approvals.data?.reduce((n, r) => n + (r.value ?? 0), 0) ?? 0;
+  const waiting = dashboardApprovalCount(approvals.data ?? []);
   const money: Money = (n, compact = false) => {
     if (n == null) return '—';
     const prefix = catalog.currency === 'PKR' ? 'Rs' : (catalog.currency ?? '');
@@ -333,6 +335,7 @@ export function OwnerCharts({
             {waiting > 0 && (
               <Link
                 className={styles.approvals}
+                aria-description={approvalReturnExclusions}
                 href={
                   '/dashboard/approvals' +
                   (branchId ? '?' + new URLSearchParams({ branch: branchId }) : '')

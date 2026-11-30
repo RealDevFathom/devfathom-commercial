@@ -1,3 +1,4 @@
+import { approvalReturnExclusions } from '@/lib/pharmacy/dashboard';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { PageHeader } from '@/components/ui/page-header';
@@ -22,7 +23,9 @@ export default async function DashboardApprovals({
     <>
       <PageHeader
         heading="Approvals waiting"
-        description="Open a queue to review the items waiting for you."
+        description={
+          'Open a queue to review the items waiting for you. ' + approvalReturnExclusions
+        }
       />
       <SectionCard title="Your approval queues">
         {waiting.length ? (

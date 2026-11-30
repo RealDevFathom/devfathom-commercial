@@ -578,6 +578,23 @@ describe('owner chart dashboard', () => {
     fireEvent.click(within(chart).getByRole('button', { name: '30 days' }));
     expect(bars()).toHaveLength(30);
   });
+  it('links the shared approval count and explains the excluded return queues', () => {
+    state.approvals = [
+      {
+        label: 'Stock counts',
+        value: 3,
+        group: 'approval',
+        period: 'Awaiting co-authorization',
+        href: '/pharmacy/inventory',
+      },
+    ];
+    show();
+    const pill = screen.getByRole('link', { name: '3 approvals waiting' });
+    expect(pill).toHaveAttribute('href', '/dashboard/approvals');
+    expect(pill).toHaveAccessibleDescription(
+      'Not included: returns waiting to be checked and unidentified returns.'
+    );
+  });
   it('keeps missing cash distinct from a zero close and names the closed subset', () => {
     state.branches = query({
       owner: true,
