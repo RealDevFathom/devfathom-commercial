@@ -16,6 +16,7 @@
  * org+branch ledger lock first, so commands serialize with each other and with
  * period close/reopen. Each command key replays only with the same payload.
  */
+import type { OutflowPosting } from './outflow-policy';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@/generated/prisma/client';
 import { FinancePostingError, postJournalEntry, reverseJournalEntry } from '@/lib/finance/journal';
@@ -479,7 +480,8 @@ export async function payApInvoice(
   db: ScopedDb,
   scope: ApInvoiceScope,
   input: PayApInvoiceInput,
-  now: Date = new Date()
+  now: Date = new Date(),
+  approvedPosting?: OutflowPosting
 ) {
   positiveMinor(input.amountMinor);
   const paidAt = parseApInstant(input.paidAt, now);
@@ -540,7 +542,7 @@ export async function payApInvoice(
           },
         ],
       },
-      { nativeApSettlement: true }
+      { nativeApSettlement: true, approvedPosting }
     );
   } catch (error) {
     if (error instanceof PharmacyBookkeepingError) {

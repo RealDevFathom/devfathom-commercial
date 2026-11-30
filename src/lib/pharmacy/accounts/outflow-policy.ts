@@ -31,6 +31,8 @@ export async function identifyOutflowSupplier(
   return matches.length === 1 ? matches[0].id : null;
 }
 
+export type OutflowPosting = { postedAt: Date; supplierId: string | null };
+
 export type OutflowAmount = {
   amountMinor: number;
   currency: string;
@@ -62,7 +64,7 @@ export async function outflowPolicy(db: ScopedDb, scope: BookkeepingScope, payme
       code: 'FORBIDDEN',
       message: 'Business payment settings are unavailable.',
     });
-  if (business.limitMinor === null) return { ...business, aboveLimit: false };
+  if (business.limitMinor === null) return { ...business, aboveLimit: false, postedAt: new Date() };
   // Both AP and direct postings hold their branch ledger lock before this cross-branch policy lock.
   await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'pharmacy-outflows:' + scope.organizationId}, 0))::text`;
   const branches = await db.pharmacyBranch.findMany({
@@ -71,7 +73,8 @@ export async function outflowPolicy(db: ScopedDb, scope: BookkeepingScope, payme
   });
   const dayEnds = Object.fromEntries(branches.map((b) => [b.id, b.businessDayEndsAtHistory]));
   const clock = { timeZone: business.timezone, dayEnd: dayEnds[scope.branchId] };
-  const day = pharmacyBusinessDay(clock);
+  const postedAt = new Date();
+  const day = pharmacyBusinessDay(clock, postedAt);
   const windows = pharmacyBranchDayWindows(
     day,
     day,
@@ -96,6 +99,7 @@ export async function outflowPolicy(db: ScopedDb, scope: BookkeepingScope, payme
        ${normalized(Prisma.sql`"counterpartyName"`)} = ${normalized(Prisma.sql`${payment.counterpartyName}::text`)}))`;
   return {
     ...business,
+    postedAt,
     aboveLimit: prior.total + BigInt(payment.amountMinor) > BigInt(business.limitMinor),
   };
 }

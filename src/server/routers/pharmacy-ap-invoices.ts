@@ -1,4 +1,7 @@
-import { identifyOutflowSupplier } from '@/lib/pharmacy/accounts/outflow-policy';
+import {
+  identifyOutflowSupplier,
+  type OutflowPosting,
+} from '@/lib/pharmacy/accounts/outflow-policy';
 import { authorizeSupplierPayment } from '@/lib/pharmacy/accounts/supplier-payment-approval';
 import { lockPharmacyLedgerScope } from '@/lib/pharmacy/ledger-lock';
 import {
@@ -664,6 +667,7 @@ export const pharmacyApInvoicesRouter = router({
             code: 'CONFLICT',
             message: 'This payment was already recorded by another person.',
           });
+        let approvedPosting: OutflowPosting | undefined;
         if (!prior) {
           const invoice = await db.pharmacyApInvoice.findFirst({
             where: {
@@ -674,7 +678,7 @@ export const pharmacyApInvoicesRouter = router({
             select: { createdByUserId: true, currency: true, payeeName: true },
           });
           if (!invoice) throw new TRPCError({ code: 'NOT_FOUND', message: 'NOT_FOUND' });
-          await authorizeSupplierPayment(
+          approvedPosting = await authorizeSupplierPayment(
             db,
             scope,
             {
@@ -694,7 +698,13 @@ export const pharmacyApInvoicesRouter = router({
             { pin, approverEmail }
           );
         }
-        const result = await payApInvoice(db, scope, command);
+        const result = await payApInvoice(
+          db,
+          scope,
+          command,
+          approvedPosting?.postedAt,
+          approvedPosting
+        );
         await recordApAudit(db, ctx, scope, {
           action: 'pharmacyApInvoices.pay',
           description: `Paid supplier expense invoice ${result.settlement.invoiceId}`,

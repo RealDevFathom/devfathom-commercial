@@ -1,5 +1,6 @@
 import {
   outflowPolicy,
+  type OutflowPosting,
   withinPettyCashAllowance,
   identifyOutflowSupplier,
   isPaymentOutflow,
@@ -136,7 +137,10 @@ export function isNativeApSettlementTransaction(transaction: { idempotencyKey: s
 }
 
 /** Internal capability passed only by the native AP settlement commands. */
-export type NativeApSettlementCapability = { nativeApSettlement?: true };
+export type NativeApSettlementCapability = {
+  nativeApSettlement?: true;
+  approvedPosting?: OutflowPosting;
+};
 
 /**
  * DEV-877: an operational caller that already serializes on its own row lock
@@ -151,7 +155,7 @@ export async function postBookkeepingTransaction(
   scope: BookkeepingScope,
   input: PostBookkeepingInput,
   options: NativeApSettlementCapability &
-    OperationalPostingOption & { saveSupplierDraft?: true } = {}
+    OperationalPostingOption & { saveOutflowDraft?: true } = {}
 ) {
   if (isNativeApSettlementTransaction(input) && !options.nativeApSettlement)
     throw new PharmacyBookkeepingError('NATIVE_AP_SETTLEMENT');
@@ -178,7 +182,7 @@ export async function postBookkeepingTransaction(
   if (replay) {
     if (
       replay.branchId !== scope.branchId ||
-      (options.saveSupplierDraft &&
+      (options.saveOutflowDraft &&
         (replay.kind !== input.kind ||
           replay.currency !== (input.currency ?? 'PKR') ||
           replay.chequeNumber !== (input.chequeNumber ?? null) ||
@@ -229,15 +233,17 @@ export async function postBookkeepingTransaction(
       occurredAt: input.occurredAt,
       idempotencyKey: input.idempotencyKey,
       counterpartyName: input.counterpartyName,
-      outflowSupplierId: isPaymentOutflow(input.kind)
-        ? await identifyOutflowSupplier(db, scope.organizationId, input.counterpartyName)
-        : null,
+      outflowSupplierId: options.approvedPosting
+        ? options.approvedPosting.supplierId
+        : isPaymentOutflow(input.kind)
+          ? await identifyOutflowSupplier(db, scope.organizationId, input.counterpartyName)
+          : null,
       memo: input.memo,
       bankReference: input.bankReference,
       chequeNumber: input.chequeNumber,
       chequeDueAt: input.chequeDueAt,
       chequeStatus: input.kind === 'CHEQUE' ? (input.chequeStatus ?? 'PDC') : 'NONE',
-      ...(options.saveSupplierDraft ? { supplierDraftFunding: funding } : {}),
+      ...(options.saveOutflowDraft ? { supplierDraftFunding: funding } : {}),
       createdByUserId: scope.actorId,
       allocations: {
         create: allocations,
@@ -245,7 +251,7 @@ export async function postBookkeepingTransaction(
     },
     include: { allocations: true },
   });
-  if (options.saveSupplierDraft) {
+  if (options.saveOutflowDraft) {
     if (input.kind !== 'EXPENSE' && input.kind !== 'PETTY_CASH') return transaction;
     const policy = await outflowPolicy(db, scope, transaction);
     if (
@@ -254,15 +260,23 @@ export async function postBookkeepingTransaction(
       transaction.currency !== policy.currency.trim().toUpperCase()
     )
       return transaction;
+    return postRecordedTransaction(db, scope, input, transaction.id, policy.postedAt);
   }
-  return postRecordedTransaction(db, scope, input, transaction.id);
+  return postRecordedTransaction(
+    db,
+    scope,
+    input,
+    transaction.id,
+    options.approvedPosting?.postedAt
+  );
 }
 
 async function postRecordedTransaction(
   db: ScopedDb,
   scope: BookkeepingScope,
   input: PostBookkeepingInput,
-  transactionId: string
+  transactionId: string,
+  postedAt = new Date()
 ) {
   const entry = await postJournalEntry(db, scope, {
     sourceKind: 'PHARMACY_BOOKKEEPING_TRANSACTION',
@@ -276,7 +290,7 @@ async function postRecordedTransaction(
   });
   return db.pharmacyBookkeepingTransaction.update({
     where: { id: transactionId },
-    data: { status: 'POSTED', postedAt: new Date(), journalEntryId: entry.id },
+    data: { status: 'POSTED', postedAt, journalEntryId: entry.id },
     include: { allocations: true },
   });
 }
@@ -319,7 +333,7 @@ export async function postSupplierPaymentDraft(
   if (draft.status !== 'PENDING' || draft.journalEntryId)
     throw new PharmacyBookkeepingError('INVALID_STATE');
   await assertPeriodOpen(db, scope, draft.occurredAt);
-  await authorizeSupplierPayment(
+  const posting = await authorizeSupplierPayment(
     db,
     scope,
     {
@@ -338,7 +352,8 @@ export async function postSupplierPaymentDraft(
     db,
     scope,
     { ...draft, fundingAccount: draft.supplierDraftFunding },
-    draft.id
+    draft.id,
+    posting.postedAt
   );
 }
 

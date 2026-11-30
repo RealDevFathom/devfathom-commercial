@@ -559,7 +559,7 @@ export const pharmacyFinanceRouter = router({
             txDb(tx),
             scoped,
             input,
-            isPaymentOutflow(input.kind) ? { saveSupplierDraft: true } : {}
+            isPaymentOutflow(input.kind) ? { saveOutflowDraft: true } : {}
           )
         );
       } catch (error) {

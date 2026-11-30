@@ -18,6 +18,7 @@ export async function authorizeSupplierPayment(
   approval: { pin?: string; approverEmail?: string }
 ) {
   const business = await outflowPolicy(db, scope, payment);
+  const posting = { postedAt: business.postedAt, supplierId: payment.outflowSupplierId };
   const payingOwn = payment.recordedBy === scope.actorId;
   const aboveLimit = business.aboveLimit;
   const foreignCurrency = payment.currency !== business.currency.trim().toUpperCase();
@@ -26,7 +27,7 @@ export async function authorizeSupplierPayment(
     payment.amountMinor,
     business.pettyCashAllowanceMinor
   );
-  if ((!payingOwn || allowance) && !aboveLimit && !foreignCurrency) return;
+  if ((!payingOwn || allowance) && !aboveLimit && !foreignCurrency) return posting;
   const actor = await db.user.findFirst({
     where: { id: scope.actorId, organizationId: scope.organizationId, status: 'ACTIVE' },
     select: { id: true, role: true, status: true, department: true },
@@ -36,7 +37,7 @@ export async function authorizeSupplierPayment(
     (await can(subjectFromSession(actor), 'admin:access', undefined, { db }));
   if (payingOwn && !allowance && !isAdministrator)
     throw new SupplierPaymentRefusal('RECORDED_BY_PAYER');
-  if (!payingOwn && isAdministrator && !foreignCurrency) return;
+  if (!payingOwn && isAdministrator && !foreignCurrency) return posting;
   const administrator = isAdministrator
     ? actor
     : approval.approverEmail &&
@@ -93,4 +94,5 @@ export async function authorizeSupplierPayment(
       },
     },
   });
+  return posting;
 }
