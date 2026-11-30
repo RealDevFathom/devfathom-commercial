@@ -1325,6 +1325,59 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
         },
       ]);
     });
+    it('starts a new payee total at the local branch day end', async () => {
+      await set(100);
+      await inTenant(async (db) => {
+        await db.organization.update({
+          where: { id: organizationId },
+          data: { timezone: 'Asia/Karachi' },
+        });
+        await db.pharmacyBranch.update({
+          where: { id: branchId },
+          data: { businessDayEndsAtHistory: [{ from: '2026-01-01', hour: 4 }] },
+        });
+      });
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        // Karachi midnight is 19:00 UTC. The configured 04:00 boundary is 23:00 UTC.
+        vi.setSystemTime(new Date('2026-12-10T18:45:00.000Z'));
+        const entry = async (key: string, amountMinor: number) =>
+          api(financeEmployee).post({
+            branchId,
+            kind: 'EXPENSE',
+            reference: id(key),
+            counterpartyName: id('boundary-payee'),
+            occurredAt: new Date(),
+            idempotencyKey: id(key),
+            amountMinor,
+          });
+        const first = await entry('boundary-1', 90);
+        expect((await pay(first.id)).status).toBe('POSTED');
+        vi.setSystemTime(new Date('2026-12-10T22:59:59.999Z'));
+        const next = await entry('boundary-2', 11);
+        await expect(pay(next.id)).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Enter the approving administrator’s PIN or authenticator code.',
+        });
+        vi.setSystemTime(new Date('2026-12-10T23:00:00.000Z'));
+        expect(await pay(next.id)).toMatchObject({
+          status: 'POSTED',
+          postedAt: new Date('2026-12-10T23:00:00.000Z'),
+        });
+      } finally {
+        vi.useRealTimers();
+        await inTenant(async (db) => {
+          await db.organization.update({
+            where: { id: organizationId },
+            data: { timezone: 'UTC' },
+          });
+          await db.pharmacyBranch.update({
+            where: { id: branchId },
+            data: { businessDayEndsAtHistory: [] },
+          });
+        });
+      }
+    });
     it('allows only small domestic expenses and petty cash under the daily limit to post immediately', async () => {
       const settings = { branchId, limitMinor: 100, pettyCashAllowanceMinor: 50 };
       await expect(api(financeEmployee).setSupplierPaymentLimit(settings)).rejects.toMatchObject({
@@ -1448,6 +1501,46 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
         )
       ).toMatchObject({
         metadata: { selfApproval: true, recordedBy: userId(owner), approverId: userId(owner) },
+      });
+    });
+    it('requires the recording administrator’s own PIN for an AP invoice and audits self-approval once', async () => {
+      const ap = callerFor(owner);
+      const invoice = await ap.record({
+        branchId,
+        createKey: id('admin-bill'),
+        reference: id('admin-bill'),
+        payeeName: id('admin-supplier'),
+        supplierInvoiceRef: id('admin-invoice'),
+        invoiceDate: day(-1),
+        dueDate: day(1),
+        amountMinor: 80,
+        currency: 'PKR',
+        description: 'Supplies',
+        evidenceReference: 'Slip',
+      });
+      const command = billPayment(invoice.id, 60, 'owner-ap');
+      for (const pin of [undefined, '1111'])
+        await expect(ap.pay({ ...command, pin })).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Enter the approving administrator’s PIN or authenticator code.',
+        });
+      const paid = await ap.pay({ ...command, pin: PIN });
+      expect((await ap.pay(command)).id).toBe(paid.id);
+      const approvals = await inTenant((db) =>
+        db.auditLog.findMany({
+          where: {
+            organizationId,
+            actorId: userId(owner),
+            action: 'pharmacyApInvoices.pay.approved',
+            metadata: { path: ['reference'], equals: command.reference },
+          },
+        })
+      );
+      expect(approvals).toHaveLength(1);
+      expect(approvals[0].metadata).toMatchObject({
+        selfApproval: true,
+        approverId: userId(owner),
+        recordedBy: userId(owner),
       });
     });
     it('accepts the enrolled administrator’s fresh authenticator without a staff PIN credential', async () => {
