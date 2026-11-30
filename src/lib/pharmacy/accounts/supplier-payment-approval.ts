@@ -14,7 +14,8 @@ export async function authorizeSupplierPayment(
   const business = await outflowPolicy(db, scope, payment);
   const payingOwn = payment.recordedBy === scope.actorId;
   const aboveLimit = business.aboveLimit;
-  if (!payingOwn && !aboveLimit) return;
+  const foreignCurrency = payment.currency !== business.currency.trim().toUpperCase();
+  if (!payingOwn && !aboveLimit && !foreignCurrency) return;
   const actor = await db.user.findFirst({
     where: { id: scope.actorId, organizationId: scope.organizationId, status: 'ACTIVE' },
     select: { id: true, role: true, status: true, department: true },
@@ -23,19 +24,20 @@ export async function authorizeSupplierPayment(
     actor?.role === 'ADMIN' &&
     (await can(subjectFromSession(actor), 'admin:access', undefined, { db }));
   if (payingOwn && !isAdministrator) throw new SupplierPaymentRefusal('RECORDED_BY_PAYER');
-  if (!payingOwn && isAdministrator) return;
-  const administrator = payingOwn
-    ? actor
-    : approval.approverEmail &&
-      (await db.user.findFirst({
-        where: {
-          organizationId: scope.organizationId,
-          email: { equals: approval.approverEmail, mode: 'insensitive' },
-          role: 'ADMIN',
-          status: 'ACTIVE',
-        },
-        select: { id: true, role: true, status: true, department: true },
-      }));
+  if (!payingOwn && isAdministrator && !foreignCurrency) return;
+  const administrator =
+    payingOwn || isAdministrator
+      ? actor
+      : approval.approverEmail &&
+        (await db.user.findFirst({
+          where: {
+            organizationId: scope.organizationId,
+            email: { equals: approval.approverEmail, mode: 'insensitive' },
+            role: 'ADMIN',
+            status: 'ACTIVE',
+          },
+          select: { id: true, role: true, status: true, department: true },
+        }));
   if (
     !administrator ||
     !(await can(subjectFromSession(administrator), 'admin:access', undefined, { db }))
@@ -49,7 +51,11 @@ export async function authorizeSupplierPayment(
     requestedById: scope.actorId,
     pin: approval.pin,
     action: payment.action,
-    policy: payingOwn ? 'SUPPLIER_PAYMENT_SELF_APPROVAL' : 'SUPPLIER_PAYMENT_LIMIT_APPROVAL',
+    policy: payingOwn
+      ? 'SUPPLIER_PAYMENT_SELF_APPROVAL'
+      : foreignCurrency
+        ? 'OUTFLOW_CURRENCY_APPROVAL'
+        : 'SUPPLIER_PAYMENT_LIMIT_APPROVAL',
     administratorApproval: true,
   });
   if ('blocked' in verified) throw new SupplierPaymentRefusal('APPROVAL_REQUIRED');
@@ -66,6 +72,9 @@ export async function authorizeSupplierPayment(
         branchId: scope.branchId,
         approverId: administrator.id,
         selfApproval,
+        currency: payment.currency,
+        foreignCurrency,
+        aboveLimit,
         limitMinor: business.limitMinor,
         recordedBy: payment.recordedBy,
         amountMinor: payment.amountMinor,

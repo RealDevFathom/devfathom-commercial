@@ -294,7 +294,7 @@ beforeAll(async () => {
       // DEV-961: these reversals are approved with fixed PINs, which apply while the owner has
       // the authenticator for approvals turned off.
       await client.query(
-        `INSERT INTO organizations (id,slug,"legalName","displayName",vertical,status,"deploymentMode","requireApprovalAuthenticator","createdAt","updatedAt") VALUES ($1,$2,'AP approver fixture','AP approver fixture','PHARMACY','ACTIVE','SHARED',false,now(),now())`,
+        `INSERT INTO organizations (id,slug,"legalName","displayName",vertical,status,currency,"deploymentMode","requireApprovalAuthenticator","createdAt","updatedAt") VALUES ($1,$2,'AP approver fixture','AP approver fixture','PHARMACY','ACTIVE','PKR','SHARED',false,now(),now())`,
         [org, slug]
       );
       await client.query(
@@ -1257,6 +1257,31 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
         pin: PIN,
       });
       expect((await ap.pay(above)).id).toBe(approved.id);
+    });
+
+    it('requires fresh administrator approval for a foreign-currency payment even with no limit', async () => {
+      await set(null);
+      const draft = await api(financeEmployee).post({
+        branchId,
+        kind: 'EXPENSE',
+        reference: id('fx'),
+        occurredAt: new Date(),
+        currency: 'USD',
+        amountMinor: 1,
+        idempotencyKey: id('fx'),
+      });
+      expect(draft.currency).toBe('USD');
+      await expect(pay(draft.id)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Enter the approving administrator’s PIN or authenticator code.',
+      });
+      const approver = api(owner);
+      await expect(
+        approver.postSupplierPaymentDraft({ branchId, draftId: draft.id })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(
+        (await approver.postSupplierPaymentDraft({ branchId, draftId: draft.id, pin: PIN })).status
+      ).toBe('POSTED');
     });
 
     it('combines an invoice and a direct outflow to the same normalized payee on the posting business day', async () => {

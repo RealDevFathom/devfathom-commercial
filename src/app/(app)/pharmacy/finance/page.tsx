@@ -189,6 +189,7 @@ export default async function PharmacyFinancePage({
           branchId,
           reference: field(data, 'reference'),
           kind,
+          currency: field(data, 'currency') as 'USD' | 'PKR',
           amountMinor: typedAmount(financeAmountMinor(field(data, 'amount'))),
           occurredAt: localNoon('occurredAt'),
           idempotencyKey: browserUuid(),
@@ -594,7 +595,8 @@ export default async function PharmacyFinancePage({
                 />
               </label>
               <p className="text-sm text-text-muted">
-                Leave empty for no limit. The amount is measured in the payment currency.
+                Leave empty for no daily limit. The limit applies to each payee in the reporting
+                currency. Other currencies always need administrator approval.
               </p>
               <Button disabled={!workspace.mayManageAccounts} type="submit">
                 Save approval limit
@@ -623,6 +625,16 @@ export default async function PharmacyFinancePage({
                     {label(kind)}
                   </option>
                 ))}
+              </StudioSelect>
+            </label>
+            <label className="text-sm text-text-body">
+              Currency
+              <StudioSelect
+                name="currency"
+                defaultValue={ctx.organization?.currency === 'USD' ? 'USD' : 'PKR'}
+              >
+                <option value="PKR">PKR</option>
+                <option value="USD">USD</option>
               </StudioSelect>
             </label>
             <label className="text-sm text-text-body">
@@ -804,7 +816,7 @@ export default async function PharmacyFinancePage({
                           <input type="hidden" name="branchId" value={branch.id} />
                           <input type="hidden" name="draftId" value={item.id} />
                           <label className="text-sm">
-                            Approving administrator’s email (above the limit)
+                            Approving administrator’s email (when required)
                             <Input name="approverEmail" type="email" autoComplete="off" />
                           </label>
                           <label className="text-sm">

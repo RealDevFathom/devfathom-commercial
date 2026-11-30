@@ -537,6 +537,7 @@ export const pharmacyFinanceRouter = router({
           'CHEQUE',
         ]),
         amountMinor: moneyMinor,
+        currency: z.enum(['PKR', 'USD']).optional(),
         occurredAt: at,
         idempotencyKey: id,
         counterpartyName: z.string().trim().max(160).optional(),
