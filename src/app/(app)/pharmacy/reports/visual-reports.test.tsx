@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 const read = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/trpc', () => ({ trpc: { pharmacyReports: { visualChart: { useQuery: read } } } }));
@@ -78,6 +78,32 @@ it('shows all ranked figures on request and explains a capped list', async () =>
       rankingTruncated
     />
   );
+  // Export from the collapsed and filtered view: the workbook still has every ranked medicine.
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Medicine 11' } });
+  const { Workbook } = await import('exceljs');
+  const capture = vi.fn((_blob: Blob) => 'blob:synthetic-file');
+  const original = URL.createObjectURL;
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  try {
+    URL.createObjectURL = capture;
+    fireEvent.click(screen.getByRole('button', { name: 'Export to Excel' }));
+    await waitFor(() => expect(click).toHaveBeenCalledOnce());
+    const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as ArrayBuffer);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsArrayBuffer(capture.mock.calls[0]![0]);
+    });
+    const book = new Workbook();
+    await book.xlsx.load(bytes);
+    const sheet = book.worksheets[0]!;
+    expect(sheet.getColumn(1).values.slice(4)).toEqual(rows.map((row) => row.label));
+    expect(sheet.getCell('A2').value).toEqual(expect.stringContaining('5,000'));
+  } finally {
+    URL.createObjectURL = original;
+    click.mockRestore();
+  }
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
   expect(screen.queryByRole('button', { name: 'Medicine 11' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /show all/i }));
   expect(screen.getByRole('button', { name: 'Medicine 11' })).toBeVisible();
