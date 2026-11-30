@@ -6,6 +6,14 @@ import { sendApplePassPush } from './apple-apns';
 import { cardDesignInput } from './design';
 import { issuePharmacyWalletCardPreview } from '../pharmacy/loyalty-wallet-pass';
 
+function paths(value: unknown, prefix = ''): string[] {
+  if (Array.isArray(value))
+    return [...new Set(value.flatMap((item) => paths(item, prefix + '[]')))].sort();
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value)
+    .flatMap(([key, child]) => [prefix + key, ...paths(child, prefix + key + '.')])
+    .sort();
+}
 const privateFields = {
   name: 'Synthetic Shopper',
   phone: '+923000000001',
@@ -60,6 +68,36 @@ it('keeps personal fields out of TEST JSON, signed Google objects, balance patch
   ).toBe(false);
   expect(test.apple).toHaveProperty('barcodes.0.message', card.alias);
   expect(test.google).toHaveProperty('loyaltyPoints.balance.int', -2);
+  expect(paths(test.apple)).toMatchInlineSnapshot(`
+    [
+      "backgroundColor",
+      "barcodes",
+      "barcodes.[]altText",
+      "barcodes.[]format",
+      "barcodes.[]message",
+      "barcodes.[]messageEncoding",
+      "description",
+      "foregroundColor",
+      "formatVersion",
+      "logoText",
+      "organizationName",
+      "passTypeIdentifier",
+      "serialNumber",
+      "storeCard",
+      "storeCard.auxiliaryFields",
+      "storeCard.auxiliaryFields.[]key",
+      "storeCard.auxiliaryFields.[]value",
+      "storeCard.headerFields",
+      "storeCard.headerFields.[]key",
+      "storeCard.headerFields.[]label",
+      "storeCard.headerFields.[]value",
+      "storeCard.primaryFields",
+      "storeCard.primaryFields.[]key",
+      "storeCard.primaryFields.[]label",
+      "storeCard.primaryFields.[]value",
+      "teamIdentifier",
+    ]
+  `);
   const google = testGoogle();
   const transport = vi.fn(async (url: string, req: RequestInit) => {
     if (url.includes('oauth2'))
@@ -73,6 +111,55 @@ it('keeps personal fields out of TEST JSON, signed Google objects, balance patch
     origin: 'https://wallet.example.test',
     transport,
   });
+  for (const mode of ['DEMO', 'LIVE'] as const) {
+    transport.mockClear();
+    const { files } = await buildWalletFiles({
+      card,
+      design,
+      runtime: { mode, google, demoPhones: [card.phone] },
+      phone: card.phone,
+      origin: 'https://wallet.example.test',
+      transport,
+    });
+    expect(files.appleArchive).toBeUndefined();
+    const schema = transport.mock.calls
+      .filter(([url, init]) => !url.includes('oauth2') && init.method === 'POST')
+      .map(([, init]) => paths(JSON.parse(init.body as string)));
+    expect(schema).toMatchInlineSnapshot(`
+     [
+       [
+         "hexBackgroundColor",
+         "id",
+         "issuerName",
+         "programLogo",
+         "programLogo.contentDescription",
+         "programLogo.contentDescription.defaultValue",
+         "programLogo.contentDescription.defaultValue.language",
+         "programLogo.contentDescription.defaultValue.value",
+         "programLogo.sourceUri",
+         "programLogo.sourceUri.uri",
+         "programName",
+         "reviewStatus",
+         "textModulesData",
+         "textModulesData.[]body",
+         "textModulesData.[]id",
+       ],
+       [
+         "barcode",
+         "barcode.alternateText",
+         "barcode.type",
+         "barcode.value",
+         "classId",
+         "id",
+         "loyaltyPoints",
+         "loyaltyPoints.balance",
+         "loyaltyPoints.balance.int",
+         "loyaltyPoints.label",
+         "state",
+       ],
+     ]
+   `);
+  }
   const jwt = live.files.googleUrl!.split('/').at(-1)!;
   const claims = JSON.parse(Buffer.from(jwt.split('.')[1]!, 'base64url').toString());
   const object = claims.payload.loyaltyObjects[0];

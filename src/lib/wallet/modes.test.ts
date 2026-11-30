@@ -133,6 +133,54 @@ it('adds a signed Apple archive in LIVE using temporary synthetic issuer materia
   expect(files.mode).toBe('LIVE');
   expect(appleHash).toMatch(/^[0-9a-f]{64}$/);
   const archive = Buffer.from(files.appleArchive!, 'base64');
+  let cursor = 0,
+    pass;
+  while (archive.readUInt32LE(cursor) === 0x04034b50) {
+    const start = cursor + 30,
+      len = archive.readUInt16LE(cursor + 26),
+      body = start + len + archive.readUInt16LE(cursor + 28),
+      end = body + archive.readUInt32LE(cursor + 18);
+    if (archive.toString('utf8', start, start + len) === 'pass.json')
+      pass = JSON.parse(archive.toString('utf8', body, end));
+    cursor = end;
+  }
+  expect(pass).toBeDefined();
+  function keys(value: unknown, prefix = ''): string[] {
+    if (Array.isArray(value))
+      return [...new Set(value.flatMap((item) => keys(item, prefix + '[]')))].sort();
+    if (!value || typeof value !== 'object') return [];
+    return Object.entries(value)
+      .flatMap(([key, child]) => [prefix + key, ...keys(child, prefix + key + '.')])
+      .sort();
+  }
+  expect(keys(pass)).toMatchInlineSnapshot(`
+    [
+      "authenticationToken",
+      "backgroundColor",
+      "barcodes",
+      "barcodes.[]altText",
+      "barcodes.[]format",
+      "barcodes.[]message",
+      "barcodes.[]messageEncoding",
+      "description",
+      "foregroundColor",
+      "formatVersion",
+      "logoText",
+      "organizationName",
+      "passTypeIdentifier",
+      "serialNumber",
+      "storeCard",
+      "storeCard.auxiliaryFields",
+      "storeCard.auxiliaryFields.[]key",
+      "storeCard.auxiliaryFields.[]value",
+      "storeCard.primaryFields",
+      "storeCard.primaryFields.[]key",
+      "storeCard.primaryFields.[]label",
+      "storeCard.primaryFields.[]value",
+      "teamIdentifier",
+      "webServiceURL",
+    ]
+  `);
   expect(archive.subarray(0, 2).toString()).toBe('PK');
   expect(archive.includes(Buffer.from('signature'))).toBe(true);
   expect(archive.includes(Buffer.from(key))).toBe(false);
