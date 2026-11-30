@@ -5,7 +5,12 @@ import { decryptSecret } from '@/lib/secret-crypto';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { pharmacyCalendarDay } from '../business-day';
 import { localDateTime, shiftDay } from '../marketing-dates';
-import { WahaDeferredClaimLost, WahaHold, type WahaHoldReason } from './waha-hold';
+import {
+  WAHA_RECEIPT_MAX_WAIT_MS,
+  WahaDeferredClaimLost,
+  WahaHold,
+  type WahaHoldReason,
+} from './waha-hold';
 import { workspaceTimezone } from '@/lib/timezone';
 import { isTenantLifecycleAccessible } from '@/lib/tenancy/host';
 import { readTenantMedicineNames } from '../medicine-names';
@@ -77,11 +82,14 @@ async function reserveAndSend(
     await db.$queryRaw`SELECT "organizationId" FROM pharmacy_waha_sessions WHERE "organizationId"=${organizationId} FOR NO KEY UPDATE`;
     const session = await readWahaSession(db, organizationId);
     if (deferred) {
-      const [claim] = await db.$queryRaw<{ valid: boolean }[]>`SELECT EXISTS(
-        SELECT 1 FROM pharmacy_waha_attempts WHERE "organizationId"=${organizationId}
-          AND "deferredLogId"=${deferred.logId} AND "deferredLease"=${deferred.token}::uuid
-          AND "deferredLeaseUntil">now()) AS valid`;
-      if (!claim.valid) throw new WahaDeferredClaimLost();
+      const [claim] = await db.$queryRaw<{ createdAt: Date }[]>`SELECT log."createdAt"
+        FROM pharmacy_message_logs log JOIN pharmacy_waha_attempts a ON a."deferredLogId"=log.id
+        WHERE log.id=${deferred.logId} AND log."organizationId"=${organizationId}
+          AND a."organizationId"=${organizationId} AND a."deferredLease"=${deferred.token}::uuid
+          AND a."deferredLeaseUntil">now()`;
+      if (!claim) throw new WahaDeferredClaimLost();
+      if (purpose === 'receiptLink' && +claim.createdAt + WAHA_RECEIPT_MAX_WAIT_MS <= +now)
+        throw new WhatsAppProviderError('WAHA_RECEIPT_EXPIRED');
     }
     const canDefer = ['refillReminder', 'khataReminder', 'backInStock', 'receiptLink'].includes(
       purpose
@@ -134,7 +142,8 @@ async function reserveAndSend(
 
     const timeZone = workspaceTimezone(org.timezone);
     const localHour = reminderLocalHour(now, timeZone);
-    if (isUtilityReminderQuietHour(localHour)) {
+    const customerRequested = purpose === 'receiptLink' || purpose === 'portalSignInCode';
+    if (!customerRequested && isUtilityReminderQuietHour(localHour)) {
       const day = pharmacyCalendarDay(timeZone, now);
       const nextDay = localHour >= 22 ? shiftDay(day, 1) : day;
       hold('WAHA_QUIET_HOURS', +localDateTime(nextDay + 'T09:00', timeZone));

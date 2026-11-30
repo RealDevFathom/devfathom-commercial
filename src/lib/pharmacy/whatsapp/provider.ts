@@ -91,6 +91,7 @@ export class WhatsAppProviderError extends Error {
       | 'SEND_FAILED'
       | 'WAHA_POLICY'
       | 'WAHA_DISCONNECTED'
+      | 'WAHA_RECEIPT_EXPIRED'
       | 'NOT_ON_WHATSAPP',
     detail?: string,
     readonly definitive = reason !== 'SEND_FAILED'

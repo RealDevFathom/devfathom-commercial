@@ -17,7 +17,13 @@ async function readNotice() {
       return null;
     // Staff receive a business-level delivery notice. Credentials and recipient details stay private.
     const [result] = await ctx.db.$queryRaw<{ outcome: string | null }[]>`
-    SELECT CASE WHEN s."restrictionCode" IS NOT NULL THEN 'RESTRICTED'
+    SELECT CASE WHEN EXISTS (
+      SELECT 1 FROM pharmacy_message_logs log WHERE log."organizationId"=s."organizationId"
+        AND log.kind='RECEIPT_LINK' AND log."createdAt">now()-interval '1 day'
+        AND (log.error='WAHA_RECEIPT_EXPIRED' OR
+             (log.status='DEFERRED' AND log."createdAt"<=now()-interval '10 minutes'))
+      ) THEN 'WAHA_RECEIPT_EXPIRED'
+      WHEN s."restrictionCode" IS NOT NULL THEN 'RESTRICTED'
       WHEN s.status IN ('STOPPED','FAILED','DISCONNECTED') THEN 'DISCONNECTED'
       WHEN s."perDay"=0 THEN 'OWNER_PAUSED'
       ELSE (SELECT a.outcome FROM pharmacy_waha_attempts a

@@ -431,8 +431,8 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
       expect(lifecycle).toBe(0);
     }
   );
-  it('requires consent, the local sending window and separate portal approval before dispatch', async () => {
-    const { org, customer, zone } = await fixture(),
+  it('requires consent and separate portal approval, and paces portal codes during quiet hours', async () => {
+    const { org, customer } = await fixture(),
       before = attempts;
     const config = bindWhatsAppTenant(
       readWhatsAppConfig({
@@ -462,13 +462,53 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
         data: { timezone: off === 0 ? 'UTC' : 'Etc/GMT' + (off > 0 ? '-' : '+') + Math.abs(off) },
       });
     });
+    await expect(send(input)).resolves.toMatchObject({ acceptedByProvider: true });
     await expect(send(input)).rejects.toMatchObject({ reason: 'WAHA_POLICY' });
+    expect(attempts - before).toBe(1);
+  });
+  it('sends a requested receipt during quiet hours but stops waiting after ten minutes', async () => {
+    const { org, customer } = await fixture();
+    const time = new Date();
+    const hour = time.getUTCHours();
+    const offset = hour > 12 ? 24 - hour : -hour;
+    const zone = offset === 0 ? 'UTC' : 'Etc/GMT' + (offset > 0 ? '-' : '+') + Math.abs(offset);
     await withTenantDb(org, (db) =>
       db.organization.update({ where: { id: org }, data: { timezone: zone } })
     );
-    await expect(send(input)).resolves.toMatchObject({ acceptedByProvider: true });
+    const receipt = async () => {
+      const entry: MessageLogEntry = {
+        organizationId: org,
+        customerId: customer,
+        kind: 'RECEIPT_LINK',
+        dedupeKey: randomUUID(),
+      };
+      const id = (await claimMessageLog({ ...entry, direction: 'OUTBOUND', status: 'PENDING' }))!;
+      const outcome = await sendClaimedMessage(entry, id, () =>
+        guardedWahaSend(org, phone, 'receiptLink', { text: 'Synthetic receipt' }, time)
+      );
+      return { id, outcome };
+    };
+    const before = attempts;
+    expect((await receipt()).outcome).toBe('SENT');
+    const queued = await receipt();
+    expect(queued.outcome).toBe('DEFERRED');
+    await withTenantDb(
+      org,
+      (db) =>
+        db.$executeRaw`UPDATE pharmacy_waha_sessions SET status='STOPPED' WHERE "organizationId"=${org}`
+    );
+    await drainWahaDeferred(org, ['RECEIPT_LINK'], 10, new Date(+time + 11 * 60_000));
+    const log = await withTenantDb(org, (db) =>
+      db.pharmacyMessageLog.findUniqueOrThrow({ where: { id: queued.id } })
+    );
+    expect(log).toMatchObject({
+      status: 'FAILED',
+      error: 'WAHA_RECEIPT_EXPIRED',
+      earliestSendAt: null,
+    });
     expect(attempts - before).toBe(1);
   });
+
   it('keeps an authenticated restriction even when a newer session status arrived first', async () => {
     const { org, row } = await fixture();
     const timestamp = Date.now();

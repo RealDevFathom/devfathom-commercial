@@ -5,7 +5,7 @@ import { decryptSecret, encryptSecret } from '@/lib/secret-crypto';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import { normalizeWhatsAppNumber } from './messages';
-import type { WahaHold } from './waha-hold';
+import { WAHA_RECEIPT_MAX_WAIT_MS, type WahaHold } from './waha-hold';
 import { sendClaimedMessage, type MessageLogKind } from './message-log';
 import { guardedWahaSend } from './waha-policy';
 import { readWhatsAppConfig, WhatsAppProviderError } from './provider';
@@ -26,6 +26,19 @@ export async function saveWahaHold(
   hold: WahaHold
 ) {
   const { to, purpose, content } = hold.delivery;
+  if (purpose === 'receiptLink') {
+    const log = await db.pharmacyMessageLog.findUniqueOrThrow({
+      where: { id: logId },
+      select: { createdAt: true },
+    });
+    if (+hold.earliestSendAt >= +log.createdAt + WAHA_RECEIPT_MAX_WAIT_MS) {
+      await db.pharmacyMessageLog.update({
+        where: { id: logId },
+        data: { status: 'FAILED', error: 'WAHA_RECEIPT_EXPIRED', earliestSendAt: null },
+      });
+      return 'FAILED' as const;
+    }
+  }
   const sealed = encryptSecret(
     JSON.stringify({
       to,
@@ -45,15 +58,41 @@ export async function saveWahaHold(
     where: { id: logId },
     data: { status: 'DEFERRED', error: hold.holdReason, earliestSendAt: hold.earliestSendAt },
   });
+  return 'DEFERRED' as const;
+}
+
+async function expireDeferredReceipts(organizationId: string, now: Date) {
+  const cutoff = new Date(+now - WAHA_RECEIPT_MAX_WAIT_MS);
+  return withTenantDb(
+    organizationId,
+    (db) => db.$executeRaw`
+    WITH expired AS (
+      UPDATE pharmacy_message_logs log
+      SET status='FAILED', error='WAHA_RECEIPT_EXPIRED', "earliestSendAt"=NULL, "updatedAt"=now()
+      FROM pharmacy_waha_attempts a
+      WHERE log."organizationId"=${organizationId} AND log.status='DEFERRED' AND log.kind='RECEIPT_LINK'
+        AND log."createdAt"<=${cutoff}
+        AND a."organizationId"=log."organizationId" AND a."deferredLogId"=log.id
+        AND (a."deferredLeaseUntil" IS NULL OR a."deferredLeaseUntil"<=now())
+      RETURNING log.id
+    )
+    DELETE FROM pharmacy_waha_attempts a USING expired
+    WHERE a."organizationId"=${organizationId} AND a."deferredLogId"=expired.id`
+  );
 }
 
 export async function drainWahaDeferred(
   organizationId: string,
   kinds: DeferredKind[],
   limit: number,
-  now = new Date()
+  now = new Date(),
+  connected = true
 ) {
-  const summary = { scanned: 0, sent: 0, held: 0, unknown: 0, failed: 0 };
+  const expired = kinds.includes('RECEIPT_LINK')
+    ? await expireDeferredReceipts(organizationId, now)
+    : 0;
+  const summary = { scanned: 0, sent: 0, held: 0, unknown: 0, failed: expired };
+  if (!connected) return summary;
   for (let index = 0; index < limit; index++) {
     const token = randomUUID();
     const row = await withTenantDb(organizationId, async (db) => {
@@ -158,9 +197,12 @@ export async function drainWahaDeferred(
 
 export async function runDeferredSenderJob(kinds: DeferredKind[], limit: number) {
   if (readWhatsAppConfig().provider !== 'waha') return null;
-  return runSenderJob(limit, ({ limit: batch, config }) =>
-    config?.organizationId
-      ? drainWahaDeferred(config.organizationId, kinds, batch)
-      : Promise.resolve({ scanned: 0, sent: 0, held: 0, unknown: 0, failed: 0 })
+  return runSenderJob(
+    limit,
+    ({ limit: batch, config, connected }) =>
+      config?.organizationId
+        ? drainWahaDeferred(config.organizationId, kinds, batch, new Date(), connected)
+        : Promise.resolve({ scanned: 0, sent: 0, held: 0, unknown: 0, failed: 0 }),
+    { visitDisconnected: kinds.includes('RECEIPT_LINK') }
   );
 }

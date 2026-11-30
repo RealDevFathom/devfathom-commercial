@@ -2,6 +2,8 @@ import 'server-only';
 import { WhatsAppProviderError } from './provider';
 import type { WahaContent } from './waha-client';
 
+export const WAHA_RECEIPT_MAX_WAIT_MS = 10 * 60_000;
+
 export type WahaHoldReason =
   | 'WAHA_QUIET_HOURS'
   | 'WAHA_MINUTE_CAP'

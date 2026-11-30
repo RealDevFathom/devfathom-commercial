@@ -28,7 +28,12 @@ function addSummary(total: Summary, part: Summary) {
 // Discover organizations only. Session credentials are always read inside an individual tenant scope.
 export async function runSenderJob(
   limit: number,
-  job: (options: { limit: number; config?: WhatsAppConfig }) => Promise<Summary>
+  job: (options: {
+    limit: number;
+    config?: WhatsAppConfig;
+    connected?: boolean;
+  }) => Promise<Summary>,
+  options: { visitDisconnected?: boolean } = {}
 ) {
   const config = readWhatsAppConfig();
   if (config.provider !== 'waha') return job({ limit });
@@ -46,8 +51,9 @@ export async function runSenderJob(
     );
     for (const { id } of page) {
       const tenantConfig = bindWhatsAppTenant(config, id);
-      if (!(await isWhatsAppSenderConnected(tenantConfig))) continue;
-      const part = await job({ limit: remaining, config: tenantConfig });
+      const connected = await isWhatsAppSenderConnected(tenantConfig);
+      if (!connected && !options.visitDisconnected) continue;
+      const part = await job({ limit: remaining, config: tenantConfig, connected });
       remaining -= part.scanned;
       if (total) addSummary(total, part);
       else total = part;
