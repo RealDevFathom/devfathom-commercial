@@ -1275,6 +1275,56 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
       expect((await ap.pay(above)).id).toBe(approved.id);
     });
 
+    it('serializes concurrent postings for one supplier across admitted branches and directory name changes', async () => {
+      await set(100);
+      const supplier = await inTenant((db) =>
+        db.pharmacySupplier.create({ data: { organizationId, name: id('supplier-first') } })
+      );
+      const createAt = (maker: Candidate, branch: string, name: string, key: string) =>
+        api(maker).post({
+          branchId: branch,
+          kind: 'VOUCHER',
+          reference: id(key),
+          idempotencyKey: id(key),
+          counterpartyName: name,
+          amountMinor: 51,
+          occurredAt: new Date(),
+        });
+      const first = await createAt(financeEmployee, branchId, supplier.name, 'parallel-first');
+      const renamed = await inTenant((db) =>
+        db.pharmacySupplier.update({
+          where: { id: supplier.id },
+          data: { name: id('supplier-second') },
+        })
+      );
+      const second = await createAt(
+        employeeJobMaker,
+        employeeJobBranch,
+        renamed.name,
+        'parallel-second'
+      );
+      expect([first.outflowSupplierId, second.outflowSupplierId]).toEqual([
+        supplier.id,
+        supplier.id,
+      ]);
+      const results = await Promise.allSettled([
+        pay(first.id),
+        api(employeeJobPayer).postSupplierPaymentDraft({
+          branchId: employeeJobBranch,
+          draftId: second.id,
+        }),
+      ]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(results.filter((r) => r.status === 'rejected')).toEqual([
+        {
+          status: 'rejected',
+          reason: expect.objectContaining({
+            code: 'FORBIDDEN',
+            message: 'Enter the approving administrator’s PIN or authenticator code.',
+          }),
+        },
+      ]);
+    });
     it('allows only small domestic expenses and petty cash under the daily limit to post immediately', async () => {
       const settings = { branchId, limitMinor: 100, pettyCashAllowanceMinor: 50 };
       await expect(api(financeEmployee).setSupplierPaymentLimit(settings)).rejects.toMatchObject({
