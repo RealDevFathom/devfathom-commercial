@@ -220,7 +220,7 @@ export async function manageWaha(ctx: TRPCContext, input: WahaCommand): Promise<
           WHERE "organizationId"=${org.id}`;
       return readWahaSession(db, org.id);
     });
-    const view = saved
+    const view: WahaView = saved
       ? {
           access: true,
           configured: true,
