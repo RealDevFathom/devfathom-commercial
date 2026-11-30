@@ -330,7 +330,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyFinance.post': {
-    gate: `${bookkeepingGate} + finance:manage`,
+    gate: `${bookkeepingGate} + finance:manage + outflows saved as drafts except domestic expenses within both the petty-cash allowance and daily payee limit`,
     lines: ['read-finance-accounts/view-accounts', 'manage-finance-accounts/manage-transactions'],
   },
   'pharmacyFinance.cancelOutflowDraft': {

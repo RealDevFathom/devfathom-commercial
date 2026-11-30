@@ -63,7 +63,7 @@ export async function authorizeSupplierPayment(
     requestedById: scope.actorId,
     pin: approval.pin,
     action: payment.action,
-    policy: payingOwn
+    policy: selfApproval
       ? 'SUPPLIER_PAYMENT_SELF_APPROVAL'
       : foreignCurrency
         ? 'OUTFLOW_CURRENCY_APPROVAL'
