@@ -117,21 +117,25 @@ export async function readOwnerTrading(
     return db.$transaction(
       async (tx) => {
         const ledger = tx as ScopedDb;
-        const branchPeriods = wholeBusiness
+        const otherPeriods = wholeBusiness
           ? dashboardPeriods(
               await ledger.pharmacyBranch.findMany({
-                where: { organizationId },
+                where: { organizationId, id: { notIn: periods.map((p) => p.id) } },
                 select: { id: true, name: true, businessDayEndsAtHistory: true },
               }),
               wholeBusiness.timeZone,
               at
             )
-          : periods;
+          : [];
         const windows: {
           branchId: string | null;
           today: string;
           clock: DashboardPeriod['clock'];
-        }[] = branchPeriods.map((p) => ({ branchId: p.id, today: p.today, clock: p.clock }));
+        }[] = [...periods, ...otherPeriods].map((p) => ({
+          branchId: p.id,
+          today: p.today,
+          clock: p.clock,
+        }));
         if (wholeBusiness) {
           // A posting with no branch belongs to the organization's civil business date.
           const clock = { timeZone: wholeBusiness.timeZone, dayEnd: undefined };

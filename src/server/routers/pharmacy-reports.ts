@@ -1088,6 +1088,11 @@ export const pharmacyReportsRouter = router({
       const selected = input.branchId
         ? scope.branches.filter((b) => b.id === input.branchId)
         : scope.branches;
+      if (input.section === 'approvals' && input.branchId && !selected.length)
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Branch is outside your dashboard scope.',
+        });
       if (!selected.length) return [];
       const now = new Date(),
         periods = dashboardPeriods(selected, ctx.organization?.timezone, now);
