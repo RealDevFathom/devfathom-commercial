@@ -23,7 +23,7 @@ describe('clinical and SOP admission with independent capability checks', () => 
           findFirst: vi.fn().mockResolvedValue(full ? null : { branchId: 'north' }),
         },
       } as unknown as ScopedDb;
-      const user = { id: 'member', role: 'EMPLOYEE', status: 'ACTIVE' };
+      const user = { id: 'member', role: 'ADMIN', status: 'ACTIVE' };
       expect(await clinicalBranchAssignmentDenial(db, user, 'tenant', 'north')).toBeNull();
       expect(
         await pharmacySopEvidenceReadDecision(db, {

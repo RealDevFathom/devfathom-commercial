@@ -58,8 +58,8 @@ function fixture(
   };
 }
 describe('OTC return verification queue', () => {
-  it('admits a clinical-only member to return verification with the dispensing capability', async () => {
-    const f = fixture();
+  it('admits a clinical-only administrator to return verification with the dispensing capability', async () => {
+    const f = fixture(true, ['pharmacy:dispense'], { role: 'ADMIN' });
     f.db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
     f.db.pharmacyClinicalBranchAssignment.findFirst.mockResolvedValue({ branchId: 'b' });
     await expect(f.caller.returnVerificationQueue({ branchId: 'b' })).resolves.toHaveLength(2);
@@ -69,7 +69,7 @@ describe('OTC return verification queue', () => {
         userId: 'u',
         branchId: 'b',
         active: true,
-        user: { organizationId: 'org', status: 'ACTIVE' },
+        user: { organizationId: 'org', status: 'ACTIVE', role: 'ADMIN' },
         branch: { organizationId: 'org', active: true },
       },
       select: { branchId: true },

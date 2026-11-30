@@ -102,7 +102,19 @@ function callerFor(
       findFirst: async () => ({ id: 'branch-1' }),
     },
     // DEV-607: addLine admits only an active member assigned to the branch.
-    pharmacyBranchAssignment: { findMany: async () => [{ branchId: 'branch-1' }] },
+    pharmacyBranchAssignment: {
+      findMany: async () => [{ branchId: 'branch-1' }],
+      findFirst: async ({
+        where,
+      }: {
+        where: { branchId: string; userId: string; organizationId: string };
+      }) =>
+        where.branchId === 'branch-1' &&
+        where.userId === 'cashier-1' &&
+        where.organizationId === 'org-1'
+          ? { branchId: where.branchId }
+          : null,
+    },
     branchRegulatoryProfile: {
       findFirst: async () => ({
         branchId: 'branch-1',

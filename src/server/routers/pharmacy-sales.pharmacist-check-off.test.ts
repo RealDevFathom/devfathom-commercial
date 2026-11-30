@@ -65,7 +65,19 @@ function cashierCaller(stored: Stored) {
       findMany: async () => [{ id: 'branch-1' }],
       findFirst: async () => ({ id: 'branch-1' }),
     },
-    pharmacyBranchAssignment: { findMany: async () => [{ branchId: 'branch-1' }] },
+    pharmacyBranchAssignment: {
+      findMany: async () => [{ branchId: 'branch-1' }],
+      findFirst: async ({
+        where,
+      }: {
+        where: { branchId: string; userId: string; organizationId: string };
+      }) =>
+        where.branchId === 'branch-1' &&
+        where.userId === 'cashier-1' &&
+        where.organizationId === 'org-1'
+          ? { branchId: where.branchId }
+          : null,
+    },
     medicine: {
       findFirst: async () => ({ id: 'medicine-1', controlled: true, manufacturer: 'Maker' }),
     },
