@@ -155,6 +155,9 @@ function PositionPanels({ branchId, financial }: Pick<Props, 'branchId' | 'finan
                 <span className="float-right font-mono tabular-nums">
                   {queues.reduce((sum, q) => sum + (q.value ?? 0), 0)}
                 </span>
+                <small className="block font-normal text-text-muted">
+                  Not included: returns waiting to be checked and unidentified returns.
+                </small>
               </summary>
               <ul className="divide-y divide-border-subtle pl-3">
                 {queues.map((q) => (

@@ -175,6 +175,9 @@ describe('PharmacyDashboardContent states', () => {
     render(<PharmacyDashboardContent role="ADMIN" />);
     const summary = screen.getByText('Approvals waiting').closest('summary')!;
     expect(summary).toHaveTextContent('Approvals waiting7');
+    expect(summary).toHaveTextContent(
+      'Not included: returns waiting to be checked and unidentified returns.'
+    );
     summary.click();
     expect(screen.getByRole('link', { name: /Purchase orders/ })).toHaveAttribute(
       'href',
