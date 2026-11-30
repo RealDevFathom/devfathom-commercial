@@ -3,6 +3,7 @@ import { browserUuid } from '@/lib/browser-uuid';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import { Suspense } from 'react';
 
 import { BranchAssignmentRequired } from '@/components/pharmacy/inventory/branch-assignment-required';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -37,7 +38,9 @@ import { writeOffWitnessOptions } from '@/lib/pharmacy/write-off-witness';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import {
   admittedInventoryBranchIds,
+  canViewInventoryBusinessTotal,
   pharmacyInventoryRouter,
+  readInventoryValuationAccess,
 } from '@/server/routers/pharmacy-inventory';
 import { renderStockComposition } from '@/lib/pharmacy/counter';
 import { createTRPCContext } from '@/server/trpc';
@@ -45,7 +48,7 @@ import { createTRPCContext } from '@/server/trpc';
 import { BATCH_NOT_RECORDED, batchNumberLabel, batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
 
 import { BreakPackForm } from './break-pack-form';
-import { StockValueSummary } from './stock-value-summary';
+import { StockValueSummarySkeleton, StreamedStockValueSummary } from './stock-value-summary';
 
 export const metadata: Metadata = { title: 'Pharmacy inventory' };
 
@@ -269,6 +272,10 @@ export default async function PharmacyInventoryPage({
     typeof query.missingCost === 'string' && /^[1-9][0-9]{0,5}$/.test(query.missingCost)
       ? Number(query.missingCost)
       : undefined;
+  // The summary has its own streaming boundary. Do not await its ledger reads here.
+  const valuation = caller
+    .stockValuation({ branchId: branch.id, allBranches: query.branch === 'all', missingPage })
+    .catch(() => null);
   const [
     organizationLocations,
     lots,
@@ -278,7 +285,8 @@ export default async function PharmacyInventoryPage({
     signals,
     writeOffWitnesses,
     temperatureLogs,
-    valuation,
+    canSeeBusinessTotal,
+    valuationAccess,
   ] = await Promise.all([
     ctx.db.pharmacyStockLocation.findMany({
       where: { organizationId, active: true },
@@ -376,14 +384,10 @@ export default async function PharmacyInventoryPage({
       take: 20,
       include: { location: { select: { name: true } } },
     }),
-    caller
-      .stockValuation({
-        branchId: branch.id,
-        allBranches: query.branch === 'all',
-        missingPage,
-      })
-      .catch(() => null),
+    canViewInventoryBusinessTotal(ctx),
+    readInventoryValuationAccess(ctx),
   ]);
+  const allBranches = canSeeBusinessTotal && query.branch === 'all';
   const branchNames = new Map(branches.map((item) => [item.id, item.name]));
   const locations = organizationLocations.filter((item) => item.branchId === branch.id);
   const destinationLocations = organizationLocations.filter((item) => item.branchId !== branch.id);
@@ -656,10 +660,10 @@ export default async function PharmacyInventoryPage({
             Branch
             <StudioSelect
               className="mt-1 min-h-11 w-full rounded-control"
-              defaultValue={valuation?.businessTotal ? 'all' : branch.id}
+              defaultValue={allBranches ? 'all' : branch.id}
               name="branch"
             >
-              {valuation?.canSeeBusinessTotal ? <option value="all">All branches</option> : null}
+              {canSeeBusinessTotal ? <option value="all">All branches</option> : null}
               {workingBranches.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.name}
@@ -673,8 +677,19 @@ export default async function PharmacyInventoryPage({
           </Button>
         </form>
       </SectionCard>
-      <StockValueSummary result={valuation} branch={branch} missingPage={missingPage} />
-      {valuation?.businessTotal ? (
+      <Suspense
+        key={`${branch.id}:${allBranches}:${missingPage ?? ''}`}
+        fallback={
+          <StockValueSummarySkeleton
+            branchName={branch.name}
+            businessTotal={allBranches}
+            {...valuationAccess}
+          />
+        }
+      >
+        <StreamedStockValueSummary result={valuation} branch={branch} missingPage={missingPage} />
+      </Suspense>
+      {allBranches ? (
         <p className="text-sm text-text-muted">
           The stock tasks below are for {branch.name}. Choose a branch above to work with its stock.
         </p>

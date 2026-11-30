@@ -1,8 +1,10 @@
 import Link from 'next/link';
+import { use } from 'react';
 
 import { buttonVariants } from '@/components/ui/button';
 import { SectionCard } from '@/components/ui/section-card';
 import { Stat } from '@/components/ui/stat';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   Table,
   TableBody,
@@ -111,6 +113,145 @@ function CostBreakdown({
   );
 }
 
+const expiryNote =
+  'The expiry amounts overlap. Stock without an expiry date is not included in them.';
+
+function PendingFigure() {
+  return (
+    <div className="flex h-[1lh] items-center">
+      <Skeleton className="h-5 w-28 max-w-full motion-reduce:animate-none" />
+    </div>
+  );
+}
+
+function StockValueFigures({
+  branchName,
+  businessTotal,
+  canSeeMoney,
+  showBreakdown,
+  loading = false,
+  productCount = 0,
+  money,
+}: {
+  branchName: string;
+  businessTotal: boolean;
+  canSeeMoney: boolean;
+  showBreakdown: boolean;
+  loading?: boolean;
+  productCount?: number;
+  money?: Valuation['money'];
+}) {
+  // Loading uses the same stat grid, line boxes, and explanatory copy as the loaded card.
+  const cost = (minor: bigint | null | undefined) =>
+    loading ? <PendingFigure /> : amount(minor ?? null, money?.costCurrency ?? null);
+  return (
+    <>
+      <p className="mb-4 text-sm text-text-muted">
+        {businessTotal ? 'All branches you can access' : branchName}
+        {canSeeMoney ? ' · Current stock, including stock held or in transit' : null}
+      </p>
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <Stat
+          label="Products in stock"
+          value={loading ? <PendingFigure /> : productCount.toLocaleString('en-PK')}
+          valueClassName={valueClasses}
+        />
+        {canSeeMoney ? (
+          <>
+            <Stat
+              label="Value at cost"
+              value={cost(money?.costMinor)}
+              valueClassName={valueClasses}
+              sub={`Cost recorded and reflected in Finance for ${(money?.coveredProductCount ?? 0).toLocaleString('en-PK')} products`}
+            />
+            <Stat
+              label="Value at selling price"
+              value={
+                loading ? (
+                  <PendingFigure />
+                ) : (
+                  amount(money?.sellingMinor ?? null, money?.sellingCurrency ?? null)
+                )
+              }
+              valueClassName={valueClasses}
+              sub="Before discounts, using prices recorded on the packs. Includes stock that cannot be sold."
+            />
+          </>
+        ) : null}
+      </div>
+      {showBreakdown ? (
+        <div className="mt-5 grid gap-4 border-t border-border-subtle pt-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+          {VALUATION_EXPIRY_DAYS.map((days, index) => (
+            <Stat
+              key={days}
+              label={`Expires within ${days} days`}
+              value={cost(money?.expiringMinor[index])}
+              valueClassName={valueClasses}
+              sub="At cost, not yet expired"
+            />
+          ))}
+          <Stat
+            label="Expired stock"
+            value={cost(money?.expiredMinor)}
+            valueClassName={valueClasses}
+            sub="At cost"
+          />
+          <Stat
+            label="Held or in transit"
+            value={cost(money?.heldMinor)}
+            valueClassName={valueClasses}
+            sub="At cost, including stock set aside, damaged, recalled, or not yet received into stock"
+          />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+export function StockValueSummarySkeleton({
+  branchName,
+  businessTotal,
+  canSeeMoney,
+  canOpenFinanceReport,
+}: {
+  branchName: string;
+  businessTotal: boolean;
+  canSeeMoney: boolean;
+  canOpenFinanceReport: boolean;
+}) {
+  return (
+    <div role="status" aria-label="Loading stock summary" aria-busy="true">
+      <span className="sr-only">Loading stock summary</span>
+      <SectionCard title={canSeeMoney ? 'Stock value' : 'Stock summary'} aria-hidden="true">
+        <StockValueFigures
+          branchName={branchName}
+          businessTotal={businessTotal}
+          canSeeMoney={canSeeMoney}
+          showBreakdown={canSeeMoney}
+          loading
+        />
+        {canSeeMoney ? (
+          <div className="mt-4 space-y-2 text-sm text-text-body">
+            <p>{expiryNote}</p>
+            {canOpenFinanceReport ? (
+              <Skeleton className="h-11 w-48 max-w-full motion-reduce:animate-none" />
+            ) : null}
+          </div>
+        ) : null}
+      </SectionCard>
+    </div>
+  );
+}
+
+export function StreamedStockValueSummary({
+  result,
+  ...props
+}: Omit<Parameters<typeof StockValueSummary>[0], 'result'> & {
+  result: Promise<Valuation | null>;
+}) {
+  return <StockValueSummary result={use(result)} {...props} />;
+}
+
 export function StockValueSummary({
   result,
   branch,
@@ -150,60 +291,16 @@ export function StockValueSummary({
   return (
     <>
       <SectionCard title={money ? 'Stock value' : 'Stock summary'} id="stock-value">
-        <p className="mb-4 text-sm text-text-muted">
-          {businessTotal ? 'All branches you can access' : branch.name}
-          {money ? ' · Current stock, including stock held or in transit' : null}
-        </p>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <Stat
-            label="Products in stock"
-            value={productCount.toLocaleString('en-PK')}
-            valueClassName={valueClasses}
-          />
-          {money ? (
-            <>
-              <Stat
-                label="Value at cost"
-                value={amount(money.costMinor, currency)}
-                valueClassName={valueClasses}
-                sub={`Cost recorded and reflected in Finance for ${money.coveredProductCount.toLocaleString('en-PK')} products`}
-              />
-              <Stat
-                label="Value at selling price"
-                value={amount(money.sellingMinor, money.sellingCurrency)}
-                valueClassName={valueClasses}
-                sub="Before discounts, using prices recorded on the packs. Includes stock that cannot be sold."
-              />
-            </>
-          ) : null}
-        </div>
+        <StockValueFigures
+          branchName={branch.name}
+          businessTotal={businessTotal}
+          canSeeMoney={!!money}
+          showBreakdown={!!showBreakdown}
+          productCount={productCount}
+          money={money}
+        />
         {money ? (
           <>
-            {showBreakdown ? (
-              <div className="mt-5 grid gap-4 border-t border-border-subtle pt-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-                {VALUATION_EXPIRY_DAYS.map((days, index) => (
-                  <Stat
-                    key={days}
-                    label={`Expires within ${days} days`}
-                    value={amount(money.expiringMinor[index] ?? null, currency)}
-                    valueClassName={valueClasses}
-                    sub="At cost, not yet expired"
-                  />
-                ))}
-                <Stat
-                  label="Expired stock"
-                  value={amount(money.expiredMinor, currency)}
-                  valueClassName={valueClasses}
-                  sub="At cost"
-                />
-                <Stat
-                  label="Held or in transit"
-                  value={amount(money.heldMinor, currency)}
-                  valueClassName={valueClasses}
-                  sub="At cost, including stock set aside, damaged, recalled, or not yet received into stock"
-                />
-              </div>
-            ) : null}
             <div className="mt-4 space-y-2 text-sm text-text-body">
               {money.mixedCurrencies ? (
                 <p role="note">
@@ -264,11 +361,7 @@ export function StockValueSummary({
                   to current batches.
                 </p>
               ) : null}
-              {showBreakdown ? (
-                <p>
-                  The expiry amounts overlap. Stock without an expiry date is not included in them.
-                </p>
-              ) : null}
+              {showBreakdown ? <p>{expiryNote}</p> : null}
               {money.canOpenFinanceReport ? (
                 <Link
                   className={linkClass}

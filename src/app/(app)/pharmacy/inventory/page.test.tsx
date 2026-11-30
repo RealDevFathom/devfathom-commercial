@@ -1,5 +1,5 @@
 import { selectFieldControl } from '@/lib/testing/select-field';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   context: vi.fn(),
   caller: vi.fn(),
   stockValuation: vi.fn(),
+  businessTotal: vi.fn(),
+  valuationAccess: vi.fn(),
   module: vi.fn(),
   form: vi.fn(),
   writeOff: vi.fn(),
@@ -30,6 +32,8 @@ vi.mock('@/lib/entitlements', () => ({ hasModule: mocks.module }));
 vi.mock('@/lib/abac', () => ({ can: mocks.can, subjectFromSession: (user: unknown) => user }));
 vi.mock('@/server/routers/pharmacy-inventory', () => ({
   admittedInventoryBranchIds: mocks.assigned,
+  canViewInventoryBusinessTotal: mocks.businessTotal,
+  readInventoryValuationAccess: mocks.valuationAccess,
   pharmacyInventoryRouter: { createCaller: mocks.caller },
 }));
 vi.mock('./break-pack-form', () => ({
@@ -109,9 +113,14 @@ function makeContext() {
 }
 
 async function show(notice: { notice?: string; kind?: string; missingCost?: string } = {}) {
-  return render(
-    await PharmacyInventoryPage({ searchParams: Promise.resolve({ branch: branch.id, ...notice }) })
-  );
+  const page = await PharmacyInventoryPage({
+    searchParams: Promise.resolve({ branch: branch.id, ...notice }),
+  });
+  let view!: ReturnType<typeof render>;
+  await act(async () => {
+    view = render(page);
+  });
+  return view;
 }
 
 beforeEach(() => {
@@ -121,6 +130,8 @@ beforeEach(() => {
   mocks.context.mockResolvedValue(ctx);
   mocks.module.mockReturnValue(true);
   mocks.assigned.mockResolvedValue(new Set([branch.id]));
+  mocks.businessTotal.mockResolvedValue(false);
+  mocks.valuationAccess.mockResolvedValue({ canSeeMoney: false, canOpenFinanceReport: false });
   mocks.caller.mockReturnValue({
     nearExpiryBoard: nearExpiry,
     stockValuation: mocks.stockValuation,
@@ -981,7 +992,12 @@ describe('DEV-660 — only assigned branches are offered', () => {
 
   it('opens an assigned branch instead of an unassigned one named in the URL', async () => {
     ctx.db.pharmacyBranch.findMany.mockResolvedValue([branch, other]);
-    render(await PharmacyInventoryPage({ searchParams: Promise.resolve({ branch: other.id }) }));
+    const page = await PharmacyInventoryPage({
+      searchParams: Promise.resolve({ branch: other.id }),
+    });
+    await act(async () => {
+      render(page);
+    });
     expect(nearExpiry).toHaveBeenCalledExactlyOnceWith({ branchId: branch.id });
     const branchSelect = screen.getByRole('combobox', { name: 'Branch' });
     expect(
@@ -1183,4 +1199,38 @@ it('DEV-1044 keeps the loading and retry messages in shop language', async () =>
   ).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
   expect(reset).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'click' }));
+});
+
+it('DEV-1044 renders the branch and stock table while the valuation is still pending', async () => {
+  let finish!: (value: unknown) => void;
+  mocks.stockValuation.mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    })
+  );
+  const page = PharmacyInventoryPage({ searchParams: Promise.resolve({ branch: branch.id }) });
+  let rendered = false;
+  void page.then(() => {
+    rendered = true;
+  });
+  const valuation = {
+    productCount: 26000,
+    businessTotal: false,
+    canSeeBusinessTotal: false,
+    money: null,
+  };
+  try {
+    await waitFor(() => expect(rendered).toBe(true));
+    render(await page);
+    expect(screen.getByRole('status', { name: 'Loading stock summary' })).toBeVisible();
+    expect(screen.getByRole('combobox', { name: 'Branch' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Pharmacy inventory batches' })).toBeVisible();
+    expect(screen.queryByText('26,000')).not.toBeInTheDocument();
+  } finally {
+    await act(async () => {
+      finish(valuation);
+      await page;
+    });
+  }
+  expect(await screen.findByText('26,000')).toBeVisible();
 });
