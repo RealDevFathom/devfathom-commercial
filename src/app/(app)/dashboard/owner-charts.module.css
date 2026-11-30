@@ -723,7 +723,6 @@
   min-block-size: 0;
 }
 @media (pointer: coarse) {
-
   .chartViewport .plot {
     min-inline-size: calc(var(--day-count) * 44px);
     min-block-size: 128px;
@@ -737,4 +736,24 @@
 }
 .tile small.balancedText {
   color: var(--success);
+}
+
+.grid > [data-vacant='tiles'] {
+  min-block-size: 96px;
+}
+.grid > [data-vacant='chart'] {
+  min-block-size: 240px;
+}
+.grid > [data-vacant='position'] {
+  min-block-size: 210px;
+}
+@media (max-width: 1279px) {
+  .grid > [data-vacant='tiles'] {
+    min-block-size: 208px;
+  }
+}
+@media (max-width: 639px) {
+  .grid > [data-vacant='tiles'] {
+    min-block-size: 432px;
+  }
 }

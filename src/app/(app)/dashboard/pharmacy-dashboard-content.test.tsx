@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
+import { pharmacyDashboardDefault } from '@/lib/pharmacy/dashboard';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const query = (data: unknown, overrides: Record<string, unknown> = {}) => ({
@@ -588,6 +589,19 @@ describe('owner chart dashboard', () => {
     Object.assign(last, { cashVarianceMinor: 0, closedBranches: 2 });
     view.rerender(<PharmacyDashboardContent role="ADMIN" />);
     expect(cash()).toHaveTextContent('Balanced at 2 of 3 branches closed');
+  });
+  it('keeps a hidden stock widget’s grid position between money and safety', () => {
+    const layout = pharmacyDashboardDefault('ADMIN');
+    state.preferences = query({
+      ...layout,
+      widgets: layout.widgets.map((w) => (w.key === 'stock' ? { ...w, visible: false } : w)),
+    });
+    show();
+    const slots = screen.getByRole('region', { name: 'Business dashboard' }).children;
+    expect(slots).toHaveLength(7);
+    expect(slots[4]).toHaveTextContent('Money owed');
+    expect(slots[5]).toBeEmptyDOMElement();
+    expect(slots[6]).toHaveTextContent('Safety and cover');
   });
   it('reserves four separate trading tiles while the daily series is loading', () => {
     state.loadingSeries = true;

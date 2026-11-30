@@ -93,7 +93,7 @@ export function OwnerCharts({
   const visible = (k: PharmacyWidgetKey) =>
     Boolean(layout.widgets.find((w) => w.key === k)?.visible);
   const financial = catalog.permissions.financial && command.data?.permissions.financial !== false;
-  const hasComparison = branches.length > 1 && catalog.permissions.owner && visible('branches');
+  const hasComparison = branches.length > 1 && catalog.permissions.owner;
   const scope = branchId ? { branchId } : {};
   const days = trpc.pharmacyReports.dailyTrade.useQuery(
     { ...scope, days: 30 },
@@ -101,7 +101,7 @@ export function OwnerCharts({
   );
   const comparison = trpc.pharmacyReports.branchComparison.useQuery(
     { from: today, to: today, dashboard: true },
-    { ...dashboardRefresh, enabled: financial && hasComparison }
+    { ...dashboardRefresh, enabled: financial && hasComparison && visible('branches') }
   );
   const allStock = trpc.pharmacyReports.commandCentre.useQuery(
     { from: today, to: today, dashboard: true },
@@ -136,7 +136,7 @@ export function OwnerCharts({
     command,
     approvals,
     ...(financial && visible('trade') ? [days] : []),
-    ...(financial && hasComparison ? [comparison] : []),
+    ...(financial && hasComparison && visible('branches') ? [comparison] : []),
     ...(branchId && visible('stock') ? [allStock] : []),
   ];
   const asOf = command.data?.freshness.asOf;
@@ -187,8 +187,15 @@ export function OwnerCharts({
     return {
       order,
       node: (
-        <div key={rank} className={wide}>
-          {content}
+        <div
+          key={rank}
+          className={wide}
+          aria-hidden={pref.visible ? undefined : true}
+          data-vacant={
+            pref.visible ? undefined : rank === 0 ? 'tiles' : rank < 3 ? 'chart' : 'position'
+          }
+        >
+          {pref.visible ? content : null}
         </div>
       ),
     };
@@ -197,7 +204,6 @@ export function OwnerCharts({
     command.data ? children : <Pending query={command} label={label} />;
   const cards = [
     financial &&
-      visible('trade') &&
       slot(
         'trade',
         0,
@@ -216,7 +222,6 @@ export function OwnerCharts({
         )
       ),
     financial &&
-      visible('trade') &&
       slot(
         'trade',
         1,
@@ -232,7 +237,7 @@ export function OwnerCharts({
       slot(
         'branches',
         2,
-        visible('trade') ? styles.half : styles.full,
+        styles.half,
         comparison.data ? (
           <BranchComparison
             rows={comparison.data.rows}
@@ -245,7 +250,6 @@ export function OwnerCharts({
         )
       ),
     financial &&
-      visible('expiry') &&
       slot(
         'expiry',
         3,
@@ -256,7 +260,6 @@ export function OwnerCharts({
         )
       ),
     financial &&
-      visible('finance') &&
       slot(
         'finance',
         4,
@@ -266,43 +269,41 @@ export function OwnerCharts({
           <Balances metrics={m} money={money} href={href('accountsPayableMinor')} />
         )
       ),
-    visible('stock') &&
-      slot(
-        'stock',
-        5,
-        styles.compact,
-        ready(
-          'Stock to reorder',
-          <Reorder
-            metrics={m}
-            branches={branches}
-            counts={(branchId ? allStock.data : command.data)?.reorderByBranch ?? []}
-            selected={branchId}
-            href={href('recommendedOrders')}
-          />
-        )
-      ),
-    safetyKeys.length > 0 &&
-      slot(
-        layout.widgets.find((w) => w.visible && safetyKeys.some((k) => k === w.key))!.key,
-        6,
-        styles.compact,
-        ready(
-          'Safety and cover',
-          <Safety
-            metrics={m}
-            count={branchId ? 1 : branches.length}
-            visible={visible}
-            href={href(
-              visible('safety')
-                ? 'openRecalls'
-                : visible('coverage')
-                  ? 'pharmacistCoverage'
-                  : 'openReceivingExceptions'
-            )}
-          />
-        )
-      ),
+    slot(
+      'stock',
+      5,
+      styles.compact,
+      ready(
+        'Stock to reorder',
+        <Reorder
+          metrics={m}
+          branches={branches}
+          counts={(branchId ? allStock.data : command.data)?.reorderByBranch ?? []}
+          selected={branchId}
+          href={href('recommendedOrders')}
+        />
+      )
+    ),
+    slot(
+      layout.widgets.find((w) => safetyKeys.some((k) => k === w.key))?.key ?? 'safety',
+      6,
+      styles.compact,
+      ready(
+        'Safety and cover',
+        <Safety
+          metrics={m}
+          count={branchId ? 1 : branches.length}
+          visible={visible}
+          href={href(
+            visible('safety')
+              ? 'openRecalls'
+              : visible('coverage')
+                ? 'pharmacistCoverage'
+                : 'openReceivingExceptions'
+          )}
+        />
+      )
+    ),
   ]
     .filter((card) => typeof card === 'object')
     .sort((a, b) => a.order - b.order);
