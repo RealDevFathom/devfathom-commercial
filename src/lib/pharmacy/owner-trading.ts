@@ -8,16 +8,21 @@ import {
   pharmacyDayEndHourOn,
   shiftPharmacyDay,
 } from './business-day';
-import { onHandValueQuery } from './migration/parallel-run';
 import { readExpiryBalances } from './reports';
-import { grossMarginQuery } from './finance-reports';
+import {
+  grossMarginQuery,
+  perpetualValuation,
+  postedInventoryValue,
+  unallocatedInventoryValue,
+  postedInventoryChanges,
+} from './finance-reports';
 import { reportSaleLineJoin, reportSaleLineMinor, reportTenderTotal } from './trading-report-sql';
 
 type Branch = { id: string; name: string; businessDayEndsAtHistory?: unknown };
 export function dashboardPeriods(branches: Branch[], timeZone?: string | null, at = new Date()) {
   return branches.map((branch) => {
     const clock = { timeZone, dayEnd: branch.businessDayEndsAtHistory };
-    return { ...branch, clock, today: pharmacyBusinessDay(clock, at) };
+    return { ...branch, clock, asOf: at, today: pharmacyBusinessDay(clock, at) };
   });
 }
 export type DashboardPeriod = ReturnType<typeof dashboardPeriods>[number];
@@ -170,34 +175,40 @@ export async function readOwnerTrading(
     }));
   }
   if (section === 'stock') {
-    // Anchor on the same on-hand projection as the stock reconciliation report.
-    // In one database snapshot subtract subsequent AVAILABLE movements to get each close.
+    const at = periods[0]!.asOf;
+    const scope = { organizationId, branchIds: periods.map((p) => p.id) };
     const days = periods.flatMap((p) =>
-      Array.from({ length: 30 }, (_, i) => {
-        const offset = i - 29;
+      Array.from({ length: 29 }, (_, i) => {
+        const offset = -i;
         const day = shiftPharmacyDay(p.today, offset);
-        const bounds = pharmacyBusinessDayRange(day, day, p.clock);
-        return Prisma.sql`(${p.id}::text,${offset}::int,${bounds.from}::timestamp,${bounds.to}::timestamp)`;
+        return { branchId: p.id, offset, ...pharmacyBusinessDayRange(day, day, p.clock) };
       })
     );
-    const rows = await db.$queryRaw<{ offset: number; value: number }[]>(Prisma.sql`
-      WITH days(branch,offset_day,start_at,end_at) AS (VALUES ${Prisma.join(days)}),
-      anchor AS (${onHandValueQuery(
-        organizationId,
-        periods.map((p) => p.id)
-      )}),
-      movement AS (SELECT d.offset_day, COALESCE(SUM(m."quantityUnits"::bigint * lot."unitCostMinor"),0) AS delta
-        FROM days d LEFT JOIN pharmacy_stock_movements m ON m."organizationId"=${organizationId} AND m."branchId"=d.branch
-          AND m.disposition='AVAILABLE' AND m."occurredAt">=d.start_at AND m."occurredAt"<d.end_at
-        LEFT JOIN pharmacy_inventory_lots lot ON lot."organizationId"=m."organizationId" AND lot.id=m."inventoryLotId"
-        GROUP BY d.offset_day)
-      SELECT offset_day AS offset, ((SELECT value FROM anchor)-COALESCE(SUM(delta) OVER
-        (ORDER BY offset_day ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING),0))::float8 AS value
-      FROM movement ORDER BY offset_day`);
-    return rows.map((r) => ({
-      label: r.offset === 0 ? 'Today' : `${-r.offset}d ago`,
-      value: r.value,
-    }));
+    // Value today once with the Finance report. Walk back 29 branch-local closing
+    // balances using only changes between those closes, in the same journal snapshot.
+    return db.$transaction(
+      async (tx) => {
+        const ledger = tx as ScopedDb;
+        const [lots, unallocated, changes] = await Promise.all([
+          perpetualValuation(ledger, scope, at),
+          unallocatedInventoryValue(ledger, scope, at),
+          postedInventoryChanges(ledger, organizationId, days, at),
+        ]);
+        let balance = postedInventoryValue(lots, unallocated);
+        const deltas = new Map(changes.map((row) => [row.offset, row.delta]));
+        const points: TradingPoint[] = [];
+        for (let ago = 0; ago < 30; ago++) {
+          const amount = balance === null ? null : Number(balance);
+          points.push({
+            label: ago ? `${ago}d ago` : 'Today',
+            value: Number.isSafeInteger(amount) ? amount : null,
+          });
+          if (balance !== null) balance -= deltas.get(-ago) ?? BigInt(0);
+        }
+        return points.reverse();
+      },
+      { isolationLevel: 'RepeatableRead' }
+    );
   }
   const dates = periodsTable(periods);
   const sales = Prisma.sql`FROM ${dates} JOIN pharmacy_sales s ON s."organizationId"=${organizationId} AND s."branchId"=period.id AND s.status='COMPLETED'`;

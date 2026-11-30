@@ -13,7 +13,10 @@ import type { TradingSection } from '@/lib/pharmacy/owner-trading';
 
 const labels = {
   expiry: ['Stock expiring from today', 'Cumulative value · next 30, 60 and 90 days'],
-  stock: ['Stock value over time', 'Last 30 business days · available units at landed cost'],
+  stock: [
+    'Stock value over time',
+    'Last 30 business days · posted inventory, including stock in transit',
+  ],
   summary: ['Trading today', 'Compared with the same weekday last week'],
   days: ['Daily sales', 'Last 30 business days · dashed line shows the previous 30'],
   hours: ['Sales by hour', 'Today · business local time'],
