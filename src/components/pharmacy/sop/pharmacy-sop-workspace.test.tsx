@@ -274,21 +274,24 @@ describe('pharmacy procedures workspace', () => {
     expect(screen.getByText('Claimed. It is now in your work.')).toBeVisible();
   });
 
-  it('uses the Studio timezone picker to turn on procedures for the selected zone', async () => {
+  it('uses the native timezone picker to turn on procedures for the selected zone', () => {
     setup({ sopBranchId: null, access: { canComplete: true, canVerify: false, canManage: true } });
     render(<PharmacySopWorkspace />);
     fireEvent.click(screen.getByRole('button', { name: 'Set up this branch' }));
 
-    const timezone = screen.getByRole('combobox', { name: /^Branch timezone/ });
-    expect(timezone).toHaveAttribute('data-select-field-trigger');
-    expect(timezone).toHaveAccessibleDescription('Due times and reports use this timezone.');
-    expect(timezone).toHaveTextContent('Asia/Karachi');
+    const timezone = screen.getByRole<HTMLSelectElement>('combobox', { name: /^Branch timezone/ });
+    expect(timezone).toBeInstanceOf(HTMLSelectElement);
+    expect(timezone).toHaveAccessibleName(
+      /Branch timezone.*Due times and reports use this timezone\./
+    );
+    expect(timezone).toHaveDisplayValue('Asia/Karachi');
     timezone.focus();
-    fireEvent.keyDown(timezone, { key: 'ArrowDown' });
-    const london = await screen.findByRole('option', { name: 'Europe/London' });
-    fireEvent.pointerDown(london, { pointerType: 'mouse' });
-    fireEvent.click(london, { detail: 1 });
-    await waitFor(() => expect(timezone).toHaveTextContent('Europe/London'));
+    expect(timezone).toHaveFocus();
+    const london = within(timezone).getByRole<HTMLOptionElement>('option', {
+      name: 'Europe/London',
+    });
+    fireEvent.change(timezone, { target: { value: london.value } });
+    expect(timezone).toHaveDisplayValue('Europe/London');
 
     fireEvent.click(screen.getByRole('button', { name: 'Turn on procedures' }));
     expect(h.calls.enableSite).toEqual([{ pharmacyBranchId: BRANCH, timezone: 'Europe/London' }]);
