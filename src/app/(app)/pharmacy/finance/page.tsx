@@ -110,6 +110,7 @@ export default async function PharmacyFinancePage({
       </div>
     );
   }
+  const actorId = ctx.session.user.id;
   const isAdmin = ctx.session.user.role === 'ADMIN';
   const organizationId = ctx.entitlements.organizationId;
   const branches = await ctx.db.pharmacyBranch.findMany({
@@ -862,7 +863,7 @@ export default async function PharmacyFinancePage({
                               Post payment
                             </Button>
                           </form>
-                          {(isAdmin || item.createdByUserId === ctx.session.user.id) && (
+                          {(isAdmin || item.createdByUserId === actorId) && (
                             <Dialog>
                               <DialogTrigger
                                 render={
