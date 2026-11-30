@@ -21,6 +21,7 @@ import { claimMessageLogInTransaction, sendClaimedMessage } from './message-log'
 import { canMessageCustomer, normalizeWhatsAppNumber, phoneLast4 } from './messages';
 import {
   hasWhatsAppSender,
+  isWhatsAppSenderConnected,
   createWhatsAppProvider,
   readWhatsAppConfig,
   type WhatsAppConfig,
@@ -120,6 +121,8 @@ export async function processBackInStockNotices(
       select: { id: true, name: true },
       orderBy: { id: 'asc' },
     });
+    if (config.provider === 'waha' && !(await isWhatsAppSenderConnected(config, db)))
+      result.configured = false;
     if (!result.configured) return { branches, claims: [] as Claim[] };
     if (
       !hasModule(await resolveOrganizationEntitlements(organizationId, db, now), 'pharmacy-crm')

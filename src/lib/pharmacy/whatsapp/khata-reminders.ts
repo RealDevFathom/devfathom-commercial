@@ -39,6 +39,7 @@ import { canMessageCustomer, normalizeWhatsAppNumber, phoneLast4 } from './messa
 import {
   bindWhatsAppTenant,
   hasWhatsAppSender,
+  isWhatsAppSenderConnected,
   createWhatsAppProvider,
   readWhatsAppConfig,
   type KhataTemplateParameter,
@@ -319,6 +320,10 @@ export async function processDueWhatsAppKhataReminders(
     sms: emptySmsFallbackCounts(),
   };
   result.configured = result.configurationErrors.length === 0;
+  if (config.provider === 'waha' && !(await isWhatsAppSenderConnected(config))) {
+    result.configured = false;
+    return result;
+  }
   // `configured` reports the WhatsApp channel. A bound SMS sender still runs
   // the job for customers it can reach, without WhatsApp credentials.
   const whatsappReady =

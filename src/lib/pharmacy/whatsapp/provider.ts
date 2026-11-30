@@ -1,5 +1,6 @@
 import { WahaWhatsAppProvider, readWahaWording, type WahaWording } from './waha-provider';
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 /**
  * PH-B3 — pharmacy WhatsApp provider seam. `PHARMACY_WHATSAPP_PROVIDER`
@@ -209,6 +210,22 @@ export function hasWhatsAppSender(config: WhatsAppConfig) {
   return config.provider === 'waha'
     ? Boolean(config.organizationId)
     : Boolean(config.phoneNumberId);
+}
+
+export async function isWhatsAppSenderConnected(config: WhatsAppConfig, db?: ScopedDb) {
+  if (config.provider !== 'waha') return hasWhatsAppSender(config);
+  const organizationId = config.organizationId;
+  if (!organizationId) return false;
+  const { readWahaSession } = await import('./waha-session');
+  const { decryptSecret } = await import('@/lib/secret-crypto');
+  const session = db
+    ? await readWahaSession(db, organizationId)
+    : await (
+        await import('@/lib/tenancy/scoped-db')
+      ).withTenantDb(organizationId, (tx) => readWahaSession(tx, organizationId));
+  return (
+    session?.status === 'WORKING' && !decryptSecret(session.encryptedApiKey).startsWith('unissued:')
+  );
 }
 
 export function verifyMetaSignature(

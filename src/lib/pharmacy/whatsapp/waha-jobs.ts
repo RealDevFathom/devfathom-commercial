@@ -1,5 +1,10 @@
 import { withPlatformDb } from '@/lib/tenancy/scoped-db';
-import { bindWhatsAppTenant, readWhatsAppConfig, type WhatsAppConfig } from './provider';
+import {
+  bindWhatsAppTenant,
+  isWhatsAppSenderConnected,
+  readWhatsAppConfig,
+  type WhatsAppConfig,
+} from './provider';
 
 // Keep the scheduler response identical to a single run, including the nested SMS totals.
 type Summary = Record<string, number | boolean | string[] | Record<string, number>> & {
@@ -40,7 +45,9 @@ export async function runSenderJob(
       })
     );
     for (const { id } of page) {
-      const part = await job({ limit: remaining, config: bindWhatsAppTenant(config, id) });
+      const tenantConfig = bindWhatsAppTenant(config, id);
+      if (!(await isWhatsAppSenderConnected(tenantConfig))) continue;
+      const part = await job({ limit: remaining, config: tenantConfig });
       remaining -= part.scanned;
       if (total) addSummary(total, part);
       else total = part;

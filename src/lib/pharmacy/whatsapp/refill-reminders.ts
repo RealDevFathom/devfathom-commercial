@@ -33,6 +33,7 @@ import { canMessageCustomer, normalizeWhatsAppNumber, phoneLast4 } from './messa
 import {
   bindWhatsAppTenant,
   hasWhatsAppSender,
+  isWhatsAppSenderConnected,
   createWhatsAppProvider,
   readWhatsAppConfig,
   type WhatsAppConfig,
@@ -251,6 +252,7 @@ async function deliverRefillReminder(
   const config = bindWhatsAppTenant(channels.config, item.organizationId);
   const provider = config.provider === 'waha' ? createWhatsAppProvider(config) : channels.provider;
   const recipient = await withTenantDb(item.organizationId, async (db) => {
+    if (config.provider === 'waha' && !(await isWhatsAppSenderConnected(config, db))) return null;
     const whatsappBound =
       whatsappReady && config.organizationId === item.organizationId && hasWhatsAppSender(config);
     if (!whatsappBound && !smsEnabledFor(smsConfig, item.organizationId)) return null;
