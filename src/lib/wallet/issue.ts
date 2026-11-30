@@ -1,5 +1,6 @@
 import { WALLET_ATTRIBUTION } from './attribution';
 import 'server-only';
+import { walletLogo } from './logo';
 
 import { createHmac } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -199,7 +200,7 @@ export async function issueVerifiedWallet(organizationId: string, card: Verified
         if (marked.count !== 1) throw new Error('Wallet pass is no longer active.');
       }
     }
-    return { design: config, origin };
+    return { design: { ...config, logoPng: await walletLogo(db, organizationId, config) }, origin };
   });
   const { files, appleHash } = await buildWalletFiles({
     card,

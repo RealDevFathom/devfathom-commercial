@@ -1,3 +1,4 @@
+import { walletLogo } from '@/lib/wallet/logo';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { resolveOrganizationForRequest, isTenantLifecycleAccessible } from '@/lib/tenancy/host';
@@ -19,10 +20,11 @@ export async function GET(request: Request, context: { params: Promise<{ suffix:
           ? 'restaurant-loyalty'
           : null;
     if (!requiredModule || !hasModule(grant, requiredModule)) return null;
-    return db.walletTenantConfig.findFirst({
+    const design = await db.walletTenantConfig.findFirst({
       where: { organizationId: org.id, googleClassSuffix: suffix, enabled: true },
-      select: { logoPng: true },
+      select: { logoPng: true, logoFileId: true },
     });
+    return design && { logoPng: await walletLogo(db, org.id, design) };
   });
   if (!config) return new Response(null, { status: 404 });
   const bytes = config.logoPng ?? (await readFile(join(process.cwd(), 'public/favicon.png')));

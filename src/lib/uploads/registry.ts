@@ -18,7 +18,12 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
  * neither bind someone else's upload nor re-bind one that already has an owner.
  */
 
-export const UPLOAD_OWNER_TYPES = ['PROJECT_FILE', 'TASK_ATTACHMENT', 'CONTRACT'] as const;
+export const UPLOAD_OWNER_TYPES = [
+  'PROJECT_FILE',
+  'TASK_ATTACHMENT',
+  'CONTRACT',
+  'WALLET_LOGO',
+] as const;
 export type UploadOwnerType = (typeof UPLOAD_OWNER_TYPES)[number];
 export type UploadOwner = { type: UploadOwnerType; id: string };
 
@@ -147,6 +152,14 @@ export async function canReadBoundUpload(
       const projectId = await projectIdOfTask(db, attachment.taskId);
       return !!projectId && canAccessProject(db, user.id, user.role, projectId);
     }
+    case 'WALLET_LOGO':
+      return (
+        user.role === 'ADMIN' &&
+        !!(await db.walletTenantConfig.findFirst({
+          where: { organizationId: binding.ownerId },
+          select: { id: true },
+        }))
+      );
     case 'CONTRACT': {
       // The client detail read rule: signed contracts are for current admins.
       const contract = await db.contract.findUnique({

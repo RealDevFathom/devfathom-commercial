@@ -1,4 +1,5 @@
 import 'server-only';
+import { walletLogo } from './logo';
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { appleAssets } from './issue';
@@ -266,7 +267,11 @@ export async function sendUpdatedApplePass(
         : {}),
     },
     credentials,
-    await appleAssets(projection.config.logoPng)
+    await appleAssets(
+      await withTenantDb(authenticated.pass.organizationId, (db) =>
+        walletLogo(db, authenticated.pass.organizationId, projection.config!)
+      )
+    )
   );
   return new Response(new Uint8Array(archive), {
     headers: {

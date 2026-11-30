@@ -4,6 +4,7 @@ import { adminProcedure, router, type TRPCContext } from '../trpc';
 import { hasModule } from '@/lib/entitlements';
 import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { cardDesignInput, saveCardDesign } from '@/lib/wallet/design';
+import { walletLogo } from '@/lib/wallet/logo';
 import { walletRuntime } from '@/lib/wallet/modes';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { branchPoster } from '@/lib/wallet/poster';
@@ -31,6 +32,7 @@ export const walletCardsRouter = router({
     const design = await ctx.db.walletTenantConfig.findUnique({
       where: { organizationId: org.id },
     });
+    const logo = design && (await walletLogo(ctx.db, org.id, design));
     const branchArgs = {
       where: { organizationId: org.id, active: true },
       select: { id: true, name: true },
@@ -46,7 +48,7 @@ export const walletCardsRouter = router({
         programDisplayName: design?.programDisplayName ?? org.displayName,
         backgroundColor: design?.backgroundColor ?? '#f6f6f3',
         foregroundColor: design?.foregroundColor ?? '#111110',
-        logo: design?.logoPng ? Buffer.from(design.logoPng).toString('base64') : null,
+        logo: logo ? Buffer.from(logo).toString('base64') : null,
       },
       branches,
       mode: walletRuntime().mode,
@@ -57,7 +59,7 @@ export const walletCardsRouter = router({
     .input(cardDesignInput)
     .mutation(async ({ ctx, input }) => {
       const org = business(ctx);
-      await saveCardDesign(ctx.db, org.id, input);
+      await saveCardDesign(org.id, ctx.session.user.id, input);
     }),
   poster: adminProcedure
     .meta(refuseSupportSession)
