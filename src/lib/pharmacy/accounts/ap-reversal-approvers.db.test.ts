@@ -1304,7 +1304,7 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
           kind,
           amountMinor: 101,
           occurredAt: new Date(),
-          counterpartyName: id('payee'),
+          counterpartyName: id('payee-' + kind),
           idempotencyKey: id(kind),
           ...(kind === 'CHEQUE' ? { chequeNumber: '123', chequeDueAt: new Date() } : {}),
         };
@@ -1327,8 +1327,8 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
         await set(100);
         const above = await api(financeEmployee).post({
           ...command,
-          idempotencyKey: id('above'),
-          reference: id('above'),
+          idempotencyKey: id('above-' + kind),
+          reference: id('above-' + kind),
         });
         await expect(pay(above.id)).rejects.toMatchObject({
           code: 'FORBIDDEN',
