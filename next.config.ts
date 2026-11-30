@@ -5,8 +5,18 @@ import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
   output: 'standalone',
-  // A join URL contains a customer's private link, including in local development.
-  logging: { incomingRequests: { ignore: [/^\/my-pharmacy\/join\//, /^\/wallet\/join\//] } },
+  logging: {
+    incomingRequests: {
+      ignore: [
+        // Join URLs contain private links, including in local development.
+        /^\/my-pharmacy\/join\//,
+        /^\/wallet\/join\//,
+        /^\/supplier\/po\//,
+        /^\/receipt(?:\/|\?|$)/,
+        /^\/api\/trpc\/(?:[^?]*(?:,|%2c))?pharmacySupplierLinks(?:\.|%2e)/i,
+      ],
+    },
+  },
   // Dev-only (WHA-1623). The browser suites serve `next dev` on 127.0.0.1, and
   // Next 16 blocks its dev websocket for any origin not listed here. That
   // socket also carries the React debug channel, so without it the page never
@@ -32,8 +42,9 @@ const nextConfig: NextConfig = {
     formats: ['image/avif', 'image/webp'],
   },
   experimental: {
-    // Bound the proxy clone while allowing the 7.5 MB customer portal request.
-    proxyClientMaxBodySize: '8mb',
+    // The largest remaining proxied input is the legacy catalogue staging
+    // action. Its ~3.4 MiB encoded file and mapping fit its 4 MiB action cap.
+    proxyClientMaxBodySize: '4mb',
     // Coupled to Dockerfile's per-process NODE_OPTIONS heap ceiling. Raising this
     // multiplies concurrently available heaps and must be evaluated against the
     // image builder's total memory before changing the worker count.
