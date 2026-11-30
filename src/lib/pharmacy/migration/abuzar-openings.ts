@@ -19,7 +19,7 @@ import {
 import {
   amountMinor,
   packUnits,
-  unitMinor,
+  packMinor,
   stockReason,
   unverifiedBatch,
   type Prepared,
@@ -220,8 +220,8 @@ export async function stockDecision(
       link = byCode.get(row.ICode),
       medicine = link?.medicineId ? byMedicine.get(link.medicineId) : null;
     const units = packUnits(product?.PackUnits ?? ''),
-      cost = unitMinor(product?.PurPrice ?? '', units),
-      mrp = amountMinor(product?.SalePrice ?? '');
+      cost = amountMinor(product?.PurPrice ?? ''),
+      mrp = packMinor(product?.SalePrice ?? '', units);
     const candidates =
       medicine?.presentations.flatMap((p) =>
         packConversions(p.packLevels).filter(
@@ -267,7 +267,7 @@ export async function stockDecision(
         !mrp ||
         mrp <= BigInt(0) ||
         Number(mrp) !== link.mrpMinor ||
-        Number(amountMinor(product!.PurPrice)) !== link.purchasePriceMinor ||
+        Number(packMinor(product!.PurPrice, units)) !== link.purchasePriceMinor ||
         units !== link.unitsPerPack
       )
         reason = 'approved price or cost required';

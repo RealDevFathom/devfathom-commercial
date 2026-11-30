@@ -3,6 +3,7 @@ import { packConversions } from '../pack-conversion';
 import { deriveLooseUnitPrice } from '../medicine';
 import {
   amountMinor,
+  packMinor,
   packUnits,
   type Prepared,
   type Row,
@@ -20,12 +21,22 @@ export function catalogueDifferences(
       existing: local.packSizes.join(', ') || 'Unrecorded',
       source: row.PackUnits,
     });
-  const amount = amountMinor(row.SalePrice);
+  const amount = packMinor(row.SalePrice, packUnits(row.PackUnits));
   if (local.mrpMinor !== null && BigInt(local.mrpMinor) !== amount)
     changes.push({
       field: 'Pack selling price (paisa)',
       existing: String(local.mrpMinor),
       source: amount?.toString() ?? 'Unrecorded',
+    });
+  if (
+    Number(row.PackUnits) > 1 &&
+    local.mrpMinor !== null &&
+    BigInt(local.mrpMinor) === amountMinor(row.SalePrice)
+  )
+    changes.push({
+      field: 'Possible unconverted local pack price (paisa)',
+      existing: String(local.mrpMinor),
+      source: String(amount),
     });
   return changes;
 }
@@ -83,8 +94,8 @@ export async function priceDecision(db: ScopedDb, org: string, data: Prepared) {
           )
           .map((c) => ({ id: c.packLevelId, presentationId: p.id }))
       ) ?? [];
-    const mrp = amountMinor(row.SalePrice),
-      cost = amountMinor(row.PurPrice);
+    const mrp = packMinor(row.SalePrice, packUnits(row.PackUnits)),
+      cost = packMinor(row.PurPrice, pack);
     let reason: string | null = null;
     if (stored.has(row.ICode)) reason = 'already imported';
     else if (!link || !med) reason = 'catalogue approval required';

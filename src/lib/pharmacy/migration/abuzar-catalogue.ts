@@ -3,6 +3,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
   columns,
   packUnits,
+  packMinor,
   amountMinor,
   type Row,
   type Prepared,
@@ -24,6 +25,8 @@ export function profileAbuzarProducts(products: Row<'products'>[]) {
   });
   for (const [i, row] of result.rows.entries()) {
     const p = products[i]!;
+    row.mrpMinor = packMinor(p.SalePrice, packUnits(p.PackUnits));
+    row.costMinor = packMinor(p.PurPrice, packUnits(p.PackUnits));
     row.sourceKey = 'abuzar-item:' + p.ICode;
     row.targetNaturalKey = row.sourceKey;
     row.rawPayload.LegacyCode = p.CustomICode;
@@ -34,7 +37,7 @@ export function profileAbuzarProducts(products: Row<'products'>[]) {
 
 /** A commit stages the source for the existing independent pharmacist review. */
 export async function catalogueDecision(db: ScopedDb, org: string, data: Prepared) {
-  const bytes = Buffer.from(JSON.stringify(data.tables.products));
+  const bytes = Buffer.from(JSON.stringify([data.manifest.version, data.tables.products]));
   const { createHash } = await import('node:crypto');
   const contentHash = createHash('sha256').update(bytes).digest('hex');
   const previous = await db.pharmacyMigrationBatch.findFirst({
@@ -49,7 +52,7 @@ export async function catalogueDecision(db: ScopedDb, org: string, data: Prepare
   const rows = data.tables.products.map((p, index) => {
     let reason: string | null = null;
     if (previous) reason = 'already staged for catalogue review';
-    else if (!p.Name || !packUnits(p.PackUnits) || !['0', '1'].includes(p.Active))
+    else if (!p.Name || !['0', '1'].includes(p.Active))
       reason = 'invalid catalogue name, pack size or active flag';
     else if (
       [p.PurPrice, p.SalePrice].some(

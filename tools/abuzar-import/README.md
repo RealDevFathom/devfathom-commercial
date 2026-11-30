@@ -11,12 +11,12 @@ Use the pharmacy's own computer for preparation. The input is a directory contai
 | history.csv  | RowID,Branch,Kind,DocumentNo,Date,ICode,Quantity,UnitPrice,Amount      |
 
 - Use the original ICode and pharmacy's legacy code. Active is 1 or 0. Retain the original NARCOTICS class. PackUnits is the number of individual units in a full pack.
-- SalePrice and PurPrice in the **prepared products file** are PKR per full pack. Convert any per-unit source price to a pack amount using the verified pack size during preparation. History UnitPrice stays in PKR per individual unit. Keep missing prices blank.
+- SalePrice and PurPrice in the **prepared products file** are PKR per single unit. The importer multiplies each by the verified pack size in integer paisa. Leave the original unit prices in the file. History UnitPrice stays in PKR per individual unit. Keep missing prices blank.
 - Stock Quantity is a count of single units. Keep unresolved source values so the report can identify them. Give each stock line a stable RowID. Use ISO dates. The import holds an unverified batch for correction and omits the placeholder expiry from the batch.
 - Party kinds are customer and supplier. Each balance refers to the corresponding party RowID. Positive customer amounts are receivable, positive supplier amounts are payable. A negative amount is a credit in the opposite direction. Use decimal PKR amounts with up to two fractional digits.
 - History kinds include sale, purchase, sale-return, purchase-return, purchase-order, adjustment, movement and accounting. DocumentNo is the original reference. Do not include medical notes or contact details in document identifiers.
 
-Set `manifest.json` version to `abuzar/2` and sourceFingerprint to a lowercase SHA-256 covering the source snapshot. Under `tables`, use the five filename stems as keys. For each, supply the integer data row count in `rows` and the SHA-256 of the exact CSV file bytes in `sha256`. A quoted multiline field is part of one row. The local preflight command reads these six files and prints a report without a database connection.
+Set `manifest.json` version to `abuzar/3` and sourceFingerprint to a lowercase SHA-256 covering the source snapshot. Under `tables`, use the five filename stems as keys. For each, supply the integer data row count in `rows` and the SHA-256 of the exact CSV file bytes in `sha256`. A quoted multiline field is part of one row. The local preflight command reads these six files and prints a report without a database connection.
 
 ```sh
 bun tools/abuzar-import/inspect.ts /path/to/prepared-directory

@@ -40,7 +40,7 @@ export const tableNames = Object.keys(columns) as Table[];
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const tally = z.strictObject({ rows: z.number().int().min(0).max(500000), sha256: hash });
 const manifestSchema = z.strictObject({
-  version: z.literal('abuzar/2'),
+  version: z.literal('abuzar/3'),
   sourceFingerprint: hash,
   tables: z.strictObject({
     products: tally,
@@ -128,17 +128,11 @@ export function packUnits(raw: string) {
     ? value
     : null;
 }
-export function unitMinor(raw: string, pack: number | null) {
-  const minor = amountMinor(raw);
-  if (
-    !pack ||
-    minor === null ||
-    minor < BigInt(0) ||
-    minor > BigInt(2147483647) ||
-    minor % BigInt(pack) !== BigInt(0)
-  )
-    return null;
-  return minor / BigInt(pack);
+export function packMinor(raw: string, pack: number | null) {
+  const unit = amountMinor(raw);
+  if (!pack || unit === null || unit < BigInt(0)) return null;
+  const total = unit * BigInt(pack);
+  return total <= BigInt(2147483647) ? total : null;
 }
 export function unverifiedBatch(row: Row<'stock'>) {
   return !row.Batch || row.Batch === '.' || !row.Expiry || row.Expiry === '2028-01-01';
@@ -149,7 +143,7 @@ export function stockReason(row: Row<'stock'>, product: Row<'products'> | undefi
   if (/^\d+\.\d*[1-9]\d*$/.test(row.Quantity)) return 'fractional quantity';
   if (!/^\d+(?:\.0+)?$/.test(row.Quantity) || Number(row.Quantity) > 2147483647)
     return 'invalid quantity';
-  if (unitMinor(product.PurPrice, packUnits(product.PackUnits)) === null)
+  if (packMinor(product.PurPrice, packUnits(product.PackUnits)) === null)
     return 'missing or inexact unit cost';
   return null;
 }
@@ -161,10 +155,12 @@ export function sourceReport({ manifest, tables, checksum }: Prepared) {
     stockValueMinor = BigInt(0),
     customerBalanceMinor = BigInt(0),
     supplierBalanceMinor = BigInt(0);
+  const prices: number[] = [];
   tables.products.forEach((p, i) => {
     const pack = packUnits(p.PackUnits);
     if (!pack) issues.push({ table: 'products', row: i + 2, reason: 'invalid pack size' });
-    const price = amountMinor(p.SalePrice);
+    const price = packMinor(p.SalePrice, pack);
+    if (price !== null && price > BigInt(0)) prices.push(Number(price));
     if (!p.SalePrice || price === BigInt(0))
       issues.push({ table: 'products', row: i + 2, reason: 'missing selling price' });
     else if (price === null || price < BigInt(0) || price > BigInt(2147483647))
@@ -184,7 +180,7 @@ export function sourceReport({ manifest, tables, checksum }: Prepared) {
     if (unverifiedBatch(s)) issues.push({ table: 'stock', row: i + 2, reason: 'unverified batch' });
     const units = BigInt(Number(s.Quantity));
     stockUnits += units;
-    stockValueMinor += units * unitMinor(product!.PurPrice, packUnits(product!.PackUnits))!;
+    stockValueMinor += units * amountMinor(product!.PurPrice)!;
   });
   tables.balances.forEach((b, i) => {
     const party = parties.get(b.PartyID);
@@ -196,7 +192,16 @@ export function sourceReport({ manifest, tables, checksum }: Prepared) {
     if (party.Kind === 'customer') customerBalanceMinor += amount;
     else supplierBalanceMinor += amount;
   });
+  prices.sort((a, b) => a - b);
+  const mid = Math.floor(prices.length / 2);
   return {
+    packPriceMinor: {
+      min: prices[0] ?? null,
+      max: prices.at(-1) ?? null,
+      median: prices.length
+        ? (prices[Math.floor((prices.length - 1) / 2)]! + prices[mid]!) / 2
+        : null,
+    },
     version: manifest.version,
     checksum,
     counts: Object.fromEntries(tableNames.map((t) => [t, tables[t].length])),

@@ -1,11 +1,5 @@
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
-import {
-  amountMinor,
-  packUnits,
-  unitMinor,
-  stockReason,
-  type Prepared,
-} from '../../../../tools/abuzar-import/prepared';
+import { amountMinor, stockReason, type Prepared } from '../../../../tools/abuzar-import/prepared';
 type Snapshot = {
   products: Set<string>;
   stock: Map<string, { units: number; value: string }>;
@@ -48,7 +42,7 @@ export function reconciliation(data: Prepared, branch: string, snapshot: Snapsho
       return;
     }
     const units = BigInt(Number(s.Quantity)),
-      value = units * unitMinor(p!.PurPrice, packUnits(p!.PackUnits))!;
+      value = units * amountMinor(p!.PurPrice)!;
     expected.stockUnits += units;
     expected.stockValueMinor += value;
     if (!posted || units !== actualUnits || value !== actualValue)

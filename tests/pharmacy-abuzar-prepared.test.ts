@@ -157,3 +157,28 @@ it('reports a missing or zero selling price and accepts a valid pack price with 
   const issues = sourceReport(data).issues.filter((i) => i.table === 'products');
   expect(issues).toEqual([{ table: 'products', row: 3, reason: 'missing selling price' }]);
 });
+
+it.each(['0', '', 'abc', '1', '10'])(
+  'derives pack prices from a single-unit source with pack size %j',
+  async (size) => {
+    const { profileAbuzarProducts } = await import('@/lib/pharmacy/migration/abuzar-catalogue');
+    const data = await readPreparedExport(await syntheticExport());
+    const row = {
+      ...data.tables.products[0]!,
+      PackUnits: size,
+      SalePrice: '4.51',
+      PurPrice: '2.13',
+    };
+    data.tables.products = [row];
+    const p = profileAbuzarProducts([row]).rows[0]!;
+    const n = size === '1' ? 1 : size === '10' ? 10 : 0;
+    expect(p.productName).toBe(row.Name);
+    expect(p.mrpMinor).toBe(n ? BigInt(n * 451) : null);
+    expect(p.costMinor).toBe(n ? BigInt(n * 213) : null);
+    expect(sourceReport(data).packPriceMinor).toEqual({
+      min: n ? 451 * n : null,
+      median: n ? 451 * n : null,
+      max: n ? 451 * n : null,
+    });
+  }
+);
