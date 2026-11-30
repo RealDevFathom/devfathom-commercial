@@ -1,4 +1,5 @@
 import { Prisma } from '@/generated/prisma/client';
+import { receiptLabel } from './visual-report-receipt';
 import { physicalReturnLines } from './visual-report-returns';
 import { grossMarginQuery } from './finance-reports';
 import { pharmacyBusinessDayRange, shiftPharmacyDay } from './business-day';
@@ -12,7 +13,8 @@ export function profitFacts(
   chart: ChartId,
   windows: Window[],
   branches: { id: string; businessDayEndsAtHistory?: unknown }[],
-  zone: string
+  zone: string,
+  drill: boolean
 ) {
   const daily = chart === 'profitDay' || chart === 'marginDay';
   const category = chart === 'profitCategory';
@@ -64,26 +66,38 @@ export function profitFacts(
       FROM postings
     ), evidence AS (
       SELECT ${daily ? sql`d.day` : sql`NULL::text`} AS day, p.product,
-        concat(p.entry,'/',p.source) AS ref, e.description AS description,e.currency::text AS currency,
+        concat(p.entry,'/',p.source) AS ref,
+        CASE e."sourceKind" WHEN 'PHARMACY_SALE_LINE' THEN 'Sale'
+          WHEN 'PHARMACY_SALE_RETURN_LINE' THEN 'Return'
+          WHEN 'PHARMACY_UNIDENTIFIED_RETURN_HOLD' THEN 'Unidentified return' ELSE 'Ledger posting' END AS description,
+        p.branch, p.source AS sale_line, e.currency::text AS currency,
         p.profit, p.net, 0 AS excluded
       FROM lines p JOIN finance_journal_entries e ON e."organizationId"=${org} AND e.id=p.entry
       ${daily ? sql`JOIN days d ON d.id=p.branch AND e."occurredAt">=d.start_at AND e."occurredAt"<d.stop_at` : Prisma.empty}
       UNION ALL
-      SELECT s."businessDate"::text,l."medicineId",l.id,'No sale posting',NULL::text,0,0,1
+      SELECT s."businessDate"::text,l."medicineId",l.id,'No sale posting',b.id,l.id,NULL::text,0,0,1
       FROM bounds b JOIN pharmacy_sales s ON s."organizationId"=${org} AND s."branchId"=b.id AND s.status='COMPLETED'
         AND s."businessDate">=b.first AND s."businessDate"<b.stop
       JOIN pharmacy_sale_lines l ON l."organizationId"=s."organizationId" AND l."branchId"=s."branchId" AND l."saleId"=s.id
       WHERE NOT EXISTS (SELECT 1 FROM finance_journal_entries e WHERE e."organizationId"=${org} AND e."branchId"=b.id
         AND e."sourceKind"='PHARMACY_SALE_LINE' AND e."sourceId"=l.id)
       UNION ALL
-      SELECT ${daily ? sql`d.day` : sql`NULL::text`},r."medicineId",r.id,'No return posting',NULL::text,0,0,1
+      SELECT ${daily ? sql`d.day` : sql`NULL::text`},r."medicineId",r.id,'No return posting',r."branchId",r."saleLineId",NULL::text,0,0,1
       FROM (${physicalReturnLines}) r
       ${daily ? sql`JOIN days d ON d.id=r."branchId" AND r.at>=d.start_at AND r.at<d.stop_at` : Prisma.empty}
       WHERE NOT EXISTS (SELECT 1 FROM finance_journal_entries e WHERE e."organizationId"=${org} AND e."branchId"=r."branchId"
         AND e."sourceKind"=r.source AND e."sourceId"=r.id)
     )
     SELECT ${group} AS key,${label} AS label,ref,
-      concat(COALESCE(m."productName",'Unknown medicine'),' · ',description,CASE WHEN excluded>0 THEN ' · Excluded' END) AS detail,
+      concat(COALESCE(m."productName",'Unknown medicine'),' · ',description,
+        ${drill ? sql`CASE WHEN description <> 'Ledger posting' THEN ' · ' || ${receiptLabel} END,` : Prisma.empty}
+        CASE WHEN excluded>0 THEN ' · Excluded' END) AS detail,
       profit AS amount,net AS base,excluded,currency
-    FROM evidence LEFT JOIN pharmacy_medicines m ON m."organizationId"=${org} AND m.id=product`;
+    FROM evidence LEFT JOIN pharmacy_medicines m ON m."organizationId"=${org} AND m.id=product
+    ${
+      drill
+        ? sql`LEFT JOIN pharmacy_sale_lines sl ON sl."organizationId"=${org} AND sl."branchId"=evidence.branch AND sl.id=evidence.sale_line
+      LEFT JOIN pharmacy_sales s ON s."organizationId"=sl."organizationId" AND s."branchId"=sl."branchId" AND s.id=sl."saleId"`
+        : Prisma.empty
+    }`;
 }

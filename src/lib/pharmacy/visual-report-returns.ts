@@ -2,7 +2,7 @@ import { Prisma } from '@/generated/prisma/client';
 
 /** Both identified lots and packs held in quarantine are physical returns against a known sale line. */
 export const physicalReturnLines = Prisma.sql`
-  SELECT sr."branchId",sr."createdAt" AS at,sr.reason,r.id,r.units,r.source,l."medicineId",m."productName"
+  SELECT sr."branchId",sr."createdAt" AS at,sr.reason,r.id,r."saleLineId",r.units,r.source,l."medicineId",m."productName"
   FROM bounds b JOIN pharmacy_sale_returns sr ON sr."organizationId"=current_setting('app.current_organization_id',true)
     AND sr."branchId"=b.id AND sr."createdAt">=b.start_at AND sr."createdAt"<b.stop_at
   JOIN LATERAL (

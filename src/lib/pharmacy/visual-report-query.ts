@@ -8,6 +8,7 @@ import {
   type ReportPeriod,
   type ReportPreset,
 } from './visual-report-period';
+import { receiptLabel } from './visual-report-receipt';
 import { physicalReturnLines } from './visual-report-returns';
 import { profitFacts } from './visual-profit-query';
 import {
@@ -43,7 +44,6 @@ const sql = Prisma.sql;
 
 // Imported history extension point: a future source supplies separate, labelled series with
 // its own coverage dates. These facts are exclusively live transactions.
-const receiptLabel = sql`COALESCE('Receipt ' || s."receiptNumber"::text, 'Receipt number unavailable')`;
 
 function saleFacts(chart: ChartId, zone: string) {
   let key = sql`s."businessDate"::text`;
@@ -138,7 +138,7 @@ export async function readVisualChart(
   };
   const profit = REPORT_CHARTS.Profit.some((id) => id === input.chart);
   const facts = profit
-    ? profitFacts(input.chart, windows, branches, zone)
+    ? profitFacts(input.chart, windows, branches, zone, input.bucket !== undefined)
     : chartFacts(input.chart, zone);
   const drill = input.bucket !== undefined;
   const groups = drill ? sql`ref,detail` : sql`key,label`;

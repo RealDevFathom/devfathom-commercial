@@ -140,6 +140,37 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
       expect(posting.sourceKind).toBe('PHARMACY_UNIDENTIFIED_RETURN_HOLD');
       expect(posting.lines.every((line) => line.lotId === null)).toBe(true);
       await expectPostedMargin(db, branch, date, -90, 0);
+      const drill = await readVisualChart(db, branches, 'Asia/Karachi', {
+        chart: 'profitDay',
+        preset: 'custom',
+        custom: { from: date, to: date },
+        bucket: date,
+      });
+      expect(drill.rows.map((row) => row.label)).toEqual([
+        'Sample tablets · Unidentified return · Receipt 1048',
+      ]);
+    });
+  });
+  it('labels posted and excluded profit details by receipt instead of journal descriptions', async () => {
+    await scoped.withTenantDb(org, async (db) => {
+      for (const [id, receipt] of [
+        [branch, 'Receipt 1048'],
+        [org + '_other', 'Receipt number unavailable'],
+      ] as const) {
+        const details = await readVisualChart(db, [{ id }], 'Asia/Karachi', {
+          chart: 'profitDay',
+          preset: 'custom',
+          custom,
+          bucket: day,
+        });
+        expect(details.rows.map((row) => row.label).sort()).toEqual(
+          [
+            'Sample tablets · Sale · ' + receipt,
+            'Sample tablets · Return · ' + receipt,
+            'Sample tablets · No sale posting · ' + receipt + ' · Excluded',
+          ].sort()
+        );
+      }
     });
   });
   it('shows receipt numbers and a plain missing-number label in sale and tender drilldowns', async () => {
