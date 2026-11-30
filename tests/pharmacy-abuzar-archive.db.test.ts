@@ -159,3 +159,34 @@ describe.runIf(process.env.TEST_DATABASE_URL)('prepared party and history operat
     expect(await snapshot()).toMatchObject({ journals: 1, audit: 3, sales: 0 });
   });
 });
+
+it.runIf(process.env.TEST_DATABASE_URL)(
+  'rolls back even a successful preview callback that writes',
+  async () => {
+    const { rollbackPreview } = await import('@/lib/pharmacy/migration/abuzar-preview');
+    const { withTenantDb } = await import('@/lib/tenancy/scoped-db');
+    const org = randomUUID();
+    const { withPlatformDb } = await import('@/lib/tenancy/scoped-db');
+    await withPlatformDb((db) =>
+      db.organization.create({
+        data: { id: org, slug: org, displayName: org, legalName: org, vertical: 'PHARMACY' },
+      })
+    );
+    const result = await rollbackPreview<string>((finish) =>
+      withTenantDb(org, async (db) => {
+        await db.pharmacyBranch.create({
+          data: {
+            name: 'Preview probe',
+            code: 'QA',
+            addressLine: 'QA',
+            city: 'QA',
+            provinceCode: 'PB',
+          },
+        });
+        return finish('report');
+      })
+    );
+    expect(result).toBe('report');
+    expect(await withTenantDb(org, (db) => db.pharmacyBranch.count())).toBe(0);
+  }
+);

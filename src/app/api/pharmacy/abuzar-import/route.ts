@@ -1,3 +1,5 @@
+import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { rollbackPreview } from '@/lib/pharmacy/migration/abuzar-preview';
 import { gunzipSync } from 'node:zlib';
 import { eligibleOpeningWitness } from '@/lib/pharmacy/migration/abuzar-witness';
 import type { Action } from '@/lib/abac';
@@ -76,7 +78,7 @@ export async function POST(request: Request) {
       confirmed ? 'mutation' : 'query',
       actions
     );
-    let data;
+    let data: Awaited<ReturnType<typeof parsePreparedExport>>;
     try {
       data = await parsePreparedExport(async (name, limit) => {
         const compressed = form.get('encoding') === 'gzip';
@@ -112,18 +114,21 @@ export async function POST(request: Request) {
     if (secret !== null && (typeof secret !== 'string' || secret.length > 128))
       return message(400, 'Invalid witness approval.');
     const selected = phaseInput.parse(options);
-    const report = await ctx.db.$transaction(
-      (db) =>
-        runAbuzarStep(
-          db as typeof ctx.db,
-          { organizationId: organization.id, branchId, actorId: session.user.id },
-          data,
-          selected,
-          confirmed,
-          secret ?? undefined
-        ),
-      { isolationLevel: 'Serializable', timeout: 180000 }
-    );
+    const execute = (db: ScopedDb) =>
+      runAbuzarStep(
+        db,
+        { organizationId: organization.id, branchId, actorId: session.user.id },
+        data,
+        selected,
+        confirmed,
+        secret ?? undefined
+      );
+    const transaction = { isolationLevel: 'Serializable' as const, timeout: 180000 };
+    const report = confirmed
+      ? await ctx.db.$transaction((db) => execute(db as ScopedDb), transaction)
+      : await rollbackPreview<Awaited<ReturnType<typeof execute>>>((finish) =>
+          ctx.db.$transaction(async (db) => finish(await execute(db as ScopedDb)), transaction)
+        );
     return Response.json(report, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     if (error instanceof AbuzarReviewError) return message(409, error.message);
