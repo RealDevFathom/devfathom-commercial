@@ -254,7 +254,7 @@ async function stockedItem(
     openedUnits?: number;
     unitsPerPack?: number;
     boxOfThreeStrips?: boolean;
-    dosageForm?: string;
+    dosageForm?: string | null;
   } = {}
 ): Promise<StockedItem> {
   itemCount += 1;
@@ -271,7 +271,10 @@ async function stockedItem(
         presentations: {
           create: flags.boxOfThreeStrips
             ? { dosageForm: 'Tablet', presentation: '3 x 10 tablets' }
-            : { presentation: '10 per pack', dosageForm: flags.dosageForm ?? 'Tablet' },
+            : {
+                presentation: '10 per pack',
+                dosageForm: flags.dosageForm === undefined ? 'Tablet' : flags.dosageForm,
+              },
         },
       },
       include: { presentations: true },
@@ -709,6 +712,54 @@ describeIfDatabase('DEV-1049 counter pack opening', () => {
     expect(await balance(item)).toMatchObject({ onHandUnits: 0, sealedPacks: 0, looseUnits: 0 });
     await expectStockMatchesBills(item.medicineId, 10);
   });
+  it.each(['Syrup', 'Ampoule', null])(
+    'sells one already-open unit of %s without opening a pack',
+    async (dosageForm) => {
+      const item = await stockedItem(
+        'Existing open stock',
+        [{ expiresAt: '2032-01-01', units: 20, mrp: 2000 }],
+        { openedUnits: 10, dosageForm }
+      );
+      const before = await history(item);
+      const sale = await bill(ids.cashier, [(id) => loose(item, id, 1)]);
+      expect((await cartOf(sale.saleId)).lines[0]).toMatchObject({
+        saleUnit: 'UNIT',
+        canonicalUnits: 1,
+        lineTotalMinor: 200,
+      });
+      expect(await balance(item)).toMatchObject({ onHandUnits: 19, sealedPacks: 1, looseUnits: 9 });
+      expect((await history(item)).filter((m) => !before.some((old) => old.id === m.id))).toEqual([
+        expect.objectContaining({ kind: 'SALE', looseUnitDelta: -1, sealedPackDelta: 0 }),
+      ]);
+    }
+  );
+  it.each(['TAB.', 'Tabs', 'caps', 'CAP', 'hard capsule', 'film-coated tablet', 'Caplet'])(
+    'auto-opens one pack for the countable dosage form %s',
+    async (dosageForm) => {
+      const item = await stockedItem(
+        'Countable form',
+        [{ expiresAt: '2032-01-01', units: 10, mrp: 2000 }],
+        { openedUnits: 0, dosageForm }
+      );
+      await bill(ids.cashier, [(id) => loose(item, id, 1)]);
+      expect(await balance(item)).toMatchObject({ onHandUnits: 9, sealedPacks: 0, looseUnits: 9 });
+      expect((await history(item)).filter((m) => m.kind === 'BREAK_PACK')).toHaveLength(1);
+    }
+  );
+  it.each([null, 'tabletlike', 'microcapsule', 'capillary'])(
+    'keeps sealed stock closed for %s',
+    async (dosageForm) => {
+      const item = await stockedItem(
+        'Unclassified stock',
+        [{ expiresAt: '2032-01-01', units: 10, mrp: 2000 }],
+        { openedUnits: 0, dosageForm }
+      );
+      const before = await history(item);
+      await expect(bill(ids.cashier, [(id) => loose(item, id, 1)])).rejects.toThrow();
+      expect(await history(item)).toEqual(before);
+      expect(await balance(item)).toMatchObject({ onHandUnits: 10, sealedPacks: 1, looseUnits: 0 });
+    }
+  );
   it('review: a syrup cannot auto-open at the counter', async () => {
     const item = await stockedItem(
       'Synthetic syrup',

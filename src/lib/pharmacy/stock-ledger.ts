@@ -179,7 +179,7 @@ async function loadCandidates(
     EXISTS (SELECT FROM pharmacy_pack_levels pl JOIN pharmacy_presentations p
       ON p.id=pl."presentationId" AND p."organizationId"=pl."organizationId"
       WHERE pl.id=lot."packLevelId" AND pl."organizationId"=lot."organizationId"
-        AND p."medicineId"=batch."medicineId" AND p."dosageForm" ~* 'tablet|capsule') AS countable`
+        AND p."medicineId"=batch."medicineId" AND p."dosageForm" ~* '[[:<:]](tablet|tabs?|capsule|caps?|caplet)[[:>:]]') AS countable`
     : Prisma.empty;
   const query = Prisma.sql`
     SELECT ${candidateColumns(counterHolds)}${packPolicy}
