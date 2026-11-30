@@ -75,3 +75,21 @@ it('starts and verifies enrollment through the existing admission gates', async 
   expect(mocks.admitOtp).toHaveBeenCalledWith(verification.attemptId);
   expect(mocks.verify).toHaveBeenCalledWith({ organizationId: 'tenant-1', ...verification });
 });
+
+it('returns the same phone challenge response whether a challenge was sent or refused', async () => {
+  for (const result of [null, { id: crypto.randomUUID() }]) {
+    mocks.start.mockResolvedValueOnce(result);
+    const response = await start(
+      new Request(base + '/start', {
+        method: 'POST',
+        body: JSON.stringify({ token, phone: '+923000000001' }),
+      })
+    );
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({
+      ok: true,
+      message: 'If this link is active, a code is on its way.',
+      attemptId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+    });
+  }
+});

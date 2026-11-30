@@ -228,7 +228,14 @@ export type GoogleWalletTenantBrand = {
   pointsLabel?: string | null;
 };
 
+const attributionPath = "class.textModulesData['attribution']";
+const attributionTemplate = {
+  cardBarcodeSectionDetails: {
+    firstBottomDetail: { fieldSelector: { fields: [{ fieldPath: attributionPath }] } },
+  },
+};
 export type GoogleLoyaltyClass = {
+  classTemplateInfo: typeof attributionTemplate;
   id: string;
   textModulesData: { id: string; body: string }[];
   issuerName: string;
@@ -345,6 +352,7 @@ export function buildLoyaltyClass(input: {
 
   const loyaltyClass: GoogleLoyaltyClass = {
     id,
+    classTemplateInfo: attributionTemplate,
     textModulesData: [{ id: 'attribution', body: WALLET_ATTRIBUTION }],
     issuerName,
     programName,
@@ -644,6 +652,8 @@ export function createGoogleWalletClient(options: GoogleWalletClientOptions): Go
       if (input.refreshBrand) {
         const current = (await existing.json()) as Partial<GoogleLoyaltyClass>;
         if (
+          current.classTemplateInfo?.cardBarcodeSectionDetails?.firstBottomDetail?.fieldSelector
+            ?.fields?.[0]?.fieldPath !== attributionPath ||
           !current.textModulesData?.some(
             (row) => row.id === 'attribution' && row.body === WALLET_ATTRIBUTION
           ) ||
@@ -656,6 +666,8 @@ export function createGoogleWalletClient(options: GoogleWalletClientOptions): Go
             {
               method: 'PATCH',
               body: JSON.stringify({
+                reviewStatus: loyaltyClass.reviewStatus,
+                classTemplateInfo: loyaltyClass.classTemplateInfo,
                 textModulesData: loyaltyClass.textModulesData,
                 programName: loyaltyClass.programName,
                 hexBackgroundColor: loyaltyClass.hexBackgroundColor,

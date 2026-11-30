@@ -33,7 +33,10 @@ The only shopper data in a pass are the opaque barcode and the points balance. B
 
 [Desktop and mobile settings screenshots](../qa/dev-1064/)
 
-## Open owner decisions
+## Issuer attribution and class approval
 
-- Whether the card should carry a “powered by” line.
-- Whether Google requires separate review of each business’s design under the operator’s issuer arrangement.
+Every card displays the fixed line “Powered by DevFathom”. Business design settings cannot edit or remove it.
+
+Google reviews the issuer’s application for publishing access. For loyalty classes, Google documents that its platform automatically sets the class review status to approved when submitted for review. An update to an approved class still submits the review status specified by Google. This describes the API’s class-status behavior. Issuers remain responsible for policy compliance. [Issuer publishing access](https://developers.google.com/wallet/retail/loyalty-cards/test-and-go-live/request-publishing-access) · [Loyalty class review status](https://developers.google.com/wallet/reference/rest/v1/loyaltyclass)
+
+On a new pharmacy phone enrolment, the retail customer requires a patient reference. Enrolment creates a PharmacyPatient shell with the display name “Loyalty member” and the verified phone, scoped to the business. It records LOYALTY consent and supplies no other clinical field. The shell and consent stay out of wallet payloads.

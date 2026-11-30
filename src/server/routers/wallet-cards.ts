@@ -19,6 +19,7 @@ function business(ctx: TRPCContext) {
         : null;
   if (
     !org ||
+    ctx.session?.user.organizationId !== org.id ||
     ctx.entitlements.organizationId !== org.id ||
     !requiredModule ||
     !hasModule(ctx.entitlements, requiredModule)

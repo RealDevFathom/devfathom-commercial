@@ -24,6 +24,9 @@ it('previews edits before saving, displays TEST and prints only the selected bra
   fireEvent.change(screen.getByLabelText('Programme name'), { target: { value: 'North rewards' } });
   expect(screen.getByRole('region', { name: 'Card preview' })).toHaveTextContent('North rewards');
   expect(screen.getByText(/unsigned/i)).toBeInTheDocument();
+  expect(screen.getByRole('region', { name: 'Card preview' })).toHaveTextContent(
+    'Powered by DevFathom'
+  );
   expect(save).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Save design' }));
   await waitFor(() =>

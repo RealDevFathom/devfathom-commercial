@@ -28,7 +28,7 @@ type Props = {
   design: Design;
   mode: 'TEST' | 'DEMO' | 'LIVE';
   branches: Branch[];
-  onSave: (input: Design) => Promise<unknown>;
+  onSave: (input: Omit<Design, 'logo'> & { logo?: string | null }) => Promise<unknown>;
   onPoster: (branchId: string) => Promise<string>;
 };
 
@@ -65,7 +65,7 @@ export function WalletEditor({ design, mode, branches, onSave, onPoster }: Props
     setMessage('');
     setError('');
     try {
-      await onSave(draft);
+      await onSave({ ...draft, logo: draft.logo === saved.logo ? undefined : draft.logo });
       setSaved(draft);
       setPoster(null);
       setMessage('Card design saved.');

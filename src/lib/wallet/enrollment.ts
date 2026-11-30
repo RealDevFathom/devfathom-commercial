@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
@@ -129,6 +129,7 @@ export async function startEnrollment(input: EmailStart | PhoneStart) {
   const attempt = await withTenantDb(input.organizationId, (db) =>
     db.walletEnrollmentAttempt.create({
       data: {
+        ...(phone ? { id: randomUUID() } : {}),
         branchId: link.branchId,
         pharmacyBranchId: link.pharmacyBranchId,
         linkId: link.id,

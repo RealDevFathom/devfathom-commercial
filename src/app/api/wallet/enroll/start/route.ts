@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
 import { portalCodeSender } from '@/lib/pharmacy/customer-portal';
@@ -29,10 +30,15 @@ export async function POST(request: Request) {
   const body = await readBoundedJson(request, 4 * 1024).catch(() => null);
   if (body?.tooLarge) return Response.json(INVALID, { status: 413 });
   const parsed = inputSchema.safeParse(body?.value);
-  if (!context || !parsed.success) return Response.json(ACCEPTED, { status: 202 });
+  if (!parsed.success) return Response.json(ACCEPTED, { status: 202 });
+  if (!context)
+    return Response.json(
+      'phone' in parsed.data ? { ...ACCEPTED, attemptId: randomUUID() } : ACCEPTED,
+      { status: 202, headers: { 'Cache-Control': 'no-store' } }
+    );
   if ('phone' in parsed.data) {
     const digits = normalizeWhatsAppNumber(parsed.data.phone);
-    if (!digits) return Response.json(INVALID, { status: 400 });
+    if (!digits) return Response.json({ ...ACCEPTED, attemptId: randomUUID() }, { status: 202 });
     const phone = '+' + digits,
       token = parsed.data.token;
     const gate = await admitWalletEnrollment({ ip: context.ip, token, phone });
@@ -69,10 +75,8 @@ export async function POST(request: Request) {
       },
     });
     return Response.json(
-      attempt
-        ? { ...ACCEPTED, attemptId: attempt.id }
-        : { ok: false, message: 'Phone verification is unavailable. Ask the business for help.' },
-      { status: attempt ? 202 : 503, headers: { 'Cache-Control': 'no-store' } }
+      { ...ACCEPTED, attemptId: attempt?.id ?? randomUUID() },
+      { status: 202, headers: { 'Cache-Control': 'no-store' } }
     );
   }
   const email = parsed.data.email.trim().toLowerCase();

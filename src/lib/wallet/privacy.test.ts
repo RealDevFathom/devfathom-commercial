@@ -128,6 +128,12 @@ it('keeps personal fields out of TEST JSON, signed Google objects, balance patch
     expect(schema).toMatchInlineSnapshot(`
      [
        [
+         "classTemplateInfo",
+         "classTemplateInfo.cardBarcodeSectionDetails",
+         "classTemplateInfo.cardBarcodeSectionDetails.firstBottomDetail",
+         "classTemplateInfo.cardBarcodeSectionDetails.firstBottomDetail.fieldSelector",
+         "classTemplateInfo.cardBarcodeSectionDetails.firstBottomDetail.fieldSelector.fields",
+         "classTemplateInfo.cardBarcodeSectionDetails.firstBottomDetail.fieldSelector.fields.[]fieldPath",
          "hexBackgroundColor",
          "id",
          "issuerName",

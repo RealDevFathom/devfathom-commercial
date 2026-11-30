@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { WALLET_ATTRIBUTION } from '@/lib/wallet/attribution';
 import { enrollPharmacyCard } from '@/lib/wallet/carriers';
 import { buildWalletFiles } from '@/lib/wallet/issue';
 import { randomBytes } from 'node:crypto';
@@ -40,8 +41,7 @@ export const PHARMACY_WALLET_TEST_ISSUER = {
   googleClassId: 'test-issuer.pharmacy_loyalty',
 } as const;
 
-export const PHARMACY_WALLET_TEST_NOTICE =
-  'Test pass: not signed by an issuer, so a phone Wallet will not accept it. Its QR works at the counter.';
+export const PHARMACY_WALLET_TEST_NOTICE = `Test pass: not signed by an issuer, so a phone Wallet will not accept it. Its QR works at the counter.\n${WALLET_ATTRIBUTION}`;
 
 const SERIAL_PATTERN = /^plw_[0-9a-f]{32}$/;
 const MAX_POINTS = 2_147_483_647;
