@@ -1,3 +1,4 @@
+import { dashboardLedgerBalances } from './financial-statements';
 import 'server-only';
 
 import { Prisma } from '@/generated/prisma/client';
@@ -219,7 +220,7 @@ export const PHARMACY_METRIC_CONTRACT: readonly PharmacyMetricContract[] = [
   [
     'accountsPayableMinor',
     'Accounts payable',
-    'Unknown in this report. Recorded accounts payable balances are available in Finance with financial-report permission and Pharmacy Reports access. Open-item and due-date aging remain unknown; full posting coverage is not asserted.',
+    'The dashboard shows the posted Finance payable closing balance when the reader has ledger access and the recorded currency matches. Open-item and due-date aging remain unknown; full posting coverage is not asserted.',
     null,
     'not asserted',
     '/pharmacy/finance',
@@ -228,7 +229,7 @@ export const PHARMACY_METRIC_CONTRACT: readonly PharmacyMetricContract[] = [
   [
     'accountsReceivableMinor',
     'Accounts receivable',
-    'Unknown in this report. Recorded accounts receivable balances are available in Finance with financial-report permission and Pharmacy Reports access. Open-item and due-date aging remain unknown; full posting coverage is not asserted.',
+    'The dashboard shows the posted Finance receivable closing balance when the reader has ledger access and the recorded currency matches. Open-item and due-date aging remain unknown; full posting coverage is not asserted.',
     null,
     'not asserted',
     '/pharmacy/finance',
@@ -389,7 +390,8 @@ export function readExpiryBalances(
 export async function readPharmacyOwnerCommandCentre(
   db: Prisma.TransactionClient,
   filters: PharmacyReportFilters,
-  dashboardAt?: Date
+  dashboardAt?: Date,
+  ledger?: { organizationId: string; currency: string }
 ) {
   const parsed = validatePharmacyReportFilters(filters);
   // An explicit report uses its chosen dates. On the live dashboard, branches
@@ -554,6 +556,10 @@ export async function readPharmacyOwnerCommandCentre(
       WHERE EXISTS (SELECT 1 FROM pharmacy_stock_signals h WHERE h."organizationId"=current_setting('app.current_organization_id',true) AND h."branchId"=b.id)`
       : Prisma.sql`SELECT COUNT(DISTINCT h."branchId")::int AS "evaluatedBranches" FROM "pharmacy_stock_signals" h WHERE h."branchId" IN (${branches})`
   );
+  const balances =
+    ledger && dashboardAt && !dimensional
+      ? await dashboardLedgerBalances(db, { ...ledger, branchIds: filters.branchIds }, dashboardAt)
+      : { accountsPayableMinor: null, accountsReceivableMinor: null };
   const m = money[0] ?? {
     salesMinor: 0,
     marginMinor: null,
@@ -607,8 +613,7 @@ export async function readPharmacyOwnerCommandCentre(
       safetyQueue: safety[0]?.value ?? 0,
       agingFiscalDocuments: fiscal ? (fiscal[0]?.aging ?? 0) : null,
       rejectedFiscalDocuments: fiscal ? (fiscal[0]?.rejected ?? 0) : null,
-      accountsPayableMinor: null,
-      accountsReceivableMinor: null,
+      ...balances,
       khataAgingMinor,
       deviceFiscalOfflineExceptions: null,
     },

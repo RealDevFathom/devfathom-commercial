@@ -17,20 +17,53 @@ type AccountTotals = {
   credit: bigint;
 };
 
+function postedAccountTotals(
+  db: ScopedDb,
+  scope: { organizationId: string; branchIds: string[] },
+  input: { from: Date; to: Date },
+  onlyTrade = false
+) {
+  return db.$queryRaw<AccountTotals[]>(Prisma.sql`
+    SELECT l."accountCode"::text AS "accountCode", e.currency::text AS currency,
+      COALESCE(SUM(CASE WHEN e."occurredAt" < ${input.from} THEN CASE WHEN l.side='DEBIT' THEN l."amountMinor"::bigint ELSE -l."amountMinor"::bigint END ELSE 0 END),0)::bigint AS opening,
+      COALESCE(SUM(l."amountMinor"::bigint) FILTER (WHERE e."occurredAt" >= ${input.from} AND l.side='DEBIT'),0)::bigint AS debit,
+      COALESCE(SUM(l."amountMinor"::bigint) FILTER (WHERE e."occurredAt" >= ${input.from} AND l.side='CREDIT'),0)::bigint AS credit
+    FROM finance_journal_lines l JOIN finance_journal_entries e ON e."organizationId"=l."organizationId" AND e.id=l."entryId"
+    WHERE l."organizationId"=${scope.organizationId} AND l."branchId" IN (${Prisma.join(scope.branchIds)}) AND e."occurredAt" < ${input.to}
+      ${onlyTrade ? Prisma.sql`AND l."accountCode" IN ('ACCOUNTS_PAYABLE', 'ACCOUNTS_RECEIVABLE')` : Prisma.empty}
+    GROUP BY l."accountCode", e.currency ORDER BY e.currency,l."accountCode"`);
+}
+
+export async function dashboardLedgerBalances(
+  db: ScopedDb,
+  scope: { organizationId: string; branchIds: string[]; currency: string },
+  at: Date
+) {
+  const totals = await postedAccountTotals(db, scope, { from: at, to: at }, true);
+  const balance = (code: string) => {
+    const rows = totals.filter((row) => row.accountCode === code);
+    if (rows.length !== 1 || rows[0]!.currency !== scope.currency) return null;
+    const signed = rows[0]!.opening;
+    const value = Number(code === 'ACCOUNTS_PAYABLE' ? -signed : signed);
+    return Number.isSafeInteger(value) ? value : null;
+  };
+  return {
+    accountsPayableMinor: balance('ACCOUNTS_PAYABLE'),
+    accountsReceivableMinor: balance('ACCOUNTS_RECEIVABLE'),
+  };
+}
+
 /** Signed debit balances, including additive reversals. No operational revaluation. */
 export async function financialStatements(
   db: ScopedDb,
   scope: Scope,
   input: { from: Date; to: Date; page: number }
 ) {
-  const totals = await db.$queryRaw<AccountTotals[]>(Prisma.sql`
-    SELECT l."accountCode"::text AS "accountCode", e.currency::text AS currency,
-      COALESCE(SUM(CASE WHEN e."occurredAt" < ${input.from} THEN CASE WHEN l.side='DEBIT' THEN l."amountMinor"::bigint ELSE -l."amountMinor"::bigint END ELSE 0 END),0)::bigint AS opening,
-      COALESCE(SUM(l."amountMinor"::bigint) FILTER (WHERE e."occurredAt" >= ${input.from} AND l.side='DEBIT'),0)::bigint AS debit,
-      COALESCE(SUM(l."amountMinor"::bigint) FILTER (WHERE e."occurredAt" >= ${input.from} AND l.side='CREDIT'),0)::bigint AS credit
-    FROM finance_journal_lines l JOIN finance_journal_entries e ON e."organizationId"=l."organizationId" AND e.id=l."entryId"
-    WHERE l."organizationId"=${scope.organizationId} AND l."branchId"=${scope.branchId} AND e."occurredAt" < ${input.to}
-    GROUP BY l."accountCode", e.currency ORDER BY e.currency,l."accountCode"`);
+  const totals = await postedAccountTotals(
+    db,
+    { organizationId: scope.organizationId, branchIds: [scope.branchId] },
+    input
+  );
   const cash = await db.$queryRaw<
     Array<{ sourceKind: string; currency: string; inflow: bigint; outflow: bigint }>
   >(Prisma.sql`

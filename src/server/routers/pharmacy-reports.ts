@@ -1292,6 +1292,24 @@ export const pharmacyReportsRouter = router({
           message: 'One or more branches are outside your report scope.',
         });
       try {
+        const financial = await can(
+          subjectFromSession(ctx.session!.user),
+          'reports:financial',
+          undefined,
+          { db: ctx.db }
+        );
+        const ledger =
+          input.dashboard &&
+          financial &&
+          ctx.organization?.currency &&
+          hasModule(ctx.entitlements, 'pharmacy-finance') &&
+          (await canAccessPharmacyFinance(ctx.session!.user, {
+            db: ctx.db,
+            source: 'TRPC',
+            ip: ctx.requestMeta.ip,
+          }))
+            ? { organizationId: available.organizationId, currency: ctx.organization.currency }
+            : undefined;
         // Khata's branch context is transaction-local; keep it and all report reads together.
         const result = await ctx.db.$transaction((tx) =>
           readPharmacyOwnerCommandCentre(
@@ -1302,14 +1320,12 @@ export const pharmacyReportsRouter = router({
               timeZone: ctx.organization?.timezone,
               ...reportDayEnds(available, branchIds),
             },
-            ...(input.dashboard ? ([new Date()] as const) : [])
+            ...(input.dashboard
+              ? ledger
+                ? ([new Date(), ledger] as const)
+                : ([new Date()] as const)
+              : [])
           )
-        );
-        const financial = await can(
-          subjectFromSession(ctx.session!.user),
-          'reports:financial',
-          undefined,
-          { db: ctx.db }
         );
         const metrics = financial
           ? result.metrics
