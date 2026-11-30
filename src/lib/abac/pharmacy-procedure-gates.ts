@@ -234,7 +234,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['dispense-prescriptions/sign-own-line-alone'],
   },
   'pharmacyDispensing.decideReview': {
-    gate: "capabilityProcedure('pharmacy:dispense') + rxReviewSignerDenial (active, assigned to the sale's branch or tenant owner)",
+    gate: "capabilityProcedure('pharmacy:dispense') + rxReviewSignerDenial (active signer with a full assignment at the sale's branch, an active administrator with a clinical-only assignment there, or the installed System Owner)",
     lines: ['dispense-prescriptions/check-query-refuse-sign'],
   },
   'pharmacyDispensing.enqueueReview': {
@@ -246,7 +246,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['dispense-prescriptions/check-query-refuse-sign'],
   },
   'pharmacyDispensing.returnVerificationQueue': {
-    gate: "capabilityProcedure('pharmacy:dispense') + active branch assignment or live tenant ownership",
+    gate: "capabilityProcedure('pharmacy:dispense') + full assignment at the branch, clinical-only assignment there for an active administrator, or the installed System Owner",
     lines: ['dispense-prescriptions/see-returns-awaiting-verification'],
   },
   'pharmacyDispensing.reviewQueue': {

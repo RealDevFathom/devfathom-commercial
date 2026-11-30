@@ -196,3 +196,19 @@ describe('DEV-959B: the gate each pharmacy procedure enforces matches the map', 
     ).toEqual(['refused']);
   });
 });
+
+it.each(['pharmacyDispensing.decideReview', 'pharmacyDispensing.returnVerificationQueue'] as const)(
+  'documents the clinical admission and independent dispensing gate on %s',
+  (path) => {
+    const gate = PHARMACY_PROCEDURE_GATES[path].gate;
+    for (const requirement of [
+      'pharmacy:dispense',
+      'full assignment',
+      'clinical-only assignment',
+      'active administrator',
+      'System Owner',
+    ]) {
+      expect(gate).toContain(requirement);
+    }
+  }
+);
