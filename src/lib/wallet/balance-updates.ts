@@ -121,7 +121,7 @@ export async function claimWalletUpdates(
     throw new Error(`Wallet update batch size must be between 1 and ${WALLET_UPDATE_BATCH_SIZE}.`);
   return db.$queryRaw<ClaimedUpdate[]>(Prisma.sql`
     WITH claimed AS (
-      SELECT u."id"
+      SELECT u."id", u."nextAttemptAt"
       FROM "restaurant_wallet_pass_updates" u
       WHERE (u."status" = 'PENDING' ${mode ? Prisma.sql`OR (u.status='FAILED' AND u.attempts<${WALLET_UPDATE_MAX_ATTEMPTS})` : Prisma.empty}) AND u."nextAttemptAt" <= ${now}
       ${mode ? Prisma.sql`AND EXISTS (SELECT 1 FROM restaurant_wallet_passes managed JOIN restaurant_wallet_tenant_config config ON config."organizationId"=managed."organizationId" WHERE managed.id=u."passId" AND managed."issuerMode"=${mode} AND managed.platform::text IN (${Prisma.join([...platforms])}) AND (config.enabled OR managed.status='REVOKED'))` : Prisma.empty}
@@ -139,6 +139,7 @@ export async function claimWalletUpdates(
            (p.status = 'REVOKED') AS revoked, ${walletBalance} AS balance
     FROM marked
     JOIN "restaurant_wallet_passes" p ON p."id" = marked."passId" AND p."organizationId" = current_setting('app.current_organization_id', true)
+    JOIN claimed ON claimed.id=marked.id ORDER BY claimed."nextAttemptAt",claimed.id
   `);
 }
 
@@ -159,39 +160,50 @@ export async function deliverWalletUpdates(
     claimWalletUpdates(tx, now, options.limit, options.mode, options.platforms)
   );
   const summary: WalletUpdateSummary = { claimed: rows.length, sent: 0, retried: 0, failed: 0 };
+  const byPass = new Map<string, ClaimedUpdate[]>();
   for (const row of rows) {
+    const group = byPass.get(row.passId);
+    if (group) group.push(row);
+    else byPass.set(row.passId, [row]);
+  }
+  for (const group of byPass.values()) {
+    const row = group[0]!;
     try {
       await delivery[row.platform === 'APPLE' ? 'apple' : 'google']({
         passId: row.passId,
         serialNumber: row.serialNumber,
         balance: row.balance,
-        ...(row.reason === 'PROGRAM' ? { refreshDesign: true } : {}),
+        ...(group.some((intent) => intent.reason === 'PROGRAM') ? { refreshDesign: true } : {}),
         ...(row.revoked ? { revoked: true } : {}),
       });
       await scope((tx) =>
         tx.$transaction([
-          tx.walletPassUpdate.update({
-            where: { id: row.id },
-            data: { status: 'SENT', lastError: null },
-          }),
+          ...group.map((intent) =>
+            tx.walletPassUpdate.update({
+              where: { id: intent.id },
+              data: { status: 'SENT', lastError: null },
+            })
+          ),
           tx.walletPass.update({
             where: { id: row.passId },
             data: { lastPushedBalance: row.balance, lastPushedAt: now },
           }),
         ])
       );
-      summary.sent += 1;
+      summary.sent += group.length;
     } catch {
-      const terminal = row.attempts >= WALLET_UPDATE_MAX_ATTEMPTS;
-      await db.walletPassUpdate.update({
-        where: { id: row.id },
-        data: {
-          status: terminal || options.mode ? 'FAILED' : 'PENDING',
-          nextAttemptAt: retryAt(now, row.attempts),
-          lastError: 'Provider update failed.',
-        },
-      });
-      summary[terminal ? 'failed' : 'retried'] += 1;
+      for (const row of group) {
+        const terminal = row.attempts >= WALLET_UPDATE_MAX_ATTEMPTS;
+        await db.walletPassUpdate.update({
+          where: { id: row.id },
+          data: {
+            status: terminal || options.mode ? 'FAILED' : 'PENDING',
+            nextAttemptAt: retryAt(now, row.attempts),
+            lastError: 'Provider update failed.',
+          },
+        });
+        summary[terminal ? 'failed' : 'retried'] += 1;
+      }
     }
   }
   return summary;

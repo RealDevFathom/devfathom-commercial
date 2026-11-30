@@ -76,3 +76,19 @@ describe('wallet balance updates', () => {
     ).rejects.toThrow('Google Wallet issuer credentials are not configured.');
   });
 });
+
+it('collapses fifty claimed updates into one delivery per pass and acknowledges every intent', async () => {
+  const { db, update } = fakeDb(
+    Array.from({ length: 50 }, (_, i) => ({
+      ...row(),
+      passId: 'pass' + (i % 5),
+      id: 'intent' + i,
+      reason: i >= 45 ? 'PROGRAM' : 'LEDGER',
+    }))
+  );
+  const google = vi.fn().mockResolvedValue(undefined);
+  expect((await deliverWalletUpdates(db, { google, apple: vi.fn() })).sent).toBe(50);
+  expect(google).toHaveBeenCalledTimes(5);
+  expect(google.mock.calls.every(([input]) => input.refreshDesign)).toBe(true);
+  expect(update).toHaveBeenCalledTimes(50);
+});

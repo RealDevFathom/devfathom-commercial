@@ -23,7 +23,7 @@ export async function drainBusinessWallets() {
   JOIN organizations o ON o.id=c."organizationId" AND o.status='ACTIVE'
   WHERE (u.status='PENDING' OR (u.status='FAILED' AND u.attempts<8)) AND u."nextAttemptAt"<=now() AND p."issuerMode"=${mode}
     AND p.platform::text IN (${Prisma.join(platforms)}) AND (c.enabled OR p.status='REVOKED')
-  GROUP BY u."organizationId" ORDER BY min(u."nextAttemptAt") LIMIT 10`)
+  GROUP BY u."organizationId" ORDER BY min(u."nextAttemptAt"), u."organizationId" LIMIT 10`)
   );
   const googleClient = runtime.google
     ? createGoogleWalletClient({ credentials: runtime.google })
@@ -79,7 +79,7 @@ export async function drainBusinessWallets() {
             refreshGoogleDesign,
           }),
           {
-            limit: 1,
+            limit: 5,
             mode,
             platforms,
             scope: (work) => withTenantDb(organizationId, work, { skipDrain: true }),
