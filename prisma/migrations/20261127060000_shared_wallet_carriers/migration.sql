@@ -29,19 +29,24 @@ END $$;
 CREATE OR REPLACE TRIGGER wallet_check_pharmacy_card BEFORE INSERT OR UPDATE OF status,"pharmacyCardId","organizationId"
 ON restaurant_wallet_passes FOR EACH ROW EXECUTE FUNCTION wallet_check_pharmacy_card();
 
-CREATE OR REPLACE FUNCTION wallet_revoke_pharmacy_card() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION wallet_revoke_pharmacy_card() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
+  IF TG_RELID <> 'public.pharmacy_loyalty_cards'::regclass OR TG_OP <> 'UPDATE' THEN
+    RAISE EXCEPTION 'Invalid wallet projection source' USING ERRCODE = '42501';
+  END IF;
+  IF OLD."revokedAt" IS NOT NULL OR NEW."revokedAt" IS NULL THEN RETURN NEW; END IF;
   WITH revoked AS (
-    UPDATE restaurant_wallet_passes SET status='REVOKED',"revokedAt"=NEW."revokedAt",
+    UPDATE public.restaurant_wallet_passes SET status='REVOKED',"revokedAt"=NEW."revokedAt",
       "contentRevision"="contentRevision"+1,"updatedAt"=now()
     WHERE "organizationId"=NEW."organizationId" AND "pharmacyCardId"=NEW.id AND status='ACTIVE'
     RETURNING id,"organizationId"
   )
-  INSERT INTO restaurant_wallet_pass_updates (id,"organizationId","passId",reason,"nextAttemptAt","updatedAt")
+  INSERT INTO public.restaurant_wallet_pass_updates (id,"organizationId","passId",reason,"nextAttemptAt","updatedAt")
     SELECT gen_random_uuid()::text,"organizationId",id,'REVOKE',now(),now() FROM revoked
     ON CONFLICT ("passId") WHERE status='PENDING' DO UPDATE SET reason='REVOKE',"nextAttemptAt"=now(),"updatedAt"=now();
   RETURN NEW;
 END $$;
+REVOKE ALL ON FUNCTION public.wallet_revoke_pharmacy_card() FROM PUBLIC;
 CREATE OR REPLACE TRIGGER wallet_revoke_pharmacy_card AFTER UPDATE OF "revokedAt" ON pharmacy_loyalty_cards
 FOR EACH ROW WHEN (OLD."revokedAt" IS NULL AND NEW."revokedAt" IS NOT NULL) EXECUTE FUNCTION wallet_revoke_pharmacy_card();
 COMMIT;
