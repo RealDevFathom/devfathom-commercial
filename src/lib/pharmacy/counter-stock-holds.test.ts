@@ -234,7 +234,7 @@ describe('safety releases', () => {
     expect(audit).not.toHaveBeenCalled();
   });
 
-  it.each([5n, 6n])(
+  it.each([BigInt(5), BigInt(6)])(
     'preserves holds when %s free units still cover the 5 held',
     async (freeUnits) => {
       const { db, query, updateMany, audit } = doubles();
@@ -249,7 +249,9 @@ describe('safety releases', () => {
   );
 
   it.each(
-    [[{ freeUnits: 4n }], [{ freeUnits: 0n }], [{ freeUnits: -1n }], []].map((rows) => ({ rows }))
+    [[{ freeUnits: BigInt(4) }], [{ freeUnits: BigInt(0) }], [{ freeUnits: BigInt(-1) }], []].map(
+      (rows) => ({ rows })
+    )
   )(
     'releases a hold when the remaining available balance is insufficient ($rows)',
     async ({ rows }) => {
