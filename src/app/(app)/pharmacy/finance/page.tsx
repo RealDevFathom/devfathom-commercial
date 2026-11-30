@@ -1,3 +1,11 @@
+import {
+  Dialog,
+  DialogTrigger,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from '@/components/ui/dialog';
 import { canOpenPharmacyFinance, financeBranchWhere } from '@/lib/pharmacy/finance-access';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { formatWorkspaceDate, workspaceInstantFromInput } from '@/lib/timezone';
@@ -54,8 +62,8 @@ const label = (value: string) =>
     .toLowerCase()
     .replaceAll('_', ' ')
     .replace(/^./, (c) => c.toUpperCase());
-const money = (minor: number) =>
-  `PKR ${(minor / 100).toLocaleString('en-PK', { minimumFractionDigits: 2 })}`;
+const money = (minor: number, currency = 'PKR') =>
+  `${currency} ${(minor / 100).toLocaleString('en-PK', { minimumFractionDigits: 2 })}`;
 const destination = (branchId: string, notice: string, kind: 'success' | 'error' = 'success') =>
   `${route}?${new URLSearchParams({ branch: branchId, notice, kind })}`;
 
@@ -667,7 +675,7 @@ export default async function PharmacyFinancePage({
               />
             </label>
             <label className="text-sm text-text-body">
-              Amount (PKR)
+              Amount in selected currency
               <Input
                 className="mt-1 min-h-11"
                 name="amount"
@@ -815,7 +823,7 @@ export default async function PharmacyFinancePage({
                     <TableCell>{label(item.kind)}</TableCell>
                     <TableCell>{item.counterpartyName ?? '—'}</TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {money(item.amountMinor)}
+                      {money(item.amountMinor, item.currency)}
                     </TableCell>
                     <TableCell>
                       <StatusPill
@@ -823,7 +831,7 @@ export default async function PharmacyFinancePage({
                         tone={
                           item.status === 'POSTED'
                             ? 'success'
-                            : item.status === 'REVERSED'
+                            : item.status === 'REVERSED' || item.status === 'CANCELLED'
                               ? 'danger'
                               : 'warning'
                         }
@@ -855,18 +863,39 @@ export default async function PharmacyFinancePage({
                             </Button>
                           </form>
                           {(isAdmin || item.createdByUserId === ctx.session.user.id) && (
-                            <form action={perform}>
-                              <input type="hidden" name="action" value="cancelOutflowDraft" />
-                              <input type="hidden" name="branchId" value={branch.id} />
-                              <input type="hidden" name="draftId" value={item.id} />
-                              <Button
-                                type="submit"
-                                variant="outline"
-                                disabled={!workspace.mayManageAccounts}
+                            <Dialog>
+                              <DialogTrigger
+                                render={
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    disabled={!workspace.mayManageAccounts}
+                                  />
+                                }
                               >
                                 Cancel draft
-                              </Button>
-                            </form>
+                              </DialogTrigger>
+                              <DialogContent>
+                                <DialogHeader>
+                                  <DialogTitle>Cancel payment draft?</DialogTitle>
+                                  <DialogDescription>
+                                    {item.reference} will be cancelled permanently.
+                                  </DialogDescription>
+                                </DialogHeader>
+                                <form action={perform}>
+                                  <input type="hidden" name="action" value="cancelOutflowDraft" />
+                                  <input type="hidden" name="branchId" value={branch.id} />
+                                  <input type="hidden" name="draftId" value={item.id} />
+                                  <Button
+                                    type="submit"
+                                    variant="destructive"
+                                    disabled={!workspace.mayManageAccounts}
+                                  >
+                                    Confirm cancellation
+                                  </Button>
+                                </form>
+                              </DialogContent>
+                            </Dialog>
                           )}
                         </>
                       ) : item.status === 'POSTED' && isCounterKhataRepayment(item) ? (
@@ -1020,7 +1049,7 @@ export default async function PharmacyFinancePage({
                     .filter((t) => t.status === 'POSTED')
                     .map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.reference} · {money(t.amountMinor)}
+                        {t.reference} · {money(t.amountMinor, t.currency)}
                       </option>
                     ))}
                 </StudioSelect>

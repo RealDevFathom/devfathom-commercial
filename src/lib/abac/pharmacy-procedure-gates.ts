@@ -56,7 +56,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['read-finance-accounts/view-accounts'],
   },
   'pharmacyApInvoices.pay': {
-    gate: `${accountsGate} + finance:manage + independent payer or fresh administrator self-approval, subject to the petty-cash allowance + daily payee limit and foreign-currency administrator approval`,
+    gate: `${accountsGate} + finance:manage + independent payer or fresh administrator self-approval + daily payee limit and foreign-currency administrator approval`,
     lines: ['read-finance-accounts/view-accounts', 'manage-finance-accounts/manage-transactions'],
   },
   'pharmacyApInvoices.payablesDrafts': {
