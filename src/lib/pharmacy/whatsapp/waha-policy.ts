@@ -155,14 +155,23 @@ async function reserveAndSend(
     >`
       SELECT (array_agg("createdAt" ORDER BY "createdAt" DESC)
                 FILTER (WHERE "createdAt">${minuteStart}::timestamptz))[${session.perMinute}::int] AS "minuteSlot",
-             (array_agg("createdAt" ORDER BY "createdAt" DESC))[${session.perDay}::int] AS "daySlot",
+             (array_agg("createdAt" ORDER BY "createdAt" DESC)
+                FILTER (WHERE purpose NOT IN ('receiptLink','portalSignInCode')))[${session.perDay}::int] AS "daySlot",
              max("createdAt") FILTER (WHERE cold) AS "lastCold"
       FROM pharmacy_waha_attempts WHERE "organizationId"=${organizationId}
         AND "createdAt">${dayStart}::timestamptz AND "deferredLogId" IS NULL`;
-    if (usage.daySlot) hold('WAHA_DAILY_CAP', +usage.daySlot + 86_400_000);
+    if (!customerRequested && usage.daySlot) hold('WAHA_DAILY_CAP', +usage.daySlot + 86_400_000);
     if (usage.minuteSlot) hold('WAHA_MINUTE_CAP', +usage.minuteSlot + 60_000);
     if (!hasInbound && usage.lastCold && +usage.lastCold + 120_000 > +now)
       hold('WAHA_FIRST_CONTACT', +usage.lastCold + 120_000);
+    if (canDefer && !customerRequested) {
+      const [waiting] = await db.$queryRaw<{ ready: boolean }[]>`
+        SELECT EXISTS (SELECT 1 FROM pharmacy_message_logs
+          WHERE "organizationId"=${organizationId} AND status='DEFERRED' AND kind='RECEIPT_LINK'
+            AND "earliestSendAt"<=${now} AND "createdAt">${new Date(+now - WAHA_RECEIPT_MAX_WAIT_MS)}
+        ) AS ready`;
+      if (waiting.ready) hold('WAHA_CUSTOMER_PRIORITY', +now + 60_000);
+    }
     if (deferred) {
       // Commit that transport is about to start before sending. A crashed worker
       // may retry a lease, but must never retry an ambiguous upstream delivery.

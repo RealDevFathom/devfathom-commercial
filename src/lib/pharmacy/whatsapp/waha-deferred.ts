@@ -114,7 +114,7 @@ export async function drainWahaDeferred(
           AND log.kind=ANY(${kinds}::text[]) AND log."earliestSendAt"<=${now}
           AND NOT EXISTS (SELECT 1 FROM pharmacy_waha_attempts running
             WHERE running."organizationId"=${organizationId} AND running."deferredLeaseUntil">now())
-        ORDER BY log."createdAt", log.id LIMIT 1 FOR UPDATE OF log SKIP LOCKED`;
+        ORDER BY (log.kind='RECEIPT_LINK') DESC, log."createdAt", log.id LIMIT 1 FOR UPDATE OF log SKIP LOCKED`;
       if (!next) return null;
       await db.$executeRaw`UPDATE pharmacy_waha_attempts
         SET "deferredLease"=${token}::uuid,"deferredLeaseUntil"=now()+interval '45 seconds'

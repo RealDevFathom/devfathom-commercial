@@ -11,6 +11,8 @@ export function deliveryNotice(outcome: string | null) {
       return 'A requested WhatsApp receipt could not be sent within 10 minutes. Open the sale and choose Print receipt.';
     case 'WAHA_QUIET_HOURS':
       return 'Waiting to send: outside 9 am to 10 pm.';
+    case 'WAHA_CUSTOMER_PRIORITY':
+      return 'Waiting to send while customer-requested receipts are delivered first.';
     case 'WAHA_MINUTE_CAP':
       return 'Waiting to send: per-minute limit reached.';
     case 'WAHA_DAILY_CAP':

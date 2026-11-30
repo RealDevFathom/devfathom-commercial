@@ -7,6 +7,7 @@ export const WAHA_RECEIPT_MAX_WAIT_MS = 10 * 60_000;
 export type WahaHoldReason =
   | 'WAHA_QUIET_HOURS'
   | 'WAHA_MINUTE_CAP'
+  | 'WAHA_CUSTOMER_PRIORITY'
   | 'WAHA_DAILY_CAP'
   | 'WAHA_FIRST_CONTACT'
   | 'WAHA_OWNER_PAUSED'

@@ -292,6 +292,30 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
     };
   }
 
+  it('sends a customer-requested receipt ahead of 100 held reminders at the daily cap', async () => {
+    const queue = await timedQueue(1);
+    const first = new Date('2026-11-30T09:00:00Z');
+    expect((await queue.claim('REFILL_REMINDER', first)).result).toBe('SENT');
+    await withTenantDb(
+      queue.org,
+      (db) => db.$executeRaw`
+      INSERT INTO pharmacy_message_logs (id,"organizationId",kind,status,direction,"dedupeKey","updatedAt")
+      SELECT ${queue.org} || '-synthetic-' || n, ${queue.org}, 'REFILL_REMINDER','DEFERRED','OUTBOUND',
+        'synthetic-' || n, now() FROM generate_series(1,100) n
+      ON CONFLICT (id) DO NOTHING`
+    );
+    const before = attempts;
+    const receipt = guardedWahaSend(
+      queue.org,
+      phone,
+      'receiptLink',
+      { text: 'Synthetic receipt' },
+      new Date(+first + 60_000)
+    );
+    await expect(receipt).resolves.toMatchObject({ acceptedByProvider: true });
+    expect(attempts - before).toBe(1);
+  });
+
   it('sends fifty claimed refill reminders in order at one per minute', async () => {
     const queue = await timedQueue();
     const now = new Date('2026-11-30T09:00:00Z');
