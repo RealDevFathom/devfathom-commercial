@@ -191,3 +191,25 @@ it('uses a canonical source branch in the export and the selected step', async (
     phaseInput.parse({ step: 'stock', sourceBranch: ' b1 ', addToExisting: false }).sourceBranch
   ).toBe('B1');
 });
+
+it('keeps each genuine batch field independently and holds only controlled stock', async () => {
+  const { openingBatch } = await import('../tools/abuzar-import/prepared');
+  expect(openingBatch('REAL', '2028-01-01', false)).toEqual({
+    number: 'REAL',
+    expiry: null,
+    unverified: true,
+    held: false,
+  });
+  expect(openingBatch('.', '2029-07-02', false)).toEqual({
+    number: null,
+    expiry: '2029-07-02',
+    unverified: true,
+    held: false,
+  });
+  expect(openingBatch('.', '2028-01-01', true)).toEqual({
+    number: null,
+    expiry: null,
+    unverified: true,
+    held: true,
+  });
+});

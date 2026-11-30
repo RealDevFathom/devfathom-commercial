@@ -21,7 +21,7 @@ import {
   packUnits,
   packMinor,
   stockReason,
-  unverifiedBatch,
+  openingBatch,
   type Prepared,
 } from '../../../../tools/abuzar-import/prepared';
 
@@ -240,8 +240,9 @@ export async function stockDecision(
         options.cutover,
         options.stockLocationId,
       ]);
-    const held = unverifiedBatch(row),
-      expiry = held ? null : new Date(row.Expiry + 'T00:00:00Z');
+    const batchInfo = openingBatch(row.Batch, row.Expiry, medicine?.controlled === true);
+    const held = batchInfo.held,
+      expiry = batchInfo.expiry ? new Date(batchInfo.expiry + 'T00:00:00Z') : null;
     let reason = stockReason(row, product);
     if (row.Branch !== options.sourceBranch) reason = 'other source branch';
     else if (old)
@@ -281,6 +282,7 @@ export async function stockDecision(
       row,
       index: i + 2,
       rowHash,
+      batchInfo,
       held,
       expiry,
       units,
@@ -308,7 +310,7 @@ export async function stockDecision(
       const session = await createOpeningSession(db, scope, { openingAt: at });
       for (const d of rows) {
         if (d.reason) continue;
-        const batchNumber = d.held ? null : d.row.Batch;
+        const batchNumber = d.batchInfo.number;
         const expiresAt = d.expiry && expiryInstant(d.expiry, 'DAY');
         const known =
           batchNumber &&
@@ -331,7 +333,7 @@ export async function stockDecision(
               state: d.held ? 'QUARANTINED' : 'ACTIVE',
               stateChangedAt: d.held ? new Date() : null,
               stateReason: d.held
-                ? 'Unverified batch from Abuzar. Correct at first stock count.'
+                ? 'Controlled opening stock requires pharmacist count confirmation.'
                 : null,
             },
           }));
@@ -351,7 +353,7 @@ export async function stockDecision(
           countedUnits: Number(d.row.Quantity),
         });
         if (d.held) heldLines.add(line.id);
-        await db.$executeRaw`INSERT INTO pharmacy_abuzar_openings ("organizationId","branchId","sourceBranch",step,"sourceId","rowHash","openingLineId","unverifiedBatch") VALUES (${scope.organizationId},${scope.branchId},${options.sourceBranch},'stock',${d.row.RowID},${d.rowHash},${line.id},${d.held})`;
+        await db.$executeRaw`INSERT INTO pharmacy_abuzar_openings ("organizationId","branchId","sourceBranch",step,"sourceId","rowHash","openingLineId","unverifiedBatch") VALUES (${scope.organizationId},${scope.branchId},${options.sourceBranch},'stock',${d.row.RowID},${d.rowHash},${line.id},${d.batchInfo.unverified})`;
       }
       const { total, postedLineCount } = await postOpeningSession(db, scope, {
         sessionId: session.id,

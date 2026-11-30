@@ -141,6 +141,11 @@ export function packMinor(raw: string, pack: number | null) {
   const total = unit * BigInt(pack);
   return total <= BigInt(2147483647) ? total : null;
 }
+export function openingBatch(batch: string, date: string, controlled: boolean) {
+  const number = batch && batch !== '.' ? batch : null;
+  const expiry = date && date !== '2028-01-01' ? date : null;
+  return { number, expiry, unverified: !number || !expiry, held: controlled };
+}
 export function unverifiedBatch(row: Row<'stock'>) {
   return !row.Batch || row.Batch === '.' || !row.Expiry || row.Expiry === '2028-01-01';
 }

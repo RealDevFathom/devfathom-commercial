@@ -75,8 +75,9 @@ export async function appendOpeningRegister(
       held: boolean;
     }[]
   >`
-    SELECT b."medicineId",l."postedMovementId" AS "movementId",l."postedLotId" AS "lotId",l."countedUnits" AS units,b."batchNumber" AS batch,a."unverifiedBatch" AS held
+    SELECT b."medicineId",l."postedMovementId" AS "movementId",l."postedLotId" AS "lotId",l."countedUnits" AS units,b."batchNumber" AS batch,(move.disposition='QUARANTINE') AS held
     FROM pharmacy_opening_stock_lines l JOIN pharmacy_abuzar_openings a ON a."organizationId"=l."organizationId" AND a."openingLineId"=l.id
+    JOIN pharmacy_stock_movements move ON move."organizationId"=l."organizationId" AND move.id=l."postedMovementId"
     JOIN pharmacy_manufacturing_batches b ON b."organizationId"=l."organizationId" AND b.id=l."manufacturingBatchId"
     JOIN pharmacy_medicines m ON m."organizationId"=b."organizationId" AND m.id=b."medicineId"
     WHERE l."organizationId"=${scope.organizationId} AND l."branchId"=${scope.branchId} AND l."sessionId"=${sessionId} AND m.controlled AND l."countedUnits">0 ORDER BY l.id`;

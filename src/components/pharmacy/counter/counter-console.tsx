@@ -5155,7 +5155,9 @@ function ScopedPharmacyCounterConsole({
                               ? 'Batch not recorded'
                               : null,
                           activeRow.nearestSafeExpiry || activeRow.recommendedLotId
-                            ? formatShortExpiry(activeRow.nearestSafeExpiry)
+                            ? activeRow.nearestSafeExpiry == null
+                              ? 'Expiry not recorded: check the pack.'
+                              : formatShortExpiry(activeRow.nearestSafeExpiry)
                             : null,
                           locationLabel,
                         ]

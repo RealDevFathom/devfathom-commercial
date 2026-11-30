@@ -448,7 +448,11 @@ export function CounterCartPanel({
                           <span className="font-semibold text-text-strong">
                             {batchPhrase(allocation.batchNumber)}
                           </span>
-                          <span>{formatShortExpiry(allocation.expiresAt)}</span>
+                          <span>
+                            {allocation.expiresAt == null
+                              ? 'Expiry not recorded: check the pack.'
+                              : formatShortExpiry(allocation.expiresAt)}
+                          </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                           {allocation.stockLocationCode ? (
@@ -691,7 +695,11 @@ export function CounterLotOverride({
                   }
                 />
                 <span>{batchPhrase(lot.batchNumber)}</span>
-                <span>{formatShortExpiry(lot.expiresAt)}</span>
+                <span>
+                  {lot.expiresAt == null
+                    ? 'Expiry not recorded: check the pack.'
+                    : formatShortExpiry(lot.expiresAt)}
+                </span>
                 <span>{lot.sellableUnits} units</span>
                 {fefo ? <StatusPill status="fefo" tone="neutral" label="Earliest expiry" /> : null}
                 {blocked ? (
