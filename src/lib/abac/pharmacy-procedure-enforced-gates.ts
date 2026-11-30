@@ -76,6 +76,7 @@ export const PHARMACY_PROCEDURE_ENFORCED_GATES: Readonly<Record<string, readonly
   'pharmacyFinance.marginComparison': ['contextual'],
   'pharmacyFinance.perpetualValuation': ['contextual'],
   'pharmacyFinance.post': ['contextual', 'finance:manage', 'finance:read'],
+  'pharmacyFinance.cancelOutflowDraft': ['contextual', 'finance:manage', 'finance:read'],
   'pharmacyFinance.postSupplierPaymentDraft': ['contextual', 'finance:manage', 'finance:read'],
   'pharmacyFinance.publishTaxProfile': ['contextual', 'finance:manage', 'finance:read'],
   'pharmacyFinance.setSupplierPaymentLimit': ['contextual', 'finance:manage', 'finance:read'],

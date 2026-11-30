@@ -215,6 +215,10 @@ export default async function PharmacyFinancePage({
           )
         );
       }
+      if (action === 'cancelOutflowDraft') {
+        await actionCaller.cancelOutflowDraft({ branchId, draftId: field(data, 'draftId') });
+        redirect(destination(branchId, 'Payment draft cancelled.'));
+      }
       if (action === 'postSupplierDraft') {
         await actionCaller.postSupplierPaymentDraft({
           branchId,
@@ -827,28 +831,44 @@ export default async function PharmacyFinancePage({
                     </TableCell>
                     <TableCell>
                       {item.status === 'PENDING' && item.supplierDraftFunding ? (
-                        <form action={perform} className="grid gap-2">
-                          <input type="hidden" name="action" value="postSupplierDraft" />
-                          <input type="hidden" name="branchId" value={branch.id} />
-                          <input type="hidden" name="draftId" value={item.id} />
-                          <label className="text-sm">
-                            Approving administrator’s email (when required)
-                            <Input name="approverEmail" type="email" autoComplete="off" />
-                          </label>
-                          <label className="text-sm">
-                            Administrator approval PIN or code (when required)
-                            <Input
-                              name="pin"
-                              type="password"
-                              autoComplete="off"
-                              inputMode="numeric"
-                              maxLength={8}
-                            />
-                          </label>
-                          <Button type="submit" disabled={!workspace.mayManageAccounts}>
-                            Post payment
-                          </Button>
-                        </form>
+                        <>
+                          <form action={perform} className="grid gap-2">
+                            <input type="hidden" name="action" value="postSupplierDraft" />
+                            <input type="hidden" name="branchId" value={branch.id} />
+                            <input type="hidden" name="draftId" value={item.id} />
+                            <label className="text-sm">
+                              Approving administrator’s email (when required)
+                              <Input name="approverEmail" type="email" autoComplete="off" />
+                            </label>
+                            <label className="text-sm">
+                              Administrator approval PIN or code (when required)
+                              <Input
+                                name="pin"
+                                type="password"
+                                autoComplete="off"
+                                inputMode="numeric"
+                                maxLength={8}
+                              />
+                            </label>
+                            <Button type="submit" disabled={!workspace.mayManageAccounts}>
+                              Post payment
+                            </Button>
+                          </form>
+                          {(isAdmin || item.createdByUserId === ctx.session.user.id) && (
+                            <form action={perform}>
+                              <input type="hidden" name="action" value="cancelOutflowDraft" />
+                              <input type="hidden" name="branchId" value={branch.id} />
+                              <input type="hidden" name="draftId" value={item.id} />
+                              <Button
+                                type="submit"
+                                variant="outline"
+                                disabled={!workspace.mayManageAccounts}
+                              >
+                                Cancel draft
+                              </Button>
+                            </form>
+                          )}
+                        </>
                       ) : item.status === 'POSTED' && isCounterKhataRepayment(item) ? (
                         <span className="text-sm text-text-muted">
                           Counter khata receipt: also settled the khata and drawer, so it is not

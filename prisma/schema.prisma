@@ -3732,6 +3732,7 @@ enum PharmacyBookkeepingKind {
 }
 
 enum PharmacyBookkeepingStatus {
+  CANCELLED
   PENDING
   POSTED
   REVERSED

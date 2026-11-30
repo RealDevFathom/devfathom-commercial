@@ -56,7 +56,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['read-finance-accounts/view-accounts'],
   },
   'pharmacyApInvoices.pay': {
-    gate: `${accountsGate} + finance:manage + independent payer or fresh administrator self-approval + administrator approval above the business limit for non-administrators`,
+    gate: `${accountsGate} + finance:manage + independent payer or fresh administrator self-approval, subject to the petty-cash allowance + daily payee limit and foreign-currency administrator approval`,
     lines: ['read-finance-accounts/view-accounts', 'manage-finance-accounts/manage-transactions'],
   },
   'pharmacyApInvoices.payablesDrafts': {
@@ -333,8 +333,12 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     gate: `${bookkeepingGate} + finance:manage`,
     lines: ['read-finance-accounts/view-accounts', 'manage-finance-accounts/manage-transactions'],
   },
+  'pharmacyFinance.cancelOutflowDraft': {
+    gate: `${bookkeepingGate} + finance:manage + recorder or tenant ADMIN + pending outflow`,
+    lines: ['read-finance-accounts/view-accounts', 'manage-finance-accounts/manage-transactions'],
+  },
   'pharmacyFinance.postSupplierPaymentDraft': {
-    gate: `${bookkeepingGate} + finance:manage + independent payer or fresh administrator self-approval + administrator approval above the business limit for non-administrators`,
+    gate: `${bookkeepingGate} + finance:manage + independent payer or fresh administrator self-approval, subject to the petty-cash allowance + daily payee limit and foreign-currency administrator approval`,
     lines: ['read-finance-accounts/view-accounts', 'manage-finance-accounts/manage-transactions'],
   },
   'pharmacyFinance.publishTaxProfile': {

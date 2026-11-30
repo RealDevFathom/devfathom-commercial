@@ -1,4 +1,4 @@
-import { isPaymentOutflow } from '@/lib/pharmacy/accounts/outflow-policy';
+import { isPaymentOutflow, outflowKinds } from '@/lib/pharmacy/accounts/outflow-policy';
 import { workspaceTimezone } from '@/lib/timezone';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -28,6 +28,7 @@ import {
   PharmacyBookkeepingError,
   postBookkeepingTransaction,
   postSupplierPaymentDraft,
+  lockPharmacyLedgerScope,
   reconcileBankLine,
   reconcileSettlementBankLine,
   reopenAccountingPeriod,
@@ -615,6 +616,60 @@ export const pharmacyFinanceRouter = router({
           },
         });
         return saved;
+      });
+    }),
+
+  cancelOutflowDraft: bookkeepingMutation
+    .input(z.object({ branchId: id, draftId: id }).strict())
+    .mutation(async ({ ctx, input }) => {
+      const scoped = await scope(ctx, input.branchId);
+      return ctx.db.$transaction(async (tx) => {
+        await lockPharmacyLedgerScope(txDb(tx), scoped);
+        const draft = await tx.pharmacyBookkeepingTransaction.findFirst({
+          where: {
+            id: input.draftId,
+            organizationId: scoped.organizationId,
+            branchId: scoped.branchId,
+            kind: { in: [...outflowKinds] },
+            supplierDraftFunding: { not: null },
+          },
+        });
+        if (!draft) throw new TRPCError({ code: 'NOT_FOUND' });
+        if (draft.createdByUserId !== scoped.actorId && ctx.session.user.role !== 'ADMIN')
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Only the recorder or an administrator can cancel this payment.',
+          });
+        if (draft.status === 'CANCELLED') return draft;
+        if (draft.status !== 'PENDING' || draft.journalEntryId)
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Only pending payments can be cancelled.',
+          });
+        const cancelled = await tx.pharmacyBookkeepingTransaction.update({
+          where: {
+            id: draft.id,
+            organizationId: scoped.organizationId,
+            branchId: scoped.branchId,
+            status: 'PENDING',
+          },
+          data: { status: 'CANCELLED' },
+        });
+        await tx.auditLog.create({
+          data: {
+            organizationId: scoped.organizationId,
+            actorId: scoped.actorId,
+            source: 'TRPC',
+            category: 'PHARMACY',
+            operation: 'UPDATE',
+            action: 'pharmacyFinance.cancelOutflowDraft',
+            outcome: 'SUCCESS',
+            targetType: 'PharmacyBookkeepingTransaction',
+            targetId: draft.id,
+            metadata: { branchId: scoped.branchId, recordedBy: draft.createdByUserId },
+          },
+        });
+        return cancelled;
       });
     }),
 

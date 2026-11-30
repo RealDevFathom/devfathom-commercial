@@ -72,3 +72,4 @@
 20261127010100_supplier_payment_approval_limit
 20261127010200_outflow_supplier_identity
 20261127010300_petty_cash_allowance
+20261127010400_cancel_outflow_draft

@@ -1309,6 +1309,34 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
       });
     });
 
+    it('permits the maker or administrator to cancel a pending draft exactly once', async () => {
+      for (const person of [financeEmployee, owner]) {
+        const draft = await create(12, 'cancel-' + person.key);
+        const command = { branchId, draftId: draft.id };
+        await expect(api(financePayer).cancelOutflowDraft(command)).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+        });
+        expect((await api(person).cancelOutflowDraft(command)).status).toBe('CANCELLED');
+        expect((await api(person).cancelOutflowDraft(command)).status).toBe('CANCELLED');
+        await expect(pay(draft.id)).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message: 'INVALID_STATE',
+        });
+        expect(
+          await inTenant((db) =>
+            db.auditLog.count({
+              where: {
+                organizationId,
+                actorId: userId(person),
+                action: 'pharmacyFinance.cancelOutflowDraft',
+                targetId: draft.id,
+              },
+            })
+          )
+        ).toBe(1);
+      }
+    });
+
     it('requires fresh administrator approval for a foreign-currency payment even with no limit', async () => {
       await set(null);
       const draft = await api(financeEmployee).post({
