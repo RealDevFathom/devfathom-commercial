@@ -33,7 +33,8 @@ export function chequeMaturityEvidence(value: unknown): ChequeMaturityRow[] {
   if (!Array.isArray(value)) return [];
   return value.slice(0, CHEQUE_MATURITY_LIMIT).flatMap((candidate) => {
     const row = object(candidate);
-    if (!row || row.kind !== 'CHEQUE') return [];
+    if (!row || row.kind !== 'CHEQUE' || row.status === 'PENDING' || row.status === 'CANCELLED')
+      return [];
     const id = safeText(row.id, 128);
     const reference = safeText(row.reference, 160);
     if (!id || !reference) return [];
