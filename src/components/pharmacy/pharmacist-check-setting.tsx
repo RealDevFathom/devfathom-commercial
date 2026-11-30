@@ -1,5 +1,7 @@
 'use client';
 
+import { useOwnApprovalInput } from '@/components/pharmacy/own-approval-copy';
+import { acceptsApprovalInput, ownerApprovalErrorMessage } from '@/lib/approval-secret-input';
 import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
 
@@ -54,6 +56,9 @@ export function PharmacistCheckSetting({
   timeZone?: string | null;
 }) {
   const router = useRouter();
+  const approval = useOwnApprovalInput();
+  const codeRequired = approval.secret === 'authenticator code';
+  const pinValid = (value: string) => acceptsApprovalInput(value, approval.pattern);
   const [pin, setPin] = useState('');
   const [accepted, setAccepted] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -70,15 +75,19 @@ export function PharmacistCheckSetting({
       });
       router.refresh();
     },
-    onError: (error) => setNotice({ tone: 'alert', text: error.message }),
+    onError: (error) =>
+      setNotice({ tone: 'alert', text: ownerApprovalErrorMessage(error.message, codeRequired) }),
   });
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!canManage || save.isPending) return;
     setNotice(null);
-    if (!pin) {
-      setNotice({ tone: 'alert', text: 'Enter your own PIN to confirm.' });
+    if (!pinValid(pin)) {
+      setNotice({
+        tone: 'alert',
+        text: codeRequired ? approval.description : 'Enter your own PIN to confirm.',
+      });
       return;
     }
     if (on && !accepted) {
@@ -175,16 +184,21 @@ export function PharmacistCheckSetting({
                 </p>
               )}
               <div className="max-w-xs space-y-1.5">
-                <Label htmlFor="pharmacist-check-pin">Your PIN</Label>
+                <Label htmlFor="pharmacist-check-pin">
+                  {codeRequired ? approval.label : 'Your PIN'}
+                </Label>
                 <Input
                   id="pharmacist-check-pin"
                   className="min-h-11"
                   type="password"
                   inputMode="numeric"
                   autoComplete="off"
+                  maxLength={approval.maxLength}
+                  pattern={approval.pattern}
+                  title={approval.description}
                   value={pin}
                   onChange={(event) => setPin(event.target.value)}
-                  aria-invalid={notice?.tone === 'alert' && !pin ? true : undefined}
+                  aria-invalid={notice?.tone === 'alert' && !pinValid(pin) ? true : undefined}
                 />
               </div>
               <Button

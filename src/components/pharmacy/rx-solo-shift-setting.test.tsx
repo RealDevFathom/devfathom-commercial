@@ -1,11 +1,20 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ mutate: vi.fn(), refresh: vi.fn(), pending: false }));
+const mocks = vi.hoisted(() => ({
+  mutate: vi.fn(),
+  refresh: vi.fn(),
+  pending: false,
+  required: false,
+}));
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: mocks.refresh }) }));
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    approvalAuthenticator: { mode: { useQuery: () => ({ data: { required: mocks.required } }) } },
+    pharmacyPharmacistCheck: {
+      setPolicy: { useMutation: () => ({ mutate: mocks.mutate, isPending: mocks.pending }) },
+    },
     pharmacyRxSoloShift: {
       setPolicy: {
         useMutation: () => ({ mutate: mocks.mutate, isPending: mocks.pending }),
@@ -15,6 +24,7 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 import { RX_SOLO_SHIFT_DISCLAIMER, type RxSoloShiftBranchView } from '@/lib/pharmacy/rx-solo-shift';
+import { PharmacistCheckSetting } from './pharmacist-check-setting';
 import { RxSoloShiftSetting } from './rx-solo-shift-setting';
 
 const branch = (patch: Partial<RxSoloShiftBranchView> = {}): RxSoloShiftBranchView => ({
@@ -49,6 +59,7 @@ beforeEach(() => {
   mocks.mutate.mockReset();
   mocks.refresh.mockReset();
   mocks.pending = false;
+  mocks.required = false;
 });
 
 describe('RxSoloShiftSetting (DEV-960)', () => {
@@ -139,4 +150,43 @@ describe('RxSoloShiftSetting (DEV-960)', () => {
     expect(screen.queryByText(/No declared solo sign-offs yet/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Never changed/)).not.toBeInTheDocument();
   });
+});
+
+it('requires an authenticator code when the solo-shift policy is confirmed in code mode', () => {
+  mocks.required = true;
+  renderSetting([branch({ enabled: true, version: 1, source: 'STORED' })]);
+  const code = screen.getByLabelText('Your authenticator code');
+  expect(code).toHaveAttribute('pattern', '[0-9]{6}');
+  expect(code).toHaveAttribute('maxlength', '6');
+  const submit = screen.getByRole('button', { name: 'Turn “One pharmacist per shift” off' });
+  fireEvent.change(code, { target: { value: '012345' } });
+  fireEvent.click(submit);
+  expect(mocks.mutate).toHaveBeenCalledWith(expect.objectContaining({ pin: '012345' }));
+});
+
+it('asks for the configured owner credential when restoring the pharmacist check', () => {
+  mocks.required = true;
+  render(
+    <PharmacistCheckSetting
+      canManage
+      policy={{
+        enabled: false,
+        version: 1,
+        source: 'STORED',
+        updatedAt: null,
+        updatedByName: null,
+      }}
+      disclaimerVersion="test"
+      history={[]}
+    />
+  );
+  const code = screen.getByLabelText('Your authenticator code');
+  expect(code).toHaveAttribute('pattern', '[0-9]{6}');
+  const submit = screen.getByRole('button', { name: 'Turn the pharmacist check back on' });
+  fireEvent.click(submit);
+  expect(screen.getByRole('alert')).toHaveTextContent(/6-digit code/);
+  expect(mocks.mutate).not.toHaveBeenCalled();
+  fireEvent.change(code, { target: { value: '012345' } });
+  fireEvent.click(submit);
+  expect(mocks.mutate).toHaveBeenCalledWith(expect.objectContaining({ pin: '012345' }));
 });
