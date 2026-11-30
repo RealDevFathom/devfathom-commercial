@@ -4,8 +4,15 @@ import { tenderTotalsSchema } from '@/lib/pharmacy/manual-payments';
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useSession } from 'next-auth/react';
+import Link from 'next/link';
 import { useEntitlements } from '@/components/entitlements-provider';
-import { evaluateSessionUser } from '@/lib/auth/session-state';
+import {
+  APPROVAL_AUTHENTICATOR_SETUP_MESSAGE,
+  APPROVAL_AUTHENTICATOR_SETUP_PATH,
+  evaluateSessionUser,
+} from '@/lib/auth/session-state';
+import { acceptsApprovalInput, APPROVAL_CODE_SETUP_FIRST } from '@/lib/approval-secret-input';
+import { useOwnApprovalInput } from '@/components/pharmacy/own-approval-copy';
 import { isModuleGranted } from '@/lib/module-catalog';
 import { usePharmacyNavigationAccess } from '@/components/pharmacy/use-navigation-access';
 import { trpc } from '@/lib/trpc';
@@ -334,6 +341,7 @@ function DayCloseForm({
     setDraftWarning(saveDayCloseDraft(draftKey, next));
   }
   const reopen = trpc.pharmacySales.reopenDay.useMutation();
+  const approval = useOwnApprovalInput();
   // DEV-631: the owner or a manager may reopen; the server re-checks branch and PIN.
   const reopenAccess = trpc.pharmacySales.dayReopenAccess.useQuery(
     { branchId },
@@ -369,7 +377,16 @@ function DayCloseForm({
   // Only today's business day can be reopened. Read from the clock on every render, not
   // memoized, so a page left open past the day's end never offers yesterday's reopen.
   const isToday = date === pharmacyBusinessDay({ timeZone: data.timezone, dayEnd: data.dayEnd });
-  const reopenPinValid = /^\d{4,8}$/.test(reopenPin);
+  const reopenPinValid = acceptsApprovalInput(reopenPin, approval.pattern);
+  const reopenError = reopen.error ? counterErrorMessage(reopen.error) : null;
+  const approvalSetupRequired =
+    reopenError === APPROVAL_CODE_SETUP_FIRST ||
+    reopenError === APPROVAL_AUTHENTICATOR_SETUP_MESSAGE;
+  const reopenHint =
+    approval.secret === 'authenticator code'
+      ? approval.description
+      : 'Re-enter your 4 to 8 digit staff PIN to confirm this reopen.';
+  const secret = approval.secret === 'staff PIN' ? 'PIN' : approval.secret;
   // A close cut after a reopen records the variance note, not a re-cut reason.
   const followsReopen = close.data ? Boolean(data.close?.reopen) : Boolean(data.closeFollowsReopen);
   const tenderTotals = tenderTotalsSchema.parse(
@@ -507,7 +524,7 @@ function DayCloseForm({
             </p>
             <p>
               {isToday
-                ? 'The owner or a manager can reopen today for trading with a reason and their PIN; the next close then supersedes this report.'
+                ? `The owner or a manager can reopen today for trading with a reason and their ${secret}; the next close then supersedes this report.`
                 : "Only today's business day can be reopened for trading. Record anything late on an open business day."}{' '}
               Someone with day-close permission can re-record this close report with a reason, but
               that alone never reopens the day.
@@ -561,7 +578,7 @@ function DayCloseForm({
                   reopen.mutate(
                     { ...input, closeId: report.id, reason: reopenReason, ownerPin: reopenPin },
                     {
-                      // The PIN is never kept after an attempt, accepted or refused.
+                      // The credential is never kept after an attempt, accepted or refused.
                       onSettled: () => setReopenPin(''),
                       onSuccess: () => {
                         refreshTradingDay();
@@ -592,13 +609,14 @@ function DayCloseForm({
                   />
                 </label>
                 <label className="grid gap-2">
-                  Your staff PIN
+                  {approval.label}
                   <Input
                     className="min-h-11"
                     type="password"
                     inputMode="numeric"
                     autoComplete="off"
-                    maxLength={8}
+                    maxLength={approval.maxLength}
+                    pattern={approval.pattern}
                     value={reopenPin}
                     disabled={busy}
                     aria-invalid={reopenPin !== '' && !reopenPinValid}
@@ -607,9 +625,22 @@ function DayCloseForm({
                   />
                 </label>
                 <p id="day-reopen-pin-help" className="-mt-1 text-sm text-text-muted">
-                  Re-enter your 4 to 8 digit staff PIN to confirm this reopen.
+                  {reopenHint}
                 </p>
-                {reopen.error && <p role="alert">{counterErrorMessage(reopen.error)}</p>}
+                {reopenError && (
+                  <p role="alert">
+                    {approvalSetupRequired ? (
+                      <Link
+                        href={APPROVAL_AUTHENTICATOR_SETUP_PATH}
+                        className="font-medium underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
+                      >
+                        {APPROVAL_CODE_SETUP_FIRST}
+                      </Link>
+                    ) : (
+                      reopenError
+                    )}
+                  </p>
+                )}
                 <div>
                   <Button
                     className="min-h-11"
@@ -754,9 +785,9 @@ function DayCloseForm({
               <p>
                 Once locked, counters cannot take new payments, refunds or drawer changes for {date}
                 . Only the owner or a manager can reopen today&apos;s business day for trading, with
-                a reason and their PIN; earlier days stay locked. Someone with day-close permission
-                can later re-record the close report with a reason, but that alone never reopens the
-                day.
+                a reason and their {secret}; earlier days stay locked. Someone with day-close
+                permission can later re-record the close report with a reason, but that alone never
+                reopens the day.
               </p>
             </div>
             <label className="flex items-start gap-3">
