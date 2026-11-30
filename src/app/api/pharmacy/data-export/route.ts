@@ -1,3 +1,4 @@
+import { APPROVAL_CODE_SETUP_FIRST } from '@/lib/approval-secret-input';
 import { approvalSecretKindFor } from '@/lib/approval-authenticator';
 import { hasModule } from '@/lib/entitlements';
 import { publicRequestOrigin } from '@/lib/http-origin';
@@ -63,6 +64,11 @@ const PIN_REFUSAL: Record<Exclude<OwnerExportPinResult, 'OK'>, (secret: string) 
     json(403, {
       error: NO_PIN_SET_MESSAGE,
       code: 'PIN_NOT_SET',
+    }),
+  SETUP_REQUIRED: () =>
+    json(403, {
+      error: APPROVAL_CODE_SETUP_FIRST,
+      code: 'APPROVAL_AUTHENTICATOR_SETUP_REQUIRED',
     }),
   REJECTED: (secret) =>
     json(401, { error: `That ${secret} is not correct.`, code: 'PIN_REJECTED' }),
@@ -229,7 +235,12 @@ export async function POST(request: Request) {
       { ...jobMetadata, pinCheck: 'MISSING' }
     );
   }
-  const pinCheck = await verifyOwnerExportPin({ organizationId, userId, pin });
+  const pinCheck = await verifyOwnerExportPin({
+    organizationId,
+    userId,
+    pin,
+    reportSetupRequired: true,
+  });
   if (pinCheck !== 'OK') {
     const secret =
       pinCheck === 'REJECTED' ? await approvalCredentialName(ctx, organizationId) : 'PIN';

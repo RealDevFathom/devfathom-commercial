@@ -4,15 +4,10 @@ import { tenderTotalsSchema } from '@/lib/pharmacy/manual-payments';
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useSession } from 'next-auth/react';
-import Link from 'next/link';
 import { useEntitlements } from '@/components/entitlements-provider';
-import {
-  APPROVAL_AUTHENTICATOR_SETUP_MESSAGE,
-  APPROVAL_AUTHENTICATOR_SETUP_PATH,
-  evaluateSessionUser,
-} from '@/lib/auth/session-state';
-import { acceptsApprovalInput, APPROVAL_CODE_SETUP_FIRST } from '@/lib/approval-secret-input';
-import { PinAwareMessage } from '@/components/pharmacy/pin-aware-message';
+import { evaluateSessionUser } from '@/lib/auth/session-state';
+import { acceptsApprovalInput } from '@/lib/approval-secret-input';
+import { ApprovalCredentialMessage } from '@/components/pharmacy/pin-aware-message';
 import { useOwnApprovalInput } from '@/components/pharmacy/own-approval-copy';
 import { isModuleGranted } from '@/lib/module-catalog';
 import { usePharmacyNavigationAccess } from '@/components/pharmacy/use-navigation-access';
@@ -380,9 +375,6 @@ function DayCloseForm({
   const isToday = date === pharmacyBusinessDay({ timeZone: data.timezone, dayEnd: data.dayEnd });
   const reopenPinValid = acceptsApprovalInput(reopenPin, approval.pattern);
   const reopenError = reopen.error ? counterErrorMessage(reopen.error) : null;
-  const approvalSetupRequired =
-    reopenError === APPROVAL_CODE_SETUP_FIRST ||
-    reopenError === APPROVAL_AUTHENTICATOR_SETUP_MESSAGE;
   const reopenHint =
     approval.secret === 'authenticator code'
       ? approval.description
@@ -629,17 +621,8 @@ function DayCloseForm({
                   {reopenHint}
                 </p>
                 {reopenError && (
-                  <p role="alert">
-                    {approvalSetupRequired ? (
-                      <Link
-                        href={APPROVAL_AUTHENTICATOR_SETUP_PATH}
-                        className="font-medium underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
-                      >
-                        {APPROVAL_CODE_SETUP_FIRST}
-                      </Link>
-                    ) : (
-                      <PinAwareMessage message={reopenError} />
-                    )}
+                  <p role="alert" dir="auto">
+                    <ApprovalCredentialMessage message={reopenError} />
                   </p>
                 )}
                 <div>

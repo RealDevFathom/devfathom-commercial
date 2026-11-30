@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { PinAwareMessage } from '@/components/pharmacy/pin-aware-message';
+import { ApprovalCredentialMessage } from '@/components/pharmacy/pin-aware-message';
 import { useOwnApprovalInput } from '@/components/pharmacy/own-approval-copy';
 import { acceptsApprovalInput } from '@/lib/approval-secret-input';
 import { StatusPill } from '@/components/ui/status-pill';
@@ -218,7 +218,7 @@ export function OwnerDataExportConsole({
         ) : null}
         {error ? (
           <p role="alert" className="text-sm text-destructive">
-            <PinAwareMessage message={error} />
+            <ApprovalCredentialMessage message={error} />
           </p>
         ) : null}
         <Button type="submit" className="h-11 px-5" disabled={busy || pending || rangeInvalid}>

@@ -3,6 +3,7 @@ import { TRPCError } from '@trpc/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  approvalRequired: false,
   resolveTenantActor: vi.fn(),
   createTRPCContext: vi.fn(),
   aging: vi.fn(),
@@ -13,7 +14,11 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/trpc', () => ({
-  trpc: { approvalAuthenticator: { mode: { useQuery: () => ({ data: { required: false } }) } } },
+  trpc: {
+    approvalAuthenticator: {
+      mode: { useQuery: () => ({ data: { required: mocks.approvalRequired } }) },
+    },
+  },
 }));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: mocks.resolveTenantActor }));
 vi.mock('@/server/trpc', () => ({ createTRPCContext: mocks.createTRPCContext }));
@@ -724,6 +729,19 @@ describe('ApAgingPage', () => {
       expect(output).toContain('Reverse its payment first to reverse this invoice.');
       expect(output).not.toContain('Reverse invoice');
       expect(output).toContain('Your manager or owner PIN');
+    });
+
+    it('names the authenticator in the reversal explanation and form when required', async () => {
+      mocks.approvalRequired = true;
+      try {
+        mocks.reversalSearch.mockResolvedValue({ scope, invoices: [posted()], retrievedAt: NOW });
+        const output = await html({ branch: 'branch_1', asOf: '2026-11-15' });
+        expect(output).toContain('needs a manager or owner authenticator code and a reason');
+        expect(output).toContain('Your manager or owner authenticator code');
+        expect(output).not.toContain('needs a manager or owner PIN');
+      } finally {
+        mocks.approvalRequired = false;
+      }
     });
 
     it('offers the invoice once nothing settles it', async () => {

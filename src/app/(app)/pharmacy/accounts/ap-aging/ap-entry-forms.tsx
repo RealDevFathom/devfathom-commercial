@@ -632,3 +632,8 @@ export function ReverseApEntryForm({
     </form>
   );
 }
+
+export function ReversalCredentialName() {
+  const approval = useOwnApprovalInput();
+  return approval.secret === 'staff PIN' ? 'PIN' : approval.secret;
+}

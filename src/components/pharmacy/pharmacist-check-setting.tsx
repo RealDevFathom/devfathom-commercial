@@ -15,7 +15,7 @@ import {
   type PharmacistCheckPolicyView,
 } from '@/lib/pharmacy/pharmacist-check';
 import { trpc } from '@/lib/trpc';
-import { PinAwareMessage } from '@/components/pharmacy/pin-aware-message';
+import { ApprovalCredentialMessage } from '@/components/pharmacy/pin-aware-message';
 
 type Notice = { tone: 'status' | 'alert'; text: string };
 
@@ -223,7 +223,7 @@ export function PharmacistCheckSetting({
                 notice.tone === 'alert' ? 'text-sm text-destructive' : 'text-sm text-text-body'
               }
             >
-              <PinAwareMessage message={notice.text} />
+              <ApprovalCredentialMessage message={notice.text} />
             </p>
           ) : null}
         </div>

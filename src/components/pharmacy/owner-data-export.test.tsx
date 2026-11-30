@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { OwnerDataExportConsole } from './owner-data-export';
@@ -100,6 +100,26 @@ describe('OwnerDataExportConsole PIN (DEV-783)', () => {
     expect(body(0)).toEqual({ action: 'download', job: 'job-1', pin: '012345' });
     expect(secret).toHaveValue('');
   });
+
+  it.each([/download my data/i, /download zip/i])(
+    'links an unenrolled owner to setup on %s',
+    async (button) => {
+      mode.required = true;
+      fetchMock.mockResolvedValueOnce(
+        Response.json({ error: 'Set up your approval code first' }, { status: 403 })
+      );
+      render(<OwnerDataExportConsole initial={[READY]} />);
+      fireEvent.change(screen.getByLabelText('Your authenticator code'), {
+        target: { value: '012345' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: button }));
+      const alert = await screen.findByRole('alert');
+      expect(
+        within(alert).getByRole('link', { name: 'Set up your approval code first' })
+      ).toHaveAttribute('href', '/approval-authenticator-setup');
+      expect(URL.createObjectURL).not.toHaveBeenCalled();
+    }
+  );
 
   it('shows a wrong-PIN refusal from the server', async () => {
     fetchMock.mockResolvedValueOnce(

@@ -134,12 +134,30 @@ describe('fresh day-reopen credentials', () => {
       lockedUntil: null,
     });
     await expect(authenticateDayReopenPin({ ...input, pin: '0000' }, now)).resolves.toEqual({
-      blocked: 'Day not reopened. Approval is locked. Try again after 00:10:00 UTC.',
+      blocked: 'Day not reopened. Approval is locked. Try again in 15 minutes.',
     });
     expect(db.restaurantOperatorCredential.update).toHaveBeenCalledExactlyOnceWith({
       where: { id: 'credential-a' },
       data: { failedAttempts: 0, lockedUntil: new Date('2026-12-01T00:10:00Z') },
     });
+  });
+
+  it.each([
+    ['en-PK', 'Day not reopened. Approval is locked. Try again in 12 minutes.'],
+    ['ur-PK', 'کاروباری دن دوبارہ نہیں کھولا گیا۔ منظوری مقفل ہے۔ 12 منٹ میں دوبارہ کوشش کریں۔'],
+    ['not a locale', 'Day not reopened. Approval is locked. Try again in 12 minutes.'],
+  ])('rounds up and uses the workspace language for %s', async (locale, blocked) => {
+    db.organization.findFirst.mockResolvedValue({ requireApprovalAuthenticator: false, locale });
+    const now = new Date('2026-11-30T23:55:00Z');
+    db.restaurantOperatorCredential.findFirst.mockResolvedValue({
+      id: 'credential-a',
+      credentialHash,
+      failedAttempts: 0,
+      lockedUntil: new Date(now.getTime() + 11 * 60_000 + 1),
+    });
+    await expect(authenticateDayReopenPin(input, now)).resolves.toEqual({ blocked });
+    expect(db.restaurantOperatorCredential.update).not.toHaveBeenCalled();
+    expect(db.auditLog.create).toHaveBeenCalledOnce();
   });
 
   it.each(['missing', 'locked'])(
@@ -160,7 +178,7 @@ describe('fresh day-reopen credentials', () => {
         blocked:
           state === 'missing'
             ? NO_PIN_SET_MESSAGE
-            : 'Day not reopened. Approval is locked. Try again after 10:01:00 UTC.',
+            : 'Day not reopened. Approval is locked. Try again in 1 minute.',
       });
       expect(db.restaurantOperatorCredential.update).not.toHaveBeenCalled();
       expect(db.auditLog.create).toHaveBeenCalledOnce();

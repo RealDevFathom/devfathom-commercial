@@ -5,7 +5,7 @@ import { acceptsApprovalInput, ownerApprovalErrorMessage } from '@/lib/approval-
 import { useRouter } from 'next/navigation';
 import { useId, useState, type FormEvent } from 'react';
 
-import { PinAwareMessage } from '@/components/pharmacy/pin-aware-message';
+import { ApprovalCredentialMessage } from '@/components/pharmacy/pin-aware-message';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -353,7 +353,7 @@ function BranchSwitch({
               notice.tone === 'alert' ? 'text-sm text-destructive' : 'text-sm text-text-body'
             }
           >
-            <PinAwareMessage message={notice.text} />
+            <ApprovalCredentialMessage message={notice.text} />
           </p>
         ) : null}
       </div>

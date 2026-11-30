@@ -43,6 +43,7 @@ const suffix = randomBytes(5).toString('hex');
 const ORG = `org_d961_modes_${suffix}`;
 const MANAGER = `user_d961_manager_${suffix}`;
 const CASHIER = `user_d961_cashier_${suffix}`;
+const OWNER = `user_d1059_owner_${suffix}`;
 const MANAGER_PIN = '4821';
 const CASHIER_PIN = '7310';
 
@@ -172,11 +173,13 @@ describeIfDatabase('DEV-961 approvals in each mode of the authenticator setting'
       for (const [id, grants, pin] of [
         [MANAGER, ['pharmacy:manage', 'pharmacy:sell'], MANAGER_PIN],
         [CASHIER, ['pharmacy:sell'], CASHIER_PIN],
+        [OWNER, ['pharmacy:manage'], MANAGER_PIN],
       ] as const) {
         await tx.organizationRole.create({
           data: {
             id: `role_${id}`,
-            key: `role_${id}`,
+            key: id === OWNER ? 'owner' : `role_${id}`,
+            isSystem: id === OWNER,
             name: id,
             permissions: {
               create: grants.map((capability) => ({ capability, effect: 'ALLOW' as const })),
@@ -190,7 +193,7 @@ describeIfDatabase('DEV-961 approvals in each mode of the authenticator setting'
             email: `${id}@example.test`,
             department: 'LEADERSHIP',
             title: 'Pharmacy staff',
-            role: 'EMPLOYEE',
+            role: id === OWNER ? 'ADMIN' : 'EMPLOYEE',
             status: 'ACTIVE',
             organizationRoleId: `role_${id}`,
           },
@@ -389,6 +392,40 @@ describeIfDatabase('DEV-961 approvals in each mode of the authenticator setting'
         if (!hasPin) await setRevoked(null);
         await enrol(MANAGER);
       }
+    }
+  );
+
+  it.each([
+    'pharmacy.ownerDataExport',
+    'pharmacy.rxSoloShiftPolicy',
+    'pharmacy.pharmacistCheckPolicy',
+  ])(
+    'DEV-1059: leaves a pending enrollment’s lockout counters unchanged for %s',
+    async (action) => {
+      const { verifyOwnerExportPin } = await import('@/lib/pharmacy/owner-data-export-pin');
+      await setRequired(true);
+      const original = await credential(OWNER);
+      await tenant(
+        (db) =>
+          db.restaurantOperatorCredential.update({
+            where: { id: original.id },
+            data: { failedAttempts: 4, lockedUntil: null },
+          }),
+        OWNER
+      );
+      await expect(
+        verifyOwnerExportPin(
+          {
+            organizationId: ORG,
+            userId: OWNER,
+            pin: '000000',
+            action,
+            reportSetupRequired: true,
+          },
+          nextStep()
+        )
+      ).resolves.toBe('SETUP_REQUIRED');
+      expect(await credential(OWNER)).toMatchObject({ failedAttempts: 4, lockedUntil: null });
     }
   );
 

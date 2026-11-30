@@ -211,6 +211,7 @@ describe('owner data export route', () => {
       organizationId: 'org-a',
       userId: 'u-owner',
       pin: PIN,
+      reportSetupRequired: true,
     });
     expect(m.jobCreate).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -378,6 +379,30 @@ describe('owner data export PIN, rate limit and list audit (DEV-783)', () => {
       expect.anything()
     );
   });
+
+  it.each(['request', 'download'])(
+    'refuses an unenrolled owner on export %s and audits it',
+    async (kind) => {
+      m.approvalRequired = true;
+      m.verifyPin.mockResolvedValue('SETUP_REQUIRED');
+      const response = await POST(kind === 'download' ? download() : post());
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({
+        code: 'APPROVAL_AUTHENTICATOR_SETUP_REQUIRED',
+        error: 'Set up your approval code first',
+      });
+      expect(m.jobCreate).not.toHaveBeenCalled();
+      expect(m.getUploadStream).not.toHaveBeenCalled();
+      expect(m.audit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: `pharmacy.dataExport.${kind}`,
+          outcome: 'FAILURE',
+          metadata: expect.objectContaining({ pinCheck: 'SETUP_REQUIRED' }),
+        }),
+        expect.anything()
+      );
+    }
+  );
 
   it('answers a missing PIN with the shared message that links to Your PIN (DEV-931)', async () => {
     m.verifyPin.mockResolvedValue('NO_PIN');
