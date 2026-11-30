@@ -41,7 +41,6 @@ export async function runEvalTurn(input: {
   if (hasUnavailableApprovedTool(messages, new Set(Object.keys(base))))
     throw new Error('Unavailable approved tool');
   const executed: string[] = [];
-  let hadError = false;
   for (const [name, t] of Object.entries(base)) {
     const execute = t.execute;
     if (!execute) continue;
@@ -52,7 +51,6 @@ export async function runEvalTurn(input: {
         const value = executeFixture
           ? await executeFixture(name, args)
           : await execute(args, options);
-        if (value && typeof value === 'object' && 'error' in value) hadError = true;
         return value;
       },
     };
@@ -98,6 +96,7 @@ export async function runEvalTurn(input: {
   let crash = '';
   await result
     .toUIMessageStream({
+      originalMessages: messages,
       onFinish: ({ responseMessage: m }) => {
         responseMessage = m;
       },
@@ -125,7 +124,16 @@ export async function runEvalTurn(input: {
   return {
     executed,
     proposed: steps.flatMap((s) => s.toolCalls.map((t) => t.toolName)),
-    hadError: hadError || steps.some((s) => s.content.some((c) => c.type === 'tool-error')),
+    hadError: steps.some((s) =>
+      s.content.some(
+        (c) =>
+          c.type === 'tool-error' ||
+          (c.type === 'tool-result' &&
+            c.output !== null &&
+            typeof c.output === 'object' &&
+            'error' in c.output)
+      )
+    ),
     text,
     crash,
     answerer,
