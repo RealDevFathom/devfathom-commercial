@@ -382,18 +382,15 @@ describe.skipIf(!url)('owner dashboard and reports on the same completed sale', 
       expect(combined.at(-1)?.value).toBe(1710);
     });
   });
-  it('indexes the business-date and movement-time ranges used on each load', async () => {
+  it('creates only the dashboard sales business-date index', async () => {
     const indexes = await scoped.withTenantDb(
       org,
       (db) =>
         db.$queryRaw<
           { indexname: string }[]
-        >`SELECT indexname FROM pg_indexes WHERE schemaname='public' AND indexname IN ('pharmacy_dashboard_sale_days','pharmacy_dashboard_stock_days')`
+        >`SELECT indexname FROM pg_indexes WHERE schemaname='public' AND starts_with(indexname, 'pharmacy_dashboard_')`
     );
-    expect(indexes.map((i) => i.indexname).sort()).toEqual([
-      'pharmacy_dashboard_sale_days',
-      'pharmacy_dashboard_stock_days',
-    ]);
+    expect(indexes.map((i) => i.indexname).sort()).toEqual(['pharmacy_dashboard_sale_days']);
   });
 
   it('matches supplier report amounts, overdue portion and bills due before Sunday', async () => {
