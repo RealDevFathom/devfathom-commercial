@@ -100,7 +100,7 @@ describe('Ask Fathom pharmacy reports', () => {
         to: '2026-09-10',
         asOf: '2026-09-11T12:00:00Z',
       },
-      { toolCallId: 'example', messages: [] }
+      { toolCallId: 'example', messages: [], context: {} }
     );
     expect(result).toMatchObject({
       drillThrough: '/pharmacy/reports/operations?branch=branch_1&from=2026-09-01&to=2026-09-10',
