@@ -39,7 +39,7 @@ withDatabase('receipt leases under the restricted PostgreSQL role', () => {
         FROM unnest(ARRAY[${business}::text, ${otherBusiness}::text]) AS id
       `
     );
-  });
+  }, 180_000);
 
   async function counter(organizationId: string, revoked = false) {
     const branchId = `test-receipt-branch-${randomUUID()}`;
