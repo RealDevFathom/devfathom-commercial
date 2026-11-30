@@ -1,9 +1,9 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { expect, it } from 'vitest';
 
 import { SelectField } from './form-controls';
 
-it('submits the visible Studio supplier choice once, while keeping ineligible suppliers disabled', async () => {
+it('keeps the native supplier picker and submits one eligible choice', () => {
   render(
     <form aria-label="Purchase order">
       <SelectField
@@ -20,20 +20,19 @@ it('submits the visible Studio supplier choice once, while keeping ineligible su
     </form>
   );
   const form = screen.getByRole<HTMLFormElement>('form', { name: 'Purchase order' });
-  const supplier = screen.getByRole('combobox', { name: 'Supplier' });
-  expect(supplier).toHaveAttribute('data-select-field-trigger');
-  expect(supplier).toHaveAttribute('aria-required', 'true');
-  act(() => expect(form.checkValidity()).toBe(false));
+  const supplier = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Supplier' });
+  expect(supplier).toBeInstanceOf(HTMLSelectElement);
+  expect(supplier).toBeRequired();
+  expect(form.checkValidity()).toBe(false);
 
   supplier.focus();
-  fireEvent.keyDown(supplier, { key: 'ArrowDown' });
-  expect(
-    await screen.findByRole('option', { name: 'Lapsed supplier — not authorized' })
-  ).toHaveAttribute('aria-disabled', 'true');
-  const approved = screen.getByRole('option', { name: 'Approved supplier' });
-  fireEvent.pointerDown(approved, { pointerType: 'mouse' });
-  fireEvent.click(approved, { detail: 1 });
-  await waitFor(() => expect(supplier).toHaveTextContent('Approved supplier'));
+  expect(supplier).toHaveFocus();
+  const options = within(supplier);
+  expect(options.getByRole('option', { name: 'Lapsed supplier — not authorized' })).toBeDisabled();
+  const approved = options.getByRole<HTMLOptionElement>('option', { name: 'Approved supplier' });
+  expect(approved).toBeEnabled();
+  fireEvent.change(supplier, { target: { value: approved.value } });
+  expect(supplier).toHaveDisplayValue('Approved supplier');
   expect(form.checkValidity()).toBe(true);
   expect(new FormData(form).getAll('supplierId')).toEqual(['approved']);
 });

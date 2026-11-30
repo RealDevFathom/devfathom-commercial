@@ -1410,10 +1410,7 @@ describe('purchasing PIN controls', () => {
       })
     );
     render(await ReceivingPage({ searchParams: params({ branch: 'branch-1' }) }));
-    const trigger = screen.getByRole('combobox', { name: 'Approved by', exact: true });
-    trigger.focus();
-    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
-    const picker = within(await screen.findByRole('listbox'));
+    const picker = within(screen.getByRole('combobox', { name: 'Approved by', exact: true }));
     expect(picker.getByRole('option', { name: 'Bilal (bilal@example.test)' })).toBeDefined();
     expect(picker.queryByRole('option', { name: 'Other branch (other@example.test)' })).toBeNull();
     expect(picker.queryByRole('option', { name: 'Owner (owner@example.test)' })).toBeNull();
