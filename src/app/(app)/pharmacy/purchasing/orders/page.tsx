@@ -457,16 +457,9 @@ export default async function PharmacyOrdersPage({
           reason: optionalField(form, 'reason'),
         });
         if ('blocked' in decision)
-          throw Object.assign(
-            new PurchasingValidationError(
-              decision.blocked === APPROVAL_BLOCKED && approvalKind === 'CODE'
-                ? 'An authorized approver must enter a valid authenticator code.'
-                : decision.blocked
-            ),
-            {
-              field: 'approvalPin',
-            }
-          );
+          throw Object.assign(new PurchasingValidationError(decision.blocked), {
+            field: 'approvalPin',
+          });
         message =
           action === 'approve'
             ? 'Order approved. Send it once you are ready.'
@@ -480,11 +473,12 @@ export default async function PharmacyOrdersPage({
       revalidatePath(ROUTE);
       next = destination(ROUTE, { message, kind: 'success' }, { po: purchaseOrderId });
     } catch (error) {
-      next = destination(
-        ROUTE,
-        { ...outcome.failure(error, 'Could not move the order on.'), kind: 'error' },
-        { po: purchaseOrderId }
-      );
+      const failure = outcome.failure(error, 'Could not move the order on.');
+      const message =
+        failure.message === APPROVAL_BLOCKED && approvalKind === 'CODE'
+          ? 'An authorized approver must enter a valid authenticator code.'
+          : failure.message;
+      next = destination(ROUTE, { ...failure, message, kind: 'error' }, { po: purchaseOrderId });
     }
     return next;
   }

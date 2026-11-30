@@ -377,14 +377,9 @@ export default async function PharmacyReceivingPage({
         lines,
       });
       if ('blocked' in receipt)
-        throw Object.assign(
-          new PurchasingValidationError(
-            receipt.blocked === APPROVAL_BLOCKED ? approvalRefusal : receipt.blocked
-          ),
-          {
-            field: 'bypassApprovalPin',
-          }
-        );
+        throw Object.assign(new PurchasingValidationError(receipt.blocked), {
+          field: 'bypassApprovalPin',
+        });
       revalidatePath(ROUTE);
       next = destination(
         ROUTE,
@@ -466,9 +461,14 @@ export default async function PharmacyReceivingPage({
         { branch, receipt: receipt.id }
       );
     } catch (error) {
+      const failure = outcome.failure(error, 'Could not draft the direct purchase.');
       next = destination(
         ROUTE,
-        { ...outcome.failure(error, 'Could not draft the direct purchase.'), kind: 'error' },
+        {
+          ...failure,
+          message: failure.message === APPROVAL_BLOCKED ? approvalRefusal : failure.message,
+          kind: 'error',
+        },
         { branch }
       );
     }
@@ -495,7 +495,14 @@ export default async function PharmacyReceivingPage({
         next = destination(
           ROUTE,
           {
-            message: result.blocked === APPROVAL_BLOCKED ? approvalRefusal : result.blocked,
+            message:
+              result.blocked === APPROVAL_BLOCKED
+                ? approvalRefusal
+                : approvalKind === 'CODE'
+                  ? result.blocked
+                      .replace('enter their PIN.', 'enter their authenticator code.')
+                      .replace('Incorrect witness PIN.', 'Incorrect witness authenticator code.')
+                  : result.blocked,
             kind: 'error',
             outcome: 'rejected',
             field: result.blocked === APPROVAL_BLOCKED ? 'receiptApprovalPin' : 'witnessPin',
