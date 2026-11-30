@@ -11,6 +11,7 @@ const query = (data: unknown, overrides: Record<string, unknown> = {}) => ({
 
 const state = vi.hoisted(() => ({
   branches: undefined as unknown,
+  loadingSeries: false,
   series: [] as {
     date: string;
     salesMinor: number;
@@ -61,7 +62,7 @@ vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({ pharmacyReports: { getPreferences: { setData: vi.fn() } } }),
     pharmacyReports: {
-      dailyTrade: { useQuery: () => query(state.series) },
+      dailyTrade: { useQuery: () => query(state.loadingSeries ? undefined : state.series) },
       branchComparison: { useQuery: () => query({ rows: state.compare }) },
       ownerWatch: {
         useQuery: ({ section }: { section: string }) =>
@@ -129,6 +130,7 @@ const REPORT_HOOKS = [
 ];
 
 beforeEach(() => {
+  state.loadingSeries = false;
   state.expiry = undefined;
   state.approvals = [];
   state.enabledModules = [...WITHOUT_REPORTS, 'pharmacy-reports'];
@@ -570,6 +572,13 @@ describe('owner chart dashboard', () => {
     expect(within(chart).getByRole('status')).toHaveTextContent('Rs 123');
     fireEvent.click(within(chart).getByRole('button', { name: '30 days' }));
     expect(bars()).toHaveLength(30);
+  });
+  it('reserves four separate trading tiles while the daily series is loading', () => {
+    state.loadingSeries = true;
+    show();
+    const tiles = screen.getByRole('status', { name: 'Loading today’s trading figures' });
+    expect(tiles.querySelectorAll('[data-slot="section-card"]')).toHaveLength(4);
+    expect(screen.getByRole('heading', { name: 'Money owed' })).toBeVisible();
   });
   it('renders the full-width chart without a branch picker or comparison for one branch', () => {
     state.branches = query({ owner: true, branches: [{ id: 'b1', name: 'Main' }] });

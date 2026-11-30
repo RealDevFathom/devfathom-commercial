@@ -209,14 +209,24 @@ beforeAll(async () => {
   it('shows the same supplier and customer balances on the owner dashboard and Finance balance sheet', async () => {
     const { readPharmacyOwnerCommandCentre } = await import('../reports');
     const finance = classifyBalanceSheet((await read()).accounts).find(row => row.currency === 'PKR')!;
-    const dashboard = (id: string) => withTenantDb(organizationId, db => readPharmacyOwnerCommandCentre(
-      db, {branchIds: [id], from: '2026-10-28', to: '2026-10-28'}, to, {organizationId, currency:'PKR'}
-    ));
+    const dashboard = (id: string) =>
+      withTenantDb(organizationId, db =>
+        readPharmacyOwnerCommandCentre(
+          db,
+          { branchIds: [id], from: '2026-10-28', to: '2026-10-28' },
+          to,
+          { organizationId, currency: 'PKR' }
+        )
+      );
     const result = await dashboard(branchId);
-    const balance = (code: string) => Number(finance.accounts.find(a => a.accountCode === code)!.normalBalanceMinor);
+    const balance = (code: string) =>
+      Number(finance.accounts.find(account => account.accountCode === code)!.normalBalanceMinor);
     expect(result.metrics.accountsPayableMinor).toBe(balance('ACCOUNTS_PAYABLE'));
     expect(result.metrics.accountsReceivableMinor).toBe(balance('ACCOUNTS_RECEIVABLE'));
-    expect((await dashboard(otherBranchId)).metrics).toMatchObject({accountsPayableMinor:null,accountsReceivableMinor:null});
+    expect((await dashboard(otherBranchId)).metrics).toMatchObject({
+      accountsPayableMinor: null,
+      accountsReceivableMinor: null,
+    });
   });
 
   it('includes prior opening funding and earnings, then nets sales, returns, expenses and settlements once', async () => {

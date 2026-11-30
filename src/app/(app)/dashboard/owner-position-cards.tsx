@@ -123,8 +123,8 @@ export function BranchComparison({
           </div>
         ))}
         <div role="row" className={styles.branchTotal}>
-          <b>All branches</b>
-          <span />
+          <b role="cell">All branches</b>
+          <span role="cell" />
           {figures({
             salesMinor: sales,
             marginMinor: total('marginMinor'),

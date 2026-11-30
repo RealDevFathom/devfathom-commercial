@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { SectionCard } from '@/components/ui/section-card';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import type { DailyTradePoint } from '@/lib/pharmacy/owner-trading';
 import styles from './owner-charts.module.css';
@@ -28,6 +29,24 @@ const tiles = [
   ['cashVarianceMinor', 'Cash over or short', 'var(--destructive)'],
   ['refundsMinor', 'Refunds today', 'var(--text-muted)'],
 ] as const;
+export function TradeTilesLoading() {
+  return (
+    <div className={styles.tiles} role="status" aria-label="Loading today’s trading figures">
+      {tiles.map(([key, label]) => (
+        <SectionCard key={key} className={styles.tile}>
+          <div className="min-w-0 flex-1">
+            <div className={styles.muted}>{label}</div>
+            <Skeleton className="my-2 h-6 w-2/3" />
+            <Skeleton className="h-3 w-3/4" />
+          </div>
+          <div className={styles.strip}>
+            <Skeleton className="w-full" />
+          </div>
+        </SectionCard>
+      ))}
+    </div>
+  );
+}
 export function TradeTiles({
   points,
   money,

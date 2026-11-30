@@ -12,7 +12,13 @@ import {
   type PharmacyDashboardPreference,
   type PharmacyWidgetKey,
 } from '@/lib/pharmacy/dashboard';
-import { DailyChart, TradeTiles, type Branch, type Money } from './owner-trade-charts';
+import {
+  DailyChart,
+  TradeTiles,
+  TradeTilesLoading,
+  type Branch,
+  type Money,
+} from './owner-trade-charts';
 import { Balances, BranchComparison, Expiry, Reorder, Safety } from './owner-position-cards';
 import styles from './owner-charts.module.css';
 
@@ -198,8 +204,10 @@ export function OwnerCharts({
         styles.full,
         days.data ? (
           <TradeTiles points={days.data} money={money} branches={branches} href={href} />
-        ) : (
+        ) : days.error ? (
           <Pending query={days} label="Today’s trading figures" />
+        ) : (
+          <TradeTilesLoading />
         )
       ),
     financial &&
