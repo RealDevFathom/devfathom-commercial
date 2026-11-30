@@ -4948,6 +4948,7 @@ model PharmacyBookkeepingTransaction {
   bankReference    String?
   idempotencyKey   String
   supplierDraftFunding String?
+  outflowSupplierId String?
   createdByUserId  String
   postedAt         DateTime?
   reversedAt       DateTime?
@@ -4965,6 +4966,7 @@ model PharmacyBookkeepingTransaction {
   @@unique([organizationId, idempotencyKey])
   @@index([organizationId, branchId, occurredAt])
   @@index([organizationId, status, kind])
+  @@index([organizationId, postedAt], map: "pharmacy_outflow_posted_at_idx")
   @@map("pharmacy_bookkeeping_transactions")
 }
 

@@ -1,3 +1,4 @@
+import { isPaymentOutflow } from '@/lib/pharmacy/accounts/outflow-policy';
 import { workspaceTimezone } from '@/lib/timezone';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -27,7 +28,6 @@ import {
   PharmacyBookkeepingError,
   postBookkeepingTransaction,
   postSupplierPaymentDraft,
-  isPaymentOutflow,
   reconcileBankLine,
   reconcileSettlementBankLine,
   reopenAccountingPeriod,

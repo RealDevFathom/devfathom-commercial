@@ -1,4 +1,4 @@
-import { TRPCError } from '@trpc/server';
+import { outflowPolicy, type OutflowAmount } from './outflow-policy';
 import { can, subjectFromSession } from '@/lib/abac';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import type { BookkeepingScope } from '../bookkeeping';
@@ -8,20 +8,12 @@ import { authenticateRefundPin } from '../refund-authorization';
 export async function authorizeSupplierPayment(
   db: ScopedDb,
   scope: BookkeepingScope,
-  payment: { recordedBy: string; amountMinor: number; reference: string; action: string },
+  payment: OutflowAmount & { recordedBy: string; reference: string; action: string },
   approval: { pin?: string; approverEmail?: string }
 ) {
-  // The policy and payment serialize with a concurrent change to this business setting.
-  const [business] = await db.$queryRaw<
-    { limitMinor: number | null }[]
-  >`SELECT "supplierPaymentApprovalLimitMinor" AS "limitMinor" FROM organizations WHERE id=${scope.organizationId} FOR SHARE`;
-  if (!business)
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'Business payment settings are unavailable.',
-    });
+  const business = await outflowPolicy(db, scope, payment);
   const payingOwn = payment.recordedBy === scope.actorId;
-  const aboveLimit = business.limitMinor !== null && payment.amountMinor > business.limitMinor;
+  const aboveLimit = business.aboveLimit;
   if (!payingOwn && !aboveLimit) return;
   const actor = await db.user.findFirst({
     where: { id: scope.actorId, organizationId: scope.organizationId, status: 'ACTIVE' },

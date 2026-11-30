@@ -1,3 +1,4 @@
+import { identifyOutflowSupplier, isPaymentOutflow, outflowKinds } from './accounts/outflow-policy';
 import { authorizeSupplierPayment } from './accounts/supplier-payment-approval';
 import { pharmacyCalendarDayRange } from './business-day';
 import type {
@@ -16,17 +17,6 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { Prisma } from '@/generated/prisma/client';
 import { lockPharmacyLedgerScope } from './ledger-lock';
 export { lockPharmacyLedgerScope, pharmacyLedgerLockKey } from './ledger-lock';
-
-export const outflowKinds = [
-  'SUPPLIER_PAYMENT',
-  'VOUCHER',
-  'CHEQUE',
-  'EXPENSE',
-  'PETTY_CASH',
-] as const;
-export function isPaymentOutflow(kind: PharmacyBookkeepingKind) {
-  return outflowKinds.some((outflow) => outflow === kind);
-}
 
 export type BookkeepingScope = { organizationId: string; branchId: string; actorId: string };
 
@@ -233,6 +223,9 @@ export async function postBookkeepingTransaction(
       occurredAt: input.occurredAt,
       idempotencyKey: input.idempotencyKey,
       counterpartyName: input.counterpartyName,
+      outflowSupplierId: isPaymentOutflow(input.kind)
+        ? await identifyOutflowSupplier(db, scope.organizationId, input.counterpartyName)
+        : null,
       memo: input.memo,
       bankReference: input.bankReference,
       chequeNumber: input.chequeNumber,
@@ -315,6 +308,9 @@ export async function postSupplierPaymentDraft(
     db,
     scope,
     {
+      currency: draft.currency,
+      counterpartyName: draft.counterpartyName,
+      outflowSupplierId: draft.outflowSupplierId,
       recordedBy: draft.createdByUserId,
       amountMinor: draft.amountMinor,
       reference: draft.reference,

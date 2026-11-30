@@ -1,0 +1,88 @@
+import { Prisma, type PharmacyBookkeepingKind } from '@/generated/prisma/client';
+import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import type { BookkeepingScope } from '../bookkeeping';
+import { pharmacyBranchDayWindows, pharmacyBusinessDay } from '../business-day';
+import { TRPCError } from '@trpc/server';
+
+export const outflowKinds = [
+  'SUPPLIER_PAYMENT',
+  'VOUCHER',
+  'CHEQUE',
+  'EXPENSE',
+  'PETTY_CASH',
+] as const;
+export function isPaymentOutflow(kind: PharmacyBookkeepingKind) {
+  return outflowKinds.some((outflow) => outflow === kind);
+}
+
+function normalized(text: Prisma.Sql) {
+  return Prisma.sql`lower(btrim(regexp_replace(normalize(coalesce(${text}, ''), NFKC), '[[:space:]]+', ' ', 'g')))`;
+}
+
+// These entry points take a payee name. Snapshot the tenant's supplier ID when the name identifies one supplier.
+export async function identifyOutflowSupplier(
+  db: ScopedDb,
+  organizationId: string,
+  name: string | null | undefined
+) {
+  if (!name?.trim()) return null;
+  const matches = await db.$queryRaw<{ id: string }[]>`SELECT id FROM pharmacy_suppliers
+    WHERE "organizationId"=${organizationId} AND ${normalized(Prisma.sql`name`)}=${normalized(Prisma.sql`${name}::text`)} LIMIT 2`;
+  return matches.length === 1 ? matches[0].id : null;
+}
+
+export type OutflowAmount = {
+  amountMinor: number;
+  currency: string;
+  counterpartyName: string | null;
+  outflowSupplierId: string | null;
+};
+
+export async function outflowPolicy(db: ScopedDb, scope: BookkeepingScope, payment: OutflowAmount) {
+  const [business] = await db.$queryRaw<
+    { limitMinor: number | null; currency: string; timezone: string }[]
+  >`
+    SELECT "supplierPaymentApprovalLimitMinor" AS "limitMinor", currency, timezone
+    FROM organizations WHERE id=${scope.organizationId} FOR SHARE`;
+  if (!business)
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Business payment settings are unavailable.',
+    });
+  if (business.limitMinor === null) return { ...business, aboveLimit: false };
+  // Both AP and direct postings hold their branch ledger lock before this cross-branch policy lock.
+  await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'pharmacy-outflows:' + scope.organizationId}, 0))::text`;
+  const branches = await db.pharmacyBranch.findMany({
+    where: { organizationId: scope.organizationId },
+    select: { id: true, businessDayEndsAtHistory: true },
+  });
+  const dayEnds = Object.fromEntries(branches.map((b) => [b.id, b.businessDayEndsAtHistory]));
+  const clock = { timeZone: business.timezone, dayEnd: dayEnds[scope.branchId] };
+  const day = pharmacyBusinessDay(clock);
+  const windows = pharmacyBranchDayWindows(
+    day,
+    day,
+    branches.map((b) => b.id),
+    { timeZone: business.timezone, dayEnds }
+  );
+  if (!windows.length) throw new TRPCError({ code: 'NOT_FOUND' });
+  const [prior] = await db.$queryRaw<
+    { total: bigint }[]
+  >`SELECT COALESCE(SUM("amountMinor"),0) AS total
+    FROM pharmacy_bookkeeping_transactions WHERE "organizationId"=${scope.organizationId}
+    AND kind::text IN (${Prisma.join(outflowKinds)}) AND currency::text=${payment.currency}
+    AND (${Prisma.join(
+      windows.map(
+        (w) =>
+          Prisma.sql`("branchId" IN (${Prisma.join(w.branchIds)}) AND "postedAt" >= ${w.from} AND "postedAt" < ${w.to})`
+      ),
+      ' OR '
+    )})
+    AND (("outflowSupplierId"=${payment.outflowSupplierId}::text) OR
+      (("outflowSupplierId" IS NULL OR ${payment.outflowSupplierId}::text IS NULL) AND
+       ${normalized(Prisma.sql`"counterpartyName"`)} = ${normalized(Prisma.sql`${payment.counterpartyName}::text`)}))`;
+  return {
+    ...business,
+    aboveLimit: prior.total + BigInt(payment.amountMinor) > BigInt(business.limitMinor),
+  };
+}

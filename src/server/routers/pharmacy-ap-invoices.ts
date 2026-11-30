@@ -1,3 +1,4 @@
+import { identifyOutflowSupplier } from '@/lib/pharmacy/accounts/outflow-policy';
 import { authorizeSupplierPayment } from '@/lib/pharmacy/accounts/supplier-payment-approval';
 import { lockPharmacyLedgerScope } from '@/lib/pharmacy/ledger-lock';
 import {
@@ -670,7 +671,7 @@ export const pharmacyApInvoicesRouter = router({
               branchId: scope.branchId,
               id: command.invoiceId,
             },
-            select: { createdByUserId: true },
+            select: { createdByUserId: true, currency: true, payeeName: true },
           });
           if (!invoice) throw new TRPCError({ code: 'NOT_FOUND', message: 'NOT_FOUND' });
           await authorizeSupplierPayment(
@@ -678,6 +679,13 @@ export const pharmacyApInvoicesRouter = router({
             scope,
             {
               recordedBy: invoice.createdByUserId,
+              currency: invoice.currency,
+              counterpartyName: invoice.payeeName,
+              outflowSupplierId: await identifyOutflowSupplier(
+                db,
+                scope.organizationId,
+                invoice.payeeName
+              ),
               amountMinor: command.amountMinor,
               reference: command.reference,
               action: 'pharmacyApInvoices.pay',

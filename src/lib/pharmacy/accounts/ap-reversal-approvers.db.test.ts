@@ -1163,6 +1163,7 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
       api(financeEmployee).post({
         branchId,
         reference: id(key),
+        counterpartyName: id(key + '-payee'),
         kind: 'SUPPLIER_PAYMENT',
         amountMinor,
         occurredAt: new Date(),
@@ -1180,7 +1181,7 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
         branchId,
         createKey: id(key),
         reference: id(key),
-        payeeName: 'Synthetic supplier',
+        payeeName: id(key + '-payee'),
         supplierInvoiceRef: id(key + '-invoice'),
         invoiceDate: day(-1),
         dueDate: day(1),
@@ -1256,6 +1257,26 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
         pin: PIN,
       });
       expect((await ap.pay(above)).id).toBe(approved.id);
+    });
+
+    it('combines an invoice and a direct outflow to the same normalized payee on the posting business day', async () => {
+      await set(100);
+      const invoice = await recordBill('split');
+      const ap = callerFor(financePayer);
+      await ap.pay(billPayment(invoice.id, 60, 'split-1'));
+      const draft = await api(financeEmployee).post({
+        branchId,
+        kind: 'VOUCHER',
+        reference: id('split'),
+        occurredAt: new Date(day(-3)),
+        amountMinor: 41,
+        counterpartyName: invoice.payeeName.toUpperCase(),
+        idempotencyKey: id('split-2'),
+      });
+      await expect(pay(draft.id)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Enter the approving administrator’s PIN or authenticator code.',
+      });
     });
 
     it('requires verified administrator approval and audits an above-limit direct posting once', async () => {
