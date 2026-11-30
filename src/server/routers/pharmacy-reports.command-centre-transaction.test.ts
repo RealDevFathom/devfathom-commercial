@@ -34,7 +34,7 @@ import { pharmacyReportsRouter } from './pharmacy-reports';
 
 const input = { branchId: 'branch_1', from: '2026-09-01', to: '2026-09-10' };
 
-function caller() {
+function caller(role = 'ADMIN') {
   return pharmacyReportsRouter.createCaller({
     db: {
       $transaction: mocks.transaction,
@@ -49,9 +49,9 @@ function caller() {
     },
     session: {
       expires: 'later',
-      user: { id: 'owner_1', role: 'ADMIN', status: 'ACTIVE', organizationId: 'org_1' },
+      user: { id: 'owner_1', role, status: 'ACTIVE', organizationId: 'org_1' },
     },
-    organization: { id: 'org_1', timezone: 'Asia/Karachi' },
+    organization: { id: 'org_1', currency: 'PKR', timezone: 'Asia/Karachi' },
     support: null,
     requestMeta: { ip: null, userAgent: null },
     audit: { detail: {} },
@@ -94,6 +94,24 @@ describe('command-centre transaction-local Khata context', () => {
       expiryValueMinor60: null,
       expiryValueMinor90: null,
       expiryValueMinor180: null,
+    });
+  });
+  it('withholds ledger balances from a non-administrator granted finance read', async () => {
+    mocks.read.mockImplementation(async (_tx, _scope, _at, ledger) => ({
+      metrics: {
+        accountsPayableMinor: ledger ? 500 : null,
+        accountsReceivableMinor: ledger ? 300 : null,
+      },
+    }));
+    const result = await caller('EMPLOYEE').commandCentre({ ...input, dashboard: true });
+    expect(result.metrics).toMatchObject({
+      accountsPayableMinor: null,
+      accountsReceivableMinor: null,
+    });
+    const admitted = await caller().commandCentre({ ...input, dashboard: true });
+    expect(admitted.metrics).toMatchObject({
+      accountsPayableMinor: 500,
+      accountsReceivableMinor: 300,
     });
   });
   it('preserves financial masking after the transaction read', async () => {

@@ -3,6 +3,7 @@ import {
   PHARMACY_FINANCE_MANAGE,
   type PharmacyFinanceAction,
 } from '@/lib/abac/pharmacy-finance-actions';
+import { hasModule } from '@/lib/entitlements';
 import { TRPCError } from '@trpc/server';
 import type { TRPCContext } from '@/server/trpc';
 import { can, subjectFromSession, type CanOptions } from '@/lib/abac';
@@ -47,4 +48,23 @@ export async function requirePharmacyFinance(
     ))
   )
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Finance permission is required.' });
+}
+
+export async function canReadPharmacyLedger(ctx: TRPCContext) {
+  const user = ctx.session?.user;
+  if (
+    !user ||
+    user.role !== 'ADMIN' ||
+    !ctx.organization?.id ||
+    ctx.organization.id !== ctx.entitlements.organizationId ||
+    user.organizationId !== ctx.organization.id ||
+    !hasModule(ctx.entitlements, 'pharmacy-reports') ||
+    !hasModule(ctx.entitlements, 'pharmacy-finance')
+  )
+    return false;
+  const options = { db: ctx.db, source: 'TRPC' as const, ip: ctx.requestMeta.ip };
+  for (const action of ['admin:access', 'reports:operational', 'reports:financial'] as const) {
+    if (!(await can(subjectFromSession(user), action, undefined, options))) return false;
+  }
+  return canAccessPharmacyFinance(user, options);
 }

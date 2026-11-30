@@ -1865,7 +1865,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyReports.branchComparison': {
-    gate: 'reports:operational + requireFinancialReports + role ADMIN',
+    gate: 'reports:operational + reports:financial + role ADMIN; dashboard comparison uses dashboard branch scope',
     lines: [
       'financial-reports/workspace-administrator-use-operational',
       'operational-reports/run-seasonal-calendar-demandspike',
@@ -1914,7 +1914,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyReports.commandCentre': {
-    gate: 'branchReports (reports:operational OR pharmacy:manage on assigned branches); money figures only with reports:financial; safety queue hidden for branch-scoped Managers',
+    gate: 'branchReports (reports:operational OR pharmacy:manage on assigned branches); money figures require reports:financial; dashboard balances also require Finance ledger access (ADMIN, admin:access, reports:operational, finance:read, tenant match and Finance/Reports modules); dashboard safety and recalls require unfiltered owner scope',
     lines: [
       'operational-reports/open-reports-centre-replenishment',
       'operational-reports/see-stock-alert-lost',

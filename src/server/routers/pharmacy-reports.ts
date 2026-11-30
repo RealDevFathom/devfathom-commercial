@@ -6,7 +6,7 @@ import {
   readSupplierPosition,
 } from '@/lib/pharmacy/owner-watch';
 import { isLiveOrganizationOwner } from '@/lib/pharmacy/owner-data-export';
-import { canAccessPharmacyFinance } from '@/lib/pharmacy/finance-access';
+import { canReadPharmacyLedger, canAccessPharmacyFinance } from '@/lib/pharmacy/finance-access';
 import { dashboardPeriods, readDailyTrade, readOwnerTrading } from '@/lib/pharmacy/owner-trading';
 import { readRepeatPurchasing, validateRepeatFilters } from '@/lib/pharmacy/repeat-purchasing';
 import {
@@ -1305,12 +1305,7 @@ export const pharmacyReportsRouter = router({
           input.dashboard &&
           financial &&
           ctx.organization?.currency &&
-          hasModule(ctx.entitlements, 'pharmacy-finance') &&
-          (await canAccessPharmacyFinance(ctx.session!.user, {
-            db: ctx.db,
-            source: 'TRPC',
-            ip: ctx.requestMeta.ip,
-          }))
+          (await canReadPharmacyLedger(ctx))
             ? { organizationId: available.organizationId, currency: ctx.organization.currency }
             : undefined;
         // Khata's branch context is transaction-local; keep it and all report reads together.
