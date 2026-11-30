@@ -79,6 +79,33 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('Ask Fathom pharmacy reports', () => {
+  it('links a daily work pack to the operational page with its branch and dates', async () => {
+    const helpers = createAssistantHelpers(
+      {
+        organizationId: 'org_1',
+        userId: 'user_1',
+        role: 'EMPLOYEE',
+        enabledModules: ['pharmacy-reports'],
+      },
+      {
+        pharmacyBranch: { findMany: branchFindMany },
+        organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
+      } as never
+    );
+    const result = await buildPharmacyReportTools(helpers).askPharmacyWorkPacks.execute!(
+      {
+        report: 'daily_work_pack',
+        branch: 'Main Pharmacy',
+        from: '2026-09-01',
+        to: '2026-09-10',
+        asOf: '2026-09-11T12:00:00Z',
+      },
+      { toolCallId: 'example', messages: [] }
+    );
+    expect(result).toMatchObject({
+      drillThrough: '/pharmacy/reports/operations?branch=branch_1&from=2026-09-01&to=2026-09-10',
+    });
+  });
   it('publishes the finance tool as an Anthropic-compatible object schema', () => {
     const schema = z.toJSONSchema(financeInsightInput) as Record<string, unknown>;
 

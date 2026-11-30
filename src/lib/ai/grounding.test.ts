@@ -37,7 +37,8 @@ const pharmacyClaims = {
         to: '2026-11-01',
       },
       freshness: { asOf: '2026-11-01T18:30:00.000Z' },
-      drillThrough: '/pharmacy/reports?branch=br_gulberg_01&from=2026-11-01&to=2026-11-01',
+      drillThrough:
+        '/pharmacy/reports/operations?section=sales&branch=br_gulberg_01&from=2026-11-01&to=2026-11-01',
     },
     { metricKey: 'cashVarianceMinor', label: 'Cash variance', value: -45_050 },
     { metricKey: 'openStockSignals', label: 'Open stock signals', value: 17 },
