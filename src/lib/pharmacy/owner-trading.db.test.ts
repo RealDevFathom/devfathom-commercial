@@ -5,7 +5,7 @@ import { dashboardPeriods, readOwnerTrading, type TradingSection } from './owner
 import { aggregateTenderTotals } from './manual-payments';
 import { readKhataAgingMinor, readPharmacyOwnerCommandCentre } from './reports';
 import { allocateForSale, receiveLot } from './stock-ledger';
-import { grossMargin } from './finance-reports';
+import { grossMargin, perpetualValuation, unallocatedInventoryValue } from './finance-reports';
 
 const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
@@ -64,7 +64,7 @@ describe.skipIf(!url)('owner dashboard and reports on the same completed sale', 
           kind: 'STORE',
         },
       });
-      await receiveLot(
+      const { lot } = await receiveLot(
         db,
         { organizationId: org, branchId: id, actorId: 'fixture' },
         {
@@ -84,6 +84,28 @@ describe.skipIf(!url)('owner dashboard and reports on the same completed sale', 
         }
       );
       const { postJournalEntry } = await import('@/lib/finance/journal');
+      await postJournalEntry(
+        db,
+        { organizationId: org, actorId: 'fixture' },
+        {
+          sourceKind: 'PHARMACY_GOODS_RECEIPT',
+          sourceId: lot.id,
+          description: 'Synthetic posted receipt',
+          occurredAt: at,
+          branchId: id,
+          idempotencyKey: 'initial-receipt',
+          lines: [
+            {
+              accountCode: 'INVENTORY',
+              side: 'DEBIT',
+              amountMinor: 1200,
+              lotId: lot.id,
+              locationId: org,
+            },
+            { accountCode: 'ACCOUNTS_PAYABLE', side: 'CREDIT', amountMinor: 1200 },
+          ],
+        }
+      );
       await postJournalEntry(
         db,
         { organizationId: org, actorId: 'synthetic' },
@@ -290,6 +312,75 @@ describe.skipIf(!url)('owner dashboard and reports on the same completed sale', 
     expect(report).toBe(BigInt(1200));
     expect(points.at(-2)?.value).toBe(0);
     expect(points.at(-1)?.value).toBe(Number(report));
+  });
+  it('matches Finance for posted transit, unallocated inventory and branch-local closes with no physical stock', async () => {
+    const branchId = id + '_journal';
+    await scoped.withTenantDb(org, async (db) => {
+      await db.pharmacyBranch.create({
+        data: {
+          id: branchId,
+          organizationId: org,
+          code: 'JOURNAL',
+          name: 'Journal fixture',
+          addressLine: 'Synthetic',
+          city: 'Synthetic',
+          provinceCode: 'PB',
+        },
+      });
+      const scope = { organizationId: org, branchId };
+      const { postJournalEntry } = await import('@/lib/finance/journal');
+      const lot = await db.pharmacyInventoryLot.findFirstOrThrow({
+        where: { organizationId: org, branchId: id },
+      });
+      for (const [when, accountCode, amountMinor, lotId] of [
+        ['2026-09-01T00:00Z', 'INVENTORY', 400, null],
+        ['2026-10-08T22:59:59.999Z', 'INVENTORY_IN_TRANSIT', 80, lot.id],
+        ['2026-10-08T23:00Z', 'INVENTORY', 30, null],
+        ['2026-10-09T12:00:00.001Z', 'INVENTORY', 100, null],
+      ] as const) {
+        await postJournalEntry(
+          db,
+          { organizationId: org, actorId: 'fixture' },
+          {
+            sourceKind: 'PHARMACY_OPENING_STOCK',
+            sourceId: when,
+            idempotencyKey: when,
+            description: 'Synthetic inventory posting',
+            occurredAt: new Date(when),
+            branchId,
+            lines: [
+              { accountCode, side: 'DEBIT', amountMinor, lotId },
+              { accountCode: 'OPENING_BALANCE_EQUITY', side: 'CREDIT', amountMinor },
+            ],
+          }
+        );
+      }
+      const days = dashboardPeriods(
+        [
+          {
+            id: branchId,
+            name: 'Journal fixture',
+            businessDayEndsAtHistory: [{ from: '2020-01-01', hour: 4 }],
+          },
+        ],
+        'Asia/Karachi',
+        at
+      );
+      const chart = await readOwnerTrading(db, org, days, 'stock', true);
+      for (const [point, instant, expected] of [
+        [0, new Date('2026-09-10T22:59:59.999Z'), 400],
+        [28, new Date('2026-10-08T22:59:59.999Z'), 480],
+        [29, at, 510],
+      ] as const) {
+        const lots = await perpetualValuation(db, scope, instant);
+        const opening = await unallocatedInventoryValue(db, scope, instant);
+        const total = lots.reduce((value, row) => value + row.valueMinor, Number(opening));
+        expect(total).toBe(expected);
+        expect(chart[point]?.value).toBe(total);
+      }
+      const combined = await readOwnerTrading(db, org, [...periods, ...days], 'stock', true);
+      expect(combined.at(-1)?.value).toBe(1710);
+    });
   });
   it('indexes the business-date and movement-time ranges used on each load', async () => {
     const indexes = await scoped.withTenantDb(
