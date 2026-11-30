@@ -37,7 +37,7 @@ export async function assignedClinicalBranchIds(
 
 export async function clinicalBranchAssignmentDenial(
   db: ScopedDb,
-  user: { id: string; role: string },
+  user: { id: string; role?: string },
   organizationId: string,
   branchId: string
 ): Promise<'branch_forbidden' | null> {

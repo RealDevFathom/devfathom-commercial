@@ -90,6 +90,7 @@ import {
   CART_WRITE_CAPABILITIES,
   counterCapabilityDecision,
   RECEIPT_READ_CAPABILITIES,
+  requireClinicalCounterBranch,
 } from '@/lib/pharmacy/counter-capability';
 import {
   appendControlledSaleEntries,
@@ -3354,6 +3355,15 @@ export const pharmacySalesRouter = router({
           const medicine = await db.medicine.findFirst({
             where: { id: input.medicineId, organizationId: scope.organizationId },
           });
+          if (
+            input.prescription ||
+            input.controlledAuthorization ||
+            medicine?.controlled ||
+            medicine?.rx ||
+            medicine?.restricted
+          ) {
+            await requireClinicalCounterBranch(db, scope);
+          }
           if (!medicine?.controlled) {
             // #518: a controlled authorization, and the prescription reference inside it, means
             // nothing on this line, so it is refused instead of being silently ignored.

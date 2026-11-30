@@ -2110,7 +2110,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacySales.addLine': {
-    gate: "requireCartWriteAccess (pharmacy:counter or pharmacy:dispense, assigned branch or ADMIN); discount -> pharmacy:discount or a pharmacy:manage approval code; batch override -> pharmacy:dispense on duty or a dispense approval code; scanned pack out of FEFO -> pharmacy:manage approval code; Rx/restricted line and prescription fill -> pharmacy:dispense; controlled -> pharmacy:dispense + a different pharmacist's approval code (unless owner switched check off); voucher -> own approval code",
+    gate: "requireCartWriteAccess (pharmacy:counter or pharmacy:dispense, assigned branch or ADMIN); discount -> pharmacy:discount or a pharmacy:manage approval code; batch override -> pharmacy:dispense on duty or a dispense approval code; scanned pack out of FEFO -> pharmacy:manage approval code; clinical lines additionally require a full assignment, clinical-only administrator admission or System Owner; Rx/restricted line and prescription fill -> pharmacy:dispense; controlled -> pharmacy:dispense + a different pharmacist's approval code (unless owner switched check off); voucher -> own approval code",
     lines: [
       'take-payment/ring-up-medicines',
       'dispense-prescriptions/ring-up-medicines-without-counter',

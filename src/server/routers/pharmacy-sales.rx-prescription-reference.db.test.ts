@@ -34,6 +34,7 @@ const ids = {
   org: `org_r518rx_${suffix}`,
   otherOrg: `org_r518rx_other_${suffix}`,
   branch: `br_r518rx_${suffix}`,
+  admin: `user_r518rx_admin_${suffix}`,
   cashier: `user_r518rx_cashier_${suffix}`,
   pharmacist: `user_r518rx_pharm_${suffix}`,
   reviewer: `user_r518rx_reviewer_${suffix}`,
@@ -117,7 +118,7 @@ function act<T>(userId: string, run: (api: SalesCaller, db: ScopedDb) => Promise
             expires: 'later',
             user: {
               id: userId,
-              role: 'EMPLOYEE',
+              role: userId === ids.admin ? 'ADMIN' : 'EMPLOYEE',
               department: 'LEADERSHIP',
               status: 'ACTIVE',
               organizationId: ids.org,
@@ -334,6 +335,7 @@ beforeAll(async () => {
       data: { ...profile, premises: { addressLine: '1 Road', city: 'Lahore' } },
     });
     for (const [userId, capabilities] of [
+      [ids.admin, ['pharmacy:dispense', 'pharmacy:counter']],
       [ids.cashier, ['pharmacy:counter', 'pharmacy:orders']],
       [ids.pharmacist, ['pharmacy:dispense', 'pharmacy:counter']],
       [ids.reviewer, ['pharmacy:dispense', 'pharmacy:counter']],
@@ -354,11 +356,13 @@ beforeAll(async () => {
           name: userId,
           email: `${userId}@example.test`,
           department: 'LEADERSHIP',
+          role: userId === ids.admin ? 'ADMIN' : 'EMPLOYEE',
           title: 'Counter',
           organizationRoleId: `role_${userId}`,
         },
       });
-      await tx.pharmacyBranchAssignment.create({ data: { userId, branchId: ids.branch } });
+      if (userId !== ids.admin)
+        await tx.pharmacyBranchAssignment.create({ data: { userId, branchId: ids.branch } });
     }
     await tx.pharmacyDrawerSession.create({
       data: {
@@ -495,6 +499,46 @@ describeIfDatabase('prescription references on counter sale lines (#518)', () =>
       )
     );
     expect(scope).toEqual({ organization_id: ids.org, is_platform_admin: 'false' });
+  });
+
+  it('requires clinical branch admission for an administrator adding prescription and controlled lines', async () => {
+    const refusal = refused('Branch is outside your scope.', 'FORBIDDEN');
+    await expectRefused(ids.admin, rx, withReference(lines.valid), refusal);
+    await expectRefused(
+      ids.admin,
+      controlled,
+      {
+        controlledAuthorization: {
+          patientId: patients.controlled,
+          patientAddress: { useAddressOnFile: true },
+          prescriptionLineId: lines.controlled,
+          staffProfileId: 'synthetic-witness',
+          pin: '4628',
+          emergency: false,
+          rxSerialWritten: true,
+        },
+      },
+      refusal
+    );
+    await withTenantDb(ids.org, async (db) => {
+      expect(
+        await db.prescriptionFill.count({
+          where: { branchId: ids.branch, dispensedByUserId: ids.admin },
+        })
+      ).toBe(0);
+      expect(
+        await db.pharmacyControlledRegisterEntry.count({
+          where: { branchId: ids.branch, recordedByUserId: ids.admin },
+        })
+      ).toBe(0);
+      await db.pharmacyClinicalBranchAssignment.create({
+        data: { branchId: ids.branch, userId: ids.admin },
+      });
+    });
+    const saleId = await newSale(ids.admin);
+    await expect(
+      act(ids.admin, (api) => api.addLine(line(saleId, otc, withReference(lines.otcForAyesha))))
+    ).resolves.toHaveProperty('line.id');
   });
 
   it('records the saved address and its audited read for the selected patient after independent approval', async () => {

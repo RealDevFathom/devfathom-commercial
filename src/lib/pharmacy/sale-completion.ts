@@ -5,6 +5,7 @@ import type { LedgerScope } from './stock-ledger';
 import { postSaleLineEntry } from './finance-postings';
 import { assertSaleBatchesSellable } from './sale-batch-safety';
 import { PharmacyReceiptIdentityError, validateReceiptIdentity } from './receipt-identity';
+import { requireClinicalCounterBranch } from './counter-capability';
 import { assertRxSaleAllowed } from './rx-sale-gate';
 import { readPharmacyReceiptTaxIdentity } from './receipt-print';
 import { sindhCashMemoSelected } from './counter-receipt';
@@ -58,6 +59,9 @@ export async function completePaidPharmacySale(
     scope,
     sale.lines.map((line) => line.medicine)
   );
+  if (sale.lines.some((line) => line.prescriptionLineId)) {
+    await requireClinicalCounterBranch(db, scope);
+  }
   // DEV-629: and that every such line carries a pharmacist-attached, pharmacist-signed prescription.
   await assertRxLinesPrescribed(db, sale.lines, scope);
   // #659: re-check every batch under lock before a receipt number is drawn. The receipt

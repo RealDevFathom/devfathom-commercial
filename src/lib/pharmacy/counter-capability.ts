@@ -1,3 +1,5 @@
+import { TRPCError } from '@trpc/server';
+import { clinicalBranchAssignmentDenial } from './clinical-branch-access';
 import { can, subjectFromSession } from '@/lib/abac';
 import { capabilityMatches } from '@/lib/abac/capabilities';
 import { ACTIVE_STATUSES } from '@/lib/auth/session-state';
@@ -114,6 +116,23 @@ export async function counterBranchAssignmentDenial(
     select: { branchId: true },
   });
   return assignment ? null : 'branch_forbidden';
+}
+
+/** Apply inside the sale transaction, before returning a clinical replay or writing a fill. */
+export async function requireClinicalCounterBranch(
+  db: ScopedDb,
+  scope: { actorId: string; organizationId: string; branchId: string }
+) {
+  if (
+    await clinicalBranchAssignmentDenial(
+      db,
+      { id: scope.actorId },
+      scope.organizationId,
+      scope.branchId
+    )
+  ) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+  }
 }
 
 const DRAWER_MANAGER_CAPABILITIES = ['pharmacy:manage', 'pharmacy.manage'] as const;
