@@ -6,7 +6,13 @@ export async function seedVisualReport(
   branch: string,
   prefix: string,
   day: string,
-  options: { cost?: number; receiptNumber?: number | null; at?: Date; cashMinor?: number } = {}
+  options: {
+    cost?: number;
+    receiptNumber?: number | null;
+    at?: Date;
+    cashMinor?: number;
+    includeUnposted?: boolean;
+  } = {}
 ) {
   const id = (suffix: string) => prefix + '_' + suffix;
   const {
@@ -205,25 +211,27 @@ export async function seedVisualReport(
       },
     });
   }
-  // A second completed line has no cost posting. Its stored unit price cannot prove cost.
-  await db.pharmacySaleLine.create({
-    data: {
-      id: id('unposted'),
-      branchId: branch,
-      saleId: sale.id,
-      medicineId: medicine.id,
-      presentationId: presentation.id,
-      packLevelId: pack.id,
-      saleUnit: 'PACK',
-      quantity: 1,
-      canonicalUnitsPerSaleUnit: 1,
-      canonicalUnits: 1,
-      unitPriceMinor: 100,
-      grossMinor: 100,
-      proRataCeilingMinor: 100,
-      unitCostMinor: 0,
-      idempotencyKey: id('unposted'),
-    },
-  });
+  if (options.includeUnposted !== false) {
+    // A second completed line has no cost posting. Its stored unit price cannot prove cost.
+    await db.pharmacySaleLine.create({
+      data: {
+        id: id('unposted'),
+        branchId: branch,
+        saleId: sale.id,
+        medicineId: medicine.id,
+        presentationId: presentation.id,
+        packLevelId: pack.id,
+        saleUnit: 'PACK',
+        quantity: 1,
+        canonicalUnitsPerSaleUnit: 1,
+        canonicalUnits: 1,
+        unitPriceMinor: 100,
+        grossMinor: 100,
+        proRataCeilingMinor: 100,
+        unitCostMinor: 0,
+        idempotencyKey: id('unposted'),
+      },
+    });
+  }
   return { medicine: medicine.id, sale: sale.id };
 }

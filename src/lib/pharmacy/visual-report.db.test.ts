@@ -242,7 +242,10 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
       await db.pharmacyBranch.create({
         data: { id, name: id, code: id, addressLine: 'Test', city: 'Lahore', provinceCode: 'PB' },
       });
-      const { sale } = await seedVisualReport(db, id, id, date, { cashMinor: 350 });
+      const { sale } = await seedVisualReport(db, id, id, date, {
+        cashMinor: 350,
+        includeUnposted: false,
+      });
       const tenders = await db.pharmacyTender.findMany({ where: { branchId: id, saleId: sale } });
       const shift = computeCashShiftFigures({
         openingFloatMinor: 0,
@@ -256,6 +259,14 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
         custom: { from: date, to: date },
       });
       const result = Object.fromEntries(report.rows.map((row) => [row.key, row.value]));
+      const command = await readPharmacyOwnerCommandCentre(db, {
+        branchIds: [id],
+        from: date,
+        to: date,
+        timeZone: 'Asia/Karachi',
+      });
+      expect(result.CASH).toBe(command.metrics.cashMinor);
+      expect(result.CARD! + result.CASH!).toBe(command.metrics.salesMinor);
       expect(result).toEqual({ CASH: 350, CARD: 550 });
       expect(result).toEqual(
         Object.fromEntries(shift.tenders.map((row) => [row.type, row.amountMinor]))
@@ -291,9 +302,22 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
           })
         )
       );
-      await seedVisualReport(db, first, first + '_cutoff', earlier, { at });
-      await seedVisualReport(db, other, other + '_cutoff', later, { at, cost: 20 });
-      await seedVisualReport(db, other, other + '_midday', earlier, { cost: 30 });
+      await seedVisualReport(db, first, first + '_cutoff', earlier, {
+        at,
+        cashMinor: 175,
+        includeUnposted: false,
+      });
+      await seedVisualReport(db, other, other + '_cutoff', later, {
+        at,
+        cost: 20,
+        cashMinor: 225,
+        includeUnposted: false,
+      });
+      await seedVisualReport(db, other, other + '_midday', earlier, {
+        cost: 30,
+        cashMinor: 325,
+        includeUnposted: false,
+      });
       for (const [date, expected] of [
         [earlier, 900],
         [later, 630],
@@ -310,6 +334,18 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
           preset: 'custom',
           custom: period,
         });
+        const read = (chart: 'salesDay' | 'returnsDay' | 'salesPayment') =>
+          readVisualChart(db, scope, 'Asia/Karachi', { chart, preset: 'custom', custom: period });
+        const sales = await read('salesDay'),
+          returns = await read('returnsDay'),
+          payments = await read('salesPayment');
+        expect(sales.rows).toMatchObject([{ key: date, value: command.metrics.salesMinor }]);
+        expect(returns.rows).toMatchObject([
+          { key: date, amount: command.metrics.refundsMinor, base: command.metrics.salesMinor },
+        ]);
+        const amounts = Object.fromEntries(payments.rows.map((row) => [row.key, row.amount]));
+        expect(amounts.CASH).toBe(command.metrics.cashMinor);
+        expect(amounts.CARD + amounts.CASH).toBe(command.metrics.salesMinor);
         let ledgerTotal = 0;
         for (const b of scope) {
           const postings = await grossMargin(
