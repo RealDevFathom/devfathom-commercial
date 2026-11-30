@@ -152,10 +152,21 @@ describe.runIf(process.env.TEST_DATABASE_URL)('prepared party and history operat
           confirmation
         )
       );
+    const existing=await withTenantDb(org,async db=>{
+     await db.$queryRaw`SELECT set_config('app.current_branch_id',${scope.branchId},true)`;
+     const customer=await db.pharmacyCustomer.findFirstOrThrow();
+     return db.pharmacyFamilyAccount.create({data:{organizationId:org,branchId:scope.branchId,payerCustomerId:customer.id,displayName:'Synthetic existing family',creditLimitMinor:450}});
+    });
     const preview = await opening();
     expect(preview.effects.customerBalanceMinor).toBe('1250');
     expect((await opening(preview.confirmation)).applied).toBe(1);
     expect((await opening(preview.confirmation)).applied).toBe(0);
+    await withTenantDb(org,async db=>{
+     await db.$queryRaw`SELECT set_config('app.current_branch_id',${scope.branchId},true)`;
+     expect(await db.pharmacyFamilyAccount.count()).toBe(1);
+     expect(await db.pharmacyFamilyAccount.findFirst()).toMatchObject({id:existing.id,creditLimitMinor:1250});
+     expect(await db.pharmacyKhataEvent.findFirst()).toMatchObject({familyAccountId:existing.id,dueAt:new Date('2026-11-26T00:00:00Z')});
+    });
     expect(await snapshot()).toMatchObject({ journals: 1, audit: 3, sales: 0 });
   });
 });

@@ -7,9 +7,19 @@ ALTER TABLE pharmacy_khata_events ADD CONSTRAINT pharmacy_khata_events_shape_che
   (kind='CHARGE' AND "memberId" IS NOT NULL AND "dueAt" IS NOT NULL AND "settlesChargeId" IS NULL) OR
   (kind='PAYMENT' AND "memberId" IS NULL AND "dueAt" IS NULL AND "settlesChargeId" IS NOT NULL) OR
   (kind='DISHONOURED_CHEQUE' AND "memberId" IS NULL AND "dueAt" IS NULL) OR
-  (kind::text IN ('OPENING_DEBIT','OPENING_CREDIT') AND "memberId" IS NOT NULL AND "dueAt" IS NULL AND "settlesChargeId" IS NULL)
+  (kind::text IN ('OPENING_DEBIT','OPENING_CREDIT') AND "memberId" IS NOT NULL AND ("dueAt" IS NULL OR "dueAt"="occurredAt") AND "settlesChargeId" IS NULL)
 ) NOT VALID;
 ALTER TABLE pharmacy_khata_events VALIDATE CONSTRAINT pharmacy_khata_events_shape_check;
+-- Existing append-only opening events predate due dates. Require the cutover date for new ones.
+CREATE OR REPLACE FUNCTION pharmacy_check_opening_khata_due_date() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.kind::text IN ('OPENING_DEBIT','OPENING_CREDIT') AND NEW."dueAt" IS DISTINCT FROM NEW."occurredAt" THEN
+ RAISE EXCEPTION 'Opening khata due date must equal cutover' USING ERRCODE='23514';
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER pharmacy_opening_khata_due_date BEFORE INSERT ON pharmacy_khata_events
+FOR EACH ROW EXECUTE FUNCTION pharmacy_check_opening_khata_due_date();
 CREATE TABLE IF NOT EXISTS pharmacy_abuzar_openings (
   "organizationId" text NOT NULL,
   "branchId" text NOT NULL,

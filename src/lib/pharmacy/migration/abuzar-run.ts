@@ -103,7 +103,8 @@ export async function runAbuzarStep(
         ]
       : []
   );
-  const confirmation = digest({
+  const creditLimits=decision.rows.flatMap(d=>'creditLimit' in d && !d.reason && d.creditLimit!==null?[{row:d.index,previous:d.family?.creditLimitMinor??0,proposed:d.creditLimit}]:[]);
+  const confirmation = digest({creditLimits,
     stockTargets,
     effects,
     catalogueReview,
@@ -125,7 +126,7 @@ export async function runAbuzarStep(
     ),
   });
   const receipt = digest({ scope, options, source: data.checksum });
-  const report = {
+  const report = {creditLimits,
     stockTargets,
     step: options.step,
     catalogueReview,
