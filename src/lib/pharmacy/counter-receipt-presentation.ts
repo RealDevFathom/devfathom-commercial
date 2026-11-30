@@ -289,7 +289,7 @@ export function buildCounterZReportPreview(
           ...[
             ...new Set(
               row.details
-                ?.map(({ label }) => missingReceiptPaymentDetails(row.type, label))
+                ?.map(({ label }) => missingReceiptPaymentDetails(row.type, label, locale))
                 .filter(Boolean)
             ),
           ],

@@ -265,11 +265,11 @@ describe('isolated Pharmacy browser receipt', () => {
     expect(html).not.toContain(type + ':');
   });
   it.each([
-    ['CARD', 'No slip details'],
-    ['BANK_TRANSFER', 'No transfer details'],
+    ['CARD', 'No slip details', 'کارڈ سلپ کی تفصیلات درج نہیں'],
+    ['BANK_TRANSFER', 'No transfer details', 'بینک ٹرانسفر کی تفصیلات درج نہیں'],
   ])(
     'prints missing %s evidence on browser receipts, raw receipts and the day close',
-    (type, label) => {
+    (type, label, urdu) => {
       const source = {
         ...receipt,
         tenders: [{ ...receipt.tenders[0]!, type, paymentDetails: label }],
@@ -281,33 +281,33 @@ describe('isolated Pharmacy browser receipt', () => {
         reprint: false,
       });
       expect(raw.receiptSnapshot?.facts.payments.join(' ')).toContain(label);
-      const report = buildCounterBrowserZReport(
-        {
-          id: 'close',
-          branchName: 'Test',
-          businessDate: '2026-10-22',
-          currency: 'PKR',
-          sequence: 1,
-          grossSalesMinor: 190,
-          refundTotalMinor: 0,
-          netSalesMinor: 190,
-          cashExpectedMinor: 0,
-          cashCountedMinor: 0,
-          cashVarianceMinor: 0,
-          reason: null,
-          isFinal: true,
-          tenderTotals: [
-            {
-              type,
-              amountMinor: 190,
-              refundMinor: 0,
-              netMinor: 190,
-              details: [{ id: 'private-tender-id', label, amountMinor: 190 }],
-            },
-          ],
-        },
-        'en'
-      );
+      const reportSource = {
+        id: 'close',
+        branchName: 'Test',
+        businessDate: '2026-10-22',
+        currency: 'PKR',
+        sequence: 1,
+        grossSalesMinor: 190,
+        refundTotalMinor: 0,
+        netSalesMinor: 190,
+        cashExpectedMinor: 0,
+        cashCountedMinor: 0,
+        cashVarianceMinor: 0,
+        reason: null,
+        isFinal: true,
+        tenderTotals: [
+          {
+            type,
+            amountMinor: 190,
+            refundMinor: 0,
+            netMinor: 190,
+            details: [{ id: 'private-tender-id', label, amountMinor: 190 }],
+          },
+        ],
+      };
+      const report = buildCounterBrowserZReport(reportSource, 'en');
+      expect(buildCounterBrowserReceipt(source, 'ur', 'A4')).toContain(urdu);
+      expect(buildCounterBrowserZReport(reportSource, 'ur')).toContain(urdu);
       expect(report).toContain(label);
       expect(report).not.toContain('private-tender-id');
     }
