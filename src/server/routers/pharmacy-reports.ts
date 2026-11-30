@@ -348,6 +348,7 @@ export const pharmacyReportsRouter = router({
           custom: filters.pick({ from: true, to: true }).optional(),
           branchId: z.string().min(1).max(128).optional(),
           previous: z.boolean().optional(),
+          allRankedFigures: z.literal(true).optional(),
           bucket: z.string().max(4096).optional(),
           offset: z.number().int().nonnegative().max(2147483647).optional(),
         })

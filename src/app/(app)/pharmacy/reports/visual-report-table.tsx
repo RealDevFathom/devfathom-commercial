@@ -11,7 +11,7 @@ import {
   TableHead,
   TableCell,
 } from '@/components/ui/table';
-import type { ChartRow } from '@/lib/pharmacy/visual-chart';
+import { RANKED_FIGURE_LIMIT, type ChartRow } from '@/lib/pharmacy/visual-chart';
 
 export function VisualReportTable({
   rows,
@@ -22,8 +22,12 @@ export function VisualReportTable({
   unit,
   currency,
   extra,
+  ranking,
+  rankingTruncated,
 }: {
   rows: ChartRow[];
+  ranking?: 'highest' | 'lowest';
+  rankingTruncated?: boolean;
   unit: 'percent' | 'money' | 'units';
   currency: string | null;
   title: string;
@@ -33,20 +37,30 @@ export function VisualReportTable({
   extra?: { label: string; format: (row: ChartRow) => string };
 }) {
   const [search, setSearch] = useState(''),
-    [sort, setSort] = useState<'label' | 'value'>('value'),
+    [sort, setSort] = useState<'label' | 'value' | 'rank'>(ranking ? 'rank' : 'value'),
     [asc, setAsc] = useState(false);
   const [exporting, setExporting] = useState(false),
     [error, setError] = useState(false);
-  const visible = rows
-    .filter((row) => row.label.toLowerCase().includes(search.toLowerCase()))
-    .sort((a, b) => {
-      if (sort === 'value' && (a.value === null || b.value === null))
-        return Number(a.value === null) - Number(b.value === null);
-      const primary =
-        sort === 'label' ? a.label.localeCompare(b.label) : (a.value ?? 0) - (b.value ?? 0);
-      return (asc ? primary : -primary) || a.key.localeCompare(b.key);
-    });
-  function sortBy(next: typeof sort) {
+  const [showAll, setShowAll] = useState(false);
+  const capNote = rankingTruncated
+    ? 'Only the first ' +
+      RANKED_FIGURE_LIMIT.toLocaleString('en') +
+      ' ranked medicines are included in the table and export. Narrow the dates or branch for a shorter list.'
+    : '';
+  const sorted =
+    sort === 'rank'
+      ? rows
+      : [...rows].sort((a, b) => {
+          if (sort === 'value' && (a.value === null || b.value === null))
+            return Number(a.value === null) - Number(b.value === null);
+          const primary =
+            sort === 'label' ? a.label.localeCompare(b.label) : (a.value ?? 0) - (b.value ?? 0);
+          return (asc ? primary : -primary) || a.key.localeCompare(b.key);
+        });
+  const matching = sorted.filter((row) => row.label.toLowerCase().includes(search.toLowerCase()));
+  const visible = ranking && !showAll && !search ? matching.slice(0, 10) : matching;
+  const exportRows = ranking ? sorted : matching;
+  function sortBy(next: 'label' | 'value') {
     setAsc(next === sort ? !asc : next === 'label');
     setSort(next);
   }
@@ -55,7 +69,14 @@ export function VisualReportTable({
     setError(false);
     try {
       const { reportWorkbook } = await import('@/lib/pharmacy/visual-report-workbook');
-      const wb = reportWorkbook(title, scope, visible, unit, currency, extra?.label);
+      const wb = reportWorkbook(
+        title,
+        capNote ? scope + ' · ' + capNote : scope,
+        exportRows,
+        unit,
+        currency,
+        extra?.label
+      );
       const bytes = await wb.xlsx.writeBuffer();
       const url = URL.createObjectURL(
         new Blob([new Uint8Array(bytes)], {
@@ -78,7 +99,7 @@ export function VisualReportTable({
       title={title + ' · figures'}
       actions={
         <div className="flex flex-wrap gap-2 print:hidden">
-          <Button variant="outline" disabled={!visible.length || exporting} onClick={excel}>
+          <Button variant="outline" disabled={!exportRows.length || exporting} onClick={excel}>
             {exporting ? 'Preparing workbook…' : 'Export to Excel'}
           </Button>
           <Button variant="outline" disabled={!visible.length} onClick={() => window.print()}>
@@ -88,6 +109,24 @@ export function VisualReportTable({
       }
     >
       <p className="mb-3 text-sm text-text-muted">{scope}</p>
+      {capNote && (
+        <p role="note" className="mb-3 text-sm text-text-muted">
+          {capNote}
+        </p>
+      )}
+      {ranking && rows.length > 10 && (
+        <div className="mb-3 flex flex-wrap items-center gap-3">
+          <Button
+            variant="outline"
+            className="print:hidden"
+            aria-expanded={showAll}
+            onClick={() => setShowAll(!showAll)}
+          >
+            {showAll ? 'Show first 10' : 'Show all ' + rows.length.toLocaleString('en')}
+          </Button>
+          <p className="text-sm text-text-muted">Excel includes the full ranked list.</p>
+        </div>
+      )}
       <label className="mb-4 block max-w-sm text-sm print:hidden">
         Search figures
         <Input type="search" value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -100,7 +139,17 @@ export function VisualReportTable({
               <TableHead
                 key={key}
                 className={key === 'value' ? 'text-right' : ''}
-                aria-sort={key === sort ? (asc ? 'ascending' : 'descending') : 'none'}
+                aria-sort={
+                  sort === 'rank' && key === 'value'
+                    ? ranking === 'lowest'
+                      ? 'ascending'
+                      : 'descending'
+                    : key === sort
+                      ? asc
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                }
               >
                 <Button variant="ghost" className="print:hidden" onClick={() => sortBy(key)}>
                   {key === 'label' ? 'Group' : 'Value'} {sort === key ? (asc ? '↑' : '↓') : ''}

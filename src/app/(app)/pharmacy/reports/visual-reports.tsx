@@ -15,6 +15,7 @@ import { trpc } from '@/lib/trpc';
 import {
   CHARTS,
   REPORT_CHARTS,
+  isRankedChart,
   chartValue,
   type ChartId,
   type ChartRow,
@@ -395,7 +396,11 @@ function Figures({
   branchLabel: string;
   select: (v: Drill) => void;
 }) {
-  const q = useChart(chart, filters);
+  const ranked = isRankedChart(chart);
+  const q = trpc.pharmacyReports.visualChart.useQuery(
+    { ...filters, chart, previous: false, ...(ranked ? { allRankedFigures: true as const } : {}) },
+    { retry: false }
+  );
   if (!q.data)
     return <p role="status">{q.isError ? 'Figures could not be loaded.' : 'Loading figures…'}</p>;
   const currencies = q.data.postedCurrencies ?? [];
@@ -407,6 +412,8 @@ function Figures({
   return (
     <VisualReportTable
       rows={q.data.rows}
+      ranking={ranked ? (chart === 'bottomMargin' ? 'lowest' : 'highest') : undefined}
+      rankingTruncated={q.data.rankingTruncated}
       unit={percent(chart) ? 'percent' : unitCount(chart) ? 'units' : 'money'}
       currency={postedCurrency}
       title={CHARTS[chart]}

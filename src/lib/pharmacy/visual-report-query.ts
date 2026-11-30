@@ -10,7 +10,13 @@ import {
 } from './visual-report-period';
 import { physicalReturnLines } from './visual-report-returns';
 import { profitFacts } from './visual-profit-query';
-import { REPORT_CHARTS, chartValue, type ChartId } from './visual-chart';
+import {
+  REPORT_CHARTS,
+  RANKED_FIGURE_LIMIT,
+  isRankedChart,
+  chartValue,
+  type ChartId,
+} from './visual-chart';
 import { completedLineRevenue } from './visual-report-sales-basis';
 
 type Branch = { id: string; businessDayEndsAtHistory?: unknown };
@@ -19,6 +25,7 @@ type ChartInput = {
   preset: ReportPreset;
   custom?: ReportPeriod;
   previous?: boolean;
+  allRankedFigures?: true;
   bucket?: string;
   offset?: number;
 };
@@ -136,7 +143,8 @@ export async function readVisualChart(
   const drill = input.bucket !== undefined;
   const groups = drill ? sql`ref,detail` : sql`key,label`;
   const rankMargin = input.chart === 'topMargin' || input.chart === 'bottomMargin';
-  const ranked = !drill && (rankMargin || input.chart === 'returnMedicine');
+  const ranked = !drill && isRankedChart(input.chart);
+  const expanded = ranked && input.allRankedFigures === true;
   const currencies = profit
     ? sql`ARRAY_AGG(DISTINCT currency) FILTER(WHERE currency IS NOT NULL)`
     : sql`NULL::text[]`;
@@ -151,7 +159,7 @@ export async function readVisualChart(
   const result = ranked
     ? sql`, ranked AS (
           SELECT * FROM grouped ${rankMargin ? sql`WHERE included>0 AND base>0` : Prisma.empty}
-          ORDER BY ${sort} LIMIT 10
+          ORDER BY ${sort} LIMIT ${expanded ? RANKED_FIGURE_LIMIT + 1 : 10}
         ), metadata AS (
           SELECT ${currencies} AS currencies, COALESCE(SUM(excluded),0)::bigint AS "periodExcluded" FROM facts
         )
@@ -176,17 +184,21 @@ export async function readVisualChart(
     ),
     postedCurrencies: [...new Set(data.flatMap((row) => row.currencies ?? []))].sort(),
     more: drill && rows.length > 50,
-    rows: (drill ? rows.slice(0, 50) : rows).map((row) => {
-      const amount = number(row.amount),
-        base = number(row.base);
-      return {
-        key: row.key,
-        label: row.label,
-        amount,
-        base,
-        excluded: number(row.excluded),
-        value: profit && Number(row.included) === 0 ? null : chartValue(input.chart, amount, base),
-      };
-    }),
+    rankingTruncated: expanded && rows.length > RANKED_FIGURE_LIMIT,
+    rows: (drill ? rows.slice(0, 50) : expanded ? rows.slice(0, RANKED_FIGURE_LIMIT) : rows).map(
+      (row) => {
+        const amount = number(row.amount),
+          base = number(row.base);
+        return {
+          key: row.key,
+          label: row.label,
+          amount,
+          base,
+          excluded: number(row.excluded),
+          value:
+            profit && Number(row.included) === 0 ? null : chartValue(input.chart, amount, base),
+        };
+      }
+    ),
   };
 }

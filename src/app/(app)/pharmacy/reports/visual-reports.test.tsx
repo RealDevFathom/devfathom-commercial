@@ -54,3 +54,32 @@ it('reserves the chart area for each independently loading panel', () => {
     expect(pending).toHaveClass('min-h-56');
   }
 });
+
+it('shows all ranked figures on request and explains a capped list', async () => {
+  const { VisualReportTable } = await import('./visual-report-table');
+  const rows = Array.from({ length: 12 }, (_, i) => ({
+    key: String(i),
+    label: 'Medicine ' + i,
+    amount: 100 - i,
+    base: 100,
+    value: 100 - i,
+    excluded: 0,
+  }));
+  render(
+    <VisualReportTable
+      title="Ranked medicines"
+      scope="Synthetic"
+      rows={rows}
+      unit="percent"
+      currency={null}
+      select={() => {}}
+      format={String}
+      ranking="highest"
+      rankingTruncated
+    />
+  );
+  expect(screen.queryByRole('button', { name: 'Medicine 11' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /show all/i }));
+  expect(screen.getByRole('button', { name: 'Medicine 11' })).toBeVisible();
+  expect(screen.getByRole('note')).toHaveTextContent('5,000');
+});

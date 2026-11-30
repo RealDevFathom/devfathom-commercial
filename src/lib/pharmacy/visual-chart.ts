@@ -18,6 +18,10 @@ export const CHARTS = {
   returnReason: 'Reasons for refunds',
 } as const;
 export type ChartId = keyof typeof CHARTS;
+export const RANKED_FIGURE_LIMIT = 5000;
+export function isRankedChart(chart: ChartId) {
+  return chart === 'topMargin' || chart === 'bottomMargin' || chart === 'returnMedicine';
+}
 export const REPORT_CHARTS = {
   Sales: ['salesDay', 'salesHour', 'salesWeekday', 'salesPayment', 'salesCashier', 'salesCategory'],
   Profit: ['profitDay', 'marginDay', 'profitCategory', 'topMargin', 'bottomMargin'],

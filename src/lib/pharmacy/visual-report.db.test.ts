@@ -206,6 +206,16 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
           custom,
         });
         expect(report.rows.map((row) => row.key)).toEqual(expected);
+        const figures = await readVisualChart(db, [{ id }], 'Asia/Karachi', {
+          chart,
+          preset: 'custom',
+          custom,
+          allRankedFigures: true,
+        });
+        expect(figures.rows.map((row) => row.key)).toEqual(
+          chart === 'bottomMargin' ? [...meds].reverse() : meds
+        );
+        expect(figures.rankingTruncated).toBe(false);
         if (chart !== 'returnMedicine')
           expect(report).toMatchObject({ excludedLines: 12, postedCurrencies: ['PKR'] });
       }
