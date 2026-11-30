@@ -43,8 +43,8 @@ export async function prepareWahaSession(db: ScopedDb, organizationId: string, a
   const encryptedApiKey = encryptSecret(apiKey);
   const encryptedWebhookSecret = encryptSecret(randomBytes(48).toString('base64url'));
   const [row] = await db.$queryRaw<Pick<WahaSession, 'sessionName' | 'selector'>[]>`
-    INSERT INTO pharmacy_waha_sessions ("organizationId", "sessionName", selector, "encryptedApiKey", "encryptedWebhookSecret")
-    VALUES (${organizationId}, ${sessionName}, ${selector}, ${encryptedApiKey}, ${encryptedWebhookSecret})
+    INSERT INTO pharmacy_waha_sessions ("organizationId", "sessionName", selector, "encryptedApiKey", "encryptedWebhookSecret", "perDay")
+    VALUES (${organizationId}, ${sessionName}, ${selector}, ${encryptedApiKey}, ${encryptedWebhookSecret}, 200)
     ON CONFLICT ("organizationId") DO UPDATE SET "encryptedApiKey" = EXCLUDED."encryptedApiKey"
     RETURNING "sessionName", selector`;
   return row;

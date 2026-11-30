@@ -50,6 +50,11 @@ describe.skipIf(!url)('WAHA session storage on restricted PostgreSQL', () => {
           !!row && row.encryptedApiKey !== apiKey && decryptSecret(row.encryptedApiKey) === apiKey
         ).toBe(true);
         expect(!!row && decryptSecret(row.encryptedWebhookSecret).length >= 32).toBe(true);
+        expect(row?.perDay).toBe(200);
+        expect(row?.portalCodes).toBe(false);
+        await tx.$executeRaw`UPDATE pharmacy_waha_sessions SET "perDay"=0 WHERE "organizationId"=${tenants[0]}`;
+        await prepareWahaSession(tx, tenants[0], apiKey);
+        expect((await readWahaSession(tx, tenants[0]))?.perDay).toBe(0);
         expect(selectorOrganization(first.selector)).toBe(tenants[0]);
         await tx.$queryRaw`SELECT set_config('app.current_organization_id',${tenants[1]},true)`;
         expect(await readWahaSession(tx, tenants[0])).toBeNull();

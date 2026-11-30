@@ -19,6 +19,7 @@ async function readNotice() {
     const [result] = await ctx.db.$queryRaw<{ outcome: string | null }[]>`
     SELECT CASE WHEN s."restrictionCode" IS NOT NULL THEN 'RESTRICTED'
       WHEN s.status IN ('STOPPED','FAILED','DISCONNECTED') THEN 'DISCONNECTED'
+      WHEN s."perDay"=0 THEN 'OWNER_PAUSED'
       ELSE (SELECT a.outcome FROM pharmacy_waha_attempts a
             WHERE a."organizationId"=s."organizationId" AND a."createdAt">now()-interval '24 hours'
             AND a.outcome IN ('NOT_ON_WHATSAPP','UNAVAILABLE','UNKNOWN') ORDER BY a."createdAt" DESC LIMIT 1)

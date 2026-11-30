@@ -21,3 +21,7 @@ it('uses a fixed operator callback origin for a locally published container', as
     else process.env.PHARMACY_WAHA_WEBHOOK_ORIGIN = original;
   }
 });
+
+it('explains that a zero cap is an owner pause', () => {
+  expect(deliveryNotice('OWNER_PAUSED')).toContain('owner paused');
+});

@@ -7,6 +7,8 @@ export function deliveryNotice(outcome: string | null) {
       return 'WhatsApp is disconnected. Sales and receipts can continue. Check the message log for any outstanding delivery.';
     case 'UNKNOWN':
       return 'A WhatsApp delivery is unconfirmed. Check the message log before trying another channel.';
+    case 'OWNER_PAUSED':
+      return 'The owner paused WhatsApp sending by setting the daily limit to zero.';
     case 'RESTRICTED':
       return 'WhatsApp has restricted the pharmacy number. Sending is paused. Tell the owner.';
     default:

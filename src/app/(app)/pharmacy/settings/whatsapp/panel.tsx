@@ -126,7 +126,9 @@ export function ConnectionPanel({ initial }: { initial: WahaView }) {
                   defaultValue={view.day}
                 />
               </label>
-              <p className="text-sm text-text-muted">A daily limit of zero keeps sending off.</p>
+              <p className="text-sm text-text-muted">
+                Set the daily limit to zero to pause sending.
+              </p>
               <label className="flex min-h-11 items-center gap-3">
                 <input type="checkbox" name="portal" defaultChecked={view.portal} />
                 Allow portal sign-in codes over WhatsApp
