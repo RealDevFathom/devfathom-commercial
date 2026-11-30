@@ -321,7 +321,8 @@ export const ADMIN_BRANCH_EXCEPTION_ACTION = 'pharmacy.inventory.admin_branch_ex
 async function recordAdminBranchException(
   ctx: TRPCContext,
   scope: LedgerScope,
-  branch: string
+  branch: string,
+  rollup?: { branchIds: string[]; unassignedBranchIds: string[] }
 ): Promise<void> {
   const user = ctx.session!.user as {
     name?: string | null;
@@ -353,12 +354,15 @@ async function recordAdminBranchException(
     category: 'PHARMACY',
     operation: 'OTHER' as const,
     action: ADMIN_BRANCH_EXCEPTION_ACTION,
-    description: 'Tenant ADMIN reached an inventory branch without a branch assignment',
-    targetType: 'PharmacyBranch',
-    targetId: branch,
+    description: rollup
+      ? 'Tenant ADMIN opened the all-branches inventory valuation without assignments to every branch'
+      : 'Tenant ADMIN reached an inventory branch without a branch assignment',
+    targetType: rollup ? 'PharmacyInventory' : 'PharmacyBranch',
+    targetId: rollup ? scope.organizationId : branch,
     metadata: {
       branchId: branch,
       reason: 'tenant-admin-inventory-access-without-branch-assignment',
+      ...(rollup ? { scope: 'all-admitted-branches', ...rollup } : {}),
       ...(user.isSupportSession
         ? {
             supportSessionId: user.supportSessionId,
@@ -451,18 +455,43 @@ async function assertTransferRowAllowed(
   });
 }
 
-async function admittedScopeFor(ctx: TRPCContext, branch: string): Promise<LedgerScope> {
-  const scope = await scopeFor(ctx, branch);
+async function assertAdmittedInventoryScope(ctx: TRPCContext, scope: LedgerScope) {
   const assignment = await ctx.db.pharmacyBranchAssignment.findFirst({
-    where: { ...activeAssignmentOf(scope.organizationId, scope.actorId), branchId: branch },
+    where: { ...activeAssignmentOf(scope.organizationId, scope.actorId), branchId: scope.branchId },
     select: { id: true },
   });
-  if (assignment) return scope;
+  if (assignment) return;
   if (await tenantAdminException(ctx, scope.organizationId, scope.actorId)) {
-    await recordAdminBranchException(ctx, scope, branch);
-    return scope;
+    await recordAdminBranchException(ctx, scope, scope.branchId);
+    return;
   }
   throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+}
+
+async function admittedScopeFor(ctx: TRPCContext, branch: string): Promise<LedgerScope> {
+  const scope = await scopeFor(ctx, branch);
+  await assertAdmittedInventoryScope(ctx, scope);
+  return scope;
+}
+
+/** The selector can offer the business view without waiting on any valuation data. */
+export function canViewInventoryBusinessTotal(ctx: TRPCContext) {
+  const { organizationId, actorId } = actorFor(ctx);
+  return isActiveTenantAdmin(ctx, organizationId, actorId);
+}
+
+/** Shared by SSR placeholder selection and the independently guarded valuation procedure. */
+export async function readInventoryValuationAccess(ctx: TRPCContext) {
+  const user = ctx.session?.user;
+  if (!user || !hasModule(ctx.entitlements, 'pharmacy-finance')) {
+    return { canSeeMoney: false, canOpenFinanceReport: false };
+  }
+  const options = { db: ctx.db, source: 'TRPC', ip: ctx.requestMeta?.ip ?? null } as const;
+  const canOpenFinanceReport = await canAccessPharmacyFinance(user, options);
+  const canSeeMoney =
+    canOpenFinanceReport ||
+    (await can(subjectFromSession(user), 'reports:financial', undefined, options));
+  return { canSeeMoney, canOpenFinanceReport };
 }
 
 /**
@@ -487,6 +516,30 @@ export async function admittedInventoryBranchIds(ctx: TRPCContext): Promise<Set<
     select: { branchId: true },
   });
   return new Set(rows.map((row) => row.branchId));
+}
+
+async function admittedBusinessValuationBranchIds(ctx: TRPCContext, scope: LedgerScope) {
+  const branchIds = [...(await admittedInventoryBranchIds(ctx))].sort();
+  if (!branchIds.includes(scope.branchId)) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+  }
+  const assignments = await ctx.db.pharmacyBranchAssignment.findMany({
+    where: {
+      ...activeAssignmentOf(scope.organizationId, scope.actorId),
+      branchId: { in: branchIds },
+    },
+    select: { branchId: true },
+  });
+  const assigned = new Set(assignments.map((row) => row.branchId));
+  const unassignedBranchIds = branchIds.filter((id) => !assigned.has(id));
+  if (unassignedBranchIds.length) {
+    // There is one view and one exception entry, with its entire admitted scope.
+    await recordAdminBranchException(ctx, scope, scope.branchId, {
+      branchIds,
+      unassignedBranchIds,
+    });
+  }
+  return branchIds;
 }
 
 // ── PH-A5 — expiry board actions ────────────────────────────────────────────
@@ -2115,18 +2168,19 @@ export const pharmacyInventoryRouter = router({
   /**
    * DEV-965: the units are an operational read; the PKR value at risk is landed cost,
    * so, as on the expiry board (DEV-627), it is released only to a caller holding
-   * financial reports and is null for everyone else.
+   * financial reports on a licensed Finance module and is null for everyone else.
    */
   nearExpiryBoard: auditedProtectedProcedure
     .input(z.object({ branchId }).strict())
     .query(async ({ ctx, input }) => {
       const scope = await admittedScopeFor(ctx, input.branchId);
-      const costVisible = await can(
-        subjectFromSession(ctx.session!.user),
-        'reports:financial',
-        undefined,
-        { db: ctx.db, source: 'TRPC', ip: ctx.requestMeta?.ip ?? null }
-      );
+      const costVisible =
+        hasModule(ctx.entitlements, 'pharmacy-finance') &&
+        (await can(subjectFromSession(ctx.session!.user), 'reports:financial', undefined, {
+          db: ctx.db,
+          source: 'TRPC',
+          ip: ctx.requestMeta?.ip ?? null,
+        }));
       const buckets = await nearExpiryBoard(ctx.db, scope, new Date());
       return buckets.map((bucket) => ({
         ...bucket,
@@ -2155,7 +2209,7 @@ export const pharmacyInventoryRouter = router({
           message: 'Pharmacy inventory access is required.',
         });
       }
-      const scope = await admittedScopeFor(ctx, input.branchId);
+      const scope = await scopeFor(ctx, input.branchId);
       const canSeeBusinessTotal = await isActiveTenantAdmin(
         ctx,
         scope.organizationId,
@@ -2163,20 +2217,13 @@ export const pharmacyInventoryRouter = router({
       );
       const businessTotal = canSeeBusinessTotal && input.allBranches === true;
       const branchIds = businessTotal
-        ? [...(await admittedInventoryBranchIds(ctx))]
+        ? await admittedBusinessValuationBranchIds(ctx, scope)
         : [scope.branchId];
-      // Apply the same audited admission to every branch included in a business total.
-      await Promise.all(
-        branchIds.filter((id) => id !== scope.branchId).map((id) => admittedScopeFor(ctx, id))
-      );
+      if (!businessTotal) await assertAdmittedInventoryScope(ctx, scope);
       const valuationScope = { organizationId: scope.organizationId, branchIds };
       const at = new Date();
-      const user = ctx.session!.user;
-      const options = { db: ctx.db, source: 'TRPC', ip: ctx.requestMeta?.ip ?? null } as const;
-      const reports = await can(subjectFromSession(user), 'reports:financial', undefined, options);
-      const finance =
-        !reports || user.role === 'ADMIN' ? await canAccessPharmacyFinance(user, options) : false;
-      if (!reports && !finance) {
+      const { canSeeMoney, canOpenFinanceReport } = await readInventoryValuationAccess(ctx);
+      if (!canSeeMoney) {
         const productCount = await countInventoryProducts(ctx.db, valuationScope, at);
         return { productCount, businessTotal, canSeeBusinessTotal, money: null };
       }
@@ -2191,13 +2238,6 @@ export const pharmacyInventoryRouter = router({
           missingPage: input.missingPage ?? 1,
         }
       );
-      const canOpenFinanceReport =
-        canSeeBusinessTotal &&
-        finance &&
-        reports &&
-        hasModule(ctx.entitlements, 'pharmacy-finance') &&
-        hasModule(ctx.entitlements, 'pharmacy-reports') &&
-        (await can(subjectFromSession(user), 'reports:operational', undefined, options));
       return {
         productCount,
         businessTotal,

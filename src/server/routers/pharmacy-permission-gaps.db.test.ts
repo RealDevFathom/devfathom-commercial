@@ -86,7 +86,13 @@ function context(db: ScopedDb, userId: string) {
     db,
     entitlements: {
       organizationId: ORG,
-      enabledModules: ['pharmacy-core', 'pharmacy-counter', 'pharmacy-inventory', 'pharmacy-crm'],
+      enabledModules: [
+        'pharmacy-core',
+        'pharmacy-counter',
+        'pharmacy-inventory',
+        'pharmacy-crm',
+        'pharmacy-finance',
+      ],
       modules: [],
       limits: {},
       seatLimit: 20,

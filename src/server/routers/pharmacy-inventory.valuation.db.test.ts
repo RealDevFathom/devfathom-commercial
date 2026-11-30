@@ -451,12 +451,15 @@ suite('DEV-1044 valuation on PostgreSQL', () => {
       canSeeBusinessTotal: false,
       money: null,
     });
-    for (const permitted of [financialReports, readAccounts])
+    for (const [permitted, link] of [
+      [financialReports, false],
+      [readAccounts, true],
+    ] as const)
       expect(permitted).toMatchObject({
         productCount: 5,
         businessTotal: false,
         canSeeBusinessTotal: false,
-        money: { costMinor: BigInt(2720), canOpenFinanceReport: false },
+        money: { costMinor: BigInt(2720), canOpenFinanceReport: link },
       });
   });
 });
