@@ -580,9 +580,9 @@
     display: none;
   }
   .barButton small {
-    inline-size: max-content;
-    inset-inline-start: 50%;
-    transform: translateX(-50%);
+    inset-inline: 0;
+    inline-size: auto;
+    text-align: center;
   }
   .branchHead {
     display: none;
