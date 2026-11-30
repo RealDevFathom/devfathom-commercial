@@ -73,7 +73,13 @@ describe('createInspectionPack branch scope', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(f.db.pharmacyBranchAssignment.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { organizationId: 'org_1', userId: 'user_1', active: true },
+        where: {
+          organizationId: 'org_1',
+          userId: 'user_1',
+          active: true,
+          user: { organizationId: 'org_1', status: 'ACTIVE' },
+          branch: { organizationId: 'org_1', active: true },
+        },
       })
     );
     expect(mocks.createInspectionPack).not.toHaveBeenCalled();

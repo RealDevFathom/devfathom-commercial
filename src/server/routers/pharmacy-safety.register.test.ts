@@ -164,3 +164,28 @@ it('reads controlled registers only in admitted branches, with a tenant-wide vie
   await expect(caller.controlledRegister({ branchId: 'foreign' })).rejects.toMatchObject(refusal);
   expect(db.pharmacyControlledRegisterEntry.findMany).not.toHaveBeenCalled();
 });
+
+it('requires full assignment for the register even with a clinical-only administrator grant', async () => {
+  const { db, ctx, caller } = fixture(false);
+  ctx.session!.user.role = 'ADMIN';
+  db.pharmacyClinicalBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch-1' }]);
+  db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+  const refusal = { code: 'FORBIDDEN', message: 'Branch is outside your pharmacy scope.' };
+  await expect(caller.controlledRegister({ branchId: 'branch-1' })).rejects.toMatchObject(refusal);
+  await expect(
+    caller.recordCorrection({
+      branchId: 'branch-1',
+      correctsEntryId: 'entry',
+      correctionReason: 'Synthetic correction',
+      quantityCanonicalUnits: 1,
+      staffProfileId: 'witness',
+      pin: '1234',
+    })
+  ).rejects.toMatchObject(refusal);
+  await expect(caller.branches()).resolves.toEqual([]);
+  expect(db.pharmacyControlledRegisterEntry.findMany).not.toHaveBeenCalled();
+  db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch-1' }]);
+  await expect(caller.controlledRegister({ branchId: 'branch-1' })).resolves.toMatchObject({
+    entries: [],
+  });
+});

@@ -1,12 +1,11 @@
 import { can, subjectFromSession } from '@/lib/abac';
-import { assignedClinicalBranchIds, isClinicalOwner } from '@/lib/pharmacy/clinical-branch-access';
+import { isClinicalOwner } from '@/lib/pharmacy/clinical-branch-access';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { annotateAudit } from '@/server/audit';
 import { annotateAuditBranch } from '@/server/audit-branch';
 import {
   appendControlledCorrection,
-  assignedRegisterBranchIds,
   listControlledPinWitnesses,
 } from '@/lib/pharmacy/controlled-register';
 import { chooseRegisterPersonName } from '@/lib/pharmacy/register-print';
@@ -29,10 +28,22 @@ import { verifyApprovalSecret } from '@/lib/approval-authenticator';
 import { protectedProcedure, capabilityProcedure, router, type TRPCContext } from '../trpc';
 
 async function registerReadScope(ctx: TRPCContext, organizationId: string, userId: string) {
-  // Support register views keep the assignment rule they already use.
-  if (ctx.support) return assignedRegisterBranchIds(ctx.db, organizationId, userId);
-  if (await isClinicalOwner(ctx.db, organizationId, userId)) return null;
-  return assignedClinicalBranchIds(ctx.db, organizationId, userId);
+  if (!ctx.support && (await isClinicalOwner(ctx.db, organizationId, userId))) return null;
+  return fullRegisterBranches(ctx.db, organizationId, userId);
+}
+
+async function fullRegisterBranches(db: ScopedDb, organizationId: string, userId: string) {
+  const grants = await db.pharmacyBranchAssignment.findMany({
+    where: {
+      organizationId,
+      userId,
+      active: true,
+      user: { organizationId, status: 'ACTIVE' },
+      branch: { organizationId, active: true },
+    },
+    select: { branchId: true },
+  });
+  return grants.map((row) => row.branchId);
 }
 
 async function organizationBranch(ctx: TRPCContext, branchId: string, registerView = false) {
@@ -41,7 +52,7 @@ async function organizationBranch(ctx: TRPCContext, branchId: string, registerVi
   if (!organizationId || !userId) throw new TRPCError({ code: 'UNAUTHORIZED' });
   const assigned = registerView
     ? await registerReadScope(ctx, organizationId, userId)
-    : await assignedRegisterBranchIds(ctx.db, organizationId, userId);
+    : await fullRegisterBranches(ctx.db, organizationId, userId);
   if (assigned && !assigned.includes(branchId)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your pharmacy scope.' });
   }
