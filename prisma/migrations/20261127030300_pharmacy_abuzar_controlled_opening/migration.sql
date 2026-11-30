@@ -64,7 +64,8 @@ ALTER TABLE pharmacy_controlled_register_entries
           AND "prescriberId" IS NULL AND "correctsEntryId" IS NULL AND "restorationMovementId" IS NULL
           AND "quantityCanonicalUnits">0 AND NOT emergency
         )
-      );
+      ) NOT VALID;
+ALTER TABLE pharmacy_controlled_register_entries VALIDATE CONSTRAINT pharmacy_controlled_register_kind_shape;
 
 CREATE OR REPLACE FUNCTION pharmacy_rx_reconcile_controlled_register() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE actual integer; movement record; lot_batch text; original record; previous_balance bigint; derived_delta bigint; restored bigint;

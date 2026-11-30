@@ -8,7 +8,8 @@ ALTER TABLE pharmacy_khata_events ADD CONSTRAINT pharmacy_khata_events_shape_che
   (kind='PAYMENT' AND "memberId" IS NULL AND "dueAt" IS NULL AND "settlesChargeId" IS NOT NULL) OR
   (kind='DISHONOURED_CHEQUE' AND "memberId" IS NULL AND "dueAt" IS NULL) OR
   (kind::text IN ('OPENING_DEBIT','OPENING_CREDIT') AND "memberId" IS NOT NULL AND "dueAt" IS NULL AND "settlesChargeId" IS NULL)
-);
+) NOT VALID;
+ALTER TABLE pharmacy_khata_events VALIDATE CONSTRAINT pharmacy_khata_events_shape_check;
 CREATE TABLE IF NOT EXISTS pharmacy_abuzar_openings (
   "organizationId" text NOT NULL,
   "branchId" text NOT NULL,
