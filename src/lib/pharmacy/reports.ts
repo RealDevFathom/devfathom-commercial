@@ -4,7 +4,6 @@ import { Prisma } from '@/generated/prisma/client';
 import { pharmacyBranchDayWindows, type PharmacyBranchDayEnds } from './business-day';
 import { pharmacyBranchWindowSql, spanOf } from './business-day-sql';
 
-import { missingControlledSalesSql } from './controlled-register-attention';
 import { grossMarginQuery } from './finance-reports';
 import {
   hasPharmacyReportDimension,
@@ -468,7 +467,7 @@ export async function readPharmacyOwnerCommandCentre(
           + (SELECT COUNT(DISTINCT r."lateSaleLineId")::int FROM pharmacy_controlled_register_entries r
              WHERE r."organizationId"=current_setting('app.current_organization_id',true) AND r."lateSaleLineId" IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM pharmacy_late_sale_acknowledgements ack WHERE ack."organizationId"=r."organizationId" AND ack."saleLineId"=r."lateSaleLineId"))
-          + (SELECT COUNT(*)::int FROM (${missingControlledSalesSql()}) missing) AS value`
+          + (SELECT COUNT(*)::int FROM pharmacy_missing_controlled_sales WHERE "organizationId"=current_setting('app.current_organization_id',true)) AS value`
       ),
       dimensional
         ? none

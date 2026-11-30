@@ -1,8 +1,3 @@
-import { Prisma } from '@/generated/prisma/client';
-import {
-  missingControlledSalesSql,
-  type MissingControlledSale,
-} from '@/lib/pharmacy/controlled-register-attention';
 import { isPharmacistCheckPolicyOwner } from '@/lib/pharmacy/pharmacist-check-policy';
 import { rxReviewSignerDenial } from '@/lib/pharmacy/rx-review-self-sign';
 import { can, subjectFromSession } from '@/lib/abac';
@@ -247,9 +242,17 @@ export const pharmacySafetyRouter = router({
         !ctx.session!.user.isSupportSession &&
         (await isPharmacistCheckPolicyOwner(ctx.db, organizationId, ctx.session!.user.id));
       const missingControlledSales = isOwner
-        ? await ctx.db.$queryRaw<MissingControlledSale[]>(
-            Prisma.sql`${missingControlledSalesSql(input.branchId)} ORDER BY s."completedAt", l.id`
-          )
+        ? await ctx.db.$queryRaw<
+            {
+              saleLineId: string;
+              receiptNumber: number | null;
+              completedAt: Date;
+              productName: string;
+            }[]
+          >`
+            SELECT "saleLineId","receiptNumber","completedAt","productName" FROM pharmacy_missing_controlled_sales
+             WHERE "organizationId"=${organizationId} AND "branchId"=${input.branchId}
+             ORDER BY "completedAt","saleLineId"`
         : [];
       const lateLines = [
         ...new Set(
