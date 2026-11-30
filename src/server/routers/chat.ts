@@ -1,3 +1,4 @@
+import { claimUploadOrThrow } from '../upload-claims';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import type { PrismaClient } from '@/generated/prisma/client';
@@ -46,6 +47,23 @@ async function canManageChannel(
     return !!ch && ch.type !== 'DM';
   }
   return false;
+}
+
+/** The longest plain-text message body, on send and on edit. */
+const MAX_MESSAGE_LENGTH = 8000;
+
+/**
+ * The schema caps `content`, but with rich content the text is derived on the
+ * server from `contentJson`, which the schema cannot measure. Cap that too, on
+ * send and on edit alike (DEV-1055).
+ */
+function assertMessageLength(content: string): void {
+  if (content.length > MAX_MESSAGE_LENGTH) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: `A message can be at most ${MAX_MESSAGE_LENGTH} characters.`,
+    });
+  }
 }
 
 const attachmentInput = z.object({
@@ -247,7 +265,7 @@ export const chatRouter = router({
     .input(
       z.object({
         channelId: z.string(),
-        content: z.string().max(8000).default(''),
+        content: z.string().max(MAX_MESSAGE_LENGTH).default(''),
         contentJson: z.any().optional(),
         mentionIds: z.array(z.string()).optional(),
         parentId: z.string().optional(),
@@ -273,6 +291,7 @@ export const chatRouter = router({
       }
       // Authoritative server-side derivation — never trust client content/mentions.
       const content = input.contentJson ? tiptapToPlainText(input.contentJson) : input.content;
+      assertMessageLength(content);
       const rawMentions = input.contentJson
         ? extractMentionIds(input.contentJson)
         : (input.mentionIds ?? []);
@@ -290,29 +309,38 @@ export const chatRouter = router({
             .filter((id) => id !== me)
         : [];
 
-      const created = await ctx.db.message.create({
-        data: {
-          content,
-          contentJson: input.contentJson ?? undefined,
-          channelId: input.channelId,
-          senderId: me,
-          parentId: input.parentId,
-          attachments: input.attachments?.length
-            ? {
-                create: input.attachments.map((a) => ({
-                  name: a.name,
-                  url: a.url,
-                  type: a.type ?? null,
-                  size: a.size ?? null,
-                  duration: a.duration ?? null,
-                })),
-              }
-            : undefined,
-          mentions: validMentions.length
-            ? { create: validMentions.map((userId) => ({ userId })) }
-            : undefined,
-        },
-        include: msgIncludeFor(me),
+      const created = await ctx.db.$transaction(async (tx) => {
+        const message = await tx.message.create({
+          data: {
+            content,
+            contentJson: input.contentJson ?? undefined,
+            channelId: input.channelId,
+            senderId: me,
+            parentId: input.parentId,
+            attachments: input.attachments?.length
+              ? {
+                  create: input.attachments.map((a) => ({
+                    name: a.name,
+                    url: a.url,
+                    type: a.type ?? null,
+                    size: a.size ?? null,
+                    duration: a.duration ?? null,
+                  })),
+                }
+              : undefined,
+            mentions: validMentions.length
+              ? { create: validMentions.map((userId) => ({ userId })) }
+              : undefined,
+          },
+          include: msgIncludeFor(me),
+        });
+        for (const attachment of message.attachments) {
+          await claimUploadOrThrow(tx, attachment.url, me, {
+            type: 'CHAT_ATTACHMENT',
+            id: attachment.id,
+          });
+        }
+        return message;
       });
       // Fire-and-forget: bumping updatedAt only re-sorts the sidebar; don't make
       // the sender wait an extra DB round-trip for it.
@@ -362,7 +390,8 @@ export const chatRouter = router({
     .input(
       z.object({
         messageId: z.string(),
-        content: z.string().default(''),
+        // DEV-1055: the same cap as sendMessage, so an edit cannot grow a message.
+        content: z.string().max(MAX_MESSAGE_LENGTH).default(''),
         contentJson: z.any().optional(),
         mentionIds: z.array(z.string()).optional(),
       })
@@ -383,10 +412,14 @@ export const chatRouter = router({
       if (!existing) throw new TRPCError({ code: 'NOT_FOUND', message: 'Message not found' });
       if (existing.senderId !== me)
         throw new TRPCError({ code: 'FORBIDDEN', message: 'You can only edit your own messages' });
+      // DEV-1055: authorship alone is not enough. Someone removed from the channel
+      // can no longer read it, so they may not rewrite what its members see either.
+      await assertChannelMember(ctx, existing.channelId);
       if (existing.deletedAt)
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Cannot edit a deleted message' });
 
       const content = input.contentJson ? tiptapToPlainText(input.contentJson) : input.content;
+      assertMessageLength(content);
       const rawMentions = input.contentJson
         ? extractMentionIds(input.contentJson)
         : (input.mentionIds ?? []);
@@ -474,14 +507,18 @@ export const chatRouter = router({
         select: { senderId: true, channelId: true, channel: { select: { type: true } } },
       });
       if (!existing) throw new TRPCError({ code: 'NOT_FOUND', message: 'Message not found' });
-      // Sender can always delete; app admins may moderate non-DM channels, but
-      // never DMs (DM privacy holds even for admins).
+      // App admins may moderate non-DM channels, but never DMs (DM privacy holds
+      // even for admins). Everyone else deletes only their own messages, and only
+      // while they are still a member of the channel (DEV-1055).
       const canModerate = ctx.session.user.role === 'ADMIN' && existing.channel.type !== 'DM';
-      if (existing.senderId !== me && !canModerate) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'You can only delete your own messages',
-        });
+      if (!canModerate) {
+        if (existing.senderId !== me) {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'You can only delete your own messages',
+          });
+        }
+        await assertChannelMember(ctx, existing.channelId);
       }
       await ctx.db.message.update({
         where: { id: input.messageId },
