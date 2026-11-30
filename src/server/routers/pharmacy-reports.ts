@@ -148,7 +148,7 @@ async function dashboardScope(ctx: TRPCContext, reportBranches: 'ALL' | string[]
       ip: ctx.requestMeta.ip,
     }))
   )
-    return { ...available, owner, unassigned: false };
+    return { ...available, owner, administrator: true, unassigned: false };
   const assigned = new Set(
     await assignedRegisterBranchIds(ctx.db, available.organizationId, user.id)
   );
@@ -969,7 +969,7 @@ export const pharmacyReportsRouter = router({
   branchComparison: reports
     .input(
       z
-        .object({ from: z.iso.date(), to: z.iso.date() })
+        .object({ from: z.iso.date(), to: z.iso.date(), dashboard: z.literal(true).optional() })
         .strict()
         .refine((input) => input.from <= input.to, {
           message: 'The report start date must not be after the end date.',
@@ -987,11 +987,14 @@ export const pharmacyReportsRouter = router({
       await requireFinancialReports(ctx);
       if (ctx.session!.user.role !== 'ADMIN')
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
-      const available = await scope(ctx);
+      const available = input.dashboard
+        ? await dashboardScope(ctx, await pharmacyReportAccess(ctx))
+        : await scope(ctx);
       // The RSC tenant facade otherwise gives each statement its own transaction, losing
       // the transaction-local branch context before the khata ledger is read.
       return ctx.db.$transaction((tx) =>
         readPharmacyBranchComparison(tx as typeof ctx.db, {
+          ...(input.dashboard ? { dashboardAt: new Date() } : {}),
           branches: available.branches,
           from: input.from,
           to: input.to,
@@ -1311,21 +1314,16 @@ export const pharmacyReportsRouter = router({
             ? { organizationId: available.organizationId, currency: ctx.organization.currency }
             : undefined;
         // Khata's branch context is transaction-local; keep it and all report reads together.
+        const bounds = {
+          ...input,
+          branchIds,
+          timeZone: ctx.organization?.timezone,
+          ...reportDayEnds(available, branchIds),
+        };
         const result = await ctx.db.$transaction((tx) =>
-          readPharmacyOwnerCommandCentre(
-            tx,
-            {
-              ...input,
-              branchIds,
-              timeZone: ctx.organization?.timezone,
-              ...reportDayEnds(available, branchIds),
-            },
-            ...(input.dashboard
-              ? ledger
-                ? ([new Date(), ledger] as const)
-                : ([new Date()] as const)
-              : [])
-          )
+          input.dashboard
+            ? readPharmacyOwnerCommandCentre(tx, bounds, new Date(), ledger)
+            : readPharmacyOwnerCommandCentre(tx, bounds)
         );
         const metrics = financial
           ? result.metrics

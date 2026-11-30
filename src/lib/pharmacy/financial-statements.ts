@@ -18,7 +18,7 @@ type AccountTotals = {
 };
 
 function postedAccountTotals(
-  db: ScopedDb,
+  db: Pick<ScopedDb, '$queryRaw'>,
   scope: { organizationId: string; branchIds: string[] },
   input: { from: Date; to: Date },
   onlyTrade = false
@@ -35,7 +35,7 @@ function postedAccountTotals(
 }
 
 export async function dashboardLedgerBalances(
-  db: ScopedDb,
+  db: Pick<ScopedDb, '$queryRaw'>,
   scope: { organizationId: string; branchIds: string[]; currency: string },
   at: Date
 ) {

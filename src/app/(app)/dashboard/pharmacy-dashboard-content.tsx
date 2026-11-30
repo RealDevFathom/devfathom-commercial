@@ -34,6 +34,7 @@ import { plainReportPermission, plainReportSource } from '@/lib/pharmacy/report-
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 
+import { dashboardRefresh, OwnerCharts } from './owner-charts';
 import { TradingOverview } from './trading-overview';
 import { reportMoney } from '@/components/dashboard/business-chart';
 
@@ -243,7 +244,9 @@ function AiAdviceCard({
 export function PharmacyDashboardContent({
   role,
   reportAccess,
+  organizationName = 'your pharmacy',
 }: {
+  organizationName?: string;
   role: string | null | undefined;
   /**
    * Whether the member holds `reports:operational`, read server-side by the page. `false` (a
@@ -257,7 +260,7 @@ export function PharmacyDashboardContent({
   const { enabledModules } = useEntitlements();
   if (reportAccess === false) return <PharmacyMemberHome />;
   return isModuleGranted('pharmacy-reports', enabledModules) ? (
-    <OwnerCommandCentre role={role} />
+    <OwnerCommandCentre role={role} organizationName={organizationName} />
   ) : (
     <ReportsNotInPackage role={role} />
   );
@@ -328,12 +331,25 @@ function ReportsNotInPackage({ role }: { role: string | null | undefined }) {
   );
 }
 
-function OwnerCommandCentre({ role }: { role: string | null | undefined }) {
+function OwnerCommandCentre({
+  role,
+  organizationName,
+}: {
+  role: string | null | undefined;
+  organizationName: string;
+}) {
   const { enabledModules, timeZone } = useEntitlements();
   const utils = trpc.useUtils();
   const independent = { retry: false, trpc: { context: { independentSection: true } } };
   const branches = trpc.pharmacyReports.branches.useQuery({ dashboard: true }, independent);
-  const catalog = trpc.pharmacyReports.catalog.useQuery(undefined, independent);
+  const ownerScreen =
+    branches.data &&
+    'owner' in branches.data &&
+    (branches.data.owner || ('administrator' in branches.data && branches.data.administrator));
+  const catalog = trpc.pharmacyReports.catalog.useQuery(
+    undefined,
+    ownerScreen ? dashboardRefresh : independent
+  );
   const preferences = trpc.pharmacyReports.getPreferences.useQuery(undefined, { retry: false });
   const update = trpc.pharmacyReports.updatePreferences.useMutation();
   const [branchId, setBranchId] = useState('');
@@ -356,6 +372,7 @@ function OwnerCommandCentre({ role }: { role: string | null | undefined }) {
   };
   const command = trpc.pharmacyReports.commandCentre.useQuery(input, {
     trpc: { context: { independentSection: true } },
+    ...(ownerScreen ? dashboardRefresh : {}),
     enabled: Boolean(branches.data?.branches.length),
     retry: false,
   }) as unknown as CommandQuery;
@@ -400,6 +417,115 @@ function OwnerCommandCentre({ role }: { role: string | null | undefined }) {
     utils.pharmacyReports.getPreferences.setData(undefined, saved);
     setEditing(false);
   };
+
+  const editor =
+    editing && canEdit ? (
+      <SectionCard
+        eyebrow="Edit mode"
+        title="Widget layout"
+        titleLevel={2}
+        actions={
+          <>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                const next = pharmacyDashboardDefault(role);
+                draftRef.current = next;
+                setDraft(next);
+              }}
+            >
+              <RotateCcw aria-hidden />
+              Restore role default
+            </Button>
+            <Button disabled={update.isPending} onClick={() => void save()}>
+              <Save aria-hidden />
+              {update.isPending ? 'Saving…' : 'Save dashboard'}
+            </Button>
+          </>
+        }
+      >
+        <ul className="divide-y divide-border-subtle">
+          {draft.widgets.map((widget, index) => (
+            <li key={widget.key} className="flex flex-wrap items-center gap-2 py-3">
+              <span className="me-auto text-sm font-medium">
+                {definition.get(widget.key)?.label}
+              </span>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => patchWidget(index, { visible: !widget.visible })}
+              >
+                {widget.visible ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
+                {widget.visible ? 'Hide' : 'Show'}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() =>
+                  patchWidget(index, { span: widget.span === 'wide' ? 'compact' : 'wide' })
+                }
+              >
+                {widget.span === 'wide' ? 'Wide' : 'Compact'}
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="outline"
+                aria-label={`Move ${definition.get(widget.key)?.label} up`}
+                disabled={index === 0}
+                onClick={() => move(index, -1)}
+              >
+                <ArrowUp aria-hidden />
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="outline"
+                aria-label={`Move ${definition.get(widget.key)?.label} down`}
+                disabled={index === draft.widgets.length - 1}
+                onClick={() => move(index, 1)}
+              >
+                <ArrowDown aria-hidden />
+              </Button>
+            </li>
+          ))}
+        </ul>
+        {update.error ? (
+          <p role="alert" className="mt-3 text-sm text-destructive">
+            Dashboard settings were not saved.
+          </p>
+        ) : null}
+      </SectionCard>
+    ) : null;
+  if (ownerScreen && branches.data?.branches.length && !branches.error) {
+    if (!catalog.data)
+      return (
+        <SectionCard title="Today’s pharmacy dashboard">
+          {catalog.error ? (
+            <Button variant="outline" onClick={() => void catalog.refetch()}>
+              Retry dashboard
+            </Button>
+          ) : (
+            <Skeleton aria-label="Loading dashboard" className="h-56" />
+          )}
+        </SectionCard>
+      );
+    return (
+      <>
+        <OwnerCharts
+          organizationName={organizationName}
+          branches={branches.data.branches}
+          branchId={branchId}
+          pick={setBranchId}
+          today={today}
+          timeZone={timeZone}
+          command={command}
+          catalog={catalog.data}
+          layout={layout}
+          edit={canEdit && !editing ? begin : undefined}
+          editor={editor}
+        />
+      </>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -463,82 +589,7 @@ function OwnerCommandCentre({ role }: { role: string | null | undefined }) {
           growth={role === 'ADMIN' && isModuleGranted('pharmacy-crm', enabledModules)}
         />
       ) : null}
-      {editing && canEdit ? (
-        <SectionCard
-          eyebrow="Edit mode"
-          title="Widget layout"
-          titleLevel={2}
-          actions={
-            <>
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  const next = pharmacyDashboardDefault(role);
-                  draftRef.current = next;
-                  setDraft(next);
-                }}
-              >
-                <RotateCcw aria-hidden />
-                Restore role default
-              </Button>
-              <Button disabled={update.isPending} onClick={() => void save()}>
-                <Save aria-hidden />
-                {update.isPending ? 'Saving…' : 'Save dashboard'}
-              </Button>
-            </>
-          }
-        >
-          <ul className="divide-y divide-border-subtle">
-            {draft.widgets.map((widget, index) => (
-              <li key={widget.key} className="flex flex-wrap items-center gap-2 py-3">
-                <span className="mr-auto text-sm font-medium">
-                  {definition.get(widget.key)?.label}
-                </span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => patchWidget(index, { visible: !widget.visible })}
-                >
-                  {widget.visible ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
-                  {widget.visible ? 'Hide' : 'Show'}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() =>
-                    patchWidget(index, { span: widget.span === 'wide' ? 'compact' : 'wide' })
-                  }
-                >
-                  {widget.span === 'wide' ? 'Wide' : 'Compact'}
-                </Button>
-                <Button
-                  size="icon-sm"
-                  variant="outline"
-                  aria-label={`Move ${definition.get(widget.key)?.label} up`}
-                  disabled={index === 0}
-                  onClick={() => move(index, -1)}
-                >
-                  <ArrowUp aria-hidden />
-                </Button>
-                <Button
-                  size="icon-sm"
-                  variant="outline"
-                  aria-label={`Move ${definition.get(widget.key)?.label} down`}
-                  disabled={index === draft.widgets.length - 1}
-                  onClick={() => move(index, 1)}
-                >
-                  <ArrowDown aria-hidden />
-                </Button>
-              </li>
-            ))}
-          </ul>
-          {update.error ? (
-            <p role="alert" className="mt-3 text-sm text-destructive">
-              Dashboard settings were not saved.
-            </p>
-          ) : null}
-        </SectionCard>
-      ) : null}
+      {editor}
       {branchesDenied ? (
         <SectionCard title="Command centre restricted">
           <div role="status" className="space-y-3">
