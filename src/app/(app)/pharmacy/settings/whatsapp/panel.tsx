@@ -1,6 +1,7 @@
 'use client';
 import { useState, useTransition } from 'react';
 import Image from 'next/image';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SectionCard } from '@/components/ui/section-card';
@@ -23,7 +24,9 @@ export function ConnectionPanel({ initial }: { initial: WahaView }) {
         });
       }
       setConfirm(false);
+      setAcknowledged(false);
     });
+  const [acknowledged, setAcknowledged] = useState(false);
   const connected = view.status === 'WORKING',
     scan = view.status === 'SCAN_QR_CODE';
   return (
@@ -43,10 +46,34 @@ export function ConnectionPanel({ initial }: { initial: WahaView }) {
             }
           />
           {view.number && <p>Connected number: +{view.number}</p>}
-          {view.paused && (
-            <p role="alert" className="text-warning">
-              WhatsApp has restricted this number. Sending is paused. Keep this session connected.
-            </p>
+          {view.restriction && (
+            <form
+              className="space-y-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (acknowledged && view.restriction)
+                  execute({ action: 'resume', acknowledged: true, restriction: view.restriction });
+              }}
+            >
+              <p role="alert" className="text-warning">
+                {view.restriction === 463
+                  ? 'WhatsApp has temporarily limited new conversations (463).'
+                  : 'WhatsApp has capped this number’s messages (475).'}{' '}
+                Sending is paused. Keep this session connected.
+              </p>
+              <label className="flex min-h-11 items-center gap-3">
+                <Checkbox checked={acknowledged} onCheckedChange={setAcknowledged} />I checked the
+                restriction and understand that sending will resume.
+              </label>
+              <Button
+                type="submit"
+                variant="outline"
+                className="min-h-11"
+                disabled={pending || !acknowledged}
+              >
+                Resume sending
+              </Button>
+            </form>
           )}
           {view.qr && (
             <div>

@@ -7,6 +7,7 @@ import { recordAudit } from '@/server/audit';
 import type { TRPCContext } from '@/server/trpc';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { tenantHostUrl } from '@/lib/tenancy/host-routing';
+import { isSupportSessionActor, supportOperatorIdentity } from '@/lib/tenancy/support-session-rule';
 import { isTenantLifecycleAccessible } from '@/lib/tenancy/host';
 import { decryptSecret, encryptSecret } from '@/lib/secret-crypto';
 import { normalizeWhatsAppNumber } from './messages';
@@ -18,6 +19,13 @@ import { WhatsAppProviderError } from './provider';
 const command = z.discriminatedUnion('action', [
   z.object({ action: z.literal('start') }).strict(),
   z.object({ action: z.literal('refresh') }).strict(),
+  z
+    .object({
+      action: z.literal('resume'),
+      acknowledged: z.literal(true),
+      restriction: z.union([z.literal(463), z.literal(475)]),
+    })
+    .strict(),
   z.object({ action: z.literal('disconnect'), confirmed: z.literal(true) }).strict(),
   z.object({ action: z.literal('test'), phone: z.string().min(8).max(32) }).strict(),
   z
@@ -37,6 +45,7 @@ export type WahaView = {
   number: string | null;
   qr: string | null;
   paused: boolean;
+  restriction: 463 | 475 | null;
   minute: number;
   day: number;
   portal: boolean;
@@ -49,6 +58,7 @@ const empty: WahaView = {
   number: null,
   qr: null,
   paused: false,
+  restriction: null,
   minute: 1,
   day: 0,
   portal: false,
@@ -59,6 +69,7 @@ export async function manageWaha(ctx: TRPCContext, input: WahaCommand): Promise<
     org = ctx.organization;
   const checked = command.safeParse(input);
   const action = checked.success ? checked.data.action : 'invalid';
+  const support = supportOperatorIdentity(ctx);
   const audit = (status: number, phase: string) =>
     recordAudit(
       {
@@ -74,13 +85,13 @@ export async function manageWaha(ctx: TRPCContext, input: WahaCommand): Promise<
         httpMethod: action === 'refresh' ? 'GET' : 'POST',
         statusCode: status,
         outcome: status < 400 ? 'SUCCESS' : 'FAILURE',
-        metadata: { phase },
+        metadata: { phase, ...(support ? { supportSessionRefused: true, ...support } : {}) },
       },
       ctx.db
     );
   if (
     !user?.id ||
-    user.isSupportSession ||
+    isSupportSessionActor(ctx) ||
     !org ||
     org.id !== user.organizationId ||
     org.id !== ctx.entitlements.organizationId ||
@@ -180,6 +191,24 @@ export async function manageWaha(ctx: TRPCContext, input: WahaCommand): Promise<
       notice = 'WhatsApp is disconnected. Check the WAHA server and refresh.';
     }
     const saved = await withTenantDb(org.id, async (db) => {
+      if (cmd.action === 'resume') {
+        if (
+          current.status !== 'WORKING' ||
+          current.restriction ||
+          row.restrictionCode !== cmd.restriction
+        ) {
+          notice =
+            'Sending is still paused. Check the WhatsApp restriction and refresh before trying again.';
+        } else {
+          const updated =
+            await db.$executeRaw`UPDATE pharmacy_waha_sessions SET "restrictionCode"=NULL
+            WHERE "organizationId"=${org.id} AND xmin::text=${row.version}
+              AND "restrictionCode"=${cmd.restriction} AND "operationToken" IS NULL`;
+          notice = updated
+            ? 'WhatsApp sending resumed.'
+            : 'The connection changed. Refresh to review the warning again.';
+        }
+      }
       // A signed webhook that arrived while the upstream call was in flight wins.
       await db.$executeRaw`UPDATE pharmacy_waha_sessions SET status=${current.status},
         "connectedNumber"=${current.number},"statusAt"=date_trunc('milliseconds',now())
@@ -199,6 +228,10 @@ export async function manageWaha(ctx: TRPCContext, input: WahaCommand): Promise<
           number: saved.connectedNumber,
           qr: saved.status === 'SCAN_QR_CODE' && !saved.restrictionCode ? qr : null,
           paused: !!saved.restrictionCode,
+          restriction:
+            saved.restrictionCode === 463 || saved.restrictionCode === 475
+              ? saved.restrictionCode
+              : null,
           minute: saved.perMinute,
           day: saved.perDay,
           portal: saved.portalCodes,

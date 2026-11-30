@@ -12,6 +12,7 @@ export type WahaSession = {
   encryptedWebhookSecret: string;
   status: string;
   statusAt: Date | null;
+  version: string;
   operationUntil: Date | null;
   connectedNumber: string | null;
   restrictionCode: number | null;
@@ -22,7 +23,7 @@ export type WahaSession = {
 
 export async function readWahaSession(db: ScopedDb, organizationId: string) {
   const [row] = await db.$queryRaw<WahaSession[]>`
-    SELECT * FROM pharmacy_waha_sessions WHERE "organizationId" = ${organizationId}`;
+    SELECT *, xmin::text AS version FROM pharmacy_waha_sessions WHERE "organizationId" = ${organizationId}`;
   return row ?? null;
 }
 

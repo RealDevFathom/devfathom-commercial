@@ -70,3 +70,5 @@ Upstream describes 463 as a reachout timelock and 475 as new-contact message cap
 ## Verification limits
 
 Contract and workflow checks use fake WAHA, fake SMS, synthetic customers and restricted PostgreSQL 16. The browser QR is synthetic. A physical phone, engine-specific passkey pairing, receipt arrival on a handset and production webhook routing require a separately authorized installation. The number, deployment location, portal-code policy and initial daily cap belong to the owner.
+
+Only the business owner may resume sending after reviewing and acknowledging a restriction. Support sessions may not resume sending. A current upstream restriction keeps sending paused.
