@@ -90,7 +90,7 @@ describe('PharmacyPrinterSettingsConsole', () => {
   });
 
   it('explains why an old branding claim prevents saving a paper change', () => {
-    mocks.format = ok({ layout: { ...layout, footerText: 'Government' }, revision: 4 });
+    mocks.format = ok({ layout: { ...layout, footerText: 'Government approved' }, revision: 4 });
     render(<PharmacyPrinterSettingsConsole canSave />);
     const paper = selectFieldControl(
       screen.getByRole('combobox', { name: 'Receipt printer and paper' })
@@ -98,7 +98,7 @@ describe('PharmacyPrinterSettingsConsole', () => {
     fireEvent.change(paper, { target: { value: 'A4' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save printer settings' }));
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'Remove “government” from the receipt text before saving.'
+      'Remove “government approved” from the receipt text before saving.'
     );
     expect(mocks.mutate).not.toHaveBeenCalled();
   });

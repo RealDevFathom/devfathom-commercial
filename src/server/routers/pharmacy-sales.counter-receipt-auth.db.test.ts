@@ -1084,17 +1084,20 @@ describeIfDatabase('receipt design revision and protected facts', () => {
     'approved by',
     'licensed by',
     'DRAP approved',
-    'government',
+    'government approved',
+    'govt approved',
+    'approved by government',
+    'govt. approved',
   ])(
     'refuses the phrase %s on pharmacy receipt saves, including disguised forms',
     async (phrase) => {
       const admin = { id: ids.admin, role: 'ADMIN' as const, organizationId: ids.orgA };
-      const mixed = [...phrase.replaceAll(' ', '')]
+      const mixed = [...phrase.replace(/[ .]/g, '')]
         .map((c, i) => (i % 2 ? c.toUpperCase() : c.toLowerCase()))
         .join(' . ');
       const expected = {
         code: 'BAD_REQUEST',
-        message: `Remove “${phrase}” from the receipt text before saving.`,
+        message: `Remove “${phrase === 'govt. approved' ? 'govt approved' : phrase}” from the receipt text before saving.`,
       };
       for (const field of ['businessText', 'headerText', 'footerText'] as const) {
         for (const [layout, value] of [
@@ -1175,5 +1178,43 @@ describeIfDatabase('receipt design revision and protected facts', () => {
       metadata: { oldRevision: 0, newRevision: 1 },
     });
     expect(await facts()).toEqual(before);
+  });
+  it('saves ordinary branding and Urdu text through the receipt save procedure', async () => {
+    const admin = { id: ids.admin, role: 'ADMIN' as const, organizationId: ids.orgA };
+    const layout = {
+      ...receiptDesign(null),
+      businessText: 'Chief Brand Pharmacy',
+      headerText: 'خوش آمدید',
+      footerText: 'Government Hospital Road, Lahore',
+    };
+    await expect(
+      act(ids.orgA, admin, (api) =>
+        api.counterSaveReceiptFormat({ branchId: ids.branchB, revision: 0, layout })
+      )
+    ).resolves.toMatchObject({ revision: 1, layout });
+    await expect(
+      act(ids.orgA, admin, (api) => api.counterReceiptFormat({ branchId: ids.branchB }))
+    ).resolves.toMatchObject({ revision: 1, layout });
+  });
+  it.each([
+    ['F B R', 'Remove “FBR”'],
+    ['f.b.r', 'Remove “FBR”'],
+    ['Tax  Invoice', 'Remove “tax invoice”'],
+    ['TÁX Invoice', 'Remove “tax invoice”'],
+    ['DRAP Approved', 'Remove “DRAP approved”'],
+    ['Govt Approved', 'Remove “govt approved”'],
+    ['F\u0412R', 'Use one alphabet per word'],
+    ['F\u0392R', 'Use one alphabet per word'],
+  ])('refuses %s through the receipt save procedure', async (headerText, message) => {
+    const admin = { id: ids.admin, role: 'ADMIN' as const, organizationId: ids.orgA };
+    await expect(
+      act(ids.orgA, admin, (api) =>
+        api.counterSaveReceiptFormat({
+          branchId: ids.branchA,
+          revision: 1,
+          layout: { ...receiptDesign(null), headerText },
+        })
+      )
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: expect.stringContaining(message) });
   });
 });

@@ -32,6 +32,7 @@ export const ReceiptDesignSchema = ReceiptLayoutSchema.extend({
   locale: z.enum(['en', 'ur', 'both']),
 }).strict();
 const prohibitedClaims = [
+  'approved by government',
   'tax invoice',
   'FBR',
   'verified',
@@ -39,22 +40,34 @@ const prohibitedClaims = [
   'approved by',
   'licensed by',
   'DRAP approved',
-  'government',
+  'government approved',
+  'govt approved', // Also matches “govt. approved” and other punctuation variants.
 ] as const;
 
-function claimKey(text: string) {
-  return text
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/[\s\p{P}\p{S}\p{Cf}]+/gu, '');
-}
+const prohibitedClaimPatterns = prohibitedClaims.map((phrase) => {
+  const letters = phrase.toLowerCase().replaceAll(' ', '');
+  const pattern = [...letters].join(String.raw`[\s\p{P}\p{S}\p{Cf}]*`);
+  return {
+    phrase,
+    pattern: new RegExp(String.raw`(?<![\p{L}\p{N}])${pattern}(?![\p{L}\p{N}])`, 'u'),
+  };
+});
 
 export function receiptClaimIssues(layout: Pick<ReceiptDesign, (typeof textBlocks)[number]>) {
   return textBlocks.flatMap((field) => {
-    const key = claimKey(layout[field]);
-    const phrase = prohibitedClaims.find((candidate) => key.includes(claimKey(candidate)));
-    return phrase
-      ? [{ field, message: `Remove “${phrase}” from the receipt text before saving.` }]
+    const text = layout[field].normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+    const claim = prohibitedClaimPatterns.find(({ pattern }) => pattern.test(text));
+    if (claim)
+      return [{ field, message: `Remove “${claim.phrase}” from the receipt text before saving.` }];
+
+    const words = text.match(/[\p{L}\p{N}]+/gu) ?? [];
+    const mixesAlphabets = words.some(
+      (word) =>
+        /(?=\p{L})\p{Script=Latin}/u.test(word) &&
+        /(?=\p{L})[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(word)
+    );
+    return mixesAlphabets
+      ? [{ field, message: 'Use one alphabet per word in the receipt text before saving.' }]
       : [];
   });
 }
