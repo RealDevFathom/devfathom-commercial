@@ -129,6 +129,45 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
     vi.unstubAllEnvs();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
+  it('accepts 500 signed events from one IP across ten businesses and protects STOP at the tenant limit', async () => {
+    const businesses = await Promise.all(Array.from({ length: 10 }, fixture));
+    const statusEvent = (row: Awaited<ReturnType<typeof fixture>>['row']) => ({
+      event: 'session.status',
+      session: row.sessionName,
+      id: randomUUID(),
+      timestamp: Date.now(),
+      payload: { name: row.sessionName, status: 'WORKING' },
+    });
+    const statuses: number[] = [];
+    for (const { row } of businesses)
+      for (let index = 0; index < 50; index++) statuses.push(await webhook(row, statusEvent(row)));
+    expect(statuses).toEqual(Array<number>(500).fill(200));
+    const { org, row, customer } = businesses[0];
+    for (let index = 0; index < 50; index++) expect(await webhook(row, statusEvent(row))).toBe(200);
+    expect(await webhook(row, statusEvent(row))).toBe(429);
+    expect(await webhook(businesses[1].row, statusEvent(businesses[1].row))).toBe(200);
+    expect(
+      await webhook(row, {
+        ...statusEvent(row),
+        event: 'message',
+        payload: {
+          fromMe: false,
+          id: randomUUID(),
+          from: phone + '@c.us',
+          body: 'STOP',
+          timestamp: Math.floor(Date.now() / 1000),
+        },
+      })
+    ).toBe(200);
+    expect(
+      await withTenantDb(
+        org,
+        async (db) =>
+          (await db.pharmacyCustomer.findUniqueOrThrow({ where: { id: customer } })).whatsappOptIn
+      )
+    ).toBe(false);
+  }, 45_000);
+
   it('verifies the signed business before dispatch, persists STOP once, and preserves distinct ordered acknowledgements', async () => {
     const a = await fixture(),
       b = await fixture();

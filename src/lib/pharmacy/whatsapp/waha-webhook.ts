@@ -5,6 +5,8 @@ import { decryptSecret } from '@/lib/secret-crypto';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { isTenantLifecycleAccessible } from '@/lib/tenancy/host';
 import { handleInboundWhatsAppMessage } from './inbound';
+import { rateLimit } from '@/lib/rate-limit';
+import { consentKeyword } from './messages';
 import { bindWhatsAppTenant, createWhatsAppProvider, type WhatsAppConfig } from './provider';
 import { WahaClient, wahaMessageId } from './waha-client';
 import { readWahaSession, selectorOrganization } from './waha-session';
@@ -165,6 +167,10 @@ export async function receiveWahaEvent(
   if (!ok || !session || !organizationId) return 401;
   const event = parseWahaEvent(raw, session.sessionName);
   if (!event) return 400;
+  // Authenticated opt-outs are never discarded by the business quota.
+  const optOut = event.kind === 'message' && consentKeyword(event.message.text) === 'STOP';
+  if (!optOut && !(await rateLimit('pharmacy-waha:business:' + digest(selector), 100, 60_000)).ok)
+    return 429;
   if (event.kind === 'ignore') return 200;
   const provider = createWhatsAppProvider(bindWhatsAppTenant(config, organizationId));
   return withTenantDb(organizationId, async (db) => {

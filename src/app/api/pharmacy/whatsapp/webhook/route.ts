@@ -30,6 +30,7 @@ import {
 const PRIVATE_HEADERS = { 'cache-control': 'no-store' };
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const IP_LIMIT = 120;
+const WAHA_IP_LIMIT = 1200;
 const IP_WINDOW_MS = 60_000;
 
 function json(body: unknown, status = 200) {
@@ -63,7 +64,12 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const gate = await rateLimit(`pharmacy-whatsapp:ip:${clientIp(request)}`, IP_LIMIT, IP_WINDOW_MS);
+  const config = readWhatsAppConfig();
+  const gate = await rateLimit(
+    `pharmacy-whatsapp:ip:${clientIp(request)}`,
+    config.provider === 'waha' ? WAHA_IP_LIMIT : IP_LIMIT,
+    IP_WINDOW_MS
+  );
   if (!gate.ok) {
     return NextResponse.json(
       { error: 'Too many requests' },
@@ -71,7 +77,6 @@ export async function POST(request: Request) {
     );
   }
 
-  const config = readWhatsAppConfig();
   const rawBody = await readBoundedBody(
     request,
     config.provider === 'waha' ? 256 * 1024 : MAX_BODY_BYTES
@@ -85,6 +90,11 @@ export async function POST(request: Request) {
       new URL(request.url).searchParams.get('endpoint') ?? '',
       config
     );
+    if (status === 429)
+      return NextResponse.json(
+        { error: 'Too many requests' },
+        { status, headers: { ...PRIVATE_HEADERS, 'Retry-After': '60' } }
+      );
     return json(status === 200 ? { received: true } : { error: 'Webhook rejected.' }, status);
   }
   const provider = createWhatsAppProvider(config);
