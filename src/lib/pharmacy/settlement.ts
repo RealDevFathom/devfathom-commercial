@@ -22,11 +22,7 @@ import { PharmacySaleError, returnedLineValue } from './sales';
 import { postDailyCloseEntry, postTenderEntry, postTenderRefundEntry } from './finance-postings';
 import { firstCloseIsFinal } from './migration/first-close';
 import { assertSaleBatchesSellable } from './sale-batch-safety';
-import {
-  completePaidPharmacySale,
-  completionSaleInclude,
-  requirePrescriptionFillBranch,
-} from './sale-completion';
+import { completePaidPharmacySale, completionSaleInclude } from './sale-completion';
 import { assertRxSaleAllowed } from './rx-sale-gate';
 import { assertRxLinesPrescribed } from './rx-prescription-reference';
 import { assertStoredPharmacyMayOperate } from './regulatory';
@@ -44,7 +40,7 @@ import {
   bankTransferCaptureSchema,
 } from './manual-payments';
 import { readManualPaymentSettings } from './manual-payment-settings';
-import { counterOperatorDenial } from './counter-capability';
+import { counterOperatorDenial, requirePrescriptionFillBranch } from './counter-capability';
 import {
   anyCardTerminalTender,
   countOpenCardTerminalAttempts,

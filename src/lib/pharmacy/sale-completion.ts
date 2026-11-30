@@ -5,7 +5,7 @@ import type { LedgerScope } from './stock-ledger';
 import { postSaleLineEntry } from './finance-postings';
 import { assertSaleBatchesSellable } from './sale-batch-safety';
 import { PharmacyReceiptIdentityError, validateReceiptIdentity } from './receipt-identity';
-import { requireClinicalCounterBranch } from './counter-capability';
+import { requirePrescriptionFillBranch } from './counter-capability';
 import { assertRxSaleAllowed } from './rx-sale-gate';
 import { readPharmacyReceiptTaxIdentity } from './receipt-print';
 import { sindhCashMemoSelected } from './counter-receipt';
@@ -40,15 +40,6 @@ const UNPRINTABLE_RECEIPT_TEXT = /\s*[\x00-\x1f\x7f-\x9f‪-‮⁦-⁩\p{Cs}]+\s
 function snapshotText(value: string | null | undefined, max: number): string | undefined {
   const text = value?.trim().slice(0, max).replace(UNPRINTABLE_RECEIPT_TEXT, ' ').trim();
   return text || undefined;
-}
-
-/** Completing a referenced sale records a fill under the payer's identity. */
-export async function requirePrescriptionFillBranch(
-  db: ScopedDb,
-  scope: LedgerScope,
-  lines: readonly { prescriptionLineId: string | null }[]
-) {
-  if (lines.some((line) => line.prescriptionLineId)) await requireClinicalCounterBranch(db, scope);
 }
 
 // Internal: callers hold the sale lock and have verified exact paid coverage in this transaction.

@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import type { LedgerScope } from './stock-ledger';
 import { clinicalBranchAssignmentDenial } from './clinical-branch-access';
 import { can, subjectFromSession } from '@/lib/abac';
 import { capabilityMatches } from '@/lib/abac/capabilities';
@@ -133,6 +134,15 @@ export async function requireClinicalCounterBranch(
   ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
   }
+}
+
+/** Completing a referenced sale records a fill under the payer's identity. */
+export async function requirePrescriptionFillBranch(
+  db: ScopedDb,
+  scope: LedgerScope,
+  lines: readonly { prescriptionLineId: string | null }[]
+) {
+  if (lines.some((line) => line.prescriptionLineId)) await requireClinicalCounterBranch(db, scope);
 }
 
 const DRAWER_MANAGER_CAPABILITIES = ['pharmacy:manage', 'pharmacy.manage'] as const;
