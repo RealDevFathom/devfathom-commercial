@@ -172,19 +172,34 @@ export async function receiveWahaEvent(
   if (!optOut && !(await rateLimit('pharmacy-waha:business:' + digest(selector), 100, 60_000)).ok)
     return 429;
   if (event.kind === 'ignore') return 200;
-  const provider = createWhatsAppProvider(bindWhatsAppTenant(config, organizationId));
-  return withTenantDb(organizationId, async (db) => {
-    const org = await db.organization.findUnique({
+  const activeBusiness = await withTenantDb(organizationId, (db) =>
+    db.organization.findUnique({
       where: { id: organizationId },
       select: { isDemo: true, status: true, vertical: true },
-    });
-    if (
-      !org ||
-      org.isDemo ||
-      org.vertical !== 'PHARMACY' ||
-      !isTenantLifecycleAccessible(org.status)
-    )
-      return 403;
+    })
+  );
+  if (
+    !activeBusiness ||
+    activeBusiness.isDemo ||
+    activeBusiness.vertical !== 'PHARMACY' ||
+    !isTenantLifecycleAccessible(activeBusiness.status)
+  )
+    return 403;
+  if (event.kind === 'message') {
+    const from = event.lid
+      ? await new WahaClient(
+          session.sessionName,
+          decryptSecret(session.encryptedApiKey)
+        ).phoneForLid(event.lid)
+      : event.message.from;
+    if (from)
+      await handleInboundWhatsAppMessage(
+        organizationId,
+        createWhatsAppProvider(bindWhatsAppTenant(config, organizationId)),
+        { ...event.message, from }
+      );
+  }
+  return withTenantDb(organizationId, async (db) => {
     const messageId = event.kind === 'ack' ? event.messageId : null;
     const ack = event.kind === 'ack' ? event.ack : null;
     const requestKey = digest(event.eventKey + ':' + headers.get('x-webhook-request-id')!);
@@ -194,16 +209,6 @@ export async function receiveWahaEvent(
       await db.$executeRaw`INSERT INTO pharmacy_waha_events ("organizationId","eventKey","requestKey","semanticKey","providerMessageId",ack)
     VALUES (${organizationId},${event.eventKey},${requestKey},${event.semanticKey},${messageId},${ack}) ON CONFLICT DO NOTHING`;
     if (!inserted) return 200;
-    if (event.kind === 'message') {
-      const from = event.lid
-        ? await new WahaClient(
-            session.sessionName,
-            decryptSecret(session.encryptedApiKey)
-          ).phoneForLid(event.lid)
-        : event.message.from;
-      if (from)
-        await handleInboundWhatsAppMessage(organizationId, provider, { ...event.message, from });
-    }
     if (event.kind === 'ack')
       await db.$executeRaw`UPDATE pharmacy_message_logs SET "wahaAck"=greatest("wahaAck",${event.ack}::smallint)
       WHERE "organizationId"=${organizationId} AND direction='OUTBOUND' AND "providerMessageId"=${messageId}`;

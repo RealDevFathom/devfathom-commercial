@@ -11,6 +11,8 @@ export type WahaSession = {
   encryptedApiKey: string;
   encryptedWebhookSecret: string;
   status: string;
+  statusAt: Date | null;
+  operationUntil: Date | null;
   connectedNumber: string | null;
   restrictionCode: number | null;
   perMinute: number;

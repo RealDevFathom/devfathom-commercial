@@ -71,6 +71,7 @@ async function reserveAndSend(
     if (
       !session ||
       session.status !== 'WORKING' ||
+      (session.operationUntil !== null && session.operationUntil > new Date()) ||
       decryptSecret(session.encryptedApiKey).startsWith('unissued:')
     )
       throw new WhatsAppProviderError('WAHA_DISCONNECTED');

@@ -1,5 +1,5 @@
 import 'server-only';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { hasModule } from '@/lib/entitlements';
 import { isLiveOrganizationOwner } from '../owner-data-export';
@@ -100,6 +100,8 @@ export async function manageWaha(ctx: TRPCContext, input: WahaCommand): Promise<
   await audit(200, 'requested');
   const cmd = checked.data;
   let notice: string | null = null;
+  const operationToken =
+    cmd.action === 'start' || cmd.action === 'disconnect' ? randomUUID() : null;
   try {
     // Commit the binding before contacting WAHA. A retry always uses the original session.
     if (cmd.action === 'start')
@@ -116,69 +118,93 @@ export async function manageWaha(ctx: TRPCContext, input: WahaCommand): Promise<
       });
       notice = 'WhatsApp accepted the test message.';
     }
-    const view = await withTenantDb(org.id, async (db) => {
-      await db.$queryRaw`SELECT "organizationId" FROM pharmacy_waha_sessions WHERE "organizationId"=${org.id} FOR NO KEY UPDATE`;
-      const row = await readWahaSession(db, org.id);
-      if (!row) return { ...empty, access: true };
-      let client = new WahaClient(row.sessionName, decryptSecret(row.encryptedApiKey));
+    const row = await withTenantDb(org.id, async (db) => {
+      if (operationToken) {
+        const acquired = await db.$executeRaw`UPDATE pharmacy_waha_sessions
+          SET "operationToken"=${operationToken}::uuid, "operationUntil"=now()+interval '45 seconds'
+          WHERE "organizationId"=${org.id} AND ("operationUntil" IS NULL OR "operationUntil"<=now())`;
+        if (!acquired && (await readWahaSession(db, org.id)))
+          throw new WahaFailure('UNAVAILABLE', true);
+      }
       if (cmd.action === 'settings') {
         await db.$executeRaw`UPDATE pharmacy_waha_sessions SET "perMinute"=${cmd.minute},"perDay"=${cmd.day},"portalCodes"=${cmd.portal} WHERE "organizationId"=${org.id}`;
-        row.perMinute = cmd.minute;
-        row.perDay = cmd.day;
-        row.portalCodes = cmd.portal;
         notice = 'Send settings saved.';
       }
-      if (cmd.action === 'start' && !row.restrictionCode) {
-        const rootKey = process.env.PHARMACY_WAHA_PROVISIONING_KEY;
-        const callback = wahaWebhookUrl(
-          tenantHostUrl(
-            org.slug,
-            '/api/pharmacy/whatsapp/webhook?endpoint=' + encodeURIComponent(row.selector)
-          ),
-          row.selector
-        );
-        if (!rootKey || !callback) throw new WahaFailure('UNAVAILABLE', true);
-        const provisioner = new WahaClient(row.sessionName, rootKey);
-        let state;
-        try {
-          state = await provisioner.status();
-        } catch (e) {
-          if (!(e instanceof WahaFailure) || e.httpStatus !== 404) throw e;
-        }
-        if (!state) await provisioner.start(callback, decryptSecret(row.encryptedWebhookSecret));
-        if (state?.status === 'STOPPED' && !state.restriction) await provisioner.activate();
-        if (decryptSecret(row.encryptedApiKey).startsWith('unissued:')) {
-          const key = await provisioner.issueSessionKey();
-          await db.$executeRaw`UPDATE pharmacy_waha_sessions SET "encryptedApiKey"=${encryptSecret(key)} WHERE "organizationId"=${org.id}`;
-          client = new WahaClient(row.sessionName, key);
-        }
-      }
-      if (cmd.action === 'disconnect' && !row.restrictionCode) await client.disconnect();
-      let current: { status: string; number: string | null; restriction?: number | null } = {
-        status: 'DISCONNECTED',
-        number: null,
-      };
-      let qr: string | null = null;
-      try {
-        current = await client.status();
-        if (current.status === 'SCAN_QR_CODE' && !row.restrictionCode) qr = await client.qr();
-      } catch {
-        notice = 'WhatsApp is disconnected. Check the WAHA server and refresh.';
-      }
-      await db.$executeRaw`UPDATE pharmacy_waha_sessions SET status=${current.status},"connectedNumber"=${current.number},"statusAt"=now(), "restrictionCode"=COALESCE("restrictionCode",${current.restriction ?? null}::int) WHERE "organizationId"=${org.id}`;
-      return {
-        access: true,
-        configured: true,
-        status: current.status,
-        number: current.number,
-        qr,
-        paused: !!(row.restrictionCode || current.restriction),
-        minute: row.perMinute,
-        day: row.perDay,
-        portal: row.portalCodes,
-        notice,
-      };
+      return readWahaSession(db, org.id);
     });
+    if (!row) {
+      await audit(200, 'completed');
+      return { ...empty, access: true };
+    }
+    let client = new WahaClient(row.sessionName, decryptSecret(row.encryptedApiKey));
+    if (cmd.action === 'start' && !row.restrictionCode) {
+      const rootKey = process.env.PHARMACY_WAHA_PROVISIONING_KEY;
+      const callback = wahaWebhookUrl(
+        tenantHostUrl(
+          org.slug,
+          '/api/pharmacy/whatsapp/webhook?endpoint=' + encodeURIComponent(row.selector)
+        ),
+        row.selector
+      );
+      if (!rootKey || !callback) throw new WahaFailure('UNAVAILABLE', true);
+      const provisioner = new WahaClient(row.sessionName, rootKey);
+      let state;
+      try {
+        state = await provisioner.status();
+      } catch (e) {
+        if (!(e instanceof WahaFailure) || e.httpStatus !== 404) throw e;
+      }
+      if (!state) await provisioner.start(callback, decryptSecret(row.encryptedWebhookSecret));
+      if (state?.status === 'STOPPED' && !state.restriction) await provisioner.activate();
+      if (decryptSecret(row.encryptedApiKey).startsWith('unissued:')) {
+        const key = await provisioner.issueSessionKey();
+        await withTenantDb(
+          org.id,
+          (db) => db.$executeRaw`UPDATE pharmacy_waha_sessions
+            SET "encryptedApiKey"=${encryptSecret(key)}
+            WHERE "organizationId"=${org.id} AND "operationToken"=${operationToken}::uuid`
+        );
+        client = new WahaClient(row.sessionName, key);
+      }
+    }
+    if (cmd.action === 'disconnect' && !row.restrictionCode) await client.disconnect();
+    let current: { status: string; number: string | null; restriction?: number | null } = {
+      status: 'DISCONNECTED',
+      number: null,
+    };
+    let qr: string | null = null;
+    try {
+      current = await client.status();
+      if (current.status === 'SCAN_QR_CODE' && !row.restrictionCode) qr = await client.qr();
+    } catch {
+      notice = 'WhatsApp is disconnected. Check the WAHA server and refresh.';
+    }
+    const saved = await withTenantDb(org.id, async (db) => {
+      // A signed webhook that arrived while the upstream call was in flight wins.
+      await db.$executeRaw`UPDATE pharmacy_waha_sessions SET status=${current.status},
+        "connectedNumber"=${current.number},"statusAt"=date_trunc('milliseconds',now())
+        WHERE "organizationId"=${org.id}
+          AND date_trunc('milliseconds',"statusAt") IS NOT DISTINCT FROM ${row.statusAt}::timestamptz
+          AND ("operationToken" IS NULL OR "operationToken"=${operationToken}::uuid)`;
+      if (current.restriction)
+        await db.$executeRaw`UPDATE pharmacy_waha_sessions SET "restrictionCode"=COALESCE("restrictionCode",${current.restriction}::int)
+          WHERE "organizationId"=${org.id}`;
+      return readWahaSession(db, org.id);
+    });
+    const view = saved
+      ? {
+          access: true,
+          configured: true,
+          status: saved.status,
+          number: saved.connectedNumber,
+          qr: saved.status === 'SCAN_QR_CODE' && !saved.restrictionCode ? qr : null,
+          paused: !!saved.restrictionCode,
+          minute: saved.perMinute,
+          day: saved.perDay,
+          portal: saved.portalCodes,
+          notice,
+        }
+      : { ...empty, access: true };
     await audit(200, 'completed');
     return view;
   } catch (error) {
@@ -190,5 +216,13 @@ export async function manageWaha(ctx: TRPCContext, input: WahaCommand): Promise<
           ? 'The test was not confirmed. Check consent, quiet hours, send limits and connection status before trying again.'
           : 'WhatsApp is unavailable. Check the server and refresh.';
     return { ...empty, access: true, notice: message };
+  } finally {
+    if (operationToken)
+      await withTenantDb(
+        org.id,
+        (db) => db.$executeRaw`UPDATE pharmacy_waha_sessions
+        SET "operationToken"=NULL,"operationUntil"=NULL WHERE "organizationId"=${org.id}
+        AND "operationToken"=${operationToken}::uuid`
+      );
   }
 }
