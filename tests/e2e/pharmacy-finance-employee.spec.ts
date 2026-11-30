@@ -122,9 +122,9 @@ test('a Finance employee reads the branch journal and records a supplier payment
   await form.getByLabel('Posting date').fill(new Date().toISOString().slice(0, 10));
   await form.getByLabel('Counterparty name').fill('Synthetic supplier');
   await form.getByRole('button', { name: 'Post transaction' }).click();
-  await expect(page.getByText('Supplier payment draft saved for approval.')).toBeVisible();
-  await page.getByRole('button', { name: 'Post supplier payment', exact: true }).click();
-  await expect(page.getByText('Someone else must pay an invoice you recorded.')).toBeVisible();
+  await expect(page.getByText('Payment draft saved for approval.')).toBeVisible();
+  await page.getByRole('button', { name: 'Post payment', exact: true }).click();
+  await expect(page.getByText('Someone else must post a payment you recorded.')).toBeVisible();
   const payerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   page = await payerContext.newPage();
   page.on('pageerror', (error) => clientErrors.push(error.message));
@@ -140,7 +140,7 @@ test('a Finance employee reads the branch journal and records a supplier payment
   await page
     .getByRole('row')
     .filter({ hasText: org })
-    .getByRole('button', { name: 'Post supplier payment' })
+    .getByRole('button', { name: 'Post payment' })
     .click();
   await expect(page.getByText('Transaction posted and journal balanced.')).toBeVisible();
   const posted = page.getByRole('row').filter({ hasText: org });

@@ -27,6 +27,7 @@ import {
   PharmacyBookkeepingError,
   postBookkeepingTransaction,
   postSupplierPaymentDraft,
+  isPaymentOutflow,
   reconcileBankLine,
   reconcileSettlementBankLine,
   reopenAccountingPeriod,
@@ -555,7 +556,7 @@ export const pharmacyFinanceRouter = router({
             txDb(tx),
             scoped,
             input,
-            input.kind === 'SUPPLIER_PAYMENT' ? { saveSupplierDraft: true } : {}
+            isPaymentOutflow(input.kind) ? { saveSupplierDraft: true } : {}
           )
         );
       } catch (error) {

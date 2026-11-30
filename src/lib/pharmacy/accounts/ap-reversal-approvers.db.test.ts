@@ -988,7 +988,7 @@ describeDb('DEV-969 pharmacy accounts require a live finance grant', () => {
       if (maker.role !== 'ADMIN')
         await expect(makerApi.postSupplierPaymentDraft(command)).rejects.toMatchObject({
           code: 'FORBIDDEN',
-          message: 'Someone else must pay an invoice you recorded.',
+          message: 'Someone else must post a payment you recorded.',
         });
       const payer = maker.role === 'ADMIN' ? maker : employeeJobPayer;
       const pay = () =>
@@ -1120,7 +1120,7 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
     };
     await expect(api.pay(command)).rejects.toMatchObject({
       code: 'FORBIDDEN',
-      message: 'Someone else must pay an invoice you recorded.',
+      message: 'Someone else must post a payment you recorded.',
     });
     const payer = callerFor(financePayer);
     const payment = await payer.pay(command);
@@ -1294,6 +1294,52 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
       });
       expect(JSON.stringify(approvals[0]?.metadata)).not.toContain(PIN);
     });
+    it.each(['VOUCHER', 'CHEQUE', 'EXPENSE', 'PETTY_CASH'] as const)(
+      'records %s as a draft and verifies the maker, payer and administrator',
+      async (kind) => {
+        await set(null);
+        const command = {
+          branchId,
+          reference: id(kind),
+          kind,
+          amountMinor: 101,
+          occurredAt: new Date(),
+          counterpartyName: id('payee'),
+          idempotencyKey: id(kind),
+          ...(kind === 'CHEQUE' ? { chequeNumber: '123', chequeDueAt: new Date() } : {}),
+        };
+        const draft = await api(financeEmployee).post(command);
+        expect(draft.status).toBe('PENDING');
+        expect((await api(financeEmployee).post(command)).id).toBe(draft.id);
+        if (kind === 'CHEQUE')
+          expect(draft).toMatchObject({
+            chequeNumber: '123',
+            chequeStatus: 'PDC',
+            chequeDueAt: command.chequeDueAt,
+          });
+        await expect(
+          api(financeEmployee).postSupplierPaymentDraft({ branchId, draftId: draft.id })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Someone else must post a payment you recorded.',
+        });
+        expect((await pay(draft.id)).status).toBe('POSTED');
+        await set(100);
+        const above = await api(financeEmployee).post({
+          ...command,
+          idempotencyKey: id('above'),
+          reference: id('above'),
+        });
+        await expect(pay(above.id)).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Enter the approving administrator’s PIN or authenticator code.',
+        });
+        expect(
+          (await pay(above.id, { approverEmail: userId(owner) + '@ap-approvers.test', pin: PIN }))
+            .status
+        ).toBe('POSTED');
+      }
+    );
   });
   it('reserves all five AP approval and reversal commands and refuses payment to a read-only employee', async () => {
     const api = callerFor(financeEmployee);

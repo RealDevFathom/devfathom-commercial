@@ -115,7 +115,7 @@ describe('supplier payment notices', () => {
     const refusal = new SupplierPaymentRefusal('RECORDED_BY_PAYER');
     refusal.message = 'internal detail';
     expect(supplierPaymentRefusalNotice(refusal)).toBe(
-      'Someone else must pay an invoice you recorded.'
+      'Someone else must post a payment you recorded.'
     );
     expect(supplierPaymentRefusalNotice(new SupplierPaymentRefusal('APPROVAL_REQUIRED'))).toBe(
       'Enter the approving administrator’s PIN or authenticator code.'

@@ -19,7 +19,7 @@ type SupplierPaymentRefusalReason = 'RECORDED_BY_PAYER' | 'APPROVAL_REQUIRED';
 
 function paymentNotice(reason: SupplierPaymentRefusalReason) {
   return reason === 'RECORDED_BY_PAYER'
-    ? 'Someone else must pay an invoice you recorded.'
+    ? 'Someone else must post a payment you recorded.'
     : 'Enter the approving administrator’s PIN or authenticator code.';
 }
 

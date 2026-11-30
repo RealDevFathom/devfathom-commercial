@@ -17,6 +17,17 @@ import { Prisma } from '@/generated/prisma/client';
 import { lockPharmacyLedgerScope } from './ledger-lock';
 export { lockPharmacyLedgerScope, pharmacyLedgerLockKey } from './ledger-lock';
 
+export const outflowKinds = [
+  'SUPPLIER_PAYMENT',
+  'VOUCHER',
+  'CHEQUE',
+  'EXPENSE',
+  'PETTY_CASH',
+] as const;
+export function isPaymentOutflow(kind: PharmacyBookkeepingKind) {
+  return outflowKinds.some((outflow) => outflow === kind);
+}
+
 export type BookkeepingScope = { organizationId: string; branchId: string; actorId: string };
 
 export type BookkeepingAllocationInput = {
@@ -163,6 +174,7 @@ export async function postBookkeepingTransaction(
   }
   if (allocated > input.amountMinor) throw new PharmacyBookkeepingError('INVALID_ALLOCATION');
 
+  const funding = input.fundingAccount ?? (input.kind === 'PETTY_CASH' ? 'CASH' : 'BANK');
   const replay = await db.pharmacyBookkeepingTransaction.findFirst({
     where: { organizationId: scope.organizationId, idempotencyKey: input.idempotencyKey },
     include: { allocations: true },
@@ -171,12 +183,17 @@ export async function postBookkeepingTransaction(
     if (
       replay.branchId !== scope.branchId ||
       (options.saveSupplierDraft &&
-        (replay.kind !== 'SUPPLIER_PAYMENT' ||
+        (replay.kind !== input.kind ||
+          replay.currency !== (input.currency ?? 'PKR') ||
+          replay.chequeNumber !== (input.chequeNumber ?? null) ||
+          replay.chequeDueAt?.getTime() !== input.chequeDueAt?.getTime() ||
+          replay.chequeStatus !==
+            (input.kind === 'CHEQUE' ? (input.chequeStatus ?? 'PDC') : 'NONE') ||
           replay.createdByUserId !== scope.actorId ||
           replay.amountMinor !== input.amountMinor ||
           replay.reference !== input.reference ||
           replay.occurredAt.getTime() !== input.occurredAt.getTime() ||
-          replay.supplierDraftFunding !== (input.fundingAccount ?? 'BANK') ||
+          replay.supplierDraftFunding !== funding ||
           replay.counterpartyName !== (input.counterpartyName ?? null) ||
           replay.memo !== (input.memo ?? null) ||
           replay.bankReference !== (input.bankReference ?? null) ||
@@ -221,9 +238,7 @@ export async function postBookkeepingTransaction(
       chequeNumber: input.chequeNumber,
       chequeDueAt: input.chequeDueAt,
       chequeStatus: input.kind === 'CHEQUE' ? (input.chequeStatus ?? 'PDC') : 'NONE',
-      ...(options.saveSupplierDraft
-        ? { supplierDraftFunding: input.fundingAccount ?? 'BANK' }
-        : {}),
+      ...(options.saveSupplierDraft ? { supplierDraftFunding: funding } : {}),
       createdByUserId: scope.actorId,
       allocations: {
         create: allocations,
@@ -270,7 +285,7 @@ export async function postSupplierPaymentDraft(
       id: draftId,
       organizationId: scope.organizationId,
       branchId: scope.branchId,
-      kind: 'SUPPLIER_PAYMENT',
+      kind: { in: [...outflowKinds] },
     },
     include: { allocations: true },
   });

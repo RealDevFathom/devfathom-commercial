@@ -185,7 +185,7 @@ export default async function PharmacyFinancePage({
           | 'SETTLEMENT'
           | 'VOUCHER'
           | 'CHEQUE';
-        await actionCaller.post({
+        const transaction = await actionCaller.post({
           branchId,
           reference: field(data, 'reference'),
           kind,
@@ -203,8 +203,8 @@ export default async function PharmacyFinancePage({
         redirect(
           destination(
             branchId,
-            kind === 'SUPPLIER_PAYMENT'
-              ? 'Supplier payment draft saved for approval.'
+            transaction.status === 'PENDING'
+              ? 'Payment draft saved for approval.'
               : 'Transaction posted and journal balanced.'
           )
         );
@@ -798,9 +798,7 @@ export default async function PharmacyFinancePage({
                       />
                     </TableCell>
                     <TableCell>
-                      {item.status === 'PENDING' &&
-                      item.kind === 'SUPPLIER_PAYMENT' &&
-                      item.supplierDraftFunding ? (
+                      {item.status === 'PENDING' && item.supplierDraftFunding ? (
                         <form action={perform} className="grid gap-2">
                           <input type="hidden" name="action" value="postSupplierDraft" />
                           <input type="hidden" name="branchId" value={branch.id} />
@@ -820,7 +818,7 @@ export default async function PharmacyFinancePage({
                             />
                           </label>
                           <Button type="submit" disabled={!workspace.mayManageAccounts}>
-                            Post supplier payment
+                            Post payment
                           </Button>
                         </form>
                       ) : item.status === 'POSTED' && isCounterKhataRepayment(item) ? (
