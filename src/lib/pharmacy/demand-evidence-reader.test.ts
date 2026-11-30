@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import * as businessDay from './business-day';
 import {
   readPharmacyDemandEvidence,
   type PharmacyDemandEvidenceReaderInput,
@@ -280,7 +281,29 @@ describe('readPharmacyDemandEvidence', () => {
   it('admits exactly 10,000 rows from each source and refuses overflow instead of truncating', async () => {
     const lines = Array.from({ length: 10_000 }, (_, i) => line(String(i), 0));
     const events = Array.from({ length: 10_000 }, (_, i) => stockout(String(i)));
-    const result = await fixture(lines, events).read();
+    // All 20,000 rows use just two instants on the same clock. Avoid repeating
+    // Intl formatting in this row-count test; the timing tests use the real clock directly.
+    const realShopDay = businessDay.pharmacyBusinessDay;
+    const datesByInstant = new Map<number, string>();
+    let result: Awaited<ReturnType<typeof readPharmacyDemandEvidence>>;
+    {
+      const clock = vi
+        .spyOn(businessDay, 'pharmacyBusinessDay')
+        .mockImplementation((config, date) => {
+          if (!date) return realShopDay(config);
+          const key = date.getTime();
+          const cached = datesByInstant.get(key);
+          if (cached !== undefined) return cached;
+          const label = realShopDay(config, date);
+          datesByInstant.set(key, label);
+          return label;
+        });
+      try {
+        result = await fixture(lines, events).read();
+      } finally {
+        clock.mockRestore();
+      }
+    }
     expect(result.consumption.observedCanonicalUnits).toBe(0);
     expect(result.coverage).toMatchObject({
       sourceLineRows: 10_000,
@@ -294,7 +317,7 @@ describe('readPharmacyDemandEvidence', () => {
     await expect(fixture([], [...events, stockout('extra')]).read()).rejects.toThrow(
       'Stockout row limit exceeded'
     );
-  }, 60_000);
+  });
 
   it('excludes each mismatched scope, non-completed sale, and ineligible stockout', async () => {
     const lines = [
