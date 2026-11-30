@@ -2057,7 +2057,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'any signed-in member (only reports whether they hold Controlled medicines and safety)',
   },
   'pharmacySafety.approveRegisterIncident': {
-    gate: "capabilityProcedure('pharmacy:safety')",
+    gate: "capabilityProcedure('pharmacy:safety') + active full assignment at the incident’s branch in the tenant",
     lines: ['controlled-medicines/view-controlled-medicines-register'],
   },
   'pharmacySafety.branches': {

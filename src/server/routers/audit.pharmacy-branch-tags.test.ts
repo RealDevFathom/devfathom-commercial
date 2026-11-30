@@ -147,6 +147,9 @@ function makeDb() {
       ),
     },
     pharmacyBranch: {
+      findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
+        ['branch_north', 'branch_south'].includes(where.id) ? { id: where.id } : null
+      ),
       findMany: vi.fn(async () => [
         { id: 'branch_north', name: 'North', code: 'N' },
         { id: 'branch_south', name: 'South', code: 'S' },

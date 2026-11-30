@@ -56,6 +56,8 @@ function fixture(provisional: boolean | undefined, profileExists = true, branchP
           : [],
       }),
     },
+    pharmacyRegisterIncident: { findFirst: vi.fn().mockResolvedValue({ branchId: 'branch-2' }) },
+    pharmacyRegisterIncidentApproval: { create: vi.fn().mockResolvedValue({ id: 'approval' }) },
     jurisdictionRuleSet: { findFirst: vi.fn().mockResolvedValue(rules) },
     pharmacyControlledRegisterEntry: { findMany: vi.fn().mockResolvedValue([]) },
   };
@@ -188,4 +190,21 @@ it('requires full assignment for the register even with a clinical-only administ
   await expect(caller.controlledRegister({ branchId: 'branch-1' })).resolves.toMatchObject({
     entries: [],
   });
+});
+
+it('checks the incident tenant and full branch assignment before approving it', async () => {
+  const { db, caller } = fixture(false);
+  const input = { incidentId: 'incident', reason: 'Synthetic recount' };
+  const refusal = { code: 'FORBIDDEN', message: 'Branch is outside your pharmacy scope.' };
+  await expect(caller.approveRegisterIncident(input)).rejects.toMatchObject(refusal);
+  expect(db.pharmacyRegisterIncidentApproval.create).not.toHaveBeenCalled();
+  expect(db.pharmacyRegisterIncident.findFirst).toHaveBeenCalledWith({
+    where: { id: 'incident', organizationId: 'org-1' },
+    select: { branchId: true },
+  });
+  db.pharmacyRegisterIncident.findFirst.mockResolvedValue(null);
+  await expect(caller.approveRegisterIncident(input)).rejects.toMatchObject(refusal);
+  expect(db.pharmacyRegisterIncidentApproval.create).not.toHaveBeenCalled();
+  db.pharmacyRegisterIncident.findFirst.mockResolvedValue({ branchId: 'branch-1' });
+  await expect(caller.approveRegisterIncident(input)).resolves.toEqual({ id: 'approval' });
 });

@@ -456,12 +456,19 @@ export const pharmacySafetyRouter = router({
   approveRegisterIncident: safety
     .input(z.object({ incidentId: z.string().min(1), reason: z.string().trim().min(1) }).strict())
     .mutation(async ({ ctx, input }) => {
-      // DEV-913: the incident's branch goes on the audit entry.
+      const organizationId = ctx.entitlements?.organizationId;
+      if (!organizationId) throw new TRPCError({ code: 'UNAUTHORIZED' });
       const incident = await ctx.db.pharmacyRegisterIncident.findFirst({
-        where: { id: input.incidentId },
+        where: { id: input.incidentId, organizationId },
         select: { branchId: true },
       });
-      annotateAuditBranch(ctx, incident?.branchId);
+      if (!incident)
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Branch is outside your pharmacy scope.',
+        });
+      await organizationBranch(ctx, incident.branchId);
+      annotateAuditBranch(ctx, incident.branchId);
       return ctx.db.pharmacyRegisterIncidentApproval.create({
         data: { ...input, approvedByUserId: ctx.session!.user.id },
       });
