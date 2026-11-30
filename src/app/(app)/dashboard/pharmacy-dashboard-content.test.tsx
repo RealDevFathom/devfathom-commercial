@@ -372,7 +372,7 @@ describe('PharmacyDashboardContent states', () => {
     );
     expect(screen.getByRole('link', { name: /Expiry advice/ })).toHaveAttribute(
       'href',
-      '/pharmacy/reports#expiry-advisor'
+      '/pharmacy/reports/operations#expiry-advisor'
     );
     expect(screen.getByRole('link', { name: /Growth/ })).toHaveAttribute(
       'href',

@@ -200,7 +200,7 @@ function AiAdviceCard({
       shown: true,
     },
     {
-      href: '/pharmacy/reports#expiry-advisor',
+      href: '/pharmacy/reports/operations#expiry-advisor',
       label: 'Expiry advice',
       detail: 'Stock likely to expire before it sells, ranked by value at risk.',
       icon: CalendarClock,
