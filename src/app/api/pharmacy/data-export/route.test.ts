@@ -14,6 +14,7 @@ const m = vi.hoisted(() => ({
   committed: [] as unknown[],
   verifyPin: vi.fn(),
   approvalRequired: false,
+  approvalMode: vi.fn(),
   getUploadStream: vi.fn(),
   putUploadFile: vi.fn(),
   session: {
@@ -61,7 +62,7 @@ vi.mock('@/server/trpc', () => ({
     db: {
       user: { findFirst: m.userFindFirst },
       organization: {
-        findFirst: async () => ({ requireApprovalAuthenticator: m.approvalRequired }),
+        findFirst: m.approvalMode,
       },
     },
   }),
@@ -138,6 +139,10 @@ const finished = (finishedAt: Date) => ({
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  m.approvalRequired = false;
+  m.approvalMode.mockReset().mockImplementation(async () => ({
+    requireApprovalAuthenticator: m.approvalRequired,
+  }));
   m.staged.length = 0;
   m.committed.length = 0;
   await clearRateLimit('owner-data-export-download:org-a:u-owner');
@@ -358,6 +363,20 @@ describe('owner data export PIN, rate limit and list audit (DEV-783)', () => {
       code: 'PIN_REJECTED',
       error: 'That authenticator code is not correct.',
     });
+  });
+
+  it('still audits a refused export when the display-only approval mode read fails', async () => {
+    m.approvalMode.mockRejectedValue(new Error('Unavailable'));
+    m.verifyPin.mockResolvedValue('REJECTED');
+    const response = await POST(post({ from: null, to: null, pin: '000000' }));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({
+      error: 'That approval credential is not correct.',
+    });
+    expect(m.audit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ action: 'pharmacy.dataExport.request', outcome: 'FAILURE' }),
+      expect.anything()
+    );
   });
 
   it('answers a missing PIN with the shared message that links to Your PIN (DEV-931)', async () => {

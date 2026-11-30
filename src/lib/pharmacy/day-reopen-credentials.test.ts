@@ -84,6 +84,10 @@ describe('fresh day-reopen credentials', () => {
       where: { id: 'credential-a' },
       data: expect.objectContaining({ failedAttempts: 1 }),
     });
+    // Wording must not depend on another lookup after the strike is written.
+    expect(db.organization.findFirst.mock.invocationCallOrder.at(-1)!).toBeLessThan(
+      db.restaurantOperatorCredential.update.mock.invocationCallOrder[0]!
+    );
     expect(db.auditLog.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         organizationId: 'tenant-a',

@@ -89,6 +89,13 @@ function isSameOrigin(request: Request): boolean {
 
 type OwnerContext = { ctx: TRPCContext; organizationId: string; userId: string };
 
+/** A copy lookup must not prevent an already-refused attempt from being audited. */
+async function approvalCredentialName(ctx: TRPCContext, organizationId: string): Promise<string> {
+  const kind = await approvalSecretKindFor(ctx.db, organizationId).catch(() => null);
+  if (kind === null) return 'approval credential';
+  return kind === 'CODE' ? 'authenticator code' : 'PIN';
+}
+
 async function ownerContext(
   request: Request
 ): Promise<{ owner: OwnerContext } | { denied: Response; ctx?: TRPCContext }> {
@@ -211,14 +218,12 @@ export async function POST(request: Request) {
 
   const pin = readOwnerExportPin(body.pin);
   if (pin === null) {
-    const codeRequired = (await approvalSecretKindFor(ctx.db, organizationId)) === 'CODE';
+    const secret = await approvalCredentialName(ctx, organizationId);
     return audited(
       ctx,
       target,
       json(400, {
-        error: codeRequired
-          ? 'Enter your authenticator code to continue.'
-          : 'Enter your PIN to continue.',
+        error: `Enter your ${secret} to continue.`,
         code: 'PIN_REQUIRED',
       }),
       { ...jobMetadata, pinCheck: 'MISSING' }
@@ -227,9 +232,7 @@ export async function POST(request: Request) {
   const pinCheck = await verifyOwnerExportPin({ organizationId, userId, pin });
   if (pinCheck !== 'OK') {
     const secret =
-      pinCheck === 'REJECTED' && (await approvalSecretKindFor(ctx.db, organizationId)) === 'CODE'
-        ? 'authenticator code'
-        : 'PIN';
+      pinCheck === 'REJECTED' ? await approvalCredentialName(ctx, organizationId) : 'PIN';
     return audited(ctx, target, PIN_REFUSAL[pinCheck](secret), { ...jobMetadata, pinCheck });
   }
 

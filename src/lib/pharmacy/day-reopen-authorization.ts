@@ -23,6 +23,8 @@ export function authenticateDayReopenPin(
   return withTenantDb(
     input.organizationId,
     async (db) => {
+      // Read display mode before verifying so no wording lookup can roll back a strike.
+      const kind = await approvalSecretKindFor(db, input.organizationId);
       const result = await verifyRefundPin(db, input, now, { reportCredentialState: true });
       if ('verified' in result) return result;
       await db.auditLog.create({
@@ -46,7 +48,6 @@ export function authenticateDayReopenPin(
           blocked: `Day not reopened. Approval is locked. Try again after ${retryAt.toISOString().slice(11, 19)} UTC.`,
         };
       }
-      const kind = await approvalSecretKindFor(db, input.organizationId);
       return { blocked: kind === 'CODE' ? DAY_REOPEN_CODE_BLOCKED : DAY_REOPEN_PIN_BLOCKED };
     },
     { skipDrain: true }
