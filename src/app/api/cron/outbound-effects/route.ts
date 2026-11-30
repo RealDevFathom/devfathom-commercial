@@ -30,7 +30,7 @@ export async function POST(request: Request) {
   const [summary, wallet] = await Promise.all([
     drainDueOrganizations(),
     drainBusinessWallets()
-      .then(() => 'ok')
+      .then((status) => status ?? 'ok')
       .catch(() => {
         console.error('Wallet outbox drain failed.');
         return 'failed';

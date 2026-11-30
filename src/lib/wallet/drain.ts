@@ -28,65 +28,72 @@ export async function drainBusinessWallets() {
   const googleClient = runtime.google
     ? createGoogleWalletClient({ credentials: runtime.google })
     : undefined;
+  let status: 'ok' | 'partial' = 'ok';
   for (const { organizationId } of tenants) {
-    await withTenantDb(
-      organizationId,
-      async (db) => {
-        // Only competing workers take this advisory lock. Claims and acknowledgements use
-        // independent short transactions, so an issuer call never holds a sale's outbox row.
-        const [lock] = await db.$queryRaw<
-          { held: boolean }[]
-        >`SELECT pg_try_advisory_xact_lock(hashtextextended(${'wallet-delivery:' + organizationId},0)) AS held`;
-        if (!lock?.held) return;
-        const ent = await resolveOrganizationEntitlements(organizationId, db);
-        const requiredModule =
-          ent.vertical === 'PHARMACY'
-            ? 'pharmacy-crm'
-            : ent.vertical === 'RESTAURANT'
-              ? 'restaurant-loyalty'
-              : null;
-        if (!requiredModule || !hasModule(ent, requiredModule)) return;
-        const deliveryDb = createTenantDb(organizationId);
-        async function refreshGoogleDesign() {
-          const design = await deliveryDb.walletTenantConfig.findUniqueOrThrow({
-            where: { organizationId },
-          });
-          const business = await deliveryDb.organization.findUniqueOrThrow({
-            where: { id: organizationId },
-            select: { slug: true },
-          });
-          const logoUri = tenantHostUrl(
-            business.slug,
-            '/api/wallet/logo/' + design.googleClassSuffix + '?v=' + design.updatedAt.getTime()
-          );
-          if (!logoUri || !googleClient) throw new Error('Google Wallet design unavailable.');
-          await googleClient.ensureLoyaltyClass({
-            classSuffix: design.googleClassSuffix,
-            refreshBrand: true,
-            brand: {
-              programDisplayName: design.programDisplayName,
-              backgroundColor: design.backgroundColor,
-              logoUri,
-            },
-          });
-        }
-        await deliverWalletUpdates(
-          deliveryDb,
-          createWalletProviderDelivery({
-            db: deliveryDb,
-            googleClient,
-            appleCredentials: runtime.apns,
-            refreshGoogleDesign,
-          }),
-          {
-            limit: 5,
-            mode,
-            platforms,
-            scope: (work) => withTenantDb(organizationId, work, { skipDrain: true }),
+    try {
+      await withTenantDb(
+        organizationId,
+        async (db) => {
+          // Only competing workers take this advisory lock. Claims and acknowledgements use
+          // independent short transactions, so an issuer call never holds a sale's outbox row.
+          const [lock] = await db.$queryRaw<
+            { held: boolean }[]
+          >`SELECT pg_try_advisory_xact_lock(hashtextextended(${'wallet-delivery:' + organizationId},0)) AS held`;
+          if (!lock?.held) return;
+          const ent = await resolveOrganizationEntitlements(organizationId, db);
+          const requiredModule =
+            ent.vertical === 'PHARMACY'
+              ? 'pharmacy-crm'
+              : ent.vertical === 'RESTAURANT'
+                ? 'restaurant-loyalty'
+                : null;
+          if (!requiredModule || !hasModule(ent, requiredModule)) return;
+          const deliveryDb = createTenantDb(organizationId);
+          async function refreshGoogleDesign() {
+            const design = await deliveryDb.walletTenantConfig.findUniqueOrThrow({
+              where: { organizationId },
+            });
+            const business = await deliveryDb.organization.findUniqueOrThrow({
+              where: { id: organizationId },
+              select: { slug: true },
+            });
+            const logoUri = tenantHostUrl(
+              business.slug,
+              '/api/wallet/logo/' + design.googleClassSuffix + '?v=' + design.updatedAt.getTime()
+            );
+            if (!logoUri || !googleClient) throw new Error('Google Wallet design unavailable.');
+            await googleClient.ensureLoyaltyClass({
+              classSuffix: design.googleClassSuffix,
+              refreshBrand: true,
+              brand: {
+                programDisplayName: design.programDisplayName,
+                backgroundColor: design.backgroundColor,
+                logoUri,
+              },
+            });
           }
-        );
-      },
-      { skipDrain: true }
-    );
+          await deliverWalletUpdates(
+            deliveryDb,
+            createWalletProviderDelivery({
+              db: deliveryDb,
+              googleClient,
+              appleCredentials: runtime.apns,
+              refreshGoogleDesign,
+            }),
+            {
+              limit: 5,
+              mode,
+              platforms,
+              scope: (work) => withTenantDb(organizationId, work, { skipDrain: true }),
+            }
+          );
+        },
+        { skipDrain: true }
+      );
+    } catch {
+      console.error('Business wallet drain failed.');
+      status = 'partial';
+    }
   }
+  return status;
 }
