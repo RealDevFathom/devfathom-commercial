@@ -122,3 +122,29 @@ export async function abuzarMedicines(db: ScopedDb, organizationId: string, item
   }
   return map;
 }
+
+export async function raiseAbuzarControlled(
+  db: ScopedDb,
+  scope: { organizationId: string; actorId: string },
+  ids: string[]
+) {
+  if (!ids.length) return 0;
+  const changed = await db.medicine.updateManyAndReturn({
+    where: { organizationId: scope.organizationId, id: { in: ids }, controlled: false },
+    data: { controlled: true },
+    select: { id: true },
+  });
+  if (changed.length)
+    await db.auditLog.createMany({
+      data: changed.map((m) => ({
+        ...scope,
+        source: 'TRPC' as const,
+        category: 'PHARMACY' as const,
+        operation: 'UPDATE' as const,
+        action: 'pharmacy.abuzar.classifyControlled',
+        targetId: m.id,
+        metadata: { controlled: true, previousControlled: false },
+      })),
+    });
+  return changed.length;
+}

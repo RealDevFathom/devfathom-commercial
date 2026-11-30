@@ -34,7 +34,7 @@ import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { deriveLooseUnitPrice, normalizeMedicineText, parseDefaultPackSize } from '../medicine';
-import { abuzarMedicines } from './abuzar-catalogue';
+import { abuzarMedicines, raiseAbuzarControlled } from './abuzar-catalogue';
 import { applyLegacyControlledToMedicines } from './legacy-controlled';
 import { isLegacyControlledRow } from './legacy-class';
 import { MIGRATION_TARGET_KEYS } from './mapping-targets';
@@ -1013,13 +1013,7 @@ export async function createStagedMedicinesChunk(
   const tighten = nativeControlled.flatMap((write) =>
     write.matched && !write.matched.controlled ? [write.matched.medicineId] : []
   );
-  if (tighten.length)
-    controlled += (
-      await tx.medicine.updateMany({
-        where: { organizationId, id: { in: tighten }, controlled: false },
-        data: { controlled: true },
-      })
-    ).count;
+  controlled += await raiseAbuzarControlled(tx, scope, tighten);
   return {
     created: created.length,
     matched: written.filter((write) => write.matched).length,

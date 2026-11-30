@@ -213,3 +213,27 @@ it('keeps each genuine batch field independently and holds only controlled stock
     held: true,
   });
 });
+
+it('audits each actual change from ordinary to controlled with the approving actor', async () => {
+  const { raiseAbuzarControlled } = await import('@/lib/pharmacy/migration/abuzar-catalogue');
+  const audits: unknown[] = [];
+  const db = {
+    medicine: { updateManyAndReturn: async () => [{ id: 'm1' }] },
+    auditLog: { createMany: async (arg: unknown) => audits.push(arg) },
+  };
+  expect(
+    await raiseAbuzarControlled(db as never, { organizationId: 'o', actorId: 'a' }, ['m1', 'm2'])
+  ).toBe(1);
+  expect(audits).toEqual([
+    {
+      data: [
+        expect.objectContaining({
+          organizationId: 'o',
+          actorId: 'a',
+          targetId: 'm1',
+          action: 'pharmacy.abuzar.classifyControlled',
+        }),
+      ],
+    },
+  ]);
+});
