@@ -85,7 +85,8 @@ export const SMS_REPLIES = {
     'آپ کو اس فارمیسی سے ایس ایم ایس یاد دہانیاں ملیں گی۔ بند کرنے کے لیے STOP لکھیں۔',
 } as const;
 
-export type WhatsAppSendOutcome = 'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED' | 'DUPLICATE';
+export type WhatsAppSendOutcome =
+  'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED' | 'DUPLICATE' | 'DEFERRED';
 
 /**
  * SMS replaces WhatsApp only when the customer cannot be messaged on WhatsApp

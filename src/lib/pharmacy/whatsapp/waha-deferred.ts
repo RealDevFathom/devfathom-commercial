@@ -1,0 +1,166 @@
+import 'server-only';
+
+import { randomUUID } from 'node:crypto';
+import { decryptSecret, encryptSecret } from '@/lib/secret-crypto';
+import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
+import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
+import { normalizeWhatsAppNumber } from './messages';
+import type { WahaHold } from './waha-hold';
+import { sendClaimedMessage, type MessageLogKind } from './message-log';
+import { guardedWahaSend } from './waha-policy';
+import { readWhatsAppConfig, WhatsAppProviderError } from './provider';
+import { runSenderJob } from './waha-jobs';
+
+type DeferredKind = Extract<
+  MessageLogKind,
+  'REFILL_REMINDER' | 'KHATA_REMINDER' | 'BACK_IN_STOCK' | 'RECEIPT_LINK'
+>;
+type StoredContent =
+  | { text: string }
+  | { bytes: string; mime: 'application/pdf' | 'image/jpeg' | 'image/png'; caption?: string };
+
+export async function saveWahaHold(
+  db: ScopedDb,
+  organizationId: string,
+  logId: string,
+  hold: WahaHold
+) {
+  const { to, purpose, content } = hold.delivery;
+  const sealed = encryptSecret(
+    JSON.stringify({
+      to,
+      purpose,
+      content:
+        'bytes' in content
+          ? { ...content, bytes: Buffer.from(content.bytes).toString('base64') }
+          : content,
+    })
+  );
+  await db.$executeRaw`INSERT INTO pharmacy_waha_attempts
+    (id,"organizationId",cold,purpose,outcome,"deferredLogId","encryptedDeferredPayload")
+    VALUES (${randomUUID()}::uuid,${organizationId},false,${purpose},'DEFERRED',${logId},${sealed})
+    ON CONFLICT ("deferredLogId") DO UPDATE SET "encryptedDeferredPayload"=EXCLUDED."encryptedDeferredPayload",
+      "deferredLease"=NULL,"deferredLeaseUntil"=NULL`;
+  await db.pharmacyMessageLog.update({
+    where: { id: logId },
+    data: { status: 'DEFERRED', error: hold.holdReason, earliestSendAt: hold.earliestSendAt },
+  });
+}
+
+export async function drainWahaDeferred(
+  organizationId: string,
+  kinds: DeferredKind[],
+  limit: number,
+  now = new Date()
+) {
+  const summary = { scanned: 0, sent: 0, held: 0, unknown: 0, failed: 0 };
+  for (let index = 0; index < limit; index++) {
+    const token = randomUUID();
+    const row = await withTenantDb(organizationId, async (db) => {
+      await db.$queryRaw`SELECT "organizationId" FROM pharmacy_waha_sessions WHERE "organizationId"=${organizationId} FOR NO KEY UPDATE`;
+      const [next] = await db.$queryRaw<
+        {
+          id: string;
+          kind: DeferredKind;
+          customerId: string | null;
+          branchId: string | null;
+          dedupeKey: string;
+          encryptedDeferredPayload: string;
+        }[]
+      >`
+        SELECT log.id,log.kind,log."customerId",log."branchId",log."dedupeKey",a."encryptedDeferredPayload"
+        FROM pharmacy_message_logs log JOIN pharmacy_waha_attempts a
+          ON a."organizationId"=log."organizationId" AND a."deferredLogId"=log.id
+        WHERE log."organizationId"=${organizationId} AND log.status='DEFERRED'
+          AND log.kind=ANY(${kinds}::text[]) AND log."earliestSendAt"<=${now}
+          AND NOT EXISTS (SELECT 1 FROM pharmacy_waha_attempts running
+            WHERE running."organizationId"=${organizationId} AND running."deferredLeaseUntil">now())
+        ORDER BY log."createdAt", log.id LIMIT 1 FOR UPDATE OF log SKIP LOCKED`;
+      if (!next) return null;
+      await db.$executeRaw`UPDATE pharmacy_waha_attempts
+        SET "deferredLease"=${token}::uuid,"deferredLeaseUntil"=now()+interval '45 seconds'
+        WHERE "organizationId"=${organizationId} AND "deferredLogId"=${next.id}`;
+      return next;
+    });
+    if (!row) break;
+    summary.scanned++;
+    const outcome = await sendClaimedMessage({ ...row, organizationId }, row.id, async () => {
+      const delivery = JSON.parse(decryptSecret(row.encryptedDeferredPayload)) as {
+        to: string;
+        purpose: string;
+        content: StoredContent;
+      };
+      const permitted = await withTenantDb(organizationId, async (db) => {
+        const customer = row.customerId
+          ? await db.pharmacyCustomer.findUnique({
+              where: { id: row.customerId },
+              select: {
+                active: true,
+                whatsappOptIn: true,
+                patientId: true,
+                patient: { select: { phone: true } },
+              },
+            })
+          : null;
+        if (
+          !customer?.active ||
+          !customer.whatsappOptIn ||
+          normalizeWhatsAppNumber(customer.patient.phone) !== delivery.to
+        )
+          return false;
+        if (row.kind === 'RECEIPT_LINK') return true;
+        if (
+          !hasModule(await resolveOrganizationEntitlements(organizationId, db, now), 'pharmacy-crm')
+        )
+          return false;
+        const consent = await db.patientConsent.findFirst({
+          where: {
+            organizationId,
+            patientId: customer.patientId,
+            purpose: 'REMINDERS',
+            channel: 'WHATSAPP',
+          },
+          orderBy: { version: 'desc' },
+        });
+        return !!consent?.granted && !consent.revokedAt && consent.recordedAt <= now;
+      });
+      if (!permitted) throw new WhatsAppProviderError('WAHA_POLICY');
+      const content =
+        'bytes' in delivery.content
+          ? { ...delivery.content, bytes: Buffer.from(delivery.content.bytes, 'base64') }
+          : delivery.content;
+      return guardedWahaSend(organizationId, delivery.to, delivery.purpose, content, now, {
+        logId: row.id,
+        token,
+      });
+    });
+    if (outcome === 'DEFERRED') {
+      summary.held++;
+      // Further candidates may be subject to the same business-wide limit.
+      break;
+    }
+    await withTenantDb(organizationId, async (db) => {
+      const cleared = await db.$executeRaw`DELETE FROM pharmacy_waha_attempts
+        WHERE "organizationId"=${organizationId} AND "deferredLogId"=${row.id}
+          AND "deferredLease"=${token}::uuid`;
+      if (cleared)
+        await db.pharmacyMessageLog.updateMany({
+          where: { id: row.id, status: { not: 'DEFERRED' } },
+          data: { earliestSendAt: null },
+        });
+    });
+    if (outcome === 'SENT') summary.sent++;
+    else if (outcome === 'UNKNOWN') summary.unknown++;
+    else summary.failed++;
+  }
+  return summary;
+}
+
+export async function runDeferredSenderJob(kinds: DeferredKind[], limit: number) {
+  if (readWhatsAppConfig().provider !== 'waha') return null;
+  return runSenderJob(limit, ({ limit: batch, config }) =>
+    config?.organizationId
+      ? drainWahaDeferred(config.organizationId, kinds, batch)
+      : Promise.resolve({ scanned: 0, sent: 0, held: 0, unknown: 0, failed: 0 })
+  );
+}

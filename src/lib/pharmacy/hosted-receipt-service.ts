@@ -39,7 +39,8 @@ export type HostedReceiptScope = { organizationId: string; branchId: string };
  * DUPLICATE: a receipt for this sale was already requested today.
  */
 export type HostedReceiptSendOutcome = 'QUEUED' | 'DUPLICATE';
-export type HostedReceiptDelivery = 'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED' | 'SKIPPED';
+export type HostedReceiptDelivery =
+  'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED' | 'SKIPPED' | 'DEFERRED';
 
 /** Run delivery after the owning tenant transaction ends (immediately outside one). */
 function deferUntilCommitted(work: () => Promise<unknown>): void {

@@ -278,9 +278,10 @@ async function deliverRefillReminder(
     )
       return null;
     // A stored zone Intl refuses reads as UTC rather than failing the run.
-    if (
-      isUtilityReminderQuietHour(reminderLocalHour(now, workspaceTimezone(organization.timezone)))
-    )
+    const quiet = isUtilityReminderQuietHour(
+      reminderLocalHour(now, workspaceTimezone(organization.timezone))
+    );
+    if (quiet && (!whatsappBound || config.provider !== 'waha'))
       return { kind: 'quiet-hours' as const };
     await lockPatientConsent(db, item.organizationId, item.patientId);
     const [customer, consent] = await Promise.all([
@@ -315,7 +316,9 @@ async function deliverRefillReminder(
       consent.recordedAt > now
     )
       // No WhatsApp sender or consent: SMS only with the customer's own SMS consent.
-      return { kind: 'sms' as const, customerId: customer.id };
+      return quiet
+        ? { kind: 'quiet-hours' as const }
+        : { kind: 'sms' as const, customerId: customer.id };
     const prior = await db.pharmacyMessageLog.count({
       where: {
         organizationId: item.organizationId,
@@ -398,7 +401,8 @@ async function deliverRefillReminder(
       })
   );
   if (outcome === 'SENT') result.sent += 1;
-  else if (outcome === 'PREPARED' && provider.name === 'waha') result.held = (result.held ?? 0) + 1;
+  else if (outcome === 'DEFERRED' || (outcome === 'PREPARED' && provider.name === 'waha'))
+    result.held = (result.held ?? 0) + 1;
   else if (outcome === 'PREPARED') result.prepared += 1;
   else if (outcome === 'UNKNOWN') result.unknown += 1;
   else if (outcome === 'FAILED') result.failed += 1;

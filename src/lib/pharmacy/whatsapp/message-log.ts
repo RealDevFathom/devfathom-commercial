@@ -3,6 +3,7 @@ import 'server-only';
 import { lockCustomerConsent } from '@/lib/pharmacy/consent-writer';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 
+import { WahaDeferredClaimLost, WahaHold } from './waha-hold';
 import { SmsProviderError } from '../sms/provider';
 import { WhatsAppProviderError, type WhatsAppSendResult } from './provider';
 
@@ -145,7 +146,7 @@ export async function updateMessageLog(
 export async function sendAndLog(
   entry: MessageLogEntry,
   send: () => Promise<WhatsAppSendResult>
-): Promise<'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED' | 'DUPLICATE'> {
+): Promise<'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED' | 'DUPLICATE' | 'DEFERRED'> {
   const logId = await claimMessageLog({ ...entry, direction: 'OUTBOUND', status: 'PENDING' });
   if (!logId) return 'DUPLICATE';
   return sendClaimedMessage(entry, logId, send);
@@ -156,7 +157,7 @@ export async function sendClaimedMessage(
   entry: MessageLogEntry,
   logId: string,
   send: () => Promise<WhatsAppSendResult>
-): Promise<'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED'> {
+): Promise<'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED' | 'DEFERRED'> {
   // SMS utility sends recheck the customer's SMS reminder consent under the
   // same patient-then-customer lock STOP takes, so a STOP that commits after
   // the claim still wins. STOP acknowledgements must still send.
@@ -190,7 +191,7 @@ export async function sendClaimedMessage(
         });
         return 'PREPARED';
       }
-      return sendAndRecord(db, logId, send);
+      return sendAndRecord(db, logId, send, entry.organizationId);
     });
   }
 
@@ -217,7 +218,7 @@ export async function sendClaimedMessage(
         });
         return 'PREPARED';
       }
-      return sendAndRecord(db, logId, send);
+      return sendAndRecord(db, logId, send, entry.organizationId);
     });
   }
 
@@ -228,16 +229,24 @@ async function sendAndRecord(
   db: ScopedDb | null,
   logId: string,
   send: () => Promise<WhatsAppSendResult>,
-  organizationId?: string
-): Promise<'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED'> {
+  organizationId: string
+): Promise<'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED' | 'DEFERRED'> {
   const update = (data: Parameters<typeof updateMessageLog>[2]) =>
     db
       ? db.pharmacyMessageLog.update({ where: { id: logId }, data }).then(() => undefined)
-      : updateMessageLog(organizationId!, logId, data);
+      : updateMessageLog(organizationId, logId, data);
   let result: WhatsAppSendResult;
   try {
     result = await send();
   } catch (error) {
+    if (error instanceof WahaDeferredClaimLost) return 'DEFERRED';
+    if (error instanceof WahaHold) {
+      const { saveWahaHold } = await import('./waha-deferred');
+      if (db) await saveWahaHold(db, organizationId, logId, error);
+      else
+        await withTenantDb(organizationId, (tx) => saveWahaHold(tx, organizationId, logId, error));
+      return 'DEFERRED';
+    }
     if (error instanceof WhatsAppProviderError && error.reason === 'WAHA_POLICY') {
       await update({ status: 'IGNORED', error: 'WAHA_POLICY' });
       return 'PREPARED';

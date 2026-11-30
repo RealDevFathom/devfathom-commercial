@@ -135,7 +135,7 @@ export async function sendUtilitySmsFallback(
   });
   if (!claim) return null;
   if (!claim.logId) return 'DUPLICATE';
-  return sendClaimedMessage(
+  const outcome = await sendClaimedMessage(
     {
       organizationId: request.organizationId,
       channel: 'SMS',
@@ -152,6 +152,7 @@ export async function sendUtilitySmsFallback(
     claim.logId,
     () => provider.send({ to: claim.to, body: claim.body })
   );
+  return outcome === 'DEFERRED' ? null : outcome;
 }
 
 export function tallySms(

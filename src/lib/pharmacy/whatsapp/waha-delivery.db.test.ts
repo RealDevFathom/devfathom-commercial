@@ -6,11 +6,20 @@ import { beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
 import { POST } from '@/app/api/pharmacy/whatsapp/webhook/route';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { decryptSecret } from '@/lib/secret-crypto';
+import { claimMessageLog, sendClaimedMessage, type MessageLogEntry } from './message-log';
+import { drainWahaDeferred } from './waha-deferred';
 import { guardedWahaSend } from './waha-policy';
 import { prepareWahaSession, readWahaSession } from './waha-session';
 import { wahaMessageId } from './waha-client';
 import { portalCodeSender } from '../customer-portal';
 import { createWhatsAppProvider, readWhatsAppConfig, bindWhatsAppTenant } from './provider';
+
+vi.mock('@/lib/entitlements', async (original) => ({
+  ...(await original<typeof import('@/lib/entitlements')>()),
+  resolveOrganizationEntitlements: async () => ({
+    enabledModules: ['pharmacy-core', 'pharmacy-crm'],
+  }),
+}));
 
 const phone = '12025550101';
 const hiddenContact = '12345678@lid';
@@ -226,6 +235,111 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
     } finally {
       hiddenResolved = false;
     }
+  });
+
+  async function timedQueue(dayCap = 50) {
+    const { org, customer } = await fixture();
+    await withTenantDb(org, async (db) => {
+      await db.organization.update({ where: { id: org }, data: { timezone: 'UTC' } });
+      const { patientId } = await db.pharmacyCustomer.findUniqueOrThrow({
+        where: { id: customer },
+      });
+      await db.patientConsent.create({
+        data: {
+          organizationId: org,
+          patientId,
+          granted: true,
+          version: 1,
+          purpose: 'REMINDERS',
+          channel: 'WHATSAPP',
+          recordedByUserId: 'synthetic',
+          recordedAt: new Date('2026-11-20'),
+        },
+      });
+      await db.pharmacyMessageLog.create({
+        data: {
+          organizationId: org,
+          customerId: customer,
+          direction: 'INBOUND',
+          kind: 'OPT_IN',
+          status: 'RECEIVED',
+          dedupeKey: randomUUID(),
+        },
+      });
+      await db.$executeRaw`UPDATE pharmacy_waha_sessions SET "perDay"=${dayCap} WHERE "organizationId"=${org}`;
+    });
+    return {
+      org,
+      async claim(kind: 'REFILL_REMINDER' | 'BACK_IN_STOCK', now: Date) {
+        const entry: MessageLogEntry = {
+          organizationId: org,
+          customerId: customer,
+          kind,
+          dedupeKey: randomUUID(),
+        };
+        const id = (await claimMessageLog({ ...entry, status: 'PENDING', direction: 'OUTBOUND' }))!;
+        const purpose = kind === 'REFILL_REMINDER' ? 'refillReminder' : 'backInStock';
+        const result = await sendClaimedMessage(entry, id, () =>
+          guardedWahaSend(org, phone, purpose, { text: 'Synthetic notice' }, now)
+        );
+        return { id, result };
+      },
+      log(id: string) {
+        return withTenantDb(org, (db) =>
+          db.pharmacyMessageLog.findUniqueOrThrow({ where: { id } })
+        );
+      },
+    };
+  }
+
+  it('sends fifty claimed refill reminders in order at one per minute', async () => {
+    const queue = await timedQueue();
+    const now = new Date('2026-11-30T09:00:00Z');
+    const before = attempts;
+    const held: string[] = [];
+    expect((await queue.claim('REFILL_REMINDER', now)).result).toBe('SENT');
+    for (let i = 0; i < 49; i++) {
+      const item = await queue.claim('REFILL_REMINDER', now);
+      expect(item.result).toBe('DEFERRED');
+      held.push(item.id);
+    }
+    expect((await queue.log(held[0])).error).toBe('WAHA_MINUTE_CAP');
+    for (const [index, id] of held.entries()) {
+      const time = new Date(+now + (index + 1) * 60_000);
+      expect((await drainWahaDeferred(queue.org, ['REFILL_REMINDER'], 1, time)).sent).toBe(1);
+      expect((await queue.log(id)).status).toBe('SENT');
+    }
+    expect(attempts - before).toBe(50);
+  }, 45_000);
+
+  it('holds restock until 09:00 and sends daily overflow the next day', async () => {
+    const queue = await timedQueue(1);
+    const queued = await queue.claim('BACK_IN_STOCK', new Date('2026-11-30T08:30:00Z'));
+    expect(queued.result).toBe('DEFERRED');
+    expect(await queue.log(queued.id)).toMatchObject({
+      status: 'DEFERRED',
+      error: 'WAHA_QUIET_HOURS',
+      earliestSendAt: new Date('2026-11-30T09:00:00Z'),
+    });
+    expect(
+      (await drainWahaDeferred(queue.org, ['BACK_IN_STOCK'], 10, new Date('2026-11-30T08:59:00Z')))
+        .sent
+    ).toBe(0);
+    expect(
+      (await drainWahaDeferred(queue.org, ['BACK_IN_STOCK'], 10, new Date('2026-11-30T09:00:00Z')))
+        .sent
+    ).toBe(1);
+    const overflow = await queue.claim('BACK_IN_STOCK', new Date('2026-11-30T09:03:00Z'));
+    expect(overflow.result).toBe('DEFERRED');
+    expect(await queue.log(overflow.id)).toMatchObject({
+      status: 'DEFERRED',
+      error: 'WAHA_DAILY_CAP',
+      earliestSendAt: new Date('2026-12-01T09:00:00Z'),
+    });
+    expect(
+      (await drainWahaDeferred(queue.org, ['BACK_IN_STOCK'], 10, new Date('2026-12-01T09:00:00Z')))
+        .sent
+    ).toBe(1);
   });
 
   it('verifies the signed business before dispatch, persists STOP once, and preserves distinct ordered acknowledgements', async () => {

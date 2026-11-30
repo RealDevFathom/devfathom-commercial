@@ -403,8 +403,8 @@ export async function processDueWhatsAppKhataReminders(
           return null;
         // UTC for a stored zone Intl refuses ("PKT", "UTC+5"), as the other readers do.
         const timeZone = workspaceTimezone(organization.timezone);
-        if (isUtilityReminderQuietHour(reminderLocalHour(now, timeZone)))
-          return { kind: 'quiet-hours' };
+        const quiet = isUtilityReminderQuietHour(reminderLocalHour(now, timeZone));
+        if (quiet && config.provider !== 'waha') return { kind: 'quiet-hours' };
         // The weekly period follows this workspace's calendar, known only here.
         ({ dedupeKey, dueDate } = planKhataReminder(
           {
@@ -487,7 +487,9 @@ export async function processDueWhatsAppKhataReminders(
           consent.revokedAt ||
           consent.recordedAt > now
         )
-          return { kind: 'sms', customerId: customer.id, ...details };
+          return quiet
+            ? { kind: 'quiet-hours' }
+            : { kind: 'sms', customerId: customer.id, ...details };
         const language = customer.preferredLanguage;
         if (language !== 'en' && language !== 'ur')
           return { kind: 'configuration', configurationError: 'KHATA_LANGUAGE_UNSUPPORTED' };
@@ -633,7 +635,7 @@ export async function processDueWhatsAppKhataReminders(
         })
     );
     if (outcome === 'SENT') result.sent += 1;
-    else if (outcome === 'PREPARED' && provider.name === 'waha')
+    else if (outcome === 'DEFERRED' || (outcome === 'PREPARED' && provider.name === 'waha'))
       result.held = (result.held ?? 0) + 1;
     else if (outcome === 'PREPARED') result.prepared += 1;
     else if (outcome === 'UNKNOWN') result.unknown += 1;
