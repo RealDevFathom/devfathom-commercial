@@ -27,6 +27,7 @@ import {
   PharmacyPortalError,
   type PortalRequestKind,
 } from '@/lib/pharmacy/customer-portal';
+import { clinicalBranchAssignmentDenial } from '@/lib/pharmacy/clinical-branch-access';
 import { actorManagesBranchDrawers } from '@/lib/pharmacy/counter-capability';
 import { FamilyKhataError } from '@/lib/pharmacy/family-khata';
 import { BranchOperationDeniedError } from '@/lib/pharmacy/regulatory';
@@ -157,6 +158,17 @@ async function staffScopeFor(ctx: TRPCContext, branch: string): Promise<LedgerSc
     return scope;
   }
   throw outsideScope();
+}
+
+async function hasClinicalAdmission(ctx: TRPCContext, scope: LedgerScope) {
+  return (
+    (await clinicalBranchAssignmentDenial(
+      ctx.db,
+      ctx.session!.user,
+      scope.organizationId,
+      scope.branchId
+    )) === null
+  );
 }
 
 /**
@@ -505,6 +517,7 @@ export const pharmacyOrderingRouter = router({
       if (!pharmacist && !counter && !orders) throw new TRPCError({ code: 'FORBIDDEN' });
       const requests = await ctx.db.$transaction(async (tx) => {
         const scope = await staffScopeFor(ctx, input.branchId);
+        if (!(await hasClinicalAdmission(ctx, scope))) throw outsideScope();
         await bindBranch(txDb(tx), scope.branchId);
         return listPortalQueue(txDb(tx), scope);
       });
@@ -532,8 +545,16 @@ export const pharmacyOrderingRouter = router({
       try {
         return await ctx.db.$transaction(async (tx) => {
           const scope = await staffScopeFor(ctx, input.branchId);
+          const admitted = await hasClinicalAdmission(ctx, scope);
+          if (!admitted && (input.decision === 'VERIFY' || !allowed.includes('KHATA_PAYMENT')))
+            throw outsideScope();
           await bindBranch(txDb(tx), scope.branchId);
-          return decidePortalRequest(txDb(tx), scope, input, allowed);
+          return decidePortalRequest(
+            txDb(tx),
+            scope,
+            input,
+            admitted ? allowed : ['KHATA_PAYMENT']
+          );
         });
       } catch (error) {
         fail(error);
@@ -608,6 +629,7 @@ export const pharmacyOrderingRouter = router({
     .query(async ({ ctx, input }) => {
       try {
         const scope = await staffScopeFor(ctx, input.branchId);
+        if (!(await hasClinicalAdmission(ctx, scope))) throw outsideScope();
         // Prescription details are clinical: only a dispenser may read them here.
         if (!(await holds(ctx, 'pharmacy:dispense')))
           throw new TRPCError({ code: 'FORBIDDEN', message: 'PHARMACIST_APPROVAL_REQUIRED' });

@@ -66,7 +66,9 @@ beforeEach(() => {
     user: { findUnique: vi.fn() },
     pharmacyBranch: { findMany: vi.fn().mockResolvedValue([{ id: BRANCH }]) },
     // DEV-845: this staff member is assigned to the branch.
-    pharmacyBranchAssignment: { findFirst: vi.fn().mockResolvedValue({ id: 'assignment-1' }) },
+    pharmacyBranchAssignment: {
+      findFirst: vi.fn().mockResolvedValue({ id: 'assignment-1', branchId: BRANCH }),
+    },
     $transaction: vi.fn(async (callback: (tx: unknown) => unknown) => callback(db)),
     $queryRaw: vi.fn().mockResolvedValue([]),
   };

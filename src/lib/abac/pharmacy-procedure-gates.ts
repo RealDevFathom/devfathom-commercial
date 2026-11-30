@@ -1298,7 +1298,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['take-payment/see-customerapp-request-queue'],
   },
   'pharmacyOrdering.portalDecide': {
-    gate: 'protectedProcedure + holds(): pharmacy:dispense decides REFILL/RX_ORDER, pharmacy:counter decides KHATA_PAYMENT (OR); branch assignment',
+    gate: 'protectedProcedure + holds(): pharmacy:dispense decides REFILL/RX_ORDER, pharmacy:counter decides KHATA_PAYMENT (OR); branch assignment; clinical reads and prescription decisions require clinical admission (full, clinical-only administrator, or System Owner)',
     lines: [
       'dispense-prescriptions/see-online-customer-requests',
       'take-payment/see-customerapp-request-queue',
@@ -1309,7 +1309,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['customer-orders/work-customer-order-queue'],
   },
   'pharmacyOrdering.portalQueue': {
-    gate: 'protectedProcedure + pharmacy:dispense OR pharmacy:counter OR pharmacy:orders; branch assignment',
+    gate: 'protectedProcedure + pharmacy:dispense OR pharmacy:counter OR pharmacy:orders; branch assignment; clinical reads and prescription decisions require clinical admission (full, clinical-only administrator, or System Owner)',
     lines: [
       'take-payment/see-customerapp-request-queue',
       'customer-orders/place-orders-customer-see',
@@ -1353,7 +1353,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['customer-orders/run-refill-cycles'],
   },
   'pharmacyOrdering.subscriptionCyclePrescriptions': {
-    gate: "capabilityProcedure('pharmacy:orders') AND holds('pharmacy:dispense'); branch assignment",
+    gate: "capabilityProcedure('pharmacy:orders') AND holds('pharmacy:dispense'); branch assignment; clinical reads and prescription decisions require clinical admission (full, clinical-only administrator, or System Owner)",
     lines: [
       'customer-orders/dispense-see-refill-prescriptions',
       'dispense-prescriptions/handle-customer-orders-see',
