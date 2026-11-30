@@ -312,6 +312,32 @@ describeIfDatabase('DEV-961 approvals in each mode of the authenticator setting'
     }
   );
 
+  it('DEV-1059: an unenrolled manager is refused without a strike, then can reopen with a fresh code', async () => {
+    const { authenticateDayReopenPin } = await import('@/lib/pharmacy/day-reopen-authorization');
+    await setRequired(true);
+    await unlock(MANAGER);
+    await tenant((db) => db.approvalAuthenticator.deleteMany({ where: { userId: MANAGER } }));
+
+    const input = { organizationId: ORG, actorId: MANAGER };
+    const now = nextStep();
+    await expect(
+      authenticateDayReopenPin({ ...input, pin: codeAt(secret, now) }, now)
+    ).resolves.toEqual({
+      blocked: 'Set up your approval code first',
+    });
+    expect(await credential(MANAGER)).toMatchObject({ failedAttempts: 0, lockedUntil: null });
+
+    await enrol(MANAGER);
+    const enrolledAt = nextStep();
+    await expect(
+      authenticateDayReopenPin({ ...input, pin: codeAt(secret, enrolledAt) }, enrolledAt)
+    ).resolves.toEqual({ verified: true });
+    await setRequired(false);
+    await expect(
+      authenticateDayReopenPin({ ...input, pin: MANAGER_PIN }, nextStep())
+    ).resolves.toEqual({ verified: true });
+  });
+
   it('writes one uniform audit row per accepted approval, naming the method', async () => {
     // Exercise both approval methods even when this audit test is run on its own.
     const before = (await approvalRows()).length;

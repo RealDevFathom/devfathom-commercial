@@ -12,6 +12,9 @@ const mocks = vi.hoisted(() => ({
   reversalAccess: vi.fn(),
 }));
 
+vi.mock('@/lib/trpc', () => ({
+  trpc: { approvalAuthenticator: { mode: { useQuery: () => ({ data: { required: false } }) } } },
+}));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: mocks.resolveTenantActor }));
 vi.mock('@/server/trpc', () => ({ createTRPCContext: mocks.createTRPCContext }));
 vi.mock('@/server/routers/pharmacy-ap-invoices', () => ({
