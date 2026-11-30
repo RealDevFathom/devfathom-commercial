@@ -1,3 +1,5 @@
+import { approvalSecretKindFor } from '@/lib/approval-authenticator';
+import { OWN_APPROVAL_INPUT } from '@/lib/approval-secret-input';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { browserUuid } from '@/lib/browser-uuid';
 import type { Metadata } from 'next';
@@ -304,6 +306,7 @@ export default async function PharmacyInventoryPage({
     signals,
     writeOffWitnesses,
     temperatureLogs,
+    approvalKind,
   ] = await Promise.all([
     ctx.db.pharmacyStockLocation.findMany({
       where: { organizationId, active: true },
@@ -401,7 +404,10 @@ export default async function PharmacyInventoryPage({
       take: 20,
       include: { location: { select: { name: true } } },
     }),
+    approvalSecretKindFor(ctx.db, organizationId),
   ]);
+  const approval = OWN_APPROVAL_INPUT[approvalKind];
+  const approvalName = approvalKind === 'CODE' ? approval.secret : 'PIN';
   const branchNames = new Map(branches.map((item) => [item.id, item.name]));
   const locations = organizationLocations.filter((item) => item.branchId === branch.id);
   const destinationLocations = organizationLocations.filter((item) => item.branchId !== branch.id);
@@ -1093,14 +1099,14 @@ export default async function PharmacyInventoryPage({
                     ) : null}
                     {count.status === 'AWAITING_COAUTH' && count.createdById === viewerId ? (
                       <label className="text-sm">
-                        Your PIN, if you work alone
+                        Your {approvalName}, if you work alone
                         <Input
                           autoComplete="off"
                           className="mt-1 w-32"
                           inputMode="numeric"
-                          maxLength={8}
+                          maxLength={approval.maxLength}
                           name="soloPin"
-                          pattern="[0-9]{4,8}"
+                          pattern={approval.pattern}
                           type="password"
                         />
                       </label>
@@ -1260,21 +1266,24 @@ export default async function PharmacyInventoryPage({
               </StudioSelect>
             </label>
             <label className="text-sm">
-              Witness PIN
+              Witness {approvalName}
               <Input
                 autoComplete="off"
                 className="mt-1"
                 inputMode="numeric"
-                maxLength={8}
+                maxLength={approval.maxLength}
                 name="witnessPin"
-                pattern="[0-9]{4,8}"
+                pattern={approval.pattern}
                 required
                 type="password"
               />
               <span className="mt-1 block text-xs text-text-muted">
                 {writeOffWitnesses.soloSelfWitness
-                  ? 'Nobody else is assigned to this branch. Confirm with your own PIN; the self-witness is audited.'
-                  : 'The witness enters their own PIN here. Only colleagues assigned to this branch with a PIN can witness.'}
+                  ? `Nobody else is assigned to this branch. Confirm with your own ${approvalName}; the self-witness is audited.`
+                  : `The witness enters their own ${approvalName} here. Only colleagues assigned to this branch can witness.`}
+                {approvalKind === 'CODE'
+                  ? ' Use the current 6-digit code from the authenticator app.'
+                  : null}
               </span>
             </label>
             <label className="text-sm">

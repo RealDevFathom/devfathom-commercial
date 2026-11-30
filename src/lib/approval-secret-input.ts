@@ -16,6 +16,8 @@ export const OWN_APPROVAL_INPUT = {
   },
 } as const;
 
+export type OwnApprovalKind = keyof typeof OWN_APPROVAL_INPUT;
+
 export const APPROVAL_CODE_SETUP_FIRST = 'Set up your approval code first';
 
 export function acceptsApprovalInput(value: string, pattern: string): boolean {

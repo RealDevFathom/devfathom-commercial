@@ -99,6 +99,9 @@ function makeContext() {
     entitlements: {},
     requestMeta: { ip: '203.0.113.7' },
     db: {
+      organization: {
+        findFirst: vi.fn().mockResolvedValue({ requireApprovalAuthenticator: false }),
+      },
       pharmacyBranch: { findMany: vi.fn().mockResolvedValue([branch]) },
       pharmacyStockLocation: { findMany: vi.fn().mockResolvedValue([location]) },
       pharmacyInventoryLot: { findMany: lots },
@@ -612,6 +615,23 @@ describe('Quarantine resolution forms', () => {
     ).toHaveValue('user');
     expect(within(form).getByText(/Confirm with your own PIN/)).toBeInTheDocument();
   });
+
+  it.each([true, false])(
+    'requires an authenticator code for a write-off witness (solo: %s)',
+    async (soloSelfWitness) => {
+      ctx.db.organization.findFirst.mockResolvedValueOnce({ requireApprovalAuthenticator: true });
+      mocks.witnessOptions.mockResolvedValueOnce({
+        soloSelfWitness,
+        witnesses: soloSelfWitness ? [] : [{ id: 'witness', name: 'Witness', title: 'Pharmacist' }],
+      });
+      await show();
+      const form = screen.getByRole('button', { name: 'Record write-off' }).closest('form')!;
+      const field = within(form).getByLabelText(/Witness authenticator code/i);
+      expect(field).toHaveAttribute('pattern', '[0-9]{6}');
+      expect(field).toHaveAttribute('maxlength', '6');
+      expect(within(form).getByText(/6-digit code/)).toBeInTheDocument();
+    }
+  );
 
   it('explains who can witness when nobody eligible is assigned (DEV-628)', async () => {
     await show();
