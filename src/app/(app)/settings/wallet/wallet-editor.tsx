@@ -1,4 +1,5 @@
 'use client';
+import { WALLET_ATTRIBUTION } from '@/lib/wallet/attribution';
 import Image from 'next/image';
 import { useState, type FormEvent } from 'react';
 import { PageHeader } from '@/components/ui/page-header';
@@ -214,6 +215,7 @@ export function WalletEditor({ design, mode, branches, onSave, onPoster }: Props
                 className="size-20 rounded-sm"
               />
             </div>
+            <small>{WALLET_ATTRIBUTION}</small>
           </section>
           <p className="mt-4 text-sm text-text-muted">
             {mode === 'TEST'
@@ -264,6 +266,7 @@ export function WalletEditor({ design, mode, branches, onSave, onPoster }: Props
                 label={poster.branch.name + ' enrollment QR'}
                 className="mx-auto size-48 max-w-full"
               />
+              <small>{WALLET_ATTRIBUTION}</small>
             </section>
             <Button className="mt-4" variant="outline" onClick={() => void printPoster()}>
               Print poster

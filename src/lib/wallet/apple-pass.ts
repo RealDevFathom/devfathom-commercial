@@ -1,3 +1,4 @@
+import { WALLET_ATTRIBUTION } from './attribution';
 import { createHash, createSign, randomBytes, X509Certificate } from 'node:crypto';
 
 import { normalizeLoyaltyCardCode } from '@/lib/pharmacy/loyalty-card-code';
@@ -41,7 +42,10 @@ export type ApplePassJson = {
   webServiceURL: string;
   backgroundColor?: string;
   foregroundColor?: string;
-  storeCard: { primaryFields: { key: 'balance'; label: string; value: number }[] };
+  storeCard: {
+    auxiliaryFields: { key: string; value: string }[];
+    primaryFields: { key: 'balance'; label: string; value: number }[];
+  };
   barcodes: {
     format: 'PKBarcodeFormatQR';
     message: string;
@@ -99,7 +103,10 @@ export function buildApplePassJson(input: {
     webServiceURL: service.toString().replace(/\/$/, ''),
     ...(color(input.backgroundColor) ? { backgroundColor: color(input.backgroundColor) } : {}),
     ...(color(input.foregroundColor) ? { foregroundColor: color(input.foregroundColor) } : {}),
-    storeCard: { primaryFields: [{ key: 'balance', label: 'Points', value: input.balance }] },
+    storeCard: {
+      auxiliaryFields: [{ key: 'attribution', value: WALLET_ATTRIBUTION }],
+      primaryFields: [{ key: 'balance', label: 'Points', value: input.balance }],
+    },
     barcodes: [
       {
         format: 'PKBarcodeFormatQR',

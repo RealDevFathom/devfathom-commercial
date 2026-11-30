@@ -1,3 +1,4 @@
+import { WALLET_ATTRIBUTION } from './attribution';
 import 'server-only';
 
 import { normalizeLoyaltyCardCode } from '@/lib/pharmacy/loyalty-card-code';
@@ -229,6 +230,7 @@ export type GoogleWalletTenantBrand = {
 
 export type GoogleLoyaltyClass = {
   id: string;
+  textModulesData: { id: string; body: string }[];
   issuerName: string;
   programName: string;
   reviewStatus: 'UNDER_REVIEW';
@@ -343,6 +345,7 @@ export function buildLoyaltyClass(input: {
 
   const loyaltyClass: GoogleLoyaltyClass = {
     id,
+    textModulesData: [{ id: 'attribution', body: WALLET_ATTRIBUTION }],
     issuerName,
     programName,
     // Google requires a class to be submitted for review before it can be used.
@@ -641,6 +644,9 @@ export function createGoogleWalletClient(options: GoogleWalletClientOptions): Go
       if (input.refreshBrand) {
         const current = (await existing.json()) as Partial<GoogleLoyaltyClass>;
         if (
+          !current.textModulesData?.some(
+            (row) => row.id === 'attribution' && row.body === WALLET_ATTRIBUTION
+          ) ||
           current.programName !== loyaltyClass.programName ||
           current.hexBackgroundColor !== loyaltyClass.hexBackgroundColor ||
           current.programLogo?.sourceUri.uri !== loyaltyClass.programLogo?.sourceUri.uri
@@ -650,6 +656,7 @@ export function createGoogleWalletClient(options: GoogleWalletClientOptions): Go
             {
               method: 'PATCH',
               body: JSON.stringify({
+                textModulesData: loyaltyClass.textModulesData,
                 programName: loyaltyClass.programName,
                 hexBackgroundColor: loyaltyClass.hexBackgroundColor,
                 programLogo: loyaltyClass.programLogo,

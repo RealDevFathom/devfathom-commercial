@@ -226,6 +226,7 @@ describe('branded tenant class', () => {
     expect(built).toEqual({
       id: `${ISSUER_ID}.${CLASS_SUFFIX}`,
       issuerName: 'DevFathom',
+      textModulesData: [{ id: 'attribution', body: 'Powered by DevFathom' }],
       programName: 'Chai House Rewards',
       reviewStatus: 'UNDER_REVIEW',
       programLogo: {

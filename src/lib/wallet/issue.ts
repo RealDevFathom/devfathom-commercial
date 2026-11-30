@@ -1,3 +1,4 @@
+import { WALLET_ATTRIBUTION } from './attribution';
 import 'server-only';
 
 import { createHmac } from 'node:crypto';
@@ -156,6 +157,7 @@ export async function buildWalletFiles({
   } else if (runtime.mode === 'TEST') {
     files.google = {
       ...object,
+      textModulesData: [{ id: 'attribution', body: WALLET_ATTRIBUTION }],
       id: 'test-issuer.' + google.serialNumber,
       classId: 'test-issuer.' + design.googleClassSuffix,
       loyaltyPoints: { ...object.loyaltyPoints, label: 'Points (TEST)' },

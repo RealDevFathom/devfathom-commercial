@@ -47,6 +47,17 @@ it('keeps personal fields out of TEST JSON, signed Google objects, balance patch
       origin: 'https://wallet.example.test',
     })
   ).files;
+  expect(test.apple).toHaveProperty('storeCard.auxiliaryFields.0.value', 'Powered by DevFathom');
+  expect(test.google).toHaveProperty('textModulesData.0.body', 'Powered by DevFathom');
+  expect(
+    cardDesignInput.safeParse({
+      enabled: true,
+      programDisplayName: 'Shop',
+      backgroundColor: '#000000',
+      foregroundColor: '#ffffff',
+      attribution: 'Remove',
+    }).success
+  ).toBe(false);
   expect(test.apple).toHaveProperty('barcodes.0.message', card.alias);
   expect(test.google).toHaveProperty('loyaltyPoints.balance.int', -2);
   const google = testGoogle();
