@@ -226,64 +226,82 @@ export function DailyChart({ points, money }: { points: DailyTradePoint[]; money
           </span>
         )}
       </div>
-      <div ref={chartViewport} className={styles.chartViewport}>
-        <div className={styles.plot} style={{ '--day-count': days.length } as React.CSSProperties}>
+      <div className={styles.chartBody}>
+        <div className={styles.scale} aria-label="Sales scale">
           {[1, 2, 3].map((n) => (
-            <div key={n} className={styles.gridline} style={{ insetBlockEnd: (n / 3) * 100 + '%' }}>
-              <small>{money(n * step, true)}</small>
-            </div>
+            <small key={n} style={{ insetBlockEnd: (n / 3) * 100 + '%' }}>
+              {money(n * step, true)}
+            </small>
           ))}
-          {avg != null && (
-            <div
-              className={styles.average}
-              style={{ insetBlockEnd: (avg / ceiling) * 100 + '%' }}
-            />
-          )}
-          {days.map((p, i) => {
-            const isToday = p === today,
-              label = dateLabel(p.date),
-              fullLabel = dateLabel(p.date, true);
-            const sparse = days.length > 7 && i % Math.ceil(days.length / 7) !== 0;
-            return (
-              <button
-                type="button"
-                key={p.date}
-                aria-label={
-                  fullLabel + ': sales ' + money(p.salesMinor) + ', margin ' + money(p.marginMinor)
-                }
-                onClick={() => setActive(p.date)}
-                onFocus={() => setActive(p.date)}
-                onMouseEnter={() => setActive(p.date)}
-                className={styles.barButton}
-                aria-pressed={selected === p}
-              >
-                <span
-                  className={isToday ? styles.todayBar : styles.saleBar}
-                  style={{ height: (p.salesMinor / ceiling) * 100 + '%' }}
-                >
-                  <i
-                    className={styles.margin}
-                    style={{
-                      height:
-                        Math.min(
-                          100,
-                          Math.max(0, (100 * (p.marginMinor ?? 0)) / (p.salesMinor || 1))
-                        ) + '%',
-                    }}
-                  />
-                </span>
-                <small
-                  className={
-                    (sparse ? styles.mobileHide : '') +
-                    ' ' +
-                    (days.length > 14 && i % 5 !== 0 && !isToday ? styles.desktopHide : '')
+        </div>
+        <div ref={chartViewport} className={styles.chartViewport}>
+          <div
+            className={styles.plot}
+            style={{ '--day-count': days.length } as React.CSSProperties}
+          >
+            {[1, 2, 3].map((n) => (
+              <div
+                key={n}
+                className={styles.gridline}
+                style={{ insetBlockEnd: (n / 3) * 100 + '%' }}
+              ></div>
+            ))}
+            {avg != null && (
+              <div
+                className={styles.average}
+                style={{ insetBlockEnd: (avg / ceiling) * 100 + '%' }}
+              />
+            )}
+            {days.map((p, i) => {
+              const isToday = p === today,
+                label = dateLabel(p.date),
+                fullLabel = dateLabel(p.date, true);
+              const sparse = days.length > 7 && i % Math.ceil(days.length / 7) !== 0;
+              return (
+                <button
+                  type="button"
+                  key={p.date}
+                  aria-label={
+                    fullLabel +
+                    ': sales ' +
+                    money(p.salesMinor) +
+                    ', margin ' +
+                    money(p.marginMinor)
                   }
+                  onClick={() => setActive(p.date)}
+                  onFocus={() => setActive(p.date)}
+                  onMouseEnter={() => setActive(p.date)}
+                  className={styles.barButton}
+                  aria-pressed={selected === p}
                 >
-                  {days.length <= 7 ? label : label[0] + ' ' + Number(p.date.slice(-2))}
-                </small>
-              </button>
-            );
-          })}
+                  <span
+                    className={isToday ? styles.todayBar : styles.saleBar}
+                    style={{ height: (p.salesMinor / ceiling) * 100 + '%' }}
+                  >
+                    <i
+                      className={styles.margin}
+                      style={{
+                        height:
+                          Math.min(
+                            100,
+                            Math.max(0, (100 * (p.marginMinor ?? 0)) / (p.salesMinor || 1))
+                          ) + '%',
+                      }}
+                    />
+                  </span>
+                  <small
+                    className={
+                      (sparse ? styles.mobileHide : '') +
+                      ' ' +
+                      (days.length > 14 && i % 5 !== 0 && !isToday ? styles.desktopHide : '')
+                    }
+                  >
+                    {days.length <= 7 ? label : label[0] + ' ' + Number(p.date.slice(-2))}
+                  </small>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
       {selected && (

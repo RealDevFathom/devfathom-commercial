@@ -191,7 +191,7 @@
 .strip small,
 .expiry small,
 .branchRow small,
-.gridline small,
+.scale small,
 .barButton small,
 .ring small {
   font-size: 10px;
@@ -264,7 +264,7 @@
   gap: clamp(1px, 0.25vw, 4px);
   min-height: 95px;
   margin: 2px 0 26px;
-  margin-inline-start: 49px;
+
   border-block-end: 1px solid var(--border-default);
 }
 .gridline,
@@ -274,10 +274,20 @@
   border-block-start: 1px solid var(--border-subtle);
   pointer-events: none;
 }
-.gridline small {
+.chartBody {
+  display: flex;
+  flex: 1;
+  min-inline-size: 0;
+}
+.scale {
+  position: relative;
+  flex: 0 0 49px;
+  margin-block: 2px 26px;
+}
+.scale small {
   position: absolute;
-  inset-inline-end: calc(100% + 5px);
-  transform: translateY(-50%);
+  inset-inline-end: 5px;
+  transform: translateY(50%);
   white-space: nowrap;
 }
 .average {
