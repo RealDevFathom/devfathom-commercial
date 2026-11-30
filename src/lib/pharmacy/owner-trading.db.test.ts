@@ -127,37 +127,83 @@ describe.skipIf(!url)('owner dashboard and reports on the same completed sale', 
         timeZone: 'Asia/Karachi',
       })
     );
-  it('groups posted margin and a next-day refund across local midnight without moving the sale', async () => {
-    const nextDay = new Date('2026-10-09T19:05:00Z');
+  it('assigns sales, journal margin and refunds on both sides of Karachi midnight', async () => {
+    const branchId = randomUUID();
+    const { postJournalEntry } = await import('@/lib/finance/journal');
     await scoped.withTenantDb(org, async (db) => {
-      await db.pharmacyRefund.create({
+      await db.pharmacyBranch.create({
         data: {
-          organizationId: org,
-          branchId: id,
-          saleId: org,
-          originalTenderId: org,
-          amountMinor: 125,
-          businessDate: new Date('2026-10-10'),
-          createdAt: nextDay,
-          reason: 'Synthetic',
-          actorId: 'fixture',
+          id: branchId,
+          code: 'BOUNDARY',
+          name: 'Boundary',
+          addressLine: 'Test',
+          city: 'Test',
+          provinceCode: 'PB',
         },
       });
-      const scope = dashboardPeriods([{ id, name: 'Main' }], 'Asia/Karachi', nextDay);
-      const rows = await readDailyTrade(db, org, scope, 2, at);
-      expect(rows).toMatchObject([
+      for (const [timestamp, amount] of [
+        ['2026-10-09T18:59:00Z', 100],
+        ['2026-10-09T19:30:00Z', 250],
+      ] as const) {
+        const time = new Date(timestamp);
+        const saleId = randomUUID();
+        const day = new Date(timestamp.slice(0, 10));
+        await db.$executeRaw`INSERT INTO pharmacy_sales(id,"organizationId","branchId",status,"createdByUserId","businessDate","completedAt","receiptNumber","createdAt","updatedAt") VALUES (${saleId},${org},${branchId},'COMPLETED','synthetic',${day},${time},${amount},${time},${time})`;
+        await db.$executeRaw`INSERT INTO pharmacy_sale_lines(id,"organizationId","branchId","saleId","medicineId","presentationId","packLevelId","saleUnit",quantity,"canonicalUnitsPerSaleUnit","canonicalUnits","unitPriceMinor","grossMinor","proRataCeilingMinor","unitCostMinor","discountMinor","discountKind","approvalPolicy","approvedByUserId","idempotencyKey") VALUES (${saleId},${org},${branchId},${saleId},${org},${org},${org},'PACK',2,1,2,500,${amount},500,100,0,'DISCOUNT','synthetic','synthetic',${saleId})`;
+        await db.$executeRaw`INSERT INTO pharmacy_tenders(id,"organizationId","branchId","saleId",type,"amountMinor","businessDate","actorId","deviceId","createdAt") VALUES (${saleId},${org},${branchId},${saleId},'CARD',${amount},${day},'synthetic','synthetic',${time})`;
+        await postJournalEntry(
+          db,
+          { organizationId: org, actorId: 'fixture' },
+          {
+            sourceKind: 'PHARMACY_SALE_LINE',
+            sourceId: saleId,
+            description: 'Boundary sale',
+            occurredAt: time,
+            idempotencyKey: saleId,
+            branchId,
+            lines: [
+              { accountCode: 'CASH', side: 'DEBIT', amountMinor: amount, branchId, productId: org },
+              {
+                accountCode: 'SALES_REVENUE',
+                side: 'CREDIT',
+                amountMinor: amount,
+                branchId,
+                productId: org,
+              },
+            ],
+          }
+        );
+        await db.pharmacyRefund.create({
+          data: {
+            branchId,
+            saleId,
+            originalTenderId: saleId,
+            amountMinor: amount / 10,
+            businessDate: day,
+            createdAt: time,
+            reason: 'Synthetic',
+            actorId: 'fixture',
+          },
+        });
+      }
+      const scope = dashboardPeriods(
+        [{ id: branchId, name: 'Boundary' }],
+        'Asia/Karachi',
+        new Date('2026-10-10T12:00:00Z')
+      );
+      expect(await readDailyTrade(db, org, scope, 2, at)).toMatchObject([
         {
           date: '2026-10-09',
-          salesMinor: 925,
-          marginMinor: 925,
-          refundsMinor: 0,
+          salesMinor: 100,
+          marginMinor: 100,
+          refundsMinor: 10,
           cashVarianceMinor: null,
         },
         {
           date: '2026-10-10',
-          salesMinor: 0,
-          marginMinor: null,
-          refundsMinor: 125,
+          salesMinor: 250,
+          marginMinor: 250,
+          refundsMinor: 25,
           cashVarianceMinor: null,
         },
       ]);

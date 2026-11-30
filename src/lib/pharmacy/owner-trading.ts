@@ -128,11 +128,11 @@ export async function readDailyTrade(
     sales AS (
       SELECT w.day_offset,SUM(${reportSaleLineMinor}) AS amount
       FROM windows w JOIN pharmacy_sales s ON s."organizationId"=${organizationId} AND s."branchId"=w.id
-        AND s."businessDate"=w.day AND s.status='COMPLETED'
+        AND s."completedAt">=w.start_at AND s."completedAt"<w.end_at AND s.status='COMPLETED'
       JOIN pharmacy_sale_lines l ON ${reportSaleLineJoin} GROUP BY 1
     ), margin AS (${profit}), refunds AS (
       SELECT w.day_offset,SUM(r."amountMinor") AS amount FROM windows w JOIN pharmacy_refunds r
-      ON r."organizationId"=${organizationId} AND r."branchId"=w.id AND r."businessDate"=w.day GROUP BY 1
+      ON r."organizationId"=${organizationId} AND r."branchId"=w.id AND r."createdAt">=w.start_at AND r."createdAt"<w.end_at GROUP BY 1
     ), closes AS (
       SELECT DISTINCT ON (w.day_offset,w.id) w.day_offset,w.id,c."isFinal",c."cashVarianceMinor" AS variance
       FROM windows w JOIN pharmacy_daily_closes c ON c."organizationId"=${organizationId} AND c."branchId"=w.id AND c."businessDate"=w.day
