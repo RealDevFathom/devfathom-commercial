@@ -50,7 +50,12 @@ const page = (queue: string) =>
 beforeEach(() => {
   vi.clearAllMocks();
   f.allowed.clear();
-  f.branches.mockResolvedValue({ branches: [{ id: 'local' }, { id: 'remote' }] });
+  f.branches.mockResolvedValue({
+    branches: [
+      { id: 'local', name: 'Main Street' },
+      { id: 'remote', name: 'Harbour' },
+    ],
+  });
 });
 afterEach(cleanup);
 it('shows the supplier decision with the proposed product and human-readable order lines', async () => {
@@ -88,9 +93,18 @@ it('shows the supplier decision with the proposed product and human-readable ord
 it('shows the selected register discrepancy and its decision form', async () => {
   f.allowed.add('pharmacy:safety');
   f.incidents.mockResolvedValue([
-    { id: 'i', registerEntryId: 'entry-1', expectedBalance: 10, actualBalance: 9 },
+    {
+      id: 'i',
+      registerEntryId: 'entry-1',
+      branchId: 'local',
+      entry: { serial: 42 },
+      expectedBalance: 10,
+      actualBalance: 9,
+    },
   ]);
   render(await page('register'));
+  expect(screen.getByText('Main Street · Register entry #42')).toBeVisible();
+  expect(screen.queryByText(/entry-1/)).toBeNull();
   expect(screen.getByText('Expected 10 units · Recorded 9 units')).toBeVisible();
   expect(screen.getByRole('textbox', { name: 'Decision reason' })).toBeRequired();
   expect(f.incidents).toHaveBeenCalledWith(
