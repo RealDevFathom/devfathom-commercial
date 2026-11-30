@@ -14,6 +14,8 @@ const oid = `valuation-${randomUUID()}`;
 const main = `${oid}-main`;
 const east = `${oid}-east`;
 const admin = `${oid}-admin`;
+const unassignedAdmin = `${oid}-unassigned-admin`;
+const administrators = new Set([admin, unassignedAdmin]);
 const staff = `${oid}-staff`;
 const reports = `${oid}-reports`;
 const accounts = `${oid}-accounts`;
@@ -42,7 +44,7 @@ function context(db: ScopedDb, userId: string, licensed = true) {
     session: {
       user: {
         id: userId,
-        role: userId === admin ? 'ADMIN' : 'EMPLOYEE',
+        role: administrators.has(userId) ? 'ADMIN' : 'EMPLOYEE',
         status: 'ACTIVE',
         organizationId: oid,
       },
@@ -225,6 +227,7 @@ beforeAll(async () => {
       }
       for (const [id, capabilities] of [
         [admin, ['pharmacy:inventory', 'reports:financial', 'reports:operational', 'finance:read']],
+        [unassignedAdmin, ['pharmacy:inventory', 'finance:read']],
         [staff, ['pharmacy:inventory']],
         [reports, ['reports:financial']],
         [accounts, ['finance:read']],
@@ -245,12 +248,13 @@ beforeAll(async () => {
             name: id,
             department: 'LEADERSHIP',
             title: 'Synthetic inventory role',
-            role: id === admin ? 'ADMIN' : 'EMPLOYEE',
+            role: administrators.has(id) ? 'ADMIN' : 'EMPLOYEE',
             status: 'ACTIVE',
             organizationRoleId: role.id,
           },
         });
-        await tx.pharmacyBranchAssignment.create({ data: { branchId: main, userId: id } });
+        if (id !== unassignedAdmin)
+          await tx.pharmacyBranchAssignment.create({ data: { branchId: main, userId: id } });
         if (id === admin)
           await tx.pharmacyBranchAssignment.create({ data: { branchId: east, userId: id } });
       }
@@ -466,6 +470,29 @@ suite('DEV-1044 valuation on PostgreSQL', () => {
         canSeeBusinessTotal: false,
         money: { costMinor: BigInt(2720), canOpenFinanceReport: link },
       });
+  });
+
+  it('persists one exception entry for all branches viewed by an unassigned administrator', async () => {
+    expect(await stock(unassignedAdmin, main, true)).toMatchObject({
+      businessTotal: true,
+      productCount: 6,
+      money: { costMinor: BigInt(4220) },
+    });
+    const rows = await scoped.withTenantDb(oid, (db) =>
+      db.auditLog.findMany({
+        where: { actorId: unassignedAdmin, action: inventory.ADMIN_BRANCH_EXCEPTION_ACTION },
+        select: { metadata: true },
+      })
+    );
+    expect(rows).toEqual([
+      {
+        metadata: expect.objectContaining({
+          scope: 'all-admitted-branches',
+          branchIds: [east, main].sort(),
+          unassignedBranchIds: [east, main].sort(),
+        }),
+      },
+    ]);
   });
 
   it.each([reports, accounts])(
