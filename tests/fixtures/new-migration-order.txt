@@ -73,3 +73,4 @@
 20261127010200_outflow_supplier_identity
 20261127010300_petty_cash_allowance
 20261127010400_cancel_outflow_draft
+20261127010500_immutable_bookkeeping_recorder

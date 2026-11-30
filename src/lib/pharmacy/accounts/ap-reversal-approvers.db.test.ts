@@ -1337,6 +1337,22 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
       }
     });
 
+    it('keeps the recorder immutable on a bookkeeping row', async () => {
+      const draft = await create(100, 'fixed-recorder');
+      await expect(
+        inTenant((db) =>
+          db.pharmacyBookkeepingTransaction.update({
+            where: { id: draft.id },
+            data: { createdByUserId: userId(financePayer) },
+          })
+        )
+      ).rejects.toThrow(/bookkeeping recorder is immutable/);
+      expect(
+        await inTenant((db) =>
+          db.pharmacyBookkeepingTransaction.findUniqueOrThrow({ where: { id: draft.id } })
+        )
+      ).toMatchObject({ createdByUserId: userId(financeEmployee) });
+    });
     it('requires fresh administrator approval for a foreign-currency payment even with no limit', async () => {
       await set(null);
       const draft = await api(financeEmployee).post({
