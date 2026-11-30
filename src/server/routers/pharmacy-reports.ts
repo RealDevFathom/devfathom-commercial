@@ -7,7 +7,7 @@ import {
 } from '@/lib/pharmacy/owner-watch';
 import { isLiveOrganizationOwner } from '@/lib/pharmacy/owner-data-export';
 import { canAccessPharmacyFinance } from '@/lib/pharmacy/finance-access';
-import { dashboardPeriods, readOwnerTrading } from '@/lib/pharmacy/owner-trading';
+import { dashboardPeriods, readDailyTrade, readOwnerTrading } from '@/lib/pharmacy/owner-trading';
 import { readRepeatPurchasing, validateRepeatFilters } from '@/lib/pharmacy/repeat-purchasing';
 import {
   readPharmacyMarketingReport,
@@ -1200,6 +1200,36 @@ export const pharmacyReportsRouter = router({
           group: 'attention',
         },
       ];
+    }),
+  dailyTrade: branchReports
+    .input(
+      z
+        .object({
+          days: z.number().int().min(1).max(30),
+          branchId: z.string().min(1).max(128).optional(),
+        })
+        .strict()
+    )
+    .query(async ({ ctx, input }) => {
+      await requireFinancialReports(ctx);
+      const available = await dashboardScope(ctx, ctx.reportBranches);
+      const branches = available.branches.filter((b) => !input.branchId || b.id === input.branchId);
+      if (!branches.length)
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Branch is outside your dashboard scope.',
+        });
+      const org = await ctx.db.organization.findUniqueOrThrow({
+        where: { id: available.organizationId },
+        select: { createdAt: true },
+      });
+      return readDailyTrade(
+        ctx.db,
+        available.organizationId,
+        dashboardPeriods(branches, ctx.organization?.timezone),
+        input.days,
+        org.createdAt
+      );
     }),
   ownerTrading: branchReports
     .input(

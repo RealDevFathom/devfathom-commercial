@@ -1,7 +1,12 @@
 /** Run on the local migrated pharmacy test database as the restricted runtime role. */
 import { randomUUID } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { dashboardPeriods, readOwnerTrading, type TradingSection } from './owner-trading';
+import {
+  dashboardPeriods,
+  readDailyTrade,
+  readOwnerTrading,
+  type TradingSection,
+} from './owner-trading';
 import { aggregateTenderTotals } from './manual-payments';
 import { readKhataAgingMinor, readPharmacyOwnerCommandCentre } from './reports';
 import { allocateForSale, receiveLot } from './stock-ledger';
@@ -122,6 +127,86 @@ describe.skipIf(!url)('owner dashboard and reports on the same completed sale', 
         timeZone: 'Asia/Karachi',
       })
     );
+  it('groups posted margin and a next-day refund across local midnight without moving the sale', async () => {
+    const nextDay = new Date('2026-10-09T19:05:00Z');
+    await scoped.withTenantDb(org, async (db) => {
+      await db.pharmacyRefund.create({
+        data: {
+          organizationId: org,
+          branchId: id,
+          saleId: org,
+          originalTenderId: org,
+          amountMinor: 125,
+          businessDate: new Date('2026-10-10'),
+          createdAt: nextDay,
+          reason: 'Synthetic',
+          actorId: 'fixture',
+        },
+      });
+      const scope = dashboardPeriods([{ id, name: 'Main' }], 'Asia/Karachi', nextDay);
+      const rows = await readDailyTrade(db, org, scope, 2, at);
+      expect(rows).toMatchObject([
+        {
+          date: '2026-10-09',
+          salesMinor: 925,
+          marginMinor: 925,
+          refundsMinor: 0,
+          cashVarianceMinor: null,
+        },
+        {
+          date: '2026-10-10',
+          salesMinor: 0,
+          marginMinor: null,
+          refundsMinor: 125,
+          cashVarianceMinor: null,
+        },
+      ]);
+    });
+  });
+  it('reports each admitted branch reorder count and preserves unevaluated branches as unknown', async () => {
+    await scoped.withTenantDb(org, async (db) => {
+      const other = await db.pharmacyBranch.create({
+        data: {
+          code: 'REORDER',
+          name: 'Other',
+          addressLine: 'Test',
+          city: 'Test',
+          provinceCode: 'PB',
+        },
+      });
+      await db.pharmacyStockSignal.create({
+        data: {
+          branchId: id,
+          medicineId: org,
+          kind: 'LOW_STOCK',
+          dedupKey: 'low',
+          cause: 'Low stock',
+          ownerUserId: 'fixture',
+          dueAt: at,
+          explanation: 'Synthetic',
+          dataWindowStart: at,
+          dataWindowEnd: at,
+          sourceObservedAt: at,
+          freshnessSeconds: 3600,
+          confidence: 'EXACT',
+          neededUnits: 3,
+          onHandUnits: 1,
+          inboundUnits: 0,
+          computedAt: at,
+        },
+      });
+      const result = await readPharmacyOwnerCommandCentre(
+        db,
+        { branchIds: [id, other.id], from: '2026-10-09', to: '2026-10-09' },
+        at
+      );
+      expect(result.reorderByBranch).toEqual([
+        { branchId: id, count: 1 },
+        { branchId: other.id, count: null },
+      ]);
+      expect(result.metrics.openStockSignals).toBeNull();
+    });
+  });
   it('reads the cumulative 30-, 60- and 90-day expiry chart directly from the report balances', async () => {
     const [rows, result] = await Promise.all([read('expiry'), report()]);
     expect(rows).toEqual([

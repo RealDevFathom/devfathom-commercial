@@ -82,6 +82,73 @@ function margin(
   );
 }
 
+export type DailyTradePoint = {
+  date: string;
+  salesMinor: number;
+  marginMinor: number | null;
+  refundsMinor: number;
+  cashVarianceMinor: number | null;
+  shortBranches: string[];
+  overBranches: string[];
+};
+
+/** Align each branch's business day before combining branches at the same offset. */
+export async function readDailyTrade(
+  db: ScopedDb,
+  organizationId: string,
+  periods: DashboardPeriod[],
+  days: number,
+  openedAt: Date
+) {
+  if (!Number.isInteger(days) || days < 1 || days > 30)
+    throw new RangeError('Choose up to 30 days.');
+  const windows = periods.flatMap((p) => {
+    const first = pharmacyBusinessDay(p.clock, openedAt);
+    return Array.from({ length: days }, (_, i) => {
+      const offset = i + 1 - days;
+      const date = shiftPharmacyDay(p.today, offset);
+      return { id: p.id, date, offset, ...pharmacyBusinessDayRange(date, date, p.clock) };
+    }).filter((row) => row.date >= first);
+  });
+  if (!windows.length) return [];
+  const profit = grossMarginQuery(
+    { organizationId, branchIds: periods.map((p) => p.id) },
+    {
+      from: new Date(Math.min(...windows.map((w) => +w.from))),
+      to: new Date(Math.max(...windows.map((w) => +w.to))),
+      by: 'branch',
+      dayGrouping: {
+        key: Prisma.sql`w.day_offset`,
+        join: Prisma.sql`JOIN windows w ON w.id=line."branchId" AND entry."occurredAt">=w.start_at AND entry."occurredAt"<w.end_at`,
+      },
+    }
+  );
+  return db.$queryRaw<DailyTradePoint[]>(Prisma.sql`
+    WITH windows(id,day,day_offset,start_at,end_at) AS (VALUES ${Prisma.join(windows.map((w) => Prisma.sql`(${w.id}::text,${w.date}::date,${w.offset}::int,${w.from}::timestamp,${w.to}::timestamp)`))}),
+    sales AS (
+      SELECT w.day_offset,SUM(${reportSaleLineMinor}) AS amount
+      FROM windows w JOIN pharmacy_sales s ON s."organizationId"=${organizationId} AND s."branchId"=w.id
+        AND s."businessDate"=w.day AND s.status='COMPLETED'
+      JOIN pharmacy_sale_lines l ON ${reportSaleLineJoin} GROUP BY 1
+    ), margin AS (${profit}), refunds AS (
+      SELECT w.day_offset,SUM(r."amountMinor") AS amount FROM windows w JOIN pharmacy_refunds r
+      ON r."organizationId"=${organizationId} AND r."branchId"=w.id AND r."businessDate"=w.day GROUP BY 1
+    ), closes AS (
+      SELECT DISTINCT ON (w.day_offset,w.id) w.day_offset,w.id,c."isFinal",c."cashVarianceMinor" AS variance
+      FROM windows w JOIN pharmacy_daily_closes c ON c."organizationId"=${organizationId} AND c."branchId"=w.id AND c."businessDate"=w.day
+      ORDER BY w.day_offset,w.id,c.sequence DESC
+    ), cash AS (
+      SELECT day_offset,SUM(variance) AS amount,array_agg(id ORDER BY id) FILTER (WHERE variance<0) AS short,
+        array_agg(id ORDER BY id) FILTER (WHERE variance>0) AS over FROM closes WHERE "isFinal" GROUP BY 1
+    )
+    SELECT d.date,COALESCE(sales.amount,0)::float8 AS "salesMinor", margin."grossMarginMinor" AS "marginMinor",
+      COALESCE(refunds.amount,0)::float8 AS "refundsMinor",cash.amount::float8 AS "cashVarianceMinor",
+      COALESCE(cash.short,'{}') AS "shortBranches",COALESCE(cash.over,'{}') AS "overBranches"
+    FROM (SELECT day_offset,MAX(day)::text AS date FROM windows GROUP BY day_offset) d
+    LEFT JOIN sales USING(day_offset) LEFT JOIN margin ON margin.key=d.day_offset
+    LEFT JOIN refunds USING(day_offset) LEFT JOIN cash USING(day_offset) ORDER BY d.day_offset`);
+}
+
 export async function readOwnerTrading(
   db: ScopedDb,
   organizationId: string,
