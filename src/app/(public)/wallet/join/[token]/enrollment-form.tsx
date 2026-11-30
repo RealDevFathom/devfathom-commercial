@@ -1,8 +1,10 @@
 'use client';
+import { Checkbox } from '@/components/ui/checkbox';
 
 import { useState, type FormEvent } from 'react';
 
 import type { WalletFiles } from '@/lib/wallet/issue';
+import { Input } from '@/components/ui/input';
 import { Button, buttonVariants } from '@/components/ui/button';
 
 type Step = 'email' | 'otp' | 'done';
@@ -160,7 +162,7 @@ export function EnrollmentForm({
         <label htmlFor={step} className="block text-sm font-semibold text-text-strong">
           {step === 'email' ? (phoneJoin ? 'Phone number' : 'Email address') : 'Six-digit code'}
         </label>
-        <input
+        <Input
           id={step}
           type={step === 'email' ? (phoneJoin ? 'tel' : 'email') : 'text'}
           inputMode={step === 'email' ? (phoneJoin ? 'tel' : 'email') : 'numeric'}
@@ -189,17 +191,13 @@ export function EnrollmentForm({
       {step === 'otp' && phoneJoin && (
         <>
           <label className="flex items-center gap-3">
-            <input
-              type="checkbox"
-              checked={consent}
-              onChange={(e) => setConsent(e.target.checked)}
-            />
-            I agree to join this loyalty programme.
+            <Checkbox checked={consent} onCheckedChange={setConsent} />I agree to join this loyalty
+            programme.
           </label>
           {pharmacy && (
             <label className="grid gap-2">
               Existing card code (if you already have one)
-              <input
+              <Input
                 maxLength={64}
                 value={cardCode}
                 onChange={(e) => setCardCode(e.target.value)}

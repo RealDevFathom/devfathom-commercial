@@ -1,4 +1,5 @@
 'use client';
+import { Checkbox } from '@/components/ui/checkbox';
 import { WALLET_ATTRIBUTION } from '@/lib/wallet/attribution';
 import Image from 'next/image';
 import { useState, type FormEvent } from 'react';
@@ -173,11 +174,9 @@ export function WalletEditor({ design, mode, branches, onSave, onPoster }: Props
                 ))}
               </div>
               <label className="flex min-h-11 items-center gap-3 text-sm font-medium">
-                <input
-                  className="size-5 accent-primary"
-                  type="checkbox"
+                <Checkbox
                   checked={draft.enabled}
-                  onChange={(e) => edit('enabled', e.target.checked)}
+                  onCheckedChange={(checked) => edit('enabled', checked)}
                 />
                 Enable card programme
               </label>
