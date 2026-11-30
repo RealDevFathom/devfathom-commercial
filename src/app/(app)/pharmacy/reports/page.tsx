@@ -280,6 +280,14 @@ export default async function PharmacyReportsPage({
       authenticationNotFilterable = authenticationResult.value === null;
     }
   }
+  const canOpenRegister =
+    user &&
+    isModuleGranted('pharmacy-safety', ctx.entitlements.enabledModules) &&
+    (await can(subjectFromSession(user), 'pharmacy:safety', undefined, {
+      db: ctx.db,
+      source: 'TRPC',
+      ip: ctx.requestMeta.ip,
+    }));
   const demandScopeValid =
     !invalidRange &&
     ![query.branch, query.from, query.to].some(Array.isArray) &&
@@ -706,6 +714,14 @@ export default async function PharmacyReportsPage({
               value={metrics?.safetyQueue ?? '—'}
               sub={screenCopy.reports.allBranchesLatestRecords}
             />
+            {canOpenRegister && (metrics?.safetyQueue ?? 0) > 0 && (
+              <Link
+                className={buttonVariants({ variant: 'link', size: 'touch' })}
+                href="/pharmacy/controlled-register"
+              >
+                Review controlled register attention items
+              </Link>
+            )}
             <details className="text-sm text-text-muted">
               <summary className="min-h-11 cursor-pointer py-3 focus-visible:outline-2 focus-visible:outline-ring">
                 {copy.details}

@@ -8,6 +8,7 @@
  * Skipped unless TEST_DATABASE_URL is set.
  */
 import { randomBytes } from 'node:crypto';
+import { pharmacySafetyRouter } from './pharmacy-safety';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { workspaceToday } from '@/lib/timezone';
@@ -158,6 +159,50 @@ function dispensing<T>(userId: string, run: (api: DispensingCaller) => Promise<T
         } as never) as unknown as DispensingCaller
       ),
     { timeout: 60_000, userId }
+  );
+}
+
+async function registerReader(key: string, branchId: string) {
+  const userId = key + randomBytes(8).toString('hex');
+  await tenant(async (db) => {
+    const role = await db.organizationRole.upsert({
+      where: { organizationId_key: { organizationId: ids.org, key } },
+      update: {},
+      create: { key, name: key, isSystem: key === 'owner' },
+    });
+    for (const capability of ['pharmacy:safety', 'pharmacy:dispense']) {
+      await db.organizationRolePermission.upsert({
+        where: { organizationRoleId_capability: { organizationRoleId: role.id, capability } },
+        update: {},
+        create: { organizationRoleId: role.id, capability, effect: 'ALLOW' },
+      });
+    }
+    await db.user.create({
+      data: {
+        id: userId,
+        organizationRoleId: role.id,
+        name: userId,
+        email: userId + '@example.test',
+        department: 'LEADERSHIP',
+        title: key,
+      },
+    });
+    await db.pharmacyBranchAssignment.create({ data: { userId, branchId } });
+  });
+  return userId;
+}
+function safety<T>(
+  userId: string,
+  run: (api: ReturnType<typeof pharmacySafetyRouter.createCaller>) => Promise<T>
+) {
+  return withTenantDb(
+    ids.org,
+    (db) => {
+      const ctx = context(userId);
+      ctx.entitlements.enabledModules.push('pharmacy-safety');
+      return run(pharmacySafetyRouter.createCaller({ ...ctx, db } as never));
+    },
+    { userId }
   );
 }
 
@@ -565,6 +610,74 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
         patientId,
       });
       expect(approved.line.id).toBeTruthy();
+      const bill = await sales(ids.cashier, (api) =>
+        api.counterCart({ branchId: ids.branch, saleId: sale.id })
+      );
+      await expect(
+        payInCash(ids.cashier, { saleId: sale.id, netMinor: bill.totals.netMinor })
+      ).resolves.toMatchObject({ settled: true });
+      const open = await sales(ids.cashier, (api) =>
+        api.create({ branchId: ids.branch, deviceId: deviceFor(ids.cashier) })
+      );
+      await sales(ids.cashier, (api) =>
+        api.addLine({ ...base, saleId: open.id, ...rx, idempotencyKey: key() })
+      );
+      const ownerReader = await registerReader('owner', ids.branch);
+      const ownerView = () =>
+        safety(ownerReader, (api) => api.controlledRegister({ branchId: ids.branch }));
+      const { readPharmacyOwnerCommandCentre } = await import('@/lib/pharmacy/reports');
+      const attention = () =>
+        tenant(
+          async (db) =>
+            (
+              await readPharmacyOwnerCommandCentre(db, {
+                branchIds: [ids.branch],
+                from: workspaceToday('UTC'),
+                to: workspaceToday('UTC'),
+              })
+            ).metrics.safetyQueue
+        );
+      const previousCount = await attention();
+      try {
+        expect((await ownerView()).missingControlledSales).toEqual([]);
+        await tenant((db) =>
+          db.medicine.update({ where: { id: rx.medicineId }, data: { controlled: true } })
+        );
+        const view = await ownerView();
+        expect(view.missingControlledSales).toEqual([
+          expect.objectContaining({
+            saleLineId: ordinary.line.id,
+            completedAt: expect.any(Date),
+            receiptNumber: expect.any(Number),
+          }),
+        ]);
+        expect(await attention()).toBe(previousCount + 1);
+        expect(view.entries.map((row) => row.id)).toEqual([reg.id]);
+        const otherReader = await registerReader('safety-reader', ids.branch);
+        try {
+          expect(
+            (await safety(otherReader, (api) => api.controlledRegister({ branchId: ids.branch })))
+              .missingControlledSales
+          ).toEqual([]);
+        } finally {
+          await tenant((db) =>
+            db.pharmacyBranchAssignment.updateMany({
+              where: { userId: otherReader },
+              data: { active: false },
+            })
+          );
+        }
+      } finally {
+        await tenant((db) =>
+          db.medicine.update({ where: { id: rx.medicineId }, data: { controlled: false } })
+        );
+        await tenant((db) =>
+          db.pharmacyBranchAssignment.updateMany({
+            where: { userId: ownerReader },
+            data: { active: false },
+          })
+        );
+      }
     } finally {
       await setPolicy(true, off.policy.version);
     }
@@ -945,53 +1058,10 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
       targetId: sale.reviewItemId,
       metadata: expect.objectContaining({ reason, pinVerified: true, saleLineId: original.id }),
     });
-    const { pharmacySafetyRouter } = await import('./pharmacy-safety');
-    const reader = async (key: string, branchId: string) => {
-      const userId = key + branchId + suffix;
-      await tenant(async (db) => {
-        const role = await db.organizationRole.upsert({
-          where: { organizationId_key: { organizationId: ids.org, key } },
-          update: {},
-          create: { key, name: key, isSystem: key === 'owner' },
-        });
-        for (const capability of ['pharmacy:safety', 'pharmacy:dispense']) {
-          await db.organizationRolePermission.upsert({
-            where: { organizationRoleId_capability: { organizationRoleId: role.id, capability } },
-            update: {},
-            create: { organizationRoleId: role.id, capability, effect: 'ALLOW' },
-          });
-        }
-        await db.user.create({
-          data: {
-            id: userId,
-            organizationRoleId: role.id,
-            name: userId,
-            email: userId + '@example.test',
-            department: 'LEADERSHIP',
-            title: key,
-          },
-        });
-        await db.pharmacyBranchAssignment.create({ data: { userId, branchId } });
-      });
-      return userId;
-    };
-    const safety = <T>(
-      userId: string,
-      run: (api: ReturnType<typeof pharmacySafetyRouter.createCaller>) => Promise<T>
-    ) =>
-      withTenantDb(
-        ids.org,
-        (db) => {
-          const ctx = context(userId);
-          ctx.entitlements.enabledModules.push('pharmacy-safety');
-          return run(pharmacySafetyRouter.createCaller({ ...ctx, db } as never));
-        },
-        { userId }
-      );
-    const pic = await reader('pharmacist-in-charge', ids.branch);
-    const owner = await reader('owner', ids.branch);
-    const general = await reader('pharmacist', ids.branch);
-    const elsewhere = await reader('pharmacist-in-charge', ids.otherBranch);
+    const pic = await registerReader('pharmacist-in-charge', ids.branch);
+    const owner = await registerReader('owner', ids.branch);
+    const general = await registerReader('pharmacist', ids.branch);
+    const elsewhere = await registerReader('pharmacist-in-charge', ids.otherBranch);
     const ack = (userId: string) =>
       safety(userId, (api) =>
         api.acknowledgeLateSale({ branchId: ids.branch, saleLineId: original.id })

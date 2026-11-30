@@ -1,3 +1,8 @@
+import { Prisma } from '@/generated/prisma/client';
+import {
+  missingControlledSalesSql,
+  type MissingControlledSale,
+} from '@/lib/pharmacy/controlled-register-attention';
 import { isPharmacistCheckPolicyOwner } from '@/lib/pharmacy/pharmacist-check-policy';
 import { rxReviewSignerDenial } from '@/lib/pharmacy/rx-review-self-sign';
 import { can, subjectFromSession } from '@/lib/abac';
@@ -237,6 +242,15 @@ export const pharmacySafetyRouter = router({
         id
           ? chooseRegisterPersonName([...(staffNames.get(id) ?? []), userNames.get(id)], id)
           : null;
+      const isOwner =
+        !ctx.support &&
+        !ctx.session!.user.isSupportSession &&
+        (await isPharmacistCheckPolicyOwner(ctx.db, organizationId, ctx.session!.user.id));
+      const missingControlledSales = isOwner
+        ? await ctx.db.$queryRaw<MissingControlledSale[]>(
+            Prisma.sql`${missingControlledSalesSql(input.branchId)} ORDER BY s."completedAt", l.id`
+          )
+        : [];
       const lateLines = [
         ...new Set(
           entries.map((entry) => entry.lateSaleLineId).filter((id): id is string => Boolean(id))
@@ -255,6 +269,7 @@ export const pharmacySafetyRouter = router({
         pendingLegalReview: ruleSet ? rulesPendingLegalReview(ruleSet) : false,
         lateSaleAttentionCount: pendingLateLines.length,
         pendingLateLines,
+        missingControlledSales,
         mayAcknowledge:
           pendingLateLines.length > 0 &&
           (await canAcknowledgeLateSale(ctx, ctx.db, organizationId, input.branchId)),

@@ -202,6 +202,24 @@ export function ControlledRegisterConsole() {
               {register.data.lateSaleAttentionCount === 1 ? 'sale' : 'sales'}
             </p>
           )}
+          {Boolean(register.data.missingControlledSales?.length) && (
+            <section aria-label="Controlled sale with no register entry" className="mb-3">
+              <h3 className="text-sm font-medium text-text-strong">
+                Controlled sale with no register entry
+              </h3>
+              <ul className="mt-1 space-y-1 text-sm text-text-body">
+                {register.data.missingControlledSales.map((line) => (
+                  <li key={line.saleLineId}>
+                    {line.productName} ·{' '}
+                    {line.receiptNumber === null
+                      ? `Sale line ${line.saleLineId}`
+                      : `Receipt #${line.receiptNumber}`}{' '}
+                    · {formatWorkspaceDateTime(line.completedAt, timeZone)}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           {register.data.mayAcknowledge &&
             register.data.pendingLateLines.map((id) => {
               const row = register.data!.entries.find((entry) => entry.lateSaleLineId === id)!;
@@ -507,6 +525,7 @@ function AcknowledgeLateSale({
     <div className="mb-2">
       <Button
         variant="outline"
+        size="touch"
         disabled={acknowledge.isPending || acknowledge.isSuccess}
         onClick={() => acknowledge.mutate({ branchId, saleLineId })}
       >

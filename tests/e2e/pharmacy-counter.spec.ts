@@ -2998,6 +2998,14 @@ test('DEV-1043 — a dispensing pharmacist confirms a prescribed controlled sale
 test('DEV-1043 — the standalone queue records a reclassified sale once with its reason and original time', async ({
   page,
 }) => {
+  await verifyLateControlledReview(page, false);
+});
+test('DEV-1043 — witnessed late review and owner attention for a sale without a prescription', async ({
+  page,
+}) => {
+  await verifyLateControlledReview(page, true);
+});
+async function verifyLateControlledReview(page: Page, requireSecond: boolean) {
   const { Client } = await import('pg');
   const db = new Client({ connectionString: resolvePharmacyE2eDatabaseUrl() });
   const { organizationId, branchId, adminId, prescriberId, medicines, adminPin } = PHARMACY_E2E;
@@ -3008,6 +3016,9 @@ test('DEV-1043 — the standalone queue records a reclassified sale once with it
   const name = 'Synthetic late review ' + patient.slice(0, 8);
   const reason = 'The medicine classification changed after the original counter sale.';
   let reclassified = false;
+  let restoreSwitch: boolean | undefined;
+  let reclassifiedOtc = false;
+  const scenario = requireSecond ? 'witnessed' : 'solo';
   await db.connect();
   try {
     await db.query(
@@ -3037,7 +3048,72 @@ test('DEV-1043 — the standalone queue records a reclassified sale once with it
       VALUES ($1,$2,$3,$4,now()) ON CONFLICT ("organizationId","branchId","userId") DO NOTHING`,
       [randomUUID(), organizationId, branchId, adminId]
     );
+    if (requireSecond) {
+      // License the disposable owner's Reports screen using the catalog definition.
+      const { moduleDefinitionForKey } = await import('../../src/lib/module-catalog');
+      const reports = moduleDefinitionForKey('pharmacy-reports')!;
+      await db.query('BEGIN');
+      try {
+        await db.query("SELECT set_config('app.is_platform_admin','true',true)");
+        await db.query(
+          `INSERT INTO platform_modules(id,key,name,category,band,vertical,"routePrefix","updatedAt")
+            VALUES ($1,$2,$3,$4,$5,$6,$7,now()) ON CONFLICT (key) DO NOTHING`,
+          [
+            randomUUID(),
+            reports.key,
+            reports.name,
+            reports.category,
+            reports.band,
+            reports.vertical,
+            reports.routePrefix,
+          ]
+        );
+        await db.query(
+          `INSERT INTO organization_modules(id,"organizationId","moduleId",status,reason,"updatedAt")
+          SELECT $1,$2,id,'ENABLED','Synthetic owner reports fixture',now() FROM platform_modules WHERE key=$3
+          ON CONFLICT ("organizationId","moduleId") DO NOTHING`,
+          [randomUUID(), organizationId, reports.key]
+        );
+        await db.query('COMMIT');
+      } catch (error) {
+        await db.query('ROLLBACK');
+        throw error;
+      }
+    }
+    const existing = await db.query(
+      'SELECT "requireSecondPharmacist" FROM pharmacy_branches WHERE id=$1',
+      [branchId]
+    );
+    restoreSwitch = existing.rows[0].requireSecondPharmacist;
+    await db.query('UPDATE pharmacy_branches SET "requireSecondPharmacist"=$1 WHERE id=$2', [
+      requireSecond,
+      branchId,
+    ]);
     await signIn(page);
+    const batch = await db.query(
+      'SELECT "expiresAt" FROM pharmacy_manufacturing_batches WHERE id=$1',
+      [medicine.batchId]
+    );
+    await trpcMutation(
+      page,
+      'pharmacyInventory.receiveLot',
+      {
+        branchId,
+        manufacturingBatchId: medicine.batchId,
+        packLevelId: medicine.packLevelIds.box,
+        stockLocationId: PHARMACY_E2E.stockLocationId,
+        unitsPerPack: medicine.unitsPerPack,
+        quantityUnits: medicine.unitsPerPack,
+        unitCostMinor: Math.floor(medicine.printedMrpMinor / medicine.unitsPerPack / 2),
+        printedMrpMinor: medicine.printedMrpMinor,
+        supplierName: 'Synthetic late review fixture',
+        supplierInvoiceRef: randomUUID(),
+        printedExpiry: batch.rows[0].expiresAt.toISOString(),
+        expiryPrecision: 'DAY',
+        idempotencyKey: randomUUID(),
+      },
+      ['printedExpiry']
+    );
     const deviceId = 'counter-' + randomUUID();
     await trpcMutation(
       page,
@@ -3050,6 +3126,51 @@ test('DEV-1043 — the standalone queue records a reclassified sale once with it
       },
       ['businessDate']
     );
+    if (requireSecond) {
+      const otc = medicines.otc;
+      const ordinary = await trpcMutation<{ id: string }>(page, 'pharmacySales.create', {
+        branchId,
+        deviceId,
+      });
+      await trpcMutation(page, 'pharmacySales.addLine', {
+        branchId,
+        saleId: ordinary.id,
+        medicineId: otc.id,
+        presentationId: otc.presentationId,
+        packLevelId: otc.packLevelIds.strip,
+        saleUnit: 'STRIP',
+        canonicalUnitsPerSaleUnit: 10,
+        quantity: 1,
+        idempotencyKey: randomUUID(),
+      });
+      const bill = await trpcQuery<{ totals: { netMinor: number } }>(
+        page,
+        'pharmacySales.counterCart',
+        { branchId, saleId: ordinary.id }
+      );
+      const cash = await trpcMutation<{ settled: boolean }>(
+        page,
+        'pharmacySales.tender',
+        {
+          branchId,
+          deviceId,
+          saleId: ordinary.id,
+          type: 'CASH',
+          businessDate: workspaceToday('Asia/Karachi') + 'T00:00:00.000Z',
+          cashReceivedMinor: bill.totals.netMinor,
+          amountMinor: bill.totals.netMinor,
+          idempotencyKey: randomUUID(),
+        },
+        ['businessDate']
+      );
+      expect(cash.settled).toBe(true);
+      const changed = await db.query(
+        'UPDATE pharmacy_medicines SET controlled=true WHERE id=$1 AND NOT controlled',
+        [otc.id]
+      );
+      expect(changed.rowCount).toBe(1);
+      reclassifiedOtc = true;
+    }
     const sale = await trpcMutation<{ id: string }>(page, 'pharmacySales.create', {
       branchId,
       deviceId,
@@ -3088,8 +3209,18 @@ test('DEV-1043 — the standalone queue records a reclassified sale once with it
     await expect(submit).toBeDisabled();
     const why = form.getByLabel('Reason for the late entry');
     await why.fill(reason);
+    if (requireSecond) {
+      await expect(submit).toBeDisabled();
+      await pressControl(form.getByRole('combobox', { name: 'Second pharmacist' }));
+      await pressControl(
+        page.getByRole('option', { name: PHARMACY_E2E.pharmacistName, exact: true })
+      );
+      await form
+        .getByLabel('Second pharmacist’s PIN or authenticator code')
+        .fill(PHARMACY_E2E.pharmacistPin);
+    }
     for (const reducedMotion of ['no-preference', 'reduce'] as const)
-      await qaShots(page, 'late-controlled-review-' + reducedMotion, {
+      await qaShots(page, 'late-controlled-review-' + scenario + '-' + reducedMotion, {
         focus: why,
         widths: QA_STATE_WIDTHS,
         reducedMotion,
@@ -3108,7 +3239,7 @@ test('DEV-1043 — the standalone queue records a reclassified sale once with it
       {
         lateEntryReason: reason,
         recordedByUserId: adminId,
-        witnessedByUserId: null,
+        witnessedByUserId: requireSecond ? PHARMACY_E2E.pharmacistId : null,
         original: true,
         late: true,
         actorId: adminId,
@@ -3117,16 +3248,22 @@ test('DEV-1043 — the standalone queue records a reclassified sale once with it
     ]);
     // The counter role cannot inspect the register. Use a separate branch-assigned safety reader.
     const reader = randomUUID(),
-      role = randomUUID(),
       email = reader + '@pharmacy-counter-e2e.devfathom.invalid';
-    await db.query(
-      `INSERT INTO organization_roles(id,"organizationId",key,name,"updatedAt") VALUES ($1,$2,$1,'Synthetic register reader',now())`,
-      [role, organizationId]
+    const roleRows = await db.query(
+      `INSERT INTO organization_roles(id,"organizationId",key,name,"isSystem","updatedAt") VALUES ($1,$2,$3,'Synthetic register reader',$4,now())
+      ON CONFLICT ("organizationId",key) DO UPDATE SET "updatedAt"=organization_roles."updatedAt" RETURNING id`,
+      [randomUUID(), organizationId, requireSecond ? 'owner' : reader, requireSecond]
     );
-    await db.query(
-      `INSERT INTO organization_role_permissions(id,"organizationId","organizationRoleId",capability) VALUES ($1,$2,$3,'pharmacy:safety')`,
-      [randomUUID(), organizationId, role]
-    );
+    const role = roleRows.rows[0].id;
+    for (const capability of requireSecond
+      ? ['pharmacy:safety', 'reports:operational']
+      : ['pharmacy:safety']) {
+      await db.query(
+        `INSERT INTO organization_role_permissions(id,"organizationId","organizationRoleId",capability) VALUES ($1,$2,$3,$4)
+        ON CONFLICT ("organizationRoleId",capability) DO NOTHING`,
+        [randomUUID(), organizationId, role, capability]
+      );
+    }
     await db.query(
       `INSERT INTO users(id,"organizationId","organizationRoleId",name,email,password,department,title,"updatedAt")
       SELECT $1,"organizationId",$2,'Synthetic register reader',$3,password,department,'Safety reader',now() FROM users WHERE id=$4`,
@@ -3143,18 +3280,66 @@ test('DEV-1043 — the standalone queue records a reclassified sale once with it
     await expect(page.getByRole('region', { name: 'Controlled medicine register' })).toContainText(
       reason
     );
+    const printed = page.getByRole('region', { name: 'Controlled medicine register' });
+    await expect(printed).toContainText('Balance at time of late entry');
+    const serial = await db.query(
+      'SELECT serial FROM pharmacy_controlled_register_entries WHERE "lateSaleLineId"=$1',
+      [line.id]
+    );
+    const acknowledge = page.getByRole('button', {
+      name: `Acknowledge late entry #${serial.rows[0].serial}`,
+      exact: true,
+    });
+    if (requireSecond) {
+      await expect(
+        page.getByRole('region', { name: 'Controlled sale with no register entry' })
+      ).toContainText(medicines.otc.name);
+      await expect(acknowledge).toBeVisible();
+    } else {
+      await expect(acknowledge).toHaveCount(0);
+    }
     for (const reducedMotion of ['no-preference', 'reduce'] as const)
-      await qaShots(page, 'late-sale-register-' + reducedMotion, {
-        focus: page.getByRole('button', { name: 'Print register' }),
+      await qaShots(page, 'late-sale-register-' + scenario + '-' + reducedMotion, {
+        focus: requireSecond ? acknowledge : page.getByRole('button', { name: 'Print register' }),
         widths: QA_STATE_WIDTHS,
         reducedMotion,
       });
+    if (requireSecond) {
+      await pressControl(acknowledge);
+      await expect(acknowledge).toHaveCount(0);
+      await expect(printed).toContainText(reason);
+      await expect(
+        page.getByRole('region', { name: 'Controlled sale with no register entry' })
+      ).toContainText(medicines.otc.name);
+      await page.goto('/pharmacy/reports');
+      const link = page.getByRole('link', { name: 'Review controlled register attention items' });
+      await expect(link).toBeVisible();
+      for (const reducedMotion of ['no-preference', 'reduce'] as const)
+        await qaShots(page, 'owner-register-report-' + reducedMotion, {
+          focus: link,
+          widths: QA_STATE_WIDTHS,
+          reducedMotion,
+        });
+      await pressControl(link);
+      await expect(
+        page.getByRole('region', { name: 'Controlled sale with no register entry' })
+      ).toContainText(medicines.otc.name);
+    }
   } finally {
     if (reclassified)
       await db.query(
         'UPDATE pharmacy_medicines SET controlled=false WHERE id=$1 AND "organizationId"=$2',
         [medicine.id, organizationId]
       );
+    if (reclassifiedOtc)
+      await db.query('UPDATE pharmacy_medicines SET controlled=false WHERE id=$1', [
+        medicines.otc.id,
+      ]);
+    if (restoreSwitch !== undefined)
+      await db.query('UPDATE pharmacy_branches SET "requireSecondPharmacist"=$1 WHERE id=$2', [
+        restoreSwitch,
+        branchId,
+      ]);
     await db.end();
   }
-});
+}
