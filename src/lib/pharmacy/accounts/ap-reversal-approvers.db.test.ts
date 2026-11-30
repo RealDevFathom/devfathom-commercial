@@ -1422,14 +1422,37 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
       });
       try {
         await set(10);
-        const draft = await create(11, 'auth-only');
+        const record = (key: string) =>
+          api(financePayer).post({
+            branchId,
+            kind: 'SUPPLIER_PAYMENT',
+            amountMinor: 11,
+            reference: id(key),
+            idempotencyKey: id(key),
+            occurredAt: new Date(),
+          });
+        const draft = await record('auth-only');
         const credentials = {
           approverEmail: userId(person) + '@ap-approvers.test',
           pin: codeAt(secret, new Date()),
         };
-        expect((await pay(draft.id, credentials)).status).toBe('POSTED');
-        const other = await create(12, 'auth-replay');
-        await expect(pay(other.id, credentials)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(
+          (
+            await api(financeEmployee).postSupplierPaymentDraft({
+              branchId,
+              draftId: draft.id,
+              ...credentials,
+            })
+          ).status
+        ).toBe('POSTED');
+        const other = await record('auth-replay');
+        await expect(
+          api(financeEmployee).postSupplierPaymentDraft({
+            branchId,
+            draftId: other.id,
+            ...credentials,
+          })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
       } finally {
         await inTenant((db) =>
           db.organization.update({
