@@ -64,8 +64,9 @@ export function buildInspectionManifest(input: {
  * DEV-829: the inspection pack's audit section. A branch-scoped safety grant
  * must not read the organization's administrative audit log, so this exports
  * only pharmacy regulatory events tied to the authorized branch — either aimed
- * at the branch itself or carrying it as `metadata.branchId`. Events without a
- * branch (organization-wide or administrative) are excluded; the full log stays
+ * at the branch, carrying it as `metadata.branchId`, or recording an
+ * all-branches inventory exception for this unassigned branch. Events without
+ * a branch (organization-wide or administrative) are excluded; the full log stays
  * behind the admin-only audit listing. DEV-937: an entry the recorder moved away
  * from the branch it named (`requestedBranchId`) is not this branch's, even when
  * the request aimed at it. The projection names the actor and the
@@ -91,6 +92,12 @@ WHERE a."createdAt" >= $1 AND a."createdAt" <= $2
   AND (
     (a."targetType" = 'PharmacyBranch' AND a."targetId" = $3)
     OR a."metadata"->>'branchId' = $3
+    OR (
+      a."action" = 'pharmacy.inventory.admin_branch_exception'
+      AND a."targetType" = 'PharmacyInventory'
+      AND a."metadata"->>'scope' = 'all-admitted-branches'
+      AND a."metadata"->'unassignedBranchIds' @> jsonb_build_array($3::text)
+    )
   )
   AND NOT jsonb_exists(COALESCE(a."metadata", '{}'::jsonb), 'requestedBranchId')
 ORDER BY a."createdAt", a."id"`;

@@ -428,6 +428,23 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
       }
     });
 
+    it('keeps the same near-expiry quantities and hides value at risk without a Finance licence', async () => {
+      const licensed = await board(P.finance);
+      const unlicensed = await withTenantDb(
+        ORG,
+        (db) => {
+          const ctx = context(db, P.finance) as import('../trpc').TRPCContext;
+          ctx.entitlements.enabledModules = ctx.entitlements.enabledModules.filter(
+            (module) => module !== 'pharmacy-finance'
+          );
+          return routers.inventory.createCaller(ctx).nearExpiryBoard({ branchId: MAIN });
+        },
+        { userId: P.finance }
+      );
+      expect(licensed[0]).toMatchObject({ units: 20, valueAtRiskMinor: 24_000 });
+      expect(unlicensed).toEqual(licensed.map((bucket) => ({ ...bucket, valueAtRiskMinor: null })));
+    });
+
     it('returns the same units with and without financial reports', async () => {
       const withCost = await board(P.finance);
       const withoutCost = await board(P.stock);

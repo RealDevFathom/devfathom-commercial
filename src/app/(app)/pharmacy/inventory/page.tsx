@@ -47,7 +47,7 @@ import {
   admittedInventoryBranchIds,
   canViewInventoryBusinessTotal,
   pharmacyInventoryRouter,
-  readInventoryValuationAccess,
+  prepareInventoryValuationAccess,
 } from '@/server/routers/pharmacy-inventory';
 import { renderStockComposition } from '@/lib/pharmacy/counter';
 import { createTRPCContext } from '@/server/trpc';
@@ -318,6 +318,10 @@ export default async function PharmacyInventoryPage({
     );
   }
 
+  const valuationAccess = prepareInventoryValuationAccess(ctx, branch.id).catch(() => ({
+    canSeeMoney: false,
+    canOpenFinanceReport: false,
+  }));
   const caller = pharmacyInventoryRouter.createCaller(ctx);
   // DEV-660: the gated read admits the branch (and, for a tenant ADMIN without an
   // assignment, writes the exception's audit row) before any direct stock read.
@@ -340,7 +344,6 @@ export default async function PharmacyInventoryPage({
     writeOffWitnesses,
     temperatureLogs,
     canSeeBusinessTotal,
-    valuationAccess,
   ] = await Promise.all([
     ctx.db.pharmacyStockLocation.findMany({
       where: { organizationId, active: true },
@@ -439,7 +442,6 @@ export default async function PharmacyInventoryPage({
       include: { location: { select: { name: true } } },
     }),
     canViewInventoryBusinessTotal(ctx),
-    readInventoryValuationAccess(ctx),
   ]);
   const allBranches = canSeeBusinessTotal && query.branch === 'all';
   const branchNames = new Map(branches.map((item) => [item.id, item.name]));
@@ -761,7 +763,7 @@ export default async function PharmacyInventoryPage({
           <StockValueSummarySkeleton
             branchName={branch.name}
             businessTotal={allBranches}
-            {...valuationAccess}
+            {...await valuationAccess}
           />
         }
       >

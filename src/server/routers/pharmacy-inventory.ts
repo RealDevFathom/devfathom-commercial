@@ -102,7 +102,11 @@ import {
   roleDashboard,
   snoozeSignal,
 } from '@/lib/pharmacy/stock-signals-operations';
-import { canAccessPharmacyFinance } from '@/lib/pharmacy/finance-access';
+import {
+  canReadPharmacyFinance,
+  canReadPharmacyFinancialReports,
+  sharePharmacyFinancePageReads,
+} from '@/lib/pharmacy/finance-access';
 import {
   countInventoryProducts,
   currentInventoryValuation,
@@ -143,6 +147,7 @@ import { maskPhone } from '@/lib/pharmacy/patient-prescriptions';
 import { afterTenantTransaction } from '@/lib/side-effects/scope';
 
 import { annotateAudit } from '../audit';
+import { canOpenPharmacyStockValuation } from './pharmacy-finance';
 import { auditedProtectedProcedure, capabilityProcedure, router } from '../trpc';
 import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { assertInOrganization } from '../org-refs';
@@ -540,18 +545,31 @@ export function canViewInventoryBusinessTotal(ctx: TRPCContext) {
   return isActiveTenantAdmin(ctx, organizationId, actorId);
 }
 
-/** Shared by SSR placeholder selection and the independently guarded valuation procedure. */
-export async function readInventoryValuationAccess(ctx: TRPCContext) {
-  const user = ctx.session?.user;
-  if (!user || !hasModule(ctx.entitlements, 'pharmacy-finance')) {
+async function readInventoryValuationAccess(ctx: TRPCContext, branchId: string) {
+  if (!ctx.session?.user || !hasModule(ctx.entitlements, 'pharmacy-finance')) {
     return { canSeeMoney: false, canOpenFinanceReport: false };
   }
-  const options = { db: ctx.db, source: 'TRPC', ip: ctx.requestMeta?.ip ?? null } as const;
-  const canOpenFinanceReport = await canAccessPharmacyFinance(user, options);
-  const canSeeMoney =
-    canOpenFinanceReport ||
-    (await can(subjectFromSession(user), 'reports:financial', undefined, options));
-  return { canSeeMoney, canOpenFinanceReport };
+  const financeCtx = { ...ctx, session: ctx.session };
+  const financeRead = await canReadPharmacyFinance(financeCtx);
+  const canSeeMoney = financeRead || (await canReadPharmacyFinancialReports(financeCtx));
+  return {
+    canSeeMoney,
+    canOpenFinanceReport: financeRead && (await canOpenPharmacyStockValuation(ctx, branchId)),
+  };
+}
+
+// The same access decision sizes the skeleton and controls the actual server
+// read. Only a page-created, read-only context can share it for this branch.
+const inventoryValuationPageReads = new WeakMap<
+  TRPCContext['audit'],
+  { branchId: string; access: ReturnType<typeof readInventoryValuationAccess> }
+>();
+
+export function prepareInventoryValuationAccess(ctx: TRPCContext, branchId: string) {
+  sharePharmacyFinancePageReads(ctx);
+  const access = readInventoryValuationAccess(ctx, branchId);
+  inventoryValuationPageReads.set(ctx.audit, { branchId, access });
+  return access;
 }
 
 /**
@@ -2243,11 +2261,7 @@ export const pharmacyInventoryRouter = router({
       const scope = await admittedScopeFor(ctx, input.branchId);
       const costVisible =
         hasModule(ctx.entitlements, 'pharmacy-finance') &&
-        (await can(subjectFromSession(ctx.session!.user), 'reports:financial', undefined, {
-          db: ctx.db,
-          source: 'TRPC',
-          ip: ctx.requestMeta?.ip ?? null,
-        }));
+        (await canReadPharmacyFinancialReports(ctx));
       const buckets = await nearExpiryBoard(ctx.db, scope, new Date());
       return buckets.map((bucket) => ({
         ...bucket,
@@ -2289,7 +2303,10 @@ export const pharmacyInventoryRouter = router({
       if (!businessTotal) await assertAdmittedInventoryScope(ctx, scope);
       const valuationScope = { organizationId: scope.organizationId, branchIds };
       const at = new Date();
-      const { canSeeMoney, canOpenFinanceReport } = await readInventoryValuationAccess(ctx);
+      const pageRead = inventoryValuationPageReads.get(ctx.audit);
+      const { canSeeMoney, canOpenFinanceReport } = await (pageRead?.branchId === scope.branchId
+        ? pageRead.access
+        : readInventoryValuationAccess(ctx, scope.branchId));
       if (!canSeeMoney) {
         const productCount = await countInventoryProducts(ctx.db, valuationScope, at);
         return { productCount, businessTotal, canSeeBusinessTotal, money: null };

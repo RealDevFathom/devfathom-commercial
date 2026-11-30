@@ -13,9 +13,11 @@ const suite = url ? describe : describe.skip;
 const oid = `valuation-${randomUUID()}`;
 const main = `${oid}-main`;
 const east = `${oid}-east`;
+const west = `${oid}-west`;
 const admin = `${oid}-admin`;
 const unassignedAdmin = `${oid}-unassigned-admin`;
-const administrators = new Set([admin, unassignedAdmin]);
+const readOnlyAdmin = `${oid}-read-only-admin`;
+const administrators = new Set([admin, unassignedAdmin, readOnlyAdmin]);
 const staff = `${oid}-staff`;
 const reports = `${oid}-reports`;
 const accounts = `${oid}-accounts`;
@@ -25,6 +27,7 @@ const offset = (days: number) => new Date(today.getTime() + 86_400_000 * days);
 let scoped: typeof import('@/lib/tenancy/scoped-db');
 let inventory: typeof import('./pharmacy-inventory');
 let finance: typeof import('./pharmacy-finance');
+let safety: typeof import('./pharmacy-safety');
 let post: typeof import('@/lib/finance/journal').postJournalEntry;
 let receive: typeof import('@/lib/pharmacy/stock-ledger').receiveLot;
 let disconnect: (() => Promise<void>) | undefined;
@@ -183,6 +186,7 @@ beforeAll(async () => {
   disconnect = () => db.$disconnect();
   inventory = await import('./pharmacy-inventory');
   finance = await import('./pharmacy-finance');
+  safety = await import('./pharmacy-safety');
   ({ postJournalEntry: post } = await import('@/lib/finance/journal'));
   ({ receiveLot: receive } = await import('@/lib/pharmacy/stock-ledger'));
   const { seedDepartments } = await import('@/lib/test-support/departments');
@@ -195,11 +199,11 @@ beforeAll(async () => {
     oid,
     async (tx) => {
       await seedDepartments(tx, [oid], ['LEADERSHIP']);
-      for (const branch of [main, east]) {
+      for (const branch of [main, east, west]) {
         await tx.pharmacyBranch.create({
           data: {
             id: branch,
-            code: branch === main ? 'M' : 'E',
+            code: branch === main ? 'M' : branch === east ? 'E' : 'W',
             name: branch,
             addressLine: 'Test Road',
             city: 'Lahore',
@@ -226,8 +230,18 @@ beforeAll(async () => {
         });
       }
       for (const [id, capabilities] of [
-        [admin, ['pharmacy:inventory', 'reports:financial', 'reports:operational', 'finance:read']],
+        [
+          admin,
+          [
+            'pharmacy:inventory',
+            'reports:financial',
+            'reports:operational',
+            'finance:read',
+            'pharmacy:safety',
+          ],
+        ],
         [unassignedAdmin, ['pharmacy:inventory', 'finance:read']],
+        [readOnlyAdmin, ['finance:read']],
         [staff, ['pharmacy:inventory']],
         [reports, ['reports:financial']],
         [accounts, ['finance:read']],
@@ -255,8 +269,11 @@ beforeAll(async () => {
         });
         if (id !== unassignedAdmin)
           await tx.pharmacyBranchAssignment.create({ data: { branchId: main, userId: id } });
-        if (id === admin)
-          await tx.pharmacyBranchAssignment.create({ data: { branchId: east, userId: id } });
+        if (id === admin) {
+          await tx.pharmacyBranchAssignment.createMany({
+            data: [east, west].map((branchId) => ({ branchId, userId: id })),
+          });
+        }
       }
       const soap = await product(tx, 'Soap', 'Personal care', 10);
       await takeStock(tx, main, 'soap', soap, {
@@ -462,7 +479,7 @@ suite('DEV-1044 valuation on PostgreSQL', () => {
     });
     for (const [permitted, link] of [
       [financialReports, false],
-      [readAccounts, true],
+      [readAccounts, false],
     ] as const)
       expect(permitted).toMatchObject({
         productCount: 5,
@@ -472,7 +489,8 @@ suite('DEV-1044 valuation on PostgreSQL', () => {
       });
   });
 
-  it('persists one exception entry for all branches viewed by an unassigned administrator', async () => {
+  it('shows the same single all-branches exception in all three inspection packs', async () => {
+    const from = new Date();
     expect(await stock(unassignedAdmin, main, true)).toMatchObject({
       businessTotal: true,
       productCount: 6,
@@ -481,18 +499,35 @@ suite('DEV-1044 valuation on PostgreSQL', () => {
     const rows = await scoped.withTenantDb(oid, (db) =>
       db.auditLog.findMany({
         where: { actorId: unassignedAdmin, action: inventory.ADMIN_BRANCH_EXCEPTION_ACTION },
-        select: { metadata: true },
+        select: { id: true, metadata: true },
       })
     );
     expect(rows).toEqual([
       {
+        id: expect.any(String),
         metadata: expect.objectContaining({
+          branchId: main,
           scope: 'all-admitted-branches',
-          branchIds: [east, main].sort(),
-          unassignedBranchIds: [east, main].sort(),
+          branchIds: [east, main, west].sort(),
+          unassignedBranchIds: [east, main, west].sort(),
         }),
       },
     ]);
+    const to = new Date();
+    for (const branchId of [main, east, west]) {
+      const pack = await scoped.withTenantDb(oid, (db) =>
+        safety.pharmacySafetyRouter
+          .createCaller(context(db, admin))
+          .createInspectionPack({ branchId, from, to })
+      );
+      expect(pack.branchId).toBe(branchId);
+      const audit = JSON.parse(pack.files.find((file) => file.path === 'audit.json')!.content);
+      expect(
+        audit.filter(
+          (row: { action: string }) => row.action === inventory.ADMIN_BRANCH_EXCEPTION_ACTION
+        )
+      ).toEqual([expect.objectContaining({ id: rows[0].id, outcome: 'SUCCESS' })]);
+    }
   });
 
   it.each([reports, accounts])(
@@ -505,13 +540,56 @@ suite('DEV-1044 valuation on PostgreSQL', () => {
     }
   );
 
-  it('offers the Finance link with finance:read and Finance alone, without Reports', async () => {
-    const result = await scoped.withTenantDb(oid, (db) => {
-      const ctx = context(db, accounts);
-      ctx.entitlements.enabledModules = ['pharmacy-inventory', 'pharmacy-finance'];
-      return inventory.pharmacyInventoryRouter.createCaller(ctx).stockValuation({ branchId: main });
+  it('shows the Finance link only if the branch workspace and target valuation both admit the viewer', async () => {
+    await scoped.withTenantDb(oid, async (db) => {
+      const denied = context(db, readOnlyAdmin);
+      const allowed = context(db, admin);
+      const noReports = context(db, admin);
+      noReports.entitlements.enabledModules = ['pharmacy-inventory', 'pharmacy-finance'];
+      for (const [ctx, admitted] of [
+        [denied, false],
+        [noReports, false],
+        [allowed, true],
+      ] as const) {
+        const result = await inventory.pharmacyInventoryRouter
+          .createCaller(ctx)
+          .stockValuation({ branchId: main });
+        expect(result.money).toMatchObject({
+          costMinor: BigInt(2720),
+          canOpenFinanceReport: admitted,
+        });
+        const target = finance.pharmacyFinanceRouter.createCaller(ctx);
+        await expect(target.workspace({ branchId: main })).resolves.toBeDefined();
+        const report = target.perpetualValuation({ branchId: main, at: result.money!.asOf });
+        if (admitted) await expect(report).resolves.toBeDefined();
+        else await expect(report).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      }
     });
-    expect(result.money).toMatchObject({ costMinor: BigInt(2720), canOpenFinanceReport: true });
+  });
+
+  it('checks each Finance permission once when an Inventory page loads both stock views', async () => {
+    const abac = await import('@/lib/abac');
+    const permission = vi.spyOn(abac, 'can');
+    try {
+      await scoped.withTenantDb(oid, async (db) => {
+        const ctx = context(db, admin);
+        const skeletonAccess = inventory.prepareInventoryValuationAccess(ctx, main);
+        const caller = inventory.pharmacyInventoryRouter.createCaller(ctx);
+        const nearExpiry = await caller.nearExpiryBoard({ branchId: main });
+        const result = await caller.stockValuation({ branchId: main });
+        expect(await skeletonAccess).toEqual({ canSeeMoney: true, canOpenFinanceReport: true });
+        expect(nearExpiry.every((bucket) => typeof bucket.valueAtRiskMinor === 'number')).toBe(
+          true
+        );
+        expect(result.money).toMatchObject({ canOpenFinanceReport: true });
+        const actions = permission.mock.calls.map(([, action]) => action);
+        for (const action of ['finance:read', 'reports:financial', 'reports:operational']) {
+          expect(actions.filter((checked) => checked === action)).toEqual([action]);
+        }
+      });
+    } finally {
+      permission.mockRestore();
+    }
   });
 
   it('names an unreceived lot and retains its posted value as held, not as stock on hand', async () => {

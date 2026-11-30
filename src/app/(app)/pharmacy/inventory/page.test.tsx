@@ -35,7 +35,7 @@ vi.mock('@/lib/abac', () => ({ can: mocks.can, subjectFromSession: (user: unknow
 vi.mock('@/server/routers/pharmacy-inventory', () => ({
   admittedInventoryBranchIds: mocks.assigned,
   canViewInventoryBusinessTotal: mocks.businessTotal,
-  readInventoryValuationAccess: mocks.valuationAccess,
+  prepareInventoryValuationAccess: mocks.valuationAccess,
   pharmacyInventoryRouter: { createCaller: mocks.caller },
 }));
 vi.mock('./break-pack-form', () => ({
@@ -1264,61 +1264,71 @@ it('DEV-1044 shows product quantities at the top with no valuation for a storeke
   expect(screen.getByRole('heading', { name: 'Inventory', level: 1 })).toBeVisible();
 });
 
-it('DEV-1044 links to uncatalogued costs and shows accessible category and product tables', async () => {
-  mocks.stockValuation.mockResolvedValue({
-    productCount: 2,
-    businessTotal: false,
-    canSeeBusinessTotal: true,
-    money: {
-      costMinor: BigInt(12000),
-      costCurrency: 'PKR',
-      coveredProductCount: 1,
-      sellingMinor: BigInt(16500),
-      sellingCurrency: 'PKR',
-      expiringMinor: [BigInt(0), BigInt(12000), BigInt(12000)],
-      expiredMinor: BigInt(0),
-      heldMinor: BigInt(0),
-      missingCost: { count: 1, page: 1, lastPage: 1, rows: [{ id: 'soap', name: 'Hand soap' }] },
-      unpostedProductCount: 0,
-      missingPriceCount: 0,
-      unassignedCostMinor: BigInt(0),
-      unreceived: {
-        count: 1,
-        costMinor: BigInt(2000),
-        rows: [
-          {
-            id: 'pending',
-            name: 'Expected tablets',
-            batchNumber: 'PEND-1',
-            costMinor: BigInt(2000),
-          },
-        ],
+it.each([true, false])(
+  'DEV-1044 shows accessible stock tables and links to Finance only when the target admits access (%s)',
+  async (canOpenFinanceReport) => {
+    mocks.stockValuation.mockResolvedValue({
+      productCount: 2,
+      businessTotal: false,
+      canSeeBusinessTotal: true,
+      money: {
+        costMinor: BigInt(12000),
+        costCurrency: 'PKR',
+        coveredProductCount: 1,
+        sellingMinor: BigInt(16500),
+        sellingCurrency: 'PKR',
+        expiringMinor: [BigInt(0), BigInt(12000), BigInt(12000)],
+        expiredMinor: BigInt(0),
+        heldMinor: BigInt(0),
+        missingCost: { count: 1, page: 1, lastPage: 1, rows: [{ id: 'soap', name: 'Hand soap' }] },
+        unpostedProductCount: 0,
+        missingPriceCount: 0,
+        unassignedCostMinor: BigInt(0),
+        unreceived: {
+          count: 1,
+          costMinor: BigInt(2000),
+          rows: [
+            {
+              id: 'pending',
+              name: 'Expected tablets',
+              batchNumber: 'PEND-1',
+              costMinor: BigInt(2000),
+            },
+          ],
+        },
+        categories: [{ id: 'medicines', name: 'Medicines', costMinor: BigInt(12000) }],
+        topProducts: [{ id: 'product', name: 'Medicine A', costMinor: BigInt(12000) }],
+        asOf: '2026-11-26T08:00:00.000Z',
+        canOpenFinanceReport,
       },
-      categories: [{ id: 'medicines', name: 'Medicines', costMinor: BigInt(12000) }],
-      topProducts: [{ id: 'product', name: 'Medicine A', costMinor: BigInt(12000) }],
-      asOf: '2026-11-26T08:00:00.000Z',
-      canOpenFinanceReport: true,
-    },
-  });
-  await show({ missingCost: '1' });
-  expect(screen.getByText('1 product has no cost recorded.')).toBeVisible();
-  expect(screen.getByRole('link', { name: 'See products without a cost' })).toHaveAttribute(
-    'href',
-    '/pharmacy/inventory?branch=branch-main&missingCost=1#missing-stock-cost'
-  );
-  expect(screen.getByText('Hand soap')).toBeVisible();
-  expect(screen.getByText('PKR 20.00 in batches with no received date (1)')).toBeVisible();
-  expect(screen.getByText('Expected tablets · batch PEND-1 · PKR 20.00')).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Open full valuation in Finance' })).toHaveAttribute(
-    'href',
-    '/pharmacy/finance?branch=branch-main&ledgerInstant=2026-11-26T08%3A00%3A00.000Z#stock-valuation'
-  );
-  for (const name of ['Value by category table', 'Top 20 products by value table']) {
-    const region = screen.getByRole('region', { name, hidden: true });
-    expect(region).toHaveAttribute('tabindex', '0');
-    expect(within(region).getByRole('table', { hidden: true })).toHaveTextContent('PKR 120.00');
+    });
+    await show({ missingCost: '1' });
+    expect(screen.getByText('1 product has no cost recorded.')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'See products without a cost' })).toHaveAttribute(
+      'href',
+      '/pharmacy/inventory?branch=branch-main&missingCost=1#missing-stock-cost'
+    );
+    expect(screen.getByText('Hand soap')).toBeVisible();
+    expect(screen.getByText('PKR 20.00 in batches with no received date (1)')).toBeVisible();
+    expect(screen.getByText('Expected tablets · batch PEND-1 · PKR 20.00')).toBeInTheDocument();
+    if (canOpenFinanceReport) {
+      expect(screen.getByRole('link', { name: 'Open full valuation in Finance' })).toHaveAttribute(
+        'href',
+        '/pharmacy/finance?branch=branch-main&ledgerInstant=2026-11-26T08%3A00%3A00.000Z#stock-valuation'
+      );
+    } else {
+      expect(
+        screen.queryByRole('link', { name: 'Open full valuation in Finance' })
+      ).not.toBeInTheDocument();
+      expect(screen.getByText('Value at cost')).toBeVisible();
+    }
+    for (const name of ['Value by category table', 'Top 20 products by value table']) {
+      const region = screen.getByRole('region', { name, hidden: true });
+      expect(region).toHaveAttribute('tabindex', '0');
+      expect(within(region).getByRole('table', { hidden: true })).toHaveTextContent('PKR 120.00');
+    }
   }
-});
+);
 
 it('DEV-1044 keeps the rest of Inventory usable when the stock summary cannot load', async () => {
   mocks.stockValuation.mockRejectedValue(new Error('Synthetic read failure'));
