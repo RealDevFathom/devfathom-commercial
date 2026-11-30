@@ -4,12 +4,17 @@ import { z } from 'zod';
 import { decryptSecret } from '@/lib/secret-crypto';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { isTenantLifecycleAccessible } from '@/lib/tenancy/host';
-import { handleInboundWhatsAppMessage } from './inbound';
+import { findCustomerByWhatsApp, handleInboundWhatsAppMessage } from './inbound';
 import { rateLimit } from '@/lib/rate-limit';
 import { consentKeyword } from './messages';
 import { bindWhatsAppTenant, createWhatsAppProvider, type WhatsAppConfig } from './provider';
-import { WahaClient, wahaMessageId } from './waha-client';
-import { readWahaSession, selectorOrganization } from './waha-session';
+import { WahaClient, WahaFailure, wahaMessageId } from './waha-client';
+import {
+  readPendingWahaStop,
+  readWahaSession,
+  selectorOrganization,
+  wahaContactKey,
+} from './waha-session';
 
 const dummy = randomBytes(48);
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -185,13 +190,57 @@ export async function receiveWahaEvent(
     !isTenantLifecycleAccessible(activeBusiness.status)
   )
     return 403;
+  let unresolvedContact: string | null = null;
+  let unresolvedStop: Date | null = null;
   if (event.kind === 'message') {
-    const from = event.lid
-      ? await new WahaClient(
+    let from: string | null = event.message.from;
+    if (event.lid) {
+      const contactKey = wahaContactKey(event.lid, key as string);
+      try {
+        from = await new WahaClient(
           session.sessionName,
           decryptSecret(session.encryptedApiKey)
-        ).phoneForLid(event.lid)
-      : event.message.from;
+        ).phoneForLid(event.lid);
+      } catch (error) {
+        if (!(error instanceof WahaFailure)) throw error;
+        from = null;
+      }
+      if (!from) {
+        unresolvedContact = contactKey;
+        unresolvedStop = optOut ? event.message.receivedAt : null;
+      } else {
+        const provider = createWhatsAppProvider(bindWhatsAppTenant(config, organizationId));
+        const phone = from;
+        const stoppedAt = await withTenantDb(organizationId, async (db) =>
+          (await findCustomerByWhatsApp(db, organizationId, phone))
+            ? readPendingWahaStop(db, organizationId, contactKey)
+            : null
+        );
+        if (stoppedAt) {
+          const outcome = await handleInboundWhatsAppMessage(
+            organizationId,
+            provider,
+            {
+              ...event.message,
+              from,
+              text: 'STOP',
+              receivedAt: stoppedAt,
+              providerMessageId: wahaMessageId(contactKey + ':' + stoppedAt.valueOf()),
+            },
+            new Date(),
+            { reply: false }
+          );
+          if (outcome !== 'UNKNOWN_SENDER')
+            await withTenantDb(
+              organizationId,
+              (db) => db.$executeRaw`
+              UPDATE pharmacy_waha_events SET "hiddenStopApplied"=true
+              WHERE "organizationId"=${organizationId} AND "hiddenContactKey"=${contactKey}
+                AND "hiddenStopAt"<=${stoppedAt}`
+            );
+        }
+      }
+    }
     if (from)
       await handleInboundWhatsAppMessage(
         organizationId,
@@ -206,8 +255,8 @@ export async function receiveWahaEvent(
     if (messageId)
       await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${organizationId + messageId},0))`;
     const inserted =
-      await db.$executeRaw`INSERT INTO pharmacy_waha_events ("organizationId","eventKey","requestKey","semanticKey","providerMessageId",ack)
-    VALUES (${organizationId},${event.eventKey},${requestKey},${event.semanticKey},${messageId},${ack}) ON CONFLICT DO NOTHING`;
+      await db.$executeRaw`INSERT INTO pharmacy_waha_events ("organizationId","eventKey","requestKey","semanticKey","providerMessageId",ack,"hiddenContactKey","hiddenStopAt")
+    VALUES (${organizationId},${event.eventKey},${requestKey},${event.semanticKey},${messageId},${ack},${unresolvedContact},${unresolvedStop}) ON CONFLICT DO NOTHING`;
     if (!inserted) return 200;
     if (event.kind === 'ack')
       await db.$executeRaw`UPDATE pharmacy_message_logs SET "wahaAck"=greatest("wahaAck",${event.ack}::smallint)

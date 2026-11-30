@@ -160,7 +160,8 @@ export async function handleInboundWhatsAppMessage(
   organizationId: string,
   provider: WhatsAppProvider,
   message: WhatsAppInboundMessage,
-  now = new Date()
+  now = new Date(),
+  options: { reply?: boolean } = {}
 ): Promise<InboundOutcome> {
   const keyword = consentKeyword(message.text);
   const kind: MessageLogKind =
@@ -293,7 +294,7 @@ export async function handleInboundWhatsAppMessage(
     const optIn = keyword === 'START';
     // The acknowledgement answers the customer's own consent request; it is the
     // only message sent regardless of the stored flag.
-    if (inReplyWindow)
+    if (inReplyWindow && options.reply !== false)
       await reply('CONSENT_ACK', optIn ? WHATSAPP_REPLIES.optedIn : WHATSAPP_REPLIES.optedOut);
     return optIn ? 'OPTED_IN' : 'OPTED_OUT';
   }

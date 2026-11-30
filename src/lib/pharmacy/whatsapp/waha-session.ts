@@ -26,6 +26,24 @@ export async function readWahaSession(db: ScopedDb, organizationId: string) {
   return row ?? null;
 }
 
+export function wahaContactKey(lid: string, webhookKey: string) {
+  return createHmac('sha256', webhookKey)
+    .update('waha-lid:' + lid)
+    .digest('hex');
+}
+
+export async function readPendingWahaStop(
+  db: ScopedDb,
+  organizationId: string,
+  contactKey: string
+) {
+  const [row] = await db.$queryRaw<{ stoppedAt: Date | null }[]>`
+    SELECT max("hiddenStopAt") AS "stoppedAt" FROM pharmacy_waha_events
+    WHERE "organizationId"=${organizationId} AND "hiddenContactKey"=${contactKey}
+      AND "hiddenStopAt" IS NOT NULL AND NOT "hiddenStopApplied"`;
+  return row.stoppedAt;
+}
+
 // Only selects a candidate tenant key. The webhook must still verify the HMAC and the signed session.
 export function selectorOrganization(selector: string): string | null {
   if (selector.length > 512) return null;

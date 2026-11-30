@@ -13,6 +13,8 @@ import { portalCodeSender } from '../customer-portal';
 import { createWhatsAppProvider, readWhatsAppConfig, bindWhatsAppTenant } from './provider';
 
 const phone = '12025550101';
+const hiddenContact = '12345678@lid';
+let hiddenResolved = false;
 const secret = randomBytes(32).toString('hex');
 let mode = 'ok',
   attempts = 0,
@@ -23,7 +25,15 @@ const server = createServer(async (req, res) => {
     return;
   }
   const path = new URL(req.url!, 'http://localhost').pathname;
+  if (path.includes('/lids/')) {
+    res.end(JSON.stringify({ lid: hiddenContact, pn: hiddenResolved ? phone + '@c.us' : null }));
+    return;
+  }
   if (path === '/api/contacts/check-exists') {
+    if (hiddenResolved) {
+      res.end(JSON.stringify({ numberExists: true, chatId: hiddenContact, pn: phone + '@c.us' }));
+      return;
+    }
     res.end(JSON.stringify({ numberExists: mode !== 'absent', chatId: phone + '@c.us' }));
     return;
   }
@@ -167,6 +177,56 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
       )
     ).toBe(false);
   }, 45_000);
+
+  it('logs an unresolved hidden contact and applies a previously signed STOP when the number resolves', async () => {
+    const { org, row, customer } = await fixture();
+    const optedIn = () =>
+      withTenantDb(
+        org,
+        async (db) =>
+          (await db.pharmacyCustomer.findUniqueOrThrow({ where: { id: customer } })).whatsappOptIn
+      );
+    const event = {
+      event: 'message',
+      id: randomUUID(),
+      session: row.sessionName,
+      timestamp: Date.now(),
+      payload: {
+        fromMe: false,
+        id: randomUUID(),
+        from: hiddenContact,
+        body: 'STOP',
+        timestamp: Math.floor(Date.now() / 1000),
+      },
+    };
+    try {
+      expect(await webhook(row, event)).toBe(200);
+      expect(await optedIn()).toBe(true);
+      hiddenResolved = true;
+      const before = attempts;
+      await expect(
+        guardedWahaSend(org, phone, 'test', { text: 'Synthetic notice' })
+      ).rejects.toMatchObject({ reason: 'WAHA_POLICY' });
+      expect(attempts).toBe(before);
+      expect(
+        await webhook(row, {
+          ...event,
+          id: randomUUID(),
+          payload: { ...event.payload, id: randomUUID(), body: 'Synthetic follow-up' },
+        })
+      ).toBe(200);
+      expect(await optedIn()).toBe(false);
+      const [entry] = await withTenantDb(
+        org,
+        (db) => db.$queryRaw<{ contact: boolean; applied: boolean }[]>`
+        SELECT length("hiddenContactKey")=64 AS contact, "hiddenStopApplied" AS applied
+        FROM pharmacy_waha_events WHERE "organizationId"=${org} AND "hiddenStopAt" IS NOT NULL`
+      );
+      expect(entry).toEqual({ contact: true, applied: true });
+    } finally {
+      hiddenResolved = false;
+    }
+  });
 
   it('verifies the signed business before dispatch, persists STOP once, and preserves distinct ordered acknowledgements', async () => {
     const a = await fixture(),

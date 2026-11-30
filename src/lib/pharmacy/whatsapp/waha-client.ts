@@ -76,7 +76,7 @@ export class WahaClient {
       throw new WahaFailure(send ? 'UNKNOWN' : 'UNAVAILABLE', !send);
     }
   }
-  async send(to: string, content: WahaContent) {
+  async send(to: string, content: WahaContent, checkContact?: (chatId: string) => Promise<void>) {
     if (!/^[1-9]\d{7,14}$/.test(to)) throw new WahaFailure('NOT_ON_WHATSAPP', true);
     const query = new URLSearchParams({ phone: to, session: this.session });
     const result = z
@@ -97,6 +97,7 @@ export class WahaClient {
         : result.data.pn.match(/^(\d{8,15})@c\.us$/)?.[1]
       : chatId.split('@')[0];
     if (resolvedPhone !== to) throw new WahaFailure('UNAVAILABLE', true);
+    await checkContact?.(chatId);
     const target = { session: this.session, chatId };
     let response: unknown;
     if ('text' in content) {

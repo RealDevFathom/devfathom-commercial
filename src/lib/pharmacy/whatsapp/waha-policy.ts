@@ -9,7 +9,7 @@ import { readTenantMedicineNames } from '../medicine-names';
 import { lintWhatsAppMessage } from './compliance-linter';
 import { findCustomerByWhatsApp } from './inbound';
 import { canMessageCustomer } from './messages';
-import { readWahaSession } from './waha-session';
+import { readPendingWahaStop, readWahaSession, wahaContactKey } from './waha-session';
 import { WahaClient, WahaFailure, type WahaContent } from './waha-client';
 import { isUtilityReminderQuietHour, reminderLocalHour } from './reminder-quiet-hours';
 import { WhatsAppProviderError } from './provider';
@@ -124,13 +124,34 @@ async function reserveAndSend(
     )
       throw new WhatsAppProviderError('WAHA_POLICY');
     await db.$executeRaw`INSERT INTO pharmacy_waha_attempts (id,"organizationId",cold,purpose) VALUES (${id}::uuid,${organizationId},${!hasInbound},${purpose})`;
-    return { session: session.sessionName, apiKey: decryptSecret(session.encryptedApiKey) };
+    return {
+      session: session.sessionName,
+      apiKey: decryptSecret(session.encryptedApiKey),
+      encryptedWebhookSecret: session.encryptedWebhookSecret,
+    };
   });
   const client = new WahaClient(reservation.session, reservation.apiKey);
   let result;
   try {
-    result = await client.send(to, content);
+    result = await client.send(to, content, async (chatId) => {
+      if (!chatId.endsWith('@lid')) return;
+      const contactKey = wahaContactKey(chatId, decryptSecret(reservation.encryptedWebhookSecret));
+      if (
+        await withTenantDb(organizationId, (db) =>
+          readPendingWahaStop(db, organizationId, contactKey)
+        )
+      )
+        throw new WhatsAppProviderError('WAHA_POLICY');
+    });
   } catch (error) {
+    if (error instanceof WhatsAppProviderError) {
+      await withTenantDb(
+        organizationId,
+        (db) => db.$executeRaw`
+        UPDATE pharmacy_waha_attempts SET outcome='POLICY' WHERE id=${id}::uuid`
+      );
+      throw error;
+    }
     const failure = error instanceof WahaFailure ? error : new WahaFailure('UNKNOWN', false);
     await withTenantDb(organizationId, async (db) => {
       if (failure.restriction)
