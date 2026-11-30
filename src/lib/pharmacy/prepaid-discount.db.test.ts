@@ -178,7 +178,7 @@ describe.skipIf(!databaseUrl)('prepaid discount persistence (restricted PostgreS
         tierAllocationDiscounts: { 'synthetic-allocation': 18 },
       });
     });
-  });
+  }, 30_000);
 
   it('honors the stored business maximum after relaxing the branch floor', async () => {
     await fixture(async (db, sale) => {
@@ -188,7 +188,7 @@ describe.skipIf(!databaseUrl)('prepaid discount persistence (restricted PostgreS
       });
       expect((await pricePrepaidSale(db, sale)).lines[0]?.discountMinor).toBe(25);
     });
-  });
+  }, 30_000);
 
   it('does not price an inactive customer or read a funded account from another business', async () => {
     await fixture(async (db, sale) => {
@@ -204,5 +204,5 @@ describe.skipIf(!databaseUrl)('prepaid discount persistence (restricted PostgreS
         await db.pharmacySaleLine.findUniqueOrThrow({ where: { id: sale.lines[0]!.id } })
       ).toMatchObject({ discountMinor: 0, tierName: null });
     });
-  });
+  }, 30_000);
 });

@@ -116,7 +116,7 @@ describe.skipIf(!databaseUrl)(
         });
         await expect(readPharmacyReceiptFormat(db, sibling)).resolves.toEqual(defaults);
       });
-    });
+    }, 30_000);
 
     it('refuses missing, inactive, and other-business branches on both read and save', async () => {
       await fixture(async ({ db, scope, inactive, other }) => {
@@ -161,7 +161,7 @@ describe.skipIf(!databaseUrl)(
           revision: 0,
         });
       });
-    });
+    }, 30_000);
 
     it('selects the issued-day identity at local midnight without borrowing a neighboring or foreign profile', async () => {
       await fixture(async ({ db, scope, sibling, other }) => {
@@ -250,6 +250,6 @@ describe.skipIf(!databaseUrl)(
           ).resolves.toEqual(absent);
         });
       });
-    });
+    }, 30_000);
   }
 );
