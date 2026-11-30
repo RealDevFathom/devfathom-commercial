@@ -182,7 +182,21 @@ describe('vision OCR with a local provider double', () => {
   });
 
   it.each([
-    [new NoObjectGeneratedError({ message: 'fixture structure error' }), 'MALFORMED_OUTPUT'],
+    [
+      new NoObjectGeneratedError({
+        message: 'fixture structure error',
+        response: { id: 'synthetic-response', timestamp: new Date(0), modelId: 'synthetic' },
+        finishReason: 'stop',
+        usage: {
+          inputTokens: 0,
+          inputTokenDetails: { noCacheTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          outputTokens: 0,
+          outputTokenDetails: { textTokens: 0, reasoningTokens: 0 },
+          totalTokens: 0,
+        },
+      }),
+      'MALFORMED_OUTPUT',
+    ],
     [new Error('fixture provider error'), 'PROVIDER_FAILED'],
     ['fixture rejection', 'PROVIDER_FAILED'],
   ])('classifies provider rejection as %s with reason %s', async (error, reason) => {

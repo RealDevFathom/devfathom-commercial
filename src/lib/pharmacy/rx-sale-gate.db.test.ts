@@ -79,9 +79,12 @@ describe.skipIf(!databaseUrl)('Rx sale gate with persisted permissions', () => {
                 key: 'owner' in entry ? 'owner' : entry.id,
                 name: entry.id,
                 isSystem: 'owner' in entry,
-                ...('grant' in entry && {
-                  permissions: { create: [{ capability: entry.grant, effect: 'ALLOW' as const }] },
-                }),
+                ...('grant' in entry &&
+                  entry.grant !== undefined && {
+                    permissions: {
+                      create: [{ capability: entry.grant, effect: 'ALLOW' as const }],
+                    },
+                  }),
               },
             });
             await tx.user.create({
