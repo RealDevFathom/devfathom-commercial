@@ -1,4 +1,10 @@
-import { identifyOutflowSupplier, isPaymentOutflow, outflowKinds } from './accounts/outflow-policy';
+import {
+  outflowPolicy,
+  withinPettyCashAllowance,
+  identifyOutflowSupplier,
+  isPaymentOutflow,
+  outflowKinds,
+} from './accounts/outflow-policy';
 import { authorizeSupplierPayment } from './accounts/supplier-payment-approval';
 import { pharmacyCalendarDayRange } from './business-day';
 import type {
@@ -239,7 +245,16 @@ export async function postBookkeepingTransaction(
     },
     include: { allocations: true },
   });
-  if (options.saveSupplierDraft) return transaction;
+  if (options.saveSupplierDraft) {
+    if (input.kind !== 'EXPENSE' && input.kind !== 'PETTY_CASH') return transaction;
+    const policy = await outflowPolicy(db, scope, transaction);
+    if (
+      !withinPettyCashAllowance(input.kind, input.amountMinor, policy.pettyCashAllowanceMinor) ||
+      policy.aboveLimit ||
+      transaction.currency !== policy.currency.trim().toUpperCase()
+    )
+      return transaction;
+  }
   return postRecordedTransaction(db, scope, input, transaction.id);
 }
 
@@ -311,6 +326,7 @@ export async function postSupplierPaymentDraft(
       currency: draft.currency,
       counterpartyName: draft.counterpartyName,
       outflowSupplierId: draft.outflowSupplierId,
+      kind: draft.kind,
       recordedBy: draft.createdByUserId,
       amountMinor: draft.amountMinor,
       reference: draft.reference,

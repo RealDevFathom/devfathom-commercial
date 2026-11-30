@@ -1173,7 +1173,11 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
       api(financePayer).postSupplierPaymentDraft({ branchId, draftId, ...approval });
 
     afterEach(async () => {
-      await set(null);
+      await api(owner).setSupplierPaymentLimit({
+        branchId,
+        limitMinor: null,
+        pettyCashAllowanceMinor: 0,
+      });
     });
 
     const recordBill = (key: string) =>
@@ -1257,6 +1261,52 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
         pin: PIN,
       });
       expect((await ap.pay(above)).id).toBe(approved.id);
+    });
+
+    it('allows only small domestic expenses and petty cash under the daily limit to post immediately', async () => {
+      const settings = { branchId, limitMinor: 100, pettyCashAllowanceMinor: 50 };
+      await expect(api(financeEmployee).setSupplierPaymentLimit(settings)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      await api(owner).setSupplierPaymentLimit(settings);
+      const post = (
+        kind: 'EXPENSE' | 'PETTY_CASH' | 'SUPPLIER_PAYMENT' | 'VOUCHER' | 'CHEQUE',
+        amountMinor: number,
+        key: string,
+        currency: 'PKR' | 'USD' = 'PKR'
+      ) =>
+        api(financeEmployee).post({
+          branchId,
+          kind,
+          amountMinor,
+          currency,
+          occurredAt: new Date(),
+          reference: id(key),
+          idempotencyKey: id(key),
+          counterpartyName: id('petty-payee'),
+          ...(kind === 'CHEQUE' ? { chequeNumber: '44' } : {}),
+        });
+      expect((await post('EXPENSE', 49, 'petty-below')).status).toBe('POSTED');
+      expect((await post('PETTY_CASH', 50, 'petty-at')).status).toBe('POSTED');
+      expect((await post('EXPENSE', 51, 'petty-over')).status).toBe('PENDING');
+      expect((await post('EXPENSE', 2, 'petty-total')).status).toBe('PENDING');
+      expect((await post('EXPENSE', 1, 'petty-fx', 'USD')).status).toBe('PENDING');
+      for (const kind of ['SUPPLIER_PAYMENT', 'VOUCHER', 'CHEQUE'] as const)
+        expect((await post(kind, 1, 'petty-' + kind)).status).toBe('PENDING');
+      expect(
+        await inTenant((db) =>
+          db.auditLog.findFirst({
+            where: {
+              organizationId,
+              action: 'pharmacyFinance.setSupplierPaymentLimit',
+              actorId: userId(owner),
+            },
+            orderBy: { createdAt: 'desc' },
+          })
+        )
+      ).toMatchObject({
+        metadata: { previousPettyCashAllowanceMinor: 0, pettyCashAllowanceMinor: 50 },
+      });
     });
 
     it('requires fresh administrator approval for a foreign-currency payment even with no limit', async () => {

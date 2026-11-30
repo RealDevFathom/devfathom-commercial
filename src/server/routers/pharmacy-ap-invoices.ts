@@ -678,6 +678,7 @@ export const pharmacyApInvoicesRouter = router({
             db,
             scope,
             {
+              kind: 'SUPPLIER_PAYMENT',
               recordedBy: invoice.createdByUserId,
               currency: invoice.currency,
               counterpartyName: invoice.payeeName,

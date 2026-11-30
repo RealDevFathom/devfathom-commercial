@@ -38,11 +38,24 @@ export type OutflowAmount = {
   outflowSupplierId: string | null;
 };
 
+export function withinPettyCashAllowance(
+  kind: PharmacyBookkeepingKind,
+  amountMinor: number,
+  allowanceMinor: number
+) {
+  return (kind === 'EXPENSE' || kind === 'PETTY_CASH') && amountMinor <= allowanceMinor;
+}
+
 export async function outflowPolicy(db: ScopedDb, scope: BookkeepingScope, payment: OutflowAmount) {
   const [business] = await db.$queryRaw<
-    { limitMinor: number | null; currency: string; timezone: string }[]
+    {
+      limitMinor: number | null;
+      pettyCashAllowanceMinor: number;
+      currency: string;
+      timezone: string;
+    }[]
   >`
-    SELECT "supplierPaymentApprovalLimitMinor" AS "limitMinor", currency, timezone
+    SELECT "supplierPaymentApprovalLimitMinor" AS "limitMinor", "pettyCashAllowanceMinor", currency, timezone
     FROM organizations WHERE id=${scope.organizationId} FOR SHARE`;
   if (!business)
     throw new TRPCError({

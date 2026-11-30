@@ -500,16 +500,17 @@ export const pharmacyFinanceRouter = router({
           take: 25,
         }),
       ]);
+      const paymentSettings =
+        ctx.session.user.role === 'ADMIN'
+          ? await ctx.db.organization.findUniqueOrThrow({
+              where: { id: organizationId },
+              select: { supplierPaymentApprovalLimitMinor: true, pettyCashAllowanceMinor: true },
+            })
+          : null;
       return {
         supplierPaymentApprovalLimitMinor:
-          ctx.session.user.role === 'ADMIN'
-            ? (
-                await ctx.db.organization.findUniqueOrThrow({
-                  where: { id: organizationId },
-                  select: { supplierPaymentApprovalLimitMinor: true },
-                })
-              ).supplierPaymentApprovalLimitMinor
-            : null,
+          paymentSettings?.supplierPaymentApprovalLimitMinor ?? null,
+        pettyCashAllowanceMinor: paymentSettings?.pettyCashAllowanceMinor ?? null,
         mayManageAccounts: await canManagePharmacyAccounts(ctx),
         branch,
         transactions,
@@ -568,7 +569,11 @@ export const pharmacyFinanceRouter = router({
   setSupplierPaymentLimit: bookkeepingMutation
     .input(
       z
-        .object({ branchId: id, limitMinor: z.number().int().min(0).max(2_147_483_647).nullable() })
+        .object({
+          branchId: id,
+          limitMinor: z.number().int().min(0).max(2_147_483_647).nullable(),
+          pettyCashAllowanceMinor: z.number().int().min(0).max(2_147_483_647).optional(),
+        })
         .strict()
     )
     .mutation(async ({ ctx, input }) => {
@@ -580,13 +585,17 @@ export const pharmacyFinanceRouter = router({
       const organizationId = ctx.entitlements.organizationId;
       return ctx.db.$transaction(async (tx) => {
         const [previous] = await tx.$queryRaw<
-          { limitMinor: number | null }[]
-        >`SELECT "supplierPaymentApprovalLimitMinor" AS "limitMinor" FROM organizations WHERE id=${organizationId} FOR UPDATE`;
+          { limitMinor: number | null; pettyCashAllowanceMinor: number }[]
+        >`SELECT "supplierPaymentApprovalLimitMinor" AS "limitMinor", "pettyCashAllowanceMinor" FROM organizations WHERE id=${organizationId} FOR UPDATE`;
         if (!previous) throw new TRPCError({ code: 'NOT_FOUND' });
         const saved = await tx.organization.update({
           where: { id: organizationId },
-          data: { supplierPaymentApprovalLimitMinor: input.limitMinor },
-          select: { supplierPaymentApprovalLimitMinor: true },
+          data: {
+            supplierPaymentApprovalLimitMinor: input.limitMinor,
+            pettyCashAllowanceMinor:
+              input.pettyCashAllowanceMinor ?? previous.pettyCashAllowanceMinor,
+          },
+          select: { supplierPaymentApprovalLimitMinor: true, pettyCashAllowanceMinor: true },
         });
         await tx.auditLog.create({
           data: {
@@ -597,7 +606,12 @@ export const pharmacyFinanceRouter = router({
             operation: 'UPDATE',
             source: 'TRPC',
             outcome: 'SUCCESS',
-            metadata: { previousLimitMinor: previous.limitMinor, limitMinor: input.limitMinor },
+            metadata: {
+              previousLimitMinor: previous.limitMinor,
+              limitMinor: input.limitMinor,
+              previousPettyCashAllowanceMinor: previous.pettyCashAllowanceMinor,
+              pettyCashAllowanceMinor: saved.pettyCashAllowanceMinor,
+            },
           },
         });
         return saved;

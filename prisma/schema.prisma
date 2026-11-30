@@ -6326,12 +6326,13 @@ model Organization {
   isDemo                        Boolean                        @default(false)
   askFathomEnabled              Boolean                        @default(true)
   aiDeepStrategyEnabled         Boolean                        @default(false)
+  supplierPaymentApprovalLimitMinor Int?
+  pettyCashAllowanceMinor Int @default(0)
   /// DEV-879: when true, no member's fixed PIN is accepted for an approval; every approver
   /// must enter a code from their enrolled approval authenticator.
   /// DEV-961: on by default for every organization. While on, a member who can approve
   /// anything must set up their authenticator before their account works. Only the owner
   /// can turn it off (audited); approvals then take permanent PINs as before.
-  supplierPaymentApprovalLimitMinor Int?
   requireApprovalAuthenticator  Boolean                        @default(true)
   /// DEV-908: the owner switches on recorded stock transfers between their own
   /// licensed branches. Off by default; controlled drugs never move this way.

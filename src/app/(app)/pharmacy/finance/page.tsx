@@ -172,7 +172,12 @@ export default async function PharmacyFinancePage({
       if (action === 'supplierLimit') {
         const raw = field(data, 'limit');
         const limitMinor = raw === '' ? null : typedAmount(financeAmountMinor(raw));
-        await actionCaller.setSupplierPaymentLimit({ branchId, limitMinor });
+        const pettyCashAllowanceMinor = typedAmount(financeAmountMinor(field(data, 'allowance')));
+        await actionCaller.setSupplierPaymentLimit({
+          branchId,
+          limitMinor,
+          pettyCashAllowanceMinor,
+        });
         redirect(destination(branchId, 'Supplier payment approval limit saved.'));
       }
       if (action === 'post') {
@@ -598,6 +603,17 @@ export default async function PharmacyFinancePage({
                 Leave empty for no daily limit. The limit applies to each payee in the reporting
                 currency. Other currencies always need administrator approval.
               </p>
+              <label className="text-sm">
+                Petty-cash allowance per expense or petty-cash entry
+                <Input
+                  type="number"
+                  name="allowance"
+                  min="0"
+                  required
+                  step="0.01"
+                  defaultValue={((workspace.pettyCashAllowanceMinor ?? 0) / 100).toFixed(2)}
+                />
+              </label>
               <Button disabled={!workspace.mayManageAccounts} type="submit">
                 Save approval limit
               </Button>
