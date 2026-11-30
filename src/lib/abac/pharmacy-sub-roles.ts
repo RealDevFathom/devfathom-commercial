@@ -927,6 +927,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     actions: ['reports:financial'],
     allows: [
       {
+        id: 'read-dashboard-ledger-balances',
+        text: 'As a workspace administrator with Use operational reports and Finance ledger access, see supplier and customer balances on the owner dashboard and in financial statements for the selected branches.',
+        sites: { 'src/lib/pharmacy/finance-access.ts': 1 },
+      },
+      {
         id: 'workspace-administrator-use-operational',
         text: 'As a workspace administrator with Use operational reports: view growth, marketing, branch comparison, anomaly and expiry-advice reports, and also change data there: save and delete seasonal windows, propose expiry returns, refresh, acknowledge and snooze anomalies, acknowledge pack-authentication flags and set the daily digest',
         sites: { 'src/server/routers/pharmacy-reports.ts': 1 },
@@ -1031,6 +1036,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     homeRole: 'auditor',
     actions: ['reports:operational'],
     allows: [
+      {
+        id: 'read-dashboard-ledger-balances',
+        text: 'As a workspace administrator with Use financial reports and Finance ledger access, see supplier and customer balances on the owner dashboard and in financial statements for the selected branches.',
+        sites: { 'src/lib/pharmacy/finance-access.ts': 1 },
+      },
       {
         id: 'run-seasonal-calendar-demandspike',
         text: 'Run the seasonal calendar, demand-spike and staffing reports for every branch; as a workspace administrator with Use financial reports, also view growth, marketing, branch comparison, anomaly and expiry-advice reports and change data there: save and delete seasonal windows, propose expiry returns, refresh, acknowledge and snooze anomalies, acknowledge pack-authentication flags and set the daily digest',
