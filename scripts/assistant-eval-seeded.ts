@@ -3,7 +3,7 @@
  * Runs prompts against the REAL model + tools + DB and asserts behaviour:
  * right tool(s), once, no leaks, no fabricated actions, sane refusals.
  *
- *   bun run assistant:eval [runsPerCase=1]
+ *   bun x tsx --tsconfig scripts/tsconfig.json scripts/assistant-eval-seeded.ts [runsPerCase=1]
  *
  * The assistant is a FULL operator of the hub (≈90 tools across people, projects,
  * tasks, clients, finance, chat, notes, meetings, insights). These cases gate

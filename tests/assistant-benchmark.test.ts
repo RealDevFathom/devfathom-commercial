@@ -6,6 +6,12 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createAIModel } from '@/lib/ai/provider';
 import { __setRouterDependenciesForTests } from '@/lib/ai/router';
 import { generateGrowthRecommendations } from '@/lib/ai/growth-recommendations';
+import {
+  candidates,
+  profiles,
+  modelOutputTokens,
+  type CaseId,
+} from '../scripts/assistant-benchmark-budget';
 import { benchmarkCases } from '../scripts/assistant-benchmark-cases';
 import { summarizeCases, type MeasuredCase } from '../scripts/assistant-benchmark-results';
 import { chatReplies, structuredReplies } from './fixtures/assistant-benchmark/mock-responses';
@@ -20,7 +26,6 @@ const usage = {
   inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 },
   outputTokens: { total: 20, text: 20, reasoning: 0 },
 };
-const models = ['gpt-6.1-sol', 'gpt-6.2-sol'];
 type Scenario = (typeof benchmarkCases)[number];
 
 async function measure(
@@ -45,6 +50,9 @@ async function measure(
   const steps: MeasuredCase['steps'] = [];
   let tokens = 0;
   const capture = (options: LanguageModelV3CallOptions) => {
+    expect(options.maxOutputTokens ?? modelOutputTokens).toBe(
+      profiles[scenario.id as CaseId].output
+    );
     // Approval identifiers and signatures are unique per case. The system prompt,
     // user text/files, tools, response schema and cap must match across candidates.
     prompts.push(
@@ -171,7 +179,7 @@ it('runs each synthetic case through both candidate configurations with identica
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-11-04T12:00:00Z'));
   const baseline = new Map<string, string[]>();
-  for (const modelId of models) {
+  for (const modelId of candidates) {
     const rows: MeasuredCase[] = [];
     for (const scenario of benchmarkCases) {
       const prompts: string[] = [];
@@ -223,7 +231,7 @@ it('rejects an invented menu price and a recommendation citing absent evidence',
   ] as const) {
     const result = await measure(
       benchmarkCases.find((c) => c.id === id)!,
-      models[0],
+      candidates[0],
       [],
       output
     );
