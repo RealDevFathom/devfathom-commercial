@@ -74,21 +74,21 @@ async function clinicalReviewScope(ctx: TRPCContext) {
   if (await isClinicalOwner(ctx.db, organizationId, userId)) return { organizationId };
 
   const reviews = await ctx.db.$queryRaw<{ id: string }[]>`
-    SELECT review.id
+    SELECT DISTINCT review.id
     FROM pharmacy_pharmacist_review_items review
     JOIN pharmacy_sale_lines line
       ON line."organizationId" = review."organizationId" AND line.id = review."saleLineId"
     JOIN pharmacy_branches branch
       ON branch."organizationId" = line."organizationId" AND branch.id = line."branchId"
     JOIN (
-      SELECT "organizationId", "branchId", "userId" FROM pharmacy_branch_assignments WHERE active
+      SELECT "organizationId", "branchId", "userId", false AS clinical_only FROM pharmacy_branch_assignments WHERE active
       UNION
-      SELECT "organizationId", "branchId", "userId" FROM pharmacy_clinical_branch_assignments WHERE active
+      SELECT "organizationId", "branchId", "userId", true AS clinical_only FROM pharmacy_clinical_branch_assignments WHERE active
     ) assignment
       ON assignment."organizationId" = branch."organizationId" AND assignment."branchId" = branch.id
     JOIN users member
       ON member."organizationId" = assignment."organizationId" AND member.id = assignment."userId"
-    WHERE member.status = 'ACTIVE' AND review."organizationId" = ${organizationId} AND assignment."userId" = ${userId}
+    WHERE member.status = 'ACTIVE' AND (NOT assignment.clinical_only OR member.role = 'ADMIN') AND review."organizationId" = ${organizationId} AND assignment."userId" = ${userId}
       AND branch.active
   `;
   return { organizationId, id: { in: reviews.map((review) => review.id) } };

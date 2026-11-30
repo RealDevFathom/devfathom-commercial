@@ -30,7 +30,10 @@ export async function assignedClinicalBranchIds(
   };
   const [full, clinical] = await Promise.all([
     db.pharmacyBranchAssignment.findMany(query),
-    db.pharmacyClinicalBranchAssignment.findMany(query),
+    db.pharmacyClinicalBranchAssignment.findMany({
+      ...query,
+      where: { ...query.where, user: { ...query.where.user, role: 'ADMIN' } },
+    }),
   ]);
   return [...new Set([...full, ...clinical].map((row) => row.branchId))];
 }
@@ -65,7 +68,10 @@ export async function clinicalBranchAssignmentDenial(
   };
   const assignment = await db.pharmacyBranchAssignment.findFirst(query);
   if (assignment?.branchId === branchId) return null;
-  const clinical = await db.pharmacyClinicalBranchAssignment.findFirst(query);
+  const clinical = await db.pharmacyClinicalBranchAssignment.findFirst({
+    ...query,
+    where: { ...query.where, user: { ...query.where.user, role: 'ADMIN' } },
+  });
   if (clinical?.branchId === branchId) return null;
   if (user.role !== 'ADMIN' && (await ownsBranch())) return null;
   return 'branch_forbidden';

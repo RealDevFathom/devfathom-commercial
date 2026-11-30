@@ -645,6 +645,31 @@ describeIfDatabase('prescription checks are decided only at the signer’s branc
 });
 
 describeIfDatabase('branch-scoped clinical reads (DEV-1010)', () => {
+  it('ignores a clinical-only row immediately on demotion for lists, the review queue and branch actions', async () => {
+    const sale = await ringUp();
+    const { assignedClinicalBranchIds } = await import('@/lib/pharmacy/clinical-branch-access');
+    await tenant(async (db) => {
+      const actor = byId(ids.admin);
+      const api = pharmacyDispensingRouter.createCaller({ db, ...context(actor) } as never);
+      const grant = await db.pharmacyClinicalBranchAssignment.create({
+        data: { userId: actor.id, branchId: ids.branch },
+      });
+      expect((await api.reviewQueue()).items.map((item) => item.id)).toContain(sale.reviewItemId);
+      await db.user.update({ where: { id: actor.id }, data: { role: 'EMPLOYEE' } });
+      expect(await assignedClinicalBranchIds(db, ids.org, actor.id)).toEqual([]);
+      expect((await api.reviewQueue()).items).toEqual([]);
+      await expect(api.returnVerificationQueue({ branchId: ids.branch })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        message: 'This branch is unavailable.',
+      });
+      expect(
+        await db.pharmacyClinicalBranchAssignment.findUniqueOrThrow({ where: { id: grant.id } })
+      ).toMatchObject({ active: true });
+      await db.user.update({ where: { id: actor.id }, data: { role: 'ADMIN' } });
+      await db.pharmacyClinicalBranchAssignment.delete({ where: { id: grant.id } });
+    });
+  });
+
   it('uses a clinical-only grant at the counter without giving the member a purchasing branch', async () => {
     const { procurementBranchIds } = await import('@/lib/pharmacy/procurement-access');
     await tenant(async (db) => {
