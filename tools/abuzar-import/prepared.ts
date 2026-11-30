@@ -150,6 +150,7 @@ export function stockReason(row: Row<'stock'>, product: Row<'products'> | undefi
   if (/^\d+\.\d*[1-9]\d*$/.test(row.Quantity)) return 'fractional quantity';
   if (!/^\d+(?:\.0+)?$/.test(row.Quantity) || Number(row.Quantity) > 2147483647)
     return 'invalid quantity';
+  if (Number(row.Quantity) === 0) return 'zero stock quantity';
   if (packMinor(product.PurPrice, packUnits(product.PackUnits)) === null)
     return 'missing or inexact unit cost';
   return null;

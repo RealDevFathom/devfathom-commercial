@@ -353,11 +353,13 @@ export async function stockDecision(
         if (d.held) heldLines.add(line.id);
         await db.$executeRaw`INSERT INTO pharmacy_abuzar_openings ("organizationId","branchId","sourceBranch",step,"sourceId","rowHash","openingLineId","unverifiedBatch") VALUES (${scope.organizationId},${scope.branchId},${options.sourceBranch},'stock',${d.row.RowID},${d.rowHash},${line.id},${d.held})`;
       }
-      const { total } = await postOpeningSession(db, scope, {
+      const { total, postedLineCount } = await postOpeningSession(db, scope, {
         sessionId: session.id,
         idempotencyKeyPrefix: session.id,
         quarantinedLineIds: heldLines,
       });
+      if (postedLineCount !== rows.filter((d) => !d.reason).length)
+        throw new Error('Every drafted opening line must be posted.');
       if (needsWitness && witness) await appendOpeningRegister(db, scope, session.id, witness);
       if (total.totalValueMinor > BigInt(0))
         await postOpeningStockEntry(db, scope, { sessionId: session.id, at });

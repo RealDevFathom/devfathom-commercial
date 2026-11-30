@@ -1,3 +1,4 @@
+import { postStockChunks } from '@/lib/pharmacy/migration/abuzar-stock-chunks';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { rollbackPreview } from '@/lib/pharmacy/migration/abuzar-preview';
 import { gunzipSync } from 'node:zlib';
@@ -124,11 +125,21 @@ export async function POST(request: Request) {
         secret ?? undefined
       );
     const transaction = { isolationLevel: 'Serializable' as const, timeout: 180000 };
-    const report = confirmed
-      ? await ctx.db.$transaction((db) => execute(db as ScopedDb), transaction)
-      : await rollbackPreview<Awaited<ReturnType<typeof execute>>>((finish) =>
-          ctx.db.$transaction(async (db) => finish(await execute(db as ScopedDb)), transaction)
-        );
+    const report =
+      confirmed && selected.step === 'stock'
+        ? await postStockChunks(
+            (fn) => ctx.db.$transaction((db) => fn(db as ScopedDb), transaction),
+            { organizationId: organization.id, branchId, actorId: session.user.id },
+            data,
+            selected,
+            confirmed,
+            secret ?? undefined
+          )
+        : confirmed
+          ? await ctx.db.$transaction((db) => execute(db as ScopedDb), transaction)
+          : await rollbackPreview<Awaited<ReturnType<typeof execute>>>((finish) =>
+              ctx.db.$transaction(async (db) => finish(await execute(db as ScopedDb)), transaction)
+            );
     return Response.json(report, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     if (error instanceof AbuzarReviewError) return message(409, error.message);

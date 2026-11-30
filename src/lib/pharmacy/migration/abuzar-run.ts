@@ -93,7 +93,18 @@ export async function runAbuzarStep(
   const catalogueReview = decision.rows.flatMap((d) =>
     'review' in d ? d.review.map((change) => ({ row: d.index, ...change })) : []
   );
+  const stockTargets = decision.rows.flatMap((d) =>
+    !d.reason && 'controlled' in d
+      ? [
+          {
+            id: d.row.RowID,
+            hash: digest([d.rowHash, d.medicineId, d.packId, d.held, d.controlled]),
+          },
+        ]
+      : []
+  );
   const confirmation = digest({
+    stockTargets,
     effects,
     catalogueReview,
     scope,
@@ -115,6 +126,7 @@ export async function runAbuzarStep(
   });
   const receipt = digest({ scope, options, source: data.checksum });
   const report = {
+    stockTargets,
     step: options.step,
     catalogueReview,
     effects,
@@ -143,6 +155,8 @@ export async function runAbuzarStep(
     throw new AbuzarReviewError('Review the current dry run totals before applying this step.');
   }
   if (!create) return report;
+  if (options.step === 'stock' && create > 500)
+    throw new AbuzarReviewError('Post opening stock in batches of 500 or fewer.');
   await decision.apply();
   await db.auditLog.create({
     data: {
