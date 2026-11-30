@@ -8,6 +8,7 @@ interface PageHeaderProps extends Omit<React.ComponentProps<'div'>, 'title'> {
   eyebrow?: React.ReactNode;
   /** Render the eyebrow in muted slate instead of brass. */
   eyebrowMuted?: boolean;
+  showMarker?: boolean;
   /** Oxanium display heading — the page title. */
   heading: React.ReactNode;
   /** Optional visual shown beside the title block (for example, an entity avatar). */
@@ -26,6 +27,7 @@ interface PageHeaderProps extends Omit<React.ComponentProps<'div'>, 'title'> {
 function PageHeader({
   eyebrow,
   eyebrowMuted = false,
+  showMarker = true,
   heading,
   media,
   description,
@@ -43,7 +45,7 @@ function PageHeader({
       {...props}
     >
       <div className="flex w-full min-w-0 items-stretch gap-4 sm:gap-5 2xl:flex-1">
-        <span aria-hidden className="fieldbook-page-marker mt-1 shrink-0" />
+        {showMarker && <span aria-hidden className="fieldbook-page-marker mt-1 shrink-0" />}
         {media != null ? <div className="shrink-0 self-start">{media}</div> : null}
         <div className="min-w-0 space-y-2">
           {eyebrow != null ? <Eyebrow accent={!eyebrowMuted}>{eyebrow}</Eyebrow> : null}

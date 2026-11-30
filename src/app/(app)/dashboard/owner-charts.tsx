@@ -310,6 +310,7 @@ export function OwnerCharts({
   return (
     <div className={styles.owner}>
       <PageHeader
+        showMarker={false}
         className={styles.header}
         heading={'Today at ' + (selected?.name ?? organizationName)}
         description={fullDate + (stamp ? ' · figures up to ' + stamp : '')}
