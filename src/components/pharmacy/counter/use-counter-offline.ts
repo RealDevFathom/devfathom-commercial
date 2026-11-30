@@ -419,8 +419,13 @@ export function useCounterOffline(input: {
   );
 
   const current = opened && opened.key === openKey && enrolledHere ? opened : null;
+  const state = current?.state ?? null;
+  const sellingOn = state ? offlineCashSellingOn(state) : false;
   const leaseSession = current?.leaseSession;
-  const leaseRenewal = useReceiptLeaseRenewal(leaseSession?.runtime ?? null, leaseSession ?? null);
+  const leaseRenewal = useReceiptLeaseRenewal(
+    sellingOn ? (leaseSession?.runtime ?? null) : null,
+    sellingOn ? (leaseSession ?? null) : null
+  );
   useEffect(() => {
     if (leaseRenewal?.status === 'RENEWED') refresh();
   }, [leaseRenewal, refresh]);
@@ -434,8 +439,6 @@ export function useCounterOffline(input: {
     const timer = window.setTimeout(() => setAttempt((value) => value + 1), 60_000);
     return () => window.clearTimeout(timer);
   }, [serverUnreachable, online, current]);
-  const state = current?.state ?? null;
-  const sellingOn = state ? offlineCashSellingOn(state) : false;
   // Review round 2: with offline cash selling off nothing is set aside, so the price check
   // lists the signed price list itself and "prepared" means only that it holds one.
   const rows = useMemo(
