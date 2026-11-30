@@ -163,9 +163,11 @@ function StockValueFigures({
               value={cost(money?.costMinor)}
               valueClassName={valueClasses}
               sub={
-                loading
-                  ? 'Checking which product costs are recorded in Finance'
-                  : `Cost recorded and reflected in Finance for ${(money?.coveredProductCount ?? 0).toLocaleString('en-PK')} products`
+                <span className="block min-h-8 sm:min-h-0">
+                  {loading
+                    ? 'Checking which product costs are recorded in Finance'
+                    : `Cost recorded and reflected in Finance for ${(money?.coveredProductCount ?? 0).toLocaleString('en-PK')} products`}
+                </span>
               }
             />
             <Stat
