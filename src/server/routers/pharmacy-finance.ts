@@ -109,14 +109,15 @@ const cashFlowForecastInput = z.object({
 });
 
 async function requireLedgerReportScope(ctx: TRPCContext, branchId: string) {
-  if (ctx.session?.user.role !== 'ADMIN' || !hasModule(ctx.entitlements, 'pharmacy-reports')) {
+  const session = ctx.session;
+  if (session?.user.role !== 'ADMIN' || !hasModule(ctx.entitlements, 'pharmacy-reports')) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Owner financial reports access is required.',
     });
   }
   const operational = await can(
-    subjectFromSession(ctx.session.user),
+    subjectFromSession(session.user),
     'reports:operational',
     undefined,
     {
@@ -125,7 +126,7 @@ async function requireLedgerReportScope(ctx: TRPCContext, branchId: string) {
       ip: ctx.requestMeta.ip,
     }
   );
-  if (!operational || !(await canReadPharmacyFinancialReports(ctx))) {
+  if (!operational || !(await canReadPharmacyFinancialReports({ ...ctx, session }))) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Financial report permission is required.',

@@ -1320,7 +1320,7 @@ it.each([true, false])(
       expect(
         screen.queryByRole('link', { name: 'Open full valuation in Finance' })
       ).not.toBeInTheDocument();
-      expect(screen.getByText('Value at cost')).toBeVisible();
+      expect(screen.getByText('Value at cost', { selector: '.eyebrow' })).toBeVisible();
     }
     for (const name of ['Value by category table', 'Top 20 products by value table']) {
       const region = screen.getByRole('region', { name, hidden: true });
