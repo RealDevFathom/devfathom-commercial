@@ -35,7 +35,7 @@ export function confirmControlledApproval(
     | 'pharmacyDispensing.lateControlledReview'
 ) {
   // Own credential attempts commit separately so an outer transaction rollback cannot erase a strike.
-  return authorization.selfApproval
+  return authorization.selfApproval || action === 'pharmacyDispensing.lateControlledReview'
     ? withTenantDb(
         scope.organizationId,
         (tx) => verifyCredential(tx, scope, authorization, action),
@@ -79,7 +79,7 @@ async function verifyCredential(
     return null;
   if (!(await can(pharmacist, 'pharmacy:dispense', undefined, { db, now }))) return null;
   if (
-    authorization.selfApproval &&
+    (authorization.selfApproval || action === 'pharmacyDispensing.lateControlledReview') &&
     (await counterBranchAssignmentDenial(db, pharmacist, scope.organizationId, scope.branchId))
   )
     return null;

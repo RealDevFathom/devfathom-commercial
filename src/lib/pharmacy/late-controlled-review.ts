@@ -1,7 +1,10 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
-import { confirmControlledApproval } from './controlled-sale-approval';
+import {
+  branchAllowsControlledSelfApproval,
+  confirmControlledApproval,
+} from './controlled-sale-approval';
 import { appendControlledSaleEntries } from './controlled-register';
 import { RX_REVIEW_SIGNER_MESSAGES, rxReviewSignerDenial } from './rx-review-self-sign';
 
@@ -16,6 +19,7 @@ export async function completeLateControlledReview(
     reviewItemId: string;
     reason: string;
     pin: string;
+    witness?: { staffProfileId: string; pin: string };
   }
 ) {
   const { organizationId, actorId, reviewItemId, reason, pin } = input;
@@ -40,6 +44,17 @@ export async function completeLateControlledReview(
     const denial = await rxReviewSignerDenial(tx, { organizationId, branchId, userId: actorId });
     if (denial)
       throw new TRPCError({ code: 'FORBIDDEN', message: RX_REVIEW_SIGNER_MESSAGES[denial] });
+    const requiresWitness = !(await branchAllowsControlledSelfApproval(tx, scope));
+    if (requiresWitness && !input.witness)
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'A second pharmacist must approve this late entry.',
+      });
+    if (!requiresWitness && input.witness)
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message: 'The branch setting changed. Refresh this review.',
+      });
     const profile = await tx.restaurantOperatorCredential.findFirst({
       where: {
         organizationId,
@@ -57,6 +72,20 @@ export async function completeLateControlledReview(
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'Enter your own current PIN or authenticator code to record the late entry.',
+      });
+    const witness = input.witness
+      ? await confirmControlledApproval(tx, scope, input.witness, action)
+      : null;
+    if (
+      requiresWitness &&
+      (!witness ||
+        witness.id === actorId ||
+        (witness.method !== 'PIN' && witness.method !== 'AUTHENTICATOR') ||
+        (await rxReviewSignerDenial(tx, { organizationId, branchId, userId: witness.id })))
+    )
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'A second eligible pharmacist must enter their own PIN or authenticator code.',
       });
     const previous = await tx.pharmacyControlledRegisterEntry.findFirst({
       where: { organizationId, branchId, lateSaleLineId: original.id },
@@ -125,7 +154,7 @@ export async function completeLateControlledReview(
         outcome: 'SUCCESS',
         targetType: 'PharmacyPharmacistReviewItem',
         targetId: reviewItemId,
-        description: statement,
+        description: witness ? 'Late entry countersigned by a second pharmacist' : statement,
         metadata: {
           branchId,
           reviewItemId,
@@ -134,6 +163,7 @@ export async function completeLateControlledReview(
           reason,
           selfApproved: true,
           approvalMethod: approval.method,
+          ...(witness && { witnessId: witness.id, witnessApprovalMethod: witness.method }),
           pinVerified: approval.method === 'PIN',
           authenticatorVerified: approval.method === 'AUTHENTICATOR',
           originalSaleAt: originalSaleAt.toISOString(),
@@ -169,8 +199,8 @@ export async function completeLateControlledReview(
       rxSerialWritten: false,
       refEntryId: null,
       recordedByUserId: actorId,
-      witnessedByUserId: null,
-      witnessStatement: statement,
+      witnessedByUserId: witness?.id ?? null,
+      witnessStatement: witness ? undefined : statement,
       signatureRef: decision.id,
       late: {
         lateSaleLineId: line.id,

@@ -181,7 +181,9 @@ export const pharmacySafetyRouter = router({
           [
             ...entries.map((entry) => entry.witnessedByUserId),
             ...entries
-              .filter((entry) => entry.lateDispatchAt || entry.witnessStatement)
+              .filter(
+                (entry) => entry.lateDispatchAt || entry.witnessStatement || entry.lateSaleLineId
+              )
               .map((entry) => entry.recordedByUserId),
             ...senderByMovement.values(),
           ].filter((id): id is string => typeof id === 'string')
@@ -223,7 +225,9 @@ export const pharmacySafetyRouter = router({
             ? { displayName: entry.patient.displayName, cnic: maskCnic(entry.patient.cnic) }
             : null,
           witnessName: personName(entry.witnessedByUserId),
-          ...(entry.witnessStatement ? { recordedByName: personName(entry.recordedByUserId) } : {}),
+          ...(entry.witnessStatement || entry.lateSaleLineId
+            ? { recordedByName: personName(entry.recordedByUserId) }
+            : {}),
           ...(entry.lateDispatchAt
             ? {
                 sentByName: personName(senderByMovement.get(entry.stockMovementId ?? '')),

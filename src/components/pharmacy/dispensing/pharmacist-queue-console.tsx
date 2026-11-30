@@ -177,6 +177,7 @@ export function PharmacistQueueConsole() {
             <div ref={actionsRef} tabIndex={-1}>
               {active.lateControlled && current && (
                 <LateControlledReviewForm
+                  witnessBranch={active.lateWitnessBranch}
                   key={'late-' + active.id}
                   reviewItemId={active.id}
                   disabled={Boolean(pendingId && pendingId !== active.id)}

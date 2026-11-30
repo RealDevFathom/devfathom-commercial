@@ -49,6 +49,7 @@ export function CounterRxSelfSign({ branchId, saleId, enabled, onSigned }: Props
           </h3>
           {line.mayRecordLate ? (
             <LateControlledReviewForm
+              witnessBranch={line.lateWitnessBranch}
               reviewItemId={line.reviewItemId}
               onRecorded={async () => {
                 await status.refetch();

@@ -83,6 +83,7 @@ type DispensingCaller = {
     reviewItemId: string;
     pin: string;
     reason?: string;
+    witness?: { staffProfileId: string; pin: string };
   }) => Promise<{ decisionId: string }>;
   decideReview: (input: { reviewItemId: string; kind: string }) => Promise<{ id: string }>;
 };
@@ -947,7 +948,7 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
     await expect(payInCash(ids.solo, sale)).resolves.toMatchObject({ settled: true });
   });
 
-  it('records an already completed sale at its receipt time even when the branch requires two pharmacists on new sales', async () => {
+  it('requires an independent pharmacist for a late entry when the branch switch is on', async () => {
     const sale = await ringUp(ids.solo, completedMedicine, completedRxLineId);
     await dispensing(ids.solo, (api) =>
       api.selfSignReview({ reviewItemId: sale.reviewItemId, pin: PINS.solo })
@@ -979,9 +980,42 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
         pin: PINS.solo,
         reason: 'Classification updated after the receipt was issued.',
       };
+      await expect(
+        dispensing(ids.solo, (api) => api.selfSignReview(request))
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      const witness = await tenant((db) =>
+        db.restaurantStaffProfile.findFirstOrThrow({ where: { userId: ids.elsewhere } })
+      );
+      const withWitness = {
+        ...request,
+        witness: { staffProfileId: witness.id, pin: PINS.elsewhere },
+      };
+      await expect(
+        dispensing(ids.solo, (api) => api.selfSignReview(withWitness))
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await tenant((db) =>
+        db.pharmacyBranchAssignment.create({
+          data: { userId: ids.elsewhere, branchId: ids.branch },
+        })
+      );
+      await expect(
+        dispensing(ids.solo, (api) =>
+          api.selfSignReview({
+            ...withWitness,
+            witness: { ...withWitness.witness, pin: WRONG_PIN },
+          })
+        )
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(
+        await tenant((db) =>
+          db.restaurantOperatorCredential.findFirstOrThrow({
+            where: { staffProfileId: witness.id, type: 'PIN' },
+          })
+        )
+      ).toMatchObject({ failedAttempts: 1 });
       const [first, retry] = await Promise.all([
-        dispensing(ids.solo, (api) => api.selfSignReview(request)),
-        dispensing(ids.solo, (api) => api.selfSignReview(request)),
+        dispensing(ids.solo, (api) => api.selfSignReview(withWitness)),
+        dispensing(ids.solo, (api) => api.selfSignReview(withWitness)),
       ]);
       expect(retry.decisionId).toBe(first.decisionId);
       const rows = await tenant((db) =>
@@ -990,6 +1024,7 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({
         originalSaleAt: receipt.completedAt,
+        witnessedByUserId: ids.elsewhere,
         recordedByUserId: ids.solo,
         lateEntryReason: request.reason,
         signatureRef: first.decisionId,
@@ -1003,6 +1038,12 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
         await tenant((db) => db.pharmacySale.findUniqueOrThrow({ where: { id: sale.saleId } }))
       ).toEqual(receipt);
     } finally {
+      await tenant((db) =>
+        db.pharmacyBranchAssignment.updateMany({
+          where: { userId: ids.elsewhere, branchId: ids.branch },
+          data: { active: false },
+        })
+      );
       await tenant((db) =>
         db.pharmacyBranch.update({
           where: { id: ids.branch },

@@ -3,18 +3,21 @@
 import { useId, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { SelectField } from '@/components/ui/select-field';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { trpc } from '@/lib/trpc';
 
 export function LateControlledReviewForm({
   reviewItemId,
+  witnessBranch,
   onRecorded,
   onDirtyChange,
   onPendingChange,
   disabled,
 }: {
   reviewItemId: string;
+  witnessBranch: string | null;
   onRecorded: () => Promise<void>;
   onDirtyChange?: (dirty: boolean) => void;
   onPendingChange?: (pending: boolean) => void;
@@ -23,6 +26,13 @@ export function LateControlledReviewForm({
   const id = useId();
   const [reason, setReason] = useState('');
   const [pin, setPin] = useState('');
+  const [staffProfileId, setStaffProfileId] = useState('');
+  const [witnessPin, setWitnessPin] = useState('');
+  const witnesses = trpc.pharmacySafety.controlledPharmacists.useQuery(
+    { branchId: witnessBranch ?? '' },
+    { enabled: Boolean(witnessBranch) }
+  );
+  const witnessReady = !witnessBranch || (Boolean(staffProfileId) && /^\d{4,8}$/.test(witnessPin));
   const [saved, setSaved] = useState(false);
   const review = trpc.pharmacyDispensing.selfSignReview.useMutation();
   const locked = disabled || review.isPending || saved;
@@ -32,10 +42,15 @@ export function LateControlledReviewForm({
       className="space-y-3"
       onSubmit={async (event) => {
         event.preventDefault();
-        if (locked || !reason.trim() || !/^\d{4,8}$/.test(pin)) return;
+        if (locked || !witnessReady || !reason.trim() || !/^\d{4,8}$/.test(pin)) return;
         onPendingChange?.(true);
         try {
-          await review.mutateAsync({ reviewItemId, reason: reason.trim(), pin });
+          await review.mutateAsync({
+            reviewItemId,
+            reason: reason.trim(),
+            pin,
+            ...(witnessBranch && { witness: { staffProfileId, pin: witnessPin } }),
+          });
           setSaved(true);
           onDirtyChange?.(false);
           await onRecorded();
@@ -43,6 +58,7 @@ export function LateControlledReviewForm({
           // The mutation exposes the refusal below. Once saved, a read failure cannot resubmit it.
         } finally {
           setPin('');
+          setWitnessPin('');
           onPendingChange?.(false);
         }
       }}
@@ -77,7 +93,42 @@ export function LateControlledReviewForm({
           onDirtyChange?.(Boolean(e.target.value || reason));
         }}
       />
-      <Button type="submit" disabled={locked || !reason.trim() || !/^\d{4,8}$/.test(pin)}>
+      {witnessBranch && (
+        <>
+          <Label htmlFor={id + '-witness'}>Second pharmacist</Label>
+          <SelectField
+            id={id + '-witness'}
+            value={staffProfileId}
+            disabled={locked}
+            onChange={(e) => setStaffProfileId(e.target.value)}
+          >
+            <option value="">Select a second pharmacist</option>
+            {witnesses.data
+              ?.filter((w) => !w.ownApproval)
+              .map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name}
+                </option>
+              ))}
+          </SelectField>
+          <Label htmlFor={id + '-witness-pin'}>Second pharmacist’s PIN or authenticator code</Label>
+          <Input
+            id={id + '-witness-pin'}
+            type="password"
+            autoComplete="off"
+            inputMode="numeric"
+            maxLength={8}
+            value={witnessPin}
+            disabled={locked}
+            onChange={(e) => setWitnessPin(e.target.value)}
+          />
+          {witnesses.error && <p role="alert">{witnesses.error.message}</p>}
+        </>
+      )}
+      <Button
+        type="submit"
+        disabled={locked || !witnessReady || !reason.trim() || !/^\d{4,8}$/.test(pin)}
+      >
         Record late entry
       </Button>
       {review.error && (

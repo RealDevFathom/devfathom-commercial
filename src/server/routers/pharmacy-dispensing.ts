@@ -187,7 +187,7 @@ export const pharmacyDispensingRouter = router({
             id: { in: candidates.map((item) => item.saleLineId) },
             prescriptionLineId: { not: null },
           },
-          select: { id: true, prescriptionLineId: true },
+          select: { id: true, prescriptionLineId: true, branchId: true },
         })
       : [];
     const recorded = originals.length
@@ -200,17 +200,33 @@ export const pharmacyDispensingRouter = router({
         })
       : [];
     const recordedIds = new Set(recorded.map((row) => row.lateSaleLineId));
+    const witnessBranches = new Set(
+      originals.length
+        ? (
+            await ctx.db.pharmacyBranch.findMany({
+              where: {
+                organizationId: ctx.entitlements!.organizationId,
+                id: { in: originals.map((line) => line.branchId) },
+                requireSecondPharmacist: true,
+              },
+              select: { id: true },
+            })
+          ).map((b) => b.id)
+        : []
+    );
     const pending = new Map(
-      originals
-        .filter((line) => !recordedIds.has(line.id))
-        .map((line) => [line.id, line.prescriptionLineId])
+      originals.filter((line) => !recordedIds.has(line.id)).map((line) => [line.id, line])
     );
     return {
       currentUserId: user.id,
       items: items.map((item) => ({
         ...item,
+        lateWitnessBranch: witnessBranches.has(pending.get(item.saleLineId)?.branchId ?? '')
+          ? pending.get(item.saleLineId)!.branchId
+          : null,
         lateControlled:
-          pending.has(item.saleLineId) && pending.get(item.saleLineId) === item.prescriptionLineId,
+          pending.has(item.saleLineId) &&
+          pending.get(item.saleLineId)?.prescriptionLineId === item.prescriptionLineId,
         line: {
           ...item.line,
           prescription: {
@@ -389,6 +405,14 @@ export const pharmacyDispensingRouter = router({
       const pendingLate = new Set(
         reclassified.filter((line) => !recordedIds.has(line.id)).map((line) => line.id)
       );
+      const needsWitness =
+        pendingLate.size > 0 &&
+        (
+          await db.pharmacyBranch.findFirst({
+            where: { organizationId, id: input.branchId, active: true },
+            select: { requireSecondPharmacist: true },
+          })
+        )?.requireSecondPharmacist === true;
       const waiting = items.filter(
         (item) => item.decisions.length === 0 || pendingLate.has(item.saleLineId)
       );
@@ -419,6 +443,8 @@ export const pharmacyDispensingRouter = router({
           controlled: line.medicine.controlled,
           rungUpByYou: mine,
           mayRecordLate: pendingLate.has(item.saleLineId),
+          lateWitnessBranch:
+            pendingLate.has(item.saleLineId) && needsWitness ? input.branchId : null,
           // The solo rule: nobody else at this branch could sign it, and it is not controlled.
           maySelfSign: mine && !line.medicine.controlled && !other,
           // DEV-960: others are on the staff list, but the owner allows a declared solo sign-off.
@@ -446,6 +472,9 @@ export const pharmacyDispensingRouter = router({
           // The signed-in pharmacist's own PIN, re-entered for every self-signature. The request
           // audit redacts it by key.
           reason: z.string().trim().min(1).max(500).optional(),
+          witness: z
+            .strictObject({ staffProfileId: z.string().min(1), pin: z.string().regex(/^\d{4,8}$/) })
+            .optional(),
           pin: z.string().regex(/^\d{4,8}$/),
           // DEV-960: "I am the only pharmacist on duty now", confirmed for this signature. Only
           // used when others are on the staff list and the owner turned "One pharmacist per
@@ -471,6 +500,7 @@ export const pharmacyDispensingRouter = router({
           actorId: actor.id,
           reviewItemId: input.reviewItemId,
           pin: input.pin,
+          witness: input.witness,
           reason: input.reason,
         });
         return { decisionId: signed.id, signedAt: signed.signedAt };
