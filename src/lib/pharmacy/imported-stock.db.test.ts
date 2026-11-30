@@ -69,7 +69,7 @@ describe.skipIf(!url)(
               organizationId,
               kind: 'EXCEL_CSV',
               fileName: 'synthetic.csv',
-              byteSize: 1n,
+              byteSize: BigInt(1),
               contentHash: suffix.replaceAll('-', '').repeat(2),
             },
           });
