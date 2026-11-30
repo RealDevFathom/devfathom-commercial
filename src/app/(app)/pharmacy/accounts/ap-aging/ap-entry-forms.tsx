@@ -259,7 +259,7 @@ export function PayApInvoiceForm({
           </StudioSelect>
         </label>
         <label className="text-sm">
-          Approving administrator’s email (above the limit)
+          Approving administrator’s email (when required)
           <Input name="approverEmail" type="email" autoComplete="off" />
         </label>
         <label className="text-sm">
