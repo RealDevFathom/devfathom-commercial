@@ -110,12 +110,19 @@ export async function parsePreparedExport(
       if (!id || ids.has(id))
         throw new Error('Missing or repeated source identity in ' + name + ' row ' + (index + 2));
       ids.add(id);
-      return Object.fromEntries(header.map((key, i) => [key, cells[i]!.trim()]));
+      return Object.fromEntries(
+        header.map((key, i) => [
+          key,
+          key === 'Branch' ? normalizeSourceBranch(cells[i]!) : cells[i]!.trim(),
+        ])
+      );
     });
     Object.assign(tables, { [name]: rows });
   }
   return { manifest, tables, checksum: sha256(JSON.stringify(manifest)) };
 }
+
+export const normalizeSourceBranch = (code: string) => code.trim().toUpperCase();
 
 export function amountMinor(raw: string) {
   if (!/^-?\d+(?:\.\d{1,2})?$/.test(raw)) return null;

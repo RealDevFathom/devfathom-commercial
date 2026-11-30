@@ -55,7 +55,7 @@ async function openingContext(
   });
   const entries = await db.$queryRaw<
     { sourceId: string; rowHash: string; branchId: string; partyId: string | null }[]
-  >`SELECT "sourceId","rowHash","branchId","partyId" FROM pharmacy_abuzar_openings WHERE "organizationId"=${scope.organizationId} AND "sourceBranch"=${options.sourceBranch} AND step=${step}`;
+  >`SELECT "sourceId","rowHash","branchId","partyId" FROM pharmacy_abuzar_openings WHERE "organizationId"=${scope.organizationId} AND upper(btrim("sourceBranch"))=${options.sourceBranch} AND step=${step}`;
   const prior = new Map(entries.map((e) => [e.sourceId, e]));
   return { at, period, prior, entries };
 }

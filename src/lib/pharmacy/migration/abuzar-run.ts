@@ -8,13 +8,17 @@ import { stockDecision, balanceDecision } from './abuzar-openings';
 import { catalogueDecision } from './abuzar-catalogue';
 import { actorIsPharmacyOwner } from '../procurement-access';
 import { assertReviewBranch } from './staged-review-read';
-import { sourceReport, type Prepared } from '../../../../tools/abuzar-import/prepared';
+import {
+  normalizeSourceBranch,
+  sourceReport,
+  type Prepared,
+} from '../../../../tools/abuzar-import/prepared';
 import { appendParties, appendHistory, planParties, planHistory } from './abuzar-parties-history';
 
 export class AbuzarReviewError extends Error {}
 export const phaseInput = z.strictObject({
   step: z.enum(['catalogue', 'parties', 'prices', 'stock', 'balances', 'history']),
-  sourceBranch: z.string().trim().min(1).max(128),
+  sourceBranch: z.string().trim().min(1).max(128).transform(normalizeSourceBranch),
   addToExisting: z.boolean(),
   witnessId: z.string().min(1).max(128).optional(),
   cutover: z.iso.date().optional(),

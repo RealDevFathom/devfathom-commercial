@@ -147,12 +147,12 @@ export async function readReconciliation(
     FROM pharmacy_abuzar_openings a JOIN pharmacy_opening_stock_lines l ON l."organizationId"=a."organizationId" AND l.id=a."openingLineId"
     JOIN pharmacy_inventory_lots lot ON lot."organizationId"=l."organizationId" AND lot.id=l."postedLotId"
     LEFT JOIN pharmacy_stock_movements m ON m."organizationId"=l."organizationId" AND m.id=l."postedMovementId"
-    WHERE a."organizationId"=${org} AND a."branchId"=${branchId} AND a."sourceBranch"=${sourceBranch}`;
+    WHERE a."organizationId"=${org} AND a."branchId"=${branchId} AND upper(btrim(a."sourceBranch"))=${sourceBranch}`;
   const balances = await db.$queryRaw<
     { sourceId: string; value: string; account: string }[]
   >`SELECT a."sourceId",e.account::text AS account,(CASE WHEN e.account='ACCOUNTS_PAYABLE' THEN -e."balanceMinor" ELSE e."balanceMinor" END)::text AS value
     FROM pharmacy_abuzar_openings a JOIN pharmacy_opening_ledger_entries e ON e."organizationId"=a."organizationId" AND e.id=a."ledgerEntryId"
-    WHERE a."organizationId"=${org} AND a."branchId"=${branchId} AND a."sourceBranch"=${sourceBranch}`;
+    WHERE a."organizationId"=${org} AND a."branchId"=${branchId} AND upper(btrim(a."sourceBranch"))=${sourceBranch}`;
   return reconciliation(data, sourceBranch, {
     products: new Set(products.map((p) => p.sourceKey.slice('abuzar-item:'.length))),
     stock: new Map(stock.map((s) => [s.sourceId, s])),

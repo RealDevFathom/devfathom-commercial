@@ -112,7 +112,7 @@ export async function planHistory(
 ) {
   const imported = await db.$queryRaw<
     { sourceId: string; branchId: string; rowHash: string }[]
-  >`SELECT "sourceId","rowHash","branchId" FROM pharmacy_abuzar_history WHERE "organizationId"=${scope.organizationId} AND "sourceBranch"=${sourceBranch}`;
+  >`SELECT "sourceId","rowHash","branchId" FROM pharmacy_abuzar_history WHERE "organizationId"=${scope.organizationId} AND upper(btrim("sourceBranch"))=${sourceBranch}`;
   const prior = new Map(imported.map((h) => [h.sourceId, h]));
   return rows.map((row, index): Decision<Row<'history'>> => {
     const hash = digest(row),

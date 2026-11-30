@@ -182,3 +182,12 @@ it.each(['0', '', 'abc', '1', '10'])(
     });
   }
 );
+
+it('uses a canonical source branch in the export and the selected step', async () => {
+  const { phaseInput } = await import('@/lib/pharmacy/migration/abuzar-run');
+  const { normalizeSourceBranch } = await import('../tools/abuzar-import/prepared');
+  expect(normalizeSourceBranch(' b1 ')).toBe('B1');
+  expect(
+    phaseInput.parse({ step: 'stock', sourceBranch: ' b1 ', addToExisting: false }).sourceBranch
+  ).toBe('B1');
+});
