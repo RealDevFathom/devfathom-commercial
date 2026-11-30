@@ -1,3 +1,5 @@
+import { approvalSecretKindFor } from '@/lib/approval-authenticator';
+import { APPROVAL_CODE_SETUP_FIRST } from '@/lib/approval-secret-input';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { verifyRefundPin } from './refund-authorization';
 
@@ -7,21 +9,21 @@ import { verifyRefundPin } from './refund-authorization';
  * (the fresh re-authentication the refund approval uses). A solo owner meets it alone.
  */
 export const DAY_REOPEN_PIN_POLICY = 'PHARMACY_DAY_REOPEN_MANAGER_PIN';
-export const DAY_REOPEN_PIN_BLOCKED = 'Day not reopened. Enter your owner or manager PIN.';
+export const DAY_REOPEN_PIN_BLOCKED = 'Day not reopened. Enter your owner or manager staff PIN.';
+const DAY_REOPEN_CODE_BLOCKED = 'Day not reopened. Enter your owner or manager authenticator code.';
 
 /**
  * The PIN check in its own tenant transaction, so a refused PIN commits its lockout
  * strike and a FAILURE audit row even though the reopen itself never runs.
  */
-export function authenticateDayReopenPin(input: {
-  organizationId: string;
-  actorId: string;
-  pin: string;
-}): Promise<{ verified: true } | { blocked: string }> {
+export function authenticateDayReopenPin(
+  input: { organizationId: string; actorId: string; pin: string },
+  now = new Date()
+): Promise<{ verified: true } | { blocked: string }> {
   return withTenantDb(
     input.organizationId,
     async (db) => {
-      const result = await verifyRefundPin(db, input);
+      const result = await verifyRefundPin(db, input, now, { reportCredentialState: true });
       if ('verified' in result) return result;
       await db.auditLog.create({
         data: {
@@ -36,7 +38,16 @@ export function authenticateDayReopenPin(input: {
           metadata: { policy: DAY_REOPEN_PIN_POLICY, pinVerified: false },
         },
       });
-      return { blocked: DAY_REOPEN_PIN_BLOCKED };
+      if (result.setupRequired) return { blocked: APPROVAL_CODE_SETUP_FIRST };
+      if (result.retryAt) {
+        // Round up to the whole second so the displayed time is never earlier than the lock.
+        const retryAt = new Date(Math.ceil(result.retryAt.getTime() / 1000) * 1000);
+        return {
+          blocked: `Day not reopened. Approval is locked. Try again after ${retryAt.toISOString().slice(11, 19)} UTC.`,
+        };
+      }
+      const kind = await approvalSecretKindFor(db, input.organizationId);
+      return { blocked: kind === 'CODE' ? DAY_REOPEN_CODE_BLOCKED : DAY_REOPEN_PIN_BLOCKED };
     },
     { skipDrain: true }
   );

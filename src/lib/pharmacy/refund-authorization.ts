@@ -4,7 +4,12 @@ import {
   isLockedOut,
   registerFailedAttempt,
 } from '@/lib/restaurant/operator-credentials';
-import { verifyApprovalSecret } from '@/lib/approval-authenticator';
+import {
+  verifyApprovalSecret,
+  verifyApprovalSecretWithSetupStatus,
+  type ApprovalSecretInput,
+} from '@/lib/approval-authenticator';
+import { approvalAuthenticatorGate } from '@/lib/approval-authenticator-gate';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 
 /**
@@ -85,8 +90,9 @@ export async function verifyRefundPin(
     action?: string;
     requestedById?: string;
   },
-  now = new Date()
-): Promise<{ verified: true } | { blocked: string }> {
+  now = new Date(),
+  options?: { reportCredentialState: true }
+): Promise<{ verified: true } | { blocked: string; setupRequired?: true; retryAt?: Date }> {
   const { organizationId, actorId, pin } = input;
   if (!/^\d{4,8}$/.test(pin)) return { blocked: REFUND_PIN_BLOCKED };
   // Serialize strikes for simultaneous attempts on the same credential.
@@ -106,25 +112,47 @@ export async function verifyRefundPin(
     },
     orderBy: { id: 'asc' },
   });
-  if (!credential || isLockedOut(credential, now)) return { blocked: REFUND_PIN_BLOCKED };
-  if (
-    !(await verifyApprovalSecret(db, {
-      organizationId,
-      approverUserId: actorId,
-      credentialHash: credential.credentialHash,
-      secret: pin,
-      action: input.action ?? 'pharmacy.refund',
-      approverRight: 'pharmacy:manage',
-      purpose: input.requestedById && input.requestedById !== actorId ? 'APPROVAL' : 'OWN_ACTION',
-      requestedById: input.requestedById ?? actorId,
-      now,
-    }))
-  ) {
+  if (!credential) {
+    if (
+      options?.reportCredentialState &&
+      (await approvalAuthenticatorGate(db, { organizationId, userId: actorId, now })).setupRequired
+    )
+      return { blocked: REFUND_PIN_BLOCKED, setupRequired: true };
+    return { blocked: REFUND_PIN_BLOCKED };
+  }
+  if (isLockedOut(credential, now)) {
+    return {
+      blocked: REFUND_PIN_BLOCKED,
+      ...(options?.reportCredentialState && credential.lockedUntil
+        ? { retryAt: credential.lockedUntil }
+        : {}),
+    };
+  }
+  const approval: ApprovalSecretInput = {
+    organizationId,
+    approverUserId: actorId,
+    credentialHash: credential.credentialHash,
+    secret: pin,
+    action: input.action ?? 'pharmacy.refund',
+    approverRight: 'pharmacy:manage',
+    purpose: input.requestedById && input.requestedById !== actorId ? 'APPROVAL' : 'OWN_ACTION',
+    requestedById: input.requestedById ?? actorId,
+    now,
+  };
+  const method = options?.reportCredentialState
+    ? await verifyApprovalSecretWithSetupStatus(db, approval)
+    : await verifyApprovalSecret(db, approval);
+  if (method === 'SETUP_REQUIRED') return { blocked: REFUND_PIN_BLOCKED, setupRequired: true };
+  if (!method) {
+    const next = registerFailedAttempt(credential, now);
     await db.restaurantOperatorCredential.update({
       where: { id: credential.id },
-      data: registerFailedAttempt(credential, now),
+      data: next,
     });
-    return { blocked: REFUND_PIN_BLOCKED };
+    return {
+      blocked: REFUND_PIN_BLOCKED,
+      ...(options?.reportCredentialState && next.lockedUntil ? { retryAt: next.lockedUntil } : {}),
+    };
   }
   await db.restaurantOperatorCredential.update({
     where: { id: credential.id },

@@ -1,6 +1,15 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
+vi.mock('@/lib/approval-authenticator-gate', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/approval-authenticator-gate')>()),
+  holdsAnyApprovalRight: vi.fn().mockResolvedValue(true),
+  approvalAuthenticatorGate: vi.fn(async () => ({
+    setupRequired:
+      (await db.organization.findFirst()).requireApprovalAuthenticator &&
+      !(await db.approvalAuthenticator.findFirst()),
+  })),
+}));
 const db = vi.hoisted(() => ({
   $queryRaw: vi.fn().mockResolvedValue([]),
   restaurantOperatorCredential: { findFirst: vi.fn(), update: vi.fn() },
@@ -23,6 +32,8 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   vi.clearAllMocks();
+  db.organization.findFirst.mockResolvedValue({ requireApprovalAuthenticator: false });
+  db.approvalAuthenticator.findFirst.mockResolvedValue(null);
   db.restaurantOperatorCredential.findFirst.mockResolvedValue({
     id: 'credential-a',
     credentialHash,
@@ -84,9 +95,57 @@ describe('fresh day-reopen credentials', () => {
     expect(JSON.stringify(db.auditLog.create.mock.calls)).not.toMatch(/4321|0000|credentialHash/);
   });
 
+  it('names the authenticator code, not the PIN, on refusal in code mode', async () => {
+    db.organization.findFirst.mockResolvedValue({ requireApprovalAuthenticator: true });
+    db.approvalAuthenticator.findFirst.mockResolvedValue({
+      id: 'authenticator-a',
+      encryptedSecret: 'not a usable secret',
+    });
+    await expect(authenticateDayReopenPin({ ...input, pin: '000000' })).resolves.toEqual({
+      blocked: 'Day not reopened. Enter your owner or manager authenticator code.',
+    });
+    expect(db.restaurantOperatorCredential.update).toHaveBeenCalledExactlyOnceWith({
+      where: { id: 'credential-a' },
+      data: expect.objectContaining({ failedAttempts: 1 }),
+    });
+  });
+
+  it.each([true, false])(
+    'links an unenrolled approver to setup without counting a strike (staff PIN exists: %s)',
+    async (hasCredential) => {
+      db.organization.findFirst.mockResolvedValue({ requireApprovalAuthenticator: true });
+      if (!hasCredential) db.restaurantOperatorCredential.findFirst.mockResolvedValue(null);
+      await expect(authenticateDayReopenPin({ ...input, pin: '000000' })).resolves.toEqual({
+        blocked: 'Set up your approval code first',
+      });
+      expect(db.restaurantOperatorCredential.update).not.toHaveBeenCalled();
+      expect(db.auditLog.create).toHaveBeenCalledExactlyOnceWith({
+        data: expect.objectContaining({ outcome: 'FAILURE', errorCode: 'DAY_REOPEN_PIN_REFUSED' }),
+      });
+    }
+  );
+
+  it('shows the retry time on the locking strike without publishing remaining attempts', async () => {
+    const now = new Date('2026-11-30T23:55:00Z');
+    db.restaurantOperatorCredential.findFirst.mockResolvedValue({
+      id: 'credential-a',
+      credentialHash,
+      failedAttempts: 4,
+      lockedUntil: null,
+    });
+    await expect(authenticateDayReopenPin({ ...input, pin: '0000' }, now)).resolves.toEqual({
+      blocked: 'Day not reopened. Approval is locked. Try again after 00:10:00 UTC.',
+    });
+    expect(db.restaurantOperatorCredential.update).toHaveBeenCalledExactlyOnceWith({
+      where: { id: 'credential-a' },
+      data: { failedAttempts: 0, lockedUntil: new Date('2026-12-01T00:10:00Z') },
+    });
+  });
+
   it.each(['missing', 'locked'])(
     'refuses a %s self credential even with the correct PIN',
     async (state) => {
+      const now = new Date('2026-11-30T10:00:00Z');
       db.restaurantOperatorCredential.findFirst.mockResolvedValue(
         state === 'missing'
           ? null
@@ -94,11 +153,14 @@ describe('fresh day-reopen credentials', () => {
               id: 'credential-a',
               credentialHash,
               failedAttempts: 5,
-              lockedUntil: new Date(Date.now() + 60_000),
+              lockedUntil: new Date('2026-11-30T10:01:00Z'),
             }
       );
-      await expect(authenticateDayReopenPin(input)).resolves.toEqual({
-        blocked: DAY_REOPEN_PIN_BLOCKED,
+      await expect(authenticateDayReopenPin(input, now)).resolves.toEqual({
+        blocked:
+          state === 'missing'
+            ? DAY_REOPEN_PIN_BLOCKED
+            : 'Day not reopened. Approval is locked. Try again after 10:01:00 UTC.',
       });
       expect(db.restaurantOperatorCredential.update).not.toHaveBeenCalled();
       expect(db.auditLog.create).toHaveBeenCalledOnce();
