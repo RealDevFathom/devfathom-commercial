@@ -945,6 +945,89 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
       targetId: sale.reviewItemId,
       metadata: expect.objectContaining({ reason, pinVerified: true, saleLineId: original.id }),
     });
+    const { pharmacySafetyRouter } = await import('./pharmacy-safety');
+    const reader = async (key: string, branchId: string) => {
+      const userId = key + branchId + suffix;
+      await tenant(async (db) => {
+        const role = await db.organizationRole.upsert({
+          where: { organizationId_key: { organizationId: ids.org, key } },
+          update: {},
+          create: { key, name: key, isSystem: key === 'owner' },
+        });
+        for (const capability of ['pharmacy:safety', 'pharmacy:dispense']) {
+          await db.organizationRolePermission.upsert({
+            where: { organizationRoleId_capability: { organizationRoleId: role.id, capability } },
+            update: {},
+            create: { organizationRoleId: role.id, capability, effect: 'ALLOW' },
+          });
+        }
+        await db.user.create({
+          data: {
+            id: userId,
+            organizationRoleId: role.id,
+            name: userId,
+            email: userId + '@example.test',
+            department: 'LEADERSHIP',
+            title: key,
+          },
+        });
+        await db.pharmacyBranchAssignment.create({ data: { userId, branchId } });
+      });
+      return userId;
+    };
+    const safety = <T>(
+      userId: string,
+      run: (api: ReturnType<typeof pharmacySafetyRouter.createCaller>) => Promise<T>
+    ) =>
+      withTenantDb(
+        ids.org,
+        (db) => {
+          const ctx = context(userId);
+          ctx.entitlements.enabledModules.push('pharmacy-safety');
+          return run(pharmacySafetyRouter.createCaller({ ...ctx, db } as never));
+        },
+        { userId }
+      );
+    const pic = await reader('pharmacist-in-charge', ids.branch);
+    const owner = await reader('owner', ids.branch);
+    const general = await reader('pharmacist', ids.branch);
+    const elsewhere = await reader('pharmacist-in-charge', ids.otherBranch);
+    const ack = (userId: string) =>
+      safety(userId, (api) =>
+        api.acknowledgeLateSale({ branchId: ids.branch, saleLineId: original.id })
+      );
+    for (const id of [general, elsewhere])
+      await expect(ack(id)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    const before = await safety(pic, (api) => api.controlledRegister({ branchId: ids.branch }));
+    expect(before.lateSaleAttentionCount).toBe(1);
+    await Promise.all([ack(pic), ack(pic)]);
+    await ack(owner);
+    const after = await safety(owner, (api) => api.controlledRegister({ branchId: ids.branch }));
+    expect(after.lateSaleAttentionCount).toBe(0);
+    expect(await attention()).toBe(pendingCount - 1);
+    expect(
+      await tenant((db) =>
+        db.auditLog.count({
+          where: {
+            action: 'pharmacySafety.acknowledgeLateSale',
+            actorId: pic,
+            targetId: original.id,
+            outcome: 'SUCCESS',
+          },
+        })
+      )
+    ).toBe(1);
+    expect(
+      await tenant((db) =>
+        db.pharmacyControlledRegisterEntry.findMany({ where: { lateSaleLineId: original.id } })
+      )
+    ).toEqual(rows);
+    await tenant((db) =>
+      db.pharmacyBranchAssignment.updateMany({
+        where: { userId: { in: [pic, owner, general, elsewhere] } },
+        data: { active: false },
+      })
+    );
     await expect(payInCash(ids.solo, sale)).resolves.toMatchObject({ settled: true });
   });
 

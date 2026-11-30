@@ -69,6 +69,9 @@ it.each([true, false, undefined])(
     const { db, caller } = fixture(provisional);
     await expect(caller.controlledRegister({ branchId: 'branch-1' })).resolves.toEqual({
       entries: [],
+      lateSaleAttentionCount: 0,
+      pendingLateLines: [],
+      mayAcknowledge: false,
       provinceName: 'Sindh',
       pendingLegalReview: provisional !== false,
     });

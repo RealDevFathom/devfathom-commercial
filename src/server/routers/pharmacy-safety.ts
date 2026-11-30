@@ -1,3 +1,5 @@
+import { isPharmacistCheckPolicyOwner } from '@/lib/pharmacy/pharmacist-check-policy';
+import { rxReviewSignerDenial } from '@/lib/pharmacy/rx-review-self-sign';
 import { can, subjectFromSession } from '@/lib/abac';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -46,6 +48,28 @@ async function organizationBranch(ctx: TRPCContext, branchId: string) {
   return organizationId;
 }
 
+async function canAcknowledgeLateSale(
+  ctx: TRPCContext,
+  db: ScopedDb,
+  organizationId: string,
+  branchId: string
+) {
+  const userId = ctx.session!.user.id;
+  if (ctx.support || ctx.session!.user.isSupportSession) return false;
+  if (await isPharmacistCheckPolicyOwner(db, organizationId, userId)) return true;
+  const inCharge = await db.user.findFirst({
+    where: {
+      id: userId,
+      organizationId,
+      status: 'ACTIVE',
+      organizationRole: { organizationId, key: 'pharmacist-in-charge' },
+    },
+    select: { id: true },
+  });
+  return (
+    Boolean(inCharge) && !(await rxReviewSignerDenial(db, { organizationId, branchId, userId }))
+  );
+}
 const safety = capabilityProcedure('pharmacy:safety');
 /** DEV-96: 100 years. Matches the cap in pharmacy_retention_days(). */
 const MAX_RETENTION_DAYS = 36_525;
@@ -213,12 +237,27 @@ export const pharmacySafetyRouter = router({
         id
           ? chooseRegisterPersonName([...(staffNames.get(id) ?? []), userNames.get(id)], id)
           : null;
+      const lateLines = [
+        ...new Set(
+          entries.map((entry) => entry.lateSaleLineId).filter((id): id is string => Boolean(id))
+        ),
+      ];
+      const acknowledgements = lateLines.length
+        ? await ctx.db.pharmacyLateSaleAcknowledgement.findMany({
+            where: { organizationId, branchId: input.branchId, saleLineId: { in: lateLines } },
+            select: { saleLineId: true },
+          })
+        : [];
+      const seen = new Set(acknowledgements.map((ack) => ack.saleLineId));
+      const pendingLateLines = lateLines.filter((id) => !seen.has(id));
       return {
         provinceName: provinceName(profile?.provinceCode ?? branch.provinceCode),
         pendingLegalReview: ruleSet ? rulesPendingLegalReview(ruleSet) : false,
-        lateSaleAttentionCount: new Set(
-          entries.map((entry) => entry.lateSaleLineId).filter(Boolean)
-        ).size,
+        lateSaleAttentionCount: pendingLateLines.length,
+        pendingLateLines,
+        mayAcknowledge:
+          pendingLateLines.length > 0 &&
+          (await canAcknowledgeLateSale(ctx, ctx.db, organizationId, input.branchId)),
         entries: entries.map((entry) => ({
           ...entry,
           patient: entry.patient
@@ -236,6 +275,59 @@ export const pharmacySafetyRouter = router({
             : {}),
         })),
       };
+    }),
+  acknowledgeLateSale: safety
+    .input(z.strictObject({ branchId: z.string().min(1), saleLineId: z.string().min(1) }))
+    .mutation(async ({ ctx, input }) => {
+      const organizationId = await organizationBranch(ctx, input.branchId);
+      annotateAuditBranch(ctx, input.branchId);
+      return ctx.db.$transaction(async (transaction) => {
+        const db = transaction as ScopedDb;
+        const userId = ctx.session!.user.id;
+        if (!(await canAcknowledgeLateSale(ctx, db, organizationId, input.branchId)))
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Only the owner or pharmacist in charge can acknowledge a late entry.',
+          });
+        const [line] = await db.$queryRaw<
+          { id: string }[]
+        >`SELECT id FROM pharmacy_sale_lines l WHERE l."organizationId"=${organizationId} AND l."branchId"=${input.branchId} AND l.id=${input.saleLineId}
+        AND EXISTS (SELECT 1 FROM pharmacy_controlled_register_entries r WHERE r."organizationId"=l."organizationId" AND r."branchId"=l."branchId" AND r."lateSaleLineId"=l.id) FOR UPDATE`;
+        if (!line)
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'Late entry not found at this branch.',
+          });
+        const previous = await db.pharmacyLateSaleAcknowledgement.findUnique({
+          where: { organizationId_saleLineId: { organizationId, saleLineId: line.id } },
+        });
+        if (previous) return { acknowledgedAt: previous.acknowledgedAt };
+        const audit = await db.auditLog.create({
+          data: {
+            organizationId,
+            actorId: userId,
+            source: 'TRPC',
+            category: 'PHARMACY',
+            operation: 'EXECUTE',
+            outcome: 'SUCCESS',
+            action: 'pharmacySafety.acknowledgeLateSale',
+            targetType: 'PharmacySaleLine',
+            targetId: line.id,
+            description: 'Acknowledged a late controlled sale entry',
+            metadata: { branchId: input.branchId },
+          },
+        });
+        return db.pharmacyLateSaleAcknowledgement.create({
+          data: {
+            organizationId,
+            branchId: input.branchId,
+            saleLineId: line.id,
+            acknowledgedByUserId: userId,
+            auditLogId: audit.id,
+          },
+          select: { acknowledgedAt: true },
+        });
+      });
     }),
   recordCorrection: safety
     .input(

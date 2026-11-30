@@ -2079,6 +2079,10 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
       'dispense-prescriptions/see-which-pharmacists-can',
     ],
   },
+  'pharmacySafety.acknowledgeLateSale': {
+    gate: "capabilityProcedure('pharmacy:safety') + assigned branch + live owner or branch-admitted pharmacist-in-charge",
+    lines: ['controlled-medicines/view-controlled-medicines-register'],
+  },
   'pharmacySafety.controlledRegister': {
     gate: "capabilityProcedure('pharmacy:safety') + branch scope (organizationBranch)",
     lines: ['controlled-medicines/view-controlled-medicines-register'],

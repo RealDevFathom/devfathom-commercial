@@ -201,6 +201,19 @@ export function ControlledRegisterConsole() {
               {register.data.lateSaleAttentionCount === 1 ? 'sale' : 'sales'}
             </p>
           )}
+          {register.data.mayAcknowledge &&
+            register.data.pendingLateLines.map((id) => {
+              const row = register.data!.entries.find((entry) => entry.lateSaleLineId === id)!;
+              return (
+                <AcknowledgeLateSale
+                  key={id}
+                  branchId={selected}
+                  saleLineId={id}
+                  serial={row.serial}
+                  onSaved={() => register.refetch()}
+                />
+              );
+            })}
           {register.data.entries.length === 0 ? (
             <p className="text-xs text-text-muted">
               No rows yet. A sale or purchase of a controlled medicine adds the first one.
@@ -471,6 +484,39 @@ export function ControlledRegisterConsole() {
   );
 }
 
+function AcknowledgeLateSale({
+  branchId,
+  saleLineId,
+  serial,
+  onSaved,
+}: {
+  branchId: string;
+  saleLineId: string;
+  serial: number;
+  onSaved: () => Promise<unknown>;
+}) {
+  const acknowledge = trpc.pharmacySafety.acknowledgeLateSale.useMutation({
+    onSuccess: async () => {
+      await onSaved();
+    },
+  });
+  return (
+    <div className="mb-2">
+      <Button
+        variant="outline"
+        disabled={acknowledge.isPending || acknowledge.isSuccess}
+        onClick={() => acknowledge.mutate({ branchId, saleLineId })}
+      >
+        Acknowledge late entry #{serial}
+      </Button>
+      {acknowledge.error && (
+        <p role="alert" className="text-sm text-destructive">
+          {acknowledge.error.message}
+        </p>
+      )}
+    </div>
+  );
+}
 type ShownEntry = {
   id: string;
   serial: number;

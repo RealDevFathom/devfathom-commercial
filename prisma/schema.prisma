@@ -2202,6 +2202,7 @@ model PharmacyPromotion {
 }
 
 model PharmacySaleLine {
+  lateAcknowledgements PharmacyLateSaleAcknowledgement[]
   lineAllocationDiscounts Json?
   packCheckBlocked Boolean @default(false)
   tierAllocationDiscounts Json?
@@ -14248,6 +14249,19 @@ model PharmacyControlledRegisterEntry {
   @@index([organizationId, branchId, inventoryLotId, createdAt], map: "pharmacy_controlled_register_lot_idx")
   @@index([organizationId, branchId, entryKind, serial], map: "pharmacy_controlled_register_kind_idx")
   @@map("pharmacy_controlled_register_entries")
+}
+
+model PharmacyLateSaleAcknowledgement {
+  organizationId       String           @default(dbgenerated("current_setting('app.current_organization_id', true)"))
+  branchId             String
+  saleLineId           String
+  acknowledgedByUserId String
+  auditLogId           String           @unique
+  acknowledgedAt       DateTime         @default(now())
+  saleLine             PharmacySaleLine @relation(fields: [organizationId, branchId, saleLineId], references: [organizationId, branchId, id], onDelete: Restrict)
+
+  @@id([organizationId, saleLineId])
+  @@map("pharmacy_late_sale_acknowledgements")
 }
 
 model PharmacyRegisterIncident {
