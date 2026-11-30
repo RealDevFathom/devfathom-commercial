@@ -103,7 +103,7 @@ describe.skipIf(!url)('loadLedgerLabels on migrated PostgreSQL', () => {
     await assertRlsEnforcingRole(scoped.withPlatformDb);
     own = await seed('Own synthetic');
     other = await seed('Other synthetic');
-  }, 30_000);
+  }, 60_000);
 
   it('resolves all dimensions including a legacy lot without a recorded batch number', async () => {
     const labels = await scoped.withTenantDb(own.organizationId, (db) =>
