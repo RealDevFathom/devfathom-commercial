@@ -86,7 +86,7 @@ export const SMS_REPLIES = {
 } as const;
 
 export type WhatsAppSendOutcome =
-  'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED' | 'DUPLICATE' | 'DEFERRED';
+  'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED' | 'DUPLICATE' | 'DEFERRED' | 'OPTED_OUT';
 
 /**
  * SMS replaces WhatsApp only when the customer cannot be messaged on WhatsApp

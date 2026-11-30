@@ -486,6 +486,33 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
     });
   });
 
+  it('reports an opted-out deferred customer as ignored and never held', async () => {
+    const queue = await timedQueue();
+    await withFixtureBranch(queue.org, async () => undefined);
+    const id = await holdFixture(
+      queue,
+      'BACK_IN_STOCK',
+      'back-in-stock:ignored-fixture',
+      new Date('2026-11-30T08:00:00Z')
+    );
+    await withTenantDb(queue.org, (db) =>
+      db.pharmacyCustomer.update({ where: { id: queue.customer }, data: { whatsappOptIn: false } })
+    );
+    const before = attempts;
+    const summary = await drainWahaDeferred(
+      queue.org,
+      ['BACK_IN_STOCK'],
+      1,
+      new Date('2026-11-30T09:00:00Z')
+    );
+    expect(attempts).toBe(before);
+    expect(summary).toMatchObject({ held: 0, failed: 0, skippedNoConsent: 1 });
+    expect(await queue.log(id)).toMatchObject({
+      status: 'IGNORED',
+      error: 'OPTED_OUT_BEFORE_SEND',
+    });
+  });
+
   it('expires a 25-hour-old held notice without attempting a send', async () => {
     const queue = await timedQueue();
     await withFixtureBranch(queue.org, async () => undefined);

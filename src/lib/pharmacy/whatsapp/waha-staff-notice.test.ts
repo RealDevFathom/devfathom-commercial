@@ -59,3 +59,7 @@ it('names the expired receipt and offers SMS only for the configured tenant', as
     })
   ).toBe('Receipt #42 could not be sent on WhatsApp within 10 minutes. Choose Print receipt.');
 });
+
+it('explains the final opt-out without calling it a hold', () => {
+  expect(deliveryNotice('OPTED_OUT_BEFORE_SEND')).toBe('Not sent: customer opted out.');
+});

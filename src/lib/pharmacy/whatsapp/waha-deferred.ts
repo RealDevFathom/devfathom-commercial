@@ -5,10 +5,15 @@ import { decryptSecret, encryptSecret } from '@/lib/secret-crypto';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import { normalizeWhatsAppNumber } from './messages';
-import { WAHA_RECEIPT_MAX_WAIT_MS, WahaStaleDelivery, type WahaHold } from './waha-hold';
+import {
+  WAHA_RECEIPT_MAX_WAIT_MS,
+  WahaOptedOut,
+  WahaStaleDelivery,
+  type WahaHold,
+} from './waha-hold';
 import { sendClaimedMessage, type MessageLogKind } from './message-log';
 import { guardedWahaSend } from './waha-policy';
-import { readWhatsAppConfig, WhatsAppProviderError } from './provider';
+import { readWhatsAppConfig } from './provider';
 import { refreshDeferredContent } from './waha-deferred-eligibility';
 import { runSenderJob } from './waha-jobs';
 
@@ -92,7 +97,14 @@ export async function drainWahaDeferred(
   connected = true
 ) {
   const expired = await expireDeferred(organizationId, kinds, now);
-  const summary = { scanned: 0, sent: 0, held: 0, unknown: 0, failed: expired };
+  const summary = {
+    scanned: 0,
+    sent: 0,
+    held: 0,
+    unknown: 0,
+    failed: expired,
+    skippedNoConsent: 0,
+  };
   if (!connected) return summary;
   for (let index = 0; index < limit; index++) {
     const token = randomUUID();
@@ -125,35 +137,64 @@ export async function drainWahaDeferred(
     });
     if (!row) break;
     summary.scanned++;
-    const outcome = await sendClaimedMessage({ ...row, organizationId }, row.id, async () => {
-      const delivery = JSON.parse(decryptSecret(row.encryptedDeferredPayload)) as {
-        to: string;
-        purpose: string;
-        content: StoredContent;
-      };
-      const savedContent =
-        'bytes' in delivery.content
-          ? { ...delivery.content, bytes: Buffer.from(delivery.content.bytes, 'base64') }
-          : delivery.content;
-      const content = await withTenantDb(organizationId, async (db) => {
-        const customer = row.customerId
-          ? await db.pharmacyCustomer.findUnique({
-              where: { id: row.customerId },
-              select: {
-                active: true,
-                whatsappOptIn: true,
-                patientId: true,
-                patient: { select: { phone: true } },
-              },
-            })
-          : null;
-        if (
-          !customer?.active ||
-          !customer.whatsappOptIn ||
-          normalizeWhatsAppNumber(customer.patient.phone) !== delivery.to
-        )
-          throw new WahaStaleDelivery('WAHA_RECIPIENT_CHANGED');
-        if (row.kind === 'RECEIPT_LINK')
+    const outcome = await sendClaimedMessage(
+      { ...row, organizationId },
+      row.id,
+      async () => {
+        const delivery = JSON.parse(decryptSecret(row.encryptedDeferredPayload)) as {
+          to: string;
+          purpose: string;
+          content: StoredContent;
+        };
+        const savedContent =
+          'bytes' in delivery.content
+            ? { ...delivery.content, bytes: Buffer.from(delivery.content.bytes, 'base64') }
+            : delivery.content;
+        const content = await withTenantDb(organizationId, async (db) => {
+          const customer = row.customerId
+            ? await db.pharmacyCustomer.findUnique({
+                where: { id: row.customerId },
+                select: {
+                  active: true,
+                  whatsappOptIn: true,
+                  patientId: true,
+                  patient: { select: { phone: true } },
+                },
+              })
+            : null;
+          if (
+            !customer?.active ||
+            !customer.whatsappOptIn ||
+            normalizeWhatsAppNumber(customer.patient.phone) !== delivery.to
+          )
+            throw new WahaStaleDelivery('WAHA_RECIPIENT_CHANGED');
+          if (row.kind === 'RECEIPT_LINK')
+            return refreshDeferredContent(
+              db,
+              organizationId,
+              row,
+              customer.patientId,
+              now,
+              savedContent
+            );
+          if (
+            !hasModule(
+              await resolveOrganizationEntitlements(organizationId, db, now),
+              'pharmacy-crm'
+            )
+          )
+            throw new WahaStaleDelivery('WAHA_CRM_NOT_AVAILABLE');
+          const consent = await db.patientConsent.findFirst({
+            where: {
+              organizationId,
+              patientId: customer.patientId,
+              purpose: 'REMINDERS',
+              channel: 'WHATSAPP',
+            },
+            orderBy: { version: 'desc' },
+          });
+          if (!consent?.granted || consent.revokedAt || consent.recordedAt > now)
+            throw new WahaOptedOut();
           return refreshDeferredContent(
             db,
             organizationId,
@@ -162,35 +203,14 @@ export async function drainWahaDeferred(
             now,
             savedContent
           );
-        if (
-          !hasModule(await resolveOrganizationEntitlements(organizationId, db, now), 'pharmacy-crm')
-        )
-          throw new WahaStaleDelivery('WAHA_CRM_NOT_AVAILABLE');
-        const consent = await db.patientConsent.findFirst({
-          where: {
-            organizationId,
-            patientId: customer.patientId,
-            purpose: 'REMINDERS',
-            channel: 'WHATSAPP',
-          },
-          orderBy: { version: 'desc' },
         });
-        if (!consent?.granted || consent.revokedAt || consent.recordedAt > now)
-          throw new WhatsAppProviderError('WAHA_POLICY');
-        return refreshDeferredContent(
-          db,
-          organizationId,
-          row,
-          customer.patientId,
-          now,
-          savedContent
-        );
-      });
-      return guardedWahaSend(organizationId, delivery.to, delivery.purpose, content, now, {
-        logId: row.id,
-        token,
-      });
-    });
+        return guardedWahaSend(organizationId, delivery.to, delivery.purpose, content, now, {
+          logId: row.id,
+          token,
+        });
+      },
+      true
+    );
     if (outcome === 'DEFERRED') {
       summary.held++;
       // Further candidates may be subject to the same business-wide limit.
@@ -208,6 +228,7 @@ export async function drainWahaDeferred(
     });
     if (outcome === 'SENT') summary.sent++;
     else if (outcome === 'UNKNOWN') summary.unknown++;
+    else if (outcome === 'OPTED_OUT') summary.skippedNoConsent++;
     else summary.failed++;
   }
   return summary;
@@ -220,7 +241,14 @@ export async function runDeferredSenderJob(kinds: DeferredKind[], limit: number)
     ({ limit: batch, config, connected }) =>
       config?.organizationId
         ? drainWahaDeferred(config.organizationId, kinds, batch, new Date(), connected)
-        : Promise.resolve({ scanned: 0, sent: 0, held: 0, unknown: 0, failed: 0 }),
+        : Promise.resolve({
+            scanned: 0,
+            sent: 0,
+            held: 0,
+            unknown: 0,
+            failed: 0,
+            skippedNoConsent: 0,
+          }),
     { visitDisconnected: kinds.includes('RECEIPT_LINK') }
   );
 }

@@ -35,3 +35,5 @@ export class WahaStaleDelivery extends Error {
     super(reason);
   }
 }
+
+export class WahaOptedOut extends Error {}

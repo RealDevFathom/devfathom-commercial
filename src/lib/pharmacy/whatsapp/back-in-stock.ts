@@ -318,11 +318,12 @@ export async function processBackInStockNotices(
           to: claim.to,
           template: 'backInStock',
           parameters: claim.parameters,
-        })
+        }),
+      provider.name === 'waha'
     );
     if (outcome === 'SENT') result.sent += 1;
-    else if (outcome === 'DEFERRED' || (outcome === 'PREPARED' && provider.name === 'waha'))
-      result.held = (result.held ?? 0) + 1;
+    else if (outcome === 'DEFERRED') result.held = (result.held ?? 0) + 1;
+    else if (outcome === 'OPTED_OUT') result.skippedNoConsent += 1;
     else if (outcome === 'PREPARED') result.prepared += 1;
     else if (outcome === 'UNKNOWN') result.unknown += 1;
     else result.failed += 1;

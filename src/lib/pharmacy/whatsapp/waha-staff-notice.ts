@@ -20,6 +20,8 @@ export function deliveryNotice(
         : '';
       return `${receipt} could not be sent on WhatsApp within 10 minutes. Choose Print receipt${alternative}.`;
     }
+    case 'OPTED_OUT_BEFORE_SEND':
+      return 'Not sent: customer opted out.';
     case 'WAHA_DEFERRED_EXPIRED':
       return 'A WhatsApp reminder or stock notice expired after waiting 24 hours.';
     case 'WAHA_QUIET_HOURS':

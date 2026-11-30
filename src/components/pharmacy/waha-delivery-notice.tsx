@@ -44,6 +44,8 @@ async function readNotices() {
       AND sale."branchId"=log."branchId" AND log.kind='RECEIPT_LINK'
       AND sale.id=substring(log."dedupeKey" from '^receipt-link:(.+):[0-9]{4}-[0-9]{2}-[0-9]{2}$')
     WHERE log.status='DEFERRED' OR
+      (log.status='IGNORED' AND log.error='OPTED_OUT_BEFORE_SEND'
+        AND log.channel='WHATSAPP' AND log."updatedAt">now()-interval '1 day') OR
       (log.status='EXPIRED' AND log."updatedAt">now()-interval '1 day') OR
       (log.error='WAHA_RECEIPT_EXPIRED' AND log."createdAt">now()-interval '1 day')`;
     return [

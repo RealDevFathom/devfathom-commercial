@@ -3,7 +3,7 @@ import 'server-only';
 import { lockCustomerConsent } from '@/lib/pharmacy/consent-writer';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 
-import { WahaDeferredClaimLost, WahaHold, WahaStaleDelivery } from './waha-hold';
+import { WahaDeferredClaimLost, WahaHold, WahaOptedOut, WahaStaleDelivery } from './waha-hold';
 import { SmsProviderError } from '../sms/provider';
 import { WhatsAppProviderError, type WhatsAppSendResult } from './provider';
 
@@ -153,11 +153,24 @@ export async function sendAndLog(
 }
 
 /** Reservation has already committed with its eligibility checks. */
-export async function sendClaimedMessage(
+type SendOutcome = 'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED' | 'DEFERRED';
+export function sendClaimedMessage(
   entry: MessageLogEntry,
   logId: string,
   send: () => Promise<WhatsAppSendResult>
-): Promise<'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED' | 'DEFERRED'> {
+): Promise<SendOutcome>;
+export function sendClaimedMessage(
+  entry: MessageLogEntry,
+  logId: string,
+  send: () => Promise<WhatsAppSendResult>,
+  reportOptOut: boolean
+): Promise<SendOutcome | 'OPTED_OUT'>;
+export async function sendClaimedMessage(
+  entry: MessageLogEntry,
+  logId: string,
+  send: () => Promise<WhatsAppSendResult>,
+  reportOptOut = false
+): Promise<SendOutcome | 'OPTED_OUT'> {
   // SMS utility sends recheck the customer's SMS reminder consent under the
   // same patient-then-customer lock STOP takes, so a STOP that commits after
   // the claim still wins. STOP acknowledgements must still send.
@@ -216,21 +229,22 @@ export async function sendClaimedMessage(
           where: { id: logId },
           data: { status: 'IGNORED', error: 'OPTED_OUT_BEFORE_SEND' },
         });
-        return 'PREPARED';
+        return reportOptOut ? 'OPTED_OUT' : 'PREPARED';
       }
-      return sendAndRecord(db, logId, send, entry.organizationId);
+      return sendAndRecord(db, logId, send, entry.organizationId, reportOptOut);
     });
   }
 
-  return sendAndRecord(null, logId, send, entry.organizationId);
+  return sendAndRecord(null, logId, send, entry.organizationId, reportOptOut);
 }
 
 async function sendAndRecord(
   db: ScopedDb | null,
   logId: string,
   send: () => Promise<WhatsAppSendResult>,
-  organizationId: string
-): Promise<'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED' | 'DEFERRED'> {
+  organizationId: string,
+  reportOptOut = false
+): Promise<SendOutcome | 'OPTED_OUT'> {
   const update = (data: Parameters<typeof updateMessageLog>[2]) =>
     db
       ? db.pharmacyMessageLog.update({ where: { id: logId }, data }).then(() => undefined)
@@ -245,6 +259,10 @@ async function sendAndRecord(
       return db
         ? saveWahaHold(db, organizationId, logId, error)
         : withTenantDb(organizationId, (tx) => saveWahaHold(tx, organizationId, logId, error));
+    }
+    if (error instanceof WahaOptedOut) {
+      await update({ status: 'IGNORED', error: 'OPTED_OUT_BEFORE_SEND' });
+      return reportOptOut ? 'OPTED_OUT' : 'PREPARED';
     }
     if (error instanceof WahaStaleDelivery) {
       await update({ status: 'CANCELLED_STALE', error: error.reason });
