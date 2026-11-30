@@ -92,6 +92,26 @@ function prescriberConflict() {
   });
 }
 
+async function requireActiveClinicalReader(ctx: {
+  db: Pick<ScopedDb, 'user'>;
+  session: { user: { id: string } };
+  entitlements: { organizationId: string };
+}) {
+  const member = await ctx.db.user.findFirst({
+    where: {
+      id: ctx.session.user.id,
+      organizationId: ctx.entitlements.organizationId,
+      status: 'ACTIVE',
+    },
+    select: { id: true },
+  });
+  if (!member)
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Active membership is required to view clinical records.',
+    });
+}
+
 async function requireCounterPatientAccess(
   ctx: Pick<TRPCContext, 'db' | 'requestMeta'> & {
     session: NonNullable<TRPCContext['session']>;
@@ -146,6 +166,7 @@ async function readableSourceFile(
   },
   sourceFileRef: string
 ) {
+  await requireActiveClinicalReader(ctx);
   const organizationId = ctx.entitlements.organizationId;
   const file = await loadPrescriptionFile(organizationId, sourceFileRef);
   const patient = await ctx.db.pharmacyPatient.findFirst({
@@ -218,6 +239,7 @@ export const pharmacyPrescriptionsRouter = router({
         .optional()
     )
     .query(async ({ ctx, input }) => {
+      await requireActiveClinicalReader(ctx);
       const organizationId = ctx.entitlements.organizationId;
       const user = ctx.session.user;
       const activeBranches = await ctx.db.pharmacyBranch.findMany({
@@ -580,6 +602,7 @@ export const pharmacyPrescriptionsRouter = router({
   readPatient: capabilityProcedure('pharmacy:prescriptions')
     .input(z.object({ patientId: z.string().min(1).max(200) }).strict())
     .query(async ({ ctx, input }) => {
+      await requireActiveClinicalReader(ctx);
       const patient = await ctx.db.pharmacyPatient.findFirstOrThrow({
         where: { id: input.patientId },
       });
@@ -594,6 +617,7 @@ export const pharmacyPrescriptionsRouter = router({
   exportPatient: capabilityProcedure('pharmacy:prescriptions')
     .input(z.object({ patientId: z.string().min(1).max(200) }).strict())
     .query(async ({ ctx, input }) => {
+      await requireActiveClinicalReader(ctx);
       const patient = await ctx.db.pharmacyPatient.findFirstOrThrow({
         where: { id: input.patientId },
         include: {
@@ -683,6 +707,7 @@ export const pharmacyPrescriptionsRouter = router({
     .input(z.object({ query: z.string().trim().min(2).max(120) }).strict())
     .query(async ({ ctx, input }) => {
       await requireCounterPatientAccess(ctx);
+      await requireActiveClinicalReader(ctx);
       try {
         return {
           patients: await searchCounterPatients(
@@ -710,6 +735,7 @@ export const pharmacyPrescriptionsRouter = router({
     .input(z.object({ patientId: z.string().min(1).max(200) }).strict())
     .query(async ({ ctx, input }) => {
       await requireCounterPatientAccess(ctx);
+      await requireActiveClinicalReader(ctx);
       try {
         const panel = await readCounterPatientPanel(
           ctx.db,

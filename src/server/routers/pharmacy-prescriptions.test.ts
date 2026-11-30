@@ -61,7 +61,10 @@ function context(
 ) {
   return {
     db: {
-      user: { findUnique: vi.fn().mockResolvedValue(null) },
+      user: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        findFirst: vi.fn().mockResolvedValue(status === 'ACTIVE' ? { id: userId } : null),
+      },
       organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
       pharmacyPatient: {
         findFirst: mocks.patient,
@@ -145,6 +148,33 @@ describe('prescription capture and private delivery', () => {
       support: null,
     });
     mocks.context.mockResolvedValue(context());
+  });
+
+  it('refuses shared clinical reads for a member on leave while their session still says active', async () => {
+    const receipt = await upload();
+    const ctx = context();
+    vi.mocked(ctx.db.user.findFirst).mockResolvedValue(null);
+    const api = caller(ctx);
+    const refusal = {
+      code: 'FORBIDDEN',
+      message: 'Active membership is required to view clinical records.',
+    };
+    mocks.patients.mockResolvedValue([]);
+    await expect(api.counterPatients({ query: 'synthetic' })).rejects.toMatchObject(refusal);
+    await expect(api.counterPatientPanel({ patientId: 'patient-a' })).rejects.toMatchObject(
+      refusal
+    );
+    await expect(api.workspace()).rejects.toMatchObject(refusal);
+    await expect(api.readPatient({ patientId: 'patient-a' })).rejects.toMatchObject(refusal);
+    await expect(api.exportPatient({ patientId: 'patient-a' })).rejects.toMatchObject(refusal);
+    await expect(api.readSource({ sourceFileRef: receipt.url })).rejects.toMatchObject(refusal);
+    expect(ctx.db.user.findFirst).toHaveBeenCalledWith({
+      where: { id: 'user-a', organizationId: 'org-a', status: 'ACTIVE' },
+      select: { id: true },
+    });
+    expect(mocks.patients).not.toHaveBeenCalled();
+    expect(mocks.patientRecord).not.toHaveBeenCalled();
+    expect(mocks.getUpload).not.toHaveBeenCalled();
   });
 
   it('records consent under the shared patient lock with server-owned version', async () => {
@@ -600,6 +630,7 @@ describe('prescription capture and private delivery', () => {
       });
       Object.assign(ctx.db, {
         user: {
+          findFirst: ctx.db.user.findFirst,
           findUnique: vi.fn().mockResolvedValue(
             owner
               ? {
@@ -862,6 +893,7 @@ describe('protected patient operations', () => {
     ctx.db = {
       ...ctx.db,
       user: {
+        findFirst: ctx.db.user.findFirst,
         findUnique: vi.fn().mockResolvedValue({
           organizationRole: {
             permissions: PHARMACY_ROLE_TEMPLATES.find(
