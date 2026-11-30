@@ -10,7 +10,7 @@
  * owner of another organization. The card-terminal rule itself is unchanged: with its counter gate
  * it still leaves out the owners without counter access. Skips without a database URL.
  */
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import pg from 'pg';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PHARMACY_MODULES, PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
@@ -21,6 +21,18 @@ vi.mock('@/server/audit', async () => {
   const actual = await vi.importActual<typeof import('@/server/audit')>('@/server/audit');
   return { ...actual, recordTrpcAudit: vi.fn() };
 });
+
+function codeAt(secretB32: string, at: Date): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = '';
+  for (const ch of secretB32) bits += alphabet.indexOf(ch).toString(2).padStart(5, '0');
+  const key = Buffer.from(bits.match(/.{8}/g)!.map((byte) => parseInt(byte, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(at.getTime() / 30_000)));
+  const hmac = createHmac('sha1', key).update(counter).digest();
+  const value = hmac.readUInt32BE(hmac[hmac.length - 1] & 0xf) & 0x7fffffff;
+  return String(value % 1_000_000).padStart(6, '0');
+}
 
 const runtimeUrl = process.env.M8_TEST_RUNTIME_DATABASE_URL ?? process.env.TEST_DATABASE_URL;
 const ownerUrl = process.env.M8_TEST_OWNER_DATABASE_URL;
@@ -1352,6 +1364,80 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
           db.pharmacyBookkeepingTransaction.findUniqueOrThrow({ where: { id: draft.id } })
         )
       ).toMatchObject({ createdByUserId: userId(financeEmployee) });
+    });
+    it('requires the recording administrator’s own fresh PIN and audits self-approval', async () => {
+      const draft = await api(owner).post({
+        branchId,
+        kind: 'VOUCHER',
+        reference: id('own'),
+        occurredAt: new Date(),
+        amountMinor: 9,
+        idempotencyKey: id('own'),
+      });
+      const command = { branchId, draftId: draft.id };
+      for (const pin of [undefined, '1111'])
+        await expect(
+          api(owner).postSupplierPaymentDraft({ ...command, pin })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Enter the approving administrator’s PIN or authenticator code.',
+        });
+      expect((await api(owner).postSupplierPaymentDraft({ ...command, pin: PIN })).status).toBe(
+        'POSTED'
+      );
+      expect(
+        await inTenant((db) =>
+          db.auditLog.findFirst({
+            where: {
+              organizationId,
+              action: 'pharmacyFinance.postSupplierPaymentDraft.approved',
+              actorId: userId(owner),
+            },
+            orderBy: { createdAt: 'desc' },
+          })
+        )
+      ).toMatchObject({
+        metadata: { selfApproval: true, recordedBy: userId(owner), approverId: userId(owner) },
+      });
+    });
+    it('accepts the enrolled administrator’s fresh authenticator without a staff PIN credential', async () => {
+      const person = candidates.find((p) => p.key === 'owner_no_pin')!;
+      const { encryptSecret } = await import('@/lib/secret-crypto');
+      const { generateTotpSecret } = await import('@/lib/totp');
+      const secret = generateTotpSecret();
+      process.env.PLATFORM_ENCRYPTION_KEY ??= randomBytes(32).toString('base64');
+      await inTenant(async (db) => {
+        await db.approvalAuthenticator.create({
+          data: {
+            organizationId,
+            userId: userId(person),
+            encryptedSecret: encryptSecret(secret),
+            enabledAt: new Date(),
+          },
+        });
+        await db.organization.update({
+          where: { id: organizationId },
+          data: { requireApprovalAuthenticator: true },
+        });
+      });
+      try {
+        await set(10);
+        const draft = await create(11, 'auth-only');
+        const credentials = {
+          approverEmail: userId(person) + '@ap-approvers.test',
+          pin: codeAt(secret, new Date()),
+        };
+        expect((await pay(draft.id, credentials)).status).toBe('POSTED');
+        const other = await create(12, 'auth-replay');
+        await expect(pay(other.id, credentials)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      } finally {
+        await inTenant((db) =>
+          db.organization.update({
+            where: { id: organizationId },
+            data: { requireApprovalAuthenticator: false },
+          })
+        );
+      }
     });
     it('requires fresh administrator approval for a foreign-currency payment even with no limit', async () => {
       await set(null);

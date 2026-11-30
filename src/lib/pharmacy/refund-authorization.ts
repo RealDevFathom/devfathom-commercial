@@ -107,11 +107,22 @@ export async function verifyRefundPin(
     },
     orderBy: { id: 'asc' },
   });
-  if (!credential || isLockedOut(credential, now)) return { blocked: REFUND_PIN_BLOCKED };
+  // An administrator may have only an enrolled authenticator. Give it the same durable
+  // attempt budget as a permanent PIN. All other paths still require the live staff credential.
+  const [authenticator] =
+    !credential && input.administratorApproval
+      ? await db.$queryRaw<{ id: string; failedAttempts: number; lockedUntil: Date | null }[]>`
+      SELECT a.id,a."failedAttempts",a."lockedUntil" FROM approval_authenticators a
+      JOIN users u ON u.id=a."userId" AND u."organizationId"=a."organizationId"
+      WHERE a."organizationId"=${organizationId} AND a."userId"=${actorId} AND a."enabledAt" IS NOT NULL
+        AND u.status='ACTIVE' AND u.role='ADMIN' FOR UPDATE OF a`
+      : [];
+  const attempts = credential ?? authenticator;
+  if (!attempts || isLockedOut(attempts, now)) return { blocked: REFUND_PIN_BLOCKED };
   const credentialInput = {
     organizationId,
     approverUserId: actorId,
-    credentialHash: credential.credentialHash,
+    credentialHash: credential?.credentialHash ?? null,
     secret: pin,
     action: input.action ?? 'pharmacy.refund',
     requestedById: input.requestedById ?? actorId,
@@ -128,17 +139,11 @@ export async function verifyRefundPin(
         approverRight: 'pharmacy:manage',
         purpose: input.requestedById && input.requestedById !== actorId ? 'APPROVAL' : 'OWN_ACTION',
       });
-  if (!verified) {
-    await db.restaurantOperatorCredential.update({
-      where: { id: credential.id },
-      data: registerFailedAttempt(credential, now),
-    });
-    return { blocked: REFUND_PIN_BLOCKED };
-  }
-  await db.restaurantOperatorCredential.update({
-    where: { id: credential.id },
-    data: clearLockout(),
-  });
+  const data = verified ? clearLockout() : registerFailedAttempt(attempts, now);
+  if (credential)
+    await db.restaurantOperatorCredential.update({ where: { id: credential.id }, data });
+  else await db.approvalAuthenticator.update({ where: { id: attempts.id }, data });
+  if (!verified) return { blocked: REFUND_PIN_BLOCKED };
   return { verified: true };
 }
 

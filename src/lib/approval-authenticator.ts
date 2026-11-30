@@ -62,7 +62,7 @@ export type ApprovalSecretInput = {
   /** The web login behind the approver's staff profile, or null when it has none. */
   approverUserId: string | null | undefined;
   /** The approver's live PIN (or badge) credential hash. */
-  credentialHash: string;
+  credentialHash: string | null;
   /**
    * DEV-961: the kind of permanent credential `credentialHash` is (a restaurant operator may
    * approve with a badge). A badge is a permanent secret like a PIN: it is accepted exactly
@@ -139,7 +139,10 @@ export async function verifyApprovalSecret(
       })));
   const credentialType = input.credentialType ?? 'PIN';
   if (pinAccepted) {
-    if (!(await verifyOperatorCredential(credentialType, input.secret, input.credentialHash)))
+    if (
+      !input.credentialHash ||
+      !(await verifyOperatorCredential(credentialType, input.secret, input.credentialHash))
+    )
       return null;
     await recordApproval(db, input, credentialType, approverUserId, now);
     return credentialType;
