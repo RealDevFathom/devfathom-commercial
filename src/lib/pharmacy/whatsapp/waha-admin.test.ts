@@ -93,9 +93,17 @@ it('requires owner acknowledgement and audits a support-session refusal before c
   } as unknown as TRPCContext;
   const resume = { action: 'resume', acknowledged: true, restriction: 475 } as const;
   try {
-    const supported = {
+    const supported: TRPCContext = {
       ...ctx,
-      support: { supportSessionId: 'support-a', platformUserId: 'ops-a' },
+      support: {
+        supportSessionId: 'support-a',
+        platformUserId: 'ops-a',
+        organizationId: 'business-a',
+        tenantUserId: 'user-a',
+        tenantUserRole: 'ADMIN',
+        expiresAt: new Date(),
+        reason: 'Synthetic support',
+      },
     };
     expect((await manageWaha(supported, resume)).access).toBe(false);
     expect(audit).toHaveBeenCalledWith(
