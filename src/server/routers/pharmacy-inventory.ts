@@ -105,7 +105,6 @@ import {
 import {
   canReadPharmacyFinance,
   canReadPharmacyFinancialReports,
-  sharePharmacyFinancePageReads,
 } from '@/lib/pharmacy/finance-access';
 import {
   countInventoryProducts,
@@ -566,7 +565,6 @@ const inventoryValuationPageReads = new WeakMap<
 >();
 
 export function prepareInventoryValuationAccess(ctx: TRPCContext, branchId: string) {
-  sharePharmacyFinancePageReads(ctx);
   const access = readInventoryValuationAccess(ctx, branchId);
   inventoryValuationPageReads.set(ctx.audit, { branchId, access });
   return access;

@@ -569,10 +569,14 @@ suite('DEV-1044 valuation on PostgreSQL', () => {
 
   it('checks each Finance permission once when an Inventory page loads both stock views', async () => {
     const abac = await import('@/lib/abac');
+    const { readPharmacyAdviceAccess } = await import('@/lib/pharmacy/advice-access');
+    const { sharePharmacyFinancePageReads } = await import('@/lib/pharmacy/finance-access');
     const permission = vi.spyOn(abac, 'can');
     try {
       await scoped.withTenantDb(oid, async (db) => {
         const ctx = context(db, admin);
+        sharePharmacyFinancePageReads(ctx);
+        expect(await readPharmacyAdviceAccess(ctx)).toEqual({ reorder: true, expiry: true });
         const skeletonAccess = inventory.prepareInventoryValuationAccess(ctx, main);
         const caller = inventory.pharmacyInventoryRouter.createCaller(ctx);
         const nearExpiry = await caller.nearExpiryBoard({ branchId: main });

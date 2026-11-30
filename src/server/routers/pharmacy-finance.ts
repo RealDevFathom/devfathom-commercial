@@ -41,6 +41,7 @@ import {
 import {
   canManagePharmacyAccounts,
   canReadPharmacyFinancialReports,
+  canReadPharmacyOperationalReports,
   requirePharmacyFinance,
 } from '@/lib/pharmacy/finance-access';
 import { pharmacyFinanceGate } from '../pharmacy-finance-gate';
@@ -116,17 +117,11 @@ async function requireLedgerReportScope(ctx: TRPCContext, branchId: string) {
       message: 'Owner financial reports access is required.',
     });
   }
-  const operational = await can(
-    subjectFromSession(session.user),
-    'reports:operational',
-    undefined,
-    {
-      db: ctx.db,
-      source: 'TRPC',
-      ip: ctx.requestMeta.ip,
-    }
-  );
-  if (!operational || !(await canReadPharmacyFinancialReports({ ...ctx, session }))) {
+  const reportCtx = { ...ctx, session };
+  if (
+    !(await canReadPharmacyOperationalReports(reportCtx)) ||
+    !(await canReadPharmacyFinancialReports(reportCtx))
+  ) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Financial report permission is required.',

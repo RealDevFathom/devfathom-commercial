@@ -1,6 +1,9 @@
 import 'server-only';
 
-import { can, subjectFromSession } from '@/lib/abac';
+import {
+  canReadPharmacyFinancialReports,
+  canReadPharmacyOperationalReports,
+} from '@/lib/pharmacy/finance-access';
 import { hasModule } from '@/lib/entitlements';
 import type { createTRPCContext } from '@/server/trpc';
 
@@ -20,15 +23,16 @@ export async function readPharmacyAdviceAccess(
   ctx: AdviceContext | null | undefined
 ): Promise<PharmacyAdviceAccess> {
   const none = { reorder: false, expiry: false };
-  const user = ctx?.session?.user;
-  if (!ctx || !user) return none;
+  const session = ctx?.session;
+  if (!ctx || !session?.user) return none;
   try {
     if (!hasModule(ctx.entitlements, 'pharmacy-reports')) return none;
-    const env = { db: ctx.db, source: 'TRPC' as const, ip: ctx.requestMeta?.ip ?? null };
-    const subject = subjectFromSession(user);
-    const reorder = await can(subject, 'reports:operational', undefined, env);
+    const reportCtx = { ...ctx, session };
+    const reorder = await canReadPharmacyOperationalReports(reportCtx);
     const expiry =
-      reorder && user.role === 'ADMIN' && (await can(subject, 'reports:financial', undefined, env));
+      reorder &&
+      session.user.role === 'ADMIN' &&
+      (await canReadPharmacyFinancialReports(reportCtx));
     return { reorder, expiry };
   } catch {
     return none;

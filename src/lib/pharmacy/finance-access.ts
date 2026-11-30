@@ -25,10 +25,8 @@ type FinanceReadContext = Pick<TRPCContext, 'db' | 'requestMeta'> &
   };
 
 /** Only read-only Inventory renders opt in. API requests and writes still check live grants. */
-const financePageReads = new WeakMap<
-  TRPCContext['audit'],
-  Map<'finance:read' | 'reports:financial', Promise<boolean>>
->();
+type ReadPermission = 'finance:read' | 'reports:financial' | 'reports:operational';
+const financePageReads = new WeakMap<TRPCContext['audit'], Map<ReadPermission, Promise<boolean>>>();
 
 export function sharePharmacyFinancePageReads(ctx: TRPCContext) {
   financePageReads.set(ctx.audit, new Map());
@@ -36,7 +34,7 @@ export function sharePharmacyFinancePageReads(ctx: TRPCContext) {
 
 function financePageRead(
   ctx: FinanceReadContext,
-  permission: 'finance:read' | 'reports:financial',
+  permission: ReadPermission,
   check: () => Promise<boolean>
 ) {
   // The per-request audit holder is stable across tRPC's context copies.
@@ -62,6 +60,12 @@ export function canReadPharmacyFinance(ctx: FinanceReadContext) {
 export function canReadPharmacyFinancialReports(ctx: FinanceReadContext) {
   return financePageRead(ctx, 'reports:financial', () =>
     can(subjectFromSession(ctx.session.user), 'reports:financial', undefined, accessOptions(ctx))
+  );
+}
+
+export function canReadPharmacyOperationalReports(ctx: FinanceReadContext) {
+  return financePageRead(ctx, 'reports:operational', () =>
+    can(subjectFromSession(ctx.session.user), 'reports:operational', undefined, accessOptions(ctx))
   );
 }
 

@@ -104,6 +104,7 @@ function makeContext() {
     organization: { id: 'org', isDemo: false },
     entitlements: {},
     requestMeta: { ip: '203.0.113.7' },
+    audit: { detail: {} },
     db: {
       pharmacyBranch: { findMany: vi.fn().mockResolvedValue([branch]) },
       pharmacyStockLocation: { findMany: vi.fn().mockResolvedValue([location]) },

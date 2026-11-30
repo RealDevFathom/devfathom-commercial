@@ -35,6 +35,7 @@ import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
 import { PharmacyInventoryError } from '@/lib/pharmacy/inventory';
 import { formatLotExpiry } from '@/lib/pharmacy/product-class';
 import { formatOrderMoney } from '@/lib/pharmacy/customer-order-format';
+import { sharePharmacyFinancePageReads } from '@/lib/pharmacy/finance-access';
 import {
   listQuarantineHolds,
   QUARANTINE_SAFETY_RELEASE_REFUSED,
@@ -277,6 +278,7 @@ export default async function PharmacyInventoryPage({
   // is not offered a form the server would refuse.
   const canControlInventory = await inventoryControlAllowed(ctx);
   const viewerId = ctx.session.user.id;
+  sharePharmacyFinancePageReads(ctx);
   // DEV-594: offer the expiry advisor where the owner reviews expiring stock.
   const advice = await readPharmacyAdviceAccess(ctx);
   const branches = await ctx.db.pharmacyBranch.findMany({
