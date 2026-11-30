@@ -25,3 +25,15 @@ it('uses a fixed operator callback origin for a locally published container', as
 it('explains that a zero cap is an owner pause', () => {
   expect(deliveryNotice('OWNER_PAUSED')).toContain('owner paused');
 });
+
+it.each([
+  ['WAHA_QUIET_HOURS', 'outside 9 am to 10 pm'],
+  ['WAHA_MINUTE_CAP', 'per-minute limit reached'],
+  ['WAHA_DAILY_CAP', 'daily limit reached'],
+  ['WAHA_FIRST_CONTACT', 'spacing new customer conversations'],
+  ['WAHA_OWNER_PAUSED', 'owner paused'],
+  ['WAHA_RESTRICTED', 'restricted the pharmacy number'],
+  ['WAHA_WAIT_CONNECTION', 'connection'],
+])('explains a %s hold in staff language', (reason, message) => {
+  expect(deliveryNotice(reason)).toContain(message);
+});

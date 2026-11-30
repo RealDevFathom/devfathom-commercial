@@ -9,8 +9,20 @@ export function deliveryNotice(outcome: string | null) {
       return 'A WhatsApp delivery is unconfirmed. Check the message log before trying another channel.';
     case 'WAHA_RECEIPT_EXPIRED':
       return 'A requested WhatsApp receipt could not be sent within 10 minutes. Open the sale and choose Print receipt.';
+    case 'WAHA_QUIET_HOURS':
+      return 'Waiting to send: outside 9 am to 10 pm.';
+    case 'WAHA_MINUTE_CAP':
+      return 'Waiting to send: per-minute limit reached.';
+    case 'WAHA_DAILY_CAP':
+      return 'Waiting to send: daily limit reached.';
+    case 'WAHA_FIRST_CONTACT':
+      return 'Waiting to send: spacing new customer conversations.';
+    case 'WAHA_WAIT_CONNECTION':
+      return 'Waiting to send: WhatsApp connection is unavailable.';
+    case 'WAHA_OWNER_PAUSED':
     case 'OWNER_PAUSED':
       return 'The owner paused WhatsApp sending by setting the daily limit to zero.';
+    case 'WAHA_RESTRICTED':
     case 'RESTRICTED':
       return 'WhatsApp has restricted the pharmacy number. Sending is paused. Tell the owner.';
     default:
