@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
+import { isClinicalOwner } from '@/lib/pharmacy/clinical-branch-access';
 import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import { Prisma } from '@/generated/prisma/client';
 import { OPEN_ATTEMPT_STATUSES } from '@/lib/pharmacy/card-terminal/open-attempts';
@@ -98,6 +99,20 @@ async function isOwner(
     },
   });
   return Boolean(actor && hasAllCapabilityAccess(actor));
+}
+
+async function requireClinicalGrantManager(ctx: TRPCContext, organizationId: string) {
+  const userId = ctx.session!.user.id;
+  const actor = await ctx.db.user.findUnique({
+    where: { id: userId, organizationId, status: 'ACTIVE' },
+    select: { role: true },
+  });
+  if (actor?.role !== 'ADMIN' && !(await isClinicalOwner(ctx.db, organizationId, userId))) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Only an administrator can change clinical branch access.',
+    });
+  }
 }
 
 function requireDifferentMember(ctx: TRPCContext, memberId: string) {
@@ -352,6 +367,7 @@ export const pharmacyBranchAssignmentsRouter = router({
     .mutation(async ({ ctx, input }) => {
       const organizationId = pharmacyOrganizationId(ctx);
       requireDifferentMember(ctx, input.userId);
+      if (input.clinicalOnly) await requireClinicalGrantManager(ctx, organizationId);
       const branch = await ctx.db.pharmacyBranch.findFirst({
         where: { id: input.branchId, organizationId, active: true },
         select: { id: true },
@@ -418,6 +434,7 @@ export const pharmacyBranchAssignmentsRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const organizationId = pharmacyOrganizationId(ctx);
+      if (input.clinicalOnly) await requireClinicalGrantManager(ctx, organizationId);
       const query = {
         where: { id: input.assignmentId, organizationId, active: true },
         select: { id: true, branchId: true, userId: true },

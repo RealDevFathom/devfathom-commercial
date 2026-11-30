@@ -42,6 +42,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
       'organizationAdmin.setRoleSubRole',
       'organizationAdmin.upsertRole',
       'organizationAdmin.removeRole',
+      // Both full and clinical-only grants use these existing mutations.
       'pharmacyBranchAssignments.assign',
       'pharmacyBranchAssignments.unassign',
       'hotelProperty.access.assign',

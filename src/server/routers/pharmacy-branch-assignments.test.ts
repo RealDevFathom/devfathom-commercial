@@ -41,6 +41,8 @@ function fixture(role: 'ADMIN' | 'EMPLOYEE' = 'ADMIN') {
     },
     user: {
       findUnique: vi.fn(async () => ({
+        role,
+        status: 'ACTIVE',
         organizationRole: { permissions: cashierRole.permissions },
         permissionOverrides: [],
       })),
@@ -137,6 +139,10 @@ describe('pharmacy branch assignments', () => {
     await expect(
       f.caller.assign({ branchId: 'branch-a', userId: 'cashier-1' })
     ).rejects.toMatchObject(refusal);
+    await expect(
+      f.caller.assign({ branchId: 'branch-a', userId: 'legacy-admin', clinicalOnly: true })
+    ).rejects.toMatchObject(refusal);
+    expect(f.db.pharmacyClinicalBranchAssignment.upsert).not.toHaveBeenCalled();
     await expect(f.caller.unassign({ assignmentId: 'pba-1' })).rejects.toMatchObject(refusal);
     await expect(
       f.caller.unassign({ assignmentId: 'clinical-1', clinicalOnly: true })
@@ -180,6 +186,28 @@ describe('pharmacy branch assignments', () => {
       code: 'FORBIDDEN',
     });
     expect(f.db.pharmacyClinicalBranchAssignment.upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses clinical grant and revoke after the acting administrator is demoted, even with a cached admin session', async () => {
+    const f = fixture('EMPLOYEE');
+    f.context.session.user.role = 'ADMIN';
+    f.db.pharmacyClinicalBranchAssignment.findFirst.mockResolvedValue({
+      id: 'clinical-1',
+      userId: 'legacy-admin',
+      branchId: 'branch-a',
+    });
+    const refusal = {
+      code: 'FORBIDDEN',
+      message: 'Only an administrator can change clinical branch access.',
+    };
+    await expect(
+      f.caller.assign({ branchId: 'branch-a', userId: 'legacy-admin', clinicalOnly: true })
+    ).rejects.toMatchObject(refusal);
+    await expect(
+      f.caller.unassign({ assignmentId: 'clinical-1', clinicalOnly: true })
+    ).rejects.toMatchObject(refusal);
+    expect(f.db.pharmacyClinicalBranchAssignment.upsert).not.toHaveBeenCalled();
+    expect(f.db.pharmacyClinicalBranchAssignment.update).not.toHaveBeenCalled();
   });
 
   it('lists and separately revokes the clinical admission of a legacy administrator', async () => {

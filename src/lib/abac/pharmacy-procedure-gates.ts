@@ -110,7 +110,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyBranchAssignments.assign': {
-    gate: 'adminProcedure (admin:access), another member only',
+    gate: 'adminProcedure (admin:access), another member only; clinical-only grants require a live administrator or System Owner; support sessions are refused',
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyBranchAssignments.cashModes': {
@@ -134,7 +134,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyBranchAssignments.unassign': {
-    gate: 'adminProcedure (admin:access), another member only',
+    gate: 'adminProcedure (admin:access), another member only; clinical-only grants require a live administrator or System Owner; support sessions are refused',
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyCameras.capturePending': {
