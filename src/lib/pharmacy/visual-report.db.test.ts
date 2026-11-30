@@ -6,6 +6,7 @@ import {
 } from './business-day';
 import { randomUUID } from 'node:crypto';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { postUnidentifiedSaleReturnEntry } from './finance-postings';
 import { grossMargin, ledgerCurrencies } from './finance-reports';
 import { readPharmacyOwnerCommandCentre } from './reports';
 import { readVisualChart } from './visual-report-query';
@@ -131,31 +132,13 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
           createdAt: at,
         },
       });
-      await db.financeJournalEntry.create({
-        data: {
-          branchId: branch,
-          sourceKind: 'PHARMACY_UNIDENTIFIED_RETURN_HOLD',
-          sourceId: hold.id,
-          occurredAt: at,
-          idempotencyKey: hold.id,
-          actorId: 'sample',
-          description: 'Unidentified return',
-          lines: {
-            create: (
-              [
-                { accountCode: 'SALES_REVENUE', side: 'DEBIT' },
-                { accountCode: 'CASH', side: 'CREDIT' },
-              ] as const
-            ).map((leg) => ({
-              ...leg,
-              amountMinor: 90,
-              branchId: branch,
-              productId: medicine,
-              sourceLineId: branch + '_line',
-            })),
-          },
-        },
-      });
+      const posting = await postUnidentifiedSaleReturnEntry(
+        db,
+        { organizationId: org, branchId: branch, actorId: 'sample' },
+        { holdingId: hold.id, at }
+      );
+      expect(posting.sourceKind).toBe('PHARMACY_UNIDENTIFIED_RETURN_HOLD');
+      expect(posting.lines.every((line) => line.lotId === null)).toBe(true);
       await expectPostedMargin(db, branch, date, -90, 0);
     });
   });
