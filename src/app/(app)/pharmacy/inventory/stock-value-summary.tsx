@@ -162,7 +162,11 @@ function StockValueFigures({
               label="Value at cost"
               value={cost(money?.costMinor)}
               valueClassName={valueClasses}
-              sub={`Cost recorded and reflected in Finance for ${(money?.coveredProductCount ?? 0).toLocaleString('en-PK')} products`}
+              sub={
+                loading
+                  ? 'Checking which product costs are recorded in Finance'
+                  : `Cost recorded and reflected in Finance for ${(money?.coveredProductCount ?? 0).toLocaleString('en-PK')} products`
+              }
             />
             <Stat
               label="Value at selling price"

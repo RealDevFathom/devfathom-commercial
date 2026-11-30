@@ -478,6 +478,15 @@ suite('DEV-1044 valuation on PostgreSQL', () => {
     }
   );
 
+  it('offers the Finance link with finance:read and Finance alone, without Reports', async () => {
+    const result = await scoped.withTenantDb(oid, (db) => {
+      const ctx = context(db, accounts);
+      ctx.entitlements.enabledModules = ['pharmacy-inventory', 'pharmacy-finance'];
+      return inventory.pharmacyInventoryRouter.createCaller(ctx).stockValuation({ branchId: main });
+    });
+    expect(result.money).toMatchObject({ costMinor: BigInt(2720), canOpenFinanceReport: true });
+  });
+
   it('names an unreceived lot and retains its posted value as held, not as stock on hand', async () => {
     await scoped.withTenantDb(oid, async (tx) => {
       const pendingBranch = `${oid}-pending`;
