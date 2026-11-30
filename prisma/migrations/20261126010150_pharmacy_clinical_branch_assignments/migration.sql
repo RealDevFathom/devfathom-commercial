@@ -39,7 +39,7 @@ BEGIN
   INSERT INTO pharmacy_clinical_branch_assignments (id, "organizationId", "branchId", "userId", "updatedAt")
     SELECT gen_random_uuid()::text, o.id, b.id, u.id, CURRENT_TIMESTAMP
     FROM organizations o
-    JOIN users u ON u."organizationId" = o.id AND u.role = 'ADMIN' AND u.status = 'ACTIVE'
+    JOIN users u ON u."organizationId" = o.id AND u.role = 'ADMIN' AND u.status IN ('ACTIVE', 'ON_LEAVE')
     JOIN pharmacy_branches b ON b."organizationId" = o.id AND b.active
     WHERE o.vertical = 'PHARMACY' AND NOT EXISTS (
       SELECT 1 FROM pharmacy_branch_assignments a

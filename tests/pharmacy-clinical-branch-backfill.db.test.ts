@@ -31,10 +31,10 @@ it.skipIf(!ownerUrl || !runtimeUrl)(
       CREATE TABLE users (id text, "organizationId" text, role text, status text, UNIQUE("organizationId",id));
       CREATE TABLE pharmacy_branches (id text, "organizationId" text, active boolean, UNIQUE("organizationId",id));
       CREATE TABLE pharmacy_branch_assignments ("userId" text, "branchId" text, "organizationId" text, active boolean);
-      INSERT INTO organizations VALUES ('tenant','PHARMACY'),('second','PHARMACY'),('other','RESTAURANT');
+      INSERT INTO organizations VALUES ('tenant','PHARMACY'),('second','PHARMACY'),('other','RESTAURANT'),('leave','PHARMACY');
       INSERT INTO users VALUES ('admin','tenant','ADMIN','ACTIVE'),('absent','tenant','ADMIN','INACTIVE'),
-        ('staff','tenant','EMPLOYEE','ACTIVE'),('admin2','second','ADMIN','ACTIVE'),('outside','other','ADMIN','ACTIVE');
-      INSERT INTO pharmacy_branches VALUES ('A','tenant',true),('B','tenant',true),('C','tenant',false),('D','second',true),('E','other',true);
+        ('returning','leave','ADMIN','ON_LEAVE'),('staff','tenant','EMPLOYEE','ACTIVE'),('admin2','second','ADMIN','ACTIVE'),('outside','other','ADMIN','ACTIVE');
+      INSERT INTO pharmacy_branches VALUES ('A','tenant',true),('B','tenant',true),('C','tenant',false),('D','second',true),('E','other',true),('F','leave',true);
       INSERT INTO pharmacy_branch_assignments VALUES ('admin','A','tenant',true), ('admin','B','tenant',false);`);
       const sql = await readFile(migration, 'utf8');
       await owner.query(sql);
@@ -54,6 +54,7 @@ it.skipIf(!ownerUrl || !runtimeUrl)(
       };
       expect(await grants('second')).toEqual([{ userId: 'admin2', branchId: 'D' }]);
       expect(await grants('tenant')).toEqual([{ userId: 'admin', branchId: 'B' }]);
+      expect(await grants('leave')).toEqual([{ userId: 'returning', branchId: 'F' }]);
       expect(await grants('other')).toEqual([]);
       expect(
         (

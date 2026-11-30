@@ -66,6 +66,14 @@ function fixture(role: 'ADMIN' | 'EMPLOYEE' = 'ADMIN') {
         },
       ]),
       findFirst: vi.fn(async (args?: { where?: { id?: string } }) => {
+        if (args?.where?.id === 'legacy-admin')
+          return {
+            id: 'legacy-admin',
+            role: 'ADMIN',
+            organizationRole: null,
+            name: 'Legacy admin',
+            email: 'legacy@example.test',
+          };
         if (args?.where?.id !== 'cashier-1') return null;
         return {
           id: 'cashier-1',
@@ -78,6 +86,7 @@ function fixture(role: 'ADMIN' | 'EMPLOYEE' = 'ADMIN') {
     pharmacyClinicalBranchAssignment: {
       findMany: vi.fn().mockResolvedValue([]),
       findFirst: vi.fn().mockResolvedValue(null),
+      upsert: vi.fn().mockResolvedValue({ id: 'clinical-1' }),
       update: vi.fn(),
     },
     pharmacyBranchAssignment: {
@@ -140,6 +149,39 @@ describe('pharmacy branch assignments', () => {
     expect(f.db.pharmacyClinicalBranchAssignment.update).not.toHaveBeenCalled();
   });
 
+  it('grants only clinical access to another administrator without an installed role and audits the grant', async () => {
+    const f = fixture();
+    const input = { branchId: 'branch-a', userId: 'legacy-admin', clinicalOnly: true };
+    await expect(f.caller.assign(input)).resolves.toEqual({ id: 'clinical-1' });
+    expect(f.db.user.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: 'legacy-admin',
+          role: 'ADMIN',
+          organizationId: 'org-a',
+        }),
+      })
+    );
+    expect(f.db.pharmacyBranchAssignment.upsert).not.toHaveBeenCalled();
+    expect(audit.annotateAudit).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        targetType: 'PharmacyClinicalBranchAssignment',
+        targetId: 'clinical-1',
+        metadata: { action: 'assign', branchId: 'branch-a', userId: 'legacy-admin' },
+      })
+    );
+    f.context.session.user.id = 'legacy-admin';
+    await expect(f.caller.assign(input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Another administrator must change your branch access.',
+    });
+    await expect(fixture('EMPLOYEE').caller.assign(input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(f.db.pharmacyClinicalBranchAssignment.upsert).toHaveBeenCalledTimes(1);
+  });
+
   it('lists and separately revokes the clinical admission of a legacy administrator', async () => {
     const f = fixture();
     const grant = { id: 'clinical-1', userId: 'legacy-admin', branchId: 'branch-a' };
@@ -196,6 +238,14 @@ describe('pharmacy branch assignments', () => {
     const f = fixture();
     await expect(f.caller.list()).resolves.toEqual({
       branches: [{ id: 'branch-a', code: 'A', name: 'Counter A' }],
+      clinicalAdministrators: [
+        {
+          id: 'legacy-admin',
+          name: 'Legacy admin',
+          email: 'legacy@example.test',
+          roleName: 'Administrator',
+        },
+      ],
       members: [
         { id: 'cashier-1', name: 'Amina', email: 'amina@example.test', roleName: 'Cashier' },
       ],

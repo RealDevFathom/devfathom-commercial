@@ -305,6 +305,14 @@ export const pharmacyBranchAssignmentsRouter = router({
     return {
       branches,
       members,
+      clinicalAdministrators: people
+        .filter((person) => person.role === 'ADMIN' && person.id !== ctx.session.user.id)
+        .map((person) => ({
+          id: person.id,
+          name: person.name,
+          email: person.email,
+          roleName: person.organizationRole?.name ?? 'Administrator',
+        })),
       assignments: [
         ...rows.flatMap((row) => {
           const userName = memberName.get(row.userId);
@@ -336,6 +344,7 @@ export const pharmacyBranchAssignmentsRouter = router({
       z
         .object({
           branchId: z.string().trim().min(1).max(128),
+          clinicalOnly: z.boolean().optional(),
           userId: z.string().trim().min(1).max(128),
         })
         .strict()
@@ -350,14 +359,24 @@ export const pharmacyBranchAssignmentsRouter = router({
       if (!branch) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
       }
-      const member = await assignableMember(ctx, organizationId, input.userId);
+      const member = input.clinicalOnly
+        ? await ctx.db.user.findFirst({
+            where: {
+              id: input.userId,
+              organizationId,
+              role: 'ADMIN',
+              status: { in: ['ACTIVE', 'ON_LEAVE'] },
+            },
+            select: { id: true },
+          })
+        : await assignableMember(ctx, organizationId, input.userId);
       if (!member) {
         throw new TRPCError({
           code: 'FORBIDDEN',
           message: 'That member cannot be assigned to a pharmacy branch.',
         });
       }
-      const row = await ctx.db.pharmacyBranchAssignment.upsert({
+      const grant = {
         where: {
           organizationId_branchId_userId: {
             organizationId,
@@ -373,9 +392,14 @@ export const pharmacyBranchAssignmentsRouter = router({
         },
         update: { active: true },
         select: { id: true },
-      });
+      } as const;
+      const row = input.clinicalOnly
+        ? await ctx.db.pharmacyClinicalBranchAssignment.upsert(grant)
+        : await ctx.db.pharmacyBranchAssignment.upsert(grant);
       annotateAudit(ctx, {
-        targetType: 'PharmacyBranchAssignment',
+        targetType: input.clinicalOnly
+          ? 'PharmacyClinicalBranchAssignment'
+          : 'PharmacyBranchAssignment',
         targetId: row.id,
         metadata: { action: 'assign', branchId: input.branchId, userId: input.userId },
       });

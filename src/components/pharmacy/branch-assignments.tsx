@@ -15,6 +15,7 @@ const controlClass =
 export type BranchAssignmentView = {
   branches: { id: string; code: string; name: string }[];
   members: { id: string; name: string; email: string; roleName: string }[];
+  clinicalAdministrators: { id: string; name: string; email: string; roleName: string }[];
   assignments: {
     id: string;
     branchId: string;
@@ -27,18 +28,22 @@ export type BranchAssignmentView = {
 
 export function BranchAssignmentsPanel({
   branches,
-  members,
+  members: fullMembers,
+  clinicalAdministrators = [],
   assignments,
   pending,
   notice,
   onAssign,
   onUnassign,
-}: BranchAssignmentView & {
+}: Omit<BranchAssignmentView, 'clinicalAdministrators'> & {
+  clinicalAdministrators?: BranchAssignmentView['clinicalAdministrators'];
   pending: boolean;
   notice: string | null;
-  onAssign: (input: { branchId: string; userId: string }) => void;
+  onAssign: (input: { branchId: string; userId: string; clinicalOnly?: boolean }) => void;
   onUnassign: (assignmentId: string, clinicalOnly?: boolean) => void;
 }) {
+  const [clinicalOnly, setClinicalOnly] = useState(false);
+  const members = clinicalOnly ? clinicalAdministrators : fullMembers;
   const [branchId, setBranchId] = useState(branches[0]?.id ?? '');
   const [userId, setUserId] = useState(members[0]?.id ?? '');
   const branchValue = branches.some((branch) => branch.id === branchId)
@@ -52,7 +57,11 @@ export function BranchAssignmentsPanel({
   function assign(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!ready || pending) return;
-    onAssign({ branchId: branchValue, userId: memberValue });
+    onAssign({
+      branchId: branchValue,
+      userId: memberValue,
+      ...(clinicalOnly ? { clinicalOnly: true } : {}),
+    });
   }
 
   return (
@@ -73,6 +82,19 @@ export function BranchAssignmentsPanel({
                 {branch.name} ({branch.code})
               </option>
             ))}
+          </StudioSelect>
+        </div>
+        <div>
+          <Label htmlFor="pharmacy-assignment-kind">Access type</Label>
+          <StudioSelect
+            id="pharmacy-assignment-kind"
+            name="assignmentKind"
+            className="mt-1 min-h-11 w-full rounded-control"
+            value={clinicalOnly ? 'clinical' : 'full'}
+            onChange={(event) => setClinicalOnly(event.target.value === 'clinical')}
+          >
+            <option value="full">Full branch access</option>
+            <option value="clinical">Clinical-only access</option>
           </StudioSelect>
         </div>
         <div>
@@ -187,6 +209,7 @@ export function BranchAssignmentsConsole({ initial }: { initial: BranchAssignmen
       assignments={data.assignments}
       branches={data.branches}
       members={data.members}
+      clinicalAdministrators={data.clinicalAdministrators}
       notice={notice}
       pending={assign.isPending || unassign.isPending}
       onAssign={(input) => assign.mutate(input)}

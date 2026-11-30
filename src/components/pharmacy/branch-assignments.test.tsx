@@ -25,6 +25,36 @@ const view = {
 };
 
 describe('branch assignment panel', () => {
+  it('assigns clinical-only access to a legacy administrator through the same form', () => {
+    const onAssign = vi.fn();
+    render(
+      <BranchAssignmentsPanel
+        {...view}
+        clinicalAdministrators={[
+          {
+            id: 'legacy',
+            name: 'Legacy administrator',
+            email: 'legacy@example.test',
+            roleName: 'Administrator',
+          },
+        ]}
+        pending={false}
+        notice={null}
+        onAssign={onAssign}
+        onUnassign={vi.fn()}
+      />
+    );
+    fireEvent.change(document.querySelector('select[name="assignmentKind"]')!, {
+      target: { value: 'clinical' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Assign' }));
+    expect(onAssign).toHaveBeenCalledWith({
+      branchId: 'branch-a',
+      userId: 'legacy',
+      clinicalOnly: true,
+    });
+  });
+
   it('offers a separate removal for a clinical-only grant at the same branch', () => {
     const onUnassign = vi.fn();
     render(
