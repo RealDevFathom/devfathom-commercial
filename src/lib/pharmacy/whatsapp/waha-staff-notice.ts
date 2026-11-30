@@ -1,4 +1,7 @@
-export function deliveryNotice(outcome: string | null) {
+export function deliveryNotice(
+  outcome: string | null,
+  options: { receiptNumber?: number | null; smsAvailable?: boolean } = {}
+) {
   switch (outcome) {
     case 'NOT_ON_WHATSAPP':
       return 'A recipient is not on WhatsApp. Check the message log for an authorized SMS fallback or arrange another way to provide the receipt or reminder.';
@@ -7,8 +10,16 @@ export function deliveryNotice(outcome: string | null) {
       return 'WhatsApp is disconnected. Sales and receipts can continue. Check the message log for any outstanding delivery.';
     case 'UNKNOWN':
       return 'A WhatsApp delivery is unconfirmed. Check the message log before trying another channel.';
-    case 'WAHA_RECEIPT_EXPIRED':
-      return 'A requested WhatsApp receipt could not be sent within 10 minutes. Open the sale and choose Print receipt.';
+    case 'WAHA_RECEIPT_EXPIRED': {
+      const receipt =
+        options.receiptNumber == null
+          ? 'The requested receipt'
+          : `Receipt #${options.receiptNumber}`;
+      const alternative = options.smsAvailable
+        ? ' or use the configured SMS fallback if the customer has consented'
+        : '';
+      return `${receipt} could not be sent on WhatsApp within 10 minutes. Choose Print receipt${alternative}.`;
+    }
     case 'WAHA_DEFERRED_EXPIRED':
       return 'A WhatsApp reminder or stock notice expired after waiting 24 hours.';
     case 'WAHA_QUIET_HOURS':

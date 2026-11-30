@@ -37,3 +37,25 @@ it.each([
 ])('explains a %s hold in staff language', (reason, message) => {
   expect(deliveryNotice(reason)).toContain(message);
 });
+
+it('names the expired receipt and offers SMS only for the configured tenant', async () => {
+  const { readSmsConfig, smsEnabledFor } = await import('../sms/provider');
+  const fake = readSmsConfig({
+    PHARMACY_SMS_PROVIDER: 'mock',
+    PHARMACY_SMS_ORGANIZATION_ID: 'synthetic',
+  });
+  expect(
+    deliveryNotice('WAHA_RECEIPT_EXPIRED', {
+      receiptNumber: 42,
+      smsAvailable: smsEnabledFor(fake, 'synthetic'),
+    })
+  ).toContain(
+    'Receipt #42 could not be sent on WhatsApp within 10 minutes. Choose Print receipt or use the configured SMS fallback'
+  );
+  expect(
+    deliveryNotice('WAHA_RECEIPT_EXPIRED', {
+      receiptNumber: 42,
+      smsAvailable: smsEnabledFor(fake, 'other'),
+    })
+  ).toBe('Receipt #42 could not be sent on WhatsApp within 10 minutes. Choose Print receipt.');
+});

@@ -1,6 +1,7 @@
 import { unstable_rethrow } from 'next/navigation';
 import { createTRPCContext } from '@/server/trpc';
 import { hasModule } from '@/lib/entitlements';
+import { readSmsConfig, smsEnabledFor } from '@/lib/pharmacy/sms/provider';
 import { deliveryNotice } from '@/lib/pharmacy/whatsapp/waha-staff-notice';
 
 async function readNotices() {
@@ -16,7 +17,10 @@ async function readNotices() {
     )
       return [];
     // Staff receive a business-level delivery notice. Credentials and recipient details stay private.
-    const results = await ctx.db.$queryRaw<{ outcome: string | null }[]>`
+    const smsAvailable = smsEnabledFor(readSmsConfig(), org.id);
+    const results = await ctx.db.$queryRaw<
+      { outcome: string | null; receiptNumber: number | null }[]
+    >`
     WITH session AS (
       SELECT "organizationId", "restrictionCode", status, "perDay" FROM pharmacy_waha_sessions
       WHERE "organizationId"=${org.id}
@@ -25,24 +29,27 @@ async function readNotices() {
       WHERE a."createdAt">now()-interval '24 hours' AND a.outcome IN ('NOT_ON_WHATSAPP','UNAVAILABLE','UNKNOWN')
       ORDER BY a."createdAt" DESC LIMIT 1
     )
-    SELECT outcome FROM latest_attempt
+    SELECT outcome, NULL::integer AS "receiptNumber" FROM latest_attempt
     UNION
     SELECT CASE WHEN s."restrictionCode" IS NOT NULL THEN 'RESTRICTED'
       WHEN s.status IN ('STOPPED','FAILED','DISCONNECTED') THEN 'DISCONNECTED'
-      WHEN s."perDay"=0 THEN 'OWNER_PAUSED' END FROM session s
+      WHEN s."perDay"=0 THEN 'OWNER_PAUSED' END, NULL::integer FROM session s
     UNION
     SELECT CASE
       WHEN log.kind='RECEIPT_LINK' AND (log.error='WAHA_RECEIPT_EXPIRED' OR
         log."createdAt"<=now()-interval '10 minutes') THEN 'WAHA_RECEIPT_EXPIRED'
-      ELSE log.error END
+      ELSE log.error END, sale."receiptNumber"
     FROM pharmacy_message_logs log JOIN session s USING ("organizationId")
+    LEFT JOIN pharmacy_sales sale ON sale."organizationId"=log."organizationId"
+      AND sale."branchId"=log."branchId" AND log.kind='RECEIPT_LINK'
+      AND sale.id=substring(log."dedupeKey" from '^receipt-link:(.+):[0-9]{4}-[0-9]{2}-[0-9]{2}$')
     WHERE log.status='DEFERRED' OR
       (log.status='EXPIRED' AND log."updatedAt">now()-interval '1 day') OR
       (log.error='WAHA_RECEIPT_EXPIRED' AND log."createdAt">now()-interval '1 day')`;
     return [
       ...new Set(
-        results.flatMap(({ outcome }) => {
-          const notice = deliveryNotice(outcome);
+        results.flatMap(({ outcome, receiptNumber }) => {
+          const notice = deliveryNotice(outcome, { receiptNumber, smsAvailable });
           return notice ? [notice] : [];
         })
       ),
