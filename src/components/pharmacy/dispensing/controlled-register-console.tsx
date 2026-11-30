@@ -22,6 +22,7 @@ import { SectionCard } from '@/components/ui/section-card';
 import { batchNumberLabel } from '@/lib/pharmacy/unrecorded-batch';
 import { AccessDeniedState, WorkspaceState, isAccessDenied } from './field';
 
+const lateBalanceLabel = 'Balance at time of late entry';
 const cell = 'break-words px-2 py-1.5 align-top text-xs text-text-body';
 const head = 'px-2 py-1.5 text-left font-mono text-xs tracking-wide text-text-muted uppercase';
 
@@ -349,7 +350,9 @@ export function ControlledRegisterConsole() {
                             ) : null}
                           </td>
                           <td className={`${cell} text-right font-mono tabular-nums`}>
-                            {entry.runningBalance}
+                            {entry.originalSaleAt
+                              ? `${lateBalanceLabel} ${entry.runningBalance}`
+                              : entry.runningBalance}
                           </td>
                         </tr>
                       );
@@ -618,7 +621,7 @@ function RegisterCards({ entries }: { entries: readonly ShownEntry[] }) {
               {entry.patient?.displayName ?? entry.counterpartyName ?? '—'} ·{' '}
               {entry.witnessStatement ??
                 (entry.lateDispatchAt ? 'No witness' : (entry.witnessName ?? '—'))}{' '}
-              · balance {entry.runningBalance}
+              · {entry.originalSaleAt ? lateBalanceLabel : 'balance'} {entry.runningBalance}
               {entry.witnessStatement && entry.recordedByName ? ` · ${entry.recordedByName}` : null}
             </p>
           </article>
