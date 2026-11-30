@@ -59,7 +59,7 @@ describe('quota unit validation', () => {
 
 describe('grantDeviceLotQuota', () => {
   it('fits exactly at capacity after commitments and locks the balance before reading them', async () => {
-    const { db, query, quotas } = grantReads(13, 12n);
+    const { db, query, quotas } = grantReads(13, BigInt(12));
     const row = { id, quotaUnits: 1 };
     quotas.create.mockResolvedValue(row);
 
@@ -117,9 +117,9 @@ describe('grantDeviceLotQuota', () => {
   });
 
   it.each([
-    [13, 12n, 2],
-    [0, 0n, 1],
-    [2_147_483_647, 0n, Number.MAX_SAFE_INTEGER],
+    [13, BigInt(12), 2],
+    [0, BigInt(0), 1],
+    [2_147_483_647, BigInt(0), Number.MAX_SAFE_INTEGER],
   ])('refuses capacity %i with %s reserved for a grant of %i', async (onHand, reserved, units) => {
     const { db, quotas } = grantReads(onHand, reserved);
     await expect(grantDeviceLotQuota(db, scope, { ...input, units })).rejects.toMatchObject({
@@ -142,7 +142,7 @@ describe('grantDeviceLotQuota', () => {
   });
 
   it('does not turn an unrelated write failure into a capacity refusal', async () => {
-    const { db, quotas } = grantReads(13, 0n);
+    const { db, quotas } = grantReads(13, BigInt(0));
     const failure = new Error('write failed');
     quotas.create.mockRejectedValue(failure);
     await expect(grantDeviceLotQuota(db, scope, { ...input, units: 1 })).rejects.toBe(failure);

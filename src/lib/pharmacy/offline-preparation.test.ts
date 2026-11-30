@@ -48,9 +48,15 @@ describe('defaultOfflineQuota', () => {
 describe('offlinePreparationPlan', () => {
   it('maps database values and clamps negative aggregates without changing source order', async () => {
     const { db, query } = mockDb([
-      { ...row, freeUnits: 3n, heldUnits: -2n },
-      { ...row, inventoryLotId: 'held', batchNumber: 'lot-number', freeUnits: '17', heldUnits: 2n },
-      { ...row, inventoryLotId: 'depleted', freeUnits: -1n, heldUnits: 0n },
+      { ...row, freeUnits: BigInt(3), heldUnits: BigInt(-2) },
+      {
+        ...row,
+        inventoryLotId: 'held',
+        batchNumber: 'lot-number',
+        freeUnits: '17',
+        heldUnits: BigInt(2),
+      },
+      { ...row, inventoryLotId: 'depleted', freeUnits: BigInt(-1), heldUnits: BigInt(0) },
     ]);
     const expected = { ...row, expiresAt: '2027-01-01T00:00:00.001Z' };
     expect(await offlinePreparationPlan(db, scope, { deviceId, now })).toEqual([
