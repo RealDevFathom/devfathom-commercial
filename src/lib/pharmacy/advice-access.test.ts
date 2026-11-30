@@ -36,11 +36,14 @@ function context({
         name: 'Synthetic User',
         email: 'synthetic@example.test',
         organizationId: 'synthetic-org',
+        organizationSlug: 'synthetic-org',
+        organizationStatus: 'ACTIVE',
         role,
-        department: null,
+        department: 'Pharmacy',
+        title: 'Synthetic staff',
         status: 'ACTIVE',
       },
-    } as TRPCContext['session'],
+    },
     organization: null,
     support: null,
     audit: { detail: {} },
@@ -73,7 +76,12 @@ describe('readPharmacyAdviceAccess', () => {
       reorder: true,
       expiry: true,
     });
-    const subject = { id: 'synthetic-user', role: 'ADMIN', department: null, status: 'ACTIVE' };
+    const subject = {
+      id: 'synthetic-user',
+      role: 'ADMIN',
+      department: 'Pharmacy',
+      status: 'ACTIVE',
+    };
     const env = { db, source: 'TRPC', ip: '192.0.2.10' };
     expect(check).toHaveBeenCalledTimes(2);
     expect(check).toHaveBeenNthCalledWith(1, subject, 'reports:operational', undefined, env);
@@ -98,7 +106,7 @@ describe('readPharmacyAdviceAccess', () => {
       readPharmacyAdviceAccess(context({ role: 'EMPLOYEE', ip: null }))
     ).resolves.toEqual(reorderOnly);
     expect(check).toHaveBeenCalledExactlyOnceWith(
-      { id: 'synthetic-user', role: 'EMPLOYEE', department: null, status: 'ACTIVE' },
+      { id: 'synthetic-user', role: 'EMPLOYEE', department: 'Pharmacy', status: 'ACTIVE' },
       'reports:operational',
       undefined,
       { db, source: 'TRPC', ip: null }

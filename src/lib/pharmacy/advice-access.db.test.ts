@@ -55,6 +55,7 @@ async function actor(
       name: true,
       email: true,
       department: true,
+      title: true,
       status: true,
     },
   });
@@ -64,7 +65,10 @@ async function actor(
 function context(db: ScopedDb, user: Awaited<ReturnType<typeof actor>>): TRPCContext {
   return {
     db,
-    session: { user, expires: '2099-01-01T00:00:00.000Z' } as TRPCContext['session'],
+    session: {
+      user: { ...user, organizationSlug: org, organizationStatus: 'ACTIVE' },
+      expires: '2099-01-01T00:00:00.000Z',
+    },
     entitlements: {
       organizationId: org,
       enabledModules: ['pharmacy-reports'],

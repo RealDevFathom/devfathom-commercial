@@ -61,6 +61,11 @@ const blocked = {
   blocked: 'Enter your current owner PIN. Repeated failures lock the PIN for fifteen minutes.',
 };
 
+function parsedJson(value: unknown): unknown {
+  if (typeof value !== 'string') throw new TypeError('Expected a serialized SQL JSON argument');
+  return JSON.parse(value);
+}
+
 function database() {
   const mock = {
     pharmacySale: { findMany: vi.fn().mockResolvedValue([]) },
@@ -229,12 +234,12 @@ describe('generateBasketInsights', () => {
       scope.actorId,
     ]);
     expect(source).toBe('DETERMINISTIC_BASKET');
-    expect(JSON.parse(snapshot)).toEqual({
+    expect(parsedJson(snapshot)).toEqual({
       from: generate.from.toISOString(),
       cutoff: generate.cutoff.toISOString(),
       config,
     });
-    expect(JSON.parse(output)).toMatchObject({
+    expect(parsedJson(output)).toMatchObject({
       recommendations: [
         {
           productIds,
@@ -259,7 +264,7 @@ describe('generateBasketInsights', () => {
       await expect(generateBasketInsights(db, scope, generate)).resolves.toMatchObject({
         count: 0,
       });
-      expect(JSON.parse(mock.$executeRaw.mock.calls[0][0].values[7])).toEqual({
+      expect(parsedJson(mock.$executeRaw.mock.calls[0][0].values[7])).toEqual({
         recommendations: [],
       });
     }
@@ -494,7 +499,7 @@ describe('reviewBasketInsight', () => {
         ...credential,
         failedAttempts,
       });
-      verify.mockResolvedValueOnce(false);
+      verify.mockResolvedValueOnce(null);
       await expect(reviewBasketInsight(db, scope, approve, now)).resolves.toEqual(blocked);
       expect(mock.restaurantOperatorCredential.update).toHaveBeenCalledExactlyOnceWith({
         where: { id: credential.id },
@@ -511,7 +516,7 @@ describe('reviewBasketInsight', () => {
       ...credential,
       lockedUntil: now,
     });
-    verify.mockResolvedValueOnce(true);
+    verify.mockResolvedValueOnce('PIN');
     template.mockResolvedValueOnce({ id: 'template' } as Awaited<
       ReturnType<typeof approveMarketingTemplate>
     >);
@@ -576,7 +581,7 @@ describe('reviewBasketInsight', () => {
       'APPROVE',
       scope.actorId,
     ]);
-    expect(JSON.parse(values[7])).toEqual({
+    expect(parsedJson(values[7])).toEqual({
       staffProfileId: 'staff',
       ownerPinReauthenticatedAt: now.toISOString(),
       name: 'Basket bundle retail offer',
@@ -589,7 +594,7 @@ describe('reviewBasketInsight', () => {
   // The message promises a future schedule, but the strict less-than check accepts equality.
   it.fails('requires a schedule strictly after the review instant', async () => {
     const { db } = reviewDatabase();
-    verify.mockResolvedValueOnce(true);
+    verify.mockResolvedValueOnce('PIN');
     template.mockResolvedValueOnce({
       id: 'template',
     } as Awaited<ReturnType<typeof approveMarketingTemplate>>);
