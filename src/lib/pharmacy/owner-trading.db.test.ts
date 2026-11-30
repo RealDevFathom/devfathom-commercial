@@ -380,6 +380,59 @@ describe.skipIf(!url)('owner dashboard and reports on the same completed sale', 
       }
       const combined = await readOwnerTrading(db, org, [...periods, ...days], 'stock', true);
       expect(combined.at(-1)?.value).toBe(1710);
+      const retired = await db.pharmacyBranch.create({
+        data: {
+          id: id + '_retired',
+          organizationId: org,
+          code: 'RETIRED',
+          name: 'Closed shop',
+          active: false,
+          addressLine: 'Fixture',
+          city: 'Fixture',
+          provinceCode: 'PB',
+        },
+      });
+      for (const [branchId, amountMinor] of [
+        [retired.id, 725],
+        [null, 110],
+      ] as const) {
+        const key = 'opening-' + (branchId ?? 'central');
+        await postJournalEntry(
+          db,
+          { organizationId: org, actorId: 'fixture' },
+          {
+            sourceKind: 'PHARMACY_OPENING_STOCK',
+            sourceId: key,
+            idempotencyKey: key,
+            description: 'Synthetic opening inventory',
+            occurredAt: at,
+            branchId,
+            lines: [
+              { accountCode: 'INVENTORY', side: 'DEBIT', amountMinor },
+              { accountCode: 'OPENING_BALANCE_EQUITY', side: 'CREDIT', amountMinor },
+            ],
+          }
+        );
+      }
+      const unrestricted = { timeZone: 'Asia/Karachi', at };
+      const whole = await readOwnerTrading(
+        db,
+        org,
+        [...periods, ...days],
+        'stock',
+        true,
+        unrestricted
+      );
+      const financeTotal = async (instant: Date) =>
+        (await perpetualValuation(db, { organizationId: org }, instant)).reduce(
+          (sum, row) => sum + row.valueMinor,
+          Number(await unallocatedInventoryValue(db, { organizationId: org }, instant))
+        );
+      expect(await financeTotal(at)).toBe(2545);
+      expect(whole.at(-1)?.value).toBe(await financeTotal(at));
+      expect(whole.at(-2)?.value).toBe(480);
+      expect((await readOwnerTrading(db, org, days, 'stock', true)).at(-1)?.value).toBe(510);
+      expect(await readOwnerTrading(db, org, days, 'stock', false, unrestricted)).toEqual([]);
     });
   });
   it('creates only the dashboard sales business-date index', async () => {

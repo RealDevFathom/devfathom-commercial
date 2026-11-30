@@ -92,9 +92,10 @@ export async function readOwnerTrading(
   organizationId: string,
   periods: DashboardPeriod[],
   section: TradingSection,
-  financial: boolean
+  financial: boolean,
+  wholeBusiness?: { timeZone?: string | null; at: Date }
 ): Promise<TradingPoint[]> {
-  if (!periods.length) return [];
+  if (!periods.length && !(section === 'stock' && wholeBusiness)) return [];
   if (section !== 'summary' && !financial) return [];
   if (section === 'expiry') {
     const [row] = await readExpiryBalances(
@@ -107,20 +108,45 @@ export async function readOwnerTrading(
     }));
   }
   if (section === 'stock') {
-    const at = periods[0]!.asOf;
-    const scope = { organizationId, branchIds: periods.map((p) => p.id) };
-    const days = periods.flatMap((p) =>
-      Array.from({ length: 29 }, (_, i) => {
-        const offset = -i;
-        const day = shiftPharmacyDay(p.today, offset);
-        return { branchId: p.id, offset, ...pharmacyBusinessDayRange(day, day, p.clock) };
-      })
-    );
+    const at = wholeBusiness?.at ?? periods[0]!.asOf;
+    const scope = wholeBusiness
+      ? { organizationId }
+      : { organizationId, branchIds: periods.map((p) => p.id) };
     // Value today once with the Finance report. Walk back 29 branch-local closing
     // balances using only changes between those closes, in the same journal snapshot.
     return db.$transaction(
       async (tx) => {
         const ledger = tx as ScopedDb;
+        const branchPeriods = wholeBusiness
+          ? dashboardPeriods(
+              await ledger.pharmacyBranch.findMany({
+                where: { organizationId },
+                select: { id: true, name: true, businessDayEndsAtHistory: true },
+              }),
+              wholeBusiness.timeZone,
+              at
+            )
+          : periods;
+        const windows: {
+          branchId: string | null;
+          today: string;
+          clock: DashboardPeriod['clock'];
+        }[] = branchPeriods.map((p) => ({ branchId: p.id, today: p.today, clock: p.clock }));
+        if (wholeBusiness) {
+          // A posting with no branch belongs to the organization's civil business date.
+          const clock = { timeZone: wholeBusiness.timeZone, dayEnd: undefined };
+          windows.push({ branchId: null, today: pharmacyBusinessDay(clock, at), clock });
+        }
+        const days = windows.flatMap((p) =>
+          Array.from({ length: 29 }, (_, i) => {
+            const day = shiftPharmacyDay(p.today, -i);
+            return {
+              branchId: p.branchId,
+              offset: -i,
+              ...pharmacyBusinessDayRange(day, day, p.clock),
+            };
+          })
+        );
         const [lots, unallocated, changes] = await Promise.all([
           perpetualValuation(ledger, scope, at),
           unallocatedInventoryValue(ledger, scope, at),

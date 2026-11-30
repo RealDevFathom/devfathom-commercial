@@ -138,7 +138,7 @@ async function dashboardScope(ctx: TRPCContext, reportBranches: 'ALL' | string[]
   const available = await scope(ctx);
   const user = ctx.session?.user;
   if (!user?.id || user.organizationId !== available.organizationId)
-    return { ...available, branches: [], owner: false, unassigned: false };
+    return { ...available, branches: [], owner: false, wholeBusiness: false, unassigned: false };
   const owner = await isLiveOrganizationOwner(ctx.db, available.organizationId, user.id);
   if (
     owner ||
@@ -148,7 +148,7 @@ async function dashboardScope(ctx: TRPCContext, reportBranches: 'ALL' | string[]
       ip: ctx.requestMeta.ip,
     }))
   )
-    return { ...available, owner, unassigned: false };
+    return { ...available, owner, wholeBusiness: true, unassigned: false };
   const assigned = new Set(
     await assignedRegisterBranchIds(ctx.db, available.organizationId, user.id)
   );
@@ -156,7 +156,13 @@ async function dashboardScope(ctx: TRPCContext, reportBranches: 'ALL' | string[]
     (branch) =>
       assigned.has(branch.id) && (reportBranches === 'ALL' || reportBranches.includes(branch.id))
   );
-  return { ...available, branches, owner: false, unassigned: branches.length === 0 };
+  return {
+    ...available,
+    branches,
+    owner: false,
+    wholeBusiness: false,
+    unassigned: branches.length === 0,
+  };
 }
 
 const safety = capabilityProcedure('pharmacy:safety');
@@ -1236,12 +1242,16 @@ export const pharmacyReportsRouter = router({
         undefined,
         { db: ctx.db }
       );
+      const at = new Date();
       return readOwnerTrading(
         ctx.db,
         available.organizationId,
-        dashboardPeriods(branches, ctx.organization?.timezone),
+        dashboardPeriods(branches, ctx.organization?.timezone, at),
         input.section,
-        financial
+        financial,
+        available.wholeBusiness && !input.branchId
+          ? { timeZone: ctx.organization?.timezone, at }
+          : undefined
       );
     }),
   commandCentre: branchReports
