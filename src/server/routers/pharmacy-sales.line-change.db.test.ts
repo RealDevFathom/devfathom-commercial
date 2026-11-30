@@ -626,6 +626,51 @@ describeIfDatabase('DEV-1049 counter pack opening', () => {
       (await history(item)).filter((m) => m.reason === 'Counter pack opening reversed')
     ).toHaveLength(1);
   });
+  it.each(['remove first', 'sell first'] as const)(
+    'serializes resealing with another cashier drawing from the pack: %s',
+    async (order) => {
+      const item = await stock(10);
+      const openingBill = await bill(ids.cashier, [(id) => loose(item, id, 1)]);
+      const other = await bill(ids.cashierB, []);
+      const removeLine = (api: SalesCaller) =>
+        api.removeLine(remove({ saleId: openingBill.saleId, saleLineId: openingBill.lineIds[0]! }));
+      const addLine = (api: SalesCaller) => api.addLine(loose(item, other.saleId, 1));
+      const removingFirst = order === 'remove first';
+      const { outcomes, blockedMs } = await overlappingStockTransactions(
+        (hold) =>
+          act(removingFirst ? ids.cashier : ids.cashierB, async (api, db) => {
+            if (removingFirst) await removeLine(api);
+            else await addLine(api);
+            await hold(db);
+          }),
+        (announce) =>
+          act(removingFirst ? ids.cashierB : ids.cashier, async (api, db) => {
+            await announce(db);
+            if (removingFirst) await addLine(api);
+            else await removeLine(api);
+          })
+      );
+      expect(blockedMs).toBeGreaterThanOrEqual(200);
+      expect(outcomes.map((result) => result.status)).toEqual(['fulfilled', 'fulfilled']);
+      const movements = await history(item);
+      const openings = movements.filter((m) => m.kind === 'BREAK_PACK');
+      const original = openings.find((m) => m.counterSaleId === openingBill.saleId)!;
+      expect(original).toBeDefined();
+      const closing = movements.filter((m) => m.reason === 'Counter pack opening reversed');
+      expect(closing.map((m) => m.reversesMovementId)).toEqual(removingFirst ? [original.id] : []);
+      expect(openings).toHaveLength(removingFirst ? 2 : 1);
+      const liveOpening = removingFirst
+        ? openings.find((m) => m.counterSaleId === other.saleId)!
+        : original;
+      expect(
+        movements.filter((m) => m.kind === 'SALE' && m.counterSaleId === other.saleId)
+      ).toEqual([
+        expect.objectContaining({ looseUnitDelta: -1, counterPackDraws: { [liveOpening.id]: 1 } }),
+      ]);
+      expect(await balance(item)).toMatchObject({ sealedPacks: 0, looseUnits: 9, onHandUnits: 9 });
+      await expectStockMatchesBills(item.medicineId, 10);
+    }
+  );
   it('retains a shared pack when the other cashier has already collected payment', async () => {
     const item = await stock(10);
     const unpaid = await bill(ids.cashierB, [(id) => loose(item, id, 1)]);
