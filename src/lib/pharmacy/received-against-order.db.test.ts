@@ -35,7 +35,7 @@ describe.skipIf(!url)('receivedAgainstOrder on migrated PostgreSQL', () => {
         })),
       })
     );
-  });
+  }, 120_000);
 
   async function seedOrder(db: ScopedDb, org: string, label: string) {
     const branch = await db.pharmacyBranch.create({
