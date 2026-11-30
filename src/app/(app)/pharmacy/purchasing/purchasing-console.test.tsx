@@ -81,6 +81,9 @@ function contextStub(
     organization: actor.organization,
     entitlements: { organizationId: 'org-1', enabledModules },
     db: {
+      organization: {
+        findFirst: vi.fn().mockResolvedValue({ requireApprovalAuthenticator: false }),
+      },
       user: {
         findUnique: vi.fn().mockResolvedValue({
           organizationRole: {
@@ -1429,6 +1432,18 @@ describe('purchasing PIN controls', () => {
     expect(pin.required).toBe(true);
     expect(pin.getAttribute('inputmode')).toBe('numeric');
   });
+  it('requires an authenticator code from the direct-purchase approver in code mode', async () => {
+    const ctx = contextStub();
+    ctx.db.organization.findFirst.mockResolvedValue({ requireApprovalAuthenticator: true });
+    mocks.createTRPCContext.mockResolvedValue(ctx);
+    render(await ReceivingPage({ searchParams: params({ branch: 'branch-1' }) }));
+    const code = screen.getByLabelText('Approver authenticator code');
+    expect(code).toHaveAttribute('type', 'password');
+    expect(code).toHaveAttribute('pattern', '[0-9]{6}');
+    expect(code).toHaveAttribute('maxlength', '6');
+    expect(code).toHaveAccessibleDescription(/current 6-digit code/);
+  });
+
   it('refuses a receiving-view actor without procurement access', async () => {
     const ctx = contextStub();
     ctx.db.user.findUnique.mockResolvedValue({
@@ -1486,65 +1501,77 @@ describe('purchasing PIN controls', () => {
       expect(screen.queryByRole('button', { name: /^Approve$/ })).toBeNull();
     }
   );
-  it('offers a PIN-protected decision to a solo owner while preserving the multi-staff refusal', async () => {
-    const ctx = contextStub();
-    mocks.createTRPCContext.mockResolvedValue({
-      ...ctx,
-      session: { ...actor.session, user: { ...actor.session.user, role: 'ADMIN' } },
-      db: {
-        user: {
-          findUnique: vi.fn().mockResolvedValue({
-            role: 'ADMIN',
-            status: 'ACTIVE',
-            organizationRole: {
-              key: 'owner',
-              isSystem: true,
-              permissions: [{ capability: '*', effect: 'ALLOW' }],
-            },
-            permissionOverrides: [],
-          }),
-          findMany: vi.fn().mockResolvedValue([{ id: 'user-1' }]),
-        },
-      },
-    });
-    mocks.createCaller.mockReturnValue(
-      callerStub({
-        workspace: vi.fn().mockResolvedValue({
-          ...workspace,
-          procurementApprovers: [
-            {
-              id: 'user-1',
-              name: 'Owner',
-              email: 'owner@example.test',
-              branchIds: ['branch-1'],
-              soloOrganizationWide: true,
-              soloBranchIds: ['branch-1'],
-            },
-          ],
-        }),
-        purchaseOrders: vi.fn().mockResolvedValue([
-          {
-            id: 'po-1',
-            reference: 'SOLO-PO',
-            status: 'SUBMITTED',
-            supplier: { id: 'sup-ok', name: 'Supplier' },
-            branch: null,
-            branchId: null,
-            supplierId: 'sup-ok',
-            requisition: null,
-            lines: [],
-            approvals: [],
-            goodsReceipts: [],
-            createdByUserId: 'user-1',
+  it.each([false, true])(
+    'offers a credential-protected decision to a solo owner while preserving the multi-staff refusal (codes: %s)',
+    async (requireApprovalAuthenticator) => {
+      const ctx = contextStub();
+      ctx.db.organization.findFirst.mockResolvedValue({ requireApprovalAuthenticator });
+      mocks.createTRPCContext.mockResolvedValue({
+        ...ctx,
+        session: { ...actor.session, user: { ...actor.session.user, role: 'ADMIN' } },
+        db: {
+          ...ctx.db,
+          user: {
+            findUnique: vi.fn().mockResolvedValue({
+              role: 'ADMIN',
+              status: 'ACTIVE',
+              organizationRole: {
+                key: 'owner',
+                isSystem: true,
+                permissions: [{ capability: '*', effect: 'ALLOW' }],
+              },
+              permissionOverrides: [],
+            }),
+            findMany: vi.fn().mockResolvedValue([{ id: 'user-1' }]),
           },
-        ]),
-        landedCost: vi.fn().mockResolvedValue(null),
-      })
-    );
-    render(await OrdersPage({ searchParams: params({ po: 'po-1' }) }));
-    expect((screen.getByLabelText('Owner PIN') as HTMLInputElement).type).toBe('password');
-    expect(screen.getByRole('button', { name: /^Approve$/ })).toBeDefined();
-  });
+        },
+      });
+      mocks.createCaller.mockReturnValue(
+        callerStub({
+          workspace: vi.fn().mockResolvedValue({
+            ...workspace,
+            procurementApprovers: [
+              {
+                id: 'user-1',
+                name: 'Owner',
+                email: 'owner@example.test',
+                branchIds: ['branch-1'],
+                soloOrganizationWide: true,
+                soloBranchIds: ['branch-1'],
+              },
+            ],
+          }),
+          purchaseOrders: vi.fn().mockResolvedValue([
+            {
+              id: 'po-1',
+              reference: 'SOLO-PO',
+              status: 'SUBMITTED',
+              supplier: { id: 'sup-ok', name: 'Supplier' },
+              branch: null,
+              branchId: null,
+              supplierId: 'sup-ok',
+              requisition: null,
+              lines: [],
+              approvals: [],
+              goodsReceipts: [],
+              createdByUserId: 'user-1',
+            },
+          ]),
+          landedCost: vi.fn().mockResolvedValue(null),
+        })
+      );
+      render(await OrdersPage({ searchParams: params({ po: 'po-1' }) }));
+      const secret = screen.getByLabelText(
+        requireApprovalAuthenticator ? 'Owner authenticator code' : 'Owner PIN'
+      ) as HTMLInputElement;
+      expect(secret.type).toBe('password');
+      expect(secret).toHaveAttribute(
+        'pattern',
+        requireApprovalAuthenticator ? '[0-9]{6}' : '[0-9]{4,8}'
+      );
+      expect(screen.getByRole('button', { name: /^Approve$/ })).toBeDefined();
+    }
+  );
 });
 
 describe('reorder advice in context (DEV-594)', () => {
@@ -1704,6 +1731,49 @@ describe('receipt line expiry (QA-3)', () => {
       }),
     ],
   };
+
+  it('asks for an authenticator code on controlled goods-in, reversal and older direct drafts', async () => {
+    const ctx = contextStub();
+    ctx.db.organization.findFirst.mockResolvedValue({ requireApprovalAuthenticator: true });
+    mocks.createTRPCContext.mockResolvedValue(ctx);
+    const receiving = mocks.createCaller;
+    const controlledReceipt = {
+      ...receipt,
+      status: 'DRAFT',
+      qualifiedPersonUserId: 'qualified',
+      directPurchase: true,
+    };
+    const witnesses = vi.fn().mockResolvedValue([{ id: 'witness', name: 'Ayesha', self: true }]);
+    receiving.mockReturnValue(
+      callerStub({
+        goodsReceipts: vi.fn().mockResolvedValue([controlledReceipt]),
+        controlledWitnesses: witnesses,
+        controlledReversalWitnesses: witnesses,
+      })
+    );
+    const view = render(
+      await ReceivingPage({ searchParams: params({ branch: 'branch-1', receipt: 'gr-1' }) })
+    );
+    expect(screen.getByLabelText('Witness authenticator code')).toHaveAttribute(
+      'pattern',
+      '[0-9]{6}'
+    );
+    expect(
+      screen.getByLabelText('Direct purchase approver authenticator code (existing drafts)')
+    ).toHaveAttribute('maxlength', '6');
+    controlledReceipt.status = 'POSTED';
+    Object.assign(controlledReceipt, { reversalRequiresWitness: true });
+    view.rerender(
+      await ReceivingPage({ searchParams: params({ branch: 'branch-1', receipt: 'gr-1' }) })
+    );
+    expect(
+      screen.getByText(/witness this reversal with your own authenticator code/)
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Witness authenticator code')).toHaveAttribute(
+      'pattern',
+      '[0-9]{6}'
+    );
+  });
 
   it('shows "No expiry" for a non-drug line received without one, never 9998-12-31', async () => {
     mocks.createCaller.mockReturnValue(
