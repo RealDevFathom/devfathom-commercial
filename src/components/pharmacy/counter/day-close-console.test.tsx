@@ -1004,6 +1004,31 @@ describe('day-close console', () => {
     ).toHaveAttribute('href', '/approval-authenticator-setup');
   });
 
+  it('links to Your PIN first when an approver has no staff PIN in code mode', () => {
+    mocks.approvalCodeRequired = true;
+    mocks.close = {
+      id: 'c1',
+      sequence: 1,
+      cashExpectedMinor: 12500,
+      cashCountedMinor: 12500,
+      isFinal: true,
+    };
+    mocks.reopenError = new Error(
+      'You have not set up your PIN yet. Create it in Settings, Your PIN, then try again.'
+    );
+    render(<PharmacyDayCloseConsole />);
+    const alert = within(screen.getByRole('form', { name: 'Reopen today for trading' })).getByRole(
+      'alert'
+    );
+    expect(within(alert).getByRole('link', { name: 'Set up your PIN' })).toHaveAttribute(
+      'href',
+      '/pharmacy/settings/pin'
+    );
+    expect(
+      within(alert).queryByRole('link', { name: 'Set up your approval code first' })
+    ).toBeNull();
+  });
+
   it('refreshes the counter closed-day status once the day is closed (DEV-631)', () => {
     render(<PharmacyDayCloseConsole />);
     const { onSuccess } = mocks.closeOptions.mock.calls.at(-1)![0] as { onSuccess: () => void };

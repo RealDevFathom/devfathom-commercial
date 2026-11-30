@@ -12,6 +12,7 @@ import {
   evaluateSessionUser,
 } from '@/lib/auth/session-state';
 import { acceptsApprovalInput, APPROVAL_CODE_SETUP_FIRST } from '@/lib/approval-secret-input';
+import { PinAwareMessage } from '@/components/pharmacy/pin-aware-message';
 import { useOwnApprovalInput } from '@/components/pharmacy/own-approval-copy';
 import { isModuleGranted } from '@/lib/module-catalog';
 import { usePharmacyNavigationAccess } from '@/components/pharmacy/use-navigation-access';
@@ -637,7 +638,7 @@ function DayCloseForm({
                         {APPROVAL_CODE_SETUP_FIRST}
                       </Link>
                     ) : (
-                      reopenError
+                      <PinAwareMessage message={reopenError} />
                     )}
                   </p>
                 )}

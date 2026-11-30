@@ -9,7 +9,7 @@ import {
   verifyApprovalSecretWithSetupStatus,
   type ApprovalSecretInput,
 } from '@/lib/approval-authenticator';
-import { approvalAuthenticatorGate } from '@/lib/approval-authenticator-gate';
+import { NO_PIN_SET_MESSAGE } from '@/lib/pharmacy/own-pin-policy';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 
 /**
@@ -113,12 +113,9 @@ export async function verifyRefundPin(
     orderBy: { id: 'asc' },
   });
   if (!credential) {
-    if (
-      options?.reportCredentialState &&
-      (await approvalAuthenticatorGate(db, { organizationId, userId: actorId, now })).setupRequired
-    )
-      return { blocked: REFUND_PIN_BLOCKED, setupRequired: true };
-    return { blocked: REFUND_PIN_BLOCKED };
+    // Both methods require the live PIN record that carries approval lockout.
+    // Only the signed-in, detailed flow should disclose which prerequisite is missing.
+    return { blocked: options?.reportCredentialState ? NO_PIN_SET_MESSAGE : REFUND_PIN_BLOCKED };
   }
   if (isLockedOut(credential, now)) {
     return {

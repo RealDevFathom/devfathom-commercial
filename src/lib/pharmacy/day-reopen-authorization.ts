@@ -1,5 +1,6 @@
 import { approvalSecretKindFor } from '@/lib/approval-authenticator';
 import { APPROVAL_CODE_SETUP_FIRST } from '@/lib/approval-secret-input';
+import { isNoPinSetMessage } from '@/lib/pharmacy/own-pin-policy';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { verifyRefundPin } from './refund-authorization';
 
@@ -40,6 +41,7 @@ export function authenticateDayReopenPin(
           metadata: { policy: DAY_REOPEN_PIN_POLICY, pinVerified: false },
         },
       });
+      if (isNoPinSetMessage(result.blocked)) return { blocked: result.blocked };
       if (result.setupRequired) return { blocked: APPROVAL_CODE_SETUP_FIRST };
       if (result.retryAt) {
         // Round up to the whole second so the displayed time is never earlier than the lock.

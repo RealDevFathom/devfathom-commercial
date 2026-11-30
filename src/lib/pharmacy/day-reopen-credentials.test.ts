@@ -4,11 +4,6 @@ vi.mock('server-only', () => ({}));
 vi.mock('@/lib/approval-authenticator-gate', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/approval-authenticator-gate')>()),
   holdsAnyApprovalRight: vi.fn().mockResolvedValue(true),
-  approvalAuthenticatorGate: vi.fn(async () => ({
-    setupRequired:
-      (await db.organization.findFirst()).requireApprovalAuthenticator &&
-      !(await db.approvalAuthenticator.findFirst()),
-  })),
 }));
 const db = vi.hoisted(() => ({
   $queryRaw: vi.fn().mockResolvedValue([]),
@@ -22,6 +17,7 @@ const db = vi.hoisted(() => ({
 vi.mock('@/lib/tenancy/scoped-db', () => ({
   withTenantDb: vi.fn(async (_org: string, run: (tx: unknown) => unknown) => run(db)),
 }));
+import { NO_PIN_SET_MESSAGE } from '@/lib/pharmacy/own-pin-policy';
 import { hashOperatorCredential } from '@/lib/restaurant/operator-credentials';
 import { authenticateDayReopenPin, DAY_REOPEN_PIN_BLOCKED } from './day-reopen-authorization';
 
@@ -115,12 +111,12 @@ describe('fresh day-reopen credentials', () => {
   });
 
   it.each([true, false])(
-    'links an unenrolled approver to setup without counting a strike (staff PIN exists: %s)',
+    'explains the first missing prerequisite without counting a strike (staff PIN exists: %s)',
     async (hasCredential) => {
       db.organization.findFirst.mockResolvedValue({ requireApprovalAuthenticator: true });
       if (!hasCredential) db.restaurantOperatorCredential.findFirst.mockResolvedValue(null);
       await expect(authenticateDayReopenPin({ ...input, pin: '000000' })).resolves.toEqual({
-        blocked: 'Set up your approval code first',
+        blocked: hasCredential ? 'Set up your approval code first' : NO_PIN_SET_MESSAGE,
       });
       expect(db.restaurantOperatorCredential.update).not.toHaveBeenCalled();
       expect(db.auditLog.create).toHaveBeenCalledExactlyOnceWith({
@@ -163,7 +159,7 @@ describe('fresh day-reopen credentials', () => {
       await expect(authenticateDayReopenPin(input, now)).resolves.toEqual({
         blocked:
           state === 'missing'
-            ? DAY_REOPEN_PIN_BLOCKED
+            ? NO_PIN_SET_MESSAGE
             : 'Day not reopened. Approval is locked. Try again after 10:01:00 UTC.',
       });
       expect(db.restaurantOperatorCredential.update).not.toHaveBeenCalled();
