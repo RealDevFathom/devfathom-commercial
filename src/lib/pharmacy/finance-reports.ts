@@ -132,7 +132,7 @@ export function postedInventoryValue(
 export async function postedInventoryChanges(
   db: ScopedDb,
   organizationId: string,
-  days: readonly { branchId: string; offset: number; from: Date; to: Date }[],
+  days: readonly { branchId: string | null; offset: number; from: Date; to: Date }[],
   at: Date
 ) {
   if (!days.length) return [];
@@ -147,7 +147,7 @@ export async function postedInventoryChanges(
       JOIN finance_journal_entries entry ON entry."organizationId"=${organizationId}
        AND entry."occurredAt" >= d.starts AND entry."occurredAt" < d.ends AND entry."occurredAt" <= ${at}
       JOIN finance_journal_lines line ON line."organizationId"=entry."organizationId"
-       AND line."entryId"=entry.id AND line."branchId"=d.branch AND ${inventoryAccounts}
+       AND line."entryId"=entry.id AND line."branchId" IS NOT DISTINCT FROM d.branch AND ${inventoryAccounts}
      GROUP BY d.day_offset`);
 }
 

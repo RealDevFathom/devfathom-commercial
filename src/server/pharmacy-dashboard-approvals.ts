@@ -193,13 +193,8 @@ export async function readDashboardApprovals(
         total += await ctx.db.pharmacyInventoryCount.count({
           where: {
             ...where,
-            OR: [
-              { status: 'OPEN' },
-              {
-                status: 'AWAITING_COAUTH',
-                ...(canCoauthorize ? {} : { createdById: { not: user.id } }),
-              },
-            ],
+            status: 'AWAITING_COAUTH',
+            ...(canCoauthorize ? {} : { createdById: { not: user.id } }),
           },
         });
       }
@@ -207,7 +202,7 @@ export async function readDashboardApprovals(
         'Stock counts',
         total,
         '/pharmacy/inventory',
-        'Open counts and variances you can co-authorize'
+        'Count variances waiting for your co-authorization'
       );
     }
   }

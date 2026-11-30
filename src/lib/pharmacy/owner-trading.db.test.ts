@@ -547,20 +547,169 @@ describe.skipIf(!url)('owner dashboard and reports on the same completed sale', 
       }
       const combined = await readOwnerTrading(db, org, [...periods, ...days], 'stock', true);
       expect(combined.at(-1)?.value).toBe(1710);
+      const retired = await db.pharmacyBranch.create({
+        data: {
+          id: id + '_retired',
+          organizationId: org,
+          code: 'RETIRED',
+          name: 'Closed shop',
+          active: false,
+          addressLine: 'Fixture',
+          city: 'Fixture',
+          provinceCode: 'PB',
+        },
+      });
+      for (const [branchId, amountMinor] of [
+        [retired.id, 725],
+        [null, 110],
+      ] as const) {
+        const key = 'opening-' + (branchId ?? 'central');
+        await postJournalEntry(
+          db,
+          { organizationId: org, actorId: 'fixture' },
+          {
+            sourceKind: 'PHARMACY_OPENING_STOCK',
+            sourceId: key,
+            idempotencyKey: key,
+            description: 'Synthetic opening inventory',
+            occurredAt: at,
+            branchId,
+            lines: [
+              { accountCode: 'INVENTORY', side: 'DEBIT', amountMinor },
+              { accountCode: 'OPENING_BALANCE_EQUITY', side: 'CREDIT', amountMinor },
+            ],
+          }
+        );
+      }
+      const unrestricted = { timeZone: 'Asia/Karachi', at };
+      const whole = await readOwnerTrading(
+        db,
+        org,
+        [...periods, ...days],
+        'stock',
+        true,
+        unrestricted
+      );
+      const financeTotal = async (instant: Date) =>
+        (await perpetualValuation(db, { organizationId: org }, instant)).reduce(
+          (sum, row) => sum + row.valueMinor,
+          Number(await unallocatedInventoryValue(db, { organizationId: org }, instant))
+        );
+      expect(await financeTotal(at)).toBe(2545);
+      expect(whole.at(-1)?.value).toBe(await financeTotal(at));
+      expect(whole.at(-2)?.value).toBe(480);
+      expect((await readOwnerTrading(db, org, days, 'stock', true)).at(-1)?.value).toBe(510);
+      expect(await readOwnerTrading(db, org, days, 'stock', false, unrestricted)).toEqual([]);
     });
   });
-  it('indexes the business-date and movement-time ranges used on each load', async () => {
+  it('counts every actionable approval queue from scoped records and refuses other branches and businesses', async () => {
+    const { createApprovalReader, approvalCaller, seedApprovalQueues } =
+      await import('../../../tests/fixtures/dashboard-approval-queues');
+    const otherOrg = org + '_other';
+    const foreignBranch = await scoped.withTenantDb(otherOrg, async (db) => {
+      await db.organization.create({
+        data: {
+          id: otherOrg,
+          slug: otherOrg,
+          legalName: otherOrg,
+          displayName: 'Other fixture pharmacy',
+          vertical: 'PHARMACY',
+          status: 'ACTIVE',
+        },
+      });
+      const b = await db.pharmacyBranch.create({
+        data: {
+          organizationId: otherOrg,
+          code: 'OTHER',
+          name: 'Other business',
+          addressLine: 'Fixture',
+          city: 'Fixture',
+          provinceCode: 'PB',
+        },
+      });
+      await db.pharmacyInventoryCount.create({
+        data: {
+          branchId: b.id,
+          createdById: 'foreign-editor',
+          status: 'AWAITING_COAUTH',
+          varianceThreshold: 2,
+        },
+      });
+      return b.id;
+    });
+    const { readerId, reviewerId, otherBranch } = await scoped.withTenantDb(
+      org,
+      async (db) => {
+        const other = await db.pharmacyBranch.create({
+          data: {
+            organizationId: org,
+            code: 'OFFSITE',
+            name: 'Offsite',
+            addressLine: 'Fixture',
+            city: 'Fixture',
+            provinceCode: 'PB',
+          },
+        });
+        const readerId = await createApprovalReader(db, org, id, ['reports:operational']);
+        const reviewerId = await createApprovalReader(db, org, id, [
+          'reports:operational',
+          'pharmacy:catalogue-review',
+          'pharmacy:procurement',
+          'pharmacy:procurement-approve',
+          'pharmacy:safety',
+          'pharmacy:dispense',
+          'pharmacy:inventory',
+        ]);
+        await seedApprovalQueues(db, org, id, reviewerId, readerId, org, org);
+        await db.pharmacyInventoryCount.create({
+          data: {
+            branchId: other.id,
+            createdById: readerId,
+            status: 'AWAITING_COAUTH',
+            varianceThreshold: 1,
+          },
+        });
+        return { readerId, reviewerId, otherBranch: other.id };
+      },
+      { timeout: 30000 }
+    );
+    await scoped.withTenantDb(
+      org,
+      async (db) => {
+        const reader = approvalCaller(db, org, readerId);
+        const reviewer = approvalCaller(db, org, reviewerId);
+        for (const branchId of [id, undefined]) {
+          const rows = await reviewer.ownerWatch({ section: 'approvals', branchId });
+          expect(Object.fromEntries(rows.map((row) => [row.label, row.value]))).toEqual({
+            'Purchase orders': 1,
+            'Supplier submission approvals': 1,
+            'Catalogue edits': 1,
+            'Price-change proposals': 1,
+            'Register incident approvals': 1,
+            'Pharmacist review items': 1,
+            'Stock counts': 1,
+          });
+          expect(rows.reduce((total, row) => total + (row.value ?? 0), 0)).toBe(7);
+        }
+        expect(await reader.ownerWatch({ section: 'approvals', branchId: id })).toEqual([]);
+        for (const branchId of [otherBranch, foreignBranch]) {
+          await expect(
+            reviewer.ownerWatch({ section: 'approvals', branchId })
+          ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        }
+      },
+      { timeout: 30000 }
+    );
+  });
+  it('creates only the dashboard sales business-date index', async () => {
     const indexes = await scoped.withTenantDb(
       org,
       (db) =>
         db.$queryRaw<
           { indexname: string }[]
-        >`SELECT indexname FROM pg_indexes WHERE schemaname='public' AND indexname IN ('pharmacy_dashboard_sale_days','pharmacy_dashboard_stock_days')`
+        >`SELECT indexname FROM pg_indexes WHERE schemaname='public' AND starts_with(indexname, 'pharmacy_dashboard_')`
     );
-    expect(indexes.map((i) => i.indexname).sort()).toEqual([
-      'pharmacy_dashboard_sale_days',
-      'pharmacy_dashboard_stock_days',
-    ]);
+    expect(indexes.map((i) => i.indexname).sort()).toEqual(['pharmacy_dashboard_sale_days']);
   });
 
   it('matches supplier report amounts, overdue portion and bills due before Sunday', async () => {

@@ -49,7 +49,12 @@ async function scopeFor(queue: Queue, branch?: string) {
       : await assignedRegisterBranchIds(ctx.db, organizationId, user.id);
   const branchIds = selected.filter((b) => allowed.includes(b));
   if (!branchIds.length) notFound();
-  return { ctx, organizationId, branchIds };
+  return {
+    ctx,
+    organizationId,
+    branchIds,
+    branchNames: new Map(admitted.branches.map((b) => [b.id, b.name])),
+  };
 }
 
 async function decide(queue: Queue, branch: string | undefined, form: FormData) {
@@ -141,7 +146,7 @@ export default async function ApprovalQueue({
   const { queue } = await params;
   if (queue !== 'suppliers' && queue !== 'register') notFound();
   const { branch, after } = await searchParams;
-  const { ctx, organizationId, branchIds } = await scopeFor(queue, branch);
+  const { ctx, organizationId, branchIds, branchNames } = await scopeFor(queue, branch);
   const page = { orderBy: { id: 'asc' as const }, take: 26 };
   const cursor = after ? { id: { gt: after } } : {};
   const rows =
@@ -186,13 +191,19 @@ export default async function ApprovalQueue({
           await ctx.db.pharmacyRegisterIncident.findMany({
             ...page,
             where: { ...pendingRegisterIncidents(organizationId, branchIds), ...cursor },
-            select: { id: true, registerEntryId: true, expectedBalance: true, actualBalance: true },
+            select: {
+              id: true,
+              branchId: true,
+              entry: { select: { serial: true } },
+              expectedBalance: true,
+              actualBalance: true,
+            },
           })
         ).map((row) => ({
           id: row.id,
           title: 'Register balance discrepancy',
           detail: `Expected ${row.expectedBalance} units · Recorded ${row.actualBalance} units`,
-          evidence: `Register entry ${row.registerEntryId}`,
+          evidence: `${branchNames.get(row.branchId)} · Register entry #${row.entry.serial}`,
         }));
   const next = new URLSearchParams(branch ? { branch } : {});
   if (rows.length > 25) next.set('after', rows[24]!.id);
