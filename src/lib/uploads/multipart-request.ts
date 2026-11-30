@@ -30,7 +30,7 @@ export const UPLOAD_RATE_MESSAGE = 'Too many uploads. Wait a few minutes and try
  * A user over their own limit is refused before the business is charged, so one account
  * cannot spend the whole business's allowance with refused requests.
  */
-async function uploadRateRefusal(userId: string, organizationId: string) {
+export async function uploadRateRefusal(userId: string, organizationId: string) {
   for (const [key, limit] of [
     [`upload:user:${userId}`, UPLOADS_PER_USER_PER_WINDOW],
     [`upload:org:${organizationId}`, UPLOADS_PER_BUSINESS_PER_WINDOW],
