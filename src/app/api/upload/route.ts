@@ -16,6 +16,10 @@ export const POST = uploadPost(async (request, readUploadForm) => {
     }
     const uploadedById = actor.session.user.id;
 
+    if (new URL(request.url).searchParams.get('purpose') === 'pharmacy-abuzar') {
+      const { handlePreparedUpload } = await import('@/lib/pharmacy/migration/abuzar-http');
+      return handlePreparedUpload(request, readUploadForm);
+    }
     const formData = await readUploadForm(uploadedById, actor.organization.id);
     if (formData instanceof Response) return formData;
     if (!formData) return NextResponse.json({ error: UPLOAD_SIZE_MESSAGE }, { status: 413 });

@@ -139,7 +139,10 @@ export function AbuzarImportForm() {
         })
       );
       if (apply && step === 'stock' && witness) form.set('witnessSecret', secret);
-      const res = await fetch(endpoint, { method: 'POST', body: form });
+      const res = await fetch('/api/upload?purpose=pharmacy-abuzar', {
+        method: 'POST',
+        body: form,
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not process this export.');
       setReport(data);

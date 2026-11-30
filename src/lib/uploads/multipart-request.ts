@@ -13,11 +13,12 @@ const LARGE_UPLOAD_BYTES = 8 * 1024 * 1024;
 // A 25 MiB file takes about 210 seconds at 1 Mbit/s. Allow another minute
 // for multipart overhead and normal variation in throughput.
 const UPLOAD_BODY_DEADLINE_MS = 270_000;
-type ReadUploadForm = (
+export type ReadUploadForm = (
   userId: string,
   organizationId: string,
   errorFormat?: 'json' | 'text',
-  maxFileBytes?: number
+  maxFileBytes?: number,
+  reserveForProcessing?: boolean
 ) => Promise<FormData | Response | null>;
 
 class UploadRefused extends Error {
@@ -63,7 +64,8 @@ export function uploadPost(
       userId: string,
       organizationId: string,
       errorFormat: 'json' | 'text' = 'json',
-      maxFileBytes = MAX_ATTACHMENT_BYTES
+      maxFileBytes = MAX_ATTACHMENT_BYTES,
+      reserveForProcessing = false
     ) {
       const maxMultipartBytes = Math.min(MAX_MULTIPART_BYTES, maxFileBytes + 64 * 1024);
       const declared = Number(routed.headers.get('content-length'));
@@ -72,7 +74,8 @@ export function uploadPost(
       const deadline = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        if (declared > LARGE_UPLOAD_BYTES) await reserve(userId, organizationId);
+        if (reserveForProcessing || declared > LARGE_UPLOAD_BYTES)
+          await reserve(userId, organizationId);
         timer = setTimeout(() => deadline.abort(), UPLOAD_BODY_DEADLINE_MS);
         const complete = await consumeBoundedBody(
           routed,
