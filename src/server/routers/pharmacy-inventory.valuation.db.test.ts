@@ -28,12 +28,16 @@ let receive: typeof import('@/lib/pharmacy/stock-ledger').receiveLot;
 let disconnect: (() => Promise<void>) | undefined;
 const lotIds = new Map<string, string>();
 
-function context(db: ScopedDb, userId: string) {
+function context(db: ScopedDb, userId: string, licensed = true) {
   return {
     db,
     entitlements: {
       organizationId: oid,
-      enabledModules: ['pharmacy-inventory', 'pharmacy-reports', 'pharmacy-finance'],
+      enabledModules: [
+        'pharmacy-inventory',
+        'pharmacy-reports',
+        ...(licensed ? ['pharmacy-finance'] : []),
+      ],
     },
     session: {
       user: {
@@ -124,6 +128,7 @@ async function takeStock(
     price: number;
     posted: number;
     held?: number;
+    pending?: boolean;
   }
 ) {
   const scope = { organizationId: oid, branchId, actorId: admin };
@@ -143,7 +148,7 @@ async function takeStock(
     receivedExpiryPrecision: 'DAY',
     quantityUnits: options.qty,
     idempotencyKey: label,
-    receivedAt: offset(-10),
+    receivedAt: options.pending ? undefined : offset(-10),
     ...(options.held
       ? {
           quarantine: {
@@ -160,10 +165,10 @@ async function takeStock(
   return lot.id;
 }
 
-async function stock(userId: string, branchId = main, allBranches = false) {
+async function stock(userId: string, branchId = main, allBranches = false, licensed = true) {
   return scoped.withTenantDb(oid, (db) =>
     inventory.pharmacyInventoryRouter
-      .createCaller(context(db, userId))
+      .createCaller(context(db, userId, licensed))
       .stockValuation({ branchId, allBranches })
   );
 }
@@ -461,5 +466,79 @@ suite('DEV-1044 valuation on PostgreSQL', () => {
         canSeeBusinessTotal: false,
         money: { costMinor: BigInt(2720), canOpenFinanceReport: link },
       });
+  });
+
+  it.each([reports, accounts])(
+    'gives a financial grant holder quantities but no money in an unlicensed tenant',
+    async (userId) => {
+      expect(await stock(userId, main, false, false)).toMatchObject({
+        productCount: 5,
+        money: null,
+      });
+    }
+  );
+
+  it('names an unreceived lot and retains its posted value as held, not as stock on hand', async () => {
+    await scoped.withTenantDb(oid, async (tx) => {
+      const pendingBranch = `${oid}-pending`;
+      await tx.pharmacyBranch.create({
+        data: {
+          id: pendingBranch,
+          code: 'PENDING',
+          name: 'Pending test branch',
+          addressLine: 'Test Road',
+          city: 'Lahore',
+          provinceCode: 'PB',
+        },
+      });
+      await tx.pharmacyStockLocation.create({
+        data: {
+          id: store(pendingBranch),
+          branchId: pendingBranch,
+          code: 'PENDING',
+          name: 'Pending shelf',
+          kind: 'STORE',
+        },
+      });
+      await tx.pharmacyBranchAssignment.create({
+        data: { branchId: pendingBranch, userId: admin },
+      });
+      const lotId = await takeStock(
+        tx,
+        pendingBranch,
+        'PENDING-1',
+        await product(tx, 'Expected tablets', 'Medicines', 10),
+        { days: 30, qty: 10, cost: 100, price: 900, posted: 700, pending: true }
+      );
+      const result = await inventory.pharmacyInventoryRouter
+        .createCaller(context(tx, admin))
+        .stockValuation({ branchId: pendingBranch });
+
+      expect(result).toMatchObject({
+        productCount: 0,
+        money: {
+          costMinor: BigInt(700),
+          sellingMinor: BigInt(0),
+          heldMinor: BigInt(700),
+          expiredMinor: BigInt(0),
+          expiringMinor: [BigInt(0), BigInt(0), BigInt(0)],
+          unassignedCostMinor: BigInt(0),
+          unreceived: {
+            count: 1,
+            costMinor: BigInt(700),
+            rows: [
+              {
+                id: lotId,
+                name: 'Expected tablets',
+                batchNumber: 'PENDING-1',
+                costMinor: BigInt(700),
+              },
+            ],
+          },
+        },
+      });
+      // The other fixture's all-active-branches total is independent of this scenario.
+      await tx.pharmacyBranch.update({ where: { id: pendingBranch }, data: { active: false } });
+    });
   });
 });
