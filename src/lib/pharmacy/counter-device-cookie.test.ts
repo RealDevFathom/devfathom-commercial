@@ -180,6 +180,14 @@ describe('counter device cookie attributes', () => {
     expect(counterDeviceCookieSecure(local)).toBe(true);
   });
 
+  // Known bug: the implementation treats any non-production HTTP origin as local development.
+  it.fails('keeps the Secure attribute on non-local HTTP in development', () => {
+    vi.stubEnv('NODE_ENV', 'development');
+    expect(counterDeviceCookieSecure(request({}, 'POST', 'http://counter.example.test'))).toBe(
+      true
+    );
+  });
+
   it('keeps the Secure attribute when the request origin cannot be determined', () => {
     vi.stubEnv('NODE_ENV', 'test');
     const unknown = request({ origin: site, 'x-forwarded-proto': 'unsupported' });
