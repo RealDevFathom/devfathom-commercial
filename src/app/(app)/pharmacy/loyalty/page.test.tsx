@@ -13,6 +13,9 @@ const mocks = vi.hoisted(() => ({
   redemptions: vi.fn(),
   replace: vi.fn(),
 }));
+vi.mock('@/lib/trpc', () => ({
+  trpc: { approvalAuthenticator: { mode: { useQuery: () => ({ data: { required: true } }) } } },
+}));
 vi.mock('next/navigation', async () => ({
   ...(await vi.importActual<typeof import('next/navigation')>('next/navigation')),
   useRouter: () => ({ replace: mocks.replace }),
@@ -382,6 +385,9 @@ describe('DEV-764 loyalty owner console', () => {
     expect(screen.getByText('Expiry of earned points')).toBeInTheDocument();
     expect(screen.getByLabelText('Number of points')).toBeRequired();
     expect(screen.getByLabelText('Reason')).toBeRequired();
+    const code = screen.getByLabelText('Your manager authenticator code');
+    expect(code).toHaveAttribute('pattern', '[0-9]{6}');
+    expect(code).toHaveAccessibleDescription(/Owners can leave it blank/);
     expect(screen.getByRole('button', { name: 'Record adjustment' })).toHaveAttribute(
       'type',
       'submit'
