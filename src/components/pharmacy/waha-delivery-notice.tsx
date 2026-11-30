@@ -38,6 +38,8 @@ async function readNotices() {
     SELECT CASE
       WHEN log.kind='RECEIPT_LINK' AND (log.error='WAHA_RECEIPT_EXPIRED' OR
         log."createdAt"<=now()-interval '10 minutes') THEN 'WAHA_RECEIPT_EXPIRED'
+      WHEN log.status='DEFERRED' AND log.kind<>'RECEIPT_LINK'
+        AND log."createdAt"<=now()-interval '24 hours' THEN 'WAHA_DEFERRED_EXPIRED'
       ELSE log.error END, sale."receiptNumber"
     FROM pharmacy_message_logs log JOIN session s USING ("organizationId")
     LEFT JOIN pharmacy_sales sale ON sale."organizationId"=log."organizationId"

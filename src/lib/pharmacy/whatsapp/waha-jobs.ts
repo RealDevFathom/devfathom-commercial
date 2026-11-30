@@ -1,3 +1,5 @@
+import type { Prisma } from '@/generated/prisma/client';
+import { WAHA_NOTICE_MAX_WAIT_MS, WAHA_RECEIPT_MAX_WAIT_MS } from './waha-hold';
 import { withPlatformDb } from '@/lib/tenancy/scoped-db';
 import {
   bindWhatsAppTenant,
@@ -33,17 +35,40 @@ export async function runSenderJob(
     config?: WhatsAppConfig;
     connected?: boolean;
   }) => Promise<Summary>,
-  options: { visitDisconnected?: boolean } = {}
+  options: { deferredDue?: { kinds: string[]; now: Date } } = {}
 ) {
   const config = readWhatsAppConfig();
   if (config.provider !== 'waha') return job({ limit });
   let remaining = Math.max(1, Math.min(500, Math.floor(limit)));
+  const due = options.deferredDue;
+  const pending: Prisma.PharmacyMessageLogWhereInput | undefined = due
+    ? {
+        kind: { in: due.kinds },
+        status: 'DEFERRED',
+        OR: [
+          { earliestSendAt: { lte: due.now } },
+          {
+            kind: 'RECEIPT_LINK',
+            createdAt: { lte: new Date(+due.now - WAHA_RECEIPT_MAX_WAIT_MS) },
+          },
+          {
+            kind: { not: 'RECEIPT_LINK' },
+            createdAt: { lte: new Date(+due.now - WAHA_NOTICE_MAX_WAIT_MS) },
+          },
+        ],
+      }
+    : undefined;
   let total: Summary | undefined;
   let cursor: string | undefined;
   do {
     const page: { id: string }[] = await withPlatformDb((db) =>
       db.organization.findMany({
-        where: { vertical: 'PHARMACY', isDemo: false, ...(cursor ? { id: { gt: cursor } } : {}) },
+        where: {
+          vertical: 'PHARMACY',
+          isDemo: false,
+          ...(cursor ? { id: { gt: cursor } } : {}),
+          ...(pending ? { pharmacyMessageLogs: { some: pending } } : {}),
+        },
         orderBy: { id: 'asc' },
         select: { id: true },
         take: 100,
@@ -52,7 +77,7 @@ export async function runSenderJob(
     for (const { id } of page) {
       const tenantConfig = bindWhatsAppTenant(config, id);
       const connected = await isWhatsAppSenderConnected(tenantConfig);
-      if (!connected && !options.visitDisconnected) continue;
+      if (!connected) continue;
       const part = await job({ limit: remaining, config: tenantConfig, connected });
       remaining -= part.scanned;
       if (total) addSummary(total, part);

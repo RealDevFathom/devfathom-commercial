@@ -1,10 +1,17 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from 'vitest';
 import { runSenderJob } from './waha-jobs';
-const session = vi.hoisted(() => ({ issued: true, disconnected: new Set<string>() }));
+const session = vi.hoisted(() => ({
+  issued: true,
+  disconnected: new Set<string>(),
+  reads: vi.fn(),
+  organizations: vi.fn(),
+}));
 vi.mock('./waha-session', () => ({
-  readWahaSession: async (_db: unknown, org: string) =>
-    session.disconnected.has(org) ? null : { status: 'WORKING', encryptedApiKey: 'fixture' },
+  readWahaSession: async (_db: unknown, org: string) => {
+    session.reads(org);
+    return session.disconnected.has(org) ? null : { status: 'WORKING', encryptedApiKey: 'fixture' };
+  },
 }));
 vi.mock('@/lib/secret-crypto', () => ({
   decryptSecret: () => (session.issued ? 'fixture' : 'unissued:fixture'),
@@ -15,7 +22,12 @@ vi.mock('@/lib/tenancy/scoped-db', () => ({
   withPlatformDb: (fn: (db: unknown) => unknown) =>
     fn({
       organization: {
-        findMany: async () => [{ id: 'business-a' }, { id: 'business-b' }, { id: 'business-c' }],
+        findMany: async (query: { where: { pharmacyMessageLogs?: unknown } }) => {
+          session.organizations(query);
+          return query.where.pharmacyMessageLogs
+            ? [{ id: 'business-a' }, { id: 'business-b' }]
+            : [{ id: 'business-a' }, { id: 'business-b' }, { id: 'business-c' }];
+        },
       },
     }),
 }));
@@ -51,6 +63,39 @@ it('only invokes the scheduler for businesses with an issued connected session',
   try {
     const job = vi.fn(async () => ({ configured: true, scanned: 1 }));
     await runSenderJob(1, job);
+    expect(job).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        config: expect.objectContaining({ organizationId: 'business-b' }),
+      })
+    );
+  } finally {
+    session.disconnected.clear();
+  }
+});
+
+it('checks only due businesses and never invokes the deferred worker for a disconnected one', async () => {
+  vi.stubEnv('PHARMACY_WHATSAPP_PROVIDER', 'waha');
+  session.reads.mockClear();
+  session.organizations.mockClear();
+  session.disconnected.add('business-a');
+  try {
+    const job = vi.fn(async () => ({ scanned: 1 }));
+    const now = new Date('2026-11-30T09:00:00Z');
+    await runSenderJob(2, job, { deferredDue: { kinds: ['REFILL_REMINDER'], now } });
+    expect(session.organizations).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          pharmacyMessageLogs: {
+            some: expect.objectContaining({
+              status: 'DEFERRED',
+              kind: { in: ['REFILL_REMINDER'] },
+              OR: expect.arrayContaining([{ earliestSendAt: { lte: now } }]),
+            }),
+          },
+        }),
+      })
+    );
+    expect(session.reads.mock.calls.flat()).toEqual(['business-a', 'business-b']);
     expect(job).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         config: expect.objectContaining({ organizationId: 'business-b' }),

@@ -6,6 +6,7 @@ import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import { normalizeWhatsAppNumber } from './messages';
 import {
+  WAHA_NOTICE_MAX_WAIT_MS,
   WAHA_RECEIPT_MAX_WAIT_MS,
   WahaOptedOut,
   WahaStaleDelivery,
@@ -69,7 +70,7 @@ export async function saveWahaHold(
 
 async function expireDeferred(organizationId: string, kinds: DeferredKind[], now: Date) {
   const receiptCutoff = new Date(+now - WAHA_RECEIPT_MAX_WAIT_MS);
-  const noticeCutoff = new Date(+now - 86_400_000);
+  const noticeCutoff = new Date(+now - WAHA_NOTICE_MAX_WAIT_MS);
   return withTenantDb(
     organizationId,
     (db) => db.$executeRaw`
@@ -236,11 +237,12 @@ export async function drainWahaDeferred(
 
 export async function runDeferredSenderJob(kinds: DeferredKind[], limit: number) {
   if (readWhatsAppConfig().provider !== 'waha') return null;
+  const now = new Date();
   return runSenderJob(
     limit,
     ({ limit: batch, config, connected }) =>
       config?.organizationId
-        ? drainWahaDeferred(config.organizationId, kinds, batch, new Date(), connected)
+        ? drainWahaDeferred(config.organizationId, kinds, batch, now, connected)
         : Promise.resolve({
             scanned: 0,
             sent: 0,
@@ -249,6 +251,6 @@ export async function runDeferredSenderJob(kinds: DeferredKind[], limit: number)
             failed: 0,
             skippedNoConsent: 0,
           }),
-    { visitDisconnected: kinds.includes('RECEIPT_LINK') }
+    { deferredDue: { kinds, now } }
   );
 }
