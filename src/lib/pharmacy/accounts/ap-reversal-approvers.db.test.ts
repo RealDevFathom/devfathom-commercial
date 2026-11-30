@@ -1327,6 +1327,7 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
     });
     it('starts a new payee total at the local branch day end', async () => {
       await set(100);
+      const testDay = day(10);
       await inTenant(async (db) => {
         await db.organization.update({
           where: { id: organizationId },
@@ -1334,13 +1335,18 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
         });
         await db.pharmacyBranch.update({
           where: { id: branchId },
-          data: { businessDayEndsAtHistory: [{ from: '2026-01-01', hour: 4 }] },
+          data: {
+            businessDayEndsAtHistory: [
+              { from: day(8), hour: 4 },
+              { from: day(13), hour: 0 },
+            ],
+          },
         });
       });
       vi.useFakeTimers({ toFake: ['Date'] });
       try {
         // Karachi midnight is 19:00 UTC. The configured 04:00 boundary is 23:00 UTC.
-        vi.setSystemTime(new Date('2026-12-10T18:45:00.000Z'));
+        vi.setSystemTime(new Date(testDay + 'T18:45:00.000Z'));
         const entry = async (key: string, amountMinor: number) =>
           api(financeEmployee).post({
             branchId,
@@ -1353,16 +1359,16 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
           });
         const first = await entry('boundary-1', 90);
         expect((await pay(first.id)).status).toBe('POSTED');
-        vi.setSystemTime(new Date('2026-12-10T22:59:59.999Z'));
+        vi.setSystemTime(new Date(testDay + 'T22:59:59.999Z'));
         const next = await entry('boundary-2', 11);
         await expect(pay(next.id)).rejects.toMatchObject({
           code: 'FORBIDDEN',
           message: 'Enter the approving administrator’s PIN or authenticator code.',
         });
-        vi.setSystemTime(new Date('2026-12-10T23:00:00.000Z'));
+        vi.setSystemTime(new Date(testDay + 'T23:00:00.000Z'));
         expect(await pay(next.id)).toMatchObject({
           status: 'POSTED',
-          postedAt: new Date('2026-12-10T23:00:00.000Z'),
+          postedAt: new Date(testDay + 'T23:00:00.000Z'),
         });
       } finally {
         vi.useRealTimers();
@@ -1370,10 +1376,6 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
           await db.organization.update({
             where: { id: organizationId },
             data: { timezone: 'UTC' },
-          });
-          await db.pharmacyBranch.update({
-            where: { id: branchId },
-            data: { businessDayEndsAtHistory: [] },
           });
         });
       }
