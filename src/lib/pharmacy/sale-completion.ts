@@ -42,6 +42,15 @@ function snapshotText(value: string | null | undefined, max: number): string | u
   return text || undefined;
 }
 
+/** Completing a referenced sale records a fill under the payer's identity. */
+export async function requirePrescriptionFillBranch(
+  db: ScopedDb,
+  scope: LedgerScope,
+  lines: readonly { prescriptionLineId: string | null }[]
+) {
+  if (lines.some((line) => line.prescriptionLineId)) await requireClinicalCounterBranch(db, scope);
+}
+
 // Internal: callers hold the sale lock and have verified exact paid coverage in this transaction.
 export async function completePaidPharmacySale(
   db: ScopedDb,
@@ -59,9 +68,7 @@ export async function completePaidPharmacySale(
     scope,
     sale.lines.map((line) => line.medicine)
   );
-  if (sale.lines.some((line) => line.prescriptionLineId)) {
-    await requireClinicalCounterBranch(db, scope);
-  }
+  await requirePrescriptionFillBranch(db, scope, sale.lines);
   // DEV-629: and that every such line carries a pharmacist-attached, pharmacist-signed prescription.
   await assertRxLinesPrescribed(db, sale.lines, scope);
   // #659: re-check every batch under lock before a receipt number is drawn. The receipt

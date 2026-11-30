@@ -46,6 +46,11 @@ function rxLine(prescriptionLineId: string | null) {
 
 function saleDb(line = rxLine(null)) {
   return {
+    pharmacyBranchAssignment: {
+      findFirst: vi.fn().mockResolvedValue({ branchId: scope.branchId }),
+    },
+    pharmacyClinicalBranchAssignment: { findFirst: vi.fn().mockResolvedValue(null) },
+    user: { findUnique: vi.fn().mockResolvedValue(null) },
     // No pharmacist has signed the RX-03 review of this sale line.
     pharmacyPharmacistReviewDecision: { findFirst: vi.fn().mockResolvedValue(null) },
     $executeRaw: vi.fn().mockResolvedValue(1),
@@ -84,6 +89,44 @@ describe('DEV-629: the server refuses to sell an Rx line with no prescription', 
       { name: 'PharmacyDispensingError', code: 'PHARMACIST_APPROVAL_REQUIRED' },
     ],
   ] as const;
+
+  it('refuses a completing card tender before charging when the payer lost branch admission', async () => {
+    const line = rxLine('rx-line-1');
+    const db = saleDb(line);
+    db.pharmacyPharmacistReviewDecision.findFirst.mockResolvedValue({ id: 'signed' });
+    db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+    const adapter = { name: 'CERTIFIED_TEST_PROVIDER', certified: true, execute: vi.fn() };
+    const input = {
+      saleId: 'sale-1',
+      deviceId: 'device-1',
+      businessDate: new Date('2026-11-03T00:00:00Z'),
+      type: 'CARD' as const,
+      amountMinor: 100,
+      idempotencyKey: 'revoked-branch-fill',
+      adapter,
+    };
+    db.pharmacyMoneyIdempotencyKey.findUnique.mockResolvedValue({
+      id: 'idem',
+      commandType: 'tender',
+      payloadHash: createHash('sha256').update(JSON.stringify(input)).digest('hex'),
+      resultPayload: null,
+    });
+    const refusal = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
+    await expect(
+      applyPharmacyTender(db as never, scope, input, undefined, { prepaidPricingFrozen: true })
+    ).rejects.toMatchObject(refusal);
+    await expect(
+      completePaidPharmacySale(
+        db as never,
+        scope,
+        { id: 'sale-1', lines: [line], tenders: [] } as never,
+        input
+      )
+    ).rejects.toMatchObject(refusal);
+    expect(adapter.execute).not.toHaveBeenCalled();
+    expect(db.pharmacyTender.create).not.toHaveBeenCalled();
+    expect(db.pharmacySale.update).not.toHaveBeenCalled();
+  });
 
   it.each(refusals)(
     'refuses the tender for %s before any payment, tender row, receipt or posting',

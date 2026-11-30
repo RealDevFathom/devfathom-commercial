@@ -22,7 +22,11 @@ import { PharmacySaleError, returnedLineValue } from './sales';
 import { postDailyCloseEntry, postTenderEntry, postTenderRefundEntry } from './finance-postings';
 import { firstCloseIsFinal } from './migration/first-close';
 import { assertSaleBatchesSellable } from './sale-batch-safety';
-import { completePaidPharmacySale, completionSaleInclude } from './sale-completion';
+import {
+  completePaidPharmacySale,
+  completionSaleInclude,
+  requirePrescriptionFillBranch,
+} from './sale-completion';
 import { assertRxSaleAllowed } from './rx-sale-gate';
 import { assertRxLinesPrescribed } from './rx-prescription-reference';
 import { assertStoredPharmacyMayOperate } from './regulatory';
@@ -739,6 +743,8 @@ export async function applyPharmacyTender(
     throw new PharmacySettlementError('OVER_TENDER');
 
   const settled = tenderedMinor + input.amountMinor === totalMinor;
+  // A completing tender must be eligible to record its fill before a provider can charge.
+  if (settled) await requirePrescriptionFillBranch(db, scope, sale.lines);
   if (input.leasedReceipt && !settled)
     throw new PharmacySettlementError('LEASE_REQUIRES_SETTLEMENT');
 
