@@ -59,8 +59,9 @@ const caption: Record<ChartId, string> = {
   profitDay: 'Gross profit from posted sales and returns',
   marginDay: 'Posted gross profit as a share of net revenue',
   profitCategory: 'Gross profit by product category',
-  topMargin: 'Highest gross margin percentages on posted transactions',
-  bottomMargin: 'Lowest gross margin percentages on posted transactions',
+  topMargin: 'Highest gross margin percentages. Only products with positive net revenue are ranked',
+  bottomMargin:
+    'Lowest gross margin percentages. Only products with positive net revenue are ranked',
 };
 const rangeLabel = (p: ReportPeriod) => (p.from === p.to ? p.from : p.from + ' to ' + p.to);
 function total(rows: ChartRow[] | undefined, chart: ChartId) {

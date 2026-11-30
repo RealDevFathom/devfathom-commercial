@@ -83,3 +83,11 @@ it('shows all ranked figures on request and explains a capped list', async () =>
   expect(screen.getByRole('button', { name: 'Medicine 11' })).toBeVisible();
   expect(screen.getByRole('note')).toHaveTextContent('5,000');
 });
+
+it('explains the positive net revenue requirement on both medicine margin rankings', () => {
+  read.mockReturnValue({ data: { period: { from: '2026-11-24', to: '2026-11-24' }, rows: [] } });
+  render(<VisualReports initialReport="Profit" branches={[]} currency="PKR" today="2026-11-24" />);
+  expect(screen.getAllByText(/only products with positive net revenue are ranked/i)).toHaveLength(
+    2
+  );
+});
