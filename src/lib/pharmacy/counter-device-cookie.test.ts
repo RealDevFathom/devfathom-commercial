@@ -42,9 +42,10 @@ describe('counterDeviceCredential', () => {
     });
   });
 
-  it.each([{}, { cookie: 'theme=dark' }])(
-    'refuses a missing device credential in %j',
-    (headers) => {
+  it.each([undefined, 'theme=dark'])(
+    'refuses a missing device credential with Cookie %j',
+    (value) => {
+      const headers = value === undefined ? undefined : { cookie: value };
       expect(counterDeviceCredential(request(headers))).toEqual({ ok: false, reason: 'missing' });
     }
   );
@@ -86,7 +87,11 @@ describe('counterDeviceCredential', () => {
     `${credential.slice(0, -1)}!`,
     credential.slice(4),
   ])('rejects device token %j outside the exact grammar in either channel', (value) => {
-    for (const headers of [{ authorization: `Bearer ${value}` }, { cookie: cookie(value) }]) {
+    const channels: HeadersInit[] = [
+      { authorization: `Bearer ${value}` },
+      { cookie: cookie(value) },
+    ];
+    for (const headers of channels) {
       expect(counterDeviceCredential(request(headers))).toEqual({ ok: false, reason: 'malformed' });
     }
   });
