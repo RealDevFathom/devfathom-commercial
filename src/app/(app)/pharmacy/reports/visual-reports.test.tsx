@@ -81,7 +81,7 @@ it('shows all ranked figures on request and explains a capped list', async () =>
   // Export from the collapsed and filtered view: the workbook still has every ranked medicine.
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Medicine 11' } });
   const { Workbook } = await import('exceljs');
-  const capture = vi.fn((_blob: Blob) => 'blob:synthetic-file');
+  const capture = vi.fn<(blob: Blob) => string>().mockReturnValue('blob:synthetic-file');
   const original = URL.createObjectURL;
   const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
   try {
