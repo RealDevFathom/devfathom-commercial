@@ -26,8 +26,8 @@ export async function identifyOutflowSupplier(
   name: string | null | undefined
 ) {
   if (!name?.trim()) return null;
-  const matches = await db.$queryRaw<{ id: string }[]>`SELECT id FROM pharmacy_suppliers
-    WHERE "organizationId"=${organizationId} AND ${normalized(Prisma.sql`name`)}=${normalized(Prisma.sql`${name}::text`)} LIMIT 2`;
+  const matches = await db.$queryRaw<{ id: string }[]>(Prisma.sql`SELECT id FROM pharmacy_suppliers
+    WHERE "organizationId"=${organizationId} AND ${normalized(Prisma.sql`name`)}=${normalized(Prisma.sql`${name}::text`)} LIMIT 2`);
   return matches.length === 1 ? matches[0].id : null;
 }
 
