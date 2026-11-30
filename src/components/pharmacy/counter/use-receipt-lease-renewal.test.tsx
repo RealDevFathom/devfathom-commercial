@@ -33,7 +33,9 @@ async function lowCounter() {
     { verify: () => false },
     'public-key'
   );
-  await runtime.adoptLeases([{ leaseId: 'lease_1', blockStart: 900, blockEnd: 902, nextNumber: 900 }]);
+  await runtime.adoptLeases([
+    { leaseId: 'lease_1', blockStart: 900, blockEnd: 902, nextNumber: 900 },
+  ]);
   return runtime;
 }
 
@@ -129,5 +131,29 @@ describe('DEV-767 useReceiptLeaseRenewal', () => {
     vi.advanceTimersByTime(5_000);
     window.dispatchEvent(new Event('online'));
     expect(renewReceiptLeases).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the same result object until the status or remaining count changes', async () => {
+    vi.useFakeTimers();
+    const renewReceiptLeases = vi.fn(async () => ({
+      status: 'SUFFICIENT' as const,
+      remaining: 50,
+    }));
+    const runtime = { renewReceiptLeases };
+    const { result } = renderHook(() =>
+      useReceiptLeaseRenewal(runtime, CREDENTIALS, { intervalMs: 1_000 })
+    );
+    await act(async () => {});
+    const first = result.current;
+    expect(first).toEqual({ status: 'SUFFICIENT', remaining: 50 });
+
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(renewReceiptLeases).toHaveBeenCalledTimes(2);
+    expect(result.current).toBe(first);
+
+    renewReceiptLeases.mockResolvedValueOnce({ status: 'SUFFICIENT', remaining: 49 });
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(result.current).not.toBe(first);
+    expect(result.current).toEqual({ status: 'SUFFICIENT', remaining: 49 });
   });
 });

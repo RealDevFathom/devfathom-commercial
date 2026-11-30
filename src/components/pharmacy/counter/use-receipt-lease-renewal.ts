@@ -72,7 +72,18 @@ export function useReceiptLeaseRenewal(
       deviceSecret
         ? counterLeaseReserver({ deviceSecret, sessionToken }, fetchImpl)
         : (size) => reserveCounterReceipts(sessionToken, size),
-      { intervalMs, onResult: (result) => setLatest({ runtime, sessionToken, result }) }
+      {
+        intervalMs,
+        onResult: (result) =>
+          setLatest((previous) =>
+            previous?.runtime === runtime &&
+            previous.sessionToken === sessionToken &&
+            previous.result.status === result.status &&
+            previous.result.remaining === result.remaining
+              ? previous
+              : { runtime, sessionToken, result }
+          ),
+      }
     );
   }, [runtime, deviceSecret, sessionToken, intervalMs, fetchImpl]);
   return latest?.runtime === runtime && latest.sessionToken === sessionToken ? latest.result : null;
