@@ -27,10 +27,16 @@ it.skipIf(!runtime || !ownerUrl)(
       owner = new Client({ connectionString: ownerUrl });
     await owner.connect();
     try {
+      await owner.query('BEGIN');
+      await owner.query("SET LOCAL app.is_platform_admin='true'");
       await owner.query(
         `INSERT INTO organizations (id,slug,"legalName","displayName",vertical,status,"deploymentMode","createdAt","updatedAt") VALUES ($1,$1,'Fixture','Fixture','PHARMACY','ACTIVE','SHARED',now(),now())`,
         [id]
       );
+      await owner.query('COMMIT');
+    } catch (error) {
+      await owner.query('ROLLBACK');
+      throw error;
     } finally {
       await owner.end();
     }
