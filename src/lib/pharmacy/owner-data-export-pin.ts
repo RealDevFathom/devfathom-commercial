@@ -73,19 +73,18 @@ export async function verifyOwnerExportPin(
       });
       if (!credential) return 'NO_PIN';
       if (isLockedOut(credential, now)) return 'LOCKED';
-      const approval: ApprovalSecretInput = {
+      const approval: Omit<ApprovalSecretInput, 'approverRight'> = {
         organizationId,
         approverUserId: userId,
         credentialHash: credential.credentialHash,
         secret: pin,
         action,
-        approverRight: 'OWNER',
         requestedById: userId,
         now,
       };
       const verified = input.reportSetupRequired
-        ? await verifyApprovalSecretWithSetupStatus(tx, approval)
-        : await verifyApprovalSecret(tx, approval);
+        ? await verifyApprovalSecretWithSetupStatus(tx, { ...approval, approverRight: 'OWNER' })
+        : await verifyApprovalSecret(tx, { ...approval, approverRight: 'OWNER' });
       // No authenticator was available to compare. Keep the existing counters untouched.
       if (verified === 'SETUP_REQUIRED') return 'SETUP_REQUIRED';
       if (!verified) {

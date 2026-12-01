@@ -125,20 +125,22 @@ export async function verifyRefundPin(
         : {}),
     };
   }
-  const approval: ApprovalSecretInput = {
+  const approval: Omit<ApprovalSecretInput, 'approverRight'> = {
     organizationId,
     approverUserId: actorId,
     credentialHash: credential.credentialHash,
     secret: pin,
     action: input.action ?? 'pharmacy.refund',
-    approverRight: 'pharmacy:manage',
     purpose: input.requestedById && input.requestedById !== actorId ? 'APPROVAL' : 'OWN_ACTION',
     requestedById: input.requestedById ?? actorId,
     now,
   };
   const method = options?.reportCredentialState
-    ? await verifyApprovalSecretWithSetupStatus(db, approval)
-    : await verifyApprovalSecret(db, approval);
+    ? await verifyApprovalSecretWithSetupStatus(db, {
+        ...approval,
+        approverRight: 'pharmacy:manage',
+      })
+    : await verifyApprovalSecret(db, { ...approval, approverRight: 'pharmacy:manage' });
   if (method === 'SETUP_REQUIRED') return { blocked: REFUND_PIN_BLOCKED, setupRequired: true };
   if (!method) {
     const next = registerFailedAttempt(credential, now);
