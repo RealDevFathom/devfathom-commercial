@@ -916,6 +916,13 @@ function ResolveOfflineCashForm({
 }) {
   const [outcome, setOutcome] = useState<'REBOOK' | 'REFUND' | 'WRITE_OFF'>('REBOOK');
   const [problem, setProblem] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  const [pages, setPages] = useState<{ at: string; id: string }[]>([]);
+  const [saleId, setSaleId] = useState('');
+  const matches = trpc.pharmacyOffline.matchingUnpaidSales.useQuery(
+    { branchId, eventId, after: pages.at(-1) },
+    { enabled: expanded && outcome === 'REBOOK', retry: false }
+  );
   const approvalKind = useApprovalSecretKind();
   const resolve = trpc.pharmacyOffline.resolveCash.useMutation();
   const owner = trpc.pharmacyOffline.reconnectLimit.useQuery({ branchId });
@@ -942,7 +949,7 @@ function ResolveOfflineCashForm({
     }
   }
   return (
-    <details>
+    <details onToggle={(event) => setExpanded(event.currentTarget.open)}>
       <summary className="cursor-pointer py-2">Resolve held cash</summary>
       <form onSubmit={submit} className="space-y-3">
         <Label>
@@ -959,10 +966,72 @@ function ResolveOfflineCashForm({
           </StudioSelect>
         </Label>
         {outcome === 'REBOOK' && (
-          <Label>
-            Unpaid sale ID
-            <Input name="saleId" required maxLength={128} />
-          </Label>
+          <div className="space-y-2">
+            <Label>
+              Matching unpaid sale
+              <StudioSelect
+                className="min-h-11"
+                name="saleId"
+                value={saleId}
+                onChange={(e) => setSaleId(e.target.value)}
+                required
+                disabled={!matches.data?.rows.length}
+              >
+                <option value="">Choose an unpaid sale</option>
+                {matches.data?.rows.map((sale) => (
+                  <option key={sale.id} value={sale.id}>
+                    {sale.item}
+                    {sale.lineCount > 1 ? ' + ' + (sale.lineCount - 1) : ''} ·{' '}
+                    {when(sale.createdAt, 'Unknown time')} · {matches.data.currency}{' '}
+                    {formatMinor(matches.data.amountMinor)} · {sale.id.slice(-8)}
+                  </option>
+                ))}
+              </StudioSelect>
+            </Label>
+            {matches.isLoading ? (
+              <p role="status">Looking for unpaid sales…</p>
+            ) : matches.isError ? (
+              <p role="alert">
+                Unpaid sales could not be loaded.{' '}
+                <Button type="button" variant="outline" onClick={() => void matches.refetch()}>
+                  Reload sales
+                </Button>
+              </p>
+            ) : (
+              !matches.data?.rows.length && (
+                <p>No unpaid sale in this branch matches the held amount.</p>
+              )
+            )}
+            {(pages.length > 0 || matches.data?.nextCursor) && (
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={!pages.length}
+                  onClick={() => {
+                    setSaleId('');
+                    setPages((p) => p.slice(0, -1));
+                  }}
+                >
+                  Previous sales
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={!matches.data?.nextCursor}
+                  onClick={() => {
+                    const cursor = matches.data?.nextCursor;
+                    if (cursor) {
+                      setSaleId('');
+                      setPages((p) => [...p, cursor]);
+                    }
+                  }}
+                >
+                  More sales
+                </Button>
+              </div>
+            )}
+          </div>
         )}
         <Label>
           Reason
@@ -984,7 +1053,14 @@ function ResolveOfflineCashForm({
             {problem}
           </p>
         )}
-        <Button type="submit" className="min-h-11" disabled={resolve.isPending}>
+        <Button
+          type="submit"
+          className="min-h-11"
+          disabled={
+            resolve.isPending ||
+            (outcome === 'REBOOK' && !matches.data?.rows.some((s) => s.id === saleId))
+          }
+        >
           {resolve.isPending ? 'Recording…' : 'Confirm resolution'}
         </Button>
       </form>

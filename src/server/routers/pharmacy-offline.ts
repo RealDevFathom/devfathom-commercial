@@ -109,6 +109,7 @@ import {
   offlinePreparationPlan,
 } from '@/lib/pharmacy/offline-preparation';
 import {
+  matchingUnpaidSales,
   resolveOfflineCash,
   offlineCashResolutionSchema,
   resolutionAuditId,
@@ -263,6 +264,19 @@ export const pharmacyOfflineRouter = router({
             });
           throw error;
         }
+      })
+    ),
+  matchingUnpaidSales: adminProcedure
+    .input(
+      branchInput.extend({ eventId: id, after: z.object({ at: z.iso.datetime(), id }).optional() })
+    )
+    .query(({ ctx, input }) =>
+      ctx.db.$transaction(async (tx) => {
+        const db = tx as ScopedDb;
+        const organizationId = ctx.entitlements.organizationId;
+        await managedBranch(db, ctx.session.user, organizationId, input.branchId);
+        await scopeReceiptHistory(db, input.branchId);
+        return matchingUnpaidSales(db, organizationId, input);
       })
     ),
   refusedReceipts: adminProcedure

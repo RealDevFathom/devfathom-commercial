@@ -866,6 +866,13 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
         rows: [event],
       } = await supervisor((api) => api.refusedReceipts({ branchId: scope.branchId }));
       expect(event?.cashState).toBe('held');
+      const candidates = () =>
+        supervisor((api) =>
+          api.matchingUnpaidSales({ branchId: scope.branchId, eventId: event!.id })
+        );
+      const matches = await candidates();
+      expect(matches.rows.map((s) => s.id)).toEqual(saleId ? [saleId] : []);
+      expect(matches.amountMinor).toBe(command.amountMinor);
       const input = {
         branchId: scope.branchId,
         eventId: event!.id,
@@ -882,6 +889,7 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
         supervisor((api) => api.resolveCash(input)),
       ]);
       expect(results.map((result) => result.replayed).sort()).toEqual([false, true]);
+      expect((await candidates()).rows).toEqual([]);
       await expect(
         supervisor((api) => api.resolveCash({ ...input, reason: 'Changed disposition' }))
       ).rejects.toMatchObject({ code: 'CONFLICT' });

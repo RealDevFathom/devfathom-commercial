@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { Prisma } from '@/generated/prisma/client';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
@@ -24,6 +25,46 @@ export function resolutionAuditId(org: string, device: string, key: string) {
   return createHash('sha256')
     .update(JSON.stringify(['offline-cash-resolution', org, device, key]))
     .digest('hex');
+}
+
+/** Read exact remaining balances. The locked tender rechecks the chosen sale on submit. */
+export async function matchingUnpaidSales(
+  db: ScopedDb,
+  organizationId: string,
+  input: { branchId: string; eventId: string; after?: { at: string; id: string } }
+) {
+  const { branchId, eventId, after } = input;
+  const [held] = await db.$queryRaw<{ amountMinor: number; currency: string }[]>`
+    SELECT l."amountMinor",j.currency FROM pharmacy_offline_receipt_events e
+    JOIN pharmacy_offline_commands c ON (c."organizationId",c."branchId",c."deviceId",c."idempotencyKey")=(e."organizationId",e."branchId",e."deviceId",e."commandKey")
+    JOIN finance_journal_entries j ON (j."organizationId",j."branchId",j."sourceId")=(c."organizationId",c."branchId",c.id) AND j."sourceKind"='PHARMACY_REJECTED_OFFLINE_CASH'
+    JOIN finance_journal_lines l ON l."entryId"=j.id AND l."organizationId"=j."organizationId" AND l."accountCode"='OFFLINE_CASH_SUSPENSE' AND l.side='CREDIT'
+    WHERE e.id=${eventId} AND e."organizationId"=${organizationId} AND e."branchId"=${branchId} AND e.kind IN ('REJECTED','QUARANTINED')
+    AND NOT EXISTS (SELECT 1 FROM finance_journal_entries r WHERE r."organizationId"=j."organizationId" AND r."sourceKind"='PHARMACY_OFFLINE_CASH_RESOLUTION' AND r."sourceId"=c.id)`;
+  const pageSize = 25;
+  const found = held
+    ? await db.$queryRaw<
+        { id: string; createdAt: Date; item: string; lineCount: number }[]
+      >(Prisma.sql`
+    SELECT s.id,s."createdAt",items.item,items."lineCount" FROM pharmacy_sales s
+    CROSS JOIN LATERAL (SELECT MIN(m."productName") AS item,COUNT(*)::int AS "lineCount",SUM(l."grossMinor"-l."discountMinor") AS net
+      FROM pharmacy_sale_lines l JOIN pharmacy_medicines m ON m."organizationId"=l."organizationId" AND m.id=l."medicineId"
+      WHERE (l."organizationId",l."branchId",l."saleId")=(s."organizationId",s."branchId",s.id)) items
+    WHERE s."organizationId"=${organizationId} AND s."branchId"=${branchId} AND s.status='OPEN'
+      AND items.net-COALESCE((SELECT SUM(t."amountMinor") FROM pharmacy_tenders t
+        WHERE (t."organizationId",t."branchId",t."saleId")=(s."organizationId",s."branchId",s.id)),0)=${held.amountMinor}
+      ${after ? Prisma.sql`AND (s."createdAt",s.id)<(${new Date(after.at)},${after.id})` : Prisma.empty}
+    ORDER BY s."createdAt" DESC,s.id DESC LIMIT ${pageSize + 1}`)
+    : [];
+  const rows = found.slice(0, pageSize);
+  const last = rows.at(-1);
+  return {
+    rows,
+    amountMinor: held?.amountMinor ?? 0,
+    currency: held?.currency,
+    nextCursor:
+      last && found.length > pageSize ? { at: last.createdAt.toISOString(), id: last.id } : null,
+  };
 }
 
 /** Caller verifies the branch, the actor's fresh approval, and owner authority for write-offs. */

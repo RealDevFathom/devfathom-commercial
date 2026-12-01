@@ -1194,6 +1194,10 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     gate: 'adminProcedure (admin:access), managedBranch and fresh own approval. Write-off also requires the pharmacy owner.',
     none: 'Only branch administrators with fresh approval, with owner authority for a write-off.',
   },
+  'pharmacyOffline.matchingUnpaidSales': {
+    gate: 'adminProcedure (admin:access) + managedBranch: requires active branch and counterBranchAssignmentDenial, with branch-scoped receipt history RLS',
+    none: 'administrators only; anyone else with admin:access needs an active assignment to the branch',
+  },
   'pharmacyOffline.refusedReceipts': {
     gate: 'adminProcedure (admin:access) + managedBranch: requires active branch and counterBranchAssignmentDenial, with branch-scoped receipt history RLS',
     none: 'administrators only; anyone else with admin:access needs an active assignment to the branch',
