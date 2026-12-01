@@ -78,7 +78,8 @@ export function prepaidLineDiscount(
     0,
     maxDiscountMinorFor(line.grossMinor, limits.maxDiscountBps) - line.discountMinor
   );
-  const amountMinor = Math.min(desired, capacity, underMaximum);
+  // U17: a negative apportioned share is no discount, never a surcharge.
+  const amountMinor = Math.max(0, Math.min(desired, capacity, underMaximum));
   let cumulative = 0;
   const allocations = capacities.map((n) => {
     const before = cumulative;

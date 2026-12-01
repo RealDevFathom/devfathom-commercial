@@ -1,0 +1,214 @@
+// @vitest-environment node
+/**
+ * P26: prepaid cash through a drawer on real PostgreSQL (R3.3, R3.4, R3.5, R3.6).
+ *
+ * Needs a fully migrated, disposable loopback database:
+ * - TEST_DATABASE_URL: a LOGIN NOSUPERUSER NOBYPASSRLS runtime role (every service call runs here);
+ * - PHARMACY_TEST_OWNER_DATABASE_URL: a role that can seed the tenant's parent rows.
+ * Without both URLs the suite is skipped.
+ */
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { PrismaClient } from '@/generated/prisma/client';
+import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { PREPAID_SETTINGS_STALE, publishPrepaidSettings } from './prepaid-tiers';
+import { PREPAID_REFUND_EXCEEDS_DRAWER, recordPrepaidCash } from './prepaid-cash';
+
+const runtimeUrl = process.env.TEST_DATABASE_URL;
+const ownerUrl = process.env.PHARMACY_TEST_OWNER_DATABASE_URL;
+const suite = runtimeUrl && ownerUrl ? describe : describe.skip;
+
+const suffix = randomUUID().replaceAll('-', '').slice(0, 12);
+const id = (label: string) => `ppc_${label}_${suffix}`;
+const t = {
+  organizationId: id('org'),
+  branchId: id('branch'),
+  actorId: id('owner'),
+  customerId: id('customer'),
+  smallDrawerId: id('drawer_small'),
+  bigDrawerId: id('drawer_big'),
+};
+const scope = { organizationId: t.organizationId, branchId: t.branchId, actorId: t.actorId };
+const bronze = { name: 'Bronze', upfrontMinor: 10000, discountBasisPoints: 200 };
+
+suite('P26 prepaid cash through a drawer on PostgreSQL', () => {
+  let owner: pg.Client;
+  let db: PrismaClient;
+  const tenant = <T>(run: (tx: ScopedDb) => Promise<T>) =>
+    db.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT set_config('app.current_organization_id', ${t.organizationId}, true),
+          set_config('app.is_platform_admin', 'false', true)`;
+        return run(tx as ScopedDb);
+      },
+      { timeout: 30_000 }
+    );
+  const record = (
+    drawerId: string,
+    kind: 'PAYMENT' | 'REFUND',
+    amountMinor: number,
+    idempotencyKey = `${kind}-${randomUUID()}`
+  ) =>
+    tenant((tx) =>
+      recordPrepaidCash(
+        tx,
+        scope,
+        { id: drawerId },
+        {
+          customerId: t.customerId,
+          kind,
+          amountMinor,
+          idempotencyKey,
+          ...(kind === 'PAYMENT' ? { customerPin: '4321' } : {}),
+        }
+      )
+    );
+  const balance = () =>
+    tenant((tx) =>
+      tx.pharmacyPrepaidAccount.findFirst({
+        where: { organizationId: t.organizationId, customerId: t.customerId },
+        select: { balanceMinor: true, refundableMinor: true },
+      })
+    );
+  const movements = (drawerId: string) =>
+    tenant((tx) =>
+      tx.pharmacyDrawerMovement.findMany({
+        where: { organizationId: t.organizationId, drawerSessionId: drawerId },
+        select: { kind: true, amountMinor: true },
+        orderBy: { createdAt: 'asc' },
+      })
+    );
+
+  beforeAll(async () => {
+    for (const url of [runtimeUrl!, ownerUrl!])
+      if (!['localhost', '127.0.0.1', '::1', '[::1]'].includes(new URL(url).hostname))
+        throw new Error('Refusing to run prepaid money probes against a non-local database.');
+    owner = new pg.Client({ connectionString: ownerUrl });
+    await owner.connect();
+    db = new PrismaClient({ adapter: new PrismaPg({ connectionString: runtimeUrl }) });
+    await owner.query(`SELECT set_config('app.is_platform_admin', 'true', false)`);
+    // The drawer counts US dollars: its journal must say so, not the PKR default.
+    await owner.query(
+      `INSERT INTO organizations (id, slug, "legalName", "displayName", status, currency, "updatedAt")
+       VALUES ($1, $1, 'Prepaid cash fixture', 'Prepaid cash fixture', 'ACTIVE', 'USD', now())`,
+      [t.organizationId]
+    );
+    await owner.query(
+      `INSERT INTO organization_departments (id, "organizationId", key, name, "updatedAt")
+       VALUES ($1, $2, 'Owner', 'Owner', now())`,
+      [`${t.organizationId}_department`, t.organizationId]
+    );
+    await owner.query(
+      `INSERT INTO users (id, "organizationId", name, email, department, title, role, "updatedAt")
+       VALUES ($1, $2, 'Owner', $3, 'Owner', 'Owner', 'ADMIN', now())`,
+      [t.actorId, t.organizationId, `${t.actorId}@prepaid.test`]
+    );
+    await owner.query(
+      `INSERT INTO pharmacy_branches
+        (id, "organizationId", code, name, "addressLine", city, "provinceCode", "updatedAt")
+       VALUES ($1, $2, $1, 'Main', 'Synthetic address', 'Lahore', 'PB', now())`,
+      [t.branchId, t.organizationId]
+    );
+    await owner.query(
+      `INSERT INTO pharmacy_patients (id, "organizationId", "displayName", "updatedAt")
+       VALUES ($1, $2, 'Prepaid customer', now())`,
+      [`${t.customerId}_patient`, t.organizationId]
+    );
+    await owner.query(
+      `INSERT INTO pharmacy_customers (id, "organizationId", "patientId", "displayName", "updatedAt")
+       VALUES ($1, $2, $3, 'Prepaid customer', now())`,
+      [t.customerId, t.organizationId, `${t.customerId}_patient`]
+    );
+    for (const [drawerId, device, floatMinor] of [
+      [t.smallDrawerId, 'counter-small', 1000],
+      [t.bigDrawerId, 'counter-big', 0],
+    ] as const) {
+      await owner.query(
+        `INSERT INTO pharmacy_drawer_sessions
+          (id, "organizationId", "branchId", "deviceId", "businessDate", "openingFloatMinor", "openedByActorId")
+         VALUES ($1, $2, $3, $4, CURRENT_DATE, $5, $6)`,
+        [drawerId, t.organizationId, t.branchId, device, floatMinor, t.actorId]
+      );
+      if (floatMinor)
+        await owner.query(
+          `INSERT INTO pharmacy_drawer_movements
+            (id, "organizationId", "drawerSessionId", kind, "amountMinor", "actorId")
+           VALUES ($1, $2, $3, 'OPENING_FLOAT', $4, $5)`,
+          [`${drawerId}_float`, t.organizationId, drawerId, floatMinor, t.actorId]
+        );
+    }
+  });
+
+  afterAll(async () => {
+    await db?.$disconnect();
+    await owner?.end();
+  });
+
+  it('refuses a settings save made from a stale form, and keeps the newer settings (R3.6)', async () => {
+    const save = (refundable: boolean, expectedVersion: number) =>
+      tenant((tx) =>
+        publishPrepaidSettings(tx, scope, { refundable, tiers: [bronze] }, expectedVersion)
+      );
+    expect(await save(true, 0)).toMatchObject({ version: 1, refundable: true });
+    // A second tab opened on "no settings" saves after the first: refused, nothing written.
+    await expect(save(false, 0)).rejects.toThrow(PREPAID_SETTINGS_STALE);
+    const versions = await tenant((tx) =>
+      tx.pharmacyPrepaidTierVersion.findMany({
+        where: { organizationId: t.organizationId },
+        select: { version: true, refundable: true },
+      })
+    );
+    expect(versions).toEqual([{ version: 1, refundable: true }]);
+    expect(await save(true, 1)).toMatchObject({ version: 2 });
+  });
+
+  it('records a retried payment from a reopened form once: one entry, one drawer movement, one journal (R3.4)', async () => {
+    const key = `reopen-${randomUUID()}`;
+    const first = await record(t.bigDrawerId, 'PAYMENT', 10000, key);
+    const retry = await record(t.bigDrawerId, 'PAYMENT', 10000, key);
+    expect(retry).toMatchObject({ id: first.id, replayed: true });
+    expect(await balance()).toMatchObject({ balanceMinor: 10000 });
+    expect(await movements(t.bigDrawerId)).toEqual([{ kind: 'PAID_IN', amountMinor: 10000 }]);
+    const journals = await tenant((tx) =>
+      tx.financeJournalEntry.findMany({
+        where: { organizationId: t.organizationId, sourceKind: 'PHARMACY_PREPAID' },
+        select: { sourceId: true },
+      })
+    );
+    expect(journals).toEqual([{ sourceId: first.id }]);
+  });
+
+  it('posts the prepaid journal in the drawer’s currency (R3.5)', async () => {
+    const journals = await tenant((tx) =>
+      tx.financeJournalEntry.findMany({
+        where: { organizationId: t.organizationId, sourceKind: 'PHARMACY_PREPAID' },
+        select: { currency: true },
+      })
+    );
+    expect(journals).toEqual([{ currency: 'USD' }]);
+  });
+
+  it('refuses a refund larger than the drawer’s expected cash, and changes nothing (R3.3)', async () => {
+    // The customer holds 100.00 refundable, but the small drawer holds only its 10.00 float.
+    await expect(record(t.smallDrawerId, 'REFUND', 5000)).rejects.toThrow(
+      PREPAID_REFUND_EXCEEDS_DRAWER
+    );
+    expect(await balance()).toEqual({ balanceMinor: 10000, refundableMinor: 10000 });
+    expect(await movements(t.smallDrawerId)).toEqual([
+      { kind: 'OPENING_FLOAT', amountMinor: 1000 },
+    ]);
+    // Exactly the expected cash may be paid out.
+    await record(t.smallDrawerId, 'REFUND', 1000);
+    expect(await balance()).toEqual({ balanceMinor: 9000, refundableMinor: 9000 });
+    expect(await movements(t.smallDrawerId)).toEqual([
+      { kind: 'OPENING_FLOAT', amountMinor: 1000 },
+      { kind: 'PAID_OUT', amountMinor: 1000 },
+    ]);
+    // The drawer is now empty: even one paisa is refused.
+    await expect(record(t.smallDrawerId, 'REFUND', 1)).rejects.toThrow(
+      PREPAID_REFUND_EXCEEDS_DRAWER
+    );
+  });
+});

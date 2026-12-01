@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   pinSet: vi.fn(),
   setPin: vi.fn(),
   liveOwner: vi.fn(),
+  drawerCash: vi.fn(),
 }));
 vi.mock('@/lib/tenancy/scoped-db', () => ({ createTenantDb: vi.fn() }));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: vi.fn() }));
@@ -43,7 +44,10 @@ vi.mock('@/lib/pharmacy/refund-authorization', async () => ({
     )
   ).refundApprovalAudit,
 }));
-vi.mock('@/lib/pharmacy/settlement', () => ({
+vi.mock('@/lib/pharmacy/settlement', async () => ({
+  foldExpectedCash: (
+    await vi.importActual<typeof import('@/lib/pharmacy/settlement')>('@/lib/pharmacy/settlement')
+  ).foldExpectedCash,
   lockOpenPharmacyDrawer: mocks.drawer,
   assertDrawerOperator: vi.fn(),
   requireCurrentPharmacyBusinessDate: vi.fn(),
@@ -59,12 +63,14 @@ vi.mock('@/lib/pharmacy/prepaid-tiers', async () => ({
   setPrepaidPin: mocks.setPin,
 }));
 import { pharmacyPrepaidRouter } from './prepaid-router';
+import { PREPAID_REFUND_EXCEEDS_DRAWER } from '@/lib/pharmacy/prepaid-cash';
+import { PREPAID_SETTINGS_STALE, PrepaidError } from '@/lib/pharmacy/prepaid-tiers';
 import type { TRPCContext } from '@/server/trpc';
 const scope = { organizationId: 'org-a', branchId: 'branch-a', actorId: 'owner-a' };
 function caller(role = 'ADMIN', organizationId = 'org-a') {
   const db = {
     $transaction: (run: (db: unknown) => unknown) => run(db),
-    pharmacyDrawerMovement: { create: mocks.cash },
+    pharmacyDrawerMovement: { create: mocks.cash, findMany: mocks.drawerCash },
   };
   return pharmacyPrepaidRouter.createCaller({
     db,
@@ -103,16 +109,19 @@ beforeEach(() => {
   mocks.pinSet.mockResolvedValue(true);
   mocks.liveOwner.mockResolvedValue(true);
   mocks.setPin.mockResolvedValue({ accountId: 'account-a' });
+  mocks.drawerCash.mockResolvedValue([{ kind: 'OPENING_FLOAT', amountMinor: 100000 }]);
 });
 describe('prepaid owner controls', () => {
   it('rejects denied and foreign tenant settings before any write', async () => {
     mocks.can.mockResolvedValue(false);
-    await expect(caller('EMPLOYEE').save({ tiers: [], refundable: false })).rejects.toMatchObject({
+    await expect(
+      caller('EMPLOYEE').save({ tiers: [], refundable: false, expectedVersion: 0 })
+    ).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
     mocks.can.mockResolvedValue(true);
     await expect(
-      caller('ADMIN', 'org-b').save({ tiers: [], refundable: false })
+      caller('ADMIN', 'org-b').save({ tiers: [], refundable: false, expectedVersion: 0 })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(mocks.save).not.toHaveBeenCalled();
   });
@@ -165,7 +174,9 @@ describe('prepaid owner controls', () => {
     mocks.can.mockResolvedValue(true);
     mocks.pin.mockResolvedValue({ verified: true });
     const employee = caller('EMPLOYEE');
-    await expect(employee.save({ tiers: [], refundable: true })).rejects.toMatchObject({
+    await expect(
+      employee.save({ tiers: [], refundable: true, expectedVersion: 0 })
+    ).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
     await expect(employee.move({ ...input, kind: 'REFUND', pin: '1234' })).rejects.toMatchObject({
@@ -218,7 +229,7 @@ describe('prepaid owner controls', () => {
     const operator = caller('ADMIN');
     for (const attempt of [
       () => operator.overview({}),
-      () => operator.save({ tiers: [], refundable: true }),
+      () => operator.save({ tiers: [], refundable: true, expectedVersion: 0 }),
       () => operator.move(input),
       () => operator.move({ ...input, kind: 'REFUND', pin: '1234' }),
       () => operator.setPin({ customerId: 'customer-a', customerPin: '4821' }),
@@ -230,5 +241,50 @@ describe('prepaid owner controls', () => {
     expect(mocks.move).not.toHaveBeenCalled();
     expect(mocks.cash).not.toHaveBeenCalled();
     expect(mocks.setPin).not.toHaveBeenCalled();
+  });
+  it('refuses a refund larger than the drawer’s expected cash before any drawer or journal write', async () => {
+    mocks.move.mockResolvedValue({
+      id: 'entry-r',
+      kind: 'REFUND',
+      amountMinor: -10000,
+      createdAt: new Date(),
+      replayed: false,
+    });
+    mocks.drawerCash.mockResolvedValue([
+      { kind: 'OPENING_FLOAT', amountMinor: 5000 },
+      { kind: 'PAID_OUT', amountMinor: 1000 },
+    ]);
+    await expect(caller().move({ ...input, kind: 'REFUND', pin: '1234' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: PREPAID_REFUND_EXCEEDS_DRAWER,
+    });
+    expect(mocks.cash).not.toHaveBeenCalled();
+    expect(mocks.post).not.toHaveBeenCalled();
+  });
+  it('replays a retried refund without re-checking the drawer it already paid out of', async () => {
+    mocks.move.mockResolvedValue({ id: 'entry-r', kind: 'REFUND', replayed: true });
+    mocks.drawerCash.mockResolvedValue([]);
+    await expect(caller().move({ ...input, kind: 'REFUND', pin: '1234' })).resolves.toMatchObject({
+      id: 'entry-r',
+    });
+    expect(mocks.cash).not.toHaveBeenCalled();
+    expect(mocks.post).not.toHaveBeenCalled();
+  });
+  it('passes the form’s settings version and refuses a stale save with a plain message', async () => {
+    const tiers = [{ name: 'Bronze', upfrontMinor: 10000, discountBasisPoints: 200 }];
+    await caller().save({ tiers, refundable: true, expectedVersion: 3 });
+    expect(mocks.save).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ organizationId: 'org-a' }),
+      { tiers, refundable: true },
+      3
+    );
+    mocks.save.mockRejectedValue(new PrepaidError(PREPAID_SETTINGS_STALE));
+    await expect(
+      caller().save({ tiers, refundable: true, expectedVersion: 3 })
+    ).rejects.toMatchObject({ code: 'CONFLICT', message: PREPAID_SETTINGS_STALE });
+    await expect(caller().save({ tiers, refundable: true } as never)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
   });
 });

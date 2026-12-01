@@ -7,17 +7,20 @@ import { classifyBalanceSheet } from './accounts/balance-sheet';
 const scope = { organizationId: 'org-a', branchId: 'branch-a', actorId: 'owner-a' };
 beforeEach(() => vi.clearAllMocks());
 it('books upfront money as cash against a liability and reverses cash refunds', async () => {
+  // R3.5: the journal is in the drawer's (workspace's) currency, not a fixed PKR.
+  const db = { organization: { findUnique: vi.fn(async () => ({ currency: 'USD' })) } };
   for (const amountMinor of [10000, -3000]) {
-    await postPrepaidCash({} as never, scope, {
+    await postPrepaidCash(db as never, scope, {
       id: 'entry-a',
       kind: amountMinor > 0 ? 'PAYMENT' : 'REFUND',
       amountMinor,
       createdAt: new Date(),
     });
     expect(post).toHaveBeenLastCalledWith(
-      {},
+      db,
       scope,
       expect.objectContaining({
+        currency: 'USD',
         lines: [
           expect.objectContaining({
             accountCode: 'CASH',
@@ -33,6 +36,18 @@ it('books upfront money as cash against a liability and reverses cash refunds', 
       })
     );
   }
+});
+it('refuses a workspace currency the books cannot hold instead of booking it as PKR', async () => {
+  const db = { organization: { findUnique: vi.fn(async () => ({ currency: 'EUR' })) } };
+  await expect(
+    postPrepaidCash(db as never, scope, {
+      id: 'entry-a',
+      kind: 'PAYMENT',
+      amountMinor: 100,
+      createdAt: new Date(),
+    })
+  ).rejects.toThrow('The workspace currency cannot be posted to the books.');
+  expect(post).not.toHaveBeenCalled();
 });
 it('spends and restores customer liabilities through the wallet tender, never bank money', async () => {
   const db = {

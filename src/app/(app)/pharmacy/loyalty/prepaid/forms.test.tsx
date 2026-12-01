@@ -1,0 +1,77 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const actions = vi.hoisted(() => ({ record: vi.fn(), save: vi.fn(), pin: vi.fn() }));
+vi.mock('./actions', () => ({
+  recordPrepaid: actions.record,
+  savePrepaid: actions.save,
+  setCustomerPrepaidPin: actions.pin,
+}));
+
+import { PREPAID_DRAFT_KEY, PrepaidPaymentForm, TierSettingsForm } from './forms';
+
+const props = {
+  drawers: [{ branchId: 'branch-a', deviceId: 'counter-a', label: 'Counter A' }],
+  customers: [{ id: 'customer-a', displayName: 'Synthetic customer', pinSet: true }],
+  branches: [{ id: 'branch-a', name: 'Main' }],
+};
+const reference = () =>
+  (document.querySelector('input[name="idempotencyKey"]') as HTMLInputElement).value;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  window.sessionStorage.clear();
+});
+afterEach(() => cleanup());
+
+describe('R3.4 prepaid payment draft reference', () => {
+  it('keeps the first reference when the form is reopened before a receipt arrives', async () => {
+    const first = render(<PrepaidPaymentForm {...props} paymentReference="reference-first" />);
+    await waitFor(() =>
+      expect(window.sessionStorage.getItem(PREPAID_DRAFT_KEY)).toBe('reference-first')
+    );
+    first.unmount();
+    // The page renders a new reference on every load; the open draft keeps its own.
+    render(<PrepaidPaymentForm {...props} paymentReference="reference-second" />);
+    await waitFor(() => expect(reference()).toBe('reference-first'));
+  });
+
+  it('retries a lost confirmation with the same reference, then ends the draft at the receipt', async () => {
+    actions.record
+      .mockResolvedValueOnce({ status: 'error', message: 'Payment was not confirmed.' })
+      .mockResolvedValueOnce({
+        status: 'saved',
+        message: 'Payment recorded. Print the receipt for the customer.',
+        receipt: {
+          id: 'entry-a',
+          amountMinor: 2500,
+          balanceMinor: 2500,
+          refundable: true,
+          tier: null,
+          createdAt: '2026-12-01T09:00:00.000Z',
+        },
+      });
+    render(<PrepaidPaymentForm {...props} paymentReference="reference-first" />);
+    fireEvent.change(screen.getByLabelText('Amount (PKR)'), { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record cash received' }));
+    await screen.findByText('Payment was not confirmed.');
+    // React resets the form after an action; the owner re-enters the same amount and retries.
+    fireEvent.change(screen.getByLabelText('Amount (PKR)'), { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record cash received' }));
+    await screen.findByText('Payment recorded. Print the receipt for the customer.');
+    const keys = actions.record.mock.calls.map(([, form]) =>
+      (form as FormData).get('idempotencyKey')
+    );
+    expect(keys).toEqual(['reference-first', 'reference-first']);
+    expect(window.sessionStorage.getItem(PREPAID_DRAFT_KEY)).toBeNull();
+  });
+});
+
+describe('R3.6 tier settings version', () => {
+  it('submits the version the form was opened on', () => {
+    render(<TierSettingsForm tiers={[]} refundable={false} version={7} />);
+    expect(
+      (document.querySelector('input[name="expectedVersion"]') as HTMLInputElement).value
+    ).toBe('7');
+  });
+});

@@ -23,7 +23,13 @@ export async function savePrepaid(
   try {
     const caller = pharmacyPrepaidRouter.createCaller(await createTRPCContext());
     const tiers = JSON.parse(String(form.get('tiers') ?? '[]'));
-    await caller.save({ refundable: form.get('refundable') === 'on', tiers });
+    // R3.6: the version the form was opened on. A missing value is refused, not read as 0.
+    const expectedVersion = String(form.get('expectedVersion') ?? '');
+    await caller.save({
+      refundable: form.get('refundable') === 'on',
+      tiers,
+      expectedVersion: /^\d{1,9}$/.test(expectedVersion) ? Number(expectedVersion) : -1,
+    });
     revalidatePath('/pharmacy/loyalty/prepaid');
     return {
       status: 'saved',
@@ -37,7 +43,9 @@ export async function savePrepaid(
       message:
         error instanceof TRPCError && error.code === 'FORBIDDEN'
           ? 'Only an authorized owner can save tiers.'
-          : 'Settings were not saved. Enter unique tier names and amounts, and discounts above 0% up to 99.99%.',
+          : error instanceof TRPCError && error.code === 'CONFLICT'
+            ? error.message
+            : 'Settings were not saved. Enter unique tier names and amounts, and discounts above 0% up to 99.99%.',
     };
   }
 }
@@ -46,6 +54,14 @@ export async function recordPrepaid(
   form: FormData
 ): Promise<PrepaidFormState> {
   try {
+    // R3.2: the movement is read exactly. A missing or unknown kind is refused, never
+    // recorded as a payment.
+    const kind = form.get('kind');
+    if (kind !== 'PAYMENT' && kind !== 'REFUND')
+      return {
+        status: 'error',
+        message: 'Choose whether this is an upfront payment or a refund. Nothing was recorded.',
+      };
     const caller = pharmacyPrepaidRouter.createCaller(await createTRPCContext());
     const amount = String(form.get('amount') ?? '');
     if (!/^\d{1,8}(\.\d{1,2})?$/.test(amount))
@@ -57,16 +73,19 @@ export async function recordPrepaid(
       deviceId: String(form.get('deviceId')),
       amountMinor: Number(whole) * 100 + Number(fraction.padEnd(2, '0')),
       idempotencyKey: String(form.get('idempotencyKey')),
-      kind: form.get('kind') === 'REFUND' ? 'REFUND' : 'PAYMENT',
+      kind,
       ...(form.get('pin') ? { pin: String(form.get('pin')) } : {}),
-      ...(form.get('kind') !== 'REFUND' && form.get('customerPin')
+      ...(kind === 'PAYMENT' && form.get('customerPin')
         ? { customerPin: String(form.get('customerPin')) }
         : {}),
     });
     revalidatePath('/pharmacy/loyalty/prepaid');
     return {
       status: 'saved',
-      message: 'Payment recorded. Print the receipt for the customer.',
+      message:
+        kind === 'REFUND'
+          ? 'Refund recorded. Print the receipt for the customer.'
+          : 'Payment recorded. Print the receipt for the customer.',
       receipt: {
         id: entry.id,
         amountMinor: entry.amountMinor,

@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { formatUtcInstant } from '@/lib/utc-instant';
-import { useActionState, useState } from 'react';
+import { useActionState, useEffect, useState, useSyncExternalStore } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SectionCard } from '@/components/ui/section-card';
@@ -15,14 +15,46 @@ import {
   type PrepaidFormState,
 } from './actions';
 const initial: PrepaidFormState = { status: 'idle', message: '' };
+/**
+ * R3.4: one payment reference per form draft. It is kept in this tab's session storage until the
+ * receipt arrives, so reopening or reloading the form after an unconfirmed submit retries with
+ * the same reference and the server replays the first record instead of taking the money twice.
+ */
+export const PREPAID_DRAFT_KEY = 'devfathom.pharmacy.prepaid.paymentReference';
+const draftListeners = new Set<() => void>();
+function subscribeDraft(listener: () => void) {
+  draftListeners.add(listener);
+  return () => {
+    draftListeners.delete(listener);
+  };
+}
+function readDraftReference() {
+  try {
+    return window.sessionStorage.getItem(PREPAID_DRAFT_KEY);
+  } catch {
+    return null;
+  }
+}
+function writeDraftReference(value: string | null) {
+  try {
+    if (value) window.sessionStorage.setItem(PREPAID_DRAFT_KEY, value);
+    else window.sessionStorage.removeItem(PREPAID_DRAFT_KEY);
+  } catch {
+    // Storage unavailable: the in-memory reference still covers retries in this view.
+  }
+  for (const listener of draftListeners) listener();
+}
 const selectClass =
   'min-h-11 w-full rounded-sm border border-border bg-surface-card px-3 focus-visible:outline-2 focus-visible:outline-ring';
 export function TierSettingsForm({
   tiers,
   refundable,
+  version,
 }: {
   tiers: { name: string; upfrontMinor: number; discountBasisPoints: number }[];
   refundable: boolean;
+  /** R3.6: the settings version this form was opened on (0 when none exist yet). */
+  version: number;
 }) {
   const [rows, setRows] = useState(
     tiers.map((t) => ({
@@ -56,6 +88,7 @@ export function TierSettingsForm({
   };
   return (
     <form action={action} onSubmit={refuseAmount} className="space-y-4">
+      <input type="hidden" name="expectedVersion" value={version} />
       <input
         type="hidden"
         name="tiers"
@@ -173,13 +206,26 @@ export function PrepaidPaymentForm({
   customerId?: string;
 }) {
   const [state, action, pending] = useActionState(recordPrepaid, initial);
-  const [key] = useState(paymentReference);
+  // The server render has no draft; the browser reads this tab's open draft, if any.
+  const draft = useSyncExternalStore(subscribeDraft, readDraftReference, () => null);
+  const key = draft ?? paymentReference;
+  useEffect(() => {
+    if (!readDraftReference()) writeDraftReference(paymentReference);
+  }, [paymentReference]);
   const [kind, setKind] = useState('PAYMENT');
   const [selectedCustomer, setSelectedCustomer] = useState(customerId ?? customers[0]?.id ?? '');
   const pinRequired = !customers.find((c) => c.id === selectedCustomer)?.pinSet;
   const [branchId, setBranchId] = useState(branches[0]?.id ?? '');
   const availableDrawers = drawers.filter((d) => d.branchId === branchId);
   const receipt = state.receipt;
+  // A confirmed record ends the draft: the next payment gets a new reference.
+  useEffect(() => {
+    if (receipt) writeDraftReference(null);
+  }, [receipt]);
+  const startNewDraft = () => {
+    writeDraftReference(null);
+    window.location.reload();
+  };
   return (
     <div className="space-y-4">
       <form action={action} className="space-y-4 print:hidden">
@@ -324,14 +370,9 @@ export function PrepaidPaymentForm({
               ? 'Record cash refund'
               : 'Record cash received'}
         </Button>
-        {receipt && (
-          <Button
-            className="min-h-11"
-            type="button"
-            variant="secondary"
-            onClick={() => window.location.reload()}
-          >
-            Start another payment
+        {(receipt || state.status === 'error') && (
+          <Button className="min-h-11" type="button" variant="secondary" onClick={startNewDraft}>
+            {receipt ? 'Start another payment' : 'Discard and start a new payment'}
           </Button>
         )}
         {state.message && (

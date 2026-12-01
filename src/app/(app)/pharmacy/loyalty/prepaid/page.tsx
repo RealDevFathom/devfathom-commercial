@@ -56,7 +56,11 @@ export default async function PrepaidPage({
         </p>
       </SectionCard>
       <SectionCard title="Tier settings" titleLevel={2}>
-        <TierSettingsForm tiers={settings.tiers} refundable={settings.refundable} />
+        <TierSettingsForm
+          tiers={settings.tiers}
+          refundable={settings.refundable}
+          version={current?.version ?? 0}
+        />
         {current && (
           <p className="mt-4 text-sm text-text-muted">
             Version {current.version} · effective {formatUtcInstant(current.effectiveFrom)}

@@ -1,6 +1,6 @@
 import 'server-only';
 import { z } from 'zod';
-import { Prisma } from '@/generated/prisma/client';
+import { Prisma, type Currency } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import type { LedgerScope } from './stock-ledger';
 import { postJournalEntry } from '@/lib/finance/journal';
@@ -63,16 +63,26 @@ export async function prepaidSettings(db: ScopedDb, organizationId: string) {
     take: 20,
   });
 }
+export const PREPAID_SETTINGS_STALE =
+  'Settings were changed by someone else while you were editing. Reload the page and save again.';
+/**
+ * R3.6: the owner's save names the version the form was opened on. Under the settings lock,
+ * a save over a newer version is refused, so a stale tab never overwrites a later save.
+ * `expectedVersion` 0 means no settings existed yet.
+ */
 export async function publishPrepaidSettings(
   db: ScopedDb,
   scope: { organizationId: string; actorId: string },
-  input: z.infer<typeof prepaidTierSettings>
+  input: z.infer<typeof prepaidTierSettings>,
+  expectedVersion?: number
 ) {
   const settings = prepaidTierSettings.parse(input);
   await db.$executeRaw(
     Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`prepaid-settings:${scope.organizationId}`},0))`
   );
   const prior = (await prepaidSettings(db, scope.organizationId))[0];
+  if (expectedVersion !== undefined && (prior?.version ?? 0) !== expectedVersion)
+    throw new PrepaidError(PREPAID_SETTINGS_STALE);
   return db.pharmacyPrepaidTierVersion.create({
     data: {
       organizationId: scope.organizationId,
@@ -289,6 +299,21 @@ export async function movePrepaid(
   return { ...entry, replayed: false };
 }
 
+/**
+ * R3.5: the currency the drawer's cash is counted in. A pharmacy drawer holds the workspace's
+ * currency (the day close and receipts print it). A currency the books cannot hold is refused,
+ * never booked under another currency's label.
+ */
+export async function drawerCurrency(db: ScopedDb, organizationId: string): Promise<Currency> {
+  const organization = await db.organization.findUnique({
+    where: { id: organizationId },
+    select: { currency: true },
+  });
+  const currency = organization?.currency;
+  if (currency === 'PKR' || currency === 'USD') return currency;
+  throw new PrepaidError('The workspace currency cannot be posted to the books.');
+}
+
 export async function postPrepaidCash(
   db: ScopedDb,
   scope: LedgerScope,
@@ -302,6 +327,7 @@ export async function postPrepaidCash(
     occurredAt: entry.createdAt,
     idempotencyKey: `prepaid:${entry.id}`,
     branchId: scope.branchId,
+    currency: await drawerCurrency(db, scope.organizationId),
     lines: [
       {
         accountCode: 'CASH',
