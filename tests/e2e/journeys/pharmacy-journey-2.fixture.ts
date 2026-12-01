@@ -183,7 +183,7 @@ type Journey = {
 };
 
 export const test = base.extend<{ journey: Journey }>({
-  journey: async ({ baseURL }, use) => {
+  journey: async ({ baseURL }, runTest) => {
     const loopback = (hostname: string) =>
       hostname === '127.0.0.1' || hostname === 'localhost' || hostname.endsWith('.localhost');
     const app = new URL(baseURL ?? '');
@@ -211,7 +211,7 @@ export const test = base.extend<{ journey: Journey }>({
         await licenseSellingBranch(tx);
         return prepareStock(tx);
       });
-      await use({ expiredBarcode, read: (run) => inTenant(db, run, true) });
+      await runTest({ expiredBarcode, read: (run) => inTenant(db, run, true) });
     } finally {
       await db.end();
     }
