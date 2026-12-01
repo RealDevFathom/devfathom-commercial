@@ -43,6 +43,7 @@ vi.mock('@/lib/entitlements', async (importOriginal) => ({
   hasModule: () => true,
 }));
 
+import { GET as listScimUsers } from '@/app/api/scim/v2/Users/route';
 import { hashInviteToken } from '@/lib/invite-token';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import { SUPPORT_SESSION_REFUSED_MESSAGE } from '@/lib/tenancy/support-session-rule';
@@ -527,5 +528,90 @@ describeIfDatabase('DEV-1053 a support session cannot create lasting access (Pos
     expect(await compare(OPERATOR_PASSWORD, row.rows[0].password)).toBe(true);
     expect(await count('api_tokens')).toBe(1);
     expect(await count('organization_scim_tokens')).toBe(1);
+  });
+  it('ends an agreed SCIM overlap at the deadline and audits the owner and support refusal', async () => {
+    const now = Date.now();
+    const overlapEndsAt = new Date(now + 60_000);
+    const issue = (name: string, expiresAt: Date | null) =>
+      as('owner', (caller) => caller.organizationAdmin.createScimToken({ name, expiresAt }));
+    const old = await issue('Previous directory credential', null);
+    const replacement = await issue('Replacement directory credential', new Date(now + 3_600_000));
+    const cutover = {
+      id: old.id,
+      replacementId: replacement.id,
+      overlapEndsAt,
+      replacementVerified: true as const,
+    };
+    const schedule = (input: typeof cutover) =>
+      as('owner', (caller) => caller.organizationAdmin.scheduleScimRetirement(input));
+    const authenticate = async (token: string) =>
+      (
+        await listScimUsers(
+          new Request('https://test.invalid/api/scim/v2/Users?count=1', {
+            headers: { authorization: `Bearer ${token}` },
+          })
+        )
+      ).status;
+    const storedDeadline = async () =>
+      (
+        await client.query('SELECT "expiresAt" FROM organization_scim_tokens WHERE id = $1', [
+          old.id,
+        ])
+      ).rows[0].expiresAt;
+
+    await expectRefusedAndAudited('organizationAdmin.scheduleScimRetirement', () =>
+      as('support', (caller) => caller.organizationAdmin.scheduleScimRetirement(cutover))
+    );
+    await expect(schedule(cutover)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(await storedDeadline()).toBeNull();
+    expect(await authenticate(old.token)).toBe(200);
+    expect(await authenticate(replacement.token)).toBe(200);
+    await expect(schedule({ ...cutover, replacementId: old.id })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    // The first credential has authenticated but never expires.
+    await expect(
+      schedule({ ...cutover, id: replacement.id, replacementId: old.id })
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await expect(schedule({ ...cutover, replacementId: 'missing' })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    await expect(schedule({ ...cutover, overlapEndsAt: replacement.expiresAt! })).rejects.toThrow();
+    await expect(schedule({ ...cutover, overlapEndsAt: new Date(now - 1000) })).rejects.toThrow();
+    expect(await storedDeadline()).toBeNull();
+    const retired = await schedule(cutover);
+    expect(retired).toMatchObject({ id: old.id, expiresAt: overlapEndsAt });
+    expect(await storedDeadline()).toEqual(overlapEndsAt);
+    await expect(
+      schedule({ ...cutover, overlapEndsAt: new Date(now + 120_000) })
+    ).rejects.toThrow();
+    expect(await storedDeadline()).toEqual(overlapEndsAt);
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(overlapEndsAt.getTime() - 1);
+      expect(await authenticate(old.token)).toBe(200);
+      expect(await authenticate(replacement.token)).toBe(200);
+      vi.setSystemTime(overlapEndsAt);
+      expect(await authenticate(old.token)).toBe(401);
+      expect(await authenticate(replacement.token)).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
+    const audits = await refusalAudits('organizationAdmin.scheduleScimRetirement');
+    expect(audits.filter((row) => row.outcome === 'SUCCESS')).toEqual([
+      expect.objectContaining({
+        actorId: OWNER,
+        metadata: expect.objectContaining({
+          replacementId: replacement.id,
+          overlapEndsAt: overlapEndsAt.toISOString(),
+        }),
+      }),
+    ]);
+    await as('owner', (caller) => caller.organizationAdmin.revokeScimToken({ id: replacement.id }));
+    await expect(schedule(cutover)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(await storedDeadline()).toEqual(overlapEndsAt);
+    const recorded = JSON.stringify(audits);
+    expect([old.token, replacement.token].some((token) => recorded.includes(token))).toBe(false);
   });
 });
