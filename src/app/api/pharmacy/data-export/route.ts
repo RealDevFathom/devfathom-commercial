@@ -1,3 +1,4 @@
+import { ApprovalAuthenticatorSetupRequiredError } from '@/lib/auth/session-state';
 import { APPROVAL_CODE_SETUP_FIRST } from '@/lib/approval-secret-input';
 import { approvalSecretKindFor } from '@/lib/approval-authenticator';
 import { hasModule } from '@/lib/entitlements';
@@ -59,17 +60,19 @@ const JOB_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   Response.json(body, { status, headers: { ...NO_STORE, ...headers } });
 
+const setupRequiredResponse = () =>
+  json(403, {
+    error: APPROVAL_CODE_SETUP_FIRST,
+    code: 'APPROVAL_AUTHENTICATOR_SETUP_REQUIRED',
+  });
+
 const PIN_REFUSAL: Record<Exclude<OwnerExportPinResult, 'OK'>, (secret: string) => Response> = {
   NO_PIN: () =>
     json(403, {
       error: NO_PIN_SET_MESSAGE,
       code: 'PIN_NOT_SET',
     }),
-  SETUP_REQUIRED: () =>
-    json(403, {
-      error: APPROVAL_CODE_SETUP_FIRST,
-      code: 'APPROVAL_AUTHENTICATOR_SETUP_REQUIRED',
-    }),
+  SETUP_REQUIRED: setupRequiredResponse,
   REJECTED: (secret) =>
     json(401, { error: `That ${secret} is not correct.`, code: 'PIN_REJECTED' }),
   LOCKED: () =>
@@ -105,7 +108,14 @@ async function approvalCredentialName(ctx: TRPCContext, organizationId: string):
 async function ownerContext(
   request: Request
 ): Promise<{ owner: OwnerContext } | { denied: Response; ctx?: TRPCContext }> {
-  const actor = await resolveTenantActor({ request });
+  let actor: Awaited<ReturnType<typeof resolveTenantActor>>;
+  try {
+    actor = await resolveTenantActor({ request });
+  } catch (error) {
+    if (error instanceof ApprovalAuthenticatorSetupRequiredError)
+      return { denied: setupRequiredResponse() };
+    throw error;
+  }
   if (!actor?.session?.user?.id) {
     return { denied: json(401, { error: 'Sign in to download your data.' }) };
   }

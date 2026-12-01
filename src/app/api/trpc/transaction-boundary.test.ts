@@ -245,6 +245,7 @@ import {
   SUPPLIER_DOCUMENT_TOKEN_HEADER,
 } from '@/lib/pharmacy/supplier-document-contract';
 import { POST as uploadSupplierDocument } from '../pharmacy/supplier-documents/upload/route';
+import { ApprovalAuthenticatorSetupRequiredError } from '@/lib/auth/session-state';
 import { GET, POST } from './[trpc]/route';
 
 const ORGANIZATION = { id: 'org_acme', slug: 'acme', status: 'ACTIVE' };
@@ -622,6 +623,30 @@ describe('requests that succeed', () => {
 });
 
 describe('paths that never reach a transaction', () => {
+  it.each([
+    'pharmacySales.reopenDay',
+    'pharmacyRxSoloShift.setPolicy',
+    'pharmacyPharmacistCheck.setPolicy',
+  ])(
+    'serializes an authenticator setup refusal for %s before opening a transaction',
+    async (procedure) => {
+      mocks.resolveTenantActor.mockRejectedValueOnce(new ApprovalAuthenticatorSetupRequiredError());
+      const response = await mutate([procedure]);
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toMatchObject({
+        error: {
+          json: {
+            message: 'Set up your authenticator app for approvals before continuing.',
+            data: { code: 'FORBIDDEN' },
+          },
+        },
+      });
+      expect(mocks.requireOrganizationForRequest).not.toHaveBeenCalled();
+      expect(harness.outcomes).toEqual([]);
+      expect(harness.writes).toEqual([]);
+    }
+  );
+
   it('answers 401 for an unauthenticated, non-allowlisted procedure', async () => {
     mocks.resolveTenantActor.mockResolvedValue(null);
 

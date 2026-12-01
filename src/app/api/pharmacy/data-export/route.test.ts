@@ -68,6 +68,7 @@ vi.mock('@/server/trpc', () => ({
   }),
 }));
 
+import { ApprovalAuthenticatorSetupRequiredError } from '@/lib/auth/session-state';
 import { clearRateLimit } from '@/lib/rate-limit';
 import { OWNER_DATA_EXPORT_DOWNLOAD_LIMIT } from '@/lib/pharmacy/owner-data-export';
 import { NO_PIN_SET_MESSAGE } from '@/lib/pharmacy/own-pin-policy';
@@ -401,6 +402,23 @@ describe('owner data export PIN, rate limit and list audit (DEV-783)', () => {
         }),
         expect.anything()
       );
+    }
+  );
+
+  it.each(['request', 'download'])(
+    'converts a session-gate refusal for export %s into actionable JSON before any access',
+    async (kind) => {
+      m.actor.mockRejectedValueOnce(new ApprovalAuthenticatorSetupRequiredError());
+      const response = await POST(kind === 'download' ? download() : post());
+      expect(response.status).toBe(403);
+      expect(response.headers.get('cache-control')).toBe('private, no-store');
+      expect(await response.json()).toEqual({
+        error: 'Set up your approval code first',
+        code: 'APPROVAL_AUTHENTICATOR_SETUP_REQUIRED',
+      });
+      expect(m.verifyPin).not.toHaveBeenCalled();
+      expect(m.jobCreate).not.toHaveBeenCalled();
+      expect(m.getUploadStream).not.toHaveBeenCalled();
     }
   );
 

@@ -27,7 +27,10 @@ import {
 } from '@/lib/tenancy/host';
 import { withPlatformDb, withTenantDb } from '@/lib/tenancy/scoped-db';
 import type { SupportIdentity } from '@/lib/tenancy/support-session';
-import { responseForPasswordChange } from '@/lib/auth/session-state';
+import {
+  ApprovalAuthenticatorSetupRequiredError,
+  responseForPasswordChange,
+} from '@/lib/auth/session-state';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { anonymousToken, classifyAnonymousRequest } from '@/lib/auth/anonymous-access';
 import { organizationForAnonymousToken } from '@/lib/auth/anonymous-tenant';
@@ -555,6 +558,9 @@ async function dispatch(req: Request) {
       support: actor.support,
     });
   } catch (error) {
+    // Keep the account gate's denial, but use the envelope tRPC clients can decode.
+    if (error instanceof ApprovalAuthenticatorSetupRequiredError)
+      return requestFailed(new TRPCError({ code: 'FORBIDDEN', message: error.message }));
     const passwordChange = responseForPasswordChange(error);
     if (passwordChange) return passwordChange;
     if (error instanceof TRPCError) return requestFailed(error);
