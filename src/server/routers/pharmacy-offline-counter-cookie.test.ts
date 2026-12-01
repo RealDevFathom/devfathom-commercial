@@ -47,8 +47,8 @@ vi.mock('@/lib/abac', () => ({
   can: mocks.can,
   subjectFromSession: (user: { id: string; role?: string }) => user,
 }));
-vi.mock('@/lib/rate-limit', () => ({
-  rateLimit: () => ({ ok: true }),
+vi.mock('@/lib/rate-limit', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/rate-limit')>()),
   clientIp: () => '127.0.0.1',
 }));
 vi.mock('@/lib/pharmacy/offline-devices', async (importOriginal) => ({
@@ -178,6 +178,32 @@ describe('DEV-957 counter route: cookie credential', () => {
     ]);
     for (const sensitive of [SECRET, sessionToken, proof])
       expect(JSON.stringify(issuance).includes(sensitive)).toBe(false);
+  });
+
+  it('limits proof issuance per verified session and opens the next window independently', async () => {
+    const establish = async () =>
+      (await (await counter('establish', { cookie, origin: ORIGIN })).json())
+        .sessionToken as string;
+    const issue = (sessionToken: string) =>
+      counter('approval-proof', { cookie, origin: ORIGIN, 'x-terminal-session': sessionToken });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const session = await establish();
+      const other = await establish();
+      for (let issuance = 0; issuance < 30; issuance++) {
+        expect((await issue(session)).status).toBe(200);
+      }
+      const auditCount = mocks.auditCreate.mock.calls.length;
+      const refused = await issue(session);
+      expect(refused.status).toBe(429);
+      expect(await refused.json()).toEqual({ error: 'rate_limited' });
+      expect(mocks.auditCreate).toHaveBeenCalledTimes(auditCount);
+      expect((await issue(other)).status).toBe(200);
+      vi.setSystemTime(Date.now() + 60_000);
+      expect((await issue(session)).status).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refuses the cookie from another origin', async () => {

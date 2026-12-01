@@ -1488,12 +1488,15 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
           };
         }
         const sessionToken = request.headers.get('x-terminal-session') ?? '';
-        verifyToken(sessionToken, {
+        const sessionNonce = verifyToken(sessionToken, {
           ...ctx,
           credentialHash: hashDeviceSecret(ctx.deviceSecret),
         });
         if (operation === 'approval-proof') {
           z.object({}).strict().parse(body);
+          // Count issuances for this authenticated terminal session across app instances.
+          if (!(await rateLimit(`pharmacy-approval-proof:${sessionNonce}`, 30, 60_000)).ok)
+            throw new CounterTransportError('rate_limited', 429);
           return { deviceId: device.id, proof: issueApprovalDeviceProof(sessionToken) };
         }
         if (operation === 'renew') {

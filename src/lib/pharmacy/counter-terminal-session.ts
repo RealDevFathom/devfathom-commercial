@@ -115,4 +115,5 @@ export function verifyToken(
     parsed.data.credentialHash !== ctx.credentialHash
   )
     throw new CounterTransportError('invalid_terminal_session', 401);
+  return parsed.data.nonce;
 }
