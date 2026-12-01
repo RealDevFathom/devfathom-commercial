@@ -7,6 +7,8 @@ import { StatusPill } from '@/components/ui/status-pill';
 import type { starterHistory } from '@/lib/pharmacy/migration/starter-history';
 
 const FIELD_LABEL: Readonly<Record<string, string>> = {
+  controlledRaise: 'Raised to controlled during setup',
+  narcoticsClassification: 'Source NARCOTICS classification',
   packSize: 'Pack size',
   controlled: 'Controlled',
   active: 'Active',
@@ -145,14 +147,14 @@ export function StarterHistory({
               className={buttonVariants({ variant: list === 'narcotics' ? 'default' : 'outline' })}
               href={href('narcotics', 1)}
             >
-              NARCOTICS review
+              Pharmacist review
             </Link>
           </nav>
           {!rows.length && (
             <p className="text-sm text-text-muted">
               {list === 'conflicts'
                 ? 'No conflicting fields on this page.'
-                : 'No NARCOTICS products on this page.'}
+                : 'No medicines awaiting pharmacist review on this page.'}
             </p>
           )}
           <ul className="divide-y divide-border-subtle">
@@ -162,6 +164,7 @@ export function StarterHistory({
                   {r.productName}{' '}
                   <span className="font-mono text-sm text-text-muted">{r.sourceId}</span>
                 </p>
+                {list === 'narcotics' && <p className="text-sm">{FIELD_LABEL[r.field]}</p>}
                 {r.existingValue !== null && (
                   <p className="text-sm">
                     {FIELD_LABEL[r.field]} · Pharmacy {r.existingValue} · Starter {r.starterValue}

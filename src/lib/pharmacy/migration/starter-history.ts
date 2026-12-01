@@ -20,9 +20,11 @@ export async function starterHistory(
     FROM pharmacy_starter_placement_failures WHERE "organizationId"=${organizationId}
     ORDER BY "sourceId",field`
       : Prisma.sql`
-    SELECT m."productName",i."sourceId",'NARCOTICS' AS field, NULL::text AS "existingValue",NULL::text AS "starterValue"
+    SELECT m."productName",i."sourceId",CASE WHEN c."sourceId" IS NULL THEN 'narcoticsClassification' ELSE 'controlledRaise' END AS field, NULL::text AS "existingValue",NULL::text AS "starterValue"
     FROM pharmacy_starter_identities i
     JOIN pharmacy_medicines m ON m.id=i."medicineId" AND m."organizationId"=i."organizationId"
+    LEFT JOIN pharmacy_starter_conflicts c ON c."organizationId"=i."organizationId" AND c."sourceId"=i."sourceId"
+      AND c.field='controlled' AND c."existingValue"='false' AND c."starterValue"='true'
     WHERE i."organizationId"=${organizationId} AND i."narcoticsReview" ORDER BY i."sourceId"`;
   const rows = await db.$queryRaw<
     {

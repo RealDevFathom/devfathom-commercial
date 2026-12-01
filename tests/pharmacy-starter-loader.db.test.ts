@@ -274,6 +274,12 @@ describe.runIf(process.env.TEST_DATABASE_URL)('starter load in disposable Postgr
         expect(
           await db.medicine.findFirstOrThrow({ where: { productName: 'QA catalogue 2' } })
         ).toMatchObject({ controlled: false });
+        const { starterHistory } = await import('@/lib/pharmacy/migration/starter-history');
+        const review = await starterHistory(db, b, 'narcotics', 1);
+        expect(review.rows.map((r) => [r.sourceId, r.field])).toEqual([
+          ['0000', 'controlledRaise'],
+          ['0002', 'narcoticsClassification'],
+        ]);
         const { createStagedMedicinesChunk } =
           await import('@/lib/pharmacy/migration/staged-creation');
         await db.pharmacyMigrationRow.createMany({
