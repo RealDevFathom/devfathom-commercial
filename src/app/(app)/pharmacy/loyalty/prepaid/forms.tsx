@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { formatUtcInstant } from '@/lib/utc-instant';
-import { useActionState, useState } from 'react';
+import { useActionState, useEffect, useState, useSyncExternalStore } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SectionCard } from '@/components/ui/section-card';
@@ -15,14 +15,46 @@ import {
   type PrepaidFormState,
 } from './actions';
 const initial: PrepaidFormState = { status: 'idle', message: '' };
+/**
+ * R3.4: one payment reference per form draft. It is kept in this tab's session storage until the
+ * receipt arrives, so reopening or reloading the form after an unconfirmed submit retries with
+ * the same reference and the server replays the first record instead of taking the money twice.
+ */
+export const PREPAID_DRAFT_KEY = 'devfathom.pharmacy.prepaid.paymentReference';
+const draftListeners = new Set<() => void>();
+function subscribeDraft(listener: () => void) {
+  draftListeners.add(listener);
+  return () => {
+    draftListeners.delete(listener);
+  };
+}
+function readDraftReference() {
+  try {
+    return window.sessionStorage.getItem(PREPAID_DRAFT_KEY);
+  } catch {
+    return null;
+  }
+}
+function writeDraftReference(value: string | null) {
+  try {
+    if (value) window.sessionStorage.setItem(PREPAID_DRAFT_KEY, value);
+    else window.sessionStorage.removeItem(PREPAID_DRAFT_KEY);
+  } catch {
+    // Storage unavailable: the in-memory reference still covers retries in this view.
+  }
+  for (const listener of draftListeners) listener();
+}
 const selectClass =
   'min-h-11 w-full rounded-sm border border-border bg-surface-card px-3 focus-visible:outline-2 focus-visible:outline-ring';
 export function TierSettingsForm({
   tiers,
   refundable,
+  version,
 }: {
   tiers: { name: string; upfrontMinor: number; discountBasisPoints: number }[];
   refundable: boolean;
+  /** R3.6: the settings version this form was opened on (0 when none exist yet). */
+  version: number;
 }) {
   const [rows, setRows] = useState(
     tiers.map((t) => ({
@@ -32,6 +64,11 @@ export function TierSettingsForm({
     }))
   );
   const [state, action, pending] = useActionState(savePrepaid, initial);
+  // R3.6: the draft is checked against the version it was opened on, or the version this form's
+  // own last save created. A newer version arriving from another tab's save (a refresh keeps
+  // these rows) does not move it, so saving the old rows is refused instead of overwriting.
+  const [openedVersion] = useState(version);
+  const draftVersion = state.version ?? openedVersion;
   // DEV-942: the upfront amount is read by the shared exact reader; a refused entry is
   // explained and the settings are not sent. After a refused save the message follows the
   // fields, so it clears as soon as the amount is corrected.
@@ -56,6 +93,7 @@ export function TierSettingsForm({
   };
   return (
     <form action={action} onSubmit={refuseAmount} className="space-y-4">
+      <input type="hidden" name="expectedVersion" value={draftVersion} />
       <input
         type="hidden"
         name="tiers"
@@ -168,22 +206,50 @@ export function PrepaidPaymentForm({
 }: {
   paymentReference: string;
   drawers: { branchId: string; deviceId: string; label: string }[];
-  customers: { id: string; displayName: string; pinSet: boolean }[];
+  customers: { id: string; displayName: string; pinSet: boolean; pinVersion: number }[];
   branches: { id: string; name: string }[];
   customerId?: string;
 }) {
   const [state, action, pending] = useActionState(recordPrepaid, initial);
-  const [key] = useState(paymentReference);
+  // The server render has no draft; the browser reads this tab's open draft, if any.
+  const draft = useSyncExternalStore(subscribeDraft, readDraftReference, () => null);
+  const key = draft ?? paymentReference;
+  useEffect(() => {
+    if (!readDraftReference()) writeDraftReference(paymentReference);
+  }, [paymentReference]);
   const [kind, setKind] = useState('PAYMENT');
   const [selectedCustomer, setSelectedCustomer] = useState(customerId ?? customers[0]?.id ?? '');
   const pinRequired = !customers.find((c) => c.id === selectedCustomer)?.pinSet;
+  // R3.9: a new customer PIN names each customer's PIN version as this form was opened. A
+  // refresh carrying a newer reset does not move it, so a stale PIN is refused.
+  const [openedPinVersions] = useState(
+    () => new Map(customers.map((c) => [c.id, c.pinVersion] as const))
+  );
   const [branchId, setBranchId] = useState(branches[0]?.id ?? '');
   const availableDrawers = drawers.filter((d) => d.branchId === branchId);
   const receipt = state.receipt;
+  // S3: a reference whose first record stands is over: only a new payment can follow.
+  const alreadyRecorded = state.status === 'error' && !!state.alreadyRecorded;
+  // A confirmed (or already recorded) reference ends the draft: the next payment gets a new one.
+  useEffect(() => {
+    if (receipt || alreadyRecorded) writeDraftReference(null);
+  }, [receipt, alreadyRecorded]);
+  // S2: after an unconfirmed attempt the only way on is the same reference, never a new draft,
+  // because the first attempt may already hold the customer's money.
+  const retrying = state.status === 'error' && !receipt && !alreadyRecorded;
+  const startNewDraft = () => {
+    writeDraftReference(null);
+    window.location.reload();
+  };
   return (
     <div className="space-y-4">
       <form action={action} className="space-y-4 print:hidden">
         <input type="hidden" name="idempotencyKey" value={key} />
+        <input
+          type="hidden"
+          name="expectedPinVersion"
+          value={openedPinVersions.get(selectedCustomer) ?? 0}
+        />
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="grid gap-2 text-sm">
             Customer
@@ -313,6 +379,7 @@ export function PrepaidPaymentForm({
           disabled={
             pending ||
             !!receipt ||
+            alreadyRecorded ||
             !customers.length ||
             !branches.length ||
             !availableDrawers.length
@@ -320,22 +387,25 @@ export function PrepaidPaymentForm({
         >
           {pending
             ? 'Recording…'
-            : kind === 'REFUND'
-              ? 'Record cash refund'
-              : 'Record cash received'}
+            : retrying
+              ? 'Retry with the same reference'
+              : kind === 'REFUND'
+                ? 'Record cash refund'
+                : 'Record cash received'}
         </Button>
-        {receipt && (
-          <Button
-            className="min-h-11"
-            type="button"
-            variant="secondary"
-            onClick={() => window.location.reload()}
-          >
+        {(receipt || alreadyRecorded) && (
+          <Button className="min-h-11" type="button" variant="secondary" onClick={startNewDraft}>
             Start another payment
           </Button>
         )}
         {state.message && (
           <p role={state.status === 'error' ? 'alert' : 'status'}>{state.message}</p>
+        )}
+        {retrying && (
+          <p className="text-sm text-text-muted">
+            Retrying uses the same payment reference. If the first attempt was recorded, you see
+            that record; it is never recorded twice.
+          </p>
         )}
       </form>
       {receipt && (
@@ -377,19 +447,27 @@ export function PrepaidPinForm({
   customers,
   customerId,
 }: {
-  customers: { id: string; displayName: string }[];
+  customers: { id: string; displayName: string; pinVersion: number }[];
   customerId?: string;
 }) {
   const [state, action, pending] = useActionState(setCustomerPrepaidPin, initial);
+  const [selected, setSelected] = useState(customerId ?? customers[0]?.id ?? '');
+  // R3.9: each customer's PIN version as this form was opened, or as its own last reset left it.
+  // A refresh carrying another reset's newer version does not move it, so a stale reset is refused.
+  const [opened] = useState(() => new Map(customers.map((c) => [c.id, c.pinVersion] as const)));
+  const expectedPinVersion =
+    state.pin?.customerId === selected ? state.pin.version : (opened.get(selected) ?? 0);
   return (
     <form action={action} className="space-y-4">
+      <input type="hidden" name="expectedPinVersion" value={expectedPinVersion} />
       <div className="grid gap-4 sm:grid-cols-2">
         <label className="grid gap-2 text-sm">
           Customer
           <StudioSelect
             name="customerId"
             className={selectClass}
-            defaultValue={customerId}
+            value={selected}
+            onChange={(e) => setSelected(e.target.value)}
             required
             disabled={pending}
           >
