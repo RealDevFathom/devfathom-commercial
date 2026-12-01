@@ -346,7 +346,8 @@ export const pharmacyDispensingRouter = router({
           reviewItemId: input.reviewItemId,
         });
         if (refusal) {
-          // Not the pharmacist who rang it up, nor anyone who refused it since the last override.
+          // Not anyone who opened, rang up or completed this bill or any bill of the line refused
+          // since its last override, nor anyone who refused it since then.
           if (
             input.kind !== 'OVERRIDE' ||
             !input.reason ||

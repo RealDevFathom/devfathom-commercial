@@ -51,6 +51,8 @@ const ids = {
   p2: `user_d1071_p2_${suffix}`,
   /** A pharmacist assigned to the branch with the safety right, who files the overrides. */
   reviewer: `user_d1071_reviewer_${suffix}`,
+  /** A pharmacist-cashier at the branch who rings up a line already refused on another bill. */
+  p4: `user_d1071_p4_${suffix}`,
   /** A pharmacist with the safety right, assigned only to the other branch. */
   safetyElsewhere: `user_d1071_safety_other_${suffix}`,
 };
@@ -479,6 +481,7 @@ beforeAll(async () => {
     { id: ids.p1, roleKey: 'pharmacist', branchId: ids.branch },
     { id: ids.p2, roleKey: 'pharmacist', extra: safety, branchId: ids.branch },
     { id: ids.reviewer, roleKey: 'pharmacist', extra: safety, branchId: ids.branch },
+    { id: ids.p4, roleKey: 'pharmacist-cashier', branchId: ids.branch },
     { id: ids.safetyElsewhere, roleKey: 'pharmacist', extra: safety, branchId: ids.otherBranch },
   ];
   await tenant(async (tx) => {
@@ -589,7 +592,7 @@ beforeAll(async () => {
     });
     prescriberId = prescriber.id;
   });
-  for (const sellerId of [ids.seller, ids.sellerElsewhere])
+  for (const sellerId of [ids.seller, ids.sellerElsewhere, ids.p4])
     await sales(sellerId, (api) =>
       api.openDrawer({
         branchId: branchOf[sellerId] ?? ids.branch,
@@ -873,6 +876,44 @@ describeIfDatabase(
       await expect(payInCash(readded)).rejects.toMatchObject(SIGN_REQUIRED);
       await decide(ids.reviewer, first.reviewItemId, 'OVERRIDE', REASON);
       await expect(payInCash(readded)).resolves.toMatchObject({ settled: true });
+    });
+
+    it('bars whoever rang up any refused bill of the line from overriding it on another bill', async () => {
+      const prescriptionLineId = await newPrescriptionLine();
+      // R (the seller, who holds the safety right) rings up the line; P2 refuses it.
+      const first = await ringUp(prescriptionLineId);
+      await decide(ids.p2, first.reviewItemId, 'REFUSE', 'Contraindicated for this patient.');
+      // P4 rings the same prescription line up on a new bill. R did not ring up this bill, but
+      // rang up the refused one, so R may not overturn the refusal here either.
+      const second = await ringUp(prescriptionLineId, { sellerId: ids.p4 });
+      await expect(
+        decide(ids.seller, second.reviewItemId, 'OVERRIDE', REASON)
+      ).rejects.toMatchObject(OVERRIDE_REQUIRED);
+      const [refusal] = await tenant((db) =>
+        db.pharmacyPharmacistReviewDecision.findMany({
+          where: { reviewItemId: first.reviewItemId, kind: 'REFUSE' },
+          select: { id: true },
+        })
+      );
+      const client = await openTransaction(ids.seller);
+      try {
+        await expect(
+          insertDecision(client, {
+            reviewItemId: second.reviewItemId,
+            kind: 'OVERRIDE',
+            actorUserId: ids.seller,
+            reason: REASON,
+            overturnedRefusalId: refusal!.id,
+          })
+        ).rejects.toThrow(/different pharmacist and a reason/);
+      } finally {
+        await client.query('ROLLBACK');
+        await client.end();
+      }
+      expect(await decisions(second.reviewItemId)).toEqual([]);
+      // A third pharmacist with the safety right, who rang up neither bill, may.
+      await decide(ids.reviewer, second.reviewItemId, 'OVERRIDE', REASON);
+      expect(await signedAtCounter(second)).toBe(true);
     });
 
     it('holds a bill signed earlier once the same prescription line is refused on another bill', async () => {

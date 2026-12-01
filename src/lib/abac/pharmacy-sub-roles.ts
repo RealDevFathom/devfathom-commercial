@@ -1198,7 +1198,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'override-refused-prescription-line',
-        text: "With Dispense prescriptions, override another pharmacist's refusal of a prescription line at their branch, with a reason, so it can be sold again (never a line they rang up or refused themselves)",
+        text: "With Dispense prescriptions, override another pharmacist's refusal of a prescription line at their branch, with a reason, so it can be sold again (never by anyone who opened, rang up or completed a refused bill of that line, or refused it, since its last override)",
         sites: { 'src/server/routers/pharmacy-dispensing.ts': 1 },
       },
       {

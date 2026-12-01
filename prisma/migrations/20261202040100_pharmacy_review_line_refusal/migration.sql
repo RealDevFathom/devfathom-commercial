@@ -24,35 +24,63 @@ LANGUAGE sql STABLE SECURITY INVOKER AS $$
    ORDER BY d."createdAt" DESC, d.kind ASC, d.id DESC LIMIT 1
 $$;
 
--- Who may not overturn the refusal that holds this review item: the pharmacist who rang it up,
--- the refuser of the item itself, and everyone who refused the prescription line since its
--- last signed override.
+-- Who may not overturn the refusal that holds this review item: everyone who rang up this bill or
+-- any bill of the prescription line refused since its last signed override (opened the bill,
+-- added the line, or completed the bill), the refuser of the item itself, and everyone who
+-- refused the prescription line since that override.
 CREATE OR REPLACE FUNCTION pharmacy_rx_override_barred(org_id text, item_id text)
 RETURNS SETOF text
 LANGUAGE sql STABLE SECURITY INVOKER AS $$
-  SELECT item."requestedByUserId" FROM pharmacy_pharmacist_review_items item
-   WHERE item."organizationId" = org_id AND item.id = item_id
+  WITH target AS (
+    SELECT item.* FROM pharmacy_pharmacist_review_items item
+     WHERE item."organizationId" = org_id AND item.id = item_id
+  ), since AS (
+    SELECT COALESCE(max(o."createdAt"), '-infinity'::timestamp) AS at
+      FROM target
+      JOIN pharmacy_pharmacist_review_items oi
+        ON oi."organizationId" = target."organizationId"
+       AND oi."prescriptionLineId" = target."prescriptionLineId"
+      JOIN pharmacy_pharmacist_review_decisions o
+        ON o."organizationId" = oi."organizationId" AND o."reviewItemId" = oi.id
+     WHERE o."overrideSignedAt" IS NOT NULL
+  ), refusals AS (
+    SELECT d."actorUserId", sibling.id AS item_id
+      FROM target
+      CROSS JOIN since
+      JOIN pharmacy_pharmacist_review_items sibling
+        ON sibling."organizationId" = target."organizationId"
+       AND sibling."prescriptionLineId" = target."prescriptionLineId"
+      JOIN pharmacy_pharmacist_review_decisions d
+        ON d."organizationId" = sibling."organizationId" AND d."reviewItemId" = sibling.id
+     WHERE d.kind = 'REFUSE' AND d."createdAt" > since.at
+  ), bills AS (
+    SELECT item."requestedByUserId", line.id AS sale_line_id, sale.id AS sale_id,
+           sale."createdByUserId"
+      FROM pharmacy_pharmacist_review_items item
+      JOIN pharmacy_sale_lines line
+        ON line."organizationId" = item."organizationId" AND line.id = item."saleLineId"
+      JOIN pharmacy_sales sale
+        ON sale."organizationId" = line."organizationId" AND sale.id = line."saleId"
+     WHERE item."organizationId" = org_id
+       AND (item.id = item_id OR item.id IN (SELECT refusals.item_id FROM refusals))
+  )
+  SELECT target."requestedByUserId" FROM target
   UNION
   SELECT own."actorUserId" FROM pharmacy_rx_latest_gate(org_id, item_id) own
    WHERE own.kind = 'REFUSE'
   UNION
-  SELECT d."actorUserId"
-    FROM pharmacy_pharmacist_review_items item
-    JOIN pharmacy_pharmacist_review_items sibling
-      ON sibling."organizationId" = item."organizationId"
-     AND sibling."prescriptionLineId" = item."prescriptionLineId"
-    JOIN pharmacy_pharmacist_review_decisions d
-      ON d."organizationId" = sibling."organizationId" AND d."reviewItemId" = sibling.id
-   WHERE item."organizationId" = org_id AND item.id = item_id AND d.kind = 'REFUSE'
-     AND d."createdAt" > COALESCE((
-       SELECT max(o."createdAt")
-         FROM pharmacy_pharmacist_review_items oi
-         JOIN pharmacy_pharmacist_review_decisions o
-           ON o."organizationId" = oi."organizationId" AND o."reviewItemId" = oi.id
-        WHERE oi."organizationId" = item."organizationId"
-          AND oi."prescriptionLineId" = item."prescriptionLineId"
-          AND o."overrideSignedAt" IS NOT NULL
-     ), '-infinity'::timestamp)
+  SELECT refusals."actorUserId" FROM refusals
+  UNION
+  SELECT bills."requestedByUserId" FROM bills
+  UNION
+  SELECT bills."createdByUserId" FROM bills
+  UNION
+  SELECT event."actorId"
+    FROM bills
+    JOIN pharmacy_sale_events event
+      ON event."organizationId" = org_id AND event."saleId" = bills.sale_id
+   WHERE event.kind IN ('CREATED', 'COMPLETED')
+      OR (event.kind = 'LINE_ADDED' AND event.payload->>'saleLineId' = bills.sale_line_id)
 $$;
 
 CREATE OR REPLACE FUNCTION pharmacy_rx_guard_gating_decision() RETURNS trigger
