@@ -317,6 +317,30 @@ run('agency finance money (PostgreSQL, restricted runtime role)', () => {
         { currency: 'PKR', amount: 36000 },
       ])
     );
+
+    // The posting claim stays when its ledger row is edited or deleted, so only the
+    // amount still in the ledger may come off the run-rate.
+    const [{ id: postedId }] = (await ownerSql(
+      `SELECT id FROM transactions WHERE "organizationId" = $1 AND type = 'EXPENSE'`,
+      [orgId]
+    )) as Array<{ id: string }>;
+    await api.updateTransaction({ id: postedId!, amount: 20 });
+    const reduced = await api.getFinancialSummary();
+    expect(reduced.monthlyExpense).toEqual(
+      expect.arrayContaining([{ currency: 'USD', amount: 50 }])
+    );
+    expect(reduced.yearlyExpense).toEqual(
+      expect.arrayContaining([{ currency: 'USD', amount: 600 }])
+    );
+
+    await api.deleteTransaction({ id: postedId! });
+    const deleted = await api.getFinancialSummary();
+    expect(deleted.monthlyExpense).toEqual(
+      expect.arrayContaining([{ currency: 'USD', amount: 50 }])
+    );
+    expect(deleted.yearlyExpense).toEqual(
+      expect.arrayContaining([{ currency: 'USD', amount: 600 }])
+    );
   });
 
   // N9.4: budgets added USD and PKR spend into one figure.

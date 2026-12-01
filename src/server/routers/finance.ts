@@ -981,9 +981,7 @@ export const financeRouter = router({
     const now = new Date();
     const zone = workspaceTimezone(ctx.organization?.timezone);
     const startOfMonth = workspaceMonthRange(zone, now).from;
-    const today = workspaceToday(zone, now);
-    const january = today.slice(0, 4) + '-01-01';
-    const firstOfMonth = today.slice(0, 7) + '-01';
+    const january = workspaceToday(zone, now).slice(0, 4) + '-01-01';
     const startOfYear = workspaceDateRange(january, january, zone).from;
 
     // FIN-02: group every aggregate BY currency. Summing USD + PKR into one
@@ -991,6 +989,12 @@ export const financeRouter = router({
     // each figure is returned as a per-currency breakdown the UI renders apart.
     const txGroup = (where: Record<string, unknown>) =>
       ctx.db.transaction.groupBy({ by: ['currency'], _sum: { amount: true }, where });
+    const postedGroup = (date: { gte: Date; lte: Date }) =>
+      ctx.db.transaction.groupBy({
+        by: ['recurringExpenseId'],
+        _sum: { amount: true },
+        where: { type: 'EXPENSE', recurringExpenseId: { not: null }, date },
+      });
 
     const [
       monthlyIncomeG,
@@ -1000,6 +1004,8 @@ export const financeRouter = router({
       paidInvoicesG,
       outstandingInvoicesG,
       recurring,
+      postedMonthG,
+      postedYearG,
     ] = await Promise.all([
       // FIN-04: cap each "this period" window at `now` so future-dated rows can't
       // inflate it (the bounded P&L would otherwise disagree with these KPIs).
@@ -1025,23 +1031,27 @@ export const financeRouter = router({
           amount: true,
           currency: true,
           interval: true,
-          // Cycles already posted this year are EXPENSE transactions above.
-          postings: {
-            where: { dueDate: { gte: new Date(january), lte: new Date(today) } },
-            select: { dueDate: true },
-          },
         },
       }),
+      // Posted recurring cycles still in each window, per expense (N9.3).
+      postedGroup({ gte: startOfMonth, lte: now }),
+      postedGroup({ gte: startOfYear, lte: now }),
     ]);
 
     const monthlyIncome = fromCurrencyGroups(monthlyIncomeG, 'amount');
     const yearlyIncome = fromCurrencyGroups(yearlyIncomeG, 'amount');
 
     // FIN-05: fold each active subscription's monthly-equivalent run-rate
-    // (currency-aware) into the monthly/yearly expense. A cycle that has been
-    // posted is already an EXPENSE transaction in the groups above, so its amount
-    // is taken off the run-rate for that period instead of being counted twice
-    // (N9.3). The run-rate never goes below zero.
+    // (currency-aware) into the monthly/yearly expense. A posted cycle is already
+    // an EXPENSE transaction in the groups above, so the amount of that expense's
+    // postings still in the ledger for the period comes off its run-rate instead
+    // of being counted twice (N9.3). An edited or deleted posting takes off only
+    // what remains. The run-rate never goes below zero.
+    const postedIn = (
+      groups: Array<{ recurringExpenseId: string | null; _sum: { amount: unknown } }>
+    ) => new Map(groups.map((g) => [g.recurringExpenseId, Number(g._sum.amount ?? 0)]));
+    const postedThisMonth = postedIn(postedMonthG ?? []);
+    const postedThisYear = postedIn(postedYearG ?? []);
     const recurringMonthlyMap = new Map<string, number>();
     const recurringYearlyMap = new Map<string, number>();
     const add = (map: Map<string, number>, currency: string, amount: number) =>
@@ -1055,15 +1065,15 @@ export const financeRouter = router({
       }
       const factor = RECURRING_MONTHLY_FACTOR[interval.data]!;
       const amount = Number(e.amount);
-      const posted = e.postings ?? [];
-      const postedThisMonth = posted.filter(
-        (p) => p.dueDate.toISOString().slice(0, 10) >= firstOfMonth
-      ).length;
-      add(recurringMonthlyMap, e.currency, Math.max(0, amount * factor - amount * postedThisMonth));
+      add(
+        recurringMonthlyMap,
+        e.currency,
+        Math.max(0, amount * factor - (postedThisMonth.get(e.id) ?? 0))
+      );
       add(
         recurringYearlyMap,
         e.currency,
-        Math.max(0, amount * factor * 12 - amount * posted.length)
+        Math.max(0, amount * factor * 12 - (postedThisYear.get(e.id) ?? 0))
       );
     }
     const cents = (map: Map<string, number>): CurrencyAmount[] =>

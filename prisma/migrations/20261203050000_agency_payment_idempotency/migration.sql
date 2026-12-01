@@ -8,4 +8,12 @@ ALTER TABLE "payments" ADD COLUMN IF NOT EXISTS "idempotencyKey" TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS "payments_organizationId_idempotencyKey_key"
     ON "payments" ("organizationId", "idempotencyKey");
 
+-- A posted recurring cycle names its expense, so the financial summary takes off
+-- the run-rate only the amount still in the ledger (an edited or deleted posting
+-- no longer hides the charge). Legacy rows stay NULL.
+ALTER TABLE "transactions" ADD COLUMN IF NOT EXISTS "recurringExpenseId" TEXT;
+
+CREATE INDEX IF NOT EXISTS "transactions_organizationId_recurringExpenseId_idx"
+    ON "transactions" ("organizationId", "recurringExpenseId");
+
 COMMIT;

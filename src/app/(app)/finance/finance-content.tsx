@@ -1432,7 +1432,7 @@ function AddPaymentForm({
         />
       </div>
       {amount !== '' && !wholeCents && (
-        <p className="mt-1.5 text-xs text-red-500">Enter the amount in whole cents.</p>
+        <p className="mt-1.5 text-xs text-destructive">Enter the amount in whole cents.</p>
       )}
       {overpay && (
         <p className="mt-1.5 text-xs text-red-500">

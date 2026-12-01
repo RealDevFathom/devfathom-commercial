@@ -54,6 +54,7 @@ export async function postDueRecurringExpenses(
           return {
             type: 'EXPENSE',
             organizationId,
+            recurringExpenseId: exp.id,
             amount: exp.amount,
             currency: exp.currency,
             category: exp.category,

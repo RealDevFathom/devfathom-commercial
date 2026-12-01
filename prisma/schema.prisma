@@ -4810,6 +4810,9 @@ model Transaction {
   // DEV-166: set on the INCOME entry an invoice payment posts; removing the
   // payment removes its revenue entry with it.
   paymentId      String?          @unique
+  // The recurring expense whose cycle posted this row, so the summary takes off
+  // the run-rate only what is still in the ledger.
+  recurringExpenseId String?
   date           DateTime
   createdAt      DateTime         @default(now())
   updatedAt      DateTime         @updatedAt
@@ -4822,6 +4825,7 @@ model Transaction {
   @@index([date])
   @@index([type])
   @@index([organizationId])
+  @@index([organizationId, recurringExpenseId])
   @@map("transactions")
 }
 
