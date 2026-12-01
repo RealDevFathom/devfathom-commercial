@@ -621,7 +621,7 @@ export default async function PharmacyFinancePage({
                 currency. Other currencies always need administrator approval.
               </p>
               <label className="text-sm">
-                Petty-cash allowance per expense or petty-cash entry
+                Daily petty-cash allowance per recorder at each branch
                 <Input
                   type="number"
                   name="allowance"

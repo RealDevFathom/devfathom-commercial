@@ -1,5 +1,5 @@
 import type { PharmacyBookkeepingKind } from '@/generated/prisma/client';
-import { outflowPolicy, withinPettyCashAllowance, type OutflowAmount } from './outflow-policy';
+import { outflowPolicy, type OutflowAmount } from './outflow-policy';
 import { can, subjectFromSession } from '@/lib/abac';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import type { BookkeepingScope } from '../bookkeeping';
@@ -22,11 +22,7 @@ export async function authorizeSupplierPayment(
   const payingOwn = payment.recordedBy === scope.actorId;
   const aboveLimit = business.aboveLimit;
   const foreignCurrency = payment.currency !== business.currency.trim().toUpperCase();
-  const allowance = withinPettyCashAllowance(
-    payment.kind,
-    payment.amountMinor,
-    business.pettyCashAllowanceMinor
-  );
+  const allowance = business.withinAllowance;
   if ((!payingOwn || allowance) && !aboveLimit && !foreignCurrency) return posting;
   const actor = await db.user.findFirst({
     where: { id: scope.actorId, organizationId: scope.organizationId, status: 'ACTIVE' },

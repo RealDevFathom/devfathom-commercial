@@ -1404,7 +1404,7 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
           ...(kind === 'CHEQUE' ? { chequeNumber: '44' } : {}),
         });
       expect((await post('EXPENSE', 49, 'petty-below')).status).toBe('POSTED');
-      expect((await post('PETTY_CASH', 50, 'petty-at')).status).toBe('POSTED');
+      expect((await post('PETTY_CASH', 1, 'petty-at')).status).toBe('POSTED');
       expect((await post('EXPENSE', 51, 'petty-over')).status).toBe('PENDING');
       expect((await post('EXPENSE', 2, 'petty-total')).status).toBe('PENDING');
       expect((await post('EXPENSE', 1, 'petty-fx', 'USD')).status).toBe('PENDING');
@@ -1424,6 +1424,46 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
       ).toMatchObject({
         metadata: { previousPettyCashAllowanceMinor: 0, pettyCashAllowanceMinor: 50 },
       });
+    });
+
+    it('shares one daily allowance across concurrent expense kinds for the same recorder and branch', async () => {
+      const branch = employeeJobBranch;
+      await api(owner).setSupplierPaymentLimit({
+        branchId: branch,
+        limitMinor: null,
+        pettyCashAllowanceMinor: 100,
+      });
+      const post = (who: Candidate, kind: 'EXPENSE' | 'PETTY_CASH', label: string) =>
+        api(who).post({
+          branchId: branch,
+          kind,
+          amountMinor: 60,
+          occurredAt: new Date(),
+          counterpartyName: id(label),
+          reference: id(label),
+          idempotencyKey: id(label),
+        });
+      const entries = await Promise.all([
+        post(employeeJobMaker, 'EXPENSE', 'parallel-cash-1'),
+        post(employeeJobMaker, 'PETTY_CASH', 'parallel-cash-2'),
+      ]);
+      expect(entries.map((t) => t.status).sort()).toEqual(['PENDING', 'POSTED']);
+      const pending = entries.find((t) => t.status === 'PENDING')!;
+      await expect(
+        api(employeeJobMaker).postSupplierPaymentDraft({ branchId: branch, draftId: pending.id })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Someone else must post a payment you recorded.',
+      });
+      expect(
+        (
+          await api(employeeJobPayer).postSupplierPaymentDraft({
+            branchId: branch,
+            draftId: pending.id,
+          })
+        ).status
+      ).toBe('POSTED');
+      expect((await post(employeeJobPayer, 'EXPENSE', 'parallel-cash-3')).status).toBe('POSTED');
     });
 
     it('permits the maker or administrator to cancel a pending draft exactly once', async () => {

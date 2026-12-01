@@ -38,18 +38,12 @@ export type OutflowPosting = { postedAt: Date; supplierId: string | null };
 
 export type OutflowAmount = {
   amountMinor: number;
+  kind: PharmacyBookkeepingKind;
+  recordedBy: string;
   currency: string;
   counterpartyName: string | null;
   outflowSupplierId: string | null;
 };
-
-export function withinPettyCashAllowance(
-  kind: PharmacyBookkeepingKind,
-  amountMinor: number,
-  allowanceMinor: number
-) {
-  return (kind === 'EXPENSE' || kind === 'PETTY_CASH') && amountMinor <= allowanceMinor;
-}
 
 export async function outflowPolicy(db: ScopedDb, scope: BookkeepingScope, payment: OutflowAmount) {
   const [business] = await db.$queryRaw<
@@ -67,7 +61,13 @@ export async function outflowPolicy(db: ScopedDb, scope: BookkeepingScope, payme
       code: 'FORBIDDEN',
       message: 'Business payment settings are unavailable.',
     });
-  if (business.limitMinor === null) return { ...business, aboveLimit: false, postedAt: new Date() };
+  const checkAllowance =
+    scope.actorId === payment.recordedBy &&
+    (payment.kind === 'EXPENSE' || payment.kind === 'PETTY_CASH') &&
+    payment.amountMinor <= business.pettyCashAllowanceMinor &&
+    payment.currency === business.currency.trim().toUpperCase();
+  if (business.limitMinor === null && !checkAllowance)
+    return { ...business, withinAllowance: false, aboveLimit: false, postedAt: new Date() };
   // Both AP and direct postings hold their branch ledger lock before this cross-branch policy lock.
   await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'pharmacy-outflows:' + scope.organizationId}, 0))::text`;
   const branches = await db.pharmacyBranch.findMany({
@@ -85,6 +85,23 @@ export async function outflowPolicy(db: ScopedDb, scope: BookkeepingScope, payme
     { timeZone: business.timezone, dayEnds }
   );
   if (!windows.length) throw new TRPCError({ code: 'NOT_FOUND' });
+  let withinAllowance = false;
+  if (checkAllowance) {
+    const window = windows.find((w) => w.branchIds.includes(scope.branchId));
+    if (!window) throw new TRPCError({ code: 'NOT_FOUND' });
+    const [priorOwn] = await db.$queryRaw<
+      { total: bigint }[]
+    >`SELECT COALESCE(SUM(t."amountMinor"),0) AS total
+      FROM pharmacy_bookkeeping_transactions t JOIN finance_journal_entries j ON j.id=t."journalEntryId" AND j."organizationId"=t."organizationId" AND j."branchId"=t."branchId"
+      WHERE t."organizationId"=${scope.organizationId} AND t."branchId"=${scope.branchId}
+      AND t."createdByUserId"=${scope.actorId} AND j."actorId"=t."createdByUserId"
+      AND t.kind IN ('EXPENSE','PETTY_CASH') AND t.currency::text=${payment.currency}
+      AND t."postedAt">=${window.from} AND t."postedAt"<${window.to}`;
+    withinAllowance =
+      priorOwn.total + BigInt(payment.amountMinor) <= BigInt(business.pettyCashAllowanceMinor);
+  }
+  if (business.limitMinor === null)
+    return { ...business, withinAllowance, aboveLimit: false, postedAt };
   const [prior] = await db.$queryRaw<
     { total: bigint }[]
   >`SELECT COALESCE(SUM("amountMinor"),0) AS total
@@ -104,6 +121,7 @@ export async function outflowPolicy(db: ScopedDb, scope: BookkeepingScope, payme
     }`;
   return {
     ...business,
+    withinAllowance,
     postedAt,
     aboveLimit: prior.total + BigInt(payment.amountMinor) > BigInt(business.limitMinor),
   };

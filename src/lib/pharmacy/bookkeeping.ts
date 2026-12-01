@@ -1,7 +1,6 @@
 import {
   outflowPolicy,
   type OutflowPosting,
-  withinPettyCashAllowance,
   identifyOutflowSupplier,
   isPaymentOutflow,
   outflowKinds,
@@ -253,9 +252,12 @@ export async function postBookkeepingTransaction(
   });
   if (options.saveOutflowDraft) {
     if (input.kind !== 'EXPENSE' && input.kind !== 'PETTY_CASH') return transaction;
-    const policy = await outflowPolicy(db, scope, transaction);
+    const policy = await outflowPolicy(db, scope, {
+      ...transaction,
+      recordedBy: transaction.createdByUserId,
+    });
     if (
-      !withinPettyCashAllowance(input.kind, input.amountMinor, policy.pettyCashAllowanceMinor) ||
+      !policy.withinAllowance ||
       policy.aboveLimit ||
       transaction.currency !== policy.currency.trim().toUpperCase()
     )
