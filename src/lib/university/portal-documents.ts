@@ -5,6 +5,8 @@ import type { UniversityContext } from './office-types';
 import { PortalError, portalHash } from './portal';
 
 export const PART_BYTES = 256 * 1024;
+const DAILY_UPLOADS = 4;
+const DAILY_BYTES = 10 * 1024 * 1024;
 const MAX_BYTES = 5 * 1024 * 1024;
 type DocumentRow = {
   id: string;
@@ -36,10 +38,18 @@ export async function beginDocument(ctx: UniversityContext, input: unknown) {
   >`SELECT * FROM university_documents WHERE organization_id=${org} AND person_id=${person} AND file_hash=${doc.hash} AND label=${doc.label}`;
   if (!row) {
     const [count] = await db.$queryRaw<
-      { n: number }[]
-    >`SELECT count(*)::int AS n FROM university_documents WHERE organization_id=${org} AND person_id=${person}`;
+      { n: number; dailyCount: number; dailyBytes: number }[]
+    >`SELECT count(*)::int AS n,
+      count(*) FILTER (WHERE created_at > now() - interval '24 hours')::int AS "dailyCount",
+      coalesce(sum(byte_size) FILTER (WHERE created_at > now() - interval '24 hours'), 0)::int AS "dailyBytes"
+      FROM university_documents WHERE organization_id=${org} AND person_id=${person}`;
     if (count.n >= 20)
       throw new PortalError(409, 'Your document allowance is full. Contact admissions.');
+    if (count.dailyCount >= DAILY_UPLOADS || count.dailyBytes + doc.size > DAILY_BYTES)
+      throw new PortalError(
+        429,
+        'You have reached your upload limit for the past 24 hours. Try again later.'
+      );
     [row] = await db.$queryRaw<
       DocumentRow[]
     >`INSERT INTO university_documents(organization_id,person_id,label,filename,mime,byte_size,file_hash) VALUES(${org},${person},${doc.label},${doc.filename},${doc.mime},${doc.size},${doc.hash}) RETURNING *`;

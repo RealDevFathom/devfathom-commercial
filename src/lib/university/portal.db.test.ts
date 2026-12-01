@@ -48,6 +48,7 @@ import {
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const schema = 'university_portal_' + randomUUID().replaceAll('-', '');
 let pool: Pool;
+let setup: Pool;
 function database(c: PoolClient): ScopedDb {
   async function query(parts: TemplateStringsArray, values: unknown[]) {
     const query = parts.reduce((sql, chunk, index) => sql + (index ? '$' + index : '') + chunk, '');
@@ -82,7 +83,16 @@ function context(db: ScopedDb, userId: string): UniversityContext {
 run('learner account and private documents on PostgreSQL', () => {
   beforeAll(async () => {
     pool = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
-    const c = await pool.connect();
+    setup = new Pool({
+      connectionString: process.env.TEST_MIGRATION_DATABASE_URL ?? process.env.TEST_DATABASE_URL,
+    });
+    const {
+      rows: [runtime],
+    } = await pool.query(
+      'SELECT quote_ident(current_user) AS role, rolsuper, rolbypassrls FROM pg_roles WHERE rolname=current_user'
+    );
+    expect(runtime.rolsuper || runtime.rolbypassrls).toBe(false);
+    const c = await setup.connect();
     try {
       await c.query('CREATE SCHEMA ' + schema);
       await c.query('SET search_path TO ' + schema);
@@ -99,6 +109,13 @@ run('learner account and private documents on PostgreSQL', () => {
         )
       );
       await c.query("INSERT INTO organizations VALUES('university'),('other')");
+      await c.query('GRANT USAGE ON SCHEMA ' + schema + ' TO ' + runtime.role);
+      await c.query(
+        'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ' +
+          schema +
+          ' TO ' +
+          runtime.role
+      );
     } finally {
       c.release();
     }
@@ -108,9 +125,10 @@ run('learner account and private documents on PostgreSQL', () => {
   });
   afterAll(async () => {
     vi.unstubAllEnvs();
-    if (pool) {
-      await pool.query('DROP SCHEMA IF EXISTS ' + schema + ' CASCADE');
-      await pool.end();
+    await pool?.end();
+    if (setup) {
+      await setup.query('DROP SCHEMA IF EXISTS ' + schema + ' CASCADE');
+      await setup.end();
     }
   });
   it('verifies a single-use code, bounds wrong attempts and derives the person from the tenant session', async () => {
@@ -215,6 +233,44 @@ run('learner account and private documents on PostgreSQL', () => {
         >`SELECT kind FROM university_identity_reviews WHERE person_id=${person} ORDER BY occurred_at`
     );
     expect(rows.map((r) => r.kind)).toEqual(['OPENED', 'OPENED', 'VERIFIED']);
+  });
+  it('bounds new upload bytes and count per applicant over 24 hours, including concurrent reservations', async () => {
+    const createPerson = (name: string) =>
+      transaction(
+        'university',
+        async (db) =>
+          (
+            await db.$queryRaw<
+              { id: string }[]
+            >`INSERT INTO university_people(organization_id,email) VALUES('university',${name + '@example.test'}) RETURNING id`
+          )[0].id
+      );
+    const one = await createPerson('byte-allowance');
+    const two = await createPerson('count-allowance');
+    const reserve = (person: string, index: number, size: number) =>
+      transaction('university', (db) =>
+        beginDocument(context(db, person), {
+          label: 'Qualification',
+          filename: 'proof.pdf',
+          mime: 'application/pdf',
+          size,
+          hash: portalHash(String(index)),
+        })
+      );
+    const large = 5 * 1024 * 1024;
+    const first = await reserve(one, 1, large);
+    const concurrent = await Promise.allSettled([reserve(one, 2, large), reserve(one, 3, large)]);
+    expect(concurrent.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    await expect(reserve(one, 4, 1)).rejects.toMatchObject({ status: 429 });
+    expect((await reserve(one, 1, large)).id).toBe(first.id);
+    for (let i = 0; i < 4; i++) await reserve(two, i, 1);
+    await expect(reserve(two, 4, 1)).rejects.toMatchObject({ status: 429 });
+    await transaction(
+      'university',
+      (db) =>
+        db.$executeRaw`UPDATE university_documents SET created_at=now()-interval '25 hours' WHERE person_id=${two}`
+    );
+    await expect(reserve(two, 4, 1)).resolves.toHaveProperty('id');
   });
   it('resumes an interrupted encrypted upload and refuses access by another learner', async () => {
     const [p] = await transaction(
