@@ -13,7 +13,7 @@ it('keeps the FIFO command documentation on the command model', () => {
 
 it('installs receipt history without scanning or rewriting pre-feature commands', () => {
   const sql = readFileSync(
-    'prisma/migrations/20261126090601_offline_receipt_reviews/migration.sql',
+    'prisma/migrations/20261202060000_offline_receipt_reviews/migration.sql',
     'utf8'
   );
   expect(sql).not.toMatch(/\bpharmacy_offline_commands\b|app\.is_platform_admin/);
