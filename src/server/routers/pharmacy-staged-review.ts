@@ -15,7 +15,10 @@ import {
   persistProfile,
   recordSource,
 } from '@/lib/pharmacy/migration/workbench';
-import { applyLegacyControlledClass } from '@/lib/pharmacy/migration/legacy-controlled';
+import {
+  applyLegacyControlledClass,
+  lockStagedMedicineCreation,
+} from '@/lib/pharmacy/migration/legacy-controlled';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { adminProcedure, router, type TRPCContext } from '../trpc';
@@ -149,7 +152,9 @@ export const pharmacyStagedReviewRouter = router({
         });
         if (previous) {
           // DEV-854 still applies on a replay: a medicine created since the first stage
-          // must not escape the NARCOTICS rule. The flag only ever tightens.
+          // must not escape the NARCOTICS rule. The flag only ever tightens. R32.4: under the
+          // staged-creation lock, so a creation step running now cannot miss this file.
+          await lockStagedMedicineCreation(tx, org);
           const replayLegacy = await applyLegacyControlledClass(tx, org, result.rows);
           return {
             sourceId: source.id,
@@ -176,6 +181,9 @@ export const pharmacyStagedReviewRouter = router({
           result,
         });
         // DEV-854: a NARCOTICS-class row is imported as controlled, with no review hold.
+        // R32.4: taken after the rows are written and held to commit, the staged-creation lock
+        // makes a creation step running now and this file each see the other's work.
+        await lockStagedMedicineCreation(tx, org);
         const legacy = await applyLegacyControlledClass(tx, org, result.rows);
         return {
           sourceId: source.id,

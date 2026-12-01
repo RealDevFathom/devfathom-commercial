@@ -177,6 +177,13 @@ suite('DEV-925 legacy NARCOTICS class on PostgreSQL', () => {
          VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'medicine', $7)`,
         [id(`row_${index}`), orgA, batch, `row:${index + 1}`, index + 1, rawPayload, productName]
       );
+    // Named by no catalogue medicine until the chunk case creates one (R32.5: one name, one).
+    await owner.query(
+      `INSERT INTO pharmacy_migration_rows
+        (id, "organizationId", "batchId", "sourceKey", "rowNumber", "rawPayload", "targetModelKey", "productName")
+       VALUES ($1, $2, $3, 'row:anxiolytic', 9, $4::jsonb, 'medicine', 'Synthetic Anxiolytic 1mg')`,
+      [id('row_anxiolytic'), orgA, batch, { Name: 'x', classname: 'NARCOTICS' }]
+    );
   });
 
   afterAll(async () => {
@@ -305,8 +312,9 @@ suite('DEV-925 legacy NARCOTICS class on PostgreSQL', () => {
     const result = await tenant(orgA, async (tx) => {
       const make = (productName: string) =>
         tx.medicine.create({ data: { productName, productFamily: 'PHARMACEUTICAL' } });
-      // Re-spaced and re-cased: the same name key as the staged NARCOTICS row.
-      const fresh = await make(' synthetic  tranquilliser 2MG');
+      // Re-spaced and re-cased: the same name key as the staged NARCOTICS row. A name the
+      // catalogue already carries would name two medicines, and so neither (R32.5).
+      const fresh = await make(' synthetic  anxiolytic 1MG');
       const plain = await make('Synthetic Antacid');
       const corrected = await tx.medicine.findFirstOrThrow({ where: { id: medicine.opioid } });
       const ids = await applyLegacyControlledToMedicines(tx, orgA, [

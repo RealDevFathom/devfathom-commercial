@@ -550,7 +550,12 @@ describe('DEV-851 legacy catalogue staging', () => {
       rowCount: 18_933,
       replayed: true,
     });
-    expect(db.$executeRaw).toHaveBeenCalledOnce();
+    // The stage lock, then (R32.4) the staged-creation lock before the NARCOTICS rule runs.
+    expect(db.$executeRaw).toHaveBeenCalledTimes(2);
+    expect(db.$executeRaw.mock.calls.map((call: unknown[]) => call[1])).toEqual([
+      expect.stringMatching(/^pharmacy-migration-stage:org_a:/),
+      'pharmacy-staged-medicine-create:org_a',
+    ]);
     expect(db.pharmacyMigrationBatch.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {

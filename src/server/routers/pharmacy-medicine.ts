@@ -68,6 +68,7 @@ import { ACTIVE_STATUSES, can, subjectFromSession, type Action } from '@/lib/aba
 import {
   applyLegacyControlledToMedicine,
   hasControlledCorrection,
+  resolvesToLegacyControlledRow,
 } from '@/lib/pharmacy/migration/legacy-controlled';
 import {
   createStagedMedicinesChunk,
@@ -1224,6 +1225,17 @@ export const pharmacyMedicineRouter = router({
               ctx.entitlements.organizationId,
               medicine.id
             ));
+          // R15.10: an import never lowers a controlled flag a staged NARCOTICS row resolves to.
+          const keptControlled =
+            source.sourceType === 'IMPORT' &&
+            medicine.controlled &&
+            proposedBoolean(values.controlled) === false &&
+            (await resolvesToLegacyControlledRow(
+              tx as typeof ctx.db,
+              ctx.entitlements.organizationId,
+              medicine.id
+            ));
+          if (keptControlled) notApplied.add('controlled');
           medicine = await tx.medicine.update({
             where: { id: medicine.id },
             data: {
@@ -1233,7 +1245,8 @@ export const pharmacyMedicineRouter = router({
               drapRegistrationNumber: values.drapRegistrationNumber,
               rx: proposedBoolean(values.rx),
               restricted: proposedBoolean(values.restricted),
-              controlled: keptCorrection ? undefined : proposedBoolean(values.controlled),
+              controlled:
+                keptCorrection || keptControlled ? undefined : proposedBoolean(values.controlled),
             },
           });
         }

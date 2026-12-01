@@ -21,6 +21,76 @@ const normalizedText = (column: Prisma.Sql) =>
 const nameKey = (column: Prisma.Sql) => Prisma.sql`lower(${normalizedText(column)})`;
 
 /**
+ * The organization-wide lock of staged medicine creation. Staging a file takes it too, so a file
+ * staged while an approved creation step runs sees the medicines that step creates, and the step
+ * sees the file's rows: neither can miss the other's NARCOTICS row (R32.4).
+ */
+export function lockStagedMedicineCreation(
+  db: Pick<ScopedDb, '$executeRaw'>,
+  organizationId: string
+) {
+  return db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`pharmacy-staged-medicine-create:${organizationId}`}, 0))`;
+}
+
+/** True when the staged row `alias` is in the legacy NARCOTICS class (any class header). */
+const narcoticsRow = (alias: string) => Prisma.sql`EXISTS (
+  SELECT 1
+    FROM jsonb_each_text(
+      CASE WHEN jsonb_typeof(${Prisma.raw(alias)}."rawPayload") = 'object'
+           THEN ${Prisma.raw(alias)}."rawPayload" ELSE '{}'::jsonb END
+    ) AS cell(header, value)
+   WHERE regexp_replace(lower(cell.header), '[^a-z0-9]', '', 'g') IN ('classname', 'class')
+     AND upper(${normalizedText(Prisma.sql`cell.value`)}) = ${LEGACY_CONTROLLED_CLASS})`;
+
+/** True when exactly one medicine of the organization carries this product-name key. */
+const onlyMedicineNamed = (organizationId: string, key: Prisma.Sql) => Prisma.sql`(
+  SELECT count(*) FROM "pharmacy_medicines" o
+   WHERE o."organizationId" = ${organizationId}
+     AND ${nameKey(Prisma.sql`o."productName"`)} = ${key}) = 1`;
+
+/**
+ * R32.5: the medicines among `medicineIds` that a staged NARCOTICS row resolves to. A row
+ * resolves to the medicine its staged link records (created from it, or matched to it by old
+ * code or pack), whatever its name. A row with no medicine linked yet resolves by product name
+ * only when that name names exactly one medicine: two products of one name (two strengths, say)
+ * are told apart by the link, never guessed.
+ */
+const resolvedMedicineIds = (organizationId: string, medicineIds: Prisma.Sql) => Prisma.sql`
+  WITH asked AS (
+    SELECT m."id", ${nameKey(Prisma.sql`m."productName"`)} AS "key"
+      FROM "pharmacy_medicines" m
+     WHERE m."organizationId" = ${organizationId} AND m."id" = ANY(${medicineIds})
+  ), narcotics AS (
+    SELECT r."id", ${nameKey(Prisma.sql`r."productName"`)} AS "key"
+      FROM "pharmacy_migration_rows" r
+     WHERE r."organizationId" = ${organizationId}
+       AND (
+         r."id" IN (
+           SELECT l."rowId" FROM "pharmacy_staged_medicine_links" l
+            WHERE l."organizationId" = ${organizationId} AND l."medicineId" = ANY(${medicineIds})
+         )
+         OR ${nameKey(Prisma.sql`r."productName"`)} IN (SELECT asked."key" FROM asked)
+       )
+       AND ${narcoticsRow('r')}
+  )
+  SELECT l."medicineId" AS "id"
+    FROM "pharmacy_staged_medicine_links" l
+    JOIN narcotics n ON n."id" = l."rowId"
+   WHERE l."organizationId" = ${organizationId}
+     AND l."medicineId" = ANY(${medicineIds})
+  UNION
+  SELECT asked."id"
+    FROM asked
+    JOIN narcotics n ON n."key" = asked."key"
+   WHERE NOT EXISTS (
+           SELECT 1 FROM "pharmacy_staged_medicine_links" l
+            WHERE l."organizationId" = ${organizationId}
+              AND l."rowId" = n."id"
+              AND l."medicineId" IS NOT NULL
+         )
+     AND ${onlyMedicineNamed(organizationId, Prisma.sql`asked."key"`)}`;
+
+/**
  * DEV-925: true when a person's latest approved catalogue edit of this medicine's controlled
  * flag set it to "not controlled". Approved catalogue edits are retained and immutable, so the
  * correction is remembered and the legacy NARCOTICS class never sets the flag back. Only an
@@ -53,8 +123,10 @@ const correctedNotControlled = (organizationId: string, medicineId: Prisma.Sql) 
 
 /**
  * DEV-854: applies the legacy NARCOTICS class to catalogue medicines that already exist when a
- * file is staged. Every medicine whose product name matches a NARCOTICS-class row becomes
- * controlled at once, with no review hold. The flag only ever tightens: rows outside the class
+ * file is staged. The medicine a NARCOTICS-class row names becomes controlled at once, with no
+ * review hold. A file's rows are not linked to medicines yet, so a row names a medicine only when
+ * its product name names exactly one medicine of the organization (R32.5): two products of one
+ * name are flagged when the creation step links the row to one of them, never both by name. The flag only ever tightens: rows outside the class
  * never set or clear anything, and a wrong flag is corrected through the catalogue edit path.
  * A medicine a person has corrected to "not controlled" is left alone (DEV-925); the rows that
  * name it are counted in `skippedCorrectedRows`.
@@ -91,6 +163,7 @@ export async function applyLegacyControlledClass(
        WHERE m."organizationId" = ${organizationId}
          AND m."controlled" = false
          AND ${nameKey(Prisma.sql`m."productName"`)} = ANY(${keys}::text[])
+         AND ${onlyMedicineNamed(organizationId, nameKey(Prisma.sql`m."productName"`))}
     ), flagged AS (
       UPDATE "pharmacy_medicines" p
          SET "controlled" = true, "updatedAt" = CURRENT_TIMESTAMP
@@ -136,7 +209,9 @@ export async function hasControlledCorrection(
 
 /**
  * True when this organization has staged a NARCOTICS-class legacy row with this product name.
- * With `medicineId`, also false when a person has corrected that medicine to "not controlled".
+ * With `medicineId` (the medicine of that name), true only when such a row resolves to that
+ * medicine (R32.5: its staged link, or a name no other medicine carries), and false when a person
+ * has corrected that medicine to "not controlled".
  */
 export async function hasStagedLegacyControlledRow(
   db: Db,
@@ -146,6 +221,29 @@ export async function hasStagedLegacyControlledRow(
 ): Promise<boolean> {
   const key = legacyProductNameKey(productName);
   if (!key) return false;
+  // R32.5: with a medicine, the row must resolve to it: linked to it (by any name), or not
+  // linked yet and naming it by a product name no other medicine carries.
+  const linkedTo = (id: string) => Prisma.sql`EXISTS (
+    SELECT 1 FROM "pharmacy_staged_medicine_links" l
+     WHERE l."organizationId" = ${organizationId} AND l."rowId" = r."id" AND l."medicineId" = ${id})`;
+  const resolvesTo = medicineId
+    ? Prisma.sql`OR ${linkedTo(medicineId)})
+        AND (${linkedTo(medicineId)} OR (
+          NOT EXISTS (
+            SELECT 1 FROM "pharmacy_staged_medicine_links" l
+             WHERE l."organizationId" = ${organizationId}
+               AND l."rowId" = r."id"
+               AND l."medicineId" IS NOT NULL
+          )
+          AND EXISTS (
+            SELECT 1 FROM "pharmacy_medicines" m
+             WHERE m."organizationId" = ${organizationId}
+               AND m."id" = ${medicineId}
+               AND ${nameKey(Prisma.sql`m."productName"`)} = ${key}
+          )
+          AND ${onlyMedicineNamed(organizationId, Prisma.sql`${key}`)}
+        ))`
+    : Prisma.sql`)`;
   const found = await db.$queryRaw<{ found: boolean }[]>`
     SELECT EXISTS (
       SELECT 1
@@ -154,7 +252,7 @@ export async function hasStagedLegacyControlledRow(
           CASE WHEN jsonb_typeof(r."rawPayload") = 'object' THEN r."rawPayload" ELSE '{}'::jsonb END
         ) AS cell(header, value)
        WHERE r."organizationId" = ${organizationId}
-         AND ${nameKey(Prisma.sql`r."productName"`)} = ${key}
+         AND (${nameKey(Prisma.sql`r."productName"`)} = ${key} ${resolvesTo}
          AND regexp_replace(lower(cell.header), '[^a-z0-9]', '', 'g') IN ('classname', 'class')
          AND upper(${normalizedText(Prisma.sql`cell.value`)}) = ${LEGACY_CONTROLLED_CLASS}
     ) ${
@@ -166,10 +264,26 @@ export async function hasStagedLegacyControlledRow(
 }
 
 /**
+ * R15.10: true when a staged NARCOTICS-class row resolves to this medicine (its staged link, or a
+ * product name no other medicine carries). An import checks it before writing "not controlled":
+ * a controlled flag the legacy class set is never lowered by an import.
+ */
+export async function resolvesToLegacyControlledRow(
+  db: Db,
+  organizationId: string,
+  medicineId: string
+): Promise<boolean> {
+  const rows = await db.$queryRaw<{ found: boolean }[]>`
+    SELECT EXISTS (${resolvedMedicineIds(organizationId, Prisma.sql`ARRAY[${medicineId}]::text[]`)}) AS "found"`;
+  return Boolean(rows[0]?.found);
+}
+
+/**
  * DEV-912: the rule of `applyLegacyControlledToMedicine` for many medicines in one statement, so
  * a bulk import reads the organization's staged rows once per chunk instead of once per medicine.
- * A medicine becomes controlled when a NARCOTICS-class row with its product name has been staged
- * in this organization. It never clears the flag and leaves alone a medicine a person has
+ * A medicine becomes controlled when a staged NARCOTICS-class row of this organization resolves
+ * to it: the row is linked to it, or is not linked yet and names it by a product name no other
+ * medicine carries (R32.5). It never clears the flag and leaves alone a medicine a person has
  * corrected to "not controlled" (DEV-925; a brand-new medicine has no such correction, a matched
  * one may). Returns the ids it set, sorted.
  */
@@ -178,36 +292,21 @@ export async function applyLegacyControlledToMedicines(
   organizationId: string,
   medicines: readonly { id: string; productName?: string | null; controlled?: boolean | null }[]
 ): Promise<string[]> {
-  const candidates = medicines.flatMap((medicine) => {
-    const key =
-      medicine.controlled || !medicine.productName
-        ? ''
-        : legacyProductNameKey(medicine.productName);
-    return key ? [{ id: medicine.id, key }] : [];
-  });
-  if (!candidates.length) return [];
-  const keys = [...new Set(candidates.map((candidate) => candidate.key))];
+  // R32.5: the medicine a NARCOTICS row resolves to (its staged link, or a product name no other
+  // medicine carries), never every medicine of that name.
+  const ids = [
+    ...new Set(
+      medicines.flatMap((medicine) =>
+        medicine.controlled || !medicine.productName ? [] : [medicine.id]
+      )
+    ),
+  ];
+  if (!ids.length) return [];
   const flagged = await db.$queryRaw<{ id: string }[]>`
-    WITH wanted AS (
-      SELECT * FROM unnest(${candidates.map((c) => c.id)}::text[], ${candidates.map((c) => c.key)}::text[])
-        AS w("id", "key")
-    ), classed AS (
-      SELECT DISTINCT ${nameKey(Prisma.sql`r."productName"`)} AS "key"
-        FROM "pharmacy_migration_rows" r
-        CROSS JOIN LATERAL jsonb_each_text(
-          CASE WHEN jsonb_typeof(r."rawPayload") = 'object' THEN r."rawPayload" ELSE '{}'::jsonb END
-        ) AS cell(header, value)
-       WHERE r."organizationId" = ${organizationId}
-         AND ${nameKey(Prisma.sql`r."productName"`)} = ANY(${keys}::text[])
-         AND regexp_replace(lower(cell.header), '[^a-z0-9]', '', 'g') IN ('classname', 'class')
-         AND upper(${normalizedText(Prisma.sql`cell.value`)}) = ${LEGACY_CONTROLLED_CLASS}
-    )
     UPDATE "pharmacy_medicines" p
        SET "controlled" = true, "updatedAt" = CURRENT_TIMESTAMP
-      FROM wanted
-      JOIN classed ON classed."key" = wanted."key"
      WHERE p."organizationId" = ${organizationId}
-       AND p."id" = wanted."id"
+       AND p."id" IN (${resolvedMedicineIds(organizationId, Prisma.sql`${ids}::text[]`)})
        AND p."controlled" = false
        AND NOT ${correctedNotControlled(organizationId, Prisma.sql`p."id"`)}
     RETURNING p."id"`;
@@ -217,8 +316,8 @@ export async function applyLegacyControlledToMedicines(
 /**
  * DEV-854: the shared rule for a medicine created or matched by any import AFTER its legacy file
  * was staged (the manual reference import today, a "create products from staged rows" step later).
- * Call it in the same transaction, right after the medicine is created or updated. When a
- * NARCOTICS-class legacy row with the same product name has been staged, the medicine becomes
+ * Call it in the same transaction, right after the medicine is created or updated. When a staged
+ * NARCOTICS-class legacy row resolves to the medicine (`hasStagedLegacyControlledRow`), it becomes
  * controlled at once, with no review hold. It never clears the flag, and it leaves alone a
  * medicine a person has corrected to "not controlled" (DEV-925). Returns whether it set it.
  */
