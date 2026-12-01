@@ -4,7 +4,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { db } from '@/lib/db';
 import { writePatientConsent } from '@/lib/pharmacy/consent-writer';
-import { withTenantDb } from '@/lib/tenancy/scoped-db';
+import { withPlatformDb, withTenantDb } from '@/lib/tenancy/scoped-db';
+import { assertRlsEnforcingRole } from '@/lib/testing/rls-role-guard';
 
 import { handleInboundSmsMessage } from './inbound';
 import { SMS_REPLIES } from './messages';
@@ -61,10 +62,7 @@ async function fixture(phones: Array<{ phone: string; active?: boolean }> = []) 
 describeDatabase('SMS consent and replay claims under PostgreSQL RLS', () => {
   beforeAll(async () => {
     vi.stubEnv('DATABASE_URL', url);
-    const roles = await db.$queryRaw<Array<{ rolsuper: boolean; rolbypassrls: boolean }>>`
-      SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user
-    `;
-    expect(roles).toEqual([{ rolsuper: false, rolbypassrls: false }]);
+    await assertRlsEnforcingRole(withPlatformDb);
   });
 
   afterAll(async () => {

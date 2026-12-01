@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { db } from '@/lib/db';
-import { withTenantDb } from '@/lib/tenancy/scoped-db';
+import { withPlatformDb, withTenantDb } from '@/lib/tenancy/scoped-db';
+import { assertRlsEnforcingRole } from '@/lib/testing/rls-role-guard';
 
 import { lintWhatsAppMessage } from './compliance-linter';
 import { recordWhatsAppComplianceBlock } from './compliance-log';
@@ -22,10 +23,7 @@ describeDatabase('WhatsApp compliance audit persistence under PostgreSQL RLS', (
 
   beforeAll(async () => {
     vi.stubEnv('DATABASE_URL', url);
-    const roles = await db.$queryRaw<Array<{ rolsuper: boolean; rolbypassrls: boolean }>>`
-      SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user
-    `;
-    expect(roles).toEqual([{ rolsuper: false, rolbypassrls: false }]);
+    await assertRlsEnforcingRole(withPlatformDb);
   });
 
   afterAll(async () => {
