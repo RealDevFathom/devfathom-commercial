@@ -46,11 +46,12 @@ async function uploadRateRefusal(userId: string, organizationId: string) {
   return null;
 }
 
-type ReadUploadForm = (
+export type ReadUploadForm = (
   userId: string,
   organizationId: string,
   errorFormat?: 'json' | 'text',
-  maxFileBytes?: number
+  maxFileBytes?: number,
+  reserveForProcessing?: boolean
 ) => Promise<FormData | Response | null>;
 
 class UploadRefused extends Error {
@@ -100,7 +101,8 @@ export function uploadPost(
       userId: string,
       organizationId: string,
       errorFormat: 'json' | 'text' = 'json',
-      maxFileBytes = MAX_ATTACHMENT_BYTES
+      maxFileBytes = MAX_ATTACHMENT_BYTES,
+      reserveForProcessing = false
     ) {
       // The caller has resolved the session; nothing of the body has been read yet.
       const rateRefusal = await uploadRateRefusal(userId, organizationId);
@@ -112,7 +114,8 @@ export function uploadPost(
       const deadline = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        if (declared > LARGE_UPLOAD_BYTES) await reserve(userId, organizationId);
+        if (reserveForProcessing || declared > LARGE_UPLOAD_BYTES)
+          await reserve(userId, organizationId);
         timer = setTimeout(() => deadline.abort(), UPLOAD_BODY_DEADLINE_MS);
         const complete = await consumeBoundedBody(
           routed,

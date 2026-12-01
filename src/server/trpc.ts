@@ -466,12 +466,13 @@ function capabilityRefusal(action: Action, refusalMessage?: string) {
  * Session, temporary-password and demo checks, then every action in `actions`
  * through the ABAC engine. All must allow; the first refusal wins.
  */
-async function assertCapabilities(
+export async function assertCapabilities(
   ctx: TRPCContext,
   path: string,
   type: 'query' | 'mutation' | 'subscription',
   actions: readonly Action[],
-  refusalMessage?: string
+  refusalMessage?: string,
+  source: 'TRPC' | 'REST' = 'TRPC'
 ): Promise<Session> {
   const session = ctx.session;
   if (!session?.user) {
@@ -495,7 +496,7 @@ async function assertCapabilities(
   for (const action of actions) {
     const allowed = await can(subject, action, undefined, {
       db: ctx.db as Prisma.TransactionClient,
-      source: 'TRPC',
+      source,
       ip: ctx.requestMeta.ip,
     });
     if (!allowed) throw capabilityRefusal(action, refusalMessage);

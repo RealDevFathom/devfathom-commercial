@@ -146,6 +146,26 @@ describe('DEV-672 controlled register branch list', () => {
     expect(h.registerInputs.at(-1)).toEqual({ input: { branchId: 'br-2' }, enabled: true });
   });
 
+  it('labels the late balance on the printable register and mobile card', () => {
+    h.branches = { isLoading: false, error: null, data: [{ id: 'br-1', name: 'Gulberg' }] };
+    h.entries = [
+      {
+        ...entry,
+        originalSaleAt: new Date('2026-10-31T06:00:00Z'),
+        lateEntryReason: 'Classification changed',
+        recordedByName: 'Synthetic pharmacist',
+      },
+    ];
+    render(<ControlledRegisterConsole />);
+    expect(
+      within(screen.getByRole('region', { name: 'Controlled medicine register' })).getByRole(
+        'cell',
+        { name: 'Balance at time of late entry 8' }
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByRole('article')).toHaveTextContent('Balance at time of late entry 8');
+  });
+
   it('identifies the outgoing supplier and original purchase on the mobile register card', () => {
     h.branches = { isLoading: false, error: null, data: [{ id: 'br-1', name: 'Gulberg' }] };
     h.entries = [
@@ -232,4 +252,11 @@ it.each([
     </EntitlementsProvider>
   );
   expect(container).toHaveTextContent(date);
+});
+
+it('labels a counted opening on the printable register and mobile card', () => {
+  h.branches = { isLoading: false, error: null, data: [{ id: 'br-1', name: 'Main' }] };
+  h.entries = [{ ...entry, entryKind: 'OPENING' }];
+  render(<ControlledRegisterConsole />);
+  expect(screen.getAllByText('Opening stock').length).toBeGreaterThanOrEqual(2);
 });

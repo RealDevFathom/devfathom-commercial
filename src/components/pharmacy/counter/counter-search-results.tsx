@@ -313,7 +313,7 @@ export function CounterSearchResults({
                         : ''}
                     {/* DEV-853: a sellable lot with no expiry says "Expiry not recorded". */}
                     {row.nearestSafeExpiry || row.recommendedLotId
-                      ? ` · ${formatShortExpiry(row.nearestSafeExpiry)}`
+                      ? ` · ${row.nearestSafeExpiry == null ? 'Expiry not recorded: check the pack.' : formatShortExpiry(row.nearestSafeExpiry)}`
                       : ''}
                     {notes.length ? ` · ${notes.join(' · ')}` : ''}
                     {` · ${MATCH_LABEL[row.matchedOn]}`}

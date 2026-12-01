@@ -276,13 +276,13 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'sell-controlled-medicines-counter',
-        text: "Sell controlled medicines at the counter, with a different pharmacist's authenticator code (or PIN, if the owner turned the authenticator off)",
+        text: 'Approve a prescribed controlled sale using fresh verification, alone or with a second pharmacist according to branch policy',
         sites: { 'src/server/routers/pharmacy-sales.ts': 1 },
       },
       {
         id: 'witness-colleagues-controlledmedicine-sale',
-        text: "Witness a colleague's controlled-medicine sale with their authenticator code (or PIN, if the owner turned the authenticator off)",
-        sites: { 'src/server/routers/pharmacy-sales.ts': 1 },
+        text: 'Witness another pharmacist’s controlled sale or late entry using fresh verification',
+        sites: { 'src/lib/pharmacy/controlled-sale-approval.ts': 1 },
       },
       {
         id: 'witness-controlledregister-corrections-controlled',
@@ -1110,6 +1110,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
         sites: { 'src/server/routers/pharmacy-safety.ts': 1 },
       },
       {
+        id: 'review-controlled-sales',
+        text: 'Review sales without a register entry with a reason, and acknowledge late entries recorded by someone else at an assigned branch as an owner, owner-operator, or pharmacist with dispensing permission',
+        sites: { 'src/app/(app)/pharmacy/reports/page.tsx': 1 },
+      },
+      {
         id: 'see-which-pharmacists-can',
         text: 'See which pharmacists can witness controlled-medicine entries',
         sites: { 'src/server/routers/pharmacy-safety.ts': 1 },
@@ -1308,10 +1313,14 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
       count: 3,
       reason: 'comments and the menu list; each page checks separately',
     },
+    'src/lib/pharmacy/controlled-sale-approval.ts': {
+      count: 1,
+      reason: 'names the approver right in the verification audit',
+    },
     'src/server/routers/pharmacy-sales.ts': {
-      count: 4,
+      count: 3,
       reason:
-        'a type annotation, and a filter that keeps dispensing out of khata access; the legacy dotted name in the same khata filter; DEV-961: the approver right named for the shared approval path (grants nothing)',
+        'a type annotation and a filter that keeps dispensing out of khata access, including the legacy dotted name',
     },
     'src/server/routers/pharmacy-ordering.ts': { count: 1, reason: 'type annotation' },
     'src/lib/pharmacy/counter-messages.ts': { count: 2, reason: 'comment and refusal messages' },

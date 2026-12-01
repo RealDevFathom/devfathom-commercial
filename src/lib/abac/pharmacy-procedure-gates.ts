@@ -121,6 +121,10 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     gate: 'adminProcedure + pharmacy-core + live pharmacy owner, no support session',
     none: 'owner only',
   },
+  'pharmacyBranchAssignments.controlledWitnessSettings': {
+    gate: 'adminProcedure (admin:access)',
+    none: 'workspace administrators can read active branch witness settings',
+  },
   'pharmacyBranchAssignments.list': {
     gate: 'adminProcedure (admin:access)',
     none: 'workspace administrators only (admin:access)',
@@ -128,6 +132,10 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
   'pharmacyBranchAssignments.otherBranchAvailability': {
     gate: 'adminProcedure (admin:access)',
     none: 'workspace administrators only (admin:access)',
+  },
+  'pharmacyBranchAssignments.setControlledWitness': {
+    gate: 'adminProcedure (admin:access) + active system owner, no support session',
+    none: 'only the live pharmacy owner may change the branch witness requirement',
   },
   'pharmacyBranchAssignments.setOtherBranchAvailability': {
     gate: 'adminProcedure (admin:access)',
@@ -2071,6 +2079,14 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
       'dispense-prescriptions/see-which-pharmacists-can',
     ],
   },
+  'pharmacySafety.reviewMissingControlledSale': {
+    gate: "capabilityProcedure('pharmacy:safety') + assigned branch + eligible reviewer",
+    lines: ['controlled-medicines/review-controlled-sales'],
+  },
+  'pharmacySafety.acknowledgeLateSale': {
+    gate: "capabilityProcedure('pharmacy:safety') + assigned branch + eligible independent reviewer",
+    lines: ['controlled-medicines/review-controlled-sales'],
+  },
   'pharmacySafety.controlledRegister': {
     gate: "capabilityProcedure('pharmacy:safety') + branch scope (organizationBranch)",
     lines: ['controlled-medicines/view-controlled-medicines-register'],
@@ -2857,6 +2873,14 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
       'check-procedures/approve-send-back-submitted',
       'dispense-prescriptions/check-procedure-tasks-others',
     ],
+  },
+  'pharmacyStagedReview.pharmacyMedicine.catalogueProducts': {
+    gate: 'adminProcedure -> admin:access',
+    none: 'the tenant medicine catalogue administration screen requires workspace admin access',
+  },
+  'pharmacyStagedReview.pharmacyMedicine.starterHistory': {
+    gate: 'contextualCapabilityProcedure -> admin:access for administrators, pharmacy:catalogue-review for catalogue reviewers; tenant scope required',
+    lines: ['review-catalogue/review-medicine-details'],
   },
   'pharmacyStagedReview.pharmacyMedicine.stageBatch': {
     gate: 'catalogueEditProcedure -> admin:access AND pharmacy:catalogue-edit',
