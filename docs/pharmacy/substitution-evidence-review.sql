@@ -3,7 +3,7 @@
 WITH windowed AS (
   SELECT r.id, r."createdAt", l."saleId", r."saleLineId",
          (v."prescriptionLineId" IS DISTINCT FROM r."prescriptionLineId"
-          OR l."prescriptionLineId" IS DISTINCT FROM r."prescriptionLineId"
+          OR COALESCE(l."prescriptionLineId", fill."prescriptionLineId") IS DISTINCT FROM r."prescriptionLineId"
           OR rx."presentationId" IS DISTINCT FROM r."prescribedPresentationId") AS "lineMismatch",
          lag(r."createdAt") OVER (
            PARTITION BY r."actorUserId", r."suppliedPresentationId", r."equivalenceBasis",
@@ -13,6 +13,9 @@ WITH windowed AS (
   FROM pharmacy_substitution_records r
   JOIN pharmacy_sale_lines l
     ON (l."organizationId", l.id) = (r."organizationId", r."saleLineId")
+  LEFT JOIN pharmacy_prescription_fills fill
+    ON l."prescriptionLineId" IS NULL AND fill."organizationId" = l."organizationId"
+   AND fill."idempotencyKey" = 'controlled:' || l.id
   LEFT JOIN pharmacy_pharmacist_review_items v
     ON (v."organizationId", v."saleLineId") = (r."organizationId", r."saleLineId")
   LEFT JOIN pharmacy_prescription_lines rx

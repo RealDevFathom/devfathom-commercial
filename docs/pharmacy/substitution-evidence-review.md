@@ -10,6 +10,6 @@ Earlier versions saved the destination sale line and prescription line alongside
 
 ## Interpretation
 
-- **Line mismatch** flags a missing or different review prescription line, a sale line for a different prescription line, or a prescribed presentation inconsistent with the linked prescription. A mismatch has other possible causes.
+- **Line mismatch** flags a missing or different review prescription line, a sale line for a different prescription line, or a prescribed presentation inconsistent with the linked prescription. For a controlled sale, the query follows the prescription fill recorded for that exact sale line when the direct prescription reference is absent. A mismatch has other possible causes.
 - **Repeated evidence** flags a later record on another line of the same branch when the same pharmacist entered exactly the same supplied presentation, equivalence basis, rule reference and communication within 15 minutes. The database allows one substitution per sale line. Routine wording can match legitimately. Equal timestamps use record ID to break the tie and do not establish capture order.
 - The query can miss an unsaved source draft, edited notes, switches between branches, or entries farther apart. Records without a resolvable sale line cannot be attributed to a branch by this query. A clean result cannot establish that all conversations occurred. The old checkbox state cannot be reconstructed from the record.

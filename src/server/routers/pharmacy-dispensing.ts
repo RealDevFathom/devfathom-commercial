@@ -499,10 +499,19 @@ export const pharmacyDispensingRouter = router({
         },
         select: { id: true },
       });
+      // Controlled sales record their prescription on the fill created for this exact sale line.
+      const controlledFill =
+        saleLine?.prescriptionLineId === null
+          ? await ctx.db.prescriptionFill.findFirst({
+              where: { idempotencyKey: `controlled:${record.saleLineId}` },
+              select: { prescriptionLineId: true },
+            })
+          : null;
       if (
         !saleLine ||
         saleLine.saleId !== saleId ||
-        saleLine.prescriptionLineId !== record.prescriptionLineId ||
+        (saleLine.prescriptionLineId ?? controlledFill?.prescriptionLineId) !==
+          record.prescriptionLineId ||
         !review
       )
         throw new TRPCError({
