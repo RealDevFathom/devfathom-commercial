@@ -54,6 +54,7 @@ async function canReviewControlledSale(
 ) {
   const userId = ctx.session!.user.id;
   if (ctx.support || ctx.session!.user.isSupportSession) return false;
+  // The SQL rule recognizes the bootstrap system admin as an owner for both review actions.
   const [result] = await db.$queryRaw<
     { allowed: boolean }[]
   >`SELECT pharmacy_can_review_controlled_sale(${organizationId}, ${branchId}, ${userId}) AS allowed`;

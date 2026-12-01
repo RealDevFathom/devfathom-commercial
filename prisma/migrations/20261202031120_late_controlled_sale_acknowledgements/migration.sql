@@ -43,7 +43,7 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER AS $$
     ) grants
     WHERE u.id=actor AND u."organizationId"=org AND u.status='ACTIVE' AND b.id=branch AND ba.active AND b.active
       AND grants.safety AND NOT grants.deny_safety
-      AND ((r."isSystem" AND r.key IN ('owner','owner-operator')) OR (grants.dispense AND NOT grants.deny_dispense))
+      AND ((r."isSystem" AND r.key IN ('admin','owner','owner-operator')) OR (grants.dispense AND NOT grants.deny_dispense))
   )
 $$;
 

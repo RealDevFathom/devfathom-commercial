@@ -168,11 +168,13 @@ async function registerReader(key: string, branchId: string) {
     const role = await db.organizationRole.upsert({
       where: { organizationId_key: { organizationId: ids.org, key } },
       update: {},
-      create: { key, name: key, isSystem: ['owner', 'owner-operator'].includes(key) },
+      create: { key, name: key, isSystem: ['admin', 'owner', 'owner-operator'].includes(key) },
     });
-    for (const capability of key === 'pharmacist'
-      ? ['pharmacy:safety', 'pharmacy:dispense']
-      : ['pharmacy:safety']) {
+    for (const capability of key === 'admin'
+      ? ['*', 'pharmacy:safety']
+      : key === 'pharmacist'
+        ? ['pharmacy:safety', 'pharmacy:dispense']
+        : ['pharmacy:safety']) {
       await db.organizationRolePermission.upsert({
         where: { organizationRoleId_capability: { organizationRoleId: role.id, capability } },
         update: {},
@@ -183,6 +185,7 @@ async function registerReader(key: string, branchId: string) {
       data: {
         id: userId,
         organizationRoleId: role.id,
+        role: key === 'admin' ? 'ADMIN' : 'EMPLOYEE',
         name: userId,
         email: userId + '@example.test',
         department: 'LEADERSHIP',
@@ -624,7 +627,7 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
       await sales(ids.cashier, (api) =>
         api.addLine({ ...base, saleId: open.id, ...rx, idempotencyKey: key() })
       );
-      const ownerReader = await registerReader('owner', ids.branch);
+      const ownerReader = await registerReader('admin', ids.branch);
       const ownerView = () =>
         safety(ownerReader, (api) => api.controlledRegister({ branchId: ids.branch }));
       const { readPharmacyOwnerCommandCentre } = await import('@/lib/pharmacy/reports');
@@ -1099,6 +1102,7 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
         saleLineId: original.id,
       }),
     });
+    const admin = await registerReader('admin', ids.branch);
     const pharmacist = await registerReader('pharmacist', ids.branch);
     const owner = await registerReader('owner', ids.branch);
     const operator = await registerReader('owner-operator', ids.branch);
@@ -1151,7 +1155,8 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
       api.controlledRegister({ branchId: ids.branch })
     );
     expect(before.lateSaleAttentionCount).toBe(1);
-    await Promise.all([ack(pharmacist), ack(pharmacist)]);
+    await Promise.all([ack(admin), ack(admin)]);
+    await ack(pharmacist);
     await ack(owner);
     await ack(operator);
     const after = await safety(owner, (api) => api.controlledRegister({ branchId: ids.branch }));
@@ -1162,7 +1167,7 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
         db.auditLog.count({
           where: {
             action: 'pharmacySafety.acknowledgeLateSale',
-            actorId: pharmacist,
+            actorId: admin,
             targetId: original.id,
             outcome: 'SUCCESS',
           },
@@ -1176,7 +1181,7 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
     ).toEqual(rows);
     await tenant((db) =>
       db.pharmacyBranchAssignment.updateMany({
-        where: { userId: { in: [pharmacist, owner, operator, safetyOnly, elsewhere] } },
+        where: { userId: { in: [admin, pharmacist, owner, operator, safetyOnly, elsewhere] } },
         data: { active: false },
       })
     );
