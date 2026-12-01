@@ -161,29 +161,32 @@ describe('DEV-48 settings security', () => {
     expect(mocks.signOut).toHaveBeenCalledTimes(1);
   });
 
-  it('requires both fields to disable and clears them when cancelled', () => {
-    mocks.twoFactorEnabled = true;
-    render(<SettingsContent />);
-    fireEvent.click(screen.getByRole('button', { name: 'Disable' }));
-    const submit = screen.getByRole('button', { name: 'Disable' });
-    expect(submit).toBeDisabled();
-    fireEvent.change(screen.getByLabelText('Account password'), {
-      target: { value: 'synthetic password' },
-    });
-    expect(submit).toBeDisabled();
-    fireEvent.change(screen.getByLabelText('6-digit code from your app'), {
-      target: { value: '123456' },
-    });
-    fireEvent.click(submit);
-    expect(mocks.mutations['twoFactor.disable']).toHaveBeenCalledWith({
-      password: 'synthetic password',
-      token: '123456',
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Disable' }));
-    expect(screen.getByLabelText('Account password')).toHaveValue('');
-    expect(screen.getByLabelText('6-digit code from your app')).toHaveValue('');
-  });
+  it.each(['123456', 'abcde-f0123'])(
+    'requires both fields to disable with %s and clears them when cancelled',
+    (token) => {
+      mocks.twoFactorEnabled = true;
+      render(<SettingsContent />);
+      fireEvent.click(screen.getByRole('button', { name: 'Disable' }));
+      const submit = screen.getByRole('button', { name: 'Disable' });
+      expect(submit).toBeDisabled();
+      fireEvent.change(screen.getByLabelText('Account password'), {
+        target: { value: 'synthetic password' },
+      });
+      expect(submit).toBeDisabled();
+      fireEvent.change(screen.getByLabelText('Authenticator or recovery code'), {
+        target: { value: token },
+      });
+      fireEvent.click(submit);
+      expect(mocks.mutations['twoFactor.disable']).toHaveBeenCalledWith({
+        password: 'synthetic password',
+        token,
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Disable' }));
+      expect(screen.getByLabelText('Account password')).toHaveValue('');
+      expect(screen.getByLabelText('Authenticator or recovery code')).toHaveValue('');
+    }
+  );
 
   it('explains manual authenticator setup, verification, and saving recovery codes', () => {
     render(<SettingsContent />);

@@ -1168,6 +1168,7 @@ function TwoFactorSection() {
   const enabled = status.data?.enabled;
   const pending = begin.isPending || confirm.isPending || disable.isPending;
   const showPassword = !recoveryCodes && (!enabled || disableOpen);
+  const validDisableCode = /^\d{6}$|^[a-f0-9]{5}-[a-f0-9]{5}$/i.test(disableCode.trim());
   const validCode = (value: string) => /^\d{6}$/.test(value);
 
   function cancel() {
@@ -1208,8 +1209,7 @@ function TwoFactorSection() {
             onSubmit={(event) => {
               event.preventDefault();
               if (pending || !password || !showPassword) return;
-              if (enabled && validCode(disableCode))
-                disable.mutate({ password, token: disableCode });
+              if (enabled && validDisableCode) disable.mutate({ password, token: disableCode });
               else if (enrolling && validCode(code)) confirm.mutate({ password, token: code });
               else if (!enabled && !enrolling) begin.mutate({ password });
             }}
@@ -1289,14 +1289,14 @@ function TwoFactorSection() {
                       htmlFor="two-factor-disable-code"
                       className="block text-sm font-medium text-foreground"
                     >
-                      6-digit code from your app
+                      Authenticator or recovery code
                     </label>
                     <Input
                       id="two-factor-disable-code"
-                      inputMode="numeric"
+                      autoCapitalize="none"
                       autoComplete="one-time-code"
                       required
-                      maxLength={6}
+                      maxLength={20}
                       value={disableCode}
                       onChange={(e) => setDisableCode(e.target.value)}
                       disabled={pending}
@@ -1308,7 +1308,7 @@ function TwoFactorSection() {
                       <Button
                         type="submit"
                         variant="destructive"
-                        disabled={!password || !validCode(disableCode) || pending}
+                        disabled={!password || !validDisableCode || pending}
                         className="min-h-11"
                       >
                         {disable.isPending ? 'Disabling…' : 'Disable'}

@@ -1,3 +1,4 @@
+import { hashRecoveryCode } from '@/lib/totp';
 import { hashSync } from 'bcryptjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearRateLimit, rateLimit } from '@/lib/rate-limit';
@@ -50,6 +51,7 @@ function setup(enabled = false, actorId = account.id, support = false) {
       deleteMany: vi.fn(),
       createMany: vi.fn(),
       findFirst: vi.fn(),
+      updateMany: vi.fn(async () => ({ count: 0 })),
     },
     $transaction: vi.fn(async (run) => (typeof run === 'function' ? run(db) : Promise.all(run))),
   };
@@ -195,12 +197,36 @@ describe('sign-in two-factor changes', () => {
     );
   });
 
-  it('refuses a recovery code for ordinary disable and leaves it available for sign-in', async () => {
+  it('disables with an unused recovery code once and audits only its kind', async () => {
     const { caller, db } = setup(true);
-    await expect(caller.disable({ password, token: 'abcde-f0123' })).rejects.toMatchObject({
+    const token = 'abcde-f0123';
+    db.twoFactorRecoveryCode.updateMany.mockResolvedValueOnce({ count: 1 });
+    await expect(caller.disable({ password, token })).resolves.toEqual({ success: true });
+    expect(db.twoFactorRecoveryCode.updateMany).toHaveBeenCalledWith({
+      where: { userId: account.id, codeHash: hashRecoveryCode(token), usedAt: null },
+      data: { usedAt: expect.any(Date) },
+    });
+    expect(db.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        metadata: { twoFactor: 'disabled', factorKind: 'recovery' },
+        input: '[skipped]',
+      }),
+    });
+    expect(JSON.stringify(db.auditLog.create.mock.calls)).not.toContain(token);
+    await expect(caller.disable({ password, token })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
-    expect(db.twoFactorRecoveryCode.findFirst).not.toHaveBeenCalled();
+    expect(db.user.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('charges an incorrect recovery code to both sign-in budgets', async () => {
+    const { caller, db } = setup(true);
+    await expect(caller.disable({ password, token: 'abcde-fffff' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect((await rateLimit(accountKey, 10, 300_000)).remaining).toBe(8);
+    expect((await rateLimit(ipKey, 30, 300_000)).remaining).toBe(28);
+    expect(db.user.updateMany).not.toHaveBeenCalled();
     expect(db.twoFactorRecoveryCode.deleteMany).not.toHaveBeenCalled();
   });
 
@@ -226,7 +252,10 @@ describe('sign-in two-factor changes', () => {
           targetId: account.id,
           outcome: 'SUCCESS',
           input: '[skipped]',
-          metadata: { twoFactor: state },
+          metadata:
+            operation === 'disable'
+              ? { twoFactor: state, factorKind: 'authenticator' }
+              : { twoFactor: state },
         }),
       });
       const evidence = JSON.stringify([

@@ -15,11 +15,17 @@ import {
   TENANT_LOGIN_WINDOW_MS,
 } from '@/lib/auth/login-rate-limits';
 import { trackSideEffect } from '@/lib/side-effects/scope';
-import { generateTotpSecret, verifyTotp, totpAuthUri, generateRecoveryCodes } from '@/lib/totp';
+import {
+  generateTotpSecret,
+  verifyTotp,
+  totpAuthUri,
+  hashRecoveryCode,
+  generateRecoveryCodes,
+} from '@/lib/totp';
 
 const tokenInput = z.string().min(6).max(10);
 const passwordInput = z.strictObject(
-  { password: currentPasswordInput, token: tokenInput.optional() },
+  { password: currentPasswordInput, token: z.string().min(6).max(20).optional() },
   { error: 'Enter your own account password.' }
 );
 const codeInput = passwordInput.extend({ token: tokenInput });
@@ -179,13 +185,22 @@ export const twoFactorRouter = router({
     return { recoveryCodes: codes };
   }),
 
-  disable: credentialChange.input(codeInput).mutation(async ({ ctx, input }) => {
+  disable: credentialChange.input(passwordInput.required()).mutation(async ({ ctx, input }) => {
     const { account } = ctx;
     if (!account.twoFactorEnabledAt || !account.twoFactorSecret)
       throw new TRPCError({ code: 'BAD_REQUEST', message: '2FA is not enabled.' });
-    if (!verifyTotp(account.twoFactorSecret, input.token))
-      throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid code.' });
+    const factorKind = verifyTotp(account.twoFactorSecret, input.token)
+      ? 'authenticator'
+      : 'recovery';
     await ctx.db.$transaction(async (tx) => {
+      if (factorKind === 'recovery') {
+        const used = await tx.twoFactorRecoveryCode.updateMany({
+          where: { userId: account.id, codeHash: hashRecoveryCode(input.token), usedAt: null },
+          data: { usedAt: new Date() },
+        });
+        if (used.count !== 1)
+          throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid code.' });
+      }
       requireSingleChange(
         await tx.user.updateMany({
           where: ctx.guard,
@@ -199,7 +214,7 @@ export const twoFactorRouter = router({
       targetType: 'User',
       targetId: account.id,
       description: 'Disabled two-factor authentication',
-      metadata: { twoFactor: 'disabled' },
+      metadata: { twoFactor: 'disabled', factorKind },
     });
     return { success: true };
   }),
