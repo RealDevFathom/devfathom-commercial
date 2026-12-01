@@ -11,7 +11,7 @@ import {
   quarantinePart,
   releaseRecallBatches,
 } from './inventory-operations';
-import { lockConfirmingDrapRecall, lockClosingDrapRecall } from './drap-recall-lock';
+import { isAllBatches, lockConfirmingDrapRecall, lockClosingDrapRecall } from './drap-recall-lock';
 import { confirmPriceChanges } from './pricing';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
 
@@ -303,18 +303,6 @@ function recallDraft(notice: DrapRecallNotice) {
     recallPayload: JSON.parse(JSON.stringify(notice)),
     reviewStatus: 'PENDING_REVIEW' as const,
   };
-}
-
-/** Matched drafts predating the flag retain the original notice. */
-function isAllBatches(flag: unknown, recallPayload: unknown): boolean {
-  if (flag !== undefined) return flag === false;
-  const notice = recallPayload as Partial<DrapRecallNotice> | null;
-  return (
-    notice?.kind === 'RECALL' &&
-    (notice.batchNumbersUnresolved === undefined || notice.batchNumbersUnresolved === false) &&
-    (notice.batchNumbers === undefined ||
-      (Array.isArray(notice.batchNumbers) && notice.batchNumbers.length === 0))
-  );
 }
 
 function matchedBatchIds(

@@ -3562,72 +3562,77 @@ describeIfDatabase('DEV-1070 all-batches DRAP recall', () => {
     }
   };
 
-  it('detects a historical one-batch root in read-only mode and protects subsequent receipts', async () => {
-    const { f, draft, receive } = await singleBatchDraft();
-    const gap = await inOrg(ORG_A, receive);
-    // Reconstruct the old decision on synthetic stock: the notice owns only the draft's batch.
-    const first = await inOrg(ORG_A, (db) =>
-      db.pharmacyManufacturingBatch.findFirstOrThrow({
-        where: { medicineId: f.medicineId, id: { not: gap.batch.id } },
-      })
-    );
-    const legacy = await inOrg(ORG_A, async (db) => {
-      const recall = await deps.operations.createRecall(db, scopeOf(f), {
-        batchId: first.id,
-        reference: draft.sourceReference,
-        reason: 'Synthetic historical decision',
-      });
-      await db.pharmacyDrapIngest.update({
-        where: { id: draft.id },
-        data: {
-          recallNoticeId: recall.id,
-          reviewStatus: 'CONFIRMED',
-          reviewedById: ACTOR,
-          reviewedAt: new Date(),
-        },
-      });
-      // The missed batch has an unknown expiry, which the sale allocator accepts.
-      await db.pharmacyManufacturingBatch.update({
-        where: { id: gap.batch.id },
-        data: { expiresAt: null },
-      });
-      return recall;
-    });
-    expect(await report(ORG_A)).toMatchObject({
-      affected_open_recalls: 1,
-      sellable_gap_batches: 1,
-    });
-    expect(await report(ORG_B)).toMatchObject({
-      affected_open_recalls: 0,
-      sellable_gap_batches: 0,
-    });
-    const later = await inOrg(ORG_A, receive);
-    const held = await inOrg(ORG_A, (db) =>
-      db.pharmacyRecallQuarantineAction.findFirst({
-        where: { recallNoticeId: legacy.id, inventoryLotId: later.lot.id },
-      })
-    );
-    expect(held).toMatchObject({ quantityUnits: 10 });
-    expect(await report(ORG_A)).toMatchObject({
-      affected_open_recalls: 1,
-      sellable_gap_batches: 1,
-    });
-    // The detection and the new receipt left the historic balance for the owner's decision.
-    expect(
-      await inOrg(ORG_A, (db) =>
-        db.pharmacyStockBalance.findFirst({
-          where: { inventoryLotId: gap.lot.id, disposition: 'AVAILABLE' },
+  it.each([false, true])(
+    'detects a historical one-batch root in read-only mode and protects subsequent receipts (legacy=%s)',
+    async (legacyDraft) => {
+      const { f, draft, receive } = await singleBatchDraft();
+      const gap = await inOrg(ORG_A, receive);
+      // Reconstruct the old decision on synthetic stock: the notice owns only the draft's batch.
+      const first = await inOrg(ORG_A, (db) =>
+        db.pharmacyManufacturingBatch.findFirstOrThrow({
+          where: { medicineId: f.medicineId, id: { not: gap.batch.id } },
         })
-      )
-    ).toMatchObject({ onHandUnits: 10 });
-    await inOrg(ORG_A, (db) =>
-      db.medicine.update({ where: { id: f.medicineId }, data: { saleable: false } })
-    );
-    expect(await report(ORG_A)).toMatchObject({
-      affected_open_recalls: 0,
-      sellable_gap_batches: 0,
-    });
-  });
+      );
+      const legacy = await inOrg(ORG_A, async (db) => {
+        const recall = await deps.operations.createRecall(db, scopeOf(f), {
+          batchId: first.id,
+          reference: draft.sourceReference,
+          reason: 'Synthetic historical decision',
+        });
+        await db.pharmacyDrapIngest.update({
+          where: { id: draft.id },
+          data: {
+            recallNoticeId: recall.id,
+            reviewStatus: 'CONFIRMED',
+            reviewedById: ACTOR,
+            reviewedAt: new Date(),
+          },
+        });
+        if (legacyDraft)
+          await db.$executeRaw`UPDATE pharmacy_drap_ingests SET "matchDetails" = "matchDetails" - 'batchesNamed' WHERE id = ${draft.id}`;
+        // The missed batch has an unknown expiry, which the sale allocator accepts.
+        await db.pharmacyManufacturingBatch.update({
+          where: { id: gap.batch.id },
+          data: { expiresAt: null },
+        });
+        return recall;
+      });
+      expect(await report(ORG_A)).toMatchObject({
+        affected_open_recalls: 1,
+        sellable_gap_batches: 1,
+      });
+      expect(await report(ORG_B)).toMatchObject({
+        affected_open_recalls: 0,
+        sellable_gap_batches: 0,
+      });
+      const later = await inOrg(ORG_A, receive);
+      const held = await inOrg(ORG_A, (db) =>
+        db.pharmacyRecallQuarantineAction.findFirst({
+          where: { recallNoticeId: legacy.id, inventoryLotId: later.lot.id },
+        })
+      );
+      expect(held).toMatchObject({ quantityUnits: 10 });
+      expect(await report(ORG_A)).toMatchObject({
+        affected_open_recalls: 1,
+        sellable_gap_batches: 1,
+      });
+      // The detection and the new receipt left the historic balance for the owner's decision.
+      expect(
+        await inOrg(ORG_A, (db) =>
+          db.pharmacyStockBalance.findFirst({
+            where: { inventoryLotId: gap.lot.id, disposition: 'AVAILABLE' },
+          })
+        )
+      ).toMatchObject({ onHandUnits: 10 });
+      await inOrg(ORG_A, (db) =>
+        db.medicine.update({ where: { id: f.medicineId }, data: { saleable: false } })
+      );
+      expect(await report(ORG_A)).toMatchObject({
+        affected_open_recalls: 0,
+        sellable_gap_batches: 0,
+      });
+    }
+  );
 
   it.each([
     ['RECEIPT', false],

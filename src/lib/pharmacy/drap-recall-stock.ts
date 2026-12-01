@@ -1,28 +1,33 @@
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import type { PharmacyStockMovement } from '@/generated/prisma/client';
+import { isAllBatches } from './drap-recall-lock';
 import type { LedgerScope } from './stock-ledger';
 
-/** Include old one-batch notice roots only when the original matched draft explicitly said all. */
+/** Include old one-batch notice roots only when the original matched notice covers all batches. */
 export async function openReceiptRecall(db: ScopedDb, organizationId: string, medicineId: string) {
-  return db.pharmacyDrapIngest.findFirst({
+  const candidates = await db.pharmacyDrapIngest.findMany({
     where: {
       organizationId,
       kind: 'RECALL',
       reviewStatus: 'CONFIRMED',
       matchStatus: 'MATCHED',
-      AND: [
-        { matchDetails: { path: ['medicineId'], equals: medicineId } },
-        { matchDetails: { path: ['batchesNamed'], equals: false } },
-      ],
+      matchDetails: { path: ['medicineId'], equals: medicineId },
       recallNotice: { organizationId, status: 'OPEN' },
     },
     orderBy: [{ reviewedAt: 'asc' }, { id: 'asc' }],
     select: {
       id: true,
+      matchDetails: true,
+      recallPayload: true,
       recallNotice: { select: { id: true, medicineId: true, reference: true, reason: true } },
     },
   });
+  return (
+    candidates.find(({ matchDetails, recallPayload }) =>
+      isAllBatches((matchDetails as { batchesNamed?: unknown })?.batchesNamed, recallPayload)
+    ) ?? null
+  );
 }
 
 /** Caller holds the medicine's receipt lock until commit. Historical single-batch

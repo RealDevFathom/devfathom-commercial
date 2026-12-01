@@ -114,7 +114,7 @@ const SCOPE = { organizationId: 'org_a', branchId: 'branch_a', actorId: 'user_a'
 function openingDb(precision: 'DAY' | 'MONTH', stored: string) {
   const db = {
     $queryRaw: vi.fn().mockResolvedValue([]),
-    pharmacyDrapIngest: { findFirst: vi.fn().mockResolvedValue(null) },
+    pharmacyDrapIngest: { findMany: vi.fn().mockResolvedValue([]) },
     pharmacyOpeningSession: {
       findFirst: vi.fn().mockResolvedValue({
         id: 'session',
