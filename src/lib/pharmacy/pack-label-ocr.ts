@@ -23,7 +23,7 @@ export { PACK_LABEL_LOW_CONFIDENCE };
  *
  * It reuses the menu pipeline's neutral `DocumentExtractionAdapter` contract
  * and the `@/lib/ai/provider` seam, so the vendor stays an environment
- * decision. Develop and staging default to vision; other deployments opt in.
+ * decision. Every deployment opts in explicitly.
  *
  * The photo is attacker-controlled content: it is attached as a content part,
  * never interpolated into the prompt, and every returned string is sanitized.
@@ -254,22 +254,10 @@ export function createVisionPackLabelOcrAdapter(
   };
 }
 
-/**
- * Explicit adapter settings, including a blank opt-out, take precedence.
- * Only the two configured trial deployment URLs default to the vision reader.
- */
+/** Pack photo reading is enabled only by an explicit adapter setting. */
 export function configuredPackLabelOcrAdapterName(
-  env: Record<string, string | undefined> = {
-    PHARMACY_PACK_OCR_ADAPTER: process.env.PHARMACY_PACK_OCR_ADAPTER,
-    NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
-  }
+  env: Record<string, string | undefined> = process.env
 ): PackLabelOcrAdapterName | null {
-  if (
-    env.PHARMACY_PACK_OCR_ADAPTER === undefined &&
-    (env.NEXT_PUBLIC_APP_URL === 'https://develop.devfathom.com' ||
-      env.NEXT_PUBLIC_APP_URL === 'https://staging.devfathom.com')
-  )
-    return 'VISION';
   const name = env.PHARMACY_PACK_OCR_ADAPTER?.trim().toUpperCase();
   return name === 'FIXTURE' || name === 'VISION' ? name : null;
 }
