@@ -425,6 +425,7 @@ export const PHARMACY_PROCEDURE_ENFORCED_GATES: Readonly<Record<string, readonly
   'pharmacySafety.approveRegisterIncident': ['pharmacy:safety'],
   'pharmacySafety.branches': ['pharmacy:safety'],
   'pharmacySafety.controlledPharmacists': ['signed-in'],
+  'pharmacySafety.reviewMissingControlledSale': ['pharmacy:safety'],
   'pharmacySafety.acknowledgeLateSale': ['pharmacy:safety'],
   'pharmacySafety.controlledRegister': ['pharmacy:safety'],
   'pharmacySafety.createInspectionPack': ['pharmacy:safety'],

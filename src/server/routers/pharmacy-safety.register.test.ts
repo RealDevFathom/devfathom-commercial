@@ -40,6 +40,7 @@ function fixture(provisional: boolean | undefined, profileExists = true, branchP
     pharmacistCoverageRule: { provisional },
   };
   const db = {
+    $queryRaw: vi.fn().mockResolvedValue([{ allowed: false }]),
     user: { findFirst: vi.fn().mockResolvedValue(null) },
     pharmacyBranchAssignment: { findMany: vi.fn().mockResolvedValue([{ branchId: 'branch-1' }]) },
     pharmacyBranch: {

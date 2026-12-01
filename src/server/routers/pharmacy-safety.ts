@@ -1,4 +1,3 @@
-import { isPharmacistCheckPolicyOwner } from '@/lib/pharmacy/pharmacist-check-policy';
 import { can, subjectFromSession } from '@/lib/abac';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -47,7 +46,7 @@ async function organizationBranch(ctx: TRPCContext, branchId: string) {
   return organizationId;
 }
 
-async function canAcknowledgeLateSale(
+async function canReviewControlledSale(
   ctx: TRPCContext,
   db: ScopedDb,
   organizationId: string,
@@ -227,11 +226,8 @@ export const pharmacySafetyRouter = router({
         id
           ? chooseRegisterPersonName([...(staffNames.get(id) ?? []), userNames.get(id)], id)
           : null;
-      const isOwner =
-        !ctx.support &&
-        !ctx.session!.user.isSupportSession &&
-        (await isPharmacistCheckPolicyOwner(ctx.db, organizationId, ctx.session!.user.id));
-      const missingControlledSales = isOwner
+      const mayReview = await canReviewControlledSale(ctx, ctx.db, organizationId, input.branchId);
+      const missingControlledSales = mayReview
         ? await ctx.db.$queryRaw<
             {
               saleLineId: string;
@@ -268,9 +264,7 @@ export const pharmacySafetyRouter = router({
             )
         ),
         missingControlledSales,
-        mayAcknowledge:
-          pendingLateLines.length > 0 &&
-          (await canAcknowledgeLateSale(ctx, ctx.db, organizationId, input.branchId)),
+        mayAcknowledge: pendingLateLines.length > 0 && mayReview,
         entries: entries.map((entry) => ({
           ...entry,
           patient: entry.patient
@@ -289,6 +283,63 @@ export const pharmacySafetyRouter = router({
         })),
       };
     }),
+  reviewMissingControlledSale: safety
+    .input(
+      z.strictObject({
+        branchId: z.string().min(1),
+        saleLineId: z.string().min(1),
+        reason: z.string().trim().min(1).max(500),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { branchId, saleLineId, reason } = input;
+      const organizationId = await organizationBranch(ctx, branchId);
+      annotateAuditBranch(ctx, branchId);
+      return ctx.db.$transaction(async (transaction) => {
+        const db = transaction as ScopedDb;
+        if (!(await canReviewControlledSale(ctx, db, organizationId, branchId)))
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message:
+              'You do not have permission to review missing controlled sales at this branch.',
+          });
+        const scope = { organizationId, branchId, saleLineId };
+        await db.$queryRaw`SELECT id FROM pharmacy_sale_lines WHERE "organizationId"=${organizationId} AND "branchId"=${branchId} AND id=${saleLineId} FOR UPDATE`;
+        const previous = await db.pharmacyMissingControlledSaleReview.findFirst({
+          where: scope,
+          select: { reviewedAt: true },
+        });
+        if (previous) return previous;
+        const [line] = await db.$queryRaw<
+          { saleLineId: string }[]
+        >`SELECT "saleLineId" FROM pharmacy_missing_controlled_sales WHERE "organizationId"=${organizationId} AND "branchId"=${branchId} AND "saleLineId"=${saleLineId}`;
+        if (!line)
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'No outstanding controlled sale found for this line.',
+          });
+        const reviewer = ctx.session!.user.id;
+        const audit = await db.auditLog.create({
+          data: {
+            organizationId,
+            actorId: reviewer,
+            source: 'TRPC',
+            category: 'PHARMACY',
+            operation: 'EXECUTE',
+            outcome: 'SUCCESS',
+            action: 'pharmacySafety.reviewMissingControlledSale',
+            targetType: 'PharmacySaleLine',
+            targetId: saleLineId,
+            description: 'Reviewed a controlled sale with no register entry',
+            metadata: { branchId, reason },
+          },
+        });
+        return db.pharmacyMissingControlledSaleReview.create({
+          data: { ...scope, reviewedByUserId: reviewer, reason, auditLogId: audit.id },
+          select: { reviewedAt: true },
+        });
+      });
+    }),
   acknowledgeLateSale: safety
     .input(z.strictObject({ branchId: z.string().min(1), saleLineId: z.string().min(1) }))
     .mutation(async ({ ctx, input }) => {
@@ -297,7 +348,7 @@ export const pharmacySafetyRouter = router({
       return ctx.db.$transaction(async (transaction) => {
         const db = transaction as ScopedDb;
         const userId = ctx.session!.user.id;
-        if (!(await canAcknowledgeLateSale(ctx, db, organizationId, input.branchId)))
+        if (!(await canReviewControlledSale(ctx, db, organizationId, input.branchId)))
           throw new TRPCError({
             code: 'FORBIDDEN',
             message: 'You do not have permission to acknowledge late entries at this branch.',

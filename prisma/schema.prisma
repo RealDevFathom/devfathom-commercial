@@ -2203,6 +2203,7 @@ model PharmacyPromotion {
 
 model PharmacySaleLine {
   lateAcknowledgements PharmacyLateSaleAcknowledgement[]
+  missingControlledSaleReviews PharmacyMissingControlledSaleReview[]
   lineAllocationDiscounts Json?
   packCheckBlocked Boolean @default(false)
   tierAllocationDiscounts Json?
@@ -14262,6 +14263,20 @@ model PharmacyLateSaleAcknowledgement {
 
   @@id([organizationId, saleLineId])
   @@map("pharmacy_late_sale_acknowledgements")
+}
+
+model PharmacyMissingControlledSaleReview {
+  organizationId   String           @default(dbgenerated("current_setting('app.current_organization_id', true)"))
+  branchId         String
+  saleLineId       String
+  reviewedByUserId String
+  reason           String
+  auditLogId       String           @unique
+  reviewedAt       DateTime         @default(now())
+  saleLine         PharmacySaleLine @relation(fields: [organizationId, branchId, saleLineId], references: [organizationId, branchId, id], onDelete: Restrict)
+
+  @@id([organizationId, saleLineId])
+  @@map("pharmacy_missing_controlled_sale_reviews")
 }
 
 model PharmacyRegisterIncident {

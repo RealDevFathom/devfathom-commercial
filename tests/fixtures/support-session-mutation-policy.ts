@@ -200,8 +200,9 @@ export const SUPPORT_MAY_NOT_BY_ROUTER: ReadonlyArray<{
     mutations: ['pharmacyPin.resetForMember', 'pharmacyPin.setMine'],
   },
   {
-    reason: 'Support sessions cannot acknowledge late controlled sale entries.',
-    mutations: ['pharmacySafety.acknowledgeLateSale'],
+    reason:
+      'Support sessions cannot acknowledge late controlled sale entries or review missing entries.',
+    mutations: ['pharmacySafety.acknowledgeLateSale', 'pharmacySafety.reviewMissingControlledSale'],
   },
   {
     reason:

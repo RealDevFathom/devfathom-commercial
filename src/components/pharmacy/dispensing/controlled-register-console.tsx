@@ -5,6 +5,7 @@ import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import Link from 'next/link';
 import { useRef, useState } from 'react';
 import { PendingLegalReviewNotice } from '../pending-legal-review-notice';
+import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import {
   createPrintDocument,
@@ -215,6 +216,11 @@ export function ControlledRegisterConsole() {
                       ? `Sale line ${line.saleLineId}`
                       : `Receipt #${line.receiptNumber}`}{' '}
                     · {formatWorkspaceDateTime(line.completedAt, timeZone)}
+                    <MissingSaleReview
+                      branchId={selected}
+                      saleLineId={line.saleLineId}
+                      onSaved={() => register.refetch()}
+                    />
                   </li>
                 ))}
               </ul>
@@ -502,6 +508,55 @@ export function ControlledRegisterConsole() {
         </SectionCard>
       ) : null}
     </div>
+  );
+}
+
+function MissingSaleReview({
+  branchId,
+  saleLineId,
+  onSaved,
+}: {
+  branchId: string;
+  saleLineId: string;
+  onSaved: () => Promise<unknown>;
+}) {
+  const [reason, setReason] = useState('');
+  const review = trpc.pharmacySafety.reviewMissingControlledSale.useMutation({
+    onSuccess: async () => {
+      await onSaved();
+    },
+  });
+  return (
+    <form
+      className="mt-2 space-y-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (reason.trim()) review.mutate({ branchId, saleLineId, reason });
+      }}
+    >
+      <label className="block">
+        Review reason
+        <Textarea
+          required
+          maxLength={500}
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+        />
+      </label>
+      <Button
+        type="submit"
+        variant="outline"
+        size="touch"
+        disabled={!reason.trim() || review.isPending || review.isSuccess}
+      >
+        Mark reviewed
+      </Button>
+      {review.error && (
+        <p role="alert" className="text-sm text-destructive">
+          {review.error.message}
+        </p>
+      )}
+    </form>
   );
 }
 

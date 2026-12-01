@@ -661,6 +661,40 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
             (await safety(otherReader, (api) => api.controlledRegister({ branchId: ids.branch })))
               .missingControlledSales
           ).toEqual([]);
+          const review = (reviewer: string, reason: string, saleLineId = ordinary.line.id) =>
+            safety(reviewer, (api) =>
+              api.reviewMissingControlledSale({ branchId: ids.branch, saleLineId, reason })
+            );
+          await expect(review(otherReader, 'Checked receipt')).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+          await expect(review(ownerReader, '  ')).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+          await expect(
+            review(ownerReader, 'Checked receipt', approved.line.id)
+          ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+          const reason = 'Receipt checked against the original sale';
+          const [first, retry] = await Promise.all([
+            review(ownerReader, reason),
+            review(ownerReader, reason),
+          ]);
+          expect(first).toEqual(retry);
+          expect((await ownerView()).missingControlledSales).toEqual([]);
+          expect(await attention()).toBe(previousCount);
+          expect((await ownerView()).entries).toEqual(view.entries);
+          const audits = await tenant((db) =>
+            db.auditLog.findMany({
+              where: {
+                action: 'pharmacySafety.reviewMissingControlledSale',
+                targetId: ordinary.line.id,
+              },
+            })
+          );
+          expect(audits).toEqual([
+            expect.objectContaining({
+              actorId: ownerReader,
+              metadata: { branchId: ids.branch, reason },
+            }),
+          ]);
         } finally {
           await tenant((db) =>
             db.pharmacyBranchAssignment.updateMany({

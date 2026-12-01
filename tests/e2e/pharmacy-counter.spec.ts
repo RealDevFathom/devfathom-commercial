@@ -3324,6 +3324,14 @@ async function verifyLateControlledReview(page: Page, requireSecond: boolean) {
       await expect(
         page.getByRole('region', { name: 'Controlled sale with no register entry' })
       ).toContainText(medicines.otc.name);
+      const missing = page.getByRole('region', { name: 'Controlled sale with no register entry' });
+      const markReviewed = missing.getByRole('button', { name: 'Mark reviewed' });
+      await expect(markReviewed).toBeDisabled();
+      await missing
+        .getByLabel('Review reason')
+        .fill('Checked the original receipt and recorded the discrepancy.');
+      await pressControl(markReviewed);
+      await expect(missing).toHaveCount(0);
     }
   } finally {
     if (reclassified)

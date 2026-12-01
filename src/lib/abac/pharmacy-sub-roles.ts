@@ -1111,7 +1111,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'review-controlled-sales',
-        text: 'Acknowledge late entries recorded by someone else at an assigned branch as an owner, owner-operator, or pharmacist with dispensing permission',
+        text: 'Review sales without a register entry with a reason, and acknowledge late entries recorded by someone else at an assigned branch as an owner, owner-operator, or pharmacist with dispensing permission',
         sites: {},
       },
       {
