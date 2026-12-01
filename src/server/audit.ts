@@ -599,6 +599,9 @@ export function auditRequestBranchIds(input: unknown): string[] {
  * validation, a rate limit). Their input is never recorded, whatever the outcome.
  */
 const SECRET_INPUT_PATHS: ReadonlySet<string> = new Set([
+  'twoFactor.beginEnrollment',
+  'twoFactor.confirmEnrollment',
+  'twoFactor.disable',
   'approvalAuthenticator.beginEnrollment',
   'approvalAuthenticator.confirmEnrollment',
   'approvalAuthenticator.useRecoveryCode',
