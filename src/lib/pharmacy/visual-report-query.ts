@@ -113,6 +113,7 @@ export async function readVisualChart(
   input: ChartInput,
   now = new Date()
 ) {
+  if (!branches.length) throw new RangeError('A report needs at least one permitted branch.');
   const zone = workspaceTimezone(timeZone);
   const windows = branches.map((branch) => {
     const clock = { timeZone: zone, dayEnd: branch.businessDayEndsAtHistory };
@@ -165,9 +166,16 @@ export async function readVisualChart(
         SELECT r.key,r.label,r.amount,r.base,r.included,r.excluded,metadata.*
         FROM metadata LEFT JOIN ranked r ON TRUE ORDER BY ${sort}`
     : sql` SELECT * FROM grouped ORDER BY key ${drill ? sql`LIMIT 51 OFFSET ${input.offset ?? 0}` : Prisma.empty}`;
-  const data = await db.$queryRaw<Row[]>(sql`WITH bounds AS (
-    SELECT * FROM jsonb_to_recordset(${JSON.stringify(windows)}::jsonb)
-    AS b(id text,first date,stop date,start_at timestamp,stop_at timestamp)
+  // VALUES exposes the number of authorized windows to the planner, including a single branch.
+  // Each branch keeps its own half-open business-date and UTC instant ranges.
+  const bounds = Prisma.join(
+    windows.map(
+      (w) => sql`(${w.id}::text, ${w.first}::date, ${w.stop}::date,
+        ${w.start_at}::timestamp, ${w.stop_at}::timestamp)`
+    )
+  );
+  const data = await db.$queryRaw<Row[]>(sql`WITH bounds(id, first, stop, start_at, stop_at) AS (
+    VALUES ${bounds}
   ), facts AS (${facts}), grouped AS (${grouped}) ${result}`);
   // An empty ranking still has one metadata row to disclose excluded lines and currencies.
   const rows = ranked ? data.filter((row) => row.key != null) : data;
