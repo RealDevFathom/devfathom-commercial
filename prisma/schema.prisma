@@ -15449,6 +15449,39 @@ model PharmacyOfflineSnapshot {
 /// and reused on every attempt, so a lost response resolves to one server-side
 /// effect. The identity columns are immutable and no row is ever deleted; only
 /// the replay bookkeeping advances, and only away from PENDING.
+model PharmacyOfflineCommand {
+  lateCash PharmacyLateOfflineCash?
+  id              String                       @id @default(cuid())
+  organizationId  String                       @default(dbgenerated("current_setting('app.current_organization_id', true)"))
+  branchId        String
+  deviceId        String
+  sequence        Int
+  idempotencyKey  String
+  action          PharmacyOfflineAction
+  payload         Json
+  payloadHash     String
+  /// Client-origin UTC instant, metadata only — never an ordering input.
+  clientOriginAt  DateTime
+  receivedAt      DateTime                     @default(now())
+  status          PharmacyOfflineCommandStatus @default(PENDING)
+  attempts        Int                          @default(0)
+  nextAttemptAt   DateTime?
+  settledAt       DateTime?
+  serverRef       String?
+  /// The lease-issued number this command carried, if any. Immutable once set.
+  receiptNumber   Int?
+  rejectionReason String?
+  lastError       String?
+
+  device PharmacyRegisteredDevice @relation(fields: [organizationId, branchId, deviceId], references: [organizationId, branchId, id], onDelete: Restrict)
+
+  @@unique([organizationId, id], map: "pharmacy_offline_commands_org_id_key")
+  @@unique([organizationId, deviceId, idempotencyKey], map: "pharmacy_offline_commands_device_key_key")
+  @@unique([organizationId, deviceId, sequence], map: "pharmacy_offline_commands_device_sequence_key")
+  @@index([organizationId, deviceId, status, sequence], map: "pharmacy_offline_commands_replay_idx")
+  @@map("pharmacy_offline_commands")
+}
+
 model PharmacyLateOfflineCash {
   commandId String @id
   organizationId String
@@ -15486,39 +15519,6 @@ model PharmacyOfflineReceiptEvent {
   device PharmacyRegisteredDevice @relation(fields: [organizationId, branchId, deviceId], references: [organizationId, branchId, id], onDelete: NoAction, onUpdate: NoAction)
   @@index([organizationId,branchId,deviceId,commandKey,createdAt],map:"offline_receipt_history")
   @@map("pharmacy_offline_receipt_events")
-}
-
-model PharmacyOfflineCommand {
-  lateCash PharmacyLateOfflineCash?
-  id              String                       @id @default(cuid())
-  organizationId  String                       @default(dbgenerated("current_setting('app.current_organization_id', true)"))
-  branchId        String
-  deviceId        String
-  sequence        Int
-  idempotencyKey  String
-  action          PharmacyOfflineAction
-  payload         Json
-  payloadHash     String
-  /// Client-origin UTC instant, metadata only — never an ordering input.
-  clientOriginAt  DateTime
-  receivedAt      DateTime                     @default(now())
-  status          PharmacyOfflineCommandStatus @default(PENDING)
-  attempts        Int                          @default(0)
-  nextAttemptAt   DateTime?
-  settledAt       DateTime?
-  serverRef       String?
-  /// The lease-issued number this command carried, if any. Immutable once set.
-  receiptNumber   Int?
-  rejectionReason String?
-  lastError       String?
-
-  device PharmacyRegisteredDevice @relation(fields: [organizationId, branchId, deviceId], references: [organizationId, branchId, id], onDelete: Restrict)
-
-  @@unique([organizationId, id], map: "pharmacy_offline_commands_org_id_key")
-  @@unique([organizationId, deviceId, idempotencyKey], map: "pharmacy_offline_commands_device_key_key")
-  @@unique([organizationId, deviceId, sequence], map: "pharmacy_offline_commands_device_sequence_key")
-  @@index([organizationId, deviceId, status, sequence], map: "pharmacy_offline_commands_replay_idx")
-  @@map("pharmacy_offline_commands")
 }
 
 /// OFF-01 / §8A invariant 16 — a block of receipt numbers reserved for one

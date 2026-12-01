@@ -4,6 +4,13 @@ import { randomUUID } from 'node:crypto';
 import { Client } from 'pg';
 import { expect, it } from 'vitest';
 
+it('keeps the FIFO command documentation on the command model', () => {
+  const schema = readFileSync('prisma/schema.prisma', 'utf8');
+  expect(schema).toMatch(
+    /^\/\/\/ OFF-01 — one entry of the append-only offline command log[^\n]*\n(?:\/\/\/[^\n]*\n)*model PharmacyOfflineCommand \{/m
+  );
+});
+
 it('installs receipt history without scanning or rewriting pre-feature commands', () => {
   const sql = readFileSync(
     'prisma/migrations/20261126090601_offline_receipt_reviews/migration.sql',
