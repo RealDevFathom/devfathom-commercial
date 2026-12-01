@@ -1287,7 +1287,9 @@ export const pharmacyReportsRouter = router({
               timeZone: ctx.organization?.timezone,
               ...reportDayEnds(available, branchIds),
             },
-            ctx.reportBranches === 'ALL' ? { organizationId: available.organizationId, userId: ctx.session!.user.id } : undefined,
+            ctx.reportBranches === 'ALL'
+              ? { organizationId: available.organizationId, userId: ctx.session!.user.id }
+              : undefined,
             ...(input.dashboard ? ([new Date()] as const) : [])
           )
         );
@@ -1301,8 +1303,7 @@ export const pharmacyReportsRouter = router({
           ? result.metrics
           : {
               ...result.metrics,
-              ctx.reportBranches === 'ALL' ? { organizationId: available.organizationId, userId: ctx.session!.user.id } : undefined,
-            ...(input.dashboard
+              ...(input.dashboard
                 ? {
                     expiryValueMinor30: null,
                     expiryValueMinor60: null,
