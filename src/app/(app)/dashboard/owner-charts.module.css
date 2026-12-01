@@ -3,25 +3,6 @@
   font-variant-numeric: tabular-nums;
   min-inline-size: 0;
 }
-.owner .header {
-  display: flex;
-  flex-direction: row;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 0 0 16px;
-  padding: 0;
-  border: 0;
-}
-.header > div {
-  width: auto;
-  flex: initial;
-}
-.header h1 {
-  font-size: clamp(1.45rem, 2vw, 1.85rem);
-}
-.header p,
 .panel p,
 .muted,
 .tile small,
@@ -30,14 +11,10 @@
 .stockFigure {
   color: var(--text-muted);
 }
-.header p,
 .panel p,
 .tile .muted {
   font-size: 13px;
   line-height: 1.4;
-}
-.header p {
-  margin-block-start: 4px;
 }
 .grid,
 .tiles {
@@ -562,9 +539,6 @@
   .full {
     grid-column: 1/-1;
   }
-  .header > div {
-    max-inline-size: 100%;
-  }
   .header .segment {
     max-inline-size: 100%;
   }
@@ -630,12 +604,6 @@
 @media (min-width: 1280px) and (max-height: 950px) {
   .owner .header {
     margin-block-end: 12px;
-  }
-  .header h1 {
-    font-size: 26px;
-  }
-  .header p {
-    line-height: 1.2;
   }
   .tile {
     padding-block: 12px;
