@@ -4729,6 +4729,22 @@ async function runCommand(
         typeof input.value === 'object' &&
         !Array.isArray(input.value) &&
         Object.keys(input.value as Record<string, unknown>).length === 0;
+      if (existing?.sensitive && asRecord(existing.value)?.encrypted === '[REDACTED]') {
+        if (!input.sensitive) {
+          throw new PlatformSecurityError('Re-enter this value as a sensitive setting.', 400);
+        }
+        if (
+          emptyObject ||
+          input.value == null ||
+          (typeof input.value === 'string' && ['', '[REDACTED]'].includes(input.value.trim())) ||
+          asRecord(input.value)?.encrypted === '[REDACTED]'
+        ) {
+          throw new PlatformSecurityError(
+            'Re-enter the original value to repair this setting.',
+            400
+          );
+        }
+      }
       const storedValue =
         input.sensitive && existing?.sensitive && emptyObject
           ? existing.value === null

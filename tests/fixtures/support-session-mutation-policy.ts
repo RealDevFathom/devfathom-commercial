@@ -99,6 +99,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
       'apiTokens.revoke',
       'organizationAdmin.createScimToken',
       'organizationAdmin.revokeScimToken',
+      'organizationAdmin.scheduleScimRetirement',
     ],
   },
   {
