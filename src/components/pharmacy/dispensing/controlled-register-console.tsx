@@ -5,6 +5,7 @@ import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import Link from 'next/link';
 import { useRef, useState } from 'react';
 import { PendingLegalReviewNotice } from '../pending-legal-review-notice';
+import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import {
   createPrintDocument,
@@ -22,6 +23,7 @@ import { SectionCard } from '@/components/ui/section-card';
 import { batchNumberLabel } from '@/lib/pharmacy/unrecorded-batch';
 import { AccessDeniedState, WorkspaceState, isAccessDenied } from './field';
 
+const lateBalanceLabel = 'Balance at time of late entry';
 const cell = 'break-words px-2 py-1.5 align-top text-xs text-text-body';
 const head = 'px-2 py-1.5 text-left font-mono text-xs tracking-wide text-text-muted uppercase';
 
@@ -195,6 +197,48 @@ export function ControlledRegisterConsole() {
       ) : null}
       {register.data ? (
         <SectionCard title="Register" titleLevel={2}>
+          {register.data.lateSaleAttentionCount > 0 && (
+            <p className="mb-3 text-sm text-text-body">
+              Needs attention · {register.data.lateSaleAttentionCount} late controlled{' '}
+              {register.data.lateSaleAttentionCount === 1 ? 'sale' : 'sales'}
+            </p>
+          )}
+          {Boolean(register.data.missingControlledSales?.length) && (
+            <section aria-label="Controlled sale with no register entry" className="mb-3">
+              <h3 className="text-sm font-medium text-text-strong">
+                Controlled sale with no register entry
+              </h3>
+              <ul className="mt-1 space-y-1 text-sm text-text-body">
+                {register.data.missingControlledSales.map((line) => (
+                  <li key={line.saleLineId}>
+                    {line.productName} ·{' '}
+                    {line.receiptNumber === null
+                      ? `Sale line ${line.saleLineId}`
+                      : `Receipt #${line.receiptNumber}`}{' '}
+                    · {formatWorkspaceDateTime(line.completedAt, timeZone)}
+                    <MissingSaleReview
+                      branchId={selected}
+                      saleLineId={line.saleLineId}
+                      onSaved={() => register.refetch()}
+                    />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          {register.data.mayAcknowledge &&
+            register.data.pendingLateLines.map((id) => {
+              const row = register.data!.entries.find((entry) => entry.lateSaleLineId === id)!;
+              return (
+                <AcknowledgeLateSale
+                  key={id}
+                  branchId={selected}
+                  saleLineId={id}
+                  serial={row.serial}
+                  onSaved={() => register.refetch()}
+                />
+              );
+            })}
           {register.data.entries.length === 0 ? (
             <p className="text-xs text-text-muted">
               No rows yet. A sale or purchase of a controlled medicine adds the first one.
@@ -250,9 +294,11 @@ export function ControlledRegisterConsole() {
                                   ? `Correction of ${entry.correctsEntry?.serial ?? '—'}`
                                   : entry.entryKind === 'RETURN_TO_SUPPLIER'
                                     ? supplierReturnLabel(entry, timeZone)
-                                    : entry.emergency
-                                      ? 'Emergency sale'
-                                      : 'Sale'}
+                                    : entry.originalSaleAt
+                                      ? lateSaleLabel(entry, timeZone)
+                                      : entry.emergency
+                                        ? 'Emergency sale'
+                                        : 'Sale'}
                               {entry.refEntry ? ` · repeats ${entry.refEntry.serial}` : ''}
                             </span>
                           </td>
@@ -305,17 +351,20 @@ export function ControlledRegisterConsole() {
                             {batchNumberLabel(entry.batchNumber)}
                           </td>
                           <td className={cell}>
-                            {entry.lateDispatchAt ? 'No witness' : (entry.witnessName ?? '—')}
+                            {entry.witnessStatement ??
+                              (entry.lateDispatchAt ? 'No witness' : (entry.witnessName ?? '—'))}
                             {entry.signatureRef ? (
                               <span className="mt-0.5 block text-text-muted">
-                                {entry.lateDispatchAt
-                                  ? 'Owner confirmed'
-                                  : entry.entryKind === 'RETURN_TO_SUPPLIER' &&
-                                      entry.signatureRef.startsWith('solo-')
-                                    ? 'Sender confirmed'
-                                    : entry.signatureRef.startsWith('authenticator:')
-                                      ? 'Approval code witnessed'
-                                      : 'PIN witnessed'}
+                                {entry.witnessStatement
+                                  ? entry.recordedByName
+                                  : entry.lateDispatchAt
+                                    ? 'Owner confirmed'
+                                    : entry.entryKind === 'RETURN_TO_SUPPLIER' &&
+                                        entry.signatureRef.startsWith('solo-')
+                                      ? 'Sender confirmed'
+                                      : entry.signatureRef.startsWith('authenticator:')
+                                        ? 'Approval code witnessed'
+                                        : 'PIN witnessed'}
                               </span>
                             ) : null}
                             {open ? (
@@ -325,7 +374,9 @@ export function ControlledRegisterConsole() {
                             ) : null}
                           </td>
                           <td className={`${cell} text-right font-mono tabular-nums`}>
-                            {entry.runningBalance}
+                            {entry.originalSaleAt
+                              ? `${lateBalanceLabel} ${entry.runningBalance}`
+                              : entry.runningBalance}
                           </td>
                         </tr>
                       );
@@ -460,6 +511,89 @@ export function ControlledRegisterConsole() {
   );
 }
 
+function MissingSaleReview({
+  branchId,
+  saleLineId,
+  onSaved,
+}: {
+  branchId: string;
+  saleLineId: string;
+  onSaved: () => Promise<unknown>;
+}) {
+  const [reason, setReason] = useState('');
+  const review = trpc.pharmacySafety.reviewMissingControlledSale.useMutation({
+    onSuccess: async () => {
+      await onSaved();
+    },
+  });
+  return (
+    <form
+      className="mt-2 space-y-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (reason.trim()) review.mutate({ branchId, saleLineId, reason });
+      }}
+    >
+      <label className="block">
+        Review reason
+        <Textarea
+          required
+          maxLength={500}
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+        />
+      </label>
+      <Button
+        type="submit"
+        variant="outline"
+        size="touch"
+        disabled={!reason.trim() || review.isPending || review.isSuccess}
+      >
+        Mark reviewed
+      </Button>
+      {review.error && (
+        <p role="alert" className="text-sm text-destructive">
+          {review.error.message}
+        </p>
+      )}
+    </form>
+  );
+}
+
+function AcknowledgeLateSale({
+  branchId,
+  saleLineId,
+  serial,
+  onSaved,
+}: {
+  branchId: string;
+  saleLineId: string;
+  serial: number;
+  onSaved: () => Promise<unknown>;
+}) {
+  const acknowledge = trpc.pharmacySafety.acknowledgeLateSale.useMutation({
+    onSuccess: async () => {
+      await onSaved();
+    },
+  });
+  return (
+    <div className="mb-2">
+      <Button
+        variant="outline"
+        size="touch"
+        disabled={acknowledge.isPending || acknowledge.isSuccess}
+        onClick={() => acknowledge.mutate({ branchId, saleLineId })}
+      >
+        Acknowledge late entry #{serial}
+      </Button>
+      {acknowledge.error && (
+        <p role="alert" className="text-sm text-destructive">
+          {acknowledge.error.message}
+        </p>
+      )}
+    </div>
+  );
+}
 type ShownEntry = {
   id: string;
   serial: number;
@@ -473,6 +607,7 @@ type ShownEntry = {
   batchNumber: string | null;
   inventoryLotId: string;
   witnessName: string | null;
+  witnessStatement?: string | null;
   correctionReason: string | null;
   patientAddress: string | null;
   counterpartyName: string | null;
@@ -483,6 +618,8 @@ type ShownEntry = {
   prescriber: { name: string; registrationNumber: string } | null;
   line: { medicine: { productName: string } } | null;
   correctsEntry: { serial: number } | null;
+  originalSaleAt?: Date | null;
+  lateEntryReason?: string | null;
   lateDispatchAt?: Date | null;
   sentByName?: string | null;
   recordedByName?: string | null;
@@ -509,6 +646,9 @@ function RegisterTotals({ entries }: { entries: readonly ShownEntry[] }) {
   );
 }
 
+function lateSaleLabel(entry: ShownEntry, timeZone: string) {
+  return `Late sale entry · Sold ${formatWorkspaceDateTime(entry.originalSaleAt!, timeZone)} · Recorded ${formatWorkspaceDateTime(entry.createdAt, timeZone)} by ${entry.recordedByName ?? 'Name unavailable'} · ${entry.lateEntryReason}`;
+}
 function supplierReturnLabel(
   entry: Pick<
     ShownEntry,
@@ -542,6 +682,9 @@ function RegisterCards({ entries }: { entries: readonly ShownEntry[] }) {
             <p className="font-mono text-text-strong">
               {entry.serial} · {formatWorkspaceDateTime(entry.createdAt, timeZone)}
             </p>
+            {entry.originalSaleAt && (
+              <p className="mt-1 text-text-muted">{lateSaleLabel(entry, timeZone)}</p>
+            )}
             {entry.entryKind === 'RETURN_TO_SUPPLIER' && (
               <p className="mt-1 text-text-muted">{supplierReturnLabel(entry, timeZone)}</p>
             )}
@@ -550,8 +693,10 @@ function RegisterCards({ entries }: { entries: readonly ShownEntry[] }) {
             </p>
             <p className="mt-1 text-text-muted">
               {entry.patient?.displayName ?? entry.counterpartyName ?? '—'} ·{' '}
-              {entry.lateDispatchAt ? 'No witness' : (entry.witnessName ?? '—')} · balance{' '}
-              {entry.runningBalance}
+              {entry.witnessStatement ??
+                (entry.lateDispatchAt ? 'No witness' : (entry.witnessName ?? '—'))}{' '}
+              · {entry.originalSaleAt ? lateBalanceLabel : 'balance'} {entry.runningBalance}
+              {entry.witnessStatement && entry.recordedByName ? ` · ${entry.recordedByName}` : null}
             </p>
           </article>
         );

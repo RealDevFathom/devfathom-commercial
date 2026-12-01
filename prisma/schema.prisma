@@ -210,6 +210,8 @@ model PharmacyBranch {
   khataReminderCadenceDays        Int                          @default(7)
   khataReminderMinBalanceMinor    Int                          @default(10000)
   khataReminderRevision           Int                          @default(0)
+  /// Whether controlled dispensing requires an independent pharmacist at this branch.
+  requireSecondPharmacist         Boolean                      @default(false)
   /// DEV-846: the owner's record of pharmacist coverage hours for this branch,
   /// `{ timeZone, windows }` (the rule-set `presenceHours` shape). A record only:
   /// the live-sale hours check reads the jurisdiction rule set, never this.
@@ -2236,6 +2238,8 @@ model PharmacyPromotion {
 }
 
 model PharmacySaleLine {
+  lateAcknowledgements PharmacyLateSaleAcknowledgement[]
+  missingControlledSaleReviews PharmacyMissingControlledSaleReview[]
   lineAllocationDiscounts Json?
   packCheckBlocked Boolean @default(false)
   tierAllocationDiscounts Json?
@@ -14239,8 +14243,13 @@ model PharmacyControlledRegisterEntry {
   balanceDelta           Int                               @default(0)
   runningBalance         Int
   recordedByUserId       String
-  /// Null only for an owner-confirmed historical supplier dispatch.
+  /// Empty when a single pharmacist dispenses or an owner confirms a historical dispatch.
   witnessedByUserId      String?
+  witnessStatement        String?
+  /// Original counter line and time for a retrospective controlled sale entry. createdAt is the recording time.
+  lateSaleLineId          String?
+  originalSaleAt          DateTime?
+  lateEntryReason         String?
   signatureRef           String?
   rxSerialWritten        Boolean                           @default(false)
   emergency              Boolean                           @default(false)
@@ -14278,6 +14287,33 @@ model PharmacyControlledRegisterEntry {
   @@index([organizationId, branchId, inventoryLotId, createdAt], map: "pharmacy_controlled_register_lot_idx")
   @@index([organizationId, branchId, entryKind, serial], map: "pharmacy_controlled_register_kind_idx")
   @@map("pharmacy_controlled_register_entries")
+}
+
+model PharmacyLateSaleAcknowledgement {
+  organizationId       String           @default(dbgenerated("current_setting('app.current_organization_id', true)"))
+  branchId             String
+  saleLineId           String
+  acknowledgedByUserId String
+  auditLogId           String           @unique
+  acknowledgedAt       DateTime         @default(now())
+  saleLine             PharmacySaleLine @relation(fields: [organizationId, branchId, saleLineId], references: [organizationId, branchId, id], onDelete: Restrict)
+
+  @@id([organizationId, saleLineId])
+  @@map("pharmacy_late_sale_acknowledgements")
+}
+
+model PharmacyMissingControlledSaleReview {
+  organizationId   String           @default(dbgenerated("current_setting('app.current_organization_id', true)"))
+  branchId         String
+  saleLineId       String
+  reviewedByUserId String
+  reason           String
+  auditLogId       String           @unique
+  reviewedAt       DateTime         @default(now())
+  saleLine         PharmacySaleLine @relation(fields: [organizationId, branchId, saleLineId], references: [organizationId, branchId, id], onDelete: Restrict)
+
+  @@id([organizationId, saleLineId])
+  @@map("pharmacy_missing_controlled_sale_reviews")
 }
 
 model PharmacyRegisterIncident {
