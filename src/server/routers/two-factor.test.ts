@@ -32,8 +32,17 @@ const ip = '192.0.2.35';
 const accountKey = `login:acct:${account.organizationId}:${account.email}`;
 const ipKey = `login:ip:${ip}`;
 
-function setup(enabled = false, actorId = account.id, support = false) {
-  const user = { ...account, twoFactorEnabledAt: enabled ? new Date() : null };
+function setup(
+  enabled = false,
+  actorId = account.id,
+  support = false,
+  storedPassword: string | null = account.password
+) {
+  const user = {
+    ...account,
+    password: storedPassword,
+    twoFactorEnabledAt: enabled ? new Date() : null,
+  };
   const users = [user, { ...secondAccount, twoFactorEnabledAt: user.twoFactorEnabledAt }];
   const lookup = vi.fn(
     async ({ where }: { where: { id: string } }) =>
@@ -217,6 +226,17 @@ describe('sign-in two-factor changes', () => {
       code: 'BAD_REQUEST',
     });
     expect(db.user.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('directs passwordless members to their sign-on provider without spending either budget', async () => {
+    const { caller, db } = setup(true, account.id, false, null);
+    await expect(caller.disable(credentials)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Two-step verification for your account is managed by your sign-on provider.',
+    });
+    expect((await rateLimit(accountKey, 10, 300_000)).remaining).toBe(9);
+    expect((await rateLimit(ipKey, 30, 300_000)).remaining).toBe(29);
+    expect(db.user.updateMany).not.toHaveBeenCalled();
   });
 
   it('charges an incorrect recovery code to both sign-in budgets', async () => {

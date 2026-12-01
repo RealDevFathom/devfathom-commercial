@@ -67,10 +67,6 @@ const credentialChange = protectedProcedure
     ) {
       throw new TRPCError({ code: 'FORBIDDEN' });
     }
-    const refundIp = await spendLoginAttempt(
-      tenantLoginIpKey(ctx.requestMeta.ip),
-      TENANT_LOGIN_IP_LIMIT
-    );
     const account = await ctx.db.user.findUnique({
       where: { id: ctx.session.user.id, organizationId, status: 'ACTIVE' },
       select: {
@@ -82,6 +78,16 @@ const credentialChange = protectedProcedure
         twoFactorEnabledAt: true,
       },
     });
+    if (account && !account.password) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Two-step verification for your account is managed by your sign-on provider.',
+      });
+    }
+    const refundIp = await spendLoginAttempt(
+      tenantLoginIpKey(ctx.requestMeta.ip),
+      TENANT_LOGIN_IP_LIMIT
+    );
     if (!account) throw new TRPCError({ code: 'FORBIDDEN' });
     const refundAccount = await spendLoginAttempt(
       tenantLoginAccountKey(organizationId, account.email),
