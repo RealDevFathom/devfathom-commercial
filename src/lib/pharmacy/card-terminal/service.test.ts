@@ -1,3 +1,4 @@
+import { CounterBranchAdmissionError } from '../counter-capability';
 import { describe, expect, it, vi } from 'vitest';
 
 import { PharmacySettlementError } from '../settlement';
@@ -278,6 +279,21 @@ describe('DEV-743 card terminal around one durable attempt (mocked end to end)',
       cardLast4: null,
       reviewReason: 'Terminal approved a different amount',
       approvedAmountMinor: 1600,
+    });
+    expect(store.tenders).toEqual([]);
+  });
+
+  it('preserves the approved slip for manual review when branch admission is withdrawn', async () => {
+    const { store, terminal, deps } = setup({
+      beforeSettle: () => {
+        throw new CounterBranchAdmissionError();
+      },
+    });
+    terminal.scriptCharge(approved);
+    expect(await chargeCardTerminal(deps, scope, input)).toMatchObject({
+      status: 'MANUAL_REVIEW',
+      providerRef: 'RRN-000111222',
+      reviewReason: 'Approved charge could not be recorded: Branch is outside your scope.',
     });
     expect(store.tenders).toEqual([]);
   });
