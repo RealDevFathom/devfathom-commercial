@@ -1,6 +1,9 @@
+import { rateLimit, refundRateLimit } from '@/lib/rate-limit';
 import { can, subjectFromSession } from '@/lib/abac';
 import {
   clearLockout,
+  MAX_FAILED_ATTEMPTS,
+  LOCKOUT_DURATION_MS,
   isLockedOut,
   registerFailedAttempt,
 } from '@/lib/restaurant/operator-credentials';
@@ -90,6 +93,12 @@ export async function verifyRefundPin(
 ): Promise<{ verified: true } | { blocked: string }> {
   const { organizationId, actorId, pin } = input;
   if (!/^\d{4,8}$/.test(pin)) return { blocked: REFUND_PIN_BLOCKED };
+  const requester = input.requestedById ?? actorId;
+  const budgetKey = 'supplier-payment-approval:' + JSON.stringify([organizationId, requester]);
+  const budget = input.administratorApproval
+    ? await rateLimit(budgetKey, MAX_FAILED_ATTEMPTS, LOCKOUT_DURATION_MS)
+    : null;
+  if (budget && !budget.ok) return { blocked: REFUND_PIN_BLOCKED };
   // Serialize strikes for simultaneous attempts on the same credential.
   await db.$queryRaw`SELECT c.id FROM restaurant_operator_credentials c JOIN restaurant_staff_profiles s ON s.id=c."staffProfileId" AND s."organizationId"=c."organizationId" WHERE c."organizationId"=${organizationId} AND s."userId"=${actorId} AND c.type='PIN' AND c."revokedAt" IS NULL AND c."deviceId" IS NULL ORDER BY c.id FOR UPDATE OF c`;
   const credential = await db.restaurantOperatorCredential.findFirst({
@@ -139,6 +148,11 @@ export async function verifyRefundPin(
         approverRight: 'pharmacy:manage',
         purpose: input.requestedById && input.requestedById !== actorId ? 'APPROVAL' : 'OWN_ACTION',
       });
+  if (verified && budget?.windowStartedAt)
+    await refundRateLimit(budgetKey, LOCKOUT_DURATION_MS, budget.windowStartedAt);
+  // A delegated attempt cannot add to or clear the named administrator's personal strikes.
+  if (input.administratorApproval && requester !== actorId)
+    return verified ? { verified: true } : { blocked: REFUND_PIN_BLOCKED };
   const data = verified ? clearLockout() : registerFailedAttempt(attempts, now);
   if (credential)
     await db.restaurantOperatorCredential.update({ where: { id: credential.id }, data });
@@ -175,14 +189,20 @@ export function authenticateRefundPin(input: {
         await db.auditLog.create({
           data: {
             organizationId: input.organizationId,
-            actorId: input.actorId,
+            actorId: input.administratorApproval
+              ? (input.requestedById ?? input.actorId)
+              : input.actorId,
             source: 'TRPC',
             category: 'PHARMACY',
             operation: 'EXECUTE',
             action: input.action,
             outcome: 'FAILURE',
             errorCode: input.errorCode ?? 'REFUND_PIN_REFUSED',
-            metadata: { policy: input.policy ?? REFUND_PIN_POLICY, pinVerified: false },
+            metadata: {
+              policy: input.policy ?? REFUND_PIN_POLICY,
+              pinVerified: false,
+              ...(input.administratorApproval ? { approverId: input.actorId } : {}),
+            },
           },
         });
       return result;

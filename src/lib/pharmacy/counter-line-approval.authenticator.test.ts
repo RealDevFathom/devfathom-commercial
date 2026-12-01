@@ -13,7 +13,8 @@ vi.mock('@/lib/approval-authenticator-gate', () => ({
     gate.holders.includes(input.userId)
   ),
 }));
-vi.mock('@/lib/restaurant/operator-credentials', () => ({
+vi.mock('@/lib/restaurant/operator-credentials', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/restaurant/operator-credentials')>()),
   OPERATOR_CREDENTIAL_BCRYPT_COST: 12,
   verifyOperatorCredential: vi.fn(),
   isLockedOut: vi.fn(() => false),
@@ -22,7 +23,7 @@ vi.mock('@/lib/restaurant/operator-credentials', () => ({
 }));
 
 import { authorizeCounterApproval, CounterApprovalDenied } from './counter-line-approval';
-import { verifyRefundPin } from './refund-authorization';
+import { authenticateRefundPin, verifyRefundPin } from './refund-authorization';
 import { can } from '@/lib/abac';
 import { isLockedOut, verifyOperatorCredential } from '@/lib/restaurant/operator-credentials';
 import { encryptSecret } from '@/lib/secret-crypto';
@@ -228,6 +229,28 @@ describe('DEV-879 counter approvals with an authenticator code', () => {
 describe('DEV-879 manager or owner refunds with an authenticator code', () => {
   const input = { organizationId: 'org', actorId: 'manager', action: 'pharmacySales.refundTender' };
 
+  it('charges rejected payment codes to the requester and leaves the named administrator able to approve', async () => {
+    const db = fixture({ enrolled: ['administrator-B'] });
+    const request = {
+      organizationId: 'synthetic-payment-policy',
+      actorId: 'administrator-B',
+      requestedById: 'finance-A',
+      administratorApproval: true as const,
+      action: 'pharmacyFinance.postSupplierPaymentDraft',
+    };
+    for (let i = 0; i < 10; i++) {
+      await expect(authenticateRefundPin({ ...request, pin: '1234' })).resolves.toHaveProperty(
+        'blocked'
+      );
+    }
+    expect(db.restaurantOperatorCredential.update).not.toHaveBeenCalled();
+    await expect(authenticateRefundPin({ ...request, pin: currentCode() })).resolves.toHaveProperty(
+      'blocked'
+    );
+    await expect(
+      authenticateRefundPin({ ...request, requestedById: 'administrator-B', pin: currentCode() })
+    ).resolves.toEqual({ verified: true });
+  });
   it('re-authenticates an enrolled manager with their current code', async () => {
     const db = fixture({ enrolled: ['manager'] });
     await expect(verifyRefundPin(db as never, { ...input, pin: currentCode() })).resolves.toEqual({
