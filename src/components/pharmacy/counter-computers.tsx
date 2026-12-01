@@ -35,6 +35,7 @@ import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { clearCounterShell } from '@/lib/pharmacy/counter-shell';
 import { ed25519Supported } from '@/lib/pharmacy/counter-snapshot-verifier';
 import { trpc } from '@/lib/trpc';
+import { useApprovalSecretKind } from './own-approval-copy';
 import { Switch } from '@/components/ui/switch';
 
 import { browserCounterOfflineDeps, useCounterEnrolment } from './counter/use-counter-offline';
@@ -915,6 +916,7 @@ function ResolveOfflineCashForm({
 }) {
   const [outcome, setOutcome] = useState<'REBOOK' | 'REFUND' | 'WRITE_OFF'>('REBOOK');
   const [problem, setProblem] = useState('');
+  const approvalKind = useApprovalSecretKind();
   const resolve = trpc.pharmacyOffline.resolveCash.useMutation();
   const owner = trpc.pharmacyOffline.reconnectLimit.useQuery({ branchId });
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -967,7 +969,7 @@ function ResolveOfflineCashForm({
           <Input name="reason" required maxLength={500} />
         </Label>
         <Label>
-          Your PIN or authenticator code
+          {approvalKind === 'CODE' ? 'Your authenticator code' : 'Your PIN'}
           <Input
             type="password"
             name="managerPin"
@@ -990,7 +992,7 @@ function ResolveOfflineCashForm({
   );
 }
 
-function RefusedReceipts({ branchId }: { branchId: string }) {
+export function RefusedReceipts({ branchId }: { branchId: string }) {
   const [pages, setPages] = useState<{ at: string; id: string }[]>([]);
   const history = trpc.pharmacyOffline.refusedReceipts.useQuery(
     { branchId, after: pages.at(-1) },
