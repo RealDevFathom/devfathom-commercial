@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { dashboardLedgerBalances } from './financial-statements';
 import { Prisma } from '@/generated/prisma/client';
 import {
   pharmacyBusinessDay,
@@ -219,7 +220,7 @@ export const PHARMACY_METRIC_CONTRACT: readonly PharmacyMetricContract[] = [
   [
     'accountsPayableMinor',
     'Accounts payable',
-    'Unknown in this report. Recorded accounts payable balances are available in Finance with financial-report permission and Pharmacy Reports access. Open-item and due-date aging remain unknown; full posting coverage is not asserted.',
+    'The dashboard shows the posted Finance payable closing balance when the reader has ledger access and the recorded currency matches. Open-item and due-date aging remain unknown; full posting coverage is not asserted.',
     null,
     'not asserted',
     '/pharmacy/finance',
@@ -228,7 +229,7 @@ export const PHARMACY_METRIC_CONTRACT: readonly PharmacyMetricContract[] = [
   [
     'accountsReceivableMinor',
     'Accounts receivable',
-    'Unknown in this report. Recorded accounts receivable balances are available in Finance with financial-report permission and Pharmacy Reports access. Open-item and due-date aging remain unknown; full posting coverage is not asserted.',
+    'The dashboard shows the posted Finance receivable closing balance when the reader has ledger access and the recorded currency matches. Open-item and due-date aging remain unknown; full posting coverage is not asserted.',
     null,
     'not asserted',
     '/pharmacy/finance',
@@ -389,7 +390,8 @@ export function readExpiryBalances(
 export async function readPharmacyOwnerCommandCentre(
   db: Prisma.TransactionClient,
   filters: PharmacyReportFilters,
-  dashboardAt?: Date
+  dashboardAt?: Date,
+  ledger?: { organizationId: string; currency: string }
 ) {
   const parsed = validatePharmacyReportFilters(filters);
   // An explicit report uses its chosen dates. On the live dashboard, branches
@@ -477,8 +479,8 @@ export async function readPharmacyOwnerCommandCentre(
       db.$queryRaw<MoneyCounts[]>(
         Prisma.sql`SELECT ${salesQuery} AS "salesMinor", (SELECT SUM("grossMarginMinor")::int FROM (${marginQuery}) journal_margin) AS "marginMinor", ${tenderMoney}`
       ),
-      db.$queryRaw<Array<{ open: number; recommended: number }>>(
-        Prisma.sql`SELECT COUNT(*)::int AS "open", COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM "pharmacy_stock_signal_actions" a WHERE a."organizationId"=s."organizationId" AND a."branchId"=s."branchId" AND a."signalId"=s."id" AND a."kind"='DRAFT_REQUISITION' AND a."requisitionId" IS NOT NULL))::int AS "recommended" FROM "pharmacy_stock_signals" s WHERE s."branchId" IN (${branches}) AND s."status" IN ('OPEN','ACKNOWLEDGED','SNOOZED') ${signalScope}`
+      db.$queryRaw<Array<{ branchId?: string; open: number; recommended: number }>>(
+        Prisma.sql`SELECT ${dashboardAt ? Prisma.sql`s."branchId",` : Prisma.empty} COUNT(*)::int AS "open", COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM "pharmacy_stock_signal_actions" a WHERE a."organizationId"=s."organizationId" AND a."branchId"=s."branchId" AND a."signalId"=s."id" AND a."kind"='DRAFT_REQUISITION' AND a."requisitionId" IS NOT NULL))::int AS "recommended" FROM "pharmacy_stock_signals" s WHERE s."branchId" IN (${branches}) AND s."status" IN ('OPEN','ACKNOWLEDGED','SNOOZED') ${signalScope} ${dashboardAt ? Prisma.sql`GROUP BY s."branchId"` : Prisma.empty}`
       ),
       // Unfulfilled demand names a requested medicine, never a supplier or a batch.
       lotScoped
@@ -548,12 +550,16 @@ export async function readPharmacyOwnerCommandCentre(
       : await readKhataAgingMinor(db, filters.branchIds);
   // DEV-729: the evaluator leaves a signal row (in any status) wherever it has run. A
   // branch with none has never been calculated, so a zero there is unknown, not "all fine".
-  const signalHistory = await db.$queryRaw<Array<{ evaluatedBranches: number }>>(
+  const signalHistory = await db.$queryRaw<Array<{ evaluatedBranches: number; ids?: string[] }>>(
     dashboardAt
-      ? Prisma.sql`SELECT COUNT(*)::int AS "evaluatedBranches" FROM (VALUES ${Prisma.join(filters.branchIds.map((id) => Prisma.sql`(${id}::text)`))}) b(id)
+      ? Prisma.sql`SELECT COUNT(*)::int AS "evaluatedBranches", array_agg(b.id) AS ids FROM (VALUES ${Prisma.join(filters.branchIds.map((id) => Prisma.sql`(${id}::text)`))}) b(id)
       WHERE EXISTS (SELECT 1 FROM pharmacy_stock_signals h WHERE h."organizationId"=current_setting('app.current_organization_id',true) AND h."branchId"=b.id)`
       : Prisma.sql`SELECT COUNT(DISTINCT h."branchId")::int AS "evaluatedBranches" FROM "pharmacy_stock_signals" h WHERE h."branchId" IN (${branches})`
   );
+  const balances =
+    ledger && dashboardAt && !dimensional
+      ? await dashboardLedgerBalances(db, { ...ledger, branchIds: filters.branchIds }, dashboardAt)
+      : { accountsPayableMinor: null, accountsReceivableMinor: null };
   const m = money[0] ?? {
     salesMinor: 0,
     marginMinor: null,
@@ -561,7 +567,12 @@ export async function readPharmacyOwnerCommandCentre(
     refundsMinor: dimensional ? null : 0,
     cashVarianceMinor: null,
   };
-  const s = stock[0] ?? { open: 0, recommended: 0 };
+  const s = stock.reduce(
+    (sum, row) => ({ open: sum.open + row.open, recommended: sum.recommended + row.recommended }),
+    { open: 0, recommended: 0 }
+  );
+  const counts = new Map(stock.map((row) => [row.branchId, row.open]));
+  const evaluated = new Set(signalHistory[0]?.ids);
   // Stock signals and recommended orders are only a count once every selected
   // branch has been evaluated; before that a zero would read as "all fine".
   const signalsCalculated =
@@ -569,6 +580,14 @@ export async function readPharmacyOwnerCommandCentre(
   const e = expiry[0] ?? { d30: 0, d60: 0, d90: 0, d180: 0, quarantine: 0 };
   return {
     filters,
+    ...(dashboardAt
+      ? {
+          reorderByBranch: filters.branchIds.map((branchId) => ({
+            branchId,
+            count: evaluated.has(branchId) ? (counts.get(branchId) ?? 0) : null,
+          })),
+        }
+      : {}),
     metricScopes: {
       safetyQueue: 'organization' as const,
     },
@@ -594,8 +613,7 @@ export async function readPharmacyOwnerCommandCentre(
       safetyQueue: safety[0]?.value ?? 0,
       agingFiscalDocuments: fiscal ? (fiscal[0]?.aging ?? 0) : null,
       rejectedFiscalDocuments: fiscal ? (fiscal[0]?.rejected ?? 0) : null,
-      accountsPayableMinor: null,
-      accountsReceivableMinor: null,
+      ...balances,
       khataAgingMinor,
       deviceFiscalOfflineExceptions: null,
     },
