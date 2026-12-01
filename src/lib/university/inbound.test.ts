@@ -116,10 +116,10 @@ beforeAll(async () => {
  INSERT INTO university_staff_scopes VALUES('uni','teacher','CAMPUS'),('uni','stranger','CAMPUS'),('uni','clerk','INSTITUTION'),('uni','finance','INSTITUTION');
  INSERT INTO university_sections VALUES('uni','section','teacher');INSERT INTO university_enrollments VALUES('uni','enrolled','section','ENROLLED');`);
   for (const migration of [
-    '20261125090050_university_events',
-    '20261125090055_university_connectors',
-    '20261125090056_university_inbox',
-    '20261125090300_university_finance',
+    '20261130030100_university_events',
+    '20261130030200_university_connectors',
+    '20261130030300_university_inbox',
+    '20261130030600_university_finance',
   ])
     await pg.exec(readFileSync('prisma/migrations/' + migration + '/migration.sql', 'utf8'));
   await pg.exec(`INSERT INTO university_connector_topics VALUES('uni','grade.draft','token'),('uni','bank.collection','token'),('uni','bank.settlement','token'),('uni','finance.gl-acknowledgment','token');

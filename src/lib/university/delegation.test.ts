@@ -24,7 +24,7 @@ beforeAll(async () => {
     INSERT INTO university_finance_entries VALUES ('uni','A1','STUDENT_RECEIVABLE','FEES_TUITION',10000),('uni','A1','BANK_CLEARING','STUDENT_RECEIVABLE',3000),
       ('uni','A2','STUDENT_RECEIVABLE','FEES_LIBRARY',1200);`);
   await pg.exec(
-    readFileSync('prisma/migrations/20261125090800_university_delegation/migration.sql', 'utf8')
+    readFileSync('prisma/migrations/20261130031300_university_delegation/migration.sql', 'utf8')
   );
   await pg.exec(
     'CREATE ROLE delegated_portal; GRANT ALL ON ALL TABLES IN SCHEMA public TO delegated_portal; SET ROLE delegated_portal'

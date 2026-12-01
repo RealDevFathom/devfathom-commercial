@@ -48,9 +48,9 @@ async function prepare(setup: Pool) {
       INSERT INTO organizations VALUES('benchmark','Asia/Karachi');
       INSERT INTO users SELECT 'instructor-'||s,'benchmark' FROM generate_series(0,99) s;`);
     for (const migration of [
-      '20261125090050_university_events',
-      '20261125090200_university_academics',
-      '20261125090650_university_academic_support',
+      '20261130030100_university_events',
+      '20261130030500_university_academics',
+      '20261130031000_university_academic_support',
     ])
       await client.query(
         await readFile('prisma/migrations/' + migration + '/migration.sql', 'utf8')

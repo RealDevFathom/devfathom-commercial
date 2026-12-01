@@ -65,11 +65,11 @@ beforeAll(async () => {
     INSERT INTO university_sections VALUES('uni','s1','Maths','intake','teacher','2027-S1',660,720),('uni','s2','Lab','intake','teacher','2027-S1',720,840);
     INSERT INTO university_research_grants VALUES('uni','award','2020-01-01','2099-12-31',10000,'PKR','{BOOKS}','ACTIVE');`);
   for (const m of [
-    '20261125090050_university_events',
-    '20261125090300_university_finance',
-    '20261125090500_university_services',
-    '20261125090610_university_grant_procurement_fk',
-    '20261125090710_university_community',
+    '20261130030100_university_events',
+    '20261130030600_university_finance',
+    '20261130030700_university_services',
+    '20261130030900_university_grant_procurement_fk',
+    '20261130031100_university_community',
   ]) {
     await pg.exec(readFileSync('prisma/migrations/' + m + '/migration.sql', 'utf8'));
   }

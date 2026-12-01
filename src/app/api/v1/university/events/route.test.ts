@@ -116,8 +116,8 @@ beforeAll(async () => {
  INSERT INTO university_staff_scopes VALUES('uni','registry','INSTITUTION'),('uni','teacher','INSTITUTION');
  INSERT INTO pilot_permissions VALUES('uni','registry','university:academics','ALLOW',false),('uni','teacher','university:academics','ALLOW',false),('uni','admin','*','ALLOW',false);`);
   for (const migration of [
-    '20261125090050_university_events',
-    '20261125090055_university_connectors',
+    '20261130030100_university_events',
+    '20261130030200_university_connectors',
   ])
     await pg.exec(readFileSync('prisma/migrations/' + migration + '/migration.sql', 'utf8'));
   await pg.exec(`INSERT INTO university_connector_topics VALUES('uni','student.registered','roster-token'),('uni','grade.draft','roster-token'),('uni','grade.secret','roster-token'),('uni','credential.request-decided','admin-token');

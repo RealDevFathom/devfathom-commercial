@@ -56,12 +56,12 @@ beforeAll(async () => {
       ('uni','registrar','Registrar','ACTIVE'),('uni','analyst','Analyst','ACTIVE'),('other','analyst','Other analyst','ACTIVE');
     INSERT INTO university_people VALUES ('uni','learner'),('other','learner');
   `);
-  await engine.exec(migration('20261125090050_university_events'));
-  await engine.exec(migration('20261125090200_university_academics'));
-  await engine.exec(migration('20261125090500_university_services'));
-  await engine.exec(migration('20261125090600_university_research_reporting'));
-  await engine.exec(migration('20261125090610_university_grant_procurement_fk'));
-  await engine.exec(migration('20261125090650_university_academic_support'));
+  await engine.exec(migration('20261130030100_university_events'));
+  await engine.exec(migration('20261130030500_university_academics'));
+  await engine.exec(migration('20261130030700_university_services'));
+  await engine.exec(migration('20261130030800_university_research_reporting'));
+  await engine.exec(migration('20261130030900_university_grant_procurement_fk'));
+  await engine.exec(migration('20261130031000_university_academic_support'));
   await engine.exec(`
     INSERT INTO university_campuses (organization_id,id,name,recognition_ref) VALUES ('uni','campus','Lahore','HEC-1');
     INSERT INTO university_programs (organization_id,id,campus_id,name,code,pqr_reference,accreditation_reference,valid_from,valid_to)

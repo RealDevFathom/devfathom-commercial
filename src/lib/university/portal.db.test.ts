@@ -90,11 +90,11 @@ run('learner account and private documents on PostgreSQL', () => {
         'CREATE TABLE organizations(id text PRIMARY KEY); CREATE TABLE users("organizationId" text,id text,PRIMARY KEY("organizationId",id));'
       );
       await c.query(
-        await readFile('prisma/migrations/20261125090100_university_people/migration.sql', 'utf8')
+        await readFile('prisma/migrations/20261130030400_university_people/migration.sql', 'utf8')
       );
       await c.query(
         await readFile(
-          'prisma/migrations/20261125100300_university_identity_review/migration.sql',
+          'prisma/migrations/20261130031600_university_identity_review/migration.sql',
           'utf8'
         )
       );

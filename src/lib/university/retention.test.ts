@@ -65,11 +65,11 @@ beforeAll(async () => {
     INSERT INTO api_tokens VALUES ('university','provider');
   `);
   for (const name of [
-    '20261125090050_university_events',
-    '20261125090055_university_connectors',
-    '20261125090100_university_people',
-    '20261125090200_university_academics',
-    '20261125100400_university_retention',
+    '20261130030100_university_events',
+    '20261130030200_university_connectors',
+    '20261130030400_university_people',
+    '20261130030500_university_academics',
+    '20261130031700_university_retention',
   ])
     await db.exec(migration(name));
   await db.exec(`

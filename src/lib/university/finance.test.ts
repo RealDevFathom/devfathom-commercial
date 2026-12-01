@@ -77,8 +77,8 @@ describe('student finance database contract', () => {
       INSERT INTO organizations VALUES ('uni-pk'),('other');
       INSERT INTO university_people VALUES ('uni-pk','student','Pakistan'),('other','student','Pakistan');`);
     for (const folder of [
-      '20261125090050_university_events',
-      '20261125090300_university_finance',
+      '20261130030100_university_events',
+      '20261130030600_university_finance',
     ]) {
       await pg.exec(readFileSync(`prisma/migrations/${folder}/migration.sql`, 'utf8'));
     }

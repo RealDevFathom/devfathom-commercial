@@ -99,9 +99,9 @@ suite('academic lifecycle on PostgreSQL', () => {
         INSERT INTO users VALUES('registrar','university',NULL,'ACTIVE','Registrar'),('teacher','university','instructor','ACTIVE','Teacher'),('other-teacher','university','instructor','ACTIVE','Other'),('examiner','university',NULL,'ACTIVE','Examiner');
         INSERT INTO university_people VALUES('university','a','A'),('university','b','B'),('university','c','C');`);
       for (const migration of [
-        '20261125090050_university_events',
-        '20261125090200_university_academics',
-        '20261125090650_university_academic_support',
+        '20261130030100_university_events',
+        '20261130030500_university_academics',
+        '20261130031000_university_academic_support',
       ]) {
         await client.query(
           await readFile('prisma/migrations/' + migration + '/migration.sql', 'utf8')

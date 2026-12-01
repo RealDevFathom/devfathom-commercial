@@ -107,11 +107,11 @@ beforeAll(async () => {
     INSERT INTO organizations VALUES('uni'),('other');
     INSERT INTO users VALUES('uni','maker'),('uni','checker'),('uni','finance'),('other','maker');`);
   for (const folder of [
-    '20261125090050_university_events',
-    '20261125090100_university_people',
-    '20261125090200_university_academics',
-    '20261125090300_university_finance',
-    '20261125090750_university_imports',
+    '20261130030100_university_events',
+    '20261130030400_university_people',
+    '20261130030500_university_academics',
+    '20261130030600_university_finance',
+    '20261130031200_university_imports',
   ])
     await pg.exec(readFileSync('prisma/migrations/' + folder + '/migration.sql', 'utf8'));
   await pg.exec(`INSERT INTO university_campuses VALUES('uni','campus','Main campus','HEC-10');
