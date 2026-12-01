@@ -40,8 +40,10 @@ beforeAll(async () => {
     CREATE TABLE university_staff_scopes (organization_id text,user_id text,level text);
     INSERT INTO members VALUES ('uni','admin','ADMIN','university-admin'),('uni','finance','EMPLOYEE','university-bursar'),('uni','campus','EMPLOYEE','university-bursar');
     INSERT INTO university_staff_scopes VALUES ('uni','finance','INSTITUTION'),('uni','campus','CAMPUS');
+    CREATE TABLE refusal_audit (org text, actor text, action text, outcome text);
     CREATE ROLE office_staff_test NOSUPERUSER NOBYPASSRLS;
     GRANT SELECT ON members, university_staff_scopes TO office_staff_test;
+    GRANT INSERT,SELECT ON refusal_audit TO office_staff_test;
     SET ROLE office_staff_test;
   `);
 });
@@ -52,6 +54,19 @@ beforeEach(() => {
   mocks.tenant.mockImplementation((_org, run) =>
     pg.transaction(async (tx) => {
       const db = {
+        auditLog: {
+          create: ({
+            data,
+          }: {
+            data: { organizationId: string; actorId: string; action: string; outcome: string };
+          }) =>
+            tx.query('INSERT INTO refusal_audit VALUES($1,$2,$3,$4)', [
+              data.organizationId,
+              data.actorId,
+              data.action,
+              data.outcome,
+            ]),
+        },
         user: {
           findFirst: async ({ where }: { where: { id: string; organizationId: string } }) => {
             const [member] = (
@@ -125,6 +140,13 @@ describe('university staff boundaries', () => {
         expect(result).toMatchObject({ ok: false, message: expect.stringContaining(message) });
         expect(run).not.toHaveBeenCalled();
         expect(mocks.recordAudit).not.toHaveBeenCalled();
+        expect(
+          (
+            await pg.query('SELECT org, actor, outcome FROM refusal_audit WHERE action=$1', [
+              `university.${office}.${key}`,
+            ])
+          ).rows
+        ).toEqual([{ org: 'uni', actor: user, outcome: 'FAILURE' }]);
       } finally {
         run.mockRestore();
       }

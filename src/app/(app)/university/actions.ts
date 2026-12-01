@@ -2,7 +2,8 @@
 
 import { revalidatePath } from 'next/cache';
 import { TRPCError } from '@trpc/server';
-import { recordAudit } from '@/server/audit';
+import { withTenantDb } from '@/lib/tenancy/scoped-db';
+import { recordAudit, recordRefusedAudit } from '@/server/audit';
 import {
   bindOfficeScope,
   canPerformOfficeAction,
@@ -28,8 +29,18 @@ export async function performOfficeAction(
   const office = universityOffices.get(officeKey);
   const action = office?.actions.find((item) => item.key === actionKey);
   if (!office || !action) return { ok: false, message: 'Unknown university operation.' };
+  const attempt: { actor?: { organizationId: string; actorId: string } } = {};
+  const audit = {
+    actorType: 'USER',
+    source: 'SYSTEM',
+    category: 'university',
+    operation: 'EXECUTE',
+    action: `university.${officeKey}.${actionKey}`,
+    path: `/university/${officeKey}`,
+  } as const;
   try {
     const result = await withUniversityStaff(async (ctx) => {
+      attempt.actor = { organizationId: ctx.organizationId, actorId: ctx.userId };
       if (!canPerformOfficeAction(ctx, office, action)) throw new UniversityAccessError();
       await bindOfficeScope(ctx, office);
       if (action.confirmation && form.get('confirmed') !== 'yes')
@@ -52,14 +63,8 @@ export async function performOfficeAction(
       const value = await action.run(ctx, input);
       await recordAudit(
         {
-          organizationId: ctx.organizationId,
-          actorType: 'USER',
-          actorId: ctx.userId,
-          source: 'SYSTEM',
-          category: 'university',
-          action: `university.${officeKey}.${actionKey}`,
-          operation: 'EXECUTE',
-          path: `/university/${officeKey}`,
+          ...audit,
+          ...attempt.actor,
           outcome: 'SUCCESS',
         },
         ctx.db
@@ -92,6 +97,31 @@ export async function performOfficeAction(
       error.message.length <= 240
         ? error.message
         : 'The operation could not be completed. Check the references and try again.';
+    const actor = attempt.actor;
+    if (actor) {
+      try {
+        await withTenantDb(
+          actor.organizationId,
+          (db) =>
+            recordRefusedAudit(
+              {
+                ...audit,
+                ...actor,
+                errorCode:
+                  error instanceof UniversityAccessError ? 'FORBIDDEN' : 'OPERATION_REFUSED',
+              },
+              db
+            ),
+          { userId: actor.actorId, skipDrain: true }
+        );
+      } catch {
+        console.error('University operation refusal could not be audited.');
+        return {
+          ok: false,
+          message: 'The operation could not be completed. Contact your administrator.',
+        };
+      }
+    }
     return { ok: false, message };
   }
 }

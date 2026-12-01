@@ -433,6 +433,18 @@ export async function flushAuditWritesForTest(): Promise<void> {
  * columns (same pattern as logActivity).
  */
 export function recordAudit(row: AuditRowInput, db?: ScopedDb): void | Promise<void> {
+  return writeAudit(row, db);
+}
+
+/** Commit a refusal after its operation transaction has rolled back. */
+export async function recordRefusedAudit(
+  row: AuditRowInput & { organizationId: string },
+  db: ScopedDb
+) {
+  await writeAudit({ ...row, outcome: 'FAILURE' }, db);
+}
+
+function writeAudit(row: AuditRowInput, db?: ScopedDb): void | Promise<void> {
   // Seed actors are uncommitted: their audit rows must share the transaction.
   // An explicit transaction is awaited and fails closed; normal writes keep
   // their existing independent, fire-and-forget behavior.
