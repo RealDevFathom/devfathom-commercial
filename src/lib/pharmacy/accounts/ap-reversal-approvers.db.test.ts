@@ -1781,7 +1781,7 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
           description: 'Supplies',
           evidenceReference: 'Slip',
         });
-        await callerFor(financePayer).pay(billPayment(invoice.id, 60, reference));
+        await callerFor(financePayer).pay(billPayment(invoice.id, 60, reference + '-ap'));
         const draft = await api(financeEmployee).post({
           branchId,
           kind: 'VOUCHER',
