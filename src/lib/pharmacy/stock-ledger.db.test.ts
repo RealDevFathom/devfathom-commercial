@@ -3706,6 +3706,31 @@ describeIfDatabase('DEV-1070 all-batches DRAP recall', () => {
     });
   });
 
+  it('confirms a legacy unnamed draft against current stock and holds later receipts', async () => {
+    const { f, draft, receive, confirm } = await singleBatchDraft();
+    await inOrg(
+      ORG_A,
+      (db) =>
+        db.$executeRaw`UPDATE pharmacy_drap_ingests SET "matchDetails" = "matchDetails" - 'batchesNamed' WHERE id = ${draft.id}`
+    );
+    await inOrg(ORG_A, receive);
+    const preview = await inOrg(ORG_A, (db) => deps.drap.drapRecallReviewQueue(db, scopeOf(f)));
+    expect(preview.pending.find((row) => row.id === draft.id)).toMatchObject({
+      batchesChanged: true,
+      recallScope: 'MEDICINE',
+    });
+    await inOrg(ORG_A, confirm);
+    await assertQuarantined(f);
+    const late = await inOrg(ORG_A, receive);
+    expect(
+      await inOrg(ORG_A, (db) =>
+        db.pharmacyRecallQuarantineAction.count({
+          where: { ingestId: draft.id, inventoryLotId: late.lot.id },
+        })
+      )
+    ).toBe(1);
+  });
+
   it('quarantines a batch received between draft and confirmation', async () => {
     const { f, receive, confirm } = await singleBatchDraft();
     await inOrg(ORG_A, receive);

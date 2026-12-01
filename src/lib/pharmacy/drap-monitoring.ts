@@ -305,7 +305,22 @@ function recallDraft(notice: DrapRecallNotice) {
   };
 }
 
-function matchedBatchIds(matchDetails: unknown): {
+/** Matched drafts predating the flag retain the original notice. */
+function isAllBatches(flag: unknown, recallPayload: unknown): boolean {
+  if (flag !== undefined) return flag === false;
+  const notice = recallPayload as Partial<DrapRecallNotice> | null;
+  return (
+    notice?.kind === 'RECALL' &&
+    (notice.batchNumbersUnresolved === undefined || notice.batchNumbersUnresolved === false) &&
+    (notice.batchNumbers === undefined ||
+      (Array.isArray(notice.batchNumbers) && notice.batchNumbers.length === 0))
+  );
+}
+
+function matchedBatchIds(
+  matchDetails: unknown,
+  recallPayload: unknown
+): {
   medicineId: string;
   batchIds: string[];
   batchesNamed: boolean;
@@ -325,8 +340,7 @@ function matchedBatchIds(matchDetails: unknown): {
   return {
     medicineId: details.medicineId,
     batchIds: details.batchIds as string[],
-    // Absent on drafts filed before this flag: treat them as naming batches, the narrower reading.
-    batchesNamed: details.batchesNamed !== false,
+    batchesNamed: !isAllBatches(details.batchesNamed, recallPayload),
   };
 }
 
@@ -354,7 +368,10 @@ export async function confirmDrapRecall(
   await lockRecallAuthority(db, scope.organizationId);
   const ingest = await pendingRecallDraft(db, scope.organizationId, ingestId);
   if (ingest.matchStatus !== 'MATCHED') throw new PharmacyInventoryError('INVALID_STATE');
-  const { medicineId, batchIds, batchesNamed } = matchedBatchIds(ingest.matchDetails);
+  const { medicineId, batchIds, batchesNamed } = matchedBatchIds(
+    ingest.matchDetails,
+    ingest.recallPayload
+  );
   const payload = (ingest.recallPayload ?? {}) as { reason?: unknown };
   const reason =
     typeof payload.reason === 'string' && payload.reason.trim()
@@ -391,6 +408,14 @@ export async function confirmDrapRecall(
   const claimed = await db.pharmacyDrapIngest.updateMany({
     where: { organizationId: scope.organizationId, id: ingest.id, reviewStatus: 'PENDING_REVIEW' },
     data: {
+      ...(!batchesNamed && (ingest.matchDetails as Prisma.JsonObject).batchesNamed === undefined
+        ? {
+            matchDetails: {
+              ...(ingest.matchDetails as Prisma.InputJsonObject),
+              batchesNamed: false,
+            },
+          }
+        : {}),
       recallNoticeId: recall.id,
       reviewStatus: 'CONFIRMED',
       reviewedById: scope.actorId,
@@ -533,7 +558,7 @@ export async function drapRecallReviewQueue(db: ScopedDb, scope: ActorScope) {
     if (typeof details.medicineId === 'string') medicineIds.add(details.medicineId);
     if (
       row.matchStatus === 'MATCHED' &&
-      details.batchesNamed === false &&
+      isAllBatches(details.batchesNamed, row.recallPayload) &&
       typeof details.medicineId === 'string'
     )
       allBatchMedicines.add(details.medicineId);
@@ -582,7 +607,8 @@ export async function drapRecallReviewQueue(db: ScopedDb, scope: ActorScope) {
       candidateMedicineIds?: string[];
       candidateBatches?: Array<{ id: string; batchNumber: string }>;
     };
-    const allBatches = row.matchStatus === 'MATCHED' && details.batchesNamed === false;
+    const allBatches =
+      row.matchStatus === 'MATCHED' && isAllBatches(details.batchesNamed, row.recallPayload);
     const preview = allBatches && row.reviewStatus === 'PENDING_REVIEW';
     const matchedBatches = preview
       ? (byMedicine.get(details.medicineId!) ?? [])
