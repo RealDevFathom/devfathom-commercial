@@ -127,6 +127,7 @@ function makeDb() {
     };
   };
   return {
+    $queryRaw: vi.fn(async () => []),
     user: {
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) => member(where.id)),
       findFirst: vi.fn(async ({ where }: { where: { id: string } }) => member(where.id)),
@@ -162,7 +163,10 @@ function makeDb() {
       ),
       create: vi.fn(async () => ({ id: 'review_new' })),
     },
-    pharmacyPharmacistReviewDecision: { create: vi.fn(async () => ({ id: 'decision_1' })) },
+    pharmacyPharmacistReviewDecision: {
+      findFirst: vi.fn(async () => null),
+      create: vi.fn(async () => ({ id: 'decision_1' })),
+    },
     pharmacySubstitutionRecord: { create: vi.fn(async () => ({ id: 'substitution_1' })) },
     pharmacyRegisterIncident: {
       findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>

@@ -22,6 +22,12 @@ import {
   RxSelfSignError,
   selfSignRxReview,
 } from '@/lib/pharmacy/rx-review-self-sign';
+import {
+  latestGatingDecision,
+  lockReviewItem,
+  readReviewRelease,
+  reviewRelease,
+} from '@/lib/pharmacy/review-release';
 import { RX_ON_DUTY_DECLARATION } from '@/lib/pharmacy/rx-solo-shift';
 import { readRxSoloShiftPolicy } from '@/lib/pharmacy/rx-solo-shift-policy';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -112,6 +118,7 @@ const RX_SELF_SIGN_CODES: Record<RxSelfSignError['reason'], TRPCError['code']> =
   NOT_ALLOWED: 'FORBIDDEN',
   CONTROLLED: 'FORBIDDEN',
   ALREADY_SIGNED: 'CONFLICT',
+  REFUSED: 'FORBIDDEN',
   SECOND_PHARMACIST: 'FORBIDDEN',
   STALE_DECLARATION: 'BAD_REQUEST',
 };
@@ -280,7 +287,7 @@ export const pharmacyDispensingRouter = router({
       if (!organizationId) throw new TRPCError({ code: 'UNAUTHORIZED' });
       const item = await ctx.db.pharmacyPharmacistReviewItem.findFirst({
         where: { id: input.reviewItemId, organizationId },
-        select: { saleLineId: true },
+        select: { saleLineId: true, requestedByUserId: true },
       });
       const line = item
         ? await ctx.db.pharmacySaleLine.findFirst({
@@ -304,6 +311,30 @@ export const pharmacyDispensingRouter = router({
       });
       if (denial)
         throw new TRPCError({ code: 'FORBIDDEN', message: RX_REVIEW_SIGNER_MESSAGES[denial] });
+      const db = ctx.db as unknown as ScopedDb;
+      await lockReviewItem(db, organizationId, input.reviewItemId);
+      if (input.kind === 'SIGN' || input.kind === 'OVERRIDE') {
+        const { refusal } = await readReviewRelease(db, {
+          organizationId,
+          reviewItemId: input.reviewItemId,
+        });
+        if (refusal) {
+          if (
+            input.kind !== 'OVERRIDE' ||
+            !input.reason ||
+            ctx.session!.user.id === refusal.actorUserId ||
+            ctx.session!.user.id === item?.requestedByUserId
+          )
+            throw new TRPCError({
+              code: 'FORBIDDEN',
+              message:
+                'A refused review requires an override with a reason from a different pharmacist.',
+            });
+          annotateAudit(ctx, {
+            metadata: { reviewItemId: input.reviewItemId, overturnedRefusalId: refusal.id },
+          });
+        }
+      }
       return ctx.db.pharmacyPharmacistReviewDecision.create({
         data: {
           ...input,
@@ -336,14 +367,12 @@ export const pharmacyDispensingRouter = router({
           id: true,
           saleLineId: true,
           requestedByUserId: true,
-          decisions: {
-            where: { kind: 'SIGN', signedAt: { not: null } },
-            select: { id: true },
-            take: 1,
-          },
+          decisions: latestGatingDecision,
         },
       });
-      const waiting = items.filter((item) => item.decisions.length === 0);
+      const waiting = items
+        .map((item) => ({ ...item, release: reviewRelease(item.decisions[0]) }))
+        .filter((item) => !item.release.signature);
       if (waiting.length === 0) return { lines: [], pin: null };
       const [other] = await otherRxReviewSigners(db, {
         organizationId,
@@ -357,6 +386,7 @@ export const pharmacyDispensingRouter = router({
         Boolean(other) &&
         waiting.some(
           (item) =>
+            !item.release.refusal &&
             item.requestedByUserId === user.id &&
             !saleLines.find((saleLine) => saleLine.id === item.saleLineId)!.medicine.controlled
         ) &&
@@ -371,9 +401,14 @@ export const pharmacyDispensingRouter = router({
           controlled: line.medicine.controlled,
           rungUpByYou: mine,
           // The solo rule: nobody else at this branch could sign it, and it is not controlled.
-          maySelfSign: mine && !line.medicine.controlled && !other,
+          maySelfSign: !item.release.refusal && mine && !line.medicine.controlled && !other,
           // DEV-960: others are on the staff list, but the owner allows a declared solo sign-off.
-          mayDeclareSolo: mine && !line.medicine.controlled && Boolean(other) && declarable,
+          mayDeclareSolo:
+            !item.release.refusal &&
+            mine &&
+            !line.medicine.controlled &&
+            Boolean(other) &&
+            declarable,
           askName: mine && other ? other.name : null,
         };
       });

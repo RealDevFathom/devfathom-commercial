@@ -17,6 +17,16 @@ BEGIN
    WHERE "organizationId" = NEW."organizationId" AND id = NEW."reviewItemId"
      FOR UPDATE;
 
+  -- Tender and completion hold the sale row FOR UPDATE. Keep a decision from
+  -- committing between their review check and the financial write.
+  IF NEW.kind IN ('SIGN', 'REFUSE', 'OVERRIDE') THEN
+    PERFORM sale.id FROM pharmacy_sales sale
+      JOIN pharmacy_sale_lines line ON line."organizationId" = sale."organizationId" AND line."saleId" = sale.id
+      JOIN pharmacy_pharmacist_review_items item ON item."organizationId" = line."organizationId" AND item."saleLineId" = line.id
+     WHERE item."organizationId" = NEW."organizationId" AND item.id = NEW."reviewItemId"
+       FOR SHARE OF sale;
+  END IF;
+
   SELECT * INTO prior FROM pharmacy_pharmacist_review_decisions
    WHERE "organizationId" = NEW."organizationId" AND "reviewItemId" = NEW."reviewItemId"
      AND (kind IN ('SIGN', 'REFUSE') OR "overrideSignedAt" IS NOT NULL)
