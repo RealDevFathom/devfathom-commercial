@@ -295,16 +295,19 @@ describe('DEV-713 manual card and wallet confirmation', () => {
 });
 
 describe('DEV-1045 optional details in settlement', () => {
+  const optionalBranch = (db: ReturnType<typeof fixture>['db']) =>
+    db.$queryRaw.mockImplementation(async (sql) =>
+      sql.strings?.join('').includes('"requirePaymentDetails"')
+        ? [{ requirePaymentDetails: false }]
+        : []
+    );
   it.each(MANUAL_TENDER_TYPES)(
     'records a configured %s with payer and an omitted reference',
     async (type) => {
-      const input = { ...base, type };
-      const { db, scoped } = fixture(input);
-      db.$queryRaw.mockImplementation(async (sql) =>
-        sql.strings?.join('').includes('"requirePaymentDetails"')
-          ? [{ requirePaymentDetails: false }]
-          : []
-      );
+      // The wallet's own skip policy, not the branch card/transfer setting, permits it.
+      const input = { ...base, type, referenceSkipped: true };
+      const { db, scoped } = fixture(input, true);
+      optionalBranch(db);
       await expect(applyPharmacyTender(scoped, scope, input)).resolves.toMatchObject({
         settled: true,
       });
@@ -315,6 +318,22 @@ describe('DEV-1045 optional details in settlement', () => {
           payerName: base.payerName,
         }),
       });
+    }
+  );
+  it.each(MANUAL_TENDER_TYPES)(
+    'refuses %s with an omitted reference when only the branch details setting is optional',
+    async (type) => {
+      for (const input of [
+        { ...base, type },
+        { ...base, type, referenceSkipped: true },
+      ]) {
+        const { db, scoped } = fixture(input);
+        optionalBranch(db);
+        await expect(applyPharmacyTender(scoped, scope, input)).rejects.toMatchObject({
+          reason: 'INVALID_MANUAL_CAPTURE',
+        });
+        expect(db.pharmacyTender.create).not.toHaveBeenCalled();
+      }
     }
   );
 });
