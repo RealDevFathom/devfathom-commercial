@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { afterTenantTransaction } from '@/lib/side-effects/scope';
 import { clientIp } from '@/lib/rate-limit';
 import { type ScopedDb, withPlatformDb, withTenantDb } from '@/lib/tenancy/scoped-db';
@@ -94,6 +96,8 @@ const SENSITIVE_SUBSTRINGS = [
   'privatekey',
   'private_key',
   'cookie',
+  // A prepaid account's spend PIN hash must never leave the database, even hashed.
+  'pinhash',
 ];
 
 function isSensitiveKey(key: string): boolean {
@@ -126,20 +130,181 @@ const MAX_DEPTH = 8;
 const MAX_ARRAY = 250;
 
 /**
+ * Free text and personal data. Audit input is captured before the resolver runs (so a refused
+ * or invalid request is recorded too), which means whatever a person typed would otherwise be
+ * stored verbatim. Keys are split into words (`voidReason` -> void, reason) and matched on the
+ * last word, so ids, counts and flags (`reasonCode`, `phoneId`, `emailVerified`) stay readable.
+ *
+ * - text: a reason, note, message or clinical text. Stored as its length and SHA-256, so an
+ *   auditor can tell two entries carried the same text without reading it. A SCREAMING_CASE
+ *   value (`reason: 'EXPIRED'`) is an enum, not free text, and is kept.
+ * - personal: a phone number, email, CNIC, address, date of birth or a person's name. Stored
+ *   as its length only: these are short and guessable, so a hash could be reversed.
+ * - file: a base64 payload. Stored as its decoded byte count and SHA-256; the sibling
+ *   `fileName` and other fields are kept.
+ */
+type RedactionMode = 'text' | 'personal' | null;
+
+const TEXT_WORDS = new Set([
+  'reason',
+  'reasons',
+  'note',
+  'notes',
+  'content',
+  'body',
+  'html',
+  'subject',
+  'text',
+  'message',
+  'messages',
+  'comment',
+  'comments',
+  'description',
+  'directions',
+  'instructions',
+  'remark',
+  'remarks',
+  'memo',
+  'narration',
+  'feedback',
+  'summary',
+]);
+const PERSONAL_WORDS = new Set([
+  'phone',
+  'mobile',
+  'msisdn',
+  'whatsapp',
+  'email',
+  'cnic',
+  'nic',
+  'passport',
+  'birth',
+  'dob',
+]);
+const PERSONAL_KEYS = new Set(['nationalid', 'cnicnumber', 'passportnumber']);
+/** `<owner>Name` names a person; a bare `name` (a product, a branch) is kept. */
+const PERSON_NAME_OWNERS = new Set([
+  'patient',
+  'customer',
+  'buyer',
+  'recipient',
+  'guardian',
+  'contact',
+  'full',
+  'first',
+  'last',
+  'father',
+  'holder',
+  'prescriber',
+  'doctor',
+]);
+/**
+ * A person's address: a bare `address` or one owned by a patient or customer. A supplier's or a
+ * branch's `shippingAddress` is business data and stays readable.
+ */
+const ADDRESS_OWNERS = new Set([
+  'patient',
+  'customer',
+  'buyer',
+  'recipient',
+  'delivery',
+  'home',
+  'residential',
+  'guardian',
+  'contact',
+]);
+/** `phoneNumber`, `whatsappNumber`, `cnicNumber`. */
+const NUMBER_OWNERS = new Set(['phone', 'mobile', 'whatsapp', 'cnic', 'passport']);
+/** A base64 payload under one of these keys is a file when its object also names a file. */
+const FILE_PAYLOAD_KEYS = new Set(['content', 'data', 'file', 'body', 'payload', 'bytes', 'blob']);
+const FILE_NAME_KEYS = ['fileName', 'filename', 'mimeType', 'contentType'];
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const DATA_URL = /^data:[^;,]{0,128};base64,/;
+const LONG_BASE64 = 1024;
+
+function keyWords(key: string): string[] {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function redactionModeForKey(key: string): RedactionMode {
+  const words = keyWords(key);
+  const last = words.at(-1);
+  if (!last) return null;
+  if (TEXT_WORDS.has(last)) return 'text';
+  if (PERSONAL_KEYS.has(words.join(''))) return 'personal';
+  if (PERSONAL_WORDS.has(last)) return 'personal';
+  const previous = words.at(-2) ?? '';
+  if (last === 'name' && PERSON_NAME_OWNERS.has(previous)) return 'personal';
+  if (last === 'number' && NUMBER_OWNERS.has(previous)) return 'personal';
+  if ((last === 'address' || last === 'addresses') && (!previous || ADDRESS_OWNERS.has(previous)))
+    return 'personal';
+  return null;
+}
+
+function isFileKey(key: string): boolean {
+  return keyWords(key).at(-1) === 'base64';
+}
+
+function looksBase64(s: string): boolean {
+  return s.length >= 8 && s.length % 4 === 0 && BASE64.test(s);
+}
+
+function looksLikeFile(s: string): boolean {
+  return DATA_URL.test(s) || (s.length >= LONG_BASE64 && looksBase64(s));
+}
+
+function sha256(value: string | Buffer): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function fileSummary(s: string) {
+  const bytes = Buffer.from(s.replace(DATA_URL, ''), 'base64');
+  return { redacted: 'file', bytes: bytes.length, sha256: sha256(bytes) };
+}
+
+function redactString(s: string, mode: RedactionMode | 'raw'): unknown {
+  if (mode !== 'raw' && looksLikeFile(s)) return fileSummary(s);
+  if (mode === 'text' && !/^[A-Z][A-Z0-9_]{0,63}$/.test(s))
+    return { redacted: 'text', length: s.length, sha256: sha256(s) };
+  if (mode === 'personal') return { redacted: 'personal', length: s.length };
+  return s.length > MAX_STRING ? `${s.slice(0, MAX_STRING)}…[+${s.length - MAX_STRING} chars]` : s;
+}
+
+/**
  * Deep-convert an arbitrary value into something safe to store in a Prisma
- * `Json` column: redacts sensitive keys, stringifies Date/BigInt/Decimal,
- * caps very long strings and very large arrays, and guards against deep nesting.
+ * `Json` column: redacts secrets, free text, personal data and file payloads
+ * (see above), stringifies Date/BigInt/Decimal, caps very long strings and very
+ * large arrays, and guards against deep nesting.
  */
 export function toAuditJson(value: unknown, depth = 0): unknown {
+  return auditJson(value, depth, null, true);
+}
+
+/**
+ * Handler-written `metadata` (enums, counts, a reason the server chose) redacts secrets only.
+ * The request's own input, and the changes and result a handler attaches, go through
+ * `toAuditJson`.
+ */
+export function toAuditMetadataJson(value: unknown): unknown {
+  return auditJson(value, 0, null, false);
+}
+
+function auditJson(
+  value: unknown,
+  depth: number,
+  mode: RedactionMode,
+  redactContent: boolean
+): unknown {
   if (value === null || value === undefined) return null;
 
   const t = typeof value;
-  if (t === 'string') {
-    const s = value as string;
-    return s.length > MAX_STRING
-      ? `${s.slice(0, MAX_STRING)}…[+${s.length - MAX_STRING} chars]`
-      : s;
-  }
+  if (t === 'string') return redactString(value as string, redactContent ? mode : 'raw');
+  if (t === 'number' && redactContent && mode === 'personal')
+    return { redacted: 'personal', length: String(value).length };
   if (t === 'number' || t === 'boolean') return value;
   if (t === 'bigint') return (value as bigint).toString();
   if (value instanceof Date) return value.toISOString();
@@ -147,7 +312,7 @@ export function toAuditJson(value: unknown, depth = 0): unknown {
   if (depth >= MAX_DEPTH) return '[Truncated: max depth]';
 
   if (Array.isArray(value)) {
-    const arr = value.slice(0, MAX_ARRAY).map((v) => toAuditJson(v, depth + 1));
+    const arr = value.slice(0, MAX_ARRAY).map((v) => auditJson(v, depth + 1, mode, redactContent));
     if (value.length > MAX_ARRAY) arr.push(`…[+${value.length - MAX_ARRAY} items]`);
     return arr;
   }
@@ -157,9 +322,18 @@ export function toAuditJson(value: unknown, depth = 0): unknown {
     const ctorName = (value as { constructor?: { name?: string } }).constructor?.name;
     if (ctorName === 'Decimal') return (value as { toString(): string }).toString();
 
+    const record = value as Record<string, unknown>;
+    const namesFile = redactContent && FILE_NAME_KEYS.some((k) => typeof record[k] === 'string');
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = isSensitiveKey(k) ? '[REDACTED]' : toAuditJson(v, depth + 1);
+    for (const [k, v] of Object.entries(record)) {
+      if (isSensitiveKey(k)) out[k] = '[REDACTED]';
+      else if (
+        redactContent &&
+        typeof v === 'string' &&
+        (isFileKey(k) || (namesFile && FILE_PAYLOAD_KEYS.has(k.toLowerCase()) && looksBase64(v)))
+      )
+        out[k] = fileSummary(v);
+      else out[k] = auditJson(v, depth + 1, redactionModeForKey(k) ?? mode, redactContent);
     }
     return out;
   }
@@ -650,7 +824,7 @@ export function recordTrpcAudit(args: {
           : toAuditJson(args.input),
       changes: detail.changes ? toAuditJson(detail.changes) : undefined,
       result: detail.result !== undefined ? toAuditJson(detail.result) : undefined,
-      metadata: toAuditJson({
+      metadata: toAuditMetadataJson({
         ...(detail.metadata ?? {}),
         ...(branchId ? { branchId } : {}),
         ...(user?.isSupportSession
