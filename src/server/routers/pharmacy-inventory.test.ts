@@ -1477,31 +1477,37 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
     }
   );
 
-  it('does not let a safety user reactivate a batch covered by an open recall', async () => {
-    grant([allow('pharmacy:safety')]);
-    db.pharmacyManufacturingBatch.findFirst.mockResolvedValue({
-      id: 'batch_1',
-      medicineId: 'medicine_1',
-      state: 'RECALLED',
-    });
-    db.pharmacyRecallNotice.count.mockResolvedValue(1);
+  it.each([
+    ['a recall of the batch', [1]],
+    ['a medicine-wide recall', [0, 1]],
+  ] as const)(
+    'does not let a safety user reactivate a batch covered by %s',
+    async (_label, counts) => {
+      grant([allow('pharmacy:safety')]);
+      db.pharmacyManufacturingBatch.findFirst.mockResolvedValue({
+        id: 'batch_1',
+        medicineId: 'medicine_1',
+        state: 'RECALLED',
+      });
+      for (const count of counts) db.pharmacyRecallNotice.count.mockResolvedValueOnce(count);
 
-    await expect(
-      caller().setBatchState({ manufacturingBatchId: 'batch_1', state: 'ACTIVE' })
-    ).rejects.toMatchObject({
-      code: 'CONFLICT',
-      message: 'Close the open recall before reactivating this batch.',
-    });
+      await expect(
+        caller().setBatchState({ manufacturingBatchId: 'batch_1', state: 'ACTIVE' })
+      ).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: 'Close the open recall before reactivating this batch.',
+      });
 
-    expect(db.pharmacyRecallNotice.count).toHaveBeenCalledWith({
-      where: {
-        organizationId: 'org_a',
-        status: 'OPEN',
-        OR: [{ batchId: 'batch_1' }, { medicineId: 'medicine_1' }],
-      },
-    });
-    expect(db.pharmacyManufacturingBatch.update).not.toHaveBeenCalled();
-  });
+      expect(db.pharmacyRecallNotice.count).toHaveBeenNthCalledWith(1, {
+        where: { organizationId: 'org_a', status: 'OPEN', batchId: 'batch_1' },
+      });
+      if (counts.length > 1)
+        expect(db.pharmacyRecallNotice.count).toHaveBeenNthCalledWith(2, {
+          where: { organizationId: 'org_a', status: 'OPEN', medicineId: 'medicine_1' },
+        });
+      expect(db.pharmacyManufacturingBatch.update).not.toHaveBeenCalled();
+    }
+  );
 
   it('DEV-1070: keeps a batch received under an open one-batch DRAP notice root recalled', async () => {
     grant([allow('pharmacy:safety')]);
