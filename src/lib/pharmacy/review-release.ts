@@ -10,7 +10,8 @@ export const latestGatingDecision = {
       { kind: 'OVERRIDE', overrideSignedAt: { not: null } },
     ],
   },
-  orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+  // Legacy timestamps can tie. REFUSE sorts before either signature in the database enum.
+  orderBy: [{ createdAt: 'desc' }, { kind: 'asc' }, { id: 'desc' }],
   select: {
     id: true,
     kind: true,

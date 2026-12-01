@@ -33,7 +33,7 @@ describe('RX-03 pharmacist sale-completion guard', () => {
       code: 'PHARMACIST_APPROVAL_REQUIRED',
     });
     expect(db.pharmacyPharmacistReviewDecision.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
+      expect.objectContaining({ orderBy: [{ createdAt: 'desc' }, { kind: 'asc' }, { id: 'desc' }] })
     );
   });
   it('accepts a signed pharmacist decision', async () => {

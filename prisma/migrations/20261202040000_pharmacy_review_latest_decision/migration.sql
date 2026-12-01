@@ -14,7 +14,7 @@ LANGUAGE sql STABLE SECURITY INVOKER AS $$
    WHERE d."organizationId" = org_id AND d."reviewItemId" = item_id
      AND (as_of IS NULL OR d."createdAt" <= as_of)
      AND (d.kind IN ('SIGN', 'REFUSE') OR d."overrideSignedAt" IS NOT NULL)
-   ORDER BY d."createdAt" DESC, d.id DESC LIMIT 1
+   ORDER BY d."createdAt" DESC, d.kind ASC, d.id DESC LIMIT 1
 $$;
 
 CREATE OR REPLACE FUNCTION pharmacy_rx_guard_gating_decision() RETURNS trigger

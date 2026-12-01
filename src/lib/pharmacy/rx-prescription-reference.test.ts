@@ -155,7 +155,7 @@ describe('assertRxLinesPrescribed (DEV-629)', () => {
           { kind: 'OVERRIDE', overrideSignedAt: { not: null } },
         ],
       },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      orderBy: [{ createdAt: 'desc' }, { kind: 'asc' }, { id: 'desc' }],
       take: 1,
       select: {
         id: true,

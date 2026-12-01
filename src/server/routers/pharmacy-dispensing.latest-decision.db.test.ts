@@ -68,6 +68,15 @@ beforeAll(async () => {
     INSERT INTO pharmacy_prescription_lines VALUES ('rx', 'synthetic-org')`);
   await pg.exec(migrations('20260902170000_pharmacy_rx_review_substitution_controlled_register'));
   await pg.exec(migrations('20261118124600_pharmacy_rx_review_solo_self_sign'));
+  // Existing decisions can share their millisecond timestamp. The historical
+  // fixture has no completion and no reliable ordering between the two actors.
+  await pg.exec(`INSERT INTO pharmacy_pharmacist_review_items
+      (id, "prescriptionLineId", "saleLineId", "requestedByUserId")
+      VALUES ('legacy-tie', 'rx', 'legacy-tie', 'requester');
+    INSERT INTO pharmacy_pharmacist_review_decisions
+      (id, "reviewItemId", kind, "actorUserId", "signedAt", "createdAt") VALUES
+      ('z-sign', 'legacy-tie', 'SIGN', 'p1', '2020-01-02', '2020-01-02'),
+      ('a-refuse', 'legacy-tie', 'REFUSE', 'p2', NULL, '2020-01-02')`);
   const guard = migrations('20261202040000_pharmacy_review_latest_decision');
   await pg.exec(guard);
   await pg.exec(guard);
@@ -261,6 +270,18 @@ it('releases only a reasoned independent override and audits the decision', asyn
       },
     },
   ]);
+});
+
+it('holds a historical review when the timestamp cannot distinguish signature from refusal', async () => {
+  await expect(assertPharmacistApproved(prisma, 'legacy-tie')).rejects.toMatchObject({
+    code: 'PHARMACIST_APPROVAL_REQUIRED',
+    refused: true,
+  });
+  const gate = await pg.query(`SELECT kind FROM pharmacy_rx_latest_gate($1,$2)`, [
+    scope.organizationId,
+    'legacy-tie',
+  ]);
+  expect(gate.rows).toEqual([{ kind: 'REFUSE' }]);
 });
 
 it('counts only refusals in force at completion in the read-only report', async () => {
