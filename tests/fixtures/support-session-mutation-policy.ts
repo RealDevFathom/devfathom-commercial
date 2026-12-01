@@ -284,7 +284,7 @@ export const SUPPORT_MAY: Readonly<Record<string, string>> = {
   pharmacySafety:
     'approveRegisterIncident installSopLibrary recordCorrection recordLegalHold setRetentionClass',
   pharmacySales:
-    'acknowledgeDuplicateSalt addLine addRestockInterest applyBillDiscount authenticatePack captureDemand captureSafeRestockArrival changeLine checkBillLinePack closeDay closeDrawer closeShift counterReceiptBrowserPrint counterReceiptBrowserPrintDispatched counterReceiptBrowserPrintFailed counterReceiptPrintJob counterReceiptWhatsApp counterSaveKeymap counterSaveReceiptFormat create createPromotion dailyClose declineSubstitute disablePromotion discardTenderAttempt discountBillLine drawerMovement handoverDrawer khataSignup linkCustomer linkRestockRecoveries openDrawer openShift optOutRestockInterest recordCompetitorPrice recordCounterDemand recordKhataPayment recoverDemand recoverRestockInterest redeemPoints refundTender removeLine reopenDay returnAndRefund returnLine returnLines sandboxPayment saveDayEndHour saveDiscountPolicy saveKhataReminderSettings saveManualPaymentSettings scanLoyaltyCard setDemandOutcome settleLostSales tender transition updateLostSalesSettings',
+    'acknowledgeDuplicateSalt addLine addRestockInterest applyBillDiscount authenticatePack captureDemand captureSafeRestockArrival changeLine checkBillLinePack closeDay closeDrawer closeShift counterReceiptBrowserPrint counterReceiptBrowserPrintDispatched counterReceiptBrowserPrintFailed counterReceiptPrintJob counterReceiptWhatsApp counterSaveKeymap counterSaveReceiptFormat counterUploadReceiptLogo create createPromotion dailyClose declineSubstitute disablePromotion discardTenderAttempt discountBillLine drawerMovement handoverDrawer khataSignup linkCustomer linkRestockRecoveries openDrawer openShift optOutRestockInterest recordCompetitorPrice recordCounterDemand recordKhataPayment recoverDemand recoverRestockInterest redeemPoints refundTender removeLine reopenDay returnAndRefund returnLine returnLines sandboxPayment saveDayEndHour saveDiscountPolicy saveKhataReminderSettings saveManualPaymentSettings scanLoyaltyCard setDemandOutcome settleLostSales tender transition updateLostSalesSettings',
   pharmacySop:
     'addReworkNote claim completeStep createAssignment enableSite generate installLibrary joinSite linkRecord reject setAssignmentActive setAutoSchedule setOverdueEscalation start startOnDemand submit verify',
   pharmacySupplierLinks: 'approveProposal createRelationship recordManual submit',
@@ -341,6 +341,8 @@ export const SUPPORT_MAY: Readonly<Record<string, string>> = {
 
 /** Why the close calls are on the "may" side. */
 export const SUPPORT_MAY_NOTES: Readonly<Record<string, string>> = {
+  'pharmacySales.counterUploadReceiptLogo':
+    'Ordinary receipt branding setup, audited with the support operator’s identity.',
   'invitations.accept':
     'Public. Needs the one-time invitation link from the invited person\u2019s mailbox, which a support session cannot read; inviting is refused too.',
   'team.markNotificationRead':
