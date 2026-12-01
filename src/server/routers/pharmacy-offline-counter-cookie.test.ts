@@ -180,26 +180,50 @@ describe('DEV-957 counter route: cookie credential', () => {
       expect(JSON.stringify(issuance).includes(sensitive)).toBe(false);
   });
 
-  it('limits proof issuance per verified session and opens the next window independently', async () => {
-    const establish = async () =>
-      (await (await counter('establish', { cookie, origin: ORIGIN })).json())
+  it('limits proof issuance across sign-ins on each device and within each verified session', async () => {
+    const secondSecret = `pcd_${'c'.repeat(43)}`;
+    const secondCookie = `df_pharmacy_counter_device=${secondSecret}`;
+    const device = await mocks.resolveBySecret(fakeDb, SECRET);
+    mocks.resolveBySecret.mockImplementation(async (_db, secret) => {
+      if (secret === SECRET) return { ...device, id: 'proof-limit-first' };
+      if (secret === secondSecret) return { ...device, id: 'proof-limit-second' };
+      return null;
+    });
+    const establish = async (deviceCookie = cookie) =>
+      (await (await counter('establish', { cookie: deviceCookie, origin: ORIGIN })).json())
         .sessionToken as string;
-    const issue = (sessionToken: string) =>
-      counter('approval-proof', { cookie, origin: ORIGIN, 'x-terminal-session': sessionToken });
+    const issue = (sessionToken: string, deviceCookie = cookie) =>
+      counter('approval-proof', {
+        cookie: deviceCookie,
+        origin: ORIGIN,
+        'x-terminal-session': sessionToken,
+      });
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
+      const start = Date.now();
+      const first = await establish();
+      expect((await issue(first)).status).toBe(200);
+
+      // Stagger the windows so each limit is exercised independently.
+      vi.setSystemTime(start + 30_000);
       const session = await establish();
-      const other = await establish();
-      for (let issuance = 0; issuance < 30; issuance++) {
+      for (let issuance = 0; issuance < 29; issuance++) {
         expect((await issue(session)).status).toBe(200);
       }
+      const newSignIn = await establish();
       const auditCount = mocks.auditCreate.mock.calls.length;
-      const refused = await issue(session);
+      const refused = await issue(newSignIn);
       expect(refused.status).toBe(429);
       expect(await refused.json()).toEqual({ error: 'rate_limited' });
+      expect((await issue(session)).status).toBe(429);
       expect(mocks.auditCreate).toHaveBeenCalledTimes(auditCount);
-      expect((await issue(other)).status).toBe(200);
-      vi.setSystemTime(Date.now() + 60_000);
+      expect((await issue(await establish(secondCookie), secondCookie)).status).toBe(200);
+
+      vi.setSystemTime(start + 60_000);
+      expect((await issue(session)).status).toBe(200);
+      expect((await issue(session)).status).toBe(429);
+      expect((await issue(newSignIn)).status).toBe(200);
+      vi.setSystemTime(start + 90_000);
       expect((await issue(session)).status).toBe(200);
     } finally {
       vi.useRealTimers();

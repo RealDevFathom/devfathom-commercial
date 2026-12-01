@@ -12,7 +12,7 @@ import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
-import { clientIp, rateLimit } from '@/lib/rate-limit';
+import { clientIp, rateLimit, refundRateLimit, reserveRateLimit } from '@/lib/rate-limit';
 import { hashDeviceSecret } from '@/lib/retail-terminal/device-secret';
 import {
   enrollPharmacyCounter,
@@ -1376,6 +1376,9 @@ async function reportChainBreak(operation: CounterOperation, error: CounterChain
   }
 }
 
+const PROOFS_PER_MINUTE = 30;
+const PROOF_WINDOW_MS = 60_000;
+
 export function pharmacyCounterRoute(operation: CounterOperation) {
   return async (request: Request): Promise<Response> => {
     try {
@@ -1494,9 +1497,22 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
         });
         if (operation === 'approval-proof') {
           z.object({}).strict().parse(body);
-          // Count issuances for this authenticated terminal session across app instances.
-          if (!(await rateLimit(`pharmacy-approval-proof:${sessionNonce}`, 30, 60_000)).ok)
+          const sessionKey = `pharmacy-approval-proof:${sessionNonce}`;
+          const sessionSlot = await reserveRateLimit(
+            sessionKey,
+            PROOFS_PER_MINUTE,
+            PROOF_WINDOW_MS
+          );
+          if (!sessionSlot.ok) throw new CounterTransportError('rate_limited', 429);
+          const deviceKey = JSON.stringify([
+            'pharmacy-approval-proof-device',
+            ctx.scope.organizationId,
+            device.id,
+          ]);
+          if (!(await reserveRateLimit(deviceKey, PROOFS_PER_MINUTE, PROOF_WINDOW_MS)).ok) {
+            await refundRateLimit(sessionKey, PROOF_WINDOW_MS, sessionSlot);
             throw new CounterTransportError('rate_limited', 429);
+          }
           return { deviceId: device.id, proof: issueApprovalDeviceProof(sessionToken) };
         }
         if (operation === 'renew') {
