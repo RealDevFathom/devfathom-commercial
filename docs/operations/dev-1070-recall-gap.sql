@@ -6,7 +6,16 @@
 BEGIN READ ONLY;
 
 WITH confirmed AS (
-  SELECT i.id, i."organizationId", i."createdAt", i."reviewedAt", i."matchDetails"
+  SELECT i.id, i."organizationId", i."createdAt", i."matchDetails",
+         CASE
+           WHEN i."matchDetails" ? 'batchesNamed' THEN
+             CASE i."matchDetails"->'batchesNamed' WHEN 'false'::jsonb THEN true WHEN 'true'::jsonb THEN false END
+           WHEN i."recallPayload"->>'kind' = 'RECALL'
+             AND COALESCE(i."recallPayload"->'batchNumbersUnresolved', 'false'::jsonb) = 'false'::jsonb THEN
+             CASE WHEN NOT (i."recallPayload" ? 'batchNumbers') THEN true
+                  WHEN jsonb_typeof(i."recallPayload"->'batchNumbers') = 'array' THEN
+                    i."recallPayload"->'batchNumbers' = '[]'::jsonb END
+         END AS all_batches
   FROM pharmacy_drap_ingests i
   JOIN pharmacy_recall_notices n
     ON n."organizationId" = i."organizationId" AND n.id = i."recallNoticeId"
@@ -31,7 +40,7 @@ WITH confirmed AS (
     WHERE l."organizationId" = b."organizationId" AND l."manufacturingBatchId" = b.id
       AND m.kind IN ('RECEIPT','OPENING') AND m."quantityUnits" > 0
   ) receipt
-  WHERE c."matchDetails"->'batchesNamed' = 'false'::jsonb
+  WHERE c.all_batches
     AND NOT ((c."matchDetails"->'batchIds') ? b.id)
     AND receipt.first_posted >= c."createdAt"
     AND b.state = 'ACTIVE' AND (b."expiresAt" IS NULL OR b."expiresAt" > timezone('UTC', now()))
@@ -61,7 +70,7 @@ SELECT count(DISTINCT ingest_id)::int AS affected_open_recalls,
        count(DISTINCT batch_id)::int AS sellable_gap_batches,
        COALESCE(array_agg(DISTINCT batch_id ORDER BY batch_id), ARRAY[]::text[]) AS sellable_gap_batch_ids,
        (SELECT count(*)::int FROM confirmed
-        WHERE NOT ("matchDetails" ? 'batchesNamed')) AS open_recalls_with_unknown_scope
+        WHERE all_batches IS NULL) AS open_recalls_with_unknown_scope
 FROM sellable;
 
 ROLLBACK;

@@ -3629,9 +3629,13 @@ describeIfDatabase('DEV-1070 all-batches DRAP recall', () => {
     });
   });
 
-  it.each(['RECEIPT', 'OPENING'] as const)(
-    'lists the sellable batch C first posted by %s a week after confirmation of A and B',
-    async (kind) => {
+  it.each([
+    ['RECEIPT', false],
+    ['OPENING', false],
+    ['OPENING', true],
+  ] as const)(
+    'lists the sellable batch C first posted by %s a week after confirmation of A and B (legacy=%s)',
+    async (kind, legacy) => {
       const f = await scenario(ORG_A, BRANCH_A, 'report-late');
       const scope = scopeOf(f);
       const late = await inOrg(ORG_A, async (db) => {
@@ -3649,6 +3653,8 @@ describeIfDatabase('DEV-1070 all-batches DRAP recall', () => {
           reason: 'Synthetic historical decision',
         });
         await deps.drap.confirmDrapRecall(db, scope, draft.id);
+        if (legacy)
+          await db.$executeRaw`UPDATE pharmacy_drap_ingests SET "matchDetails" = "matchDetails" - 'batchesNamed' WHERE id = ${draft.id}`;
         const confirmed = await db.pharmacyDrapIngest.findUniqueOrThrow({
           where: { id: draft.id },
         });
