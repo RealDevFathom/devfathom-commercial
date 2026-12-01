@@ -89,6 +89,7 @@ const credentialChange = protectedProcedure
       id: account.id,
       organizationId,
       status: 'ACTIVE' as const,
+      email: account.email,
       password: account.password,
       twoFactorSecret: account.twoFactorSecret,
       twoFactorEnabledAt: account.twoFactorEnabledAt,

@@ -20,6 +20,12 @@ const account = {
   twoFactorSecret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
   twoFactorEnabledAt: null as Date | null,
 };
+const secondAccount = {
+  ...account,
+  id: 'member_two',
+  email: 'member-two@example.invalid',
+  password: hashSync('second synthetic password', 4),
+};
 const credentials = { password, token: '287082' };
 const ip = '192.0.2.35';
 const accountKey = `login:acct:${account.organizationId}:${account.email}`;
@@ -27,8 +33,10 @@ const ipKey = `login:ip:${ip}`;
 
 function setup(enabled = false, actorId = account.id, support = false) {
   const user = { ...account, twoFactorEnabledAt: enabled ? new Date() : null };
-  const lookup = vi.fn(async ({ where }: { where: { id: string } }) =>
-    where.id === user.id ? user : null
+  const users = [user, { ...secondAccount, twoFactorEnabledAt: user.twoFactorEnabledAt }];
+  const lookup = vi.fn(
+    async ({ where }: { where: { id: string } }) =>
+      users.find((member) => member.id === where.id) ?? null
   );
   const db = {
     user: {
@@ -69,6 +77,7 @@ function setup(enabled = false, actorId = account.id, support = false) {
 beforeEach(async () => {
   vi.spyOn(Date, 'now').mockReturnValue(59_000);
   await clearRateLimit(accountKey);
+  await clearRateLimit(`login:acct:${secondAccount.organizationId}:${secondAccount.email}`);
   await clearRateLimit(ipKey);
 });
 afterEach(() => vi.restoreAllMocks());
@@ -130,6 +139,28 @@ describe('sign-in two-factor changes', () => {
     expect(db.outboundEffect.create).not.toHaveBeenCalled();
   });
 
+  it('starts enrollment only for the verified account and refunds just the successful attempt', async () => {
+    const { caller, db } = setup();
+    await rateLimit(accountKey, 10, 300_000);
+    const { secret } = await caller.beginEnrollment({ password });
+    expect(db.user.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: account.id, twoFactorEnabledAt: null }),
+      data: { twoFactorSecret: secret },
+    });
+    expect((await rateLimit(accountKey, 10, 300_000)).remaining).toBe(8);
+    expect(db.outboundEffect.create).not.toHaveBeenCalled();
+    expect(db.twoFactorRecoveryCode.createMany).not.toHaveBeenCalled();
+  });
+
+  it('requires a current authenticator code to confirm enrollment', async () => {
+    const { caller, db } = setup();
+    await expect(caller.confirmEnrollment({ password, token: '287083' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(db.user.updateMany).not.toHaveBeenCalled();
+    expect(db.outboundEffect.create).not.toHaveBeenCalled();
+  });
+
   it('cannot overwrite a changed enrollment or issue codes or email on a stale write', async () => {
     const { caller, db } = setup();
     db.user.updateMany.mockResolvedValue({ count: 0 });
@@ -139,6 +170,7 @@ describe('sign-in two-factor changes', () => {
         id: account.id,
         organizationId: account.organizationId,
         status: 'ACTIVE',
+        email: account.email,
         password: account.password,
         twoFactorSecret: account.twoFactorSecret,
         twoFactorEnabledAt: null,
