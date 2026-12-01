@@ -186,6 +186,7 @@ export const pharmacyOfflineRouter = router({
     })
   ),
   setReconnectLimit: adminProcedure
+    .meta(refuseSupportSession)
     .input(branchInput.extend({ hours: z.number().int().min(1).max(72) }))
     .mutation(({ ctx, input }) =>
       ctx.db.$transaction(async (tx) => {
@@ -202,6 +203,7 @@ export const pharmacyOfflineRouter = router({
       })
     ),
   resolveCash: adminProcedure
+    .meta(refuseSupportSession)
     .input(
       offlineCashResolutionSchema.extend({
         branchId: id,

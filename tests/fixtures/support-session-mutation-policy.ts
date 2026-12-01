@@ -123,6 +123,11 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
     mutations: ['email.refresh', 'email.sendMessage', 'email.markRead'],
   },
   {
+    reason:
+      'Offline cash disposition and offline limits require the branch supervisor or owner in their own session.',
+    mutations: ['pharmacyOffline.resolveCash', 'pharmacyOffline.setReconnectLimit'],
+  },
+  {
     reason: 'Device enrolment and device credentials.',
     mutations: [
       'restaurantDevices.initiateEnrollment',

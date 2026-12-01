@@ -408,6 +408,16 @@ describe('DEV-957 replay on reconnect', () => {
     const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async (path, options) => {
       const body = JSON.parse(String(options?.body));
       order.push(String(path));
+      if (String(path).endsWith('/lease')) {
+        expect(body.size).toBe(100);
+        return Response.json({
+          id: 'lease_after_reconnect',
+          deviceId: FIXTURE_SCOPE.deviceId,
+          blockStart: 511,
+          blockEnd: 610,
+          nextNumber: 511,
+        });
+      }
       if (String(path).endsWith('/quarantine')) {
         reviewed = body;
         return Response.json({ status: 'QUARANTINED', commandId: 'quarantined-1' });
@@ -421,6 +431,7 @@ describe('DEV-957 replay on reconnect', () => {
     try {
       const back = renderHook(() => useCounterOffline(props(true)));
       await waitFor(() => expect(back.result.current.queued[0]?.status).toBe('QUARANTINED'));
+      await waitFor(() => expect(back.result.current.readiness?.receiptNumbersLeft).toBe(108));
       const head = back.result.current.queued[0]!;
       await act(async () =>
         back.result.current.actions!.resolveConflict!(
@@ -429,7 +440,7 @@ describe('DEV-957 replay on reconnect', () => {
           'quarantine'
         )
       );
-      await waitFor(() => expect(order).toHaveLength(3));
+      await waitFor(() => expect(order).toHaveLength(4));
       expect(back.result.current.queued.map((command) => command.sequence)).toEqual([2]);
       acknowledgeNext();
       await waitFor(() => expect(back.result.current.queued).toHaveLength(0));
@@ -441,6 +452,7 @@ describe('DEV-957 replay on reconnect', () => {
       });
       expect(order).toEqual([
         '/api/pharmacy/counter/replay',
+        '/api/pharmacy/counter/lease',
         '/api/pharmacy/counter/quarantine',
         '/api/pharmacy/counter/replay',
       ]);
