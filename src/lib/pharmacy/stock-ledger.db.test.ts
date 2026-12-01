@@ -3498,3 +3498,115 @@ describeIfDatabase('DEV-608 — stranded same-branch transfer repair (docs/opera
     }
   });
 });
+
+describeIfDatabase('DEV-1070 all-batches DRAP recall', () => {
+  async function singleBatchDraft() {
+    const f = await scenario(ORG_A, BRANCH_A, 'all-batches');
+    const scope = scopeOf(f);
+    const receive = (db: ScopedDb) =>
+      stockLot(db, f, { expiresAt: LATER, units: 10, label: 'all-batches' });
+    const draft = await inOrg(ORG_A, async (db) => {
+      const registration = tag('all-batches');
+      await db.medicine.update({
+        where: { id: f.medicineId },
+        data: { drapRegistrationNumber: registration },
+      });
+      await receive(db);
+      return deps.drap.ingestDrapNotice(db, scope, 'MANUAL', {
+        kind: 'RECALL',
+        sourceReference: tag('recall'),
+        drapRegistrationNumber: registration,
+        reason: 'Synthetic quality investigation',
+      });
+    });
+    return {
+      f,
+      draft,
+      receive,
+      confirm: (db: ScopedDb) => deps.drap.confirmDrapRecall(db, scope, draft.id),
+    };
+  }
+
+  async function assertQuarantined(f: Scenario) {
+    const stock = await inOrg(ORG_A, (db) =>
+      db.pharmacyStockBalance.findMany({
+        where: { lot: { batch: { medicineId: f.medicineId } }, onHandUnits: { gt: 0 } },
+        select: { disposition: true, onHandUnits: true },
+      })
+    );
+    expect(stock).toEqual(Array(2).fill({ disposition: 'QUARANTINE', onHandUnits: 10 }));
+    await expect(
+      inOrg(ORG_A, (db) =>
+        deps.ledger.allocateForSale(db, scopeOf(f), {
+          medicineId: f.medicineId,
+          requiredUnits: 1,
+          at: NOW,
+          idempotencyKeyPrefix: tag('sale'),
+        })
+      )
+    ).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
+  }
+
+  it('quarantines a batch received between draft and confirmation', async () => {
+    const { f, receive, confirm } = await singleBatchDraft();
+    await inOrg(ORG_A, receive);
+    await inOrg(ORG_A, confirm);
+    await assertQuarantined(f);
+  });
+
+  it('quarantines a batch received during an open recall and records its reversible hold', async () => {
+    const { f, receive, confirm } = await singleBatchDraft();
+    const confirmed = await inOrg(ORG_A, confirm);
+    const received = await inOrg(ORG_A, receive);
+    await assertQuarantined(f);
+    const action = await inOrg(ORG_A, (db) =>
+      db.pharmacyRecallQuarantineAction.findFirst({
+        where: { inventoryLotId: received.lot.id, recallNoticeId: confirmed.recallNoticeId! },
+      })
+    );
+    expect(action).toMatchObject({ quantityUnits: 10, reversedAt: null });
+    await inOrg(ORG_A, (db) =>
+      deps.drap.reverseRecallQuarantine(
+        db,
+        scopeOf(f),
+        confirmed.recallNoticeId!,
+        'Synthetic clearance'
+      )
+    );
+    const sale = await inOrg(ORG_A, (db) =>
+      deps.ledger.allocateForSale(db, scopeOf(f), {
+        medicineId: f.medicineId,
+        requiredUnits: 20,
+        at: NOW,
+        idempotencyKeyPrefix: tag('released'),
+      })
+    );
+    expect(sale.allocations).toHaveLength(2);
+  });
+
+  it.each(['receipt', 'confirmation'] as const)(
+    'serializes a racing %s before the other transaction',
+    async (first) => {
+      const { f, receive, confirm } = await singleBatchDraft();
+      await expectRecallLockWait(
+        first === 'receipt' ? receive : confirm,
+        first === 'receipt' ? confirm : receive
+      );
+      await assertQuarantined(f);
+    }
+  );
+
+  it('commits one confirmation and one set of holds for simultaneous confirmations', async () => {
+    const { f, draft, receive, confirm } = await singleBatchDraft();
+    await inOrg(ORG_A, receive);
+    await expectRecallLockWait(confirm, (db) =>
+      expect(confirm(db)).rejects.toMatchObject({ reason: 'INVALID_STATE' })
+    );
+    expect(
+      await inOrg(ORG_A, (db) =>
+        db.pharmacyRecallQuarantineAction.count({ where: { ingestId: draft.id } })
+      )
+    ).toBe(2);
+    await assertQuarantined(f);
+  });
+});
