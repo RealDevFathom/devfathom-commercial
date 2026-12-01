@@ -353,7 +353,7 @@ describe('handleInboundSmsMessage', () => {
     );
   });
 
-  it('does not let delayed STOP overwrite a newer SMS grant', async () => {
+  it('does not let delayed STOP overwrite a newer SMS grant, and does not acknowledge it', async () => {
     const stop = message('STOP', 10);
     h.findConsent.mockResolvedValueOnce({
       granted: true,
@@ -361,9 +361,44 @@ describe('handleInboundSmsMessage', () => {
       recordedAt: new Date(+stop.receivedAt + 1),
     });
     await expect(handleInboundSmsMessage(organizationId, provider, stop, now)).resolves.toBe(
-      'OPTED_OUT'
+      'STALE_CONSENT'
     );
     expect(h.write).not.toHaveBeenCalled();
+    expect(h.update).toHaveBeenCalledExactlyOnceWith({
+      where: { id: 'synthetic-inbound-log' },
+      data: { status: 'IGNORED', error: 'STALE_CONSENT' },
+    });
+    expect(h.sendAndLog).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('still withdraws older promotional grants but sends no opt-out text when a newer START stands', async () => {
+    const stop = message('STOP', 10);
+    h.findConsent
+      .mockResolvedValueOnce({
+        granted: true,
+        revokedAt: null,
+        recordedAt: new Date(+stop.receivedAt + 1),
+      })
+      .mockResolvedValueOnce({ granted: true, revokedAt: null, recordedAt: new Date(0) });
+    await expect(handleInboundSmsMessage(organizationId, provider, stop, now)).resolves.toBe(
+      'STALE_CONSENT'
+    );
+    expect(h.write).toHaveBeenCalledExactlyOnceWith(
+      db,
+      organizationId,
+      customer.userId,
+      {
+        patientId: customer.patientId,
+        purpose: 'MARKETING',
+        channel: 'WHATSAPP',
+        granted: false,
+        source: 'REPLY',
+      },
+      stop.receivedAt
+    );
+    expect(h.sendAndLog).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 
   it.each([

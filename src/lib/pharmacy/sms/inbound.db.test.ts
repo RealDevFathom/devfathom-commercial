@@ -346,7 +346,14 @@ describeDatabase('SMS consent and replay claims under PostgreSQL RLS', () => {
         'OPTED_IN'
       );
     }
-    await handleInboundSmsMessage(organizationId, provider, callback('STOP', 2000), now);
+    await expect(
+      handleInboundSmsMessage(organizationId, provider, callback('STOP', 2000), now)
+    ).resolves.toBe('STALE_CONSENT');
+    // Only the two opt-in acknowledgements: the overridden STOP sends no opt-out text.
+    expect(provider.calls.map(({ body }) => body)).toEqual([
+      SMS_REPLIES.optedIn,
+      SMS_REPLIES.optedIn,
+    ]);
     const latest = await withTenantDb(organizationId, (tx) =>
       tx.patientConsent.findFirst({
         where: { purpose: 'REMINDERS', channel: 'SMS' },
@@ -367,7 +374,9 @@ describeDatabase('SMS consent and replay claims under PostgreSQL RLS', () => {
     const newerStop = callback('STOP', 1000);
     expect(await handleInboundSmsMessage(organizationId, provider, first, now)).toBe('OPTED_IN');
     expect(await handleInboundSmsMessage(organizationId, provider, second, now)).toBe('OPTED_IN');
-    await handleInboundSmsMessage(organizationId, provider, delayedStop, now);
+    expect(await handleInboundSmsMessage(organizationId, provider, delayedStop, now)).toBe(
+      'STALE_CONSENT'
+    );
     expect(await handleInboundSmsMessage(organizationId, provider, delayedStart, now)).toBe(
       'STALE_CONSENT'
     );
