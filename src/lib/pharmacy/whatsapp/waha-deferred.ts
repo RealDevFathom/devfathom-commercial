@@ -3,7 +3,7 @@ import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { decryptSecret, encryptSecret } from '@/lib/secret-crypto';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
-import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
+import { withPlatformDb, withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import { normalizeWhatsAppNumber } from './messages';
 import {
   WAHA_NOTICE_MAX_WAIT_MS,
@@ -236,9 +236,42 @@ export async function drainWahaDeferred(
 }
 
 export async function runDeferredSenderJob(kinds: DeferredKind[], limit: number) {
-  if (readWhatsAppConfig().provider !== 'waha') return null;
   const now = new Date();
-  return runSenderJob(
+  // Discover expired log owners independently of transport availability and the send budget.
+  let cursor: string | undefined;
+  let expired = 0;
+  do {
+    const page: { id: string }[] = await withPlatformDb((db) =>
+      db.organization.findMany({
+        where: {
+          ...(cursor ? { id: { gt: cursor } } : {}),
+          pharmacyMessageLogs: {
+            some: {
+              status: 'DEFERRED',
+              kind: { in: kinds },
+              OR: [
+                {
+                  kind: 'RECEIPT_LINK',
+                  createdAt: { lte: new Date(+now - WAHA_RECEIPT_MAX_WAIT_MS) },
+                },
+                {
+                  kind: { not: 'RECEIPT_LINK' },
+                  createdAt: { lte: new Date(+now - WAHA_NOTICE_MAX_WAIT_MS) },
+                },
+              ],
+            },
+          },
+        },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+        take: 100,
+      })
+    );
+    for (const org of page) expired += await expireDeferred(org.id, kinds, now);
+    cursor = page.length === 100 ? page[99].id : undefined;
+  } while (cursor);
+  if (readWhatsAppConfig().provider !== 'waha') return null;
+  const result = await runSenderJob(
     limit,
     ({ limit: batch, config, connected }) =>
       config?.organizationId
@@ -253,4 +286,5 @@ export async function runDeferredSenderJob(kinds: DeferredKind[], limit: number)
           }),
     { deferredDue: { kinds, now } }
   );
+  return { ...result, failed: Number(result.failed ?? 0) + expired };
 }

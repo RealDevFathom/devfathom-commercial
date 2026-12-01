@@ -7,7 +7,7 @@ import { POST } from '@/app/api/pharmacy/whatsapp/webhook/route';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { decryptSecret } from '@/lib/secret-crypto';
 import { claimMessageLog, sendClaimedMessage, type MessageLogEntry } from './message-log';
-import { drainWahaDeferred } from './waha-deferred';
+import { drainWahaDeferred, runDeferredSenderJob } from './waha-deferred';
 import * as eligibility from './waha-deferred-eligibility';
 import { mintHostedReceiptToken } from '../hosted-receipt';
 import { guardedWahaSend } from './waha-policy';
@@ -740,6 +740,64 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
       status: 'IGNORED',
       error: 'OPTED_OUT_BEFORE_SEND',
     });
+  });
+
+  it('purges encrypted phone, wording and PDF at expiry through the scheduler after disconnect', async () => {
+    const queue = await timedQueue();
+    const now = new Date();
+    const started = new Date(+now - 11 * 60000);
+    await withFixtureBranch(queue.org, async () => undefined);
+    await withTenantDb(
+      queue.org,
+      (db) =>
+        db.$executeRaw`UPDATE pharmacy_waha_sessions SET status='STOPPED' WHERE "organizationId"=${queue.org}`
+    );
+    const entry: MessageLogEntry = {
+      organizationId: queue.org,
+      branchId: queue.org,
+      customerId: queue.customer,
+      kind: 'RECEIPT_LINK',
+      dedupeKey: randomUUID(),
+    };
+    const id = (await claimMessageLog({ ...entry, status: 'PENDING', direction: 'OUTBOUND' }))!;
+    await withTenantDb(queue.org, (db) =>
+      db.pharmacyMessageLog.update({ where: { id }, data: { createdAt: started } })
+    );
+    const before = attempts;
+    expect(
+      await sendClaimedMessage(entry, id, () =>
+        guardedWahaSend(
+          queue.org,
+          phone,
+          'receiptLink',
+          {
+            bytes: Buffer.from('synthetic PDF'),
+            mime: 'application/pdf',
+            caption: 'Synthetic receipt',
+          },
+          started
+        )
+      )
+    ).toBe('DEFERRED');
+    const stored = () =>
+      withTenantDb(queue.org, (db) =>
+        db.pharmacyWahaAttempt.count({
+          where: {
+            organizationId: queue.org,
+            deferredLogId: id,
+            encryptedDeferredPayload: { not: null },
+          },
+        })
+      );
+    expect(await stored()).toBe(1);
+    await runDeferredSenderJob(['RECEIPT_LINK'], 1);
+    expect(await stored()).toBe(0);
+    expect(await queue.log(id)).toMatchObject({
+      status: 'FAILED',
+      error: 'WAHA_RECEIPT_EXPIRED',
+      earliestSendAt: null,
+    });
+    expect(attempts).toBe(before);
   });
 
   it('expires a 25-hour-old held notice without attempting a send', async () => {
