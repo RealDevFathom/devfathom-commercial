@@ -111,7 +111,14 @@ suite('P26 prepaid cash through a drawer on PostgreSQL', () => {
       SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user`;
     if (!role || role.rolsuper || role.rolbypassrls)
       throw new Error('TEST_DATABASE_URL must be a NOSUPERUSER NOBYPASSRLS runtime role.');
-    await owner.query(`SELECT set_config('app.is_platform_admin', 'true', false)`);
+    // The owner seeds and inspects this suite's single tenant. Tenant tables force row-level
+    // security for every role, so its session carries the tenant's organization scope; the
+    // platform flag covers only the platform-owned organizations row.
+    await owner.query(
+      `SELECT set_config('app.is_platform_admin', 'true', false),
+              set_config('app.current_organization_id', $1, false)`,
+      [t.organizationId]
+    );
     await owner.query(
       // The workspace keeps the schema's default currency (USD): prepaid cash must still post.
       `INSERT INTO organizations (id, slug, "legalName", "displayName", status, "updatedAt")
