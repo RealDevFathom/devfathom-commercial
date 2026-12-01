@@ -291,7 +291,12 @@ async function record(
       approvalCode: patch.approvalCode ?? null,
       cardBrand: patch.cardBrand ?? null,
       cardLast4: patch.cardLast4 ?? null,
-      reviewReason: LATE_APPROVAL_REVIEW_REASON,
+      // The answer's own review reason wins: "approved a different amount" is the marker that
+      // makes the reviewer verify the amount when the terminal confirmed none.
+      reviewReason:
+        patch.status === 'MANUAL_REVIEW' && patch.reviewReason
+          ? patch.reviewReason
+          : LATE_APPROVAL_REVIEW_REASON,
       resolvedAt: null,
     });
     return reviewed ?? requireAttempt(deps, scope, attempt.attemptKey);

@@ -1097,6 +1097,71 @@ describeDatabase('DEV-743 card-terminal counter flow on PostgreSQL', () => {
     expect(await tendersFor(saleId)).toEqual([]);
   });
 
+  it('keeps the amount-verification marker when a late approval reports no usable amount', async () => {
+    const saleId = await openSale(branchMain);
+    const { store } = depsFor(gatedTerminal());
+    const { attempt } = await store.create(scope(), {
+      ...chargeInput(saleId),
+      provider: 'FAKE_TERMINAL',
+    });
+    const sent = await store.transition(scope(), attempt, {
+      status: 'SENT',
+      sentAt: new Date(Date.now() - 10 * 60_000),
+    });
+    await store.transition(scope(), sent!, { status: 'UNKNOWN', statusChecks: 0 });
+    const queries: string[] = [];
+    let release: () => void = noop;
+    const late = new Promise<void>((resolve) => (release = resolve));
+    const adapter: Adapter & { simulated: true } = {
+      name: 'FAKE_TERMINAL',
+      simulated: true,
+      async startCharge() {
+        throw new Error('A status check never charges.');
+      },
+      async queryStatus(request) {
+        queries.push(request.operationRef);
+        if (queries.length === 1) {
+          await late;
+          // An amount the attempt cannot store: the terminal confirmed no amount.
+          return { kind: 'APPROVED', providerRef: `RRN-${run}-late-amount`, amountMinor: 0 };
+        }
+        return { kind: 'NOT_FOUND' };
+      },
+    };
+    const deps = { store, adapter, admission, timeoutMs: 60_000 };
+    const approving = service.recoverCardTerminalAttempt(deps, scope(), attempt.attemptKey);
+    await until(() => queries.length === 1, 'the first status check');
+    await service.recoverCardTerminalAttempt(deps, scope(), attempt.attemptKey);
+    release();
+    await approving;
+
+    const [stored] = await attemptsFor(saleId);
+    expect(stored).toMatchObject({
+      status: 'MANUAL_REVIEW',
+      providerRef: `RRN-${run}-late-amount`,
+      approvedAmountMinor: null,
+      reviewReason: 'Terminal approved a different amount',
+    });
+    // Charged, with no confirmed amount: the refund liability needs the statement's amount.
+    await expect(
+      service.resolveCardTerminalReview(
+        { store },
+        scope(),
+        {
+          attemptKey: attempt.attemptKey,
+          outcome: 'REVERSED',
+          reason: 'Customer was charged',
+          slipRef: `RRN-${run}-late-amount`,
+        },
+        { pinVerified: true },
+        async () => true
+      )
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(await attemptsFor(saleId)).toEqual([
+      expect.objectContaining({ status: 'MANUAL_REVIEW', resolvedById: null }),
+    ]);
+  });
+
   it('sends an approval that can never become a tender to review, and a retry never charges again', async () => {
     const branchId = `ct_branch_recall_${run}`;
     await setupBranch(branchId);
