@@ -21,7 +21,7 @@
  * across the boundary, and concurrent behaviour.
  */
 import { oversizedRequest } from '../../../../tests/fixtures/bounded-request';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const harness = vi.hoisted(() => ({
   /** Rows the current transaction has written, restored on ROLLBACK. */
@@ -159,14 +159,17 @@ vi.mock('@/server/routers/_app', async () => {
         await ctx.db.ledger.create({ data: { label: 'action' } });
         throw new Error('event failed');
       }),
+      invitations: t.router({ get: t.procedure.query(() => true) }),
       passwordReset: t.router({
+        validate: t.procedure.query(() => true),
         request: t.procedure.mutation(async ({ ctx }) => {
           await ctx.db.ledger.create({ data: { label: 'anonymous-action' } });
           throw new Error('anonymous event failed');
         }),
       }),
       pharmacySupplierLinks: t.router({
-        uploadDocument: t.procedure.input((value: unknown) => value).mutation(({ input }) => input),
+        get: t.procedure.query(() => true),
+        submit: t.procedure.input((value: unknown) => value).mutation(({ input }) => input),
       }),
       trelloImport: t.router({
         importBoard: t.procedure.input((value: unknown) => value).mutation(({ input }) => input),
@@ -195,19 +198,22 @@ vi.mock('@/server/routers/_app', async () => {
   };
 });
 
-vi.mock('@/server/routers/anonymous-fallback', () => ({ anonymousFallbackRouter: {} }));
-
 vi.mock('@/server/trpc', () => ({
   createTRPCContext: async (opts: { db: unknown }) => ({ db: opts.db }),
 }));
 
 const mocks = vi.hoisted(() => ({
   resolveTenantActor: vi.fn(),
+  rateLimit: vi.fn(),
   requireOrganizationForRequest: vi.fn(),
   resolveOrganizationById: vi.fn(),
   resolveExplicitOrganizationByHost: vi.fn(),
 }));
 
+vi.mock('@/lib/rate-limit', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/rate-limit')>()),
+  rateLimit: mocks.rateLimit,
+}));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: mocks.resolveTenantActor }));
 vi.mock('@/lib/auth/anonymous-tenant', () => ({
   organizationForAnonymousToken: vi.fn(async () => null),
@@ -232,6 +238,13 @@ import type { AnyTRPCRouter } from '@trpc/server';
 import superjson from 'superjson';
 import { TenantHostError } from '@/lib/tenancy/host';
 import { MAX_TRELLO_REQUEST_BYTES, TRELLO_LIMIT_MESSAGE } from '@/types/trello-import-limits';
+import { SUPPLIER_LINK_GENERIC_MESSAGE } from '@/lib/auth/anonymous-access';
+import { issueSupplierActionLink } from '@/lib/pharmacy/supplier-action-links';
+import {
+  SUPPLIER_ACCESS_HEADER,
+  SUPPLIER_DOCUMENT_TOKEN_HEADER,
+} from '@/lib/pharmacy/supplier-document-contract';
+import { POST as uploadSupplierDocument } from '../pharmacy/supplier-documents/upload/route';
 import { GET, POST } from './[trpc]/route';
 
 const ORGANIZATION = { id: 'org_acme', slug: 'acme', status: 'ACTIVE' };
@@ -673,6 +686,10 @@ describe('Trello import HTTP preflight', () => {
   const board = { name: 'Trello board', lists: [], cards: [] };
   const input = { trelloJson: board, newProjectName: 'Imported', memberMapping: {} };
 
+  beforeEach(() => {
+    mocks.rateLimit.mockReset().mockResolvedValue({ ok: true });
+  });
+
   function post(body: string, procedure = path) {
     return POST(
       new Request(url(procedure, '?batch=1'), {
@@ -682,6 +699,73 @@ describe('Trello import HTTP preflight', () => {
       })
     );
   }
+
+  it.each([
+    ['unsigned', 401, () => mocks.resolveTenantActor.mockResolvedValueOnce(null)],
+    [
+      'rate-limited',
+      429,
+      () => mocks.rateLimit.mockResolvedValueOnce({ ok: false, retryAfter: 42 }),
+    ],
+  ] as const)(
+    'refuses an %s Trello import without opening its body',
+    async (_label, status, reject) => {
+      reject();
+      const request = new Request(url(path, '?batch=1'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ '0': { json: input } }),
+      });
+      const reader = vi.spyOn(request.body!, 'getReader');
+      const response = await POST(request);
+      expect(response.status).toBe(status);
+      expect(reader).not.toHaveBeenCalled();
+      expect(request.bodyUsed).toBe(false);
+      expect(harness.outcomes).toEqual([]);
+      if (status === 401) {
+        expect(mocks.rateLimit).not.toHaveBeenCalled();
+      } else {
+        expect(response.headers.get('retry-after')).toBe('42');
+        expect(await response.json()).toMatchObject({
+          error: { json: { data: { code: 'TOO_MANY_REQUESTS' } } },
+        });
+        expect(mocks.rateLimit).toHaveBeenCalledExactlyOnceWith(
+          'trello-import:user:user_1',
+          5,
+          600_000
+        );
+        expect(mocks.resolveTenantActor.mock.invocationCallOrder[0]).toBeLessThan(
+          mocks.rateLimit.mock.invocationCallOrder[0]!
+        );
+      }
+    }
+  );
+
+  it.each([
+    ['wrong media type', 400, { 'content-type': 'text/plain' }],
+    [
+      'oversized declaration',
+      413,
+      {
+        'content-type': 'application/json',
+        'content-length': String(MAX_TRELLO_REQUEST_BYTES + 1),
+      },
+    ],
+  ] as const)(
+    'refuses %s before auth, throttle or body access',
+    async (_label, status, headers) => {
+      const request = new Request(url(path, '?batch=1'), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ '0': { json: input } }),
+      });
+      expect((await POST(request)).status).toBe(status);
+      expect(mocks.resolveTenantActor).not.toHaveBeenCalled();
+      expect(mocks.rateLimit).not.toHaveBeenCalled();
+      expect(request.bodyUsed).toBe(false);
+      expect(harness.outcomes).toEqual([]);
+    }
+  );
 
   it('hands an exact-byte-limit request to the real tRPC adapter and transaction', async () => {
     const json = JSON.stringify({ '0': { json: input } });
@@ -709,19 +793,20 @@ describe('Trello import HTTP preflight', () => {
     expect(harness.outcomes).toEqual(['COMMIT']);
   });
 
-  it('rejects actual bytes beyond the limit even without Content-Length before auth or a database transaction', async () => {
+  it('rejects actual bytes beyond the limit even without Content-Length before opening a tenant transaction', async () => {
     const json = JSON.stringify({ '0': { json: input } });
     const response = await post(json.padEnd(MAX_TRELLO_REQUEST_BYTES + 1));
     expect(response.status).toBe(413);
     expect(await response.json()).toMatchObject({
       error: { json: { message: TRELLO_LIMIT_MESSAGE } },
     });
-    expect(mocks.resolveTenantActor).not.toHaveBeenCalled();
+    expect(mocks.resolveTenantActor).toHaveBeenCalledOnce();
+    expect(mocks.rateLimit).toHaveBeenCalledOnce();
     expect(harness.outcomes).toEqual([]);
   });
 
   it.each(['', '/', '//'])(
-    'rejects a nested limit across a batch with suffix %j before any database work',
+    'rejects a nested limit across a batch with suffix %j before opening a tenant transaction',
     async (suffix) => {
       const over = {
         ...input,
@@ -732,13 +817,14 @@ describe('Trello import HTTP preflight', () => {
         `write,${path}${suffix}`
       );
       expect(response.status).toBe(413);
-      expect(mocks.resolveTenantActor).not.toHaveBeenCalled();
+      expect(mocks.resolveTenantActor).toHaveBeenCalledOnce();
+      expect(mocks.rateLimit).toHaveBeenCalledOnce();
       expect(harness.outcomes).toEqual([]);
       expect(harness.writes).toEqual([]);
     }
   );
 
-  it('names the imported list limit before tenant authentication or database access', async () => {
+  it('names the imported list limit before opening a tenant transaction', async () => {
     const trelloJson = {
       ...board,
       lists: Array.from({ length: 501 }, (_, id) => ({ id: String(id) })),
@@ -748,7 +834,8 @@ describe('Trello import HTTP preflight', () => {
     expect(await response.json()).toMatchObject({
       error: { json: { message: expect.stringContaining('500 lists') } },
     });
-    expect(mocks.resolveTenantActor).not.toHaveBeenCalled();
+    expect(mocks.resolveTenantActor).toHaveBeenCalledOnce();
+    expect(mocks.rateLimit).toHaveBeenCalledOnce();
     expect(harness.outcomes).toEqual([]);
   });
 
@@ -765,7 +852,7 @@ describe('Trello import HTTP preflight', () => {
 
 it.each([
   ['passwordReset.request', 256 * 1024],
-  ['pharmacySupplierLinks.uploadDocument', 8 * 1024 * 1024],
+  ['pharmacySupplierLinks.submit', 256 * 1024],
 ] as const)('stops reading at the anonymous tRPC cap for %s', async (procedure, limit) => {
   mocks.resolveTenantActor.mockResolvedValue(null);
   const input = oversizedRequest(limit, {
@@ -779,10 +866,10 @@ it.each([
   expect(harness.scopeTenants).toEqual([]);
 });
 
-it('rejects an over-cap anonymous upload declaration even with a short delivered body', async () => {
+it('rejects an over-cap anonymous supplier submission declaration even with a short delivered body', async () => {
   mocks.resolveTenantActor.mockResolvedValue(null);
-  const limit = 8 * 1024 * 1024;
-  const request = new Request(url('pharmacySupplierLinks.uploadDocument', '?batch=1'), {
+  const limit = 256 * 1024;
+  const request = new Request(url('pharmacySupplierLinks.submit', '?batch=1'), {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -798,22 +885,111 @@ it('rejects an over-cap anonymous upload declaration even with a short delivered
   expect(organizationForAnonymousToken).not.toHaveBeenCalled();
 });
 
-it('replays an anonymous upload at exactly 8 MiB for tenant lookup and the tRPC parser', async () => {
-  const payload = { token: 'supplier-link', contentBase64: 'A'.repeat(300 * 1024) };
+async function issuedSupplierToken() {
+  vi.stubEnv('AUTH_SECRET', 'only-for-in-process-tests');
+  const { token } = await issueSupplierActionLink(
+    {
+      pharmacySupplierRelationship: { findFirst: async () => ({ supplierId: 'supplier' }) },
+      pharmacyPurchaseOrder: {
+        findFirst: async () => ({ id: 'order', supplierId: 'supplier', status: 'SENT' }),
+      },
+      pharmacyGoodsReceiptLine: { findMany: async () => [] },
+      pharmacySupplierActionLink: { create: async () => ({}) },
+    } as never,
+    {
+      organizationId: ORGANIZATION.id,
+      branchId: 'branch',
+      relationshipId: 'relationship',
+      purchaseOrderId: 'order',
+      actorUserId: 'buyer',
+    }
+  );
+  return token;
+}
+
+afterEach(() => vi.unstubAllEnvs());
+
+it('preserves shared admission for a supplier, invitation and reset after 1,000 invalid supplier iterations', async () => {
+  const validSupplierToken = await issuedSupplierToken();
+  const origin = new URL(ENDPOINT).origin;
+  const limiter = vi.mocked(admitAnonymousRequest);
+  let remaining = 3;
+  limiter.mockImplementation(async () => {
+    if (remaining === 0) return { ok: false, retryAfter: 60 };
+    remaining--;
+    return { ok: true };
+  });
+  mocks.resolveTenantActor.mockResolvedValue(null);
+  const query = (path: string, token: string) => {
+    const endpoint = new URL(url(path));
+    endpoint.searchParams.set('input', JSON.stringify({ json: { token } }));
+    return GET(new Request(endpoint));
+  };
+
+  try {
+    for (let i = 0; i < 1_000; i++) {
+      const token = ['unsigned-fixture', 'invalid.fixture.signature', ''][i % 3]!;
+      const page = await query('pharmacySupplierLinks.get', token);
+      expect(page.status).toBe(404);
+      expect((await page.json()).error.json.message).toBe(SUPPLIER_LINK_GENERIC_MESSAGE);
+      const upload = await uploadSupplierDocument(
+        new Request(new URL('/api/pharmacy/supplier-documents/upload', origin), {
+          method: 'POST',
+          headers: {
+            origin,
+            [SUPPLIER_ACCESS_HEADER]: 'order-link',
+            [SUPPLIER_DOCUMENT_TOKEN_HEADER]: token,
+          },
+        })
+      );
+      expect(upload.status).toBe(404);
+      expect(await upload.text()).toBe(SUPPLIER_LINK_GENERIC_MESSAGE);
+    }
+    expect(limiter.mock.calls.length).toBe(0);
+    expect(remaining).toBe(3);
+    expect(organizationForAnonymousToken).not.toHaveBeenCalled();
+
+    for (const [path, token] of [
+      ['pharmacySupplierLinks.get', validSupplierToken],
+      ['invitations.get', 'invitation-fixture'],
+      ['passwordReset.validate', 'reset-fixture'],
+    ] as const) {
+      mocks.resolveOrganizationById.mockResolvedValueOnce(ORGANIZATION);
+      vi.mocked(organizationForAnonymousToken).mockResolvedValueOnce(ORGANIZATION.id);
+      const response = await query(path, token);
+      expect(response.status).toBe(200);
+      expect((await response.json()).result.data.json).toBe(true);
+    }
+    expect(limiter.mock.calls.map(([input]) => input.kind)).toEqual([
+      'supplier-link',
+      'token',
+      'token',
+    ]);
+    expect(remaining).toBe(0);
+  } finally {
+    limiter.mockReset().mockResolvedValue({ ok: true });
+  }
+}, 15_000);
+
+it('replays an anonymous supplier submission at exactly 256 KiB for tenant lookup and the tRPC parser', async () => {
+  const payload = { token: await issuedSupplierToken(), kind: 'ACKNOWLEDGEMENT' };
   mocks.resolveTenantActor.mockResolvedValue(null);
   mocks.resolveOrganizationById.mockResolvedValueOnce(ORGANIZATION);
   vi.mocked(organizationForAnonymousToken).mockResolvedValueOnce(ORGANIZATION.id);
 
   const response = await POST(
-    new Request(url('pharmacySupplierLinks.uploadDocument', '?batch=1'), {
+    new Request(url('pharmacySupplierLinks.submit', '?batch=1'), {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ '0': { json: payload } }).padEnd(8 * 1024 * 1024),
+      headers: { 'content-type': 'application/json', origin: new URL(ENDPOINT).origin },
+      body: JSON.stringify({ '0': { json: payload } }).padEnd(256 * 1024),
     })
   );
 
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual([{ result: { data: { json: payload } } }]);
+  expect(admitAnonymousRequest).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: 'supplier-link', token: payload.token })
+  );
   expect(organizationForAnonymousToken).toHaveBeenCalledWith(payload.token);
   expect(harness.scopeTenants).toEqual([ORGANIZATION.id]);
 });
@@ -832,3 +1008,48 @@ it('checks the host-routed anonymous throttle before reading the body', async ()
   expect(input.bytesRead()).toBe(0);
   expect(mocks.resolveExplicitOrganizationByHost).not.toHaveBeenCalled();
 });
+
+it('refuses an oversized anonymous POST before a 4 MiB proxy clone could fill', async () => {
+  mocks.resolveTenantActor.mockResolvedValue(null);
+  const input = oversizedRequest(4 * 1024 * 1024, {
+    url: url('pharmacySupplierLinks.submit', '?batch=1'),
+    headers: { 'content-type': 'application/json', 'x-devfathom-request-method': 'GET' },
+  });
+  const response = await POST(input.request);
+  expect(response.status).toBe(413);
+  expect(response.headers.get('content-security-policy')).toContain("'nonce-");
+  expect(input.cancelled()).toBe(true);
+  expect(input.bytesRead()).toBe(256 * 1024 + 16_384);
+  const actorRequest = mocks.resolveTenantActor.mock.calls[0]![0].request as Request;
+  expect(actorRequest.headers.get('x-devfathom-request-method')).toBe('POST');
+  expect(harness.outcomes).toEqual([]);
+});
+
+it('retains the signed-in body capacity past the new shared proxy cap', async () => {
+  const response = await POST(
+    new Request(url('pharmacySupplierLinks.submit', '?batch=1'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: new URL(ENDPOINT).origin },
+      body: JSON.stringify({ '0': { json: { synthetic: true } } }).padEnd(8 * 1024 * 1024),
+    })
+  );
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual([{ result: { data: { json: { synthetic: true } } } }]);
+  expect(harness.outcomes).toEqual(['COMMIT']);
+});
+
+it.each([null, 'http://acme.example.com:3001', 'https://other.example'])(
+  'refuses an outside supplier response from origin %s',
+  async (origin) => {
+    mocks.resolveTenantActor.mockResolvedValue(null);
+    const response = await POST(
+      new Request(url('pharmacySupplierLinks.submit', '?batch=1'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(origin ? { origin } : {}) },
+        body: JSON.stringify({ '0': { json: { token: 'supplier-link' } } }),
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(organizationForAnonymousToken).not.toHaveBeenCalled();
+  }
+);
