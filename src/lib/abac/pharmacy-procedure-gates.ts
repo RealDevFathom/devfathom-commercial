@@ -330,7 +330,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyFinance.post': {
-    gate: `${bookkeepingGate} + finance:manage + outflows saved as drafts except domestic expenses within both the petty-cash allowance and daily payee limit`,
+    gate: `${bookkeepingGate} + finance:manage + outflows saved as drafts except domestic expenses within both the recorder’s daily branch allowance and the daily payee limit`,
     lines: ['read-finance-accounts/view-accounts', 'manage-finance-accounts/manage-transactions'],
   },
   'pharmacyFinance.cancelOutflowDraft': {
@@ -338,7 +338,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['read-finance-accounts/view-accounts', 'manage-finance-accounts/manage-transactions'],
   },
   'pharmacyFinance.postSupplierPaymentDraft': {
-    gate: `${bookkeepingGate} + finance:manage + independent payer or fresh administrator self-approval, subject to the petty-cash allowance + daily payee limit and foreign-currency administrator approval`,
+    gate: `${bookkeepingGate} + finance:manage + independent payer or fresh administrator self-approval, subject to the recorder’s daily branch allowance + daily payee limit and foreign-currency administrator approval, no support session`,
     lines: ['read-finance-accounts/view-accounts', 'manage-finance-accounts/manage-transactions'],
   },
   'pharmacyFinance.publishTaxProfile': {
@@ -346,7 +346,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['read-finance-accounts/view-accounts', 'manage-finance-accounts/manage-transactions'],
   },
   'pharmacyFinance.setSupplierPaymentLimit': {
-    gate: `${bookkeepingGate} + finance:manage + tenant ADMIN`,
+    gate: `${bookkeepingGate} + finance:manage + tenant ADMIN, no support session`,
     lines: ['read-finance-accounts/view-accounts', 'manage-finance-accounts/manage-transactions'],
   },
   'pharmacyFinance.reconcile': {

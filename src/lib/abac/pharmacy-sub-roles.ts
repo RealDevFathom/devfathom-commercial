@@ -928,7 +928,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     allows: [
       {
         id: 'manage-transactions',
-        text: 'With See accounts, record invoices and payment drafts, post journals, reconcile bank entries and close periods at admitted branches. A different person posts a supplier payment, unless an administrator verifies their own approval. A payment above the business limit needs administrator approval. Only administrators may change that limit, publish tax profiles or reopen a period. Supplier reversals keep their separate management and approval checks.',
+        text: 'With See accounts, record invoices and payment drafts, post journals, reconcile bank entries and close periods at admitted branches. Another person posts outflows unless an administrator verifies their own approval or the recorder’s domestic expense or petty cash fits their daily branch allowance. Foreign-currency outflows and payments taking a payee above the daily limit need administrator approval. Only administrators may change the limit or allowance, publish tax profiles or reopen a period. Support sessions cannot post outflow drafts or change either amount. Supplier reversals keep their separate management and approval checks.',
         sites: {},
       },
     ],
