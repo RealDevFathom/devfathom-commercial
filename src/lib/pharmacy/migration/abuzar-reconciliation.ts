@@ -153,10 +153,44 @@ export async function readReconciliation(
   >`SELECT a."sourceId",e.account::text AS account,(CASE WHEN e.account='ACCOUNTS_PAYABLE' THEN -e."balanceMinor" ELSE e."balanceMinor" END)::text AS value
     FROM pharmacy_abuzar_openings a JOIN pharmacy_opening_ledger_entries e ON e."organizationId"=a."organizationId" AND e.id=a."ledgerEntryId"
     WHERE a."organizationId"=${org} AND a."branchId"=${branchId} AND upper(btrim(a."sourceBranch"))=${sourceBranch}`;
-  return reconciliation(data, sourceBranch, {
+  const report = reconciliation(data, sourceBranch, {
     products: new Set(products.map((p) => p.sourceKey.slice('abuzar-item:'.length))),
     stock: new Map(stock.map((s) => [s.sourceId, s])),
     balances: new Map(balances.map((b) => [b.sourceId, b.value])),
     balanceAccounts: new Map(balances.map((b) => [b.sourceId, b.account])),
   });
+  // For openings written before supplierId existed, use the immutable source party link.
+  const supplierAccounts = await db.$queryRaw<
+    {
+      sourceId: string;
+      supplierId: string;
+      supplierName: string;
+      openingMinor: string;
+      generalLedgerMinor: string;
+    }[]
+  >`SELECT a."sourceId", s.id AS "supplierId", s.name AS "supplierName",
+      (-e."balanceMinor")::text AS "openingMinor",
+      COALESCE(SUM(CASE WHEN l.side='CREDIT' THEN l."amountMinor" ELSE -l."amountMinor" END),0)::text AS "generalLedgerMinor"
+    FROM pharmacy_abuzar_openings a
+    JOIN pharmacy_opening_ledger_entries e ON e."organizationId"=a."organizationId" AND e.id=a."ledgerEntryId" AND e.account='ACCOUNTS_PAYABLE'
+    JOIN pharmacy_abuzar_parties p ON p."organizationId"=a."organizationId" AND p."sourceId"=a."partyId"
+    JOIN pharmacy_suppliers s ON s."organizationId"=e."organizationId" AND s.id=COALESCE(e."supplierId",p."supplierId")
+    LEFT JOIN finance_journal_entries j ON j."organizationId"=e."organizationId" AND j."sourceKind"='PHARMACY_OPENING_LEDGER'
+      AND j."sourceId"=e.id AND j."branchId"=e."branchId"
+    LEFT JOIN finance_journal_lines l ON l."organizationId"=j."organizationId" AND l."entryId"=j.id AND l."accountCode"='ACCOUNTS_PAYABLE' AND l."branchId"=e."branchId"
+    WHERE a."organizationId"=${org} AND a."branchId"=${branchId} AND upper(btrim(a."sourceBranch"))=${sourceBranch}
+    GROUP BY a."sourceId", s.id, s.name, e.id ORDER BY s.name, a."sourceId"`;
+  const rowNumbers = new Map(data.tables.balances.map((r, i) => [r.RowID, i + 2]));
+  for (const row of supplierAccounts) {
+    if (row.openingMinor !== row.generalLedgerMinor)
+      report.differences.push({
+        table: 'balances',
+        sourceId: row.sourceId,
+        row: rowNumbers.get(row.sourceId) ?? '',
+        reason: 'supplier opening differs from accounts payable in the general ledger',
+        openingMinor: row.openingMinor,
+        generalLedgerMinor: row.generalLedgerMinor,
+      });
+  }
+  return { ...report, supplierAccounts };
 }

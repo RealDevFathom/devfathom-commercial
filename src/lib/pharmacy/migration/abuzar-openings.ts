@@ -79,9 +79,17 @@ export async function balanceDecision(
     entries.filter((e) => e.branchId === scope.branchId).map((e) => e.partyId)
   );
   const names = new Map(data.tables.parties.map((p) => [p.RowID, p.Name]));
-  const familyRows=await db.pharmacyFamilyAccount.findMany({where:{organizationId:scope.organizationId,branchId:scope.branchId,payerCustomerId:{in:parties.flatMap(p=>p.customerId?[p.customerId]:[])}},select:{id:true,payerCustomerId:true,creditLimitMinor:true,active:true}});
-  const families=new Map<string,typeof familyRows>();
-  for(const f of familyRows)families.set(f.payerCustomerId,[...(families.get(f.payerCustomerId)??[]),f]);
+  const familyRows = await db.pharmacyFamilyAccount.findMany({
+    where: {
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      payerCustomerId: { in: parties.flatMap((p) => (p.customerId ? [p.customerId] : [])) },
+    },
+    select: { id: true, payerCustomerId: true, creditLimitMinor: true, active: true },
+  });
+  const families = new Map<string, typeof familyRows>();
+  for (const f of familyRows)
+    families.set(f.payerCustomerId, [...(families.get(f.payerCustomerId) ?? []), f]);
   const rows = data.tables.balances.map((row, i) => {
     const amount = amountMinor(row.Amount),
       party = ids.get(row.PartyID),
@@ -100,10 +108,15 @@ export async function balanceDecision(
       reason = 'duplicate party opening balance';
     else if (amount === null || amount > BigInt(2147483647) || amount < BigInt(-2147483647))
       reason = 'invalid balance';
-    const matches=party?.customerId?families.get(party.customerId)??[]:[];
-    if(!reason && (matches.length>1 || matches[0]?.active===false))reason='review existing family accounts';
-    const family=matches[0], creditLimit=party?.customerId && amount!==null ? Math.max(family?.creditLimitMinor??0,Number(amount)):null;
-    return {row,index:i+2,party,amount,rowHash,reason,family,creditLimit};
+    const matches = party?.customerId ? (families.get(party.customerId) ?? []) : [];
+    if (!reason && (matches.length > 1 || matches[0]?.active === false))
+      reason = 'review existing family accounts';
+    const family = matches[0],
+      creditLimit =
+        party?.customerId && amount !== null
+          ? Math.max(family?.creditLimitMinor ?? 0, Number(amount))
+          : null;
+    return { row, index: i + 2, party, amount, rowHash, reason, family, creditLimit };
   });
   return {
     rows,
@@ -118,6 +131,7 @@ export async function balanceDecision(
           balances: [
             {
               account,
+              supplierId: d.party.supplierId ?? undefined,
               balanceMinor: d.party.customerId ? d.amount : -d.amount,
               sourceRef: 'Abuzar opening ' + d.rowHash,
             },
@@ -128,23 +142,39 @@ export async function balanceDecision(
           select: { id: true },
         });
         if (d.party.customerId && d.amount !== BigInt(0)) {
-          const family = d.family ?? await db.pharmacyFamilyAccount.create({
-            data: {
-              organizationId: scope.organizationId,
-              branchId: scope.branchId,
-              payerCustomerId: d.party.customerId,
-              displayName: names.get(d.row.PartyID)!, creditLimitMinor:d.creditLimit!,
-            },
-          });
-          if(d.family && d.creditLimit!>d.family.creditLimitMinor)await db.pharmacyFamilyAccount.update({where:{id:family.id},data:{creditLimitMinor:d.creditLimit!}});
-          const member = await db.pharmacyFamilyMember.findFirst({where:{organizationId:scope.organizationId,branchId:scope.branchId,familyAccountId:family.id,customerId:d.party.customerId}}) ?? await db.pharmacyFamilyMember.create({
-            data: {
-              organizationId: scope.organizationId,
-              branchId: scope.branchId,
-              familyAccountId: family.id,
-              customerId: d.party.customerId,
-            },
-          });
+          const family =
+            d.family ??
+            (await db.pharmacyFamilyAccount.create({
+              data: {
+                organizationId: scope.organizationId,
+                branchId: scope.branchId,
+                payerCustomerId: d.party.customerId,
+                displayName: names.get(d.row.PartyID)!,
+                creditLimitMinor: d.creditLimit!,
+              },
+            }));
+          if (d.family && d.creditLimit! > d.family.creditLimitMinor)
+            await db.pharmacyFamilyAccount.update({
+              where: { id: family.id },
+              data: { creditLimitMinor: d.creditLimit! },
+            });
+          const member =
+            (await db.pharmacyFamilyMember.findFirst({
+              where: {
+                organizationId: scope.organizationId,
+                branchId: scope.branchId,
+                familyAccountId: family.id,
+                customerId: d.party.customerId,
+              },
+            })) ??
+            (await db.pharmacyFamilyMember.create({
+              data: {
+                organizationId: scope.organizationId,
+                branchId: scope.branchId,
+                familyAccountId: family.id,
+                customerId: d.party.customerId,
+              },
+            }));
           await db.pharmacyKhataEvent.create({
             data: {
               organizationId: scope.organizationId,
@@ -154,7 +184,8 @@ export async function balanceDecision(
               actorId: scope.actorId,
               kind: d.amount > BigInt(0) ? 'OPENING_DEBIT' : 'OPENING_CREDIT',
               amountMinor: Math.abs(Number(d.amount)),
-              occurredAt: at,dueAt:at,
+              occurredAt: at,
+              dueAt: at,
               note: 'Imported from Abuzar',
             },
           });

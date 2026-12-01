@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-export async function syntheticExport() {
+export async function syntheticExport(
+  overrides: Partial<Record<'parties' | 'balances', string>> = {}
+) {
   const dir = await mkdtemp(join(tmpdir(), 'abuzar-synthetic-'));
   const tables = {
     products:
@@ -15,6 +17,7 @@ export async function syntheticExport() {
     history:
       'RowID,Branch,Kind,DocumentNo,Date,ICode,Quantity,UnitPrice,Amount\nH1,B1,sale,123,2025-10-15,A,2,4.50,9.00\n',
   };
+  Object.assign(tables, overrides);
   const manifest = {
     version: 'abuzar/3',
     sourceFingerprint: 'a'.repeat(64),

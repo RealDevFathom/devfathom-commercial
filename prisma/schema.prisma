@@ -13484,6 +13484,7 @@ model PharmacySupplier {
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
+  openingBalances PharmacyOpeningLedgerEntry[]
   licences        PharmacySupplierLicence[]
   quotes          PharmacyQuote[]
   purchaseOrders  PharmacyPurchaseOrder[]
@@ -15205,6 +15206,8 @@ model PharmacyOpeningLedgerEntry {
   account        PharmacyOpeningLedgerAccount
   /// Signed minor units: a credit balance is negative, a debit balance positive.
   balanceMinor   BigInt
+  supplierId     String?
+  supplier       PharmacySupplier? @relation(fields: [organizationId, supplierId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "pharmacy_opening_supplier_fk")
   sourceRef      String
   actorId        String
   postedAt       DateTime                     @default(now())
@@ -15214,6 +15217,7 @@ model PharmacyOpeningLedgerEntry {
 
   @@unique([organizationId, id], map: "pharmacy_opening_ledger_entries_org_id_key")
   @@unique([organizationId, sessionId, account], map: "pharmacy_opening_ledger_entries_org_session_account_key")
+  @@index([organizationId, supplierId, branchId], map: "pharmacy_opening_ledger_supplier_idx")
   @@index([organizationId, branchId, account], map: "pharmacy_opening_ledger_entries_org_branch_account_idx")
   @@map("pharmacy_opening_ledger_entries")
 }

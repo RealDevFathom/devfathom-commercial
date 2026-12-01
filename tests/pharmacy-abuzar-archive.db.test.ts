@@ -152,22 +152,79 @@ describe.runIf(process.env.TEST_DATABASE_URL)('prepared party and history operat
           confirmation
         )
       );
-    const existing=await withTenantDb(org,async db=>{
-     await db.$queryRaw`SELECT set_config('app.current_branch_id',${scope.branchId},true)`;
-     const customer=await db.pharmacyCustomer.findFirstOrThrow();
-     return db.pharmacyFamilyAccount.create({data:{organizationId:org,branchId:scope.branchId,payerCustomerId:customer.id,displayName:'Synthetic existing family',creditLimitMinor:450}});
+    const existing = await withTenantDb(org, async (db) => {
+      await db.$queryRaw`SELECT set_config('app.current_branch_id',${scope.branchId},true)`;
+      const customer = await db.pharmacyCustomer.findFirstOrThrow();
+      return db.pharmacyFamilyAccount.create({
+        data: {
+          organizationId: org,
+          branchId: scope.branchId,
+          payerCustomerId: customer.id,
+          displayName: 'Synthetic existing family',
+          creditLimitMinor: 450,
+        },
+      });
     });
     const preview = await opening();
     expect(preview.effects.customerBalanceMinor).toBe('1250');
     expect((await opening(preview.confirmation)).applied).toBe(1);
     expect((await opening(preview.confirmation)).applied).toBe(0);
-    await withTenantDb(org,async db=>{
-     await db.$queryRaw`SELECT set_config('app.current_branch_id',${scope.branchId},true)`;
-     expect(await db.pharmacyFamilyAccount.count()).toBe(1);
-     expect(await db.pharmacyFamilyAccount.findFirst()).toMatchObject({id:existing.id,creditLimitMinor:1250});
-     expect(await db.pharmacyKhataEvent.findFirst()).toMatchObject({familyAccountId:existing.id,dueAt:new Date('2026-11-26T00:00:00Z')});
+    await withTenantDb(org, async (db) => {
+      await db.$queryRaw`SELECT set_config('app.current_branch_id',${scope.branchId},true)`;
+      expect(await db.pharmacyFamilyAccount.count()).toBe(1);
+      expect(await db.pharmacyFamilyAccount.findFirst()).toMatchObject({
+        id: existing.id,
+        creditLimitMinor: 1250,
+      });
+      expect(await db.pharmacyKhataEvent.findFirst()).toMatchObject({
+        familyAccountId: existing.id,
+        dueAt: new Date('2026-11-26T00:00:00Z'),
+      });
     });
     expect(await snapshot()).toMatchObject({ journals: 1, audit: 3, sales: 0 });
+
+    const suppliers = await readPreparedExport(
+      await syntheticExport({
+        parties: 'RowID,Kind,Name,Phone\nV1,supplier,Fixture Alpha,\nV2,supplier,Fixture Beta,\n',
+        balances: 'RowID,Branch,PartyID,Amount\nAP1,B1,V1,15.75\nAP2,B1,V2,-4.50\n',
+      })
+    );
+    for (const step of ['parties', 'balances'] as const) {
+      const run = (confirmation?: string) =>
+        withTenantDb(org, (db) =>
+          runAbuzarStep(
+            db,
+            scope,
+            suppliers,
+            { step, sourceBranch: 'B1', addToExisting: false, cutover: '2026-11-26' },
+            confirmation
+          )
+        );
+      const dry = await run();
+      expect(dry.create).toBe(2);
+      expect((await run(dry.confirmation)).applied).toBe(2);
+      expect((await run(dry.confirmation)).applied).toBe(0);
+    }
+    const { readReconciliation } = await import('@/lib/pharmacy/migration/abuzar-reconciliation');
+    const report = await withTenantDb(org, (db) =>
+      readReconciliation(db, org, scope.branchId, 'B1', suppliers)
+    );
+    expect(report).toMatchObject({
+      supplierAccounts: [
+        { supplierName: 'Fixture Alpha', openingMinor: '1575', generalLedgerMinor: '1575' },
+        { supplierName: 'Fixture Beta', openingMinor: '-450', generalLedgerMinor: '-450' },
+      ],
+    });
+    const supplierLedgers = await withTenantDb(
+      org,
+      (db) =>
+        db.$queryRaw`SELECT s.name, e."balanceMinor"::text AS signed FROM pharmacy_opening_ledger_entries e JOIN pharmacy_suppliers s ON s."organizationId"=e."organizationId" AND s.id=e."supplierId" ORDER BY s.name`
+    );
+    expect(supplierLedgers).toEqual([
+      { name: 'Fixture Alpha', signed: '-1575' },
+      { name: 'Fixture Beta', signed: '450' },
+    ]);
+    expect(await snapshot()).toMatchObject({ journals: 3, audit: 5, sales: 0 });
   });
 });
 

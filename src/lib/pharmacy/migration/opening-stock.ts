@@ -483,6 +483,7 @@ export async function postOpeningLedger(
     sessionId: string;
     balances: ReadonlyArray<{
       account: OpeningLedgerAccount;
+      supplierId?: string;
       balanceMinor: bigint;
       sourceRef: string;
     }>;
@@ -502,6 +503,7 @@ export async function postOpeningLedger(
         branchId: session.branchId,
         sessionId: session.id,
         account: balance.account,
+        supplierId: balance.supplierId,
         balanceMinor: balance.balanceMinor,
         sourceRef: balance.sourceRef.trim(),
         actorId: scope.actorId,
