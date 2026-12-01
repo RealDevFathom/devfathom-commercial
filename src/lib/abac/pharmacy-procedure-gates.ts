@@ -1886,7 +1886,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyReports.branches': {
-    gate: 'auditedProtectedProcedure + pharmacy-reports module; financial readers and Managers see admitted branches, operational-only holders retain their report scope, other members see active assignments',
+    gate: 'auditedProtectedProcedure + pharmacy-reports module; admitted branches for finance readers, otherwise normal report scope or dashboard scope (live owner or admin:access across the tenant, finance employees restricted to admitted branches)',
     none: 'any signed-in member of the licensed workspace (branch picker list)',
   },
   'pharmacyReports.catalog': {
@@ -1901,6 +1901,22 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: [
       'financial-reports/workspace-administrator-use-operational',
       'operational-reports/run-seasonal-calendar-demandspike',
+    ],
+  },
+  'pharmacyReports.ownerWatch': {
+    gate: 'branchReports + dashboard branch scope; licensed operational queues require their actions, customer balances require reports:financial, supplier balances also require finance:read, historical register work also requires live ownership',
+    lines: [
+      'operational-reports/open-reports-centre-replenishment',
+      'financial-reports/see-sales-margin-cash',
+      'run-branches/read-reports-centre-replenishment',
+    ],
+  },
+  'pharmacyReports.ownerTrading': {
+    gate: 'branchReports + active assigned branches (all active tenant branches for a live owner or admin:access holder subject to the finance employee admission boundary); amounts require reports:financial',
+    lines: [
+      'operational-reports/open-reports-centre-replenishment',
+      'financial-reports/see-sales-margin-cash',
+      'run-branches/read-reports-centre-replenishment',
     ],
   },
   'pharmacyReports.commandCentre': {
@@ -2278,6 +2294,10 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'any signed-in member, for their own account',
   },
   'pharmacySales.counterSaveReceiptFormat': {
+    gate: 'adminProcedure (admin:access)',
+    none: 'workspace administrators only (admin:access)',
+  },
+  'pharmacySales.counterUploadReceiptLogo': {
     gate: 'adminProcedure (admin:access)',
     none: 'workspace administrators only (admin:access)',
   },
