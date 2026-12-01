@@ -4,6 +4,7 @@ import { unstable_rethrow } from 'next/navigation';
 import { TRPCError } from '@trpc/server';
 import { createTRPCContext } from '@/server/trpc';
 import { pharmacyPrepaidRouter } from '../prepaid-router';
+import { PrepaidReferenceUsedError } from '@/lib/pharmacy/prepaid-tiers';
 export type PrepaidFormState = {
   status: 'idle' | 'saved' | 'error';
   message: string;
@@ -17,6 +18,8 @@ export type PrepaidFormState = {
   };
   /** R3.6: the settings version this save created; the form's next save is checked against it. */
   version?: number;
+  /** S3: the payment reference was already used; its first record stands. */
+  alreadyRecorded?: boolean;
   /** R3.9: the customer PIN version this reset created. */
   pin?: { customerId: string; version: number };
 };
@@ -102,6 +105,8 @@ export async function recordPrepaid(
     };
   } catch (error) {
     unstable_rethrow(error);
+    if (error instanceof TRPCError && error.cause instanceof PrepaidReferenceUsedError)
+      return { status: 'error', message: error.message, alreadyRecorded: true };
     return {
       status: 'error',
       message:

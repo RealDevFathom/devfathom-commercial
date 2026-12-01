@@ -223,13 +223,15 @@ export function PrepaidPaymentForm({
   const [branchId, setBranchId] = useState(branches[0]?.id ?? '');
   const availableDrawers = drawers.filter((d) => d.branchId === branchId);
   const receipt = state.receipt;
-  // A confirmed record ends the draft: the next payment gets a new reference.
+  // S3: a reference whose first record stands is over: only a new payment can follow.
+  const alreadyRecorded = state.status === 'error' && !!state.alreadyRecorded;
+  // A confirmed (or already recorded) reference ends the draft: the next payment gets a new one.
   useEffect(() => {
-    if (receipt) writeDraftReference(null);
-  }, [receipt]);
+    if (receipt || alreadyRecorded) writeDraftReference(null);
+  }, [receipt, alreadyRecorded]);
   // S2: after an unconfirmed attempt the only way on is the same reference, never a new draft,
   // because the first attempt may already hold the customer's money.
-  const retrying = state.status === 'error' && !receipt;
+  const retrying = state.status === 'error' && !receipt && !alreadyRecorded;
   const startNewDraft = () => {
     writeDraftReference(null);
     window.location.reload();
@@ -367,6 +369,7 @@ export function PrepaidPaymentForm({
           disabled={
             pending ||
             !!receipt ||
+            alreadyRecorded ||
             !customers.length ||
             !branches.length ||
             !availableDrawers.length
@@ -380,7 +383,7 @@ export function PrepaidPaymentForm({
                 ? 'Record cash refund'
                 : 'Record cash received'}
         </Button>
-        {receipt && (
+        {(receipt || alreadyRecorded) && (
           <Button className="min-h-11" type="button" variant="secondary" onClick={startNewDraft}>
             Start another payment
           </Button>

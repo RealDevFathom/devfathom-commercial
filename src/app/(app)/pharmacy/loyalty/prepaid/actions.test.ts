@@ -16,6 +16,7 @@ vi.mock('../prepaid-router', () => ({
 }));
 
 import { recordPrepaid, savePrepaid, setCustomerPrepaidPin } from './actions';
+import { PrepaidReferenceUsedError } from '@/lib/pharmacy/prepaid-tiers';
 
 const idle = { status: 'idle' as const, message: '' };
 const paymentForm = (fields: Record<string, string | undefined>) => {
@@ -81,6 +82,22 @@ describe('R3.2 prepaid movement kind', () => {
       expect.objectContaining({ kind: 'REFUND', pin: '1234' })
     );
     expect(refund.message).toBe('Refund recorded. Print the receipt for the customer.');
+  });
+
+  it('says a reused reference WAS recorded, and lets the owner start another payment', async () => {
+    const first = new PrepaidReferenceUsedError({
+      kind: 'PAYMENT',
+      amountMinor: 10000,
+      createdAt: new Date('2026-12-01T09:00:00.000Z'),
+    });
+    mocks.move.mockRejectedValue(
+      new TRPCError({ code: 'BAD_REQUEST', message: first.message, cause: first })
+    );
+    await expect(recordPrepaid(idle, paymentForm({ kind: 'PAYMENT' }))).resolves.toEqual({
+      status: 'error',
+      message: first.message,
+      alreadyRecorded: true,
+    });
   });
 
   it('shows the drawer-cash refusal to the owner', async () => {

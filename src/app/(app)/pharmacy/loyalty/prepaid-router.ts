@@ -275,7 +275,7 @@ export const pharmacyPrepaidRouter = router({
       return entry;
     } catch (error) {
       if (error instanceof PrepaidError)
-        throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+        throw new TRPCError({ code: 'BAD_REQUEST', message: error.message, cause: error });
       throw error;
     }
   }),

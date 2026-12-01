@@ -12,6 +12,7 @@ import {
   verifyOperatorCredential,
 } from '@/lib/restaurant/operator-credentials';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
+import { formatUtcInstant } from '@/lib/utc-instant';
 
 export const PREPAID_PROVIDER = 'CUSTOMER_PREPAID';
 const money = z.number().int().min(1).max(2_000_000_000);
@@ -43,6 +44,23 @@ export class PrepaidError extends Error {}
 export class PrepaidPinError extends PrepaidError {
   constructor() {
     super(PREPAID_PIN_REFUSED);
+  }
+}
+const PREPAID_KIND_LABEL: Record<string, string> = {
+  PAYMENT: 'an upfront payment',
+  REFUND: 'a prepaid refund',
+  SPEND: 'a prepaid wallet payment',
+  RESTORE: 'a prepaid wallet refund',
+};
+/**
+ * S3: the reference was already used for different details. The first record stands, so the
+ * refusal says it WAS recorded, with its amount and time, never that nothing happened.
+ */
+export class PrepaidReferenceUsedError extends PrepaidError {
+  constructor(first: { kind: string; amountMinor: number; createdAt: Date }) {
+    super(
+      `This payment reference was already used: ${PREPAID_KIND_LABEL[first.kind] ?? 'a prepaid movement'} of PKR ${(Math.abs(first.amountMinor) / 100).toFixed(2)} was recorded at ${formatUtcInstant(first.createdAt)}. That record stands; nothing new was recorded.`
+    );
   }
 }
 export const PREPAID_PIN_REFUSED =
@@ -144,7 +162,7 @@ export async function movePrepaid(
       prior.tenderId !== (input.tenderId ?? null) ||
       prior.refundId !== (input.refundId ?? null)
     )
-      throw new PrepaidError('Payment reference already used for different details.');
+      throw new PrepaidReferenceUsedError(prior);
     return { ...prior, replayed: true };
   }
   const customer = await db.pharmacyCustomer.findFirst({

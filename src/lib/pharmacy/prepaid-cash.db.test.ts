@@ -14,10 +14,12 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { formatUtcInstant } from '@/lib/utc-instant';
 import {
   PREPAID_CURRENCY_REFUSED,
   PREPAID_PIN_STALE,
   PREPAID_SETTINGS_STALE,
+  PrepaidReferenceUsedError,
   publishPrepaidSettings,
   setPrepaidPin,
 } from './prepaid-tiers';
@@ -184,6 +186,15 @@ suite('P26 prepaid cash through a drawer on PostgreSQL', () => {
       })
     );
     expect(journals).toEqual([{ sourceId: first.id }]);
+    // S3: the same reference with different details says the first payment WAS recorded,
+    // with its amount and time, and records nothing new.
+    const refusal = record(t.bigDrawerId, 'PAYMENT', 12345, key);
+    await expect(refusal).rejects.toBeInstanceOf(PrepaidReferenceUsedError);
+    await expect(refusal).rejects.toThrow(
+      `This payment reference was already used: an upfront payment of PKR 100.00 was recorded at ${formatUtcInstant(first.createdAt)}. That record stands; nothing new was recorded.`
+    );
+    expect(await balance()).toMatchObject({ balanceMinor: 10000 });
+    expect(await movements(t.bigDrawerId)).toEqual([{ kind: 'PAID_IN', amountMinor: 10000 }]);
   });
 
   it('posts prepaid cash in the drawer’s currency, and refuses a drawer the PKR books cannot hold (R3.5)', async () => {

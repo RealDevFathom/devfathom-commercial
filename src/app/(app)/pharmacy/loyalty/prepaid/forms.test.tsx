@@ -77,6 +77,26 @@ describe('R3.4 prepaid payment draft reference', () => {
   });
 });
 
+describe('S3 reused payment reference', () => {
+  it('shows that the first payment was recorded and offers only a new payment', async () => {
+    window.sessionStorage.setItem(PREPAID_DRAFT_KEY, 'reference-used');
+    actions.record.mockResolvedValue({
+      status: 'error',
+      message:
+        'This payment reference was already used: an upfront payment of PKR 100.00 was recorded.',
+      alreadyRecorded: true,
+    });
+    render(<PrepaidPaymentForm {...props} paymentReference="reference-new" />);
+    fireEvent.change(screen.getByLabelText('Amount (PKR)'), { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record cash received' }));
+    await screen.findByText(/an upfront payment of PKR 100\.00 was recorded/);
+    expect(screen.getByRole('button', { name: 'Start another payment' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry with the same reference' })).toBeNull();
+    // The used reference's draft is over: a new payment gets a new reference.
+    expect(window.sessionStorage.getItem(PREPAID_DRAFT_KEY)).toBeNull();
+  });
+});
+
 describe('R3.6 tier settings version', () => {
   const expected = () =>
     (document.querySelector('input[name="expectedVersion"]') as HTMLInputElement).value;
