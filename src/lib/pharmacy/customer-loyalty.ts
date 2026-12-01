@@ -4,6 +4,7 @@ import 'server-only';
 import { assertSaleBatchesSellable } from './sale-batch-safety';
 import { completePaidPharmacySale, completionSaleInclude } from './sale-completion';
 import type { BranchAdmissionActor } from './clinical-branch-access';
+import { requirePrescriptionFillBranch } from './counter-capability';
 import { postTenderEntry } from './finance-postings';
 import { requestCounterEvidence } from './counter-evidence';
 import { lockCustomerConsent } from './consent-writer';
@@ -261,6 +262,10 @@ export async function redeemSalePoints(
   );
   // #659: a points tender is a tender: refuse it while any batch on the bill is unsafe.
   await assertSaleBatchesSellable(db, scope, sale.id);
+  // DEV-1021: the branch admission every payment runs, partial ones included (as settlement):
+  // a controlled line needs a full assignment or the System Owner outside a support session,
+  // a prescription-referenced line clinical admission. Before any tender or points write.
+  await requirePrescriptionFillBranch(db, scope, sale.lines, admission);
   sale = await pricePrepaidSale(db, sale, true);
   if (!sale.customerId) throw new PharmacyLoyaltyError('SALE_NOT_LINKED');
   // DEV-764: lock order on every path is program, then customer. The redemption value is read

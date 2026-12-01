@@ -2535,7 +2535,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['take-payment/follow-up-outofstock-requests'],
   },
   'pharmacySales.redeemPoints': {
-    gate: `capabilityProcedure('pharmacy:dispense') AND requireCounterReceiptAccess default (assigned branch); a redemption that completes the sale re-checks ${clinicalAdmission} for prescription-referenced lines and ${fullBranchAdmission} for controlled lines`,
+    gate: `capabilityProcedure('pharmacy:dispense') AND requireCounterReceiptAccess default (assigned branch); every redemption, partial included, checks ${clinicalAdmission} for prescription-referenced lines and ${fullBranchAdmission} for controlled lines before any tender or points write`,
     lines: ['dispense-prescriptions/redeem-customers-loyalty-points'],
   },
   'pharmacySales.refundAccess': {
