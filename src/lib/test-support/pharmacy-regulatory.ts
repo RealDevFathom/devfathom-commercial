@@ -50,7 +50,8 @@ type RunIn = <T>(run: (tx: ScopedDb) => Promise<T>) => Promise<T>;
 export async function seedPharmacyRegulatoryProfile(
   platform: RunIn,
   tenant: RunIn,
-  branchId: string
+  branchId: string,
+  registeredName?: string
 ): Promise<string> {
   const { rules, profile } = pharmacyRegulatoryFixture(branchId);
   await platform((tx) => tx.jurisdictionRuleSet.create({ data: rules }));
@@ -60,7 +61,11 @@ export async function seedPharmacyRegulatoryProfile(
       data: {
         ...profile,
         provinceCode: branch.provinceCode,
-        premises: { addressLine: branch.addressLine, city: branch.city },
+        premises: {
+          addressLine: branch.addressLine,
+          city: branch.city,
+          ...(registeredName ? { registeredName } : {}),
+        },
       },
     });
   });

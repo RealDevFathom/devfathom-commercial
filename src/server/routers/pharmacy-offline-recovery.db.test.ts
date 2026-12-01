@@ -324,7 +324,7 @@ async function cashBalances(db: ScopedDb, branchId: string) {
   return balances;
 }
 
-async function setup(openDrawer = true, openingFloatMinor = 0) {
+async function setup(openDrawer = true, openingFloatMinor = 0, registeredName?: string) {
   const fixture = await scenario(ORG_A, tag('branch'), 'recovery');
   const { withPlatformDb } = await import('@/lib/tenancy/scoped-db');
   regulatedBranches.set(
@@ -332,7 +332,8 @@ async function setup(openDrawer = true, openingFloatMinor = 0) {
     await seedPharmacyRegulatoryProfile(
       withPlatformDb,
       (work) => inOrg(ORG_A, work),
-      fixture.branchId
+      fixture.branchId,
+      registeredName
     )
   );
   // A UNIT sale requires loose stock; sales never implicitly break a sealed pack.
@@ -991,12 +992,13 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
   });
   it('rebooks a closed-day receipt on the current open day and preserves its printed sale date', async () => {
     const float = 200;
-    const counter = await setup(true, float);
+    const counter = await setup(true, float, 'Synthetic Registered Pharmacy');
     const scope = scopeOf(counter.fixture),
       command = counter.chain.seal(counter.command);
     const { closePharmacyCashShift } = await import('@/lib/pharmacy/cash-shifts');
     const { readPharmacyClose, closePharmacyDay } = await import('@/lib/pharmacy/day-close');
     const { openPharmacyDrawer } = await import('@/lib/pharmacy/settlement');
+    const { counterReceiptFacts } = await import('@/lib/pharmacy/counter-receipt-presentation');
     const { readCounterReceipt } = await import('@/lib/pharmacy/counter');
     const { receiptOfflineReferenceLine } = await import('@/lib/pharmacy/counter-receipt');
     const { signPharmacyCommand } = await import('@/lib/pharmacy/sales');
@@ -1089,10 +1091,26 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
           CASH: float + command.amountMinor,
           CASH_OVER_SHORT: 0,
         });
+        const device = await db.pharmacyRegisteredDevice.findFirstOrThrow({
+          where: { id: counter.fixture.deviceId },
+        });
+        await db.pharmacyRegisteredDevice.update({
+          where: { id: device.id },
+          data: { name: 'Renamed counter' },
+        });
+        await db.pharmacyBranch.update({
+          where: { id: scope.branchId },
+          data: { name: 'Renamed branch' },
+        });
         const receipt = await readCounterReceipt(db, scope, result.saleId, {
           name: 'Counter',
           currency: 'PKR',
         });
+        const print = counterReceiptFacts(receipt, 'en');
+        expect(print.businessName).toBe('Branch ' + scope.branchId);
+        expect(print.taxLines).toContain('Synthetic Registered Pharmacy');
+        expect(print.issuedAt).toContain(device.name);
+        expect(print.issuedAt).toContain('Sold offline on ' + soldDay.toISOString().slice(0, 10));
         expect(receipt.businessDate).toBe(today.toISOString().slice(0, 10));
         expect(receiptOfflineReferenceLine(receipt, 'en')).toBe(
           'Sold offline on ' + soldDay.toISOString().slice(0, 10)
