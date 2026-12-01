@@ -232,6 +232,7 @@ export const extraScreens: Record<string, ReactNode> = {
         boardHref="#board"
         printHref="#print"
         returnsHref="#returns"
+        canQuarantine
         action={async () => {}}
       />
     </>

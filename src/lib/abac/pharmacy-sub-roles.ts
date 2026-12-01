@@ -926,7 +926,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'quarantine-expiring-stock',
         text: 'Quarantine near-expiry and expired stock at their branches',
-        sites: {},
+        sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
       },
       {
         id: 'solo-owner-approve-own',
@@ -1176,6 +1176,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'manage-recalls-whole-pharmacy',
         text: 'Manage recalls for the whole pharmacy, see recall contact lists, block or unblock batches and quarantine stock at any branch',
+        sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
+      },
+      {
+        id: 'quarantine-expiring-stock-their-branches',
+        text: 'Quarantine near-expiry and expired stock at their branches from the expiry or inventory board, as a safety hold that only the safety permission releases',
         sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
       },
       {
