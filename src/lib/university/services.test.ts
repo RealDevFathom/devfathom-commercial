@@ -63,7 +63,7 @@ beforeAll(async () => {
     INSERT INTO university_programs VALUES('uni','degree','c');
     INSERT INTO university_intakes VALUES('uni','intake','degree');
     INSERT INTO university_sections VALUES('uni','s1','Maths','intake','teacher','2027-S1',660,720),('uni','s2','Lab','intake','teacher','2027-S1',720,840);
-    INSERT INTO university_research_grants VALUES('uni','award','2020-01-01','2099-12-31',10000,'PKR','{BOOKS}','ACTIVE');`);
+    INSERT INTO university_research_grants VALUES('uni','award','2020-01-01','2099-12-31',700000,'PKR','{BOOKS}','ACTIVE');`);
   for (const m of [
     '20261130030100_university_events',
     '20261130030600_university_finance',
@@ -88,8 +88,17 @@ describe('Campus and workforce operations', () => {
       code: 'NORTH',
       label: 'North hostel',
       capacity: '2',
-      feePaisa: '35000',
+      feePkr: '5000',
     });
+    expect(
+      (
+        await tenant((tx) =>
+          tx.query('SELECT fee_paisa::int AS paisa FROM university_service_resources WHERE id=$1', [
+            resource.id,
+          ])
+        )
+      ).rows
+    ).toEqual([{ paisa: 500000 }]);
     const allocate = (personId: string, startsOn: string, endsOn: string) =>
       act('allocate', { personId, resourceId: resource.id, startsOn, endsOn });
     await allocate('a', '2090-01-01', '2090-01-10');
@@ -162,9 +171,19 @@ describe('Campus and workforce operations', () => {
       position: 'Lecturer',
       startsOn: '2027-04-16',
       endsOn: '2027-04-30',
-      monthlyPaisa: '3000000',
+      monthlyPkr: '5000',
       weeklyMinutes: '120',
     });
+    expect(
+      (
+        await tenant((tx) =>
+          tx.query(
+            'SELECT monthly_paisa::int AS paisa FROM university_staff_appointments WHERE id=$1',
+            [app.id]
+          )
+        )
+      ).rows
+    ).toEqual([{ paisa: 500000 }]);
     await act('teaching-load', {
       appointmentId: app.id,
       sectionId: 's1',
@@ -174,7 +193,7 @@ describe('Campus and workforce operations', () => {
       act('teaching-load', { appointmentId: app.id, sectionId: 's2', teachingDate: '2027-04-17' })
     ).rejects.toThrow('weekly teaching load');
     const payroll = await act('payroll-export', { month: '2027-04' });
-    expect(payroll.csv).toContain('"3000000","1500000","PKR"');
+    expect(payroll.csv).toContain('"500000","250000","PKR"');
     expect(
       (await tenant((tx) => servicesOffice.read({ ...context(tx), admin: true }))).some(
         (r) => r.kind === 'Teaching load'
@@ -190,12 +209,22 @@ describe('Campus and workforce operations', () => {
         category,
         supplier: 'Press',
         description: 'Reference texts',
-        amountPaisa: '7000',
+        amountPkr: '5000',
         neededOn: '2025-01-01',
       });
     await expect(purchase('BAD', 'TRAVEL')).rejects.toThrow('permit');
     const a = await purchase('PO1'),
       b = await purchase('PO2');
+    expect(
+      (
+        await tenant((tx) =>
+          tx.query(
+            'SELECT amount_paisa::int AS paisa FROM university_procurement_requests WHERE id=$1',
+            [a.id]
+          )
+        )
+      ).rows
+    ).toEqual([{ paisa: 500000 }]);
     const decide = (id: string, userId = 'officer') =>
       act('purchase-decision', { requestId: id, decision: 'APPROVED', reason: 'Reviewed' }, userId);
     await expect(decide(a.id, 'clerk')).rejects.toThrow('different officer');
@@ -245,7 +274,7 @@ describe('Learner community operations', () => {
       code: 'SOUTH',
       label: 'South wing',
       capacity: '1',
-      feePaisa: '1200',
+      feePkr: '12',
     });
     const dates = { resourceId: resource.id, startsOn: '2099-01-01', endsOn: '2099-02-01' };
     const original = await act('allocate', { ...dates, personId: 'a' });
@@ -273,8 +302,17 @@ describe('Learner community operations', () => {
       campusId: 'c',
       name: 'Lunch',
       meals: '1',
-      feePaisa: '1400',
+      feePkr: '5000',
     });
+    expect(
+      (
+        await tenant((tx) =>
+          tx.query('SELECT fee_paisa::int AS paisa FROM university_dining_plans WHERE id=$1', [
+            plan.id,
+          ])
+        )
+      ).rows
+    ).toEqual([{ paisa: 500000 }]);
     const mem = await communityAction('assign-dining', {
       personId: 'd',
       planId: plan.id,

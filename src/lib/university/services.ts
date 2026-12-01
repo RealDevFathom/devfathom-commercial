@@ -1,5 +1,5 @@
 import { emitUniversityEvent } from './events';
-import { issueStudentCharge } from './finance';
+import { issueStudentCharge, parsePkr } from './finance';
 import {
   officeRoleAllowed,
   type UniversityContext,
@@ -66,7 +66,7 @@ async function createResource(ctx: UniversityContext, input: Input) {
     code = value(input, 'code'),
     campusId = value(input, 'campusId');
   const capacity = integer(input, 'capacity', 1, 100000),
-    fee = integer(input, 'feePaisa', 0, 2000000000);
+    fee = parsePkr(input.feePkr, 2_000_000_000);
   if (!['HOSTEL', 'TRANSPORT', 'ROOM'].includes(kind))
     throw new Error('Choose a campus resource type.');
   const [row] = await ctx.db.$queryRaw<IdRow[]>`INSERT INTO university_service_resources
@@ -248,7 +248,7 @@ async function appoint(ctx: UniversityContext, input: Input) {
   const { startsOn, endsOn } = period(input),
     staff = value(input, 'staffUserId'),
     reference = value(input, 'reference', 100);
-  const monthly = integer(input, 'monthlyPaisa', 0, 2000000000),
+  const monthly = parsePkr(input.monthlyPkr, 2_000_000_000),
     weekly = integer(input, 'weeklyMinutes', 0, 10080);
   const [row] = await ctx.db.$queryRaw<IdRow[]>`INSERT INTO university_staff_appointments
     (organization_id,user_id,campus_id,reference,position,starts_on,ends_on,monthly_paisa,load_minutes)
@@ -391,7 +391,8 @@ async function checkGrant(
 }
 async function requisition(ctx: UniversityContext, input: Input) {
   const grant = input.grantId?.trim() || null,
-    amount = integer(input, 'amountPaisa', 1, 2000000000);
+    amount = parsePkr(input.amountPkr, 2_000_000_000);
+  if (amount === 0) throw new Error('Total in PKR must be greater than zero.');
   const category = value(input, 'category', 80).toUpperCase(),
     needed = date(input, 'neededOn');
   if (grant) await checkGrant(ctx, grant, category, needed, String(amount), null);
@@ -563,7 +564,7 @@ export const servicesOffice: UniversityOffice = {
         field('code', 'Resource code'),
         field('label', 'Resource name'),
         field('capacity', 'Simultaneous capacity', 'number'),
-        field('feePaisa', 'Allocation fee in paisa (zero if free)', 'number'),
+        field('feePkr', 'Allocation fee in PKR', 'text'),
       ],
       run: createResource,
     },
@@ -643,7 +644,7 @@ export const servicesOffice: UniversityOffice = {
         field('reference', 'Contract reference'),
         field('position', 'Position'),
         ...periodFields,
-        field('monthlyPaisa', 'Monthly gross pay in paisa', 'number'),
+        field('monthlyPkr', 'Monthly gross pay in PKR', 'text'),
         field('weeklyMinutes', 'Contracted weekly teaching minutes', 'number'),
       ],
       run: appoint,
@@ -678,7 +679,7 @@ export const servicesOffice: UniversityOffice = {
         field('category', 'Spending category'),
         field('supplier', 'Supplier'),
         field('description', 'Goods or services', 'textarea'),
-        field('amountPaisa', 'Total in paisa', 'number'),
+        field('amountPkr', 'Total in PKR', 'text'),
         field('neededOn', 'Required date', 'date'),
       ],
       run: requisition,

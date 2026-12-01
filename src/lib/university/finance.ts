@@ -53,13 +53,13 @@ function date(value: unknown) {
     throw new Error('Use a valid YYYY-MM-DD date.');
   return input;
 }
-export function parsePkr(value: unknown) {
+export function parsePkr(value: unknown, maximumPaisa = maxPaisa) {
   const input = required(value, 'PKR amount', 20);
   if (!/^\d+(?:\.\d{1,2})?$/.test(input))
     throw new Error('Enter a PKR amount with up to two decimal places.');
   const [rupees, fraction = ''] = input.split('.');
   const amount = Number(rupees) * 100 + Number(fraction.padEnd(2, '0'));
-  if (!Number.isSafeInteger(amount) || amount > maxPaisa)
+  if (!Number.isSafeInteger(amount) || amount > maximumPaisa)
     throw new Error('PKR amount exceeds the supported limit.');
   return amount;
 }
@@ -961,14 +961,14 @@ export const financeOffice: UniversityOffice = {
         select('reason', 'Withdrawal reason', ['WITHDRAWAL', 'DISCIPLINARY_EXPULSION']),
         field('usedDays', 'Service days used', 'number', true),
         field('totalDays', 'Total eligible service days', 'number', true),
-        field('damage', 'Documented deposit deductions (PKR)', 'text', true),
+        field('damage', 'Documented deposit deductions in PKR', 'text', true),
         field(
           'policy',
           'Institutional policy reference for hostel, other or overseas fees',
           'text',
           true
         ),
-        field('institutionAmount', 'Institution-approved refund (PKR)', 'text', true),
+        field('institutionAmount', 'Institution-approved refund in PKR', 'text', true),
       ],
       run: requestRefund,
     },

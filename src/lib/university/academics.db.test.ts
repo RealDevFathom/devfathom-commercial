@@ -152,6 +152,42 @@ suite('academic lifecycle on PostgreSQL', () => {
       client.release();
     }
   });
+  it('stores a tuition fee entered as 5000 PKR as 500000 paisa', async () => {
+    const campus = await action(admissionsOffice, 'create-campus', {
+      name: 'Tuition campus',
+      recognition: 'Campus register',
+    });
+    const program = await action(admissionsOffice, 'create-program', {
+      campusId: campus.id,
+      name: 'Computing',
+      code: 'TU',
+      pqr: 'PQR-1',
+      accreditation: 'Accredited',
+      validFrom: day(-100),
+      validTo: day(1000),
+    });
+    const intake = await action(admissionsOffice, 'create-intake', {
+      programId: program.id,
+      label: 'Tuition intake',
+      tuitionPkr: '5000',
+      version: '2026',
+      credits: '3',
+      passMark: '50',
+      capacity: '3',
+      schoolWeight: '60',
+      meritVersion: 'M1',
+      opens: day(-10),
+      closes: day(5),
+      starts: day(20),
+    });
+    expect(
+      await transaction(
+        (ctx) =>
+          ctx.db
+            .$queryRaw`SELECT tuition_paisa::int AS paisa FROM university_intakes WHERE id=${intake.id}`
+      )
+    ).toEqual([{ paisa: 500000 }]);
+  });
   it('ranks applicants, reserves the final seat, promotes a waiting student and preserves transcripts across an appeal', async () => {
     const campus = await action(admissionsOffice, 'create-campus', {
       name: 'Main',

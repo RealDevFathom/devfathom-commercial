@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { emitUniversityEvent } from './events';
-import { issueStudentCharge } from './finance';
+import { issueStudentCharge, parsePkr } from './finance';
 import {
   officeRoleAllowed,
   type UniversityContext,
@@ -20,12 +20,6 @@ const narrative = z.string().trim().min(1).max(2500);
 const dates = z
   .object({ startsOn: z.iso.date(), endsOn: z.iso.date() })
   .refine((d) => d.startsOn <= d.endsOn, 'End date must follow start date.');
-const paisa = z
-  .string()
-  .regex(/^\d+$/)
-  .transform(Number)
-  .pipe(z.number().int().min(0).max(999_999_999_999));
-
 export async function promoteHousingWaitlist(ctx: UniversityContext, resourceId: string) {
   const [r] = await ctx.db.$queryRaw<
     Id[]
@@ -122,13 +116,13 @@ async function createDining(ctx: UniversityContext, input: Input) {
       campusId: text,
       name: text,
       meals: z.coerce.number().int().min(1).max(5000),
-      feePaisa: paisa,
+      feePkr: z.string(),
     })
     .parse(input);
   const [row] = await ctx.db.$queryRaw<
     Id[]
   >`INSERT INTO university_dining_plans(organization_id,campus_id,name,meals,fee_paisa)
-    VALUES(${ctx.organizationId},${data.campusId},${data.name},${data.meals},${data.feePaisa}) RETURNING id`;
+    VALUES(${ctx.organizationId},${data.campusId},${data.name},${data.meals},${parsePkr(data.feePkr)}) RETURNING id`;
   return row;
 }
 async function assignDining(ctx: UniversityContext, input: Input) {
@@ -471,7 +465,7 @@ export const communityOffice: UniversityOffice = {
         field('campusId', 'Campus ID'),
         field('name', 'Plan name'),
         field('meals', 'Meal credits', 'number'),
-        field('feePaisa', 'Plan fee in paisa', 'number'),
+        field('feePkr', 'Plan fee in PKR', 'text'),
       ],
       run: createDining,
     },

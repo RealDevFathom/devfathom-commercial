@@ -217,7 +217,7 @@ describe.skipIf(!url)('University pilot from application to degree on PostgreSQL
               capacity: '10',
               schoolWeight: '60',
               meritVersion: 'MERIT-1',
-              tuitionPaisa: '1234500',
+              tuitionPkr: '12345',
               opens: day(-7),
               closes: day(1),
               starts: day(2),

@@ -4,6 +4,7 @@ import { TRPCError } from '@trpc/server';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { resolveEntitlementLimit } from '@/lib/entitlement-limits';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { parsePkr } from './finance';
 import { emitUniversityEvent } from './events';
 import {
   checkRegistrationEligibility,
@@ -458,7 +459,7 @@ async function createIntake(ctx: UniversityContext, input: Inputs) {
       Outcome[]
     >`INSERT INTO university_intakes(organization_id,program_id,label,curriculum_version,required_credits,pass_mark,capacity,opens_on,closes_on,starts_on,research_required,tuition_paisa,merit_version,school_weight,grade_scale,minimum_cgpa)
     VALUES(${ctx.organizationId},${input.programId},${textValue(input.label, 'cohort label')},${textValue(input.version, 'curriculum version')},
-    ${whole(input.credits, 'degree credits', 1, 2000)},${whole(input.passMark, 'pass mark', 1, 100)},${whole(input.capacity, 'capacity', 1, 100000)},${from}::date,${to}::date,${start}::date,${input.track === 'Research'},${whole(input.tuitionPaisa || '0', 'tuition in paisa', 0, 999999999999)},${textValue(input.meritVersion || '1', 'merit formula version')},${whole(input.schoolWeight || '100', 'qualification weight', 0, 100)},${JSON.stringify(scale)}::jsonb,${minimumGpa}) RETURNING id,status`,
+    ${whole(input.credits, 'degree credits', 1, 2000)},${whole(input.passMark, 'pass mark', 1, 100)},${whole(input.capacity, 'capacity', 1, 100000)},${from}::date,${to}::date,${start}::date,${input.track === 'Research'},${parsePkr(input.tuitionPkr || '0')},${textValue(input.meritVersion || '1', 'merit formula version')},${whole(input.schoolWeight || '100', 'qualification weight', 0, 100)},${JSON.stringify(scale)}::jsonb,${minimumGpa}) RETURNING id,status`,
     'Intake could not be created.'
   );
 }
@@ -1201,7 +1202,7 @@ export const admissionsOffice: UniversityOffice = {
         field('minimumGpa', 'Minimum cumulative GPA for graduation (0 to 4)', 'number', false),
         field('capacity', 'Intake places', 'number'),
         choice('track', 'Degree track', ['Taught', 'Research']),
-        field('tuitionPaisa', 'Tuition assessed at matriculation in PKR paisa', 'number', false),
+        field('tuitionPkr', 'Tuition assessed at matriculation in PKR', 'text', false),
         field('opens', 'Applications open', 'date'),
         field('closes', 'Applications close', 'date'),
         field('starts', 'Classes commence', 'date'),
