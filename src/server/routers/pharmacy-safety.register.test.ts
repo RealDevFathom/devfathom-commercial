@@ -136,30 +136,43 @@ it('refuses an unassigned branch before reading its regulatory status or registe
   expect(db.pharmacyControlledRegisterEntry.findMany).not.toHaveBeenCalled();
 });
 
-it('refuses support acknowledgement before writing an audit or acknowledgement', async () => {
-  const { ctx, db } = fixture(false);
-  const writes = {
-    auditLog: { create: vi.fn() },
-    pharmacyLateSaleAcknowledgement: { create: vi.fn() },
-  };
-  Object.assign(db, {
-    $transaction: (run: (tx: typeof writes) => unknown) => run(writes),
-  });
-  const caller = pharmacySafetyRouter.createCaller({
-    ...ctx,
-    support: {
-      supportSessionId: 'support-1',
-      organizationId: 'org-1',
-      platformUserId: 'operator-1',
-      tenantUserId: 'user-1',
-      tenantUserRole: 'ADMIN',
-      expiresAt: new Date(Date.now() + 60000),
-      reason: 'Synthetic support fixture',
-    },
-  });
-  await expect(
-    caller.acknowledgeLateSale({ branchId: 'branch-1', saleLineId: 'line-1' })
-  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-  expect(writes.auditLog.create).not.toHaveBeenCalled();
-  expect(writes.pharmacyLateSaleAcknowledgement.create).not.toHaveBeenCalled();
-});
+it.each(['acknowledgeLateSale', 'reviewMissingControlledSale'] as const)(
+  'refuses support %s before querying review authority or writing',
+  async (action) => {
+    const { ctx, db } = fixture(false);
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ allowed: true }]),
+      auditLog: { create: vi.fn() },
+      pharmacyLateSaleAcknowledgement: { create: vi.fn() },
+      pharmacyMissingControlledSaleReview: { create: vi.fn() },
+    };
+    Object.assign(db, {
+      $transaction: (run: (db: typeof tx) => unknown) => run(tx),
+    });
+    const caller = pharmacySafetyRouter.createCaller({
+      ...ctx,
+      support: {
+        supportSessionId: 'support-1',
+        organizationId: 'org-1',
+        platformUserId: 'operator-1',
+        tenantUserId: 'user-1',
+        tenantUserRole: 'ADMIN',
+        expiresAt: new Date(Date.now() + 60000),
+        reason: 'Synthetic support fixture',
+      },
+    });
+    await expect(
+      action === 'acknowledgeLateSale'
+        ? caller.acknowledgeLateSale({ branchId: 'branch-1', saleLineId: 'line-1' })
+        : caller.reviewMissingControlledSale({
+            branchId: 'branch-1',
+            saleLineId: 'line-1',
+            reason: 'Synthetic reason',
+          })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+    expect(tx.pharmacyMissingControlledSaleReview.create).not.toHaveBeenCalled();
+    expect(tx.auditLog.create).not.toHaveBeenCalled();
+    expect(tx.pharmacyLateSaleAcknowledgement.create).not.toHaveBeenCalled();
+  }
+);
