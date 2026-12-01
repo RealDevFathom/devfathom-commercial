@@ -44,7 +44,25 @@ export async function cleanUniversityPortalCredentials() {
         greatest(1,ceil(count(*)::numeric/${TENANTS_PER_PASS})::bigint)) * ${TENANTS_PER_PASS}
       FROM organizations WHERE vertical='UNIVERSITY')`)
   );
+  let failed = 0;
   for (const { id } of orgs) {
-    await withTenantDb(id, (db) => deleteExpiredPortalCredentials(db, id), { skipDrain: true });
+    try {
+      await withTenantDb(id, (db) => deleteExpiredPortalCredentials(db, id), { skipDrain: true });
+    } catch (error) {
+      // One tenant must not stop the platform job pass. Log only the tenant and the error
+      // kind: a database message can quote row values.
+      failed += 1;
+      console.error('[university-credential-cleanup] tenant cleanup failed', {
+        organizationId: id,
+        error: errorKind(error),
+      });
+    }
   }
+  return { tenants: orgs.length, failed };
+}
+
+function errorKind(error: unknown) {
+  if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string')
+    return error.code;
+  return error instanceof Error ? error.name : 'unknown';
 }
