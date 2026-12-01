@@ -233,6 +233,7 @@ describe('DEV-879 manager or owner refunds with an authenticator code', () => {
     fixture({ required: false });
     const request = {
       organizationId: 'named-approval-budget',
+      action: 'pharmacyFinance.postSupplierPaymentDraft',
       actorId: 'admin-B',
       administratorApproval: true as const,
     };
