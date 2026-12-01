@@ -387,6 +387,7 @@ async function runLocalJourney() {
         stdio: ['ignore', log.fd, log.fd],
         env: {
           PATH: process.env.PATH,
+          NODE_ENV: 'development',
           NEXT_TELEMETRY_DISABLED: '1',
           DEPLOY_ENV: 'local',
           AUTH_SECRET: randomBytes(32).toString('hex'),
