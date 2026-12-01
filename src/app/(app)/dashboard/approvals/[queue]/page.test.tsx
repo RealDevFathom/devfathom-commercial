@@ -31,8 +31,8 @@ vi.mock('@/server/routers/pharmacy-reports', () => ({
 }));
 vi.mock('@/server/routers/pharmacy-safety', () => ({ pharmacySafetyRouter: {} }));
 vi.mock('@/server/routers/pharmacy-supplier-links', () => ({ pharmacySupplierLinksRouter: {} }));
-vi.mock('@/lib/pharmacy/controlled-register', () => ({
-  assignedRegisterBranchIds: async () => ['local'],
+vi.mock('@/server/pharmacy-register-scope', () => ({
+  admittedRegisterBranchIds: async () => ['local'],
 }));
 vi.mock('@/server/pharmacy-procurement-scope', () => ({
   reachableProcurementBranchIds: async () => ['local'],

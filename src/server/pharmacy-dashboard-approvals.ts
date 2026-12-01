@@ -17,6 +17,7 @@ import {
   isSoloOwner,
   purchasingOrderScope,
 } from './pharmacy-procurement-scope';
+import { admittedRegisterBranchIds } from './pharmacy-register-scope';
 import { clinicalReviewScope } from './routers/pharmacy-dispensing';
 import { admittedInventoryBranchIds } from './routers/pharmacy-inventory';
 import { approvedReorderBranch, catalogueAccess } from './routers/pharmacy-medicine';
@@ -144,8 +145,8 @@ export async function readDashboardApprovals(
     hasModule(ctx.entitlements, 'pharmacy-safety') &&
     (await can(subject, 'pharmacy:safety', undefined, env))
   ) {
-    const assigned = await assignedRegisterBranchIds(ctx.db, organizationId, user.id);
-    const admitted = branchIds.filter((id) => assigned.includes(id));
+    // DEV-1021: the branches `approveRegisterIncident` admits, the System Owner's included.
+    const admitted = await admittedRegisterBranchIds(ctx, organizationId, user.id, branchIds);
     if (admitted.length)
       add(
         'Register incident approvals',

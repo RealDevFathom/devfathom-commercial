@@ -8,12 +8,12 @@ import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule } from '@/lib/entitlements';
-import { assignedRegisterBranchIds } from '@/lib/pharmacy/controlled-register';
 import {
   pendingSupplierSubmissions,
   pendingRegisterIncidents,
 } from '@/server/pharmacy-dashboard-approvals';
 import { reachableProcurementBranchIds } from '@/server/pharmacy-procurement-scope';
+import { admittedRegisterBranchIds } from '@/server/pharmacy-register-scope';
 import { pharmacyReportAccess, pharmacyReportsRouter } from '@/server/routers/pharmacy-reports';
 import { pharmacySafetyRouter } from '@/server/routers/pharmacy-safety';
 import { pharmacySupplierLinksRouter } from '@/server/routers/pharmacy-supplier-links';
@@ -43,10 +43,11 @@ async function scopeFor(queue: Queue, branch?: string) {
     notFound();
   const admitted = await pharmacyReportsRouter.createCaller(ctx).branches({ dashboard: true });
   const selected = admitted.branches.filter((b) => !branch || b.id === branch).map((b) => b.id);
+  // DEV-1021: the register queue lists what `approveRegisterIncident` admits (the shared rule).
   const allowed =
     queue === 'suppliers'
       ? await reachableProcurementBranchIds(ctx, selected)
-      : await assignedRegisterBranchIds(ctx.db, organizationId, user.id);
+      : await admittedRegisterBranchIds(ctx, organizationId, user.id, selected);
   const branchIds = selected.filter((b) => allowed.includes(b));
   if (!branchIds.length) notFound();
   return {

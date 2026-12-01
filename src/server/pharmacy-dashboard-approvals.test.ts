@@ -39,6 +39,12 @@ vi.mock('./pharmacy-procurement-scope', () => ({
   isSoloOwner: m.solo,
 }));
 vi.mock('@/lib/pharmacy/controlled-register', () => ({ assignedRegisterBranchIds: m.register }));
+vi.mock('./pharmacy-register-scope', () => ({
+  admittedRegisterBranchIds: async (_ctx: unknown, _org: string, _user: string, ids: string[]) => {
+    const admitted: string[] = await m.register();
+    return ids.filter((id) => admitted.includes(id));
+  },
+}));
 vi.mock('@/lib/pharmacy/purchase-approval', () => ({ soloOwnerApprovalAllowed: m.solo }));
 vi.mock('@/lib/pharmacy/catalogue-approvals', async (load) => ({
   ...(await load<typeof import('@/lib/pharmacy/catalogue-approvals')>()),

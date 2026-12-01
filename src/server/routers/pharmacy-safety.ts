@@ -1,8 +1,4 @@
 import { can, subjectFromSession } from '@/lib/abac';
-import {
-  branchAdmissionActor,
-  fullAssignmentBranchIds,
-} from '@/lib/pharmacy/clinical-branch-access';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { annotateAudit } from '@/server/audit';
@@ -29,15 +25,15 @@ import {
 } from '@/lib/restaurant/operator-credentials';
 import { verifyApprovalSecret } from '@/lib/approval-authenticator';
 import { protectedProcedure, capabilityProcedure, router, type TRPCContext } from '../trpc';
+import { registerBranchScope } from '../pharmacy-register-scope';
 
 /**
  * Register views, corrections, inspection packs and incident approvals need an active full
  * assignment at the branch. DEV-1021: the installed System Owner counts as fully assigned to
  * every branch of the business, except in a support session. Null means every active branch.
+ * The dashboard tile and approvals page use the same rule (`admittedRegisterBranchIds`).
  */
-function registerScope(ctx: TRPCContext, organizationId: string, userId: string) {
-  return fullAssignmentBranchIds(ctx.db, organizationId, userId, branchAdmissionActor(ctx));
-}
+const registerScope = registerBranchScope;
 
 async function organizationBranch(ctx: TRPCContext, branchId: string) {
   const organizationId = ctx.entitlements?.organizationId;
