@@ -117,9 +117,11 @@ suite('academic lifecycle on PostgreSQL', () => {
       await client.query(
         'GRANT SELECT,UPDATE ON ALL TABLES IN SCHEMA ' + schema + ' TO ' + schema + '_reader'
       );
+      await client.query("SELECT set_config('app.current_organization_id','different',false)");
       await client.query(
         "INSERT INTO university_campuses(organization_id,name,recognition_ref) VALUES('different','Private foreign campus','D')"
       );
+      await client.query("RESET app.current_organization_id");
     } finally {
       client.release();
     }

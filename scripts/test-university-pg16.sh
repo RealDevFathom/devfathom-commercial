@@ -10,5 +10,6 @@ for attempt in {1..60}; do
 done
 address=$(docker port "$container" 5432/tcp)
 export UNIVERSITY_PG16_FIXTURE_PORT=${address##*:}
-mapfile -t suites < <(rg -l 'universityTestDatabase' src -g '*.test.ts')
+mapfile -t suites < <(git grep -l 'universityTestDatabase' -- 'src/**/*.test.ts')
+(( ${#suites[@]} > 0 )) || { echo 'No university database fixtures found.' >&2; exit 1; }
 node_modules/.bin/vitest run "${suites[@]}"
