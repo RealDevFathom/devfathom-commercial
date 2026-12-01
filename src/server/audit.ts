@@ -138,8 +138,14 @@ const MAX_ARRAY = 250;
  * - text: a reason, note, message or clinical text. Stored as its length and SHA-256, so an
  *   auditor can tell two entries carried the same text without reading it. A SCREAMING_CASE
  *   value (`reason: 'EXPIRED'`) is an enum, not free text, and is kept.
- * - personal: a phone number, email, CNIC, address, date of birth or a person's name. Stored
- *   as its length only: these are short and guessable, so a hash could be reversed.
+ * - personal: a phone number (or part of one), email, email recipient, CNIC, a person's address
+ *   or any part of it (address line, street, city, postal code), date of birth or a person's
+ *   name. Stored as its length only: these are short and guessable, so a hash could be
+ *   reversed. A key that merely mentions one of these and ends in an id, flag or count
+ *   (`phoneId`, `emailVerified`) is kept. A bare `name` is a person's when its object sits under
+ *   a person key (`patient`, `member`, ...) or carries other personal fields; otherwise (a
+ *   product, a branch) it is kept. A bare `city` follows the same rule: a hotel property's
+ *   city stays readable, a delivery's (next to its address line) does not.
  * - file: a base64 payload. Stored as its decoded byte count and SHA-256; the sibling
  *   `fileName` and other fields are kept.
  */
@@ -181,7 +187,81 @@ const PERSONAL_WORDS = new Set([
   'birth',
   'dob',
 ]);
-const PERSONAL_KEYS = new Set(['nationalid', 'cnicnumber', 'passportnumber']);
+/** Matched on the whole key, its last two words (`deliveryAddressLine1`) or its last word. */
+const PERSONAL_KEYS = new Set([
+  'nationalid',
+  'cnicnumber',
+  'passportnumber',
+  'displayname',
+  'fullname',
+  'firstname',
+  'middlename',
+  'lastname',
+  'givenname',
+  'familyname',
+  'surname',
+  'addressline',
+  'addressline1',
+  'addressline2',
+  'addressline3',
+  'address1',
+  'address2',
+  'streetaddress',
+  'street',
+  'postalcode',
+  'postcode',
+  'zip',
+  'zipcode',
+  'cc',
+  'bcc',
+  'replyto',
+]);
+/** A key mentioning a personal word but ending in one of these is an id, flag or count. */
+const NOT_PERSONAL_LAST = new Set([
+  'id',
+  'ids',
+  'verified',
+  'enabled',
+  'disabled',
+  'count',
+  'required',
+  'consent',
+  'granted',
+  'type',
+  'kind',
+  'status',
+  'hash',
+  'at',
+  'mode',
+]);
+/** A bare `name` inside an object under one of these keys is a person's name. */
+const PERSON_KEYS = new Set([
+  'patient',
+  'patients',
+  'customer',
+  'customers',
+  'buyer',
+  'recipient',
+  'recipients',
+  'guardian',
+  'contact',
+  'contacts',
+  'member',
+  'members',
+  'user',
+  'users',
+  'person',
+  'people',
+  'staff',
+  'employee',
+  'employees',
+  'holder',
+  'prescriber',
+  'doctor',
+  'owner',
+  'cashier',
+  'pharmacist',
+]);
 /** `<owner>Name` names a person; a bare `name` (a product, a branch) is kept. */
 const PERSON_NAME_OWNERS = new Set([
   'patient',
@@ -192,7 +272,11 @@ const PERSON_NAME_OWNERS = new Set([
   'contact',
   'full',
   'first',
+  'middle',
   'last',
+  'display',
+  'given',
+  'family',
   'father',
   'holder',
   'prescriber',
@@ -235,14 +319,31 @@ function redactionModeForKey(key: string): RedactionMode {
   const last = words.at(-1);
   if (!last) return null;
   if (TEXT_WORDS.has(last)) return 'text';
-  if (PERSONAL_KEYS.has(words.join(''))) return 'personal';
-  if (PERSONAL_WORDS.has(last)) return 'personal';
   const previous = words.at(-2) ?? '';
+  if (PERSONAL_KEYS.has(words.join('')) || PERSONAL_KEYS.has(previous + last)) return 'personal';
+  if (PERSONAL_KEYS.has(last)) return 'personal';
+  if (PERSONAL_WORDS.has(last)) return 'personal';
+  if (last === 'city' && ADDRESS_OWNERS.has(previous)) return 'personal';
+  // `phoneLast4`, `customerEmailAddress`: a personal word anywhere, unless the key is an id,
+  // flag or count about it.
+  if (words.some((word) => PERSONAL_WORDS.has(word)) && !NOT_PERSONAL_LAST.has(last))
+    return 'personal';
   if (last === 'name' && PERSON_NAME_OWNERS.has(previous)) return 'personal';
   if (last === 'number' && NUMBER_OWNERS.has(previous)) return 'personal';
   if ((last === 'address' || last === 'addresses') && (!previous || ADDRESS_OWNERS.has(previous)))
     return 'personal';
   return null;
+}
+
+function isPersonKey(key: string): boolean {
+  return PERSON_KEYS.has(keyWords(key).at(-1) ?? '');
+}
+
+/** `to` is an email recipient list when it holds an address; a date range's `to` is kept. */
+function isEmailRecipients(key: string, value: unknown): boolean {
+  if (key.toLowerCase() !== 'to') return false;
+  const values = Array.isArray(value) ? value : [value];
+  return values.some((item) => typeof item === 'string' && item.includes('@'));
 }
 
 function isFileKey(key: string): boolean {
@@ -300,7 +401,7 @@ function redactString(s: string, mode: RedactionMode | 'raw'): unknown {
  * large arrays, and guards against deep nesting.
  */
 export function toAuditJson(value: unknown, depth = 0): unknown {
-  return auditJson(value, depth, null, true);
+  return auditJson(value, depth, null, true, false);
 }
 
 /**
@@ -309,14 +410,16 @@ export function toAuditJson(value: unknown, depth = 0): unknown {
  * `toAuditJson`.
  */
 export function toAuditMetadataJson(value: unknown): unknown {
-  return auditJson(value, 0, null, false);
+  return auditJson(value, 0, null, false, false);
 }
 
 function auditJson(
   value: unknown,
   depth: number,
   mode: RedactionMode,
-  redactContent: boolean
+  redactContent: boolean,
+  /** The object sits under a person key (`patient`, `member`, ...). */
+  personContext: boolean
 ): unknown {
   if (value === null || value === undefined) return null;
 
@@ -331,7 +434,9 @@ function auditJson(
   if (depth >= MAX_DEPTH) return '[Truncated: max depth]';
 
   if (Array.isArray(value)) {
-    const arr = value.slice(0, MAX_ARRAY).map((v) => auditJson(v, depth + 1, mode, redactContent));
+    const arr = value
+      .slice(0, MAX_ARRAY)
+      .map((v) => auditJson(v, depth + 1, mode, redactContent, personContext));
     if (value.length > MAX_ARRAY) arr.push(`…[+${value.length - MAX_ARRAY} items]`);
     return arr;
   }
@@ -344,6 +449,9 @@ function auditJson(
     const record = value as Record<string, unknown>;
     if (redactContent && isAuditSummary(record)) return { ...record };
     const namesFile = redactContent && FILE_NAME_KEYS.some((k) => typeof record[k] === 'string');
+    const personLike =
+      redactContent &&
+      (personContext || Object.keys(record).some((k) => redactionModeForKey(k) === 'personal'));
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(record)) {
       if (isSensitiveKey(k)) out[k] = '[REDACTED]';
@@ -353,7 +461,13 @@ function auditJson(
         (isFileKey(k) || (namesFile && FILE_PAYLOAD_KEYS.has(k.toLowerCase()) && looksBase64(v)))
       )
         out[k] = fileSummary(v);
-      else out[k] = auditJson(v, depth + 1, redactionModeForKey(k) ?? mode, redactContent);
+      else {
+        const keyMode =
+          ((k === 'name' || k === 'city') && personLike) || isEmailRecipients(k, v)
+            ? 'personal'
+            : redactionModeForKey(k);
+        out[k] = auditJson(v, depth + 1, keyMode ?? mode, redactContent, isPersonKey(k));
+      }
     }
     return out;
   }

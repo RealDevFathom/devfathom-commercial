@@ -45,15 +45,19 @@ const NOTE_TEXT = `Synthetic patient ${suffix} reported dizziness after the seco
 
 const UPLOAD = 'pharmacyOwnerImport.upload';
 const NOTE = 'notes.create';
+const KHATA = 'pharmacySales.khataSignup';
+const KHATA_NAME = `Synthetic Khata ${suffix}`;
+const KHATA_PHONE = '+92 300 7654321';
 
 let withTenantDb: typeof import('@/lib/tenancy/scoped-db').withTenantDb;
 let flushAuditWritesForTest: typeof import('@/server/audit').flushAuditWritesForTest;
 function mount(
   ownerImport: (typeof import('./pharmacy-owner-import'))['pharmacyOwnerImportRouter'],
   notes: (typeof import('./notes'))['notesRouter'],
+  sales: (typeof import('./pharmacy-sales'))['pharmacySalesRouter'],
   router: (typeof import('../trpc'))['router']
 ) {
-  return router({ pharmacyOwnerImport: ownerImport, notes });
+  return router({ pharmacyOwnerImport: ownerImport, notes, pharmacySales: sales });
 }
 let mounted: ReturnType<typeof mount>;
 let disconnect: (() => Promise<void>) | null = null;
@@ -64,7 +68,7 @@ function context(db: unknown, user: Person) {
     entitlements: {
       organizationId: ids.org,
       vertical: 'PHARMACY',
-      enabledModules: ['pharmacy-core', 'pharmacy-inventory', 'notes', 'audit'],
+      enabledModules: ['pharmacy-core', 'pharmacy-inventory', 'pharmacy-counter', 'notes', 'audit'],
       modules: [],
       limits: {},
       seatLimit: 10,
@@ -107,6 +111,7 @@ beforeAll(async () => {
   mounted = mount(
     (await import('./pharmacy-owner-import')).pharmacyOwnerImportRouter,
     (await import('./notes')).notesRouter,
+    (await import('./pharmacy-sales')).pharmacySalesRouter,
     (await import('../trpc')).router
   );
   withTenantDb = scoped.withTenantDb;
@@ -199,6 +204,18 @@ beforeAll(async () => {
     })
   );
   await flushAuditWritesForTest();
+  // Refused by the input schema (no consent), before the resolver's own skipInput can run.
+  await expect(
+    act(cashier, (api) =>
+      (api.pharmacySales as unknown as Loose).khataSignup({
+        branchId: `br_audpr_${suffix}`,
+        saleId: `sale_audpr_${suffix}`,
+        displayName: KHATA_NAME,
+        phone: KHATA_PHONE,
+      })
+    )
+  ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  await flushAuditWritesForTest();
 }, 120_000);
 
 afterAll(async () => {
@@ -246,5 +263,19 @@ describeIfDatabase('audit input redaction (runtime role)', () => {
     expect(note?.outcome).toBe('SUCCESS');
     expect(JSON.stringify(note)).not.toContain('dizziness');
     expect(note?.input).toMatchObject({ title: 'Counter note' });
+  });
+
+  it('a Khata signup refused before its resolver keeps no name or phone', async () => {
+    const [signup] = await rows(KHATA);
+    expect(signup?.outcome).toBe('FAILURE');
+    const stored = JSON.stringify(signup);
+    expect(stored).not.toContain(KHATA_NAME);
+    expect(stored).not.toContain('7654321');
+    expect(signup?.input).toEqual({
+      branchId: `br_audpr_${suffix}`,
+      saleId: `sale_audpr_${suffix}`,
+      displayName: { redacted: 'personal', length: KHATA_NAME.length },
+      phone: { redacted: 'personal', length: KHATA_PHONE.length },
+    });
   });
 });
