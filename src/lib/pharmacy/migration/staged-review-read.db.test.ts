@@ -46,13 +46,18 @@ async function seedWorkspace(org: string) {
       });
     }
     const source = await db.pharmacyMigrationSource.create({
-      data: { kind: 'EXCEL_CSV', fileName: 'synthetic.csv', byteSize: 42n, contentHash: hash },
+      data: {
+        kind: 'EXCEL_CSV',
+        fileName: 'synthetic.csv',
+        byteSize: BigInt(42),
+        contentHash: hash,
+      },
     });
     const secondSource = await db.pharmacyMigrationSource.create({
       data: {
         kind: 'EXCEL_CSV',
         fileName: 'other.csv',
-        byteSize: 12n,
+        byteSize: BigInt(12),
         contentHash: 'b'.repeat(64),
       },
     });
@@ -75,21 +80,21 @@ async function seedWorkspace(org: string) {
         label: 'z-tie',
         number: 2,
         productName: 'Synthetic Alpha',
-        quantityCanonical: 0n,
+        quantityCanonical: BigInt(0),
         raw: { saleprice: '001.20', Qty: '0' },
       },
       {
         label: 'a-tie',
         number: 2,
         productName: 'Synthetic Beta',
-        quantityCanonical: -2n,
+        quantityCanonical: BigInt(-2),
         raw: { aliasname: 'Legacy Alias', Qty: '-2' },
       },
       {
         label: 'flag',
         number: 3,
         productName: 'Synthetic Gamma',
-        quantityCanonical: 9007199254740993n,
+        quantityCanonical: BigInt('9007199254740993'),
         raw: { Name: 'Old Display', __review_flags: 'NORMALIZED_NAME_COLLISION_NO_MERGE' },
       },
     ];
@@ -136,12 +141,14 @@ async function seedWorkspace(org: string) {
       ],
     });
     await db.pharmacyMigrationException.createMany({
-      data: [
-        { batchId: batch.id, rowId: rowId(batch.id, 'a-tie'), bucket: 'MISSING_BATCH' },
-        { batchId: batch.id, rowId: rowId(batch.id, 'a-tie'), bucket: 'DUPLICATE_PRODUCT' },
-        { batchId: batch.id, rowId: rowId(batch.id, 'z-tie'), bucket: 'MISSING_MRP' },
-        { batchId: secondBatch.id, rowId: rowId(secondBatch.id, 'other'), bucket: 'MISSING_MRP' },
-      ].map(
+      data: (
+        [
+          { batchId: batch.id, rowId: rowId(batch.id, 'a-tie'), bucket: 'MISSING_BATCH' },
+          { batchId: batch.id, rowId: rowId(batch.id, 'a-tie'), bucket: 'DUPLICATE_PRODUCT' },
+          { batchId: batch.id, rowId: rowId(batch.id, 'z-tie'), bucket: 'MISSING_MRP' },
+          { batchId: secondBatch.id, rowId: rowId(secondBatch.id, 'other'), bucket: 'MISSING_MRP' },
+        ] as const
+      ).map(
         (entry) => ({ ...entry, severity: 'BLOCKING', detail: 'Synthetic exception' }) as const
       ),
     });

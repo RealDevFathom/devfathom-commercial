@@ -95,15 +95,15 @@ describe('exact source cells', () => {
   });
 
   it.each([
-    ['Rs. 1,234.50', 2, 123450n],
-    ['PKR -2.5', 2, -250n],
-    ['₨ 0.00', 2, 0n],
-    ['-0', 2, 0n],
-    ['250.0000', 2, 25000n],
-    ['9007199254740993.01', 2, 900719925474099301n],
-    ['25.000', 0, 25n],
-    ['2.345000', 3, 2345n],
-    ['2.1', 3, 2100n],
+    ['Rs. 1,234.50', 2, BigInt(123450)],
+    ['PKR -2.5', 2, BigInt(-250)],
+    ['₨ 0.00', 2, BigInt(0)],
+    ['-0', 2, BigInt(0)],
+    ['250.0000', 2, BigInt(25000)],
+    ['9007199254740993.01', 2, BigInt('900719925474099301')],
+    ['25.000', 0, BigInt(25)],
+    ['2.345000', 3, BigInt(2345)],
+    ['2.1', 3, BigInt(2100)],
   ] as const)('reads %j with scale %i exactly', (raw, scale, expected) => {
     expect(readMoneyMinor(raw, scale)).toBe(expected);
   });
@@ -125,9 +125,9 @@ describe('exact source cells', () => {
   });
 
   it.each([
-    ['0', 0n],
-    ['-1,024.000', -1024n],
-    ['9007199254740993', 9007199254740993n],
+    ['0', BigInt(0)],
+    ['-1,024.000', BigInt(-1024)],
+    ['9007199254740993', BigInt('9007199254740993')],
   ] as const)('reads whole quantity %j exactly', (raw, expected) =>
     expect(readQuantity(raw)).toBe(expected)
   );
@@ -195,12 +195,12 @@ describe('exact source cells', () => {
   });
 
   it.each([
-    ['10x10', 100n],
-    ['1 * 20 tabs', 20n],
-    ['20 Tab’s', 20n],
-    ['100ML', 100n],
-    ['10.0000', 10n],
-    ['9007199254740993x2', 18014398509481986n],
+    ['10x10', BigInt(100)],
+    ['1 * 20 tabs', BigInt(20)],
+    ['20 Tab’s', BigInt(20)],
+    ['100ML', BigInt(100)],
+    ['10.0000', BigInt(10)],
+    ['9007199254740993x2', BigInt('18014398509481986')],
   ] as const)('reads pack %j without rounding', (raw, expected) => {
     expect(readPackFactor(raw)).toBe(expected);
   });
