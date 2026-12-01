@@ -1,3 +1,4 @@
+import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { isPaymentOutflow, outflowKinds } from '@/lib/pharmacy/accounts/outflow-policy';
 import { workspaceTimezone } from '@/lib/timezone';
 import { TRPCError } from '@trpc/server';
@@ -568,6 +569,7 @@ export const pharmacyFinanceRouter = router({
     }),
 
   setSupplierPaymentLimit: bookkeepingMutation
+    .meta(refuseSupportSession)
     .input(
       z
         .object({
@@ -674,6 +676,7 @@ export const pharmacyFinanceRouter = router({
     }),
 
   postSupplierPaymentDraft: bookkeepingMutation
+    .meta(refuseSupportSession)
     .input(
       z
         .object({

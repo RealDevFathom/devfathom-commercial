@@ -70,6 +70,13 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
     ],
   },
   {
+    reason: 'Setting business payment controls or approving an outflow draft.',
+    mutations: [
+      'pharmacyFinance.setSupplierPaymentLimit',
+      'pharmacyFinance.postSupplierPaymentDraft',
+    ],
+  },
+  {
     reason: 'PINs and operator credentials.',
     mutations: [
       'pharmacyPurchasing.provisionMyPurchasePin',
@@ -252,7 +259,7 @@ export const SUPPORT_MAY: Readonly<Record<string, string>> = {
   pharmacyCardTerminal: 'charge checkStatus recordRefundAction resolveReview',
   pharmacyDispensing: 'decideReview enqueueReview recordSubstitution selfSignReview',
   pharmacyFinance:
-    'closePeriod createSettlementBatch importBankLine post publishTaxProfile reconcile reopenPeriod reverse',
+    'cancelOutflowDraft closePeriod createSettlementBatch importBankLine post publishTaxProfile reconcile reopenPeriod reverse',
   pharmacyGeneralJournal: 'cancelDraft createDraft post reverse updateDraft',
   pharmacyInventory:
     'acknowledgeRecall acknowledgeSignal allocateForSale allocateRequestedTransfer allocateTransfer approveCount approveSafetyStock approveTransfer breakPack closeRecall configureTemperatureMonitoring confirmDrapPrice confirmDrapRecall createCount createDraftAction createLocation createRecall dismissDrapRecall dismissSignal dispatchTransfer draftExpiryMarkdown draftExpiryReturn draftExpiryReturnClaim importTemperatureCsv ingestDrapFile ingestDrapManual markStaleSignals quarantineExpiring quarantinePart receiveLot receiveTransferLine receiveTransferWithVariance recordTemperature recordUnrecordedBatch refreshStockSignals registerBatch releaseQuarantinedPart releaseSafetyQuarantine reserveSupplierClaim reverseDrapRecall setBatchState setBranchTransfersEnabled snoozeSignal transfer writeOff',
