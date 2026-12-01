@@ -2,7 +2,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { moduleForPath } from '@/lib/module-catalog';
 import { roleTemplatesForVertical } from '@/lib/vertical-catalog';
-import { canAccessOffice, withUniversityStaff, type StaffContext } from './access';
+import {
+  canAccessOffice,
+  UniversityAccessError,
+  withUniversityStaff,
+  type StaffContext,
+} from './access';
 import { universityOffices } from './offices';
 
 const mocks = vi.hoisted(() => ({ actor: vi.fn(), entitlements: vi.fn(), withTenantDb: vi.fn() }));
@@ -59,6 +64,31 @@ describe('university office roles and capability inheritance', () => {
     await expect(withUniversityStaff(act)).rejects.toThrow('access');
     expect(act).toHaveBeenCalledTimes(1);
     expect(member).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses a platform support session before entitlements, the tenant database or the office run', async () => {
+    mocks.actor.mockClear();
+    mocks.entitlements.mockClear();
+    mocks.withTenantDb.mockClear();
+    mocks.actor.mockResolvedValue({
+      organization: { id: 'university' },
+      session: { user: { id: 'registrar' } },
+      support: {
+        supportSessionId: 'support-session',
+        organizationId: 'university',
+        platformUserId: 'platform-operator',
+        tenantUserId: 'registrar',
+        tenantUserRole: 'ADMIN',
+        expiresAt: new Date(Date.now() + 60_000),
+        reason: 'Investigating a ticket',
+      },
+    });
+    const act = vi.fn(async (ctx: StaffContext) => ctx.userId);
+    await expect(withUniversityStaff(act)).rejects.toBeInstanceOf(UniversityAccessError);
+    expect(mocks.actor).toHaveBeenCalledTimes(1);
+    expect(mocks.entitlements).not.toHaveBeenCalled();
+    expect(mocks.withTenantDb).not.toHaveBeenCalled();
+    expect(act).not.toHaveBeenCalled();
   });
 
   it('requires an effective grant and applies explicit denial to inherited role and administrator grants', () => {
