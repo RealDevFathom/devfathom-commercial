@@ -82,7 +82,10 @@ suite('academic lifecycle on PostgreSQL', () => {
   beforeAll(async () => {
     pool = new Pool({ connectionString: url, max: 8 });
     // The production-like runtime can exercise tenant RLS without privileges to create test roles.
-    setup = new Pool({ connectionString: process.env.TEST_MIGRATION_DATABASE_URL ?? url, max: 1 });
+    setup = new Pool({
+      connectionString: process.env.TEST_MIGRATION_DATABASE_URL ?? process.env.OWNER_URL ?? url,
+      max: 1,
+    });
     const {
       rows: [runtime],
     } = await pool.query<{ role: string }>('SELECT quote_ident(current_user) AS role');

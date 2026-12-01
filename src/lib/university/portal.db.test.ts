@@ -84,7 +84,10 @@ run('learner account and private documents on PostgreSQL', () => {
   beforeAll(async () => {
     pool = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
     setup = new Pool({
-      connectionString: process.env.TEST_MIGRATION_DATABASE_URL ?? process.env.TEST_DATABASE_URL,
+      connectionString:
+        process.env.TEST_MIGRATION_DATABASE_URL ??
+        process.env.OWNER_URL ??
+        process.env.TEST_DATABASE_URL,
     });
     const {
       rows: [runtime],
