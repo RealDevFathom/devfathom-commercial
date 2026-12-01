@@ -232,7 +232,7 @@ export default async function PharmacyReportsPage({
           actions={
             <Link
               className={buttonVariants({ variant: 'outline' })}
-              href="/pharmacy/reports/operations"
+              href={operationalReportsHref(query)}
             >
               Operational reports
             </Link>

@@ -73,6 +73,7 @@ vi.mock('@/server/routers/pharmacy-sales', () => ({
   },
 }));
 // The installed Next Vitest guide excludes async RSC rendering; this case covers sibling reports.
+vi.mock('./visual-reports', () => ({ VisualReports: () => null }));
 vi.mock('./daily-work-pack', () => ({
   DailyWorkPack: () => null,
   DailyWorkPackLoading: () => null,
@@ -923,4 +924,17 @@ it('sends an operational-only reader directly to their scoped operational report
   } finally {
     reportAccess.financial = true;
   }
+});
+
+it('keeps the branch and period when opening Operational reports from the visual header', async () => {
+  const { default: Entry } = await import('./page');
+  render(
+    await Entry({
+      searchParams: Promise.resolve({ branch: 'b1', from: '2026-11-23', to: '2026-11-24' }),
+    })
+  );
+  expect(screen.getByRole('link', { name: 'Operational reports' })).toHaveAttribute(
+    'href',
+    '/pharmacy/reports/operations?branch=b1&from=2026-11-23&to=2026-11-24'
+  );
 });
