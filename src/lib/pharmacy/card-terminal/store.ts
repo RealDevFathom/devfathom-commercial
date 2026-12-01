@@ -12,7 +12,7 @@ import {
 } from '../settlement';
 import type { LedgerScope } from '../stock-ledger';
 import { redactForLog } from './cardholder-data';
-import { recordTerminalRefundRoot } from './provider-refunds';
+import { claimTerminalSlip, recordTerminalRefundRoot } from './provider-refunds';
 import { OPEN_ATTEMPT_STATUSES } from './open-attempts';
 
 export { OPEN_ATTEMPT_STATUSES } from './open-attempts';
@@ -401,6 +401,15 @@ export function prismaCardTerminalAttemptStore(
           where: { ...scoped(scope), id: current.id },
         });
         if (next && current.status === 'MANUAL_REVIEW' && patch.resolvedById) {
+          // P29 (DEV-1072): a charge resolved from its slip claims that slip before its refund
+          // liability is booked. A slip another attempt holds (a refund-owed correction, or an
+          // earlier review) is refused and the whole change rolls back.
+          if (
+            next.status === 'REVERSED' &&
+            next.resolutionRef &&
+            !(await claimTerminalSlip(db, next, next.resolutionRef))
+          )
+            throw new CardTerminalError('SLIP_REFERENCE_IN_USE');
           await recordTerminalRefundRoot(db, scope, next, {
             terminalConfirmed: current.providerRef !== null,
             verifiedAmountMinor:

@@ -1042,6 +1042,104 @@ describeDatabase('DEV-743 card-terminal counter flow on PostgreSQL', () => {
     );
   });
 
+  it('keeps a terminal approval that arrives after a concurrent status check recorded "not charged"', async () => {
+    const saleId = await openSale(branchMain);
+    const { store } = depsFor(gatedTerminal());
+    const { attempt } = await store.create(scope(), {
+      ...chargeInput(saleId),
+      provider: 'FAKE_TERMINAL',
+    });
+    // Sent long enough ago that a NOT_FOUND answer counts as "never charged".
+    const sent = await store.transition(scope(), attempt, {
+      status: 'SENT',
+      sentAt: new Date(Date.now() - 10 * 60_000),
+    });
+    const unknown = await store.transition(scope(), sent!, { status: 'UNKNOWN', statusChecks: 0 });
+    expect(unknown).toMatchObject({ status: 'UNKNOWN' });
+    // Two status checks at once (the counter's and the sweep's): the first is answered late
+    // with the approval, the second at once with NOT_FOUND.
+    const queries: string[] = [];
+    let release: () => void = noop;
+    const late = new Promise<void>((resolve) => (release = resolve));
+    const adapter: Adapter & { simulated: true } = {
+      name: 'FAKE_TERMINAL',
+      simulated: true,
+      async startCharge() {
+        throw new Error('A status check never charges.');
+      },
+      async queryStatus(request) {
+        queries.push(request.operationRef);
+        if (queries.length === 1) {
+          await late;
+          return { kind: 'APPROVED', providerRef: `RRN-${run}-late`, amountMinor: 950 };
+        }
+        return { kind: 'NOT_FOUND' };
+      },
+    };
+    const deps = { store, adapter, admission, timeoutMs: 60_000 };
+    const approving = service.recoverCardTerminalAttempt(deps, scope(), attempt.attemptKey);
+    await until(() => queries.length === 1, 'the first status check');
+    await expect(
+      service.recoverCardTerminalAttempt(deps, scope(), attempt.attemptKey)
+    ).resolves.toMatchObject({ status: 'DECLINED', declineCode: 'NOT_FOUND' });
+    release();
+    await approving;
+
+    // The approval is evidence that the customer paid: it goes to a person, never lost.
+    const [stored] = await attemptsFor(saleId);
+    expect(stored).toMatchObject({
+      status: 'MANUAL_REVIEW',
+      providerRef: `RRN-${run}-late`,
+      approvedAmountMinor: 950,
+      resolvedById: null,
+    });
+    expect(stored!.reviewReason).toMatch(/approved/i);
+    expect(await tendersFor(saleId)).toEqual([]);
+  });
+
+  it('sends an approval that can never become a tender to review, and a retry never charges again', async () => {
+    const branchId = `ct_branch_recall_${run}`;
+    await setupBranch(branchId);
+    const saleId = await openSale(branchId);
+    const terminal = gatedTerminal();
+    const deps = depsFor(terminal);
+    terminal.hold();
+    terminal.chargeAnswers.push({
+      kind: 'APPROVED',
+      providerRef: `RRN-${run}-recalled`,
+      amountMinor: 950,
+    });
+    const charging = service.chargeCardTerminal(deps, scopeOf(branchId), chargeInput(saleId));
+    await until(() => terminal.charges.length === 1, 'the charge');
+    // While the card is being charged, the batch on the bill is quarantined: this approval can
+    // never be recorded as the bill's payment.
+    await tenant((db) =>
+      db.pharmacyManufacturingBatch.updateMany({
+        where: { organizationId, medicineId: stock[branchId]!.medicineId },
+        data: {
+          state: 'QUARANTINED',
+          stateReason: 'Supplier quality alert',
+          stateChangedAt: new Date(),
+        },
+      })
+    );
+    terminal.release();
+    const charged = await charging;
+
+    expect(charged).toMatchObject({
+      status: 'MANUAL_REVIEW',
+      providerRef: `RRN-${run}-recalled`,
+    });
+    expect(charged.reviewReason).toMatch(/could not be recorded/);
+    // A retry (the counter's status check, or the sweep) leaves it with the reviewer.
+    await expect(
+      service.recoverCardTerminalAttempt(deps, scopeOf(branchId), charged.attemptKey)
+    ).resolves.toMatchObject({ status: 'MANUAL_REVIEW' });
+    expect(terminal.charges).toHaveLength(1);
+    expect(terminal.queries).toEqual([]);
+    expect(await tendersFor(saleId)).toEqual([]);
+  });
+
   // Last: it adds a second manager, so the owner is no longer the only one who may resolve.
   it('in a staffed pharmacy, refuses a manager’s own charge and lets another manager resolve it', async () => {
     const { hashOperatorCredential } = await import('@/lib/restaurant/operator-credentials');

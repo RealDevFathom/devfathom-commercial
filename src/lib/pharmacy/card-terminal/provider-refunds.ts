@@ -41,6 +41,30 @@ function checkEvidence(reason: string, slipRef: string) {
     });
 }
 
+/**
+ * P29 (DEV-1072): one slip reference backs one terminal charge. Claims the slip for this attempt
+ * in the caller's transaction, the one that books the liability. False when another attempt of
+ * this business already holds it, at any branch. Two claims racing for one slip serialize on
+ * the claim's primary key: the second sees the first once it commits.
+ */
+export async function claimTerminalSlip(
+  db: ScopedDb,
+  attempt: Pick<CardTerminalAttempt, 'id' | 'organizationId' | 'branchId' | 'provider'>,
+  slipRef: string
+) {
+  const claimed = await db.$queryRaw<{ attemptId: string }[]>`
+    INSERT INTO pharmacy_terminal_slip_claims ("organizationId","branchId",provider,"slipRef","attemptId")
+    VALUES (${attempt.organizationId},${attempt.branchId},${attempt.provider},${slipRef},${attempt.id})
+    ON CONFLICT DO NOTHING RETURNING "attemptId"`;
+  if (claimed.length) return true;
+  // A claim at another branch is not visible here, and so is never this attempt's.
+  const held = await db.pharmacyTerminalSlipClaim.findFirst({
+    where: { organizationId: attempt.organizationId, provider: attempt.provider, slipRef },
+    select: { attemptId: true },
+  });
+  return held?.attemptId === attempt.id;
+}
+
 async function book(
   db: ScopedDb,
   scope: Scope,
@@ -334,6 +358,33 @@ export async function changeProviderRefund(
       });
   }
   const settling = input.kind === 'SETTLED';
+  if (settling) {
+    // P29: a provider settlement reference settles this liability once. A retry under another
+    // command key, from any head of the chain, returns the recorded settlement.
+    const recorded = await db.pharmacyTerminalRefundEvent.findFirst({
+      where: {
+        ...where,
+        attemptId: previous.attemptId,
+        refundId: previous.refundId,
+        kind: 'SETTLED',
+        slipRef: input.slipRef,
+      },
+    });
+    // The same command is answered by the replay check below.
+    if (recorded && recorded.commandKey !== 'action:' + input.commandKey) {
+      if (
+        (input.settlementAmountMinor ??
+          (recorded.previousId === previous.id ? previous.remainingMinor : undefined)) ===
+          recorded.amountMinor &&
+        (!input.settledOn || pharmacyCalendarDay('UTC', recorded.settledOn!) === input.settledOn)
+      )
+        return recorded;
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message: 'This provider settlement reference is already recorded for this refund.',
+      });
+    }
+  }
   const amountMinor = settling
     ? (input.settlementAmountMinor ?? previous.remainingMinor)
     : (input.verifiedAmountMinor ?? previous.amountMinor);
@@ -421,6 +472,11 @@ export async function changeProviderRefund(
         },
       }))
     )
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message: 'Another terminal charge already uses this slip reference.',
+      });
+    if (!(await claimTerminalSlip(db, attempt, input.slipRef)))
       throw new TRPCError({
         code: 'CONFLICT',
         message: 'Another terminal charge already uses this slip reference.',

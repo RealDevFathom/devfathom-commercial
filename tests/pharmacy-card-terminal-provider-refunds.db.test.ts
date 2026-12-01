@@ -383,7 +383,8 @@ describe.skipIf(!owner || !runtime)('card terminal refund accounting', () => {
           kind: 'SETTLED',
           commandKey: 'pay-partial',
           reason: 'Confirmed on statement',
-          slipRef: 'REF-' + suffix,
+          // P29: a second settlement carries its own provider reference.
+          slipRef: 'REF2-' + suffix,
         },
         { pinVerified: true }
       )
