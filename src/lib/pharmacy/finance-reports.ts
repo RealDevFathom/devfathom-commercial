@@ -42,6 +42,8 @@ function branchFilter(scope: JournalReportScope) {
     : Prisma.sql`AND TRUE`;
 }
 
+const inventoryAccounts = Prisma.sql`line."accountCode" IN ('INVENTORY', 'INVENTORY_IN_TRANSIT')`;
+const inventoryChange = Prisma.sql`CASE WHEN line."side" = 'DEBIT' THEN line."amountMinor"::bigint ELSE -line."amountMinor"::bigint END`;
 export type ValuationRow = {
   branchId: string | null;
   lotId: string;
@@ -78,11 +80,11 @@ export async function perpetualValuation(
            batch."medicineId",
            lot."manufacturingBatchId",
            lot."unitCostMinor",
-           SUM(CASE WHEN line."side" = 'DEBIT' THEN line."amountMinor" ELSE -line."amountMinor" END)::int AS "valueMinor"
+           SUM(${inventoryChange})::int AS "valueMinor"
            ${
              options.splitTransit
                ? Prisma.sql`,
-             COALESCE(SUM(CASE WHEN line."side" = 'DEBIT' THEN line."amountMinor"::bigint ELSE -line."amountMinor"::bigint END)
+             COALESCE(SUM(${inventoryChange})
                FILTER (WHERE line."accountCode" = 'INVENTORY_IN_TRANSIT'), 0)::bigint AS "inTransitValueMinor",
              unreceived_product."productName" AS "unreceivedProductName",
              CASE WHEN unreceived_product.id IS NOT NULL THEN batch."batchNumber" END AS "unreceivedBatchNumber"`
@@ -104,24 +106,15 @@ export async function perpetualValuation(
           : Prisma.empty
       }
      WHERE line."organizationId" = ${scope.organizationId}
-       AND line."accountCode" IN ('INVENTORY', 'INVENTORY_IN_TRANSIT')
+       AND ${inventoryAccounts}
        AND line."lotId" IS NOT NULL
        AND entry."occurredAt" <= ${at}
        ${branchFilter(scope)}
      GROUP BY line."branchId", line."lotId", line."locationId",
               batch."medicineId", lot."manufacturingBatchId", lot."unitCostMinor"
               ${options.splitTransit ? Prisma.sql`, unreceived_product.id, unreceived_product."productName", batch."batchNumber"` : Prisma.empty}
-    HAVING SUM(CASE WHEN line."side" = 'DEBIT' THEN line."amountMinor" ELSE -line."amountMinor" END) <> 0
+    HAVING SUM(${inventoryChange}) <> 0
      ORDER BY line."branchId", line."lotId", line."locationId"`);
-}
-
-/** Identical headline for the Finance ledger and Inventory, including unallocated postings. */
-export function postedInventoryValue(
-  rows: readonly Pick<ValuationRow, 'valueMinor'>[],
-  unallocatedMinor: bigint
-): bigint | null {
-  if (!rows.every(({ valueMinor }) => Number.isSafeInteger(valueMinor))) return null;
-  return rows.reduce((sum, row) => sum + BigInt(row.valueMinor), unallocatedMinor);
 }
 
 /**
@@ -136,16 +129,48 @@ export async function unallocatedInventoryValue(
   at: Date
 ): Promise<bigint> {
   const [row] = await db.$queryRaw<{ valueMinor: bigint }[]>(Prisma.sql`
-    SELECT COALESCE(SUM(CASE WHEN line."side" = 'DEBIT' THEN line."amountMinor"::bigint ELSE -line."amountMinor"::bigint END), 0)::bigint AS "valueMinor"
+    SELECT COALESCE(SUM(${inventoryChange}), 0)::bigint AS "valueMinor"
       FROM "finance_journal_lines" line
       JOIN "finance_journal_entries" entry
         ON entry."organizationId" = line."organizationId" AND entry."id" = line."entryId"
      WHERE line."organizationId" = ${scope.organizationId}
-       AND line."accountCode" IN ('INVENTORY', 'INVENTORY_IN_TRANSIT')
+       AND ${inventoryAccounts}
        AND line."lotId" IS NULL
        AND entry."occurredAt" <= ${at}
        ${branchFilter(scope)}`);
   return BigInt(row?.valueMinor ?? 0);
+}
+
+/** Identical headline for the Finance ledger and Inventory, including unallocated postings. */
+export function postedInventoryValue(
+  rows: readonly Pick<ValuationRow, 'valueMinor'>[],
+  unallocatedMinor: bigint
+): bigint | null {
+  if (!rows.every(({ valueMinor }) => Number.isSafeInteger(valueMinor))) return null;
+  return rows.reduce((sum, row) => sum + BigInt(row.valueMinor), unallocatedMinor);
+}
+
+/** Group only postings inside the supplied branch-local days, through the same inclusive report instant. */
+export async function postedInventoryChanges(
+  db: ScopedDb,
+  organizationId: string,
+  days: readonly { branchId: string | null; offset: number; from: Date; to: Date }[],
+  at: Date
+) {
+  if (!days.length) return [];
+  const periods = days.map(
+    (day) =>
+      Prisma.sql`(${day.branchId}::text,${day.offset}::int,${day.from}::timestamp,${day.to}::timestamp)`
+  );
+  return db.$queryRaw<{ offset: number; delta: bigint }[]>(Prisma.sql`
+    WITH days(branch, day_offset, starts, ends) AS (VALUES ${Prisma.join(periods)})
+    SELECT d.day_offset AS offset, SUM(${inventoryChange})::bigint AS delta
+      FROM days d
+      JOIN finance_journal_entries entry ON entry."organizationId"=${organizationId}
+       AND entry."occurredAt" >= d.starts AND entry."occurredAt" < d.ends AND entry."occurredAt" <= ${at}
+      JOIN finance_journal_lines line ON line."organizationId"=entry."organizationId"
+       AND line."entryId"=entry.id AND line."branchId" IS NOT DISTINCT FROM d.branch AND ${inventoryAccounts}
+     GROUP BY d.day_offset`);
 }
 
 /**
