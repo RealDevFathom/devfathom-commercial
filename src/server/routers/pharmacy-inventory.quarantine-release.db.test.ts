@@ -390,6 +390,43 @@ afterAll(async () => {
 });
 
 describeIfDatabase('DEV-1052 only safety staff release a safety quarantine', () => {
+  it.each([false, true])(
+    'requires safety to release recall-owned units (named=%s)',
+    async (named) => {
+      const at = await stock('recall-authority', 20);
+      const drap = await import('@/lib/pharmacy/drap-monitoring');
+      const recallNoticeId = await withTenantDb(ids.orgA, async (db) => {
+        const lot = await db.pharmacyInventoryLot.findUniqueOrThrow({
+          where: { id: at.lotId },
+          include: { batch: true },
+        });
+        const registration = tag('registration');
+        await db.medicine.update({
+          where: { id: lot.batch.medicineId },
+          data: { drapRegistrationNumber: registration },
+        });
+        const scope = { organizationId: ids.orgA, branchId: ids.branchA, actorId: ids.officer };
+        const draft = await drap.ingestDrapNotice(db, scope, 'MANUAL', {
+          kind: 'RECALL',
+          sourceReference: tag('notice'),
+          drapRegistrationNumber: registration,
+          ...(named ? { batchNumbers: [lot.batch.batchNumber!] } : {}),
+          reason: 'Synthetic recall',
+        });
+        return (await drap.confirmDrapRecall(db, scope, draft.id)).recallNoticeId!;
+      });
+      expect(await refusal(clerk, (api) => api.releaseQuarantinedPart(release(at, 1)))).toEqual({
+        code: 'BAD_REQUEST',
+        message: 'INSUFFICIENT_STOCK',
+      });
+      const reversal = { recallNoticeId, reason: 'Synthetic clearance' };
+      expect(await refusal(clerk, (api) => api.reverseDrapRecall(reversal))).toEqual(NO_PERMISSION);
+      expect(await units(at)).toEqual({ saleable: 0, held: 20 });
+      await act(officer, (api) => api.reverseDrapRecall(reversal));
+      expect(await units(at)).toEqual({ saleable: 20, held: 0 });
+    }
+  );
+
   it('refuses a stock clerk releasing a safety hold, and the stock stays unsaleable', async () => {
     const at = await stock('clerk-refused', 20);
     await safetyHold(at, 10);
