@@ -20,7 +20,9 @@ export async function openReceiptRecall(db: ScopedDb, organizationId: string, me
       id: true,
       matchDetails: true,
       recallPayload: true,
-      recallNotice: { select: { id: true, medicineId: true, reference: true, reason: true } },
+      recallNotice: {
+        select: { id: true, batchId: true, medicineId: true, reference: true, reason: true },
+      },
     },
   });
   return (
@@ -30,8 +32,15 @@ export async function openReceiptRecall(db: ScopedDb, organizationId: string, me
   );
 }
 
-/** Caller holds the medicine's receipt lock until commit. Historical single-batch
- * notice roots own the new lot's hold without changing prior stock's batch state. */
+/** Caller holds the medicine's receipt lock until commit.
+ *
+ * DEV-1070: while an all-batches recall is open, every batch that receives stock is recalled,
+ * so neither its accepted nor its rejected units can be sold, released by the inventory
+ * permission alone or made available by a count. An old one-batch notice root (an unnamed
+ * recall confirmed when the medicine had one batch) covers the same later batches: only the
+ * root's own batch is left to the notice. Reactivating such a batch needs the safety
+ * permission once the notice is closed (`setManufacturingBatchState`).
+ */
 export async function recallForIncomingBatch(
   db: ScopedDb,
   organizationId: string,
@@ -39,7 +48,8 @@ export async function recallForIncomingBatch(
 ) {
   const ingest = await openReceiptRecall(db, organizationId, batch.medicineId);
   const recall = ingest?.recallNotice;
-  if (recall && recall.medicineId === batch.medicineId && batch.state !== 'RECALLED') {
+  // A medicine-wide notice names no batch; a one-batch root names only its own.
+  if (recall && recall.batchId !== batch.id && batch.state !== 'RECALLED') {
     await db.pharmacyManufacturingBatch.updateMany({
       where: { organizationId, id: batch.id },
       data: { state: 'RECALLED', stateReason: recall.reason, stateChangedAt: new Date() },

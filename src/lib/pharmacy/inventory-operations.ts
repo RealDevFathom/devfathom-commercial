@@ -16,9 +16,11 @@ import {
   type CounterQuotaSafetyCause,
 } from './counter-stock-holds';
 import { lockClosingDrapRecall } from './drap-recall-lock';
+import { openReceiptRecall } from './drap-recall-stock';
 import { arrangementFor, PharmacyInventoryError } from './inventory';
 import {
   planQuarantineRelease,
+  QUARANTINE_RECALLED_RELEASE_REFUSED,
   reconcileQuarantineHolds,
   recordQuarantineHold,
   recordQuarantineRelease,
@@ -94,7 +96,10 @@ export async function setManufacturingBatchState(
         OR: [{ batchId: batch.id }, { medicineId: batch.medicineId }],
       },
     });
-    if (openRecalls) throw new OpenRecallConflictError();
+    // DEV-1070: an open all-batches DRAP recall, including an old one-batch notice root,
+    // recalled every batch of its medicine that received stock while it was open.
+    if (openRecalls || (await openReceiptRecall(db, organizationId, batch.medicineId)))
+      throw new OpenRecallConflictError();
   }
 
   const updated = await db.pharmacyManufacturingBatch.update({
@@ -456,6 +461,9 @@ export async function createCount(
   });
 }
 
+export const COUNT_RECALLED_GAIN_REFUSED =
+  'This count adds units to a recalled batch. Count it again without that batch: pharmacy safety handles recalled stock.';
+
 export async function approveCount(
   db: ScopedDb,
   scope: LedgerScope,
@@ -519,6 +527,22 @@ export async function approveCount(
         disposition: 'AVAILABLE',
       }))
   );
+  // DEV-1070: a count never adds units to a recalled batch. Its stock is held by the recall
+  // or by a hold only pharmacy safety releases, so units found on the shelf are not new stock.
+  const gains = count.lines.filter((line) => (line.varianceUnits ?? 0) > 0);
+  if (
+    gains.length &&
+    (await db.pharmacyInventoryLot.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        id: { in: gains.map((line) => line.inventoryLotId) },
+        batch: { state: 'RECALLED' },
+      },
+      select: { id: true },
+    }))
+  )
+    throw new PharmacyInventoryError('BLOCKED_STOCK', COUNT_RECALLED_GAIN_REFUSED);
   for (const [index, line] of count.lines.entries()) {
     const variance = line.varianceUnits ?? 0;
     if (!variance) continue;
@@ -902,6 +926,22 @@ export async function releaseQuarantinedPart(
       throw new PharmacyInventoryError('IDEMPOTENCY_CONFLICT');
     return { removed, released };
   }
+  // DEV-1070: whoever held them, the held units of a recalled batch are pharmacy safety's.
+  if (
+    !input.rights.safety &&
+    (await db.pharmacyManufacturingBatch.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        id: lot.manufacturingBatchId,
+        state: 'RECALLED',
+      },
+      select: { id: true },
+    }))
+  )
+    throw new PharmacyInventoryError(
+      'QUARANTINE_RELEASE_REFUSED',
+      QUARANTINE_RECALLED_RELEASE_REFUSED
+    );
   const a = await removalArrangement(
     db,
     scope,

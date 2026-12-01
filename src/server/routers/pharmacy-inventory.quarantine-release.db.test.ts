@@ -851,3 +851,236 @@ describeIfDatabase('DEV-1052 only safety staff release a safety quarantine', () 
     expect(await entries(at)).toHaveLength(1);
   });
 });
+
+describeIfDatabase('DEV-1070 a batch received under an open all-batches DRAP recall', () => {
+  const officerScope = { organizationId: ids.orgA, branchId: ids.branchA, actorId: ids.officer };
+  const RECALLED_RELEASE = {
+    code: 'FORBIDDEN',
+    message:
+      'This stock belongs to a recalled batch. Only someone with the safety permission can release it.',
+  };
+  const RECALLED_COUNT = {
+    code: 'FORBIDDEN',
+    message:
+      'This count adds units to a recalled batch. Count it again without that batch: pharmacy safety handles recalled stock.',
+  };
+  const OPEN_RECALL = {
+    code: 'CONFLICT',
+    message: 'Close the open recall before reactivating this batch.',
+  };
+
+  type Recall = 'legacy' | 'legacy-flagless' | 'named';
+
+  /**
+   * Batch A of a saleable medicine is recalled by a DRAP recall: `legacy` is the one-batch
+   * notice develop made from a recall that named no batch while the medicine had one batch
+   * (`legacy-flagless` is that draft from before the batchesNamed flag), and `named` is a
+   * recall that names A. Batch C then arrives at the same shelf: 100 units accepted and 10
+   * rejected as damaged, which the receiver holds.
+   */
+  async function receivedUnderRecall(label: string, recall: Recall) {
+    const a = await stock(label, 20);
+    const drap = await import('@/lib/pharmacy/drap-monitoring');
+    return withTenantDb(ids.orgA, async (db) => {
+      const lotA = await db.pharmacyInventoryLot.findUniqueOrThrow({
+        where: { id: a.lotId },
+        include: { batch: true },
+      });
+      const medicineId = lotA.batch.medicineId;
+      const registration = tag('registration');
+      await db.medicine.update({
+        where: { id: medicineId },
+        data: { drapRegistrationNumber: registration, saleable: true, otc: true },
+      });
+      const draft = await drap.ingestDrapNotice(db, officerScope, 'MANUAL', {
+        kind: 'RECALL',
+        sourceReference: tag('notice'),
+        drapRegistrationNumber: registration,
+        ...(recall === 'named' ? { batchNumbers: [lotA.batch.batchNumber!] } : {}),
+        reason: 'Synthetic quality investigation',
+      });
+      let noticeId: string;
+      if (recall === 'named') {
+        noticeId = (await drap.confirmDrapRecall(db, officerScope, draft.id)).recallNoticeId!;
+      } else {
+        // The decision develop made: the notice owns only the batch the medicine had.
+        const notice = await operations.createRecall(db, officerScope, {
+          batchId: lotA.batch.id,
+          reference: draft.sourceReference,
+          reason: 'Synthetic quality investigation',
+        });
+        await db.pharmacyDrapIngest.update({
+          where: { id: draft.id },
+          data: {
+            recallNoticeId: notice.id,
+            reviewStatus: 'CONFIRMED',
+            reviewedById: ids.officer,
+            reviewedAt: new Date(),
+          },
+        });
+        if (recall === 'legacy-flagless')
+          await db.$executeRaw`UPDATE pharmacy_drap_ingests SET "matchDetails" = "matchDetails" - 'batchesNamed' WHERE id = ${draft.id}`;
+        noticeId = notice.id;
+      }
+      const expiresAt = lotA.batch.expiresAt!;
+      const batchC = await db.pharmacyManufacturingBatch.create({
+        data: {
+          organizationId: ids.orgA,
+          medicineId,
+          batchNumber: `C-${tag(label)}`,
+          expiresAt,
+          expiryPrecision: 'DAY',
+        },
+      });
+      const { lot } = await ledger.receiveLot(
+        db,
+        { organizationId: ids.orgA, branchId: ids.branchA, actorId: ids.clerk },
+        {
+          manufacturingBatchId: batchC.id,
+          packLevelId: lotA.packLevelId,
+          stockLocationId: a.locationId,
+          unitsPerPack: 1,
+          supplierName: 'Distributor Ltd',
+          supplierInvoiceRef: `INV-${tag(label)}`,
+          unitCostMinor: 1200,
+          printedMrpMinor: 2000,
+          receivedExpiresAt: expiresAt,
+          receivedExpiryPrecision: 'DAY',
+          quantityUnits: 100,
+          idempotencyKey: `receipt-${tag(label)}`,
+          receivedAt: new Date('2026-02-01T00:00:00.000Z'),
+          quarantine: {
+            units: 10,
+            stockLocationId: a.locationId,
+            idempotencyKey: `rejected-${tag(label)}`,
+            reason: 'Damaged in transit',
+          },
+        }
+      );
+      return {
+        medicineId,
+        noticeId,
+        batchId: batchC.id,
+        c: { lotId: lot.id, locationId: a.locationId } satisfies Stock,
+      };
+    });
+  }
+
+  const batchState = (batchId: string) =>
+    withTenantDb(ids.orgA, async (db) => {
+      const batch = await db.pharmacyManufacturingBatch.findUniqueOrThrow({
+        where: { id: batchId },
+      });
+      return batch.state;
+    });
+
+  /** A sale of `requiredUnits` of the medicine at branch A, in its own transaction. */
+  function sell(medicineId: string, requiredUnits: number) {
+    return withTenantDb(ids.orgA, (db) =>
+      ledger.allocateForSale(db, officerScope, {
+        medicineId,
+        requiredUnits,
+        at: new Date(),
+        idempotencyKeyPrefix: tag('sale'),
+      })
+    );
+  }
+
+  it.each(['legacy', 'legacy-flagless'] as const)(
+    'keeps batch C and all its units off sale until a safety user reactivates it after the %s notice closes',
+    async (recall) => {
+      const { medicineId, noticeId, batchId, c } = await receivedUnderRecall('legacy-root', recall);
+      expect(await batchState(batchId)).toBe('RECALLED');
+      // 100 accepted units the recall holds, 10 rejected units the receiver holds.
+      expect(await units(c)).toEqual({ saleable: 0, held: 110 });
+      await expect(sell(medicineId, 1)).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
+
+      // A stock clerk cannot release the 10 rejected units.
+      expect(await refusal(clerk, (api) => api.releaseQuarantinedPart(release(c, 10)))).toEqual(
+        RECALLED_RELEASE
+      );
+      // Nor does a count of the 100 units on the shelf post them as available stock.
+      const count = await act(clerk, (api) =>
+        api.createCount({
+          branchId: ids.branchA,
+          varianceThreshold: 1000,
+          readings: [
+            {
+              inventoryLotId: c.lotId,
+              stockLocationId: c.locationId,
+              countedSealedPacks: 100,
+              countedLooseUnits: 0,
+            },
+          ],
+        })
+      );
+      expect(count.lines).toEqual([expect.objectContaining({ varianceUnits: 100 })]);
+      expect(
+        await refusal(clerk, (api) =>
+          api.approveCount({
+            branchId: ids.branchA,
+            countId: count.id,
+            idempotencyKeyPrefix: tag('count'),
+            varianceReason: 'Found on the shelf',
+          })
+        )
+      ).toEqual(RECALLED_COUNT);
+      expect(await units(c)).toEqual({ saleable: 0, held: 110 });
+
+      // Someone with the safety permission may release the 10, and they still cannot be sold.
+      await act(both, (api) => api.releaseQuarantinedPart(release(c, 10)));
+      expect(await units(c)).toEqual({ saleable: 10, held: 100 });
+      await expect(sell(medicineId, 1)).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
+
+      // Reactivation needs the safety permission, and only once the notice is closed.
+      const reactivate = (api: InventoryCaller) =>
+        api.setBatchState({ manufacturingBatchId: batchId, state: 'ACTIVE' });
+      expect(await refusal(clerk, reactivate)).toEqual(NO_PERMISSION);
+      expect(await refusal(officer, reactivate)).toEqual(OPEN_RECALL);
+      expect(await batchState(batchId)).toBe('RECALLED');
+      await act(officer, (api) =>
+        api.acknowledgeRecall({ branchId: ids.branchA, recallNoticeId: noticeId })
+      );
+      await act(officer, (api) => api.closeRecall({ recallNoticeId: noticeId }));
+      // Closing the notice frees only the notice's own batch.
+      expect(await batchState(batchId)).toBe('RECALLED');
+
+      const audit = (await import('@/server/audit')).recordTrpcAudit as unknown as ReturnType<
+        typeof vi.fn
+      >;
+      audit.mockClear();
+      await act(officer, reactivate);
+      expect(await batchState(batchId)).toBe('ACTIVE');
+      expect(audit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: 'pharmacyInventory.setBatchState',
+          type: 'mutation',
+          outcome: 'SUCCESS',
+          input: { manufacturingBatchId: batchId, state: 'ACTIVE' },
+        })
+      );
+      // Batch A's 20 and batch C's released 10 are now on sale; the recall still holds the 100.
+      const sale = await sell(medicineId, 30);
+      expect(sale.allocations).toContainEqual(
+        expect.objectContaining({ inventoryLotId: c.lotId, units: 10 })
+      );
+      expect(await units(c)).toEqual({ saleable: 0, held: 100 });
+    }
+  );
+
+  it('leaves a batch received under a recall that names another batch as it was', async () => {
+    const { medicineId, batchId, c } = await receivedUnderRecall('named-batch', 'named');
+    expect(await batchState(batchId)).toBe('ACTIVE');
+    expect(await units(c)).toEqual({ saleable: 100, held: 10 });
+    expect(
+      await withTenantDb(ids.orgA, (db) =>
+        db.pharmacyRecallQuarantineAction.count({ where: { inventoryLotId: c.lotId } })
+      )
+    ).toBe(0);
+    // The receiver's hold on the rejected units is still the stock clerk's to release.
+    await act(clerk, (api) => api.releaseQuarantinedPart(release(c, 10)));
+    expect(await units(c)).toEqual({ saleable: 110, held: 0 });
+    const sale = await sell(medicineId, 110);
+    expect(sale.allocations).toEqual([expect.objectContaining({ inventoryLotId: c.lotId })]);
+  });
+});

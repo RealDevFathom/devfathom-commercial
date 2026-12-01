@@ -839,7 +839,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'run-stock-branches-locations',
-        text: "Run stock at their branches: locations, temperature logs, batches, stock counts (approving others'), write-offs, releasing stock that returns, receiving or expiry checks held in quarantine (never a safety hold), transfers, supplier claims, shelf labels and expiry markdowns",
+        text: "Run stock at their branches: locations, temperature logs, batches, stock counts (approving others'; a count never adds units to a recalled batch), write-offs, releasing stock that returns, receiving or expiry checks held in quarantine (never a safety hold, and stock of a recalled batch only with Controlled medicines and safety), transfers, supplier claims, shelf labels and expiry markdowns",
         sites: { 'src/server/routers/pharmacy-inventory.ts': 2 },
       },
       {
@@ -1126,7 +1126,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'manage-recalls-whole-pharmacy',
-        text: 'Manage recalls for the whole pharmacy, see recall contact lists, block or unblock batches and quarantine stock at any branch',
+        text: 'Manage recalls for the whole pharmacy, see recall contact lists, block or unblock batches and quarantine stock at any branch. A batch received while a recall of all batches of its medicine is open stays blocked until that recall is closed',
         sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
       },
       {
