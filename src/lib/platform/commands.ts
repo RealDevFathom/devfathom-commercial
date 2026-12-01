@@ -61,6 +61,7 @@ import { isDedicatedProvisioningConfigured } from '@/lib/platform/provisioning-c
 import { evaluatePharmacyReadiness } from '@/lib/pharmacy/onboarding';
 import { hasPlatformApproval } from '@/lib/pharmacy/platform-approval';
 import { pharmacyApprovalUnmetChecks } from '@/lib/platform/pharmacy-approval-queue';
+import { NOTIFICATION_LINK_ENTITY } from '@/lib/notification-link';
 import {
   confirmsUnmetChecks,
   PHARMACY_APPROVAL_NOTE_MAX_LENGTH,
@@ -2121,6 +2122,33 @@ async function runCommand(
               unmetChecks: unmet.map((check) => check.key),
             }),
           },
+        });
+      }
+      // The approval row lock and already-approved check also guard the bell
+      // delivery. Persist it in this transaction so a retry cannot duplicate it
+      // and a rolled-back approval cannot announce that the pharmacy can sell.
+      const recipients = await db.user.findMany({
+        where: {
+          organizationId: input.id,
+          status: { in: ['ACTIVE', 'ON_LEAVE'] },
+          OR: [
+            { role: 'ADMIN' },
+            { organizationRole: { organizationId: input.id, key: 'owner', isSystem: true } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (recipients.length > 0) {
+        await db.notification.createMany({
+          data: recipients.map(({ id: userId }) => ({
+            organizationId: input.id,
+            userId,
+            type: 'pharmacy_approved',
+            title: 'Pharmacy approved',
+            message: 'Your pharmacy is approved. You can start selling.',
+            entityType: NOTIFICATION_LINK_ENTITY,
+            entityId: '/pharmacy/counter',
+          })),
         });
       }
       const approval = {
