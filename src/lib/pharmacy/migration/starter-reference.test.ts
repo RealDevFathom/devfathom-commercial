@@ -281,3 +281,12 @@ it('drops free-text classifications, retaining category-only narcotics for revie
     }
   }
 });
+
+it('rejects a removed source class label reappearing as a product or manufacturer even without a title', () => {
+  const source = { ...item, class: 'Example Surname' };
+  for (const key of ['name', 'manufacturerLabel', 'legacyCode', 'verifiedGeneric']) {
+    expect(() =>
+      buildStarterCatalogue([source, { ...item, sourceId: '002', [key]: ' example  SURNAME ' }], [])
+    ).toThrow(/excluded class label/);
+  }
+});

@@ -86,6 +86,23 @@ export function buildStarterCatalogue(source: unknown, verified: unknown) {
       if (verifiedFields.length) product.fieldSource = 'verified';
     }
   }
+  // Raw class labels can identify people or distributors without a recognizable title.
+  // Compare locally against the discarded vocabulary without logging or exporting it.
+  const excluded = new Set(
+    Array.from(products.values()).flatMap((product) =>
+      product.class && !isLegacyControlledClass(product.class)
+        ? [legacyProductNameKey(product.class)]
+        : []
+    )
+  );
+  for (const p of products.values()) {
+    if (
+      [p.sourceId, p.legacyCode, p.name, p.verifiedGeneric, p.manufacturerLabel].some(
+        (value) => value && excluded.has(legacyProductNameKey(value))
+      )
+    )
+      throw new Error('Starter field matches an excluded class label.');
+  }
   const rows = Array.from(
     products.values(),
     ({ class: sourceClass, categoryName, ...product }) => ({
@@ -187,7 +204,7 @@ export function parseStarterCsv(text: string) {
       fieldSource,
     ] = cells as [string, string, string, string, string, string, string, string, string, string];
     const forbidden =
-      /\b(?:abuzar|v4|waseela|supplier[s]?|distribut(?:or[s]?|ion)|enterprises?|traders?|wholesal(?:e|ers?)|price[ -]?band|mr|mrs|miss|ms|dr|proprietor|person|pharmacy)\b|@|(?:PKR|Rs\.?)\s*\d|\d+\s*[-–]\s*\d+\s*(?:rs|pkr)\b/i;
+      /\b(?:abuzar|v4|waseela|supplier[s]?|distribut(?:or[s]?|ion)|enterprises?|traders?|wholesal(?:e|ers?)|price[ -]?band|mr|mrs|miss|ms|dr|proprietor|person|pharmacy|dealers?|agencies|sons)\b|^\s*\d+\s*[-–]\s*\d+\s*$|@|(?:PKR|Rs\.?)\s*\d|\d+\s*[-–]\s*\d+\s*(?:rs|pkr)\b/i;
     const textCell = /^[\p{L}\p{M}\p{N} .,/'"()&+%:;_°µ®×\-\r\n]{0,300}$/u;
     if (
       cells.some((value) => forbidden.test(value)) ||
