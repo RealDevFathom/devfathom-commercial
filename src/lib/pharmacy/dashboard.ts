@@ -114,3 +114,10 @@ export function pharmacyDashboardDefault(
     })),
   };
 }
+
+export const approvalReturnExclusions =
+  'Not included: returns waiting to be checked and unidentified returns.';
+
+export function dashboardApprovalCount(queues: readonly { value: number | null }[]) {
+  return queues.reduce((total, queue) => total + (queue.value ?? 0), 0);
+}

@@ -1,4 +1,5 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import { pharmacyDashboardDefault } from '@/lib/pharmacy/dashboard';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const query = (data: unknown, overrides: Record<string, unknown> = {}) => ({
@@ -11,11 +12,32 @@ const query = (data: unknown, overrides: Record<string, unknown> = {}) => ({
 
 const state = vi.hoisted(() => ({
   branches: undefined as unknown,
+  loadingSeries: false,
+  series: [] as {
+    date: string;
+    salesMinor: number;
+    marginMinor: number;
+    refundsMinor: number;
+    cashVarianceMinor: number;
+    closedBranches?: number;
+    shortBranches: string[];
+    overBranches: string[];
+  }[],
+  compare: [] as {
+    branchId: string;
+    branchName: string;
+    salesMinor: number;
+    marginMinor: number;
+    expiryAtRiskMinor: number;
+    lostDemandEstimateMinor: number;
+    khataAgingMinor: number;
+  }[],
   catalog: undefined as unknown,
   command: undefined as unknown,
   expiry: undefined as { label: string; value: number }[] | undefined,
   approvals: [] as { label: string; value: number; period: string; href: string; group: string }[],
   commandInput: undefined as unknown,
+  commandCalls: [] as unknown[],
   zone: 'UTC',
   preferences: undefined as unknown,
   enabledModules: [] as string[],
@@ -42,6 +64,8 @@ vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({ pharmacyReports: { getPreferences: { setData: vi.fn() } } }),
     pharmacyReports: {
+      dailyTrade: { useQuery: () => query(state.loadingSeries ? undefined : state.series) },
+      branchComparison: { useQuery: () => query({ rows: state.compare }) },
       ownerWatch: {
         useQuery: ({ section }: { section: string }) =>
           query(section === 'approvals' ? state.approvals : []),
@@ -64,6 +88,7 @@ vi.mock('@/lib/trpc', () => ({
       commandCentre: {
         useQuery: (input: unknown) => {
           state.commandInput = input;
+          state.commandCalls.push(input);
           return mounted.record('commandCentre', state.command);
         },
       },
@@ -107,6 +132,7 @@ const REPORT_HOOKS = [
 ];
 
 beforeEach(() => {
+  state.loadingSeries = false;
   state.expiry = undefined;
   state.approvals = [];
   state.enabledModules = [...WITHOUT_REPORTS, 'pharmacy-reports'];
@@ -488,4 +514,154 @@ it('plots the report’s cumulative expiry values for the next 30, 60 and 90 day
   ]) {
     expect(within(table).getByRole('row', { name: `${period} ${amount}` })).toBeInTheDocument();
   }
+});
+
+describe('owner chart dashboard', () => {
+  beforeEach(() => {
+    state.branches = query({
+      owner: true,
+      branches: [
+        { id: 'b1', name: 'Main' },
+        { id: 'b2', name: 'East' },
+      ],
+    });
+    state.series = Array.from({ length: 30 }, (_, i) => ({
+      date: '2026-10-' + String(i + 1).padStart(2, '0'),
+      salesMinor: 10000 + i * 100,
+      marginMinor: 2000,
+      refundsMinor: 200,
+      cashVarianceMinor: 0,
+      shortBranches: [],
+      overBranches: [],
+    }));
+    state.compare = ['Main', 'East'].map((name, i) => ({
+      branchId: 'b' + (i + 1),
+      branchName: name,
+      salesMinor: 20000 / (i + 1),
+      marginMinor: 1000,
+      lostDemandEstimateMinor: 0,
+      expiryAtRiskMinor: 0,
+      khataAgingMinor: 0,
+    }));
+    state.catalog = query({
+      permissions: { financial: true, owner: true },
+      metrics: [],
+      currency: 'PKR',
+    });
+    state.command = query({
+      permissions: { financial: true },
+      metrics: { salesMinor: 12900, marginMinor: 2000, refundsMinor: 200, cashVarianceMinor: 0 },
+      freshness: { asOf: new Date().toISOString() },
+    });
+  });
+  const show = () => render(<PharmacyDashboardContent role="ADMIN" organizationName="Crescent" />);
+  it('selects a branch from the header and returns to all branches from its comparison row', () => {
+    show();
+    state.commandCalls.length = 0;
+    fireEvent.click(screen.getByRole('button', { name: 'East' }));
+    expect(screen.getByRole('heading', { name: 'Today at East' })).toBeVisible();
+    expect(state.commandCalls[0]).toMatchObject({ branchId: 'b2' });
+    expect(state.commandCalls.at(-1)).not.toHaveProperty('branchId');
+    fireEvent.click(screen.getByRole('button', { name: 'Compare East' }));
+    expect(screen.getByRole('heading', { name: 'Today at Crescent' })).toBeVisible();
+    expect(state.commandInput).not.toHaveProperty('branchId');
+  });
+  it('changes the day range and announces the focused day’s sales and margin', () => {
+    show();
+    const chart = screen.getByRole('region', { name: 'Sales and margin by day' });
+    const bars = () => within(chart).getAllByRole('button', { name: /sales Rs/ });
+    expect(bars()).toHaveLength(14);
+    fireEvent.click(within(chart).getByRole('button', { name: '7 days' }));
+    expect(bars()).toHaveLength(7);
+    fireEvent.focus(bars()[0]!);
+    expect(within(chart).getByRole('status')).toHaveTextContent('Rs 123');
+    fireEvent.click(within(chart).getByRole('button', { name: '30 days' }));
+    expect(bars()).toHaveLength(30);
+  });
+  it('links the shared approval count and explains the excluded return queues', () => {
+    state.approvals = [
+      {
+        label: 'Stock counts',
+        value: 3,
+        group: 'approval',
+        period: 'Awaiting co-authorization',
+        href: '/pharmacy/inventory',
+      },
+    ];
+    show();
+    const pill = screen.getByRole('link', { name: '3 approvals waiting' });
+    expect(pill).toHaveAttribute('href', '/dashboard/approvals');
+    expect(pill).toHaveAttribute(
+      'title',
+      'Not included: returns waiting to be checked and unidentified returns.'
+    );
+    expect(pill).toHaveAccessibleDescription(
+      'Not included: returns waiting to be checked and unidentified returns.'
+    );
+  });
+  it('keeps missing cash distinct from a zero close and names the closed subset', () => {
+    state.branches = query({
+      owner: true,
+      branches: ['A', 'B', 'C'].map((id) => ({ id, name: id })),
+    });
+    const last = state.series.at(-1)!;
+    Object.assign(last, { salesMinor: 0, cashVarianceMinor: null, closedBranches: 0 });
+    const view = show();
+    const cash = () => screen.getByRole('link', { name: /Cash over or short/ });
+    expect(cash()).toHaveTextContent('No close yet today');
+    expect(cash()).not.toHaveTextContent('Rs 0');
+    Object.assign(last, { cashVarianceMinor: 0, closedBranches: 2 });
+    view.rerender(<PharmacyDashboardContent role="ADMIN" />);
+    expect(cash()).toHaveTextContent('Balanced at 2 of 3 branches closed');
+  });
+  it('keeps a hidden stock widget’s grid position between money and safety', () => {
+    const layout = pharmacyDashboardDefault('ADMIN');
+    state.preferences = query({
+      ...layout,
+      widgets: layout.widgets.map((w) => (w.key === 'stock' ? { ...w, visible: false } : w)),
+    });
+    show();
+    const slots = screen.getByRole('region', { name: 'Business dashboard' }).children;
+    expect(slots).toHaveLength(7);
+    expect(slots[4]).toHaveTextContent('Money owed');
+    expect(slots[5]).toBeEmptyDOMElement();
+    expect(slots[6]).toHaveTextContent('Safety and cover');
+  });
+  it('reserves four separate trading tiles while the daily series is loading', () => {
+    state.loadingSeries = true;
+    show();
+    const tiles = screen.getByRole('status', { name: 'Loading today’s trading figures' });
+    expect(tiles.querySelectorAll('[data-slot="section-card"]')).toHaveLength(4);
+    expect(screen.getByRole('heading', { name: 'Money owed' })).toBeVisible();
+  });
+  it('renders the full-width chart without a branch picker or comparison for one branch', () => {
+    state.branches = query({ owner: true, branches: [{ id: 'b1', name: 'Main' }] });
+    show();
+    expect(screen.getByRole('region', { name: 'Sales and margin by day' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'All branches' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Branches today' })).toBeNull();
+  });
+  it('shows an empty trading day and no invented comparison for a new business', () => {
+    state.series = [{ ...state.series[0]!, salesMinor: 0, marginMinor: 0, refundsMinor: 0 }];
+    state.command = query({
+      permissions: { financial: true },
+      metrics: { salesMinor: 0, marginMinor: 0, refundsMinor: 0, cashVarianceMinor: 0 },
+      freshness: { asOf: new Date().toISOString() },
+    });
+    show();
+    expect(screen.getByText('No sales yet today.')).toBeVisible();
+    expect(screen.getAllByText('Rs 0').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/A normal day brings/)).toBeNull();
+  });
+  it('withholds every chart with monetary data even when a previous query carries cached values', () => {
+    state.catalog = query({
+      permissions: { financial: false, owner: true },
+      metrics: [],
+      currency: 'PKR',
+    });
+    show();
+    expect(screen.getByText("You don't have access to money figures.")).toBeVisible();
+    expect(screen.queryByText(/Rs [\d,]+/)).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Branches today' })).toBeNull();
+  });
 });
