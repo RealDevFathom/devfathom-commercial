@@ -1309,7 +1309,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['customer-orders/work-customer-order-queue'],
   },
   'pharmacyOrdering.portalQueue': {
-    gate: 'protectedProcedure + pharmacy:dispense OR pharmacy:counter OR pharmacy:orders; branch assignment; clinical reads and prescription decisions require clinical admission (full, clinical-only administrator, or System Owner)',
+    gate: 'protectedProcedure + pharmacy:dispense OR pharmacy:counter OR pharmacy:orders; branch assignment; prescription items require clinical admission (full, clinical-only administrator, or System Owner); Khata payment notices remain visible without clinical admission',
     lines: [
       'take-payment/see-customerapp-request-queue',
       'customer-orders/place-orders-customer-see',

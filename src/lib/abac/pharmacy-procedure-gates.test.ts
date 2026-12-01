@@ -212,3 +212,9 @@ it.each(['pharmacyDispensing.decideReview', 'pharmacyDispensing.returnVerificati
     }
   }
 );
+
+it('documents which portal queue rows require clinical admission', () => {
+  const gate = PHARMACY_PROCEDURE_GATES['pharmacyOrdering.portalQueue'].gate;
+  expect(gate).toContain('prescription items require clinical admission');
+  expect(gate).toContain('Khata payment notices remain visible without clinical admission');
+});
