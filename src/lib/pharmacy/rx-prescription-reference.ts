@@ -3,7 +3,11 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { workspaceTimezone } from '@/lib/timezone';
 
 import type { LedgerScope } from './stock-ledger';
-import { readPrescriptionLineRefusals, readSaleLineReviews } from './review-release';
+import {
+  holdPrescriptionLines,
+  readPrescriptionLineRefusals,
+  readSaleLineReviews,
+} from './review-release';
 import { prescriptionIsCurrent } from './prescription-calendar';
 import { assertPharmacistApproved, PharmacyDispensingError } from './dispensing';
 import { PHARMACIST_CHECK_OFF_SIGNATURE_PREFIX } from './pharmacist-check';
@@ -75,21 +79,29 @@ export async function assertRxLinesPrescribed(
   // pharmacist explicitly refused their review, that refusal also holds.
   // DEV-1071: a refusal binds the prescription line, so one given on any other bill or branch
   // holds here too, whatever the owner's check setting, until a reasoned override clears it.
-  // The lines are held while they are read, so a refusal being written now is seen.
-  const controlledReviews = await readSaleLineReviews(
-    db,
-    scope?.organizationId,
-    lines.filter((line) => line.medicine?.controlled).map((line) => line.id),
-    { hold: true }
-  );
+  // The lines are held while they are read, so a refusal being written now is seen. Every
+  // prescription line of the bill is held in one pass, in id order, after the bill (the caller
+  // holds it): the order the decision trigger and controlled dispensing take them in.
+  const controlledLineIds = lines
+    .filter((line) => line.medicine?.controlled)
+    .map((line) => line.id);
+  const referenced = lines
+    .map((line) => line.prescriptionLineId)
+    .filter((id): id is string => Boolean(id));
+  const controlledItems = controlledLineIds.length
+    ? await db.pharmacyPharmacistReviewItem.findMany({
+        where: { organizationId: scope?.organizationId, saleLineId: { in: controlledLineIds } },
+        select: { prescriptionLineId: true },
+      })
+    : [];
+  await holdPrescriptionLines(db, scope?.organizationId, [
+    ...controlledItems.map((item) => item.prescriptionLineId),
+    ...referenced,
+  ]);
+  const controlledReviews = await readSaleLineReviews(db, scope?.organizationId, controlledLineIds);
   if (controlledReviews.some((review) => review.refusal))
     throw new PharmacyDispensingError('PHARMACIST_APPROVAL_REQUIRED', true);
-  const lineRefusals = await readPrescriptionLineRefusals(
-    db,
-    scope?.organizationId,
-    lines.map((line) => line.prescriptionLineId).filter((id): id is string => Boolean(id)),
-    { hold: true }
-  );
+  const lineRefusals = await readPrescriptionLineRefusals(db, scope?.organizationId, referenced);
   if (lineRefusals.size) throw new PharmacyDispensingError('PHARMACIST_APPROVAL_REQUIRED', true);
   const regulated = lines.filter((line) => needsRxSaleGrant(line.medicine));
   let checkEnabled: boolean | undefined;

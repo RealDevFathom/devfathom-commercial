@@ -3751,9 +3751,12 @@ export const pharmacySalesRouter = router({
             return result;
           }
           if (!authorization.prescriptionLineId) return blocked;
-          // Lock prescription and branch before stock allocation, fill numbering and register numbering.
-          await db.$queryRaw`SELECT id FROM pharmacy_prescription_lines WHERE "organizationId"=${scope.organizationId} AND id=${authorization.prescriptionLineId} FOR UPDATE`;
+          // Lock the bill, then the prescription line, then the branch register, before stock
+          // allocation, fill numbering and register numbering. DEV-1071: the bill before the
+          // prescription line, the order payment and every pharmacist decision take them in
+          // (review-release.ts, the decision trigger), so none of them can deadlock another.
           await lockSaleForControlledLine(db, scope, input.saleId);
+          await db.$queryRaw`SELECT id FROM pharmacy_prescription_lines WHERE "organizationId"=${scope.organizationId} AND id=${authorization.prescriptionLineId} FOR UPDATE`;
           await lockRegister(db, scope.organizationId, scope.branchId);
           const rx = await db.prescriptionLine.findFirst({
             where: {

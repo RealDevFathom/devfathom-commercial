@@ -87,24 +87,34 @@ CREATE OR REPLACE FUNCTION pharmacy_rx_guard_gating_decision() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
   line_id text;
+  sale_id text;
   prior pharmacy_pharmacist_review_decisions%ROWTYPE;
   line_prior pharmacy_pharmacist_review_decisions%ROWTYPE;
   refused boolean;
   in_force text;
 BEGIN
-  SELECT "prescriptionLineId" INTO STRICT line_id
-    FROM pharmacy_pharmacist_review_items
-   WHERE "organizationId" = NEW."organizationId" AND id = NEW."reviewItemId"
-     FOR UPDATE;
+  -- One lock order on every path: the bill, then the review item, then the prescription line
+  -- (controlled dispensing, tender and completion, and the server's decision paths take them in
+  -- this order too), so a decision never deadlocks against any of them.
+  SELECT item."prescriptionLineId", line."saleId" INTO STRICT line_id, sale_id
+    FROM pharmacy_pharmacist_review_items item
+    LEFT JOIN pharmacy_sale_lines line
+      ON line."organizationId" = item."organizationId" AND line.id = item."saleLineId"
+   WHERE item."organizationId" = NEW."organizationId" AND item.id = NEW."reviewItemId";
 
   IF NEW.kind IN ('SIGN', 'REFUSE', 'OVERRIDE') THEN
     -- Tender and completion hold the sale row FOR UPDATE. Keep a decision from
     -- committing between their review check and the financial write.
     PERFORM sale.id FROM pharmacy_sales sale
-      JOIN pharmacy_sale_lines line ON line."organizationId" = sale."organizationId" AND line."saleId" = sale.id
-      JOIN pharmacy_pharmacist_review_items item ON item."organizationId" = line."organizationId" AND item."saleLineId" = line.id
-     WHERE item."organizationId" = NEW."organizationId" AND item.id = NEW."reviewItemId"
-       FOR SHARE OF sale;
+     WHERE sale."organizationId" = NEW."organizationId" AND sale.id = sale_id
+       FOR SHARE;
+  END IF;
+
+  PERFORM item.id FROM pharmacy_pharmacist_review_items item
+   WHERE item."organizationId" = NEW."organizationId" AND item.id = NEW."reviewItemId"
+     FOR UPDATE;
+
+  IF NEW.kind IN ('SIGN', 'REFUSE', 'OVERRIDE') THEN
     -- Decisions on every bill of one prescription line take turns, and tender and completion
     -- read the line's refusal under the same row lock.
     PERFORM rx.id FROM pharmacy_prescription_lines rx

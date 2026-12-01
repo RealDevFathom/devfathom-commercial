@@ -125,10 +125,7 @@ export async function readPrescriptionLineRefusals(
 ): Promise<Map<string, LineRefusal>> {
   const lineIds = [...new Set(prescriptionLineIds.filter(Boolean))].sort();
   if (!lineIds.length) return new Map();
-  if (options.hold)
-    await db.$executeRaw(
-      Prisma.sql`SELECT id FROM pharmacy_prescription_lines WHERE "organizationId"=COALESCE(${organizationId ?? null}::text, current_setting('app.current_organization_id', true)) AND id IN (${Prisma.join(lineIds)}) ORDER BY id FOR UPDATE`
-    );
+  if (options.hold) await holdPrescriptionLines(db, organizationId, lineIds);
   const decisions = await db.pharmacyPharmacistReviewDecision.findMany({
     where: {
       organizationId,
@@ -217,7 +214,37 @@ export async function readSaleLineReviews(
   }));
 }
 
+/**
+ * DEV-1071: locks a review item for a pharmacist's decision in the one order every path takes
+ * (the decision trigger, controlled dispensing, tender and completion): its bill (FOR SHARE, as
+ * the trigger does), then the item, then its prescription line. A refusal of the line being
+ * written on another bill commits before the reads that follow, and is seen by them.
+ */
 export async function lockReviewItem(db: ScopedDb, organizationId: string, reviewItemId: string) {
+  await db.$queryRaw`SELECT sale.id FROM pharmacy_sales sale
+    JOIN pharmacy_sale_lines line ON line."organizationId" = sale."organizationId" AND line."saleId" = sale.id
+    JOIN pharmacy_pharmacist_review_items item ON item."organizationId" = line."organizationId" AND item."saleLineId" = line.id
+    WHERE item."organizationId"=${organizationId} AND item.id=${reviewItemId} FOR SHARE OF sale`;
   await db.$queryRaw`SELECT id FROM pharmacy_pharmacist_review_items
     WHERE "organizationId"=${organizationId} AND id=${reviewItemId} FOR UPDATE`;
+  await db.$queryRaw`SELECT rx.id FROM pharmacy_prescription_lines rx
+    JOIN pharmacy_pharmacist_review_items item ON item."organizationId" = rx."organizationId" AND item."prescriptionLineId" = rx.id
+    WHERE item."organizationId"=${organizationId} AND item.id=${reviewItemId} FOR UPDATE OF rx`;
+}
+
+/**
+ * Locks prescription lines in one pass, in id order, after the bill: the order the decision
+ * trigger and controlled dispensing take them in. Each line is held once, so two bills sharing
+ * lines never lock them in opposite orders.
+ */
+export async function holdPrescriptionLines(
+  db: ScopedDb,
+  organizationId: string | undefined,
+  prescriptionLineIds: ReadonlyArray<string>
+) {
+  const lineIds = [...new Set(prescriptionLineIds.filter(Boolean))].sort();
+  if (!lineIds.length) return;
+  await db.$executeRaw(
+    Prisma.sql`SELECT id FROM pharmacy_prescription_lines WHERE "organizationId"=COALESCE(${organizationId ?? null}::text, current_setting('app.current_organization_id', true)) AND id IN (${Prisma.join(lineIds)}) ORDER BY id FOR UPDATE`
+  );
 }
