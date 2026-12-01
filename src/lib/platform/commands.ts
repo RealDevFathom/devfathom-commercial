@@ -2123,6 +2123,33 @@ async function runCommand(
           },
         });
       }
+      // The approval row lock and already-approved check also guard the bell
+      // delivery. Persist it in this transaction so a retry cannot duplicate it
+      // and a rolled-back approval cannot announce that the pharmacy can sell.
+      const recipients = await db.user.findMany({
+        where: {
+          organizationId: input.id,
+          status: { in: ['ACTIVE', 'ON_LEAVE'] },
+          OR: [
+            { role: 'ADMIN' },
+            { organizationRole: { organizationId: input.id, key: 'owner', isSystem: true } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (recipients.length > 0) {
+        await db.notification.createMany({
+          data: recipients.map(({ id: userId }) => ({
+            organizationId: input.id,
+            userId,
+            type: 'pharmacy_approved',
+            title: 'Pharmacy approved',
+            message: 'Your pharmacy is approved. You can start selling.',
+            entityType: 'Organization',
+            entityId: input.id,
+          })),
+        });
+      }
       const approval = {
         approvedAt: now,
         approvedById: actor.id,

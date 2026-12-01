@@ -148,6 +148,7 @@ const platformDb = {
   organizationLifecycleEvent: { create: record() },
   platformAuditLog: { create: mocks.auditCreate },
   auditLog: { create: mocks.tenantAuditCreate },
+  notification: { createMany: vi.fn() },
   branchRegulatoryProfile: { findFirst: mocks.regulatoryProfileFindFirst },
   restaurantBranch: {
     create: mocks.branchCreate,
@@ -1494,6 +1495,81 @@ describe('pharmacy approval by a super admin (DEV-905)', () => {
     expect((error as Error).message).toMatch(/Premises and licences \(PREMISES_AND_LICENCES\)/);
     expect(mocks.orgUpdate).not.toHaveBeenCalled();
     expect(platformDb.organizationLifecycleEvent.create).not.toHaveBeenCalled();
+    expect(platformDb.notification.createMany).not.toHaveBeenCalled();
+  });
+
+  it('notifies each owner and administrator of the approved pharmacy once, and no other business', async () => {
+    readyPharmacy();
+    const ownerRole = { organizationId: 'org_p', key: 'owner', isSystem: true };
+    const users = [
+      {
+        id: 'owner',
+        organizationId: 'org_p',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        organizationRole: ownerRole,
+      },
+      {
+        id: 'admin_owner',
+        organizationId: 'org_p',
+        role: 'ADMIN',
+        status: 'ACTIVE',
+        organizationRole: ownerRole,
+      },
+      { id: 'admin', organizationId: 'org_p', role: 'ADMIN', status: 'ON_LEAVE' },
+      { id: 'staff', organizationId: 'org_p', role: 'EMPLOYEE', status: 'ACTIVE' },
+      { id: 'inactive_admin', organizationId: 'org_p', role: 'ADMIN', status: 'INACTIVE' },
+      { id: 'other_admin', organizationId: 'org_other', role: 'ADMIN', status: 'ACTIVE' },
+      {
+        id: 'other_owner',
+        organizationId: 'org_other',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        organizationRole: { ...ownerRole, organizationId: 'org_other' },
+      },
+    ];
+    const matches = (record: Record<string, unknown>, where: Record<string, unknown>): boolean =>
+      Object.entries(where).every(([key, value]) => {
+        if (key === 'OR' && Array.isArray(value))
+          return value.some((predicate) => matches(record, predicate));
+        if (value && typeof value === 'object' && 'in' in value && Array.isArray(value.in))
+          return value.in.includes(record[key]);
+        if (value && typeof value === 'object')
+          return (
+            Boolean(record[key]) &&
+            matches(record[key] as Record<string, unknown>, value as Record<string, unknown>)
+          );
+        return record[key] === value;
+      });
+    mocks.userFindMany.mockImplementationOnce(async (args?: { where: Record<string, unknown> }) =>
+      users
+        .filter((user) => matches(user, args?.where ?? {}))
+        .map(({ id }) => ({ id, name: id, email: `${id}@example.test` }))
+    );
+
+    const command = pharmacyApprovalCommand('org_p');
+    const approved = await run(command.action, command.payload);
+    mocks.orgFindUnique.mockResolvedValue(approved);
+    await expect(run(command.action, command.payload)).rejects.toThrow(/already approved/);
+
+    expect(platformDb.notification.createMany).toHaveBeenCalledExactlyOnceWith({
+      data: ['owner', 'admin_owner', 'admin'].map((userId) => ({
+        organizationId: 'org_p',
+        userId,
+        type: 'pharmacy_approved',
+        title: 'Pharmacy approved',
+        message: 'Your pharmacy is approved. You can start selling.',
+        entityType: 'Organization',
+        entityId: 'org_p',
+      })),
+    });
+  });
+
+  it('does not send a late notification for a pharmacy already approved before the change', async () => {
+    bareOnboardingPharmacy({ status: 'ACTIVE', platformApprovedAt: new Date('2026-11-18') });
+    const command = pharmacyApprovalCommand('org_p', null, BARE_UNMET);
+    await expect(run(command.action, command.payload)).rejects.toThrow(/already approved/);
+    expect(platformDb.notification.createMany).not.toHaveBeenCalled();
   });
 
   it('refuses a confirmation that names a different list of checks', async () => {
