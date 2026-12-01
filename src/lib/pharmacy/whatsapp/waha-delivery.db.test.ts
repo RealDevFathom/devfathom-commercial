@@ -648,6 +648,8 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
           customerId: queue.customer,
           saleId: sale.id,
           tokenHash,
+          // Pin createdAt to the fixture clock: the expiry check compares it with expiresAt.
+          createdAt: now,
           expiresAt: new Date(+now + 86400000),
           rxProtected: false,
           createdByUserId: 'fixture',
