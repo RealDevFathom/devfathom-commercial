@@ -9,6 +9,7 @@
  * Skipped unless TEST_DATABASE_URL is set.
  */
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { workspaceToday } from '@/lib/timezone';
@@ -497,6 +498,75 @@ describeIfDatabase('prescription checks are decided only at the signer’s branc
       saleLineId: second.saleLineId,
       actorUserId: ids.here,
     });
+  });
+
+  it('the operator query flags a synthetic carryover while withholding notes and other branches', async () => {
+    const a = await ringUp();
+    const b = await ringUp();
+    const c = await ringUp();
+    const d = await ringUp();
+    const evidence = {
+      prescriptionLineId,
+      prescribedPresentationId: rx.presentationId,
+      suppliedPresentationId: 'synthetic-alternate',
+      equivalenceBasis: 'Synthetic equivalence',
+      patientCommunication: 'Synthetic conversation',
+      jurisdictionRuleRef: 'Synthetic rule',
+      actorUserId: ids.here,
+    };
+    await tenant((db) =>
+      db.pharmacySubstitutionRecord.createMany({
+        data: [
+          {
+            ...evidence,
+            id: `original_${suffix}`,
+            saleLineId: a.saleLineId,
+            createdAt: new Date('2026-11-01T09:58:00Z'),
+          },
+          {
+            ...evidence,
+            id: `candidate_${suffix}`,
+            saleLineId: b.saleLineId,
+            createdAt: new Date('2026-11-01T10:01:00Z'),
+          },
+          {
+            ...evidence,
+            saleLineId: c.saleLineId,
+            patientCommunication: 'Separate synthetic discussion',
+            createdAt: new Date('2026-11-01T10:02:00Z'),
+          },
+          {
+            ...evidence,
+            id: `mismatch_${suffix}`,
+            saleLineId: d.saleLineId,
+            prescribedPresentationId: 'synthetic-mismatch',
+            createdAt: new Date('2026-11-01T10:25:00Z'),
+          },
+        ],
+      })
+    );
+    const query = readFileSync('docs/pharmacy/substitution-evidence-review.sql', 'utf8');
+    const readCandidates = (branch: string) =>
+      tenant((db) =>
+        db.$queryRawUnsafe(query, branch, '2026-11-01 10:00:00', '2026-11-01 11:00:00')
+      );
+    await expect(readCandidates(ids.branch)).resolves.toEqual([
+      {
+        id: `candidate_${suffix}`,
+        saleId: b.saleId,
+        saleLineId: b.saleLineId,
+        lineMismatch: false,
+        repeatedEvidence: true,
+      },
+      {
+        id: `mismatch_${suffix}`,
+        saleId: d.saleId,
+        saleLineId: d.saleLineId,
+        lineMismatch: true,
+        repeatedEvidence: false,
+      },
+    ]);
+    await expect(readCandidates(ids.otherBranch)).resolves.toEqual([]);
   });
 
   it('refuses a pharmacist of another branch to queue a review or record a substitution here', async () => {
