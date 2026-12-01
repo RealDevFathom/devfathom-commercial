@@ -14139,6 +14139,9 @@ model PharmacyPharmacistReviewDecision {
   selfApprovalAuditId String?
   /// Present only on an independent pharmacist’s signed override of the latest refusal.
   overrideSignedAt DateTime?
+  /// DEV-1071: on an OVERRIDE, the refusal the server approved overturning (null when none was in
+  /// force). The database refuses an OVERRIDE whose named refusal is not the one in force.
+  overturnedRefusalId String?
   createdAt        DateTime                        @default(now())
   reviewItem       PharmacyPharmacistReviewItem    @relation(fields: [organizationId, reviewItemId], references: [organizationId, id], onDelete: Restrict)
   reminderCaptures PharmacyRefillReminderCapture[]

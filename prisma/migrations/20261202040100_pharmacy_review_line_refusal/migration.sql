@@ -1,6 +1,13 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
+-- DEV-1071: an OVERRIDE names the refusal the server approved overturning (NULL when it saw
+-- none in force). The trigger below refuses an OVERRIDE whose named refusal is not the one in
+-- force when it commits, so a refusal that lands while the override waits is never overturned
+-- without the safety check and its audit.
+ALTER TABLE pharmacy_pharmacist_review_decisions
+  ADD COLUMN IF NOT EXISTS "overturnedRefusalId" text;
+
 -- DEV-1071: a pharmacist's refusal binds the prescription line, not only the bill that carried
 -- it. The decision in force on a prescription line is its newest gating decision across every
 -- review item of that line: every bill, branch, retry and re-added line. Same ordering as
@@ -55,6 +62,7 @@ DECLARE
   prior pharmacy_pharmacist_review_decisions%ROWTYPE;
   line_prior pharmacy_pharmacist_review_decisions%ROWTYPE;
   refused boolean;
+  in_force text;
 BEGIN
   SELECT "prescriptionLineId" INTO STRICT line_id
     FROM pharmacy_pharmacist_review_items
@@ -79,6 +87,9 @@ BEGIN
   SELECT * INTO prior FROM pharmacy_rx_latest_gate(NEW."organizationId", NEW."reviewItemId");
   SELECT * INTO line_prior FROM pharmacy_rx_line_latest_gate(NEW."organizationId", line_id);
   refused := prior.kind IS NOT DISTINCT FROM 'REFUSE' OR line_prior.kind IS NOT DISTINCT FROM 'REFUSE';
+  -- The refusal in force: the prescription line's newest refusal, else this item's own.
+  in_force := CASE WHEN line_prior.kind = 'REFUSE' THEN line_prior.id
+                   WHEN prior.kind = 'REFUSE' THEN prior.id END;
 
   IF NEW.kind = 'SIGN' AND refused THEN
     RAISE EXCEPTION 'a refused review requires an independent override' USING ERRCODE = '23514';
@@ -88,9 +99,14 @@ BEGIN
        COALESCE(NEW.reason, '') !~ '[^[:space:]]' THEN
       RAISE EXCEPTION 'a refusal override requires a different pharmacist and a reason' USING ERRCODE = '23514';
     END IF;
+    IF NEW."overturnedRefusalId" IS DISTINCT FROM in_force THEN
+      RAISE EXCEPTION 'a refusal override must name the refusal in force on the prescription line' USING ERRCODE = '23514';
+    END IF;
     NEW."overrideSignedAt" := clock_timestamp() AT TIME ZONE 'UTC';
   ELSIF NEW."overrideSignedAt" IS NOT NULL THEN
     RAISE EXCEPTION 'only an override of a refusal can carry an override signature' USING ERRCODE = '23514';
+  ELSIF NEW."overturnedRefusalId" IS NOT NULL THEN
+    RAISE EXCEPTION 'no refusal is in force for this override to overturn' USING ERRCODE = '23514';
   END IF;
 
   -- CURRENT_TIMESTAMP is the transaction start, which can precede a decision

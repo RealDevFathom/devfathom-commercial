@@ -335,10 +335,13 @@ export const pharmacyDispensingRouter = router({
         throw new TRPCError({ code: 'FORBIDDEN', message: RX_REVIEW_SIGNER_MESSAGES[denial] });
       const db = ctx.db as unknown as ScopedDb;
       await lockReviewItem(db, organizationId, input.reviewItemId);
+      // DEV-1071: the refusal this override was approved against. The database refuses the
+      // override if another refusal is in force when it is written.
+      let overturnedRefusalId: string | null = null;
       if (input.kind === 'SIGN' || input.kind === 'OVERRIDE') {
         // DEV-1071: the refusal that holds this item may have been given on another bill or
         // branch of the same prescription line; it binds the line until an override clears it.
-        const { refusal } = await readLineReviewRelease(db, {
+        const { refusal, inForce } = await readLineReviewRelease(db, {
           organizationId,
           reviewItemId: input.reviewItemId,
         });
@@ -367,14 +370,16 @@ export const pharmacyDispensingRouter = router({
             }))
           )
             throw new TRPCError({ code: 'FORBIDDEN', message: REFUSAL_OVERRIDE_NEEDS_SAFETY });
+          overturnedRefusalId = inForce!.id;
           annotateAudit(ctx, {
-            metadata: { reviewItemId: input.reviewItemId, overturnedRefusalId: refusal.id },
+            metadata: { reviewItemId: input.reviewItemId, overturnedRefusalId },
           });
         }
       }
       return ctx.db.pharmacyPharmacistReviewDecision.create({
         data: {
           ...input,
+          ...(input.kind === 'OVERRIDE' && { overturnedRefusalId }),
           actorUserId: ctx.session!.user.id,
           signedAt: input.kind === 'SIGN' ? new Date() : undefined,
         },

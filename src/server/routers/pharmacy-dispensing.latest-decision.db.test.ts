@@ -103,6 +103,7 @@ type Decided = {
   actorUserId: string;
   reason: string | null;
   overrideSignedAt: Date | null;
+  overturnedRefusalId: string | null;
   createdAt: Date;
 };
 type SignStatus = {
@@ -368,6 +369,66 @@ async function writeHistoricalDecisions(
   }
 }
 
+/** A transaction of its own as the restricted runtime role, left open until the test ends it. */
+async function openTransaction(actorUserId: string) {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  await client.connect();
+  await client.query('BEGIN');
+  await client.query(
+    `SELECT set_config('app.current_organization_id', $1, true),
+            set_config('app.current_user_id', $2, true),
+            set_config('app.is_platform_admin', 'false', true)`,
+    [ids.org, actorUserId]
+  );
+  return client;
+}
+
+/** A decision insert inside an open transaction, outside every application check. */
+const insertDecision = (
+  client: pg.Client,
+  row: {
+    reviewItemId: string;
+    kind: string;
+    actorUserId: string;
+    reason?: string;
+    overturnedRefusalId?: string | null;
+  }
+) =>
+  client.query<{ id: string; overrideSignedAt: Date | null }>(
+    `INSERT INTO pharmacy_pharmacist_review_decisions
+       (id, "organizationId", "reviewItemId", kind, "actorUserId", reason, "overturnedRefusalId")
+     VALUES ($1, $2, $3, $4::"PharmacyReviewDecisionKind", $5, $6, $7)
+     RETURNING id, "overrideSignedAt"`,
+    [
+      `raw_${key()}`,
+      ids.org,
+      row.reviewItemId,
+      row.kind,
+      row.actorUserId,
+      row.reason ?? null,
+      row.overturnedRefusalId ?? null,
+    ]
+  );
+
+/** Resolves once another session of this database is waiting for a row lock. */
+async function untilWaitingForLock() {
+  const probe = new pg.Client({ connectionString: databaseUrl });
+  await probe.connect();
+  try {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const { rows } = await probe.query<{ waiting: number }>(
+        `SELECT count(*)::int AS waiting FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'`
+      );
+      if (rows[0]!.waiting > 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error('no session waited for the lock');
+  } finally {
+    await probe.end();
+  }
+}
+
 /** The report's aggregate, run as the runtime role inside this organization. */
 const runReport = () =>
   tenant(async (db) => {
@@ -610,6 +671,7 @@ describeIfDatabase('the latest pharmacist decision releases a prescription line 
       reason: REASON,
       actorUserId: ids.reviewer,
       overrideSignedAt: expect.any(Date),
+      overturnedRefusalId: refusal.id,
     });
     const [entry] = vi
       .mocked(recordTrpcAudit)
@@ -632,6 +694,95 @@ describeIfDatabase('the latest pharmacist decision releases a prescription line 
     });
     expect(await signedAtCounter(bill)).toBe(true);
     await expect(payInCash(bill)).resolves.toMatchObject({ settled: true });
+  });
+
+  it('refuses an override filed while a new refusal of the line commits, and one naming a stale refusal', async () => {
+    const prescriptionLineId = await newPrescriptionLine();
+    const billA = await ringUp(prescriptionLineId);
+    const billB = await ringUp(prescriptionLineId);
+    // Nothing is in force on the line yet: the override names no refusal. A new refusal on bill B
+    // commits while that override waits for the prescription line.
+    const refusing = await openTransaction(ids.p2);
+    const overriding = await openTransaction(ids.p1);
+    try {
+      await insertDecision(refusing, {
+        reviewItemId: billB.reviewItemId,
+        kind: 'REFUSE',
+        actorUserId: ids.p2,
+        reason: 'Duplicate therapy.',
+      });
+      const override = insertDecision(overriding, {
+        reviewItemId: billA.reviewItemId,
+        kind: 'OVERRIDE',
+        actorUserId: ids.p1,
+        reason: REASON,
+        overturnedRefusalId: null,
+      });
+      override.catch(() => undefined);
+      await untilWaitingForLock();
+      await refusing.query('COMMIT');
+      await expect(override).rejects.toThrow(/must name the refusal in force/);
+    } finally {
+      await overriding.query('ROLLBACK').catch(() => undefined);
+      await Promise.all([refusing.end(), overriding.end()]);
+    }
+    expect(await decisions(billA.reviewItemId)).toEqual([]);
+    expect(await signedAtCounter(billA)).toBe(false);
+
+    // The override names the refusal it was approved against, but a newer refusal commits first.
+    const [first] = await tenant((db) =>
+      db.pharmacyPharmacistReviewDecision.findMany({
+        where: { reviewItemId: billB.reviewItemId, kind: 'REFUSE' },
+        select: { id: true },
+      })
+    );
+    const refusingAgain = await openTransaction(ids.reviewer);
+    const stale = await openTransaction(ids.p1);
+    try {
+      await insertDecision(refusingAgain, {
+        reviewItemId: billB.reviewItemId,
+        kind: 'REFUSE',
+        actorUserId: ids.reviewer,
+        reason: 'Still contraindicated.',
+      });
+      const override = insertDecision(stale, {
+        reviewItemId: billA.reviewItemId,
+        kind: 'OVERRIDE',
+        actorUserId: ids.p1,
+        reason: REASON,
+        overturnedRefusalId: first!.id,
+      });
+      override.catch(() => undefined);
+      await untilWaitingForLock();
+      await refusingAgain.query('COMMIT');
+      await expect(override).rejects.toThrow(/must name the refusal in force/);
+    } finally {
+      await stale.query('ROLLBACK').catch(() => undefined);
+      await Promise.all([refusingAgain.end(), stale.end()]);
+    }
+    expect(await decisions(billA.reviewItemId)).toEqual([]);
+    expect(await signedAtCounter(billA)).toBe(false);
+  });
+
+  it('refuses an override naming a refusal when none is in force', async () => {
+    const bill = await ringUp(await newPrescriptionLine());
+    const other = await ringUp(await newPrescriptionLine());
+    const refusal = await decide(ids.p2, other.reviewItemId, 'REFUSE', 'Not for this patient.');
+    const client = await openTransaction(ids.p1);
+    try {
+      await expect(
+        insertDecision(client, {
+          reviewItemId: bill.reviewItemId,
+          kind: 'OVERRIDE',
+          actorUserId: ids.p1,
+          reason: REASON,
+          overturnedRefusalId: refusal.id,
+        })
+      ).rejects.toThrow(/no refusal is in force/);
+    } finally {
+      await client.query('ROLLBACK');
+      await client.end();
+    }
   });
 
   it('stamps an override signature only on an override of a refusal', async () => {

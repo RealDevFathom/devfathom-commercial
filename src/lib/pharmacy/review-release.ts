@@ -175,7 +175,11 @@ export async function readLineReviewRelease(
   const refusals = reviewed
     ? await readPrescriptionLineRefusals(db, item.organizationId, [reviewed.prescriptionLineId])
     : new Map<string, LineRefusal>();
-  return reviewRelease(decision, reviewed ? refusals.get(reviewed.prescriptionLineId) : null);
+  const lineRefusal = reviewed ? (refusals.get(reviewed.prescriptionLineId) ?? null) : null;
+  const release = reviewRelease(decision, lineRefusal);
+  // The refusal an override overturns, as the decision trigger names it: the prescription line's
+  // newest refusal, else this item's own.
+  return { ...release, inForce: lineRefusal ?? release.refusal };
 }
 
 /** Who may not file the override that clears the refusal holding this review item. */
