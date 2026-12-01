@@ -10,6 +10,8 @@ import type { PackLabelProposal } from '@/lib/pharmacy/pack-label-ocr';
 import {
   checkPackPhotoLot,
   minorToRupees,
+  rupeesToMinor,
+  PACK_LABEL_LOW_CONFIDENCE,
   type PackPhotoLotField,
 } from '@/lib/pharmacy/pack-photo-receiving';
 import { trpc } from '@/lib/trpc';
@@ -68,16 +70,13 @@ function sureness(confidence: number): string {
   return `${Math.round(Math.min(1, Math.max(0, confidence)) * 100)}% sure`;
 }
 
-/**
- * The printed price and the pack's current price disagree: neither is filled
- * in, so the receiver has to choose one (or type the price on the pack).
- */
-function priceConflict(proposal: PackLabelProposal | null): boolean {
+function priceConflict(proposal: PackLabelProposal | null, entered: string): boolean {
+  if (proposal?.price?.kind !== 'read' || proposal.price.confidence < PACK_LABEL_LOW_CONFIDENCE)
+    return false;
+  const scanned = proposal.price.amountMinor;
   return (
-    proposal?.price?.kind === 'read' &&
-    proposal.currentMrpMinor !== null &&
-    proposal.currentMrpMinor !== undefined &&
-    proposal.price.amountMinor !== proposal.currentMrpMinor
+    (proposal.currentMrpMinor != null && proposal.currentMrpMinor !== scanned) ||
+    (entered !== '' && rupeesToMinor(entered) !== scanned)
   );
 }
 
@@ -168,6 +167,7 @@ export function PackPhotoReader(props: PackPhotoReaderProps) {
   const [open, setOpen] = useState(false);
   const [preview, setPreview] = useState<string | null>(null);
   const [proposal, setProposal] = useState<PackLabelProposal | null>(null);
+  const [enteredMrp, setEnteredMrp] = useState('');
   const [failure, setFailure] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft>(() => EMPTY_DRAFT(props.defaultLocationId ?? ''));
   const [shelfTouched, setShelfTouched] = useState(false);
@@ -179,6 +179,23 @@ export function PackPhotoReader(props: PackPhotoReaderProps) {
 
   const serialPrinted = proposal?.serialPrinted ?? false;
   const packsNumber = /^\d+$/.test(draft.packs.trim()) ? Number(draft.packs.trim()) : null;
+
+  const enteredMinor = rupeesToMinor(enteredMrp);
+  const choices: { label: string; amount: number }[] = [];
+  if (proposal?.price?.kind === 'read' && priceConflict(proposal, enteredMrp)) {
+    const scanned = proposal.price.amountMinor;
+    choices.push({ label: 'Printed on the pack', amount: scanned });
+    if (proposal.currentMrpMinor != null && proposal.currentMrpMinor !== scanned) {
+      choices.push({ label: 'Current price', amount: proposal.currentMrpMinor });
+    }
+    if (
+      enteredMinor !== null &&
+      enteredMinor !== scanned &&
+      enteredMinor !== proposal.currentMrpMinor
+    ) {
+      choices.push({ label: 'Entered on this line', amount: enteredMinor });
+    }
+  }
 
   function reset() {
     setPreview(null);
@@ -216,13 +233,20 @@ export function PackPhotoReader(props: PackPhotoReaderProps) {
       setProposal(result);
       const form = root.current?.closest('form');
       const currentShelf = fieldValue(form, `stockLocation:${props.fieldKey}`);
+      const entered = fieldValue(form, `printedMrp:${props.fieldKey}`);
+      setEnteredMrp(entered);
+      const clearExpiry =
+        result.expiry.kind === 'read' && result.expiry.confidence >= PACK_LABEL_LOW_CONFIDENCE;
       setDraft({
-        batch: result.batch.value ?? '',
-        expiryDate: result.expiry.kind === 'read' ? result.expiry.candidate.date : '',
-        precision: result.expiry.kind === 'read' ? result.expiry.candidate.precision : '',
+        batch:
+          result.batch.confidence >= PACK_LABEL_LOW_CONFIDENCE ? (result.batch.value ?? '') : '',
+        expiryDate: clearExpiry ? result.expiry.candidate.date : '',
+        precision: clearExpiry ? result.expiry.candidate.precision : '',
         // A price that disagrees with the current one is left for the receiver to choose.
         mrp:
-          result.price?.kind === 'read' && !priceConflict(result)
+          result.price?.kind === 'read' &&
+          result.price.confidence >= PACK_LABEL_LOW_CONFIDENCE &&
+          !priceConflict(result, entered)
             ? minorToRupees(result.price.amountMinor)
             : '',
         packs: '',
@@ -260,6 +284,13 @@ export function PackPhotoReader(props: PackPhotoReaderProps) {
       );
       return;
     }
+    const entered = fieldValue(form, `printedMrp:${props.fieldKey}`);
+    if (entered !== enteredMrp && proposal?.price?.kind === 'read') {
+      setEnteredMrp(entered);
+      update({ mrp: '' });
+      setFailure('The MRP on the receipt line changed. Review the prices and confirm again.');
+      return;
+    }
     const otherLots = (props.siblingFieldKeys ?? []).reduce((total, key) => {
       if (!fieldValue(form, `batchNumber:${key}`)) return total;
       const packs = Number(fieldValue(form, `receivedPacks:${key}`));
@@ -276,7 +307,7 @@ export function PackPhotoReader(props: PackPhotoReaderProps) {
         Boolean(props.serialLocked) || fieldValue(form, `serialNumber:${props.fieldKey}`) !== '',
       unitsPerPack: props.unitsPerPack,
       mrp: draft.mrp,
-      priceChoiceRequired: priceConflict(proposal),
+      priceChoiceRequired: priceConflict(proposal, enteredMrp),
       outstandingPacks:
         props.outstandingPacks === null ? null : Math.max(0, props.outstandingPacks - otherLots),
     });
@@ -469,9 +500,12 @@ export function PackPhotoReader(props: PackPhotoReaderProps) {
                       </p>
                     ) : (
                       <p className="text-xs text-text-muted" id={`${id}-batch-hint`}>
-                        {proposal.batch.value
-                          ? `Read from the photo (${sureness(proposal.batch.confidence)}). Correct it if the pack differs.`
-                          : 'Not readable on the photo. Type it from the pack.'}
+                        {proposal.batch.value &&
+                        proposal.batch.confidence < PACK_LABEL_LOW_CONFIDENCE
+                          ? `Only ${sureness(proposal.batch.confidence)}. Type the batch from the pack.`
+                          : proposal.batch.value
+                            ? `Read from the photo (${sureness(proposal.batch.confidence)}). Correct it if the pack differs.`
+                            : 'Not readable on the photo. Type it from the pack.'}
                       </p>
                     )}
                   </div>
@@ -499,20 +533,24 @@ export function PackPhotoReader(props: PackPhotoReaderProps) {
                       </p>
                     ) : (
                       <p className="text-xs text-text-muted" id={`${id}-expiry-hint`}>
-                        {proposal.expiry.printed
-                          ? `Printed: “${proposal.expiry.printed}”${
-                              proposal.expiry.kind === 'read'
-                                ? ` (${sureness(proposal.expiry.confidence)})`
-                                : ''
-                            }.`
-                          : 'No expiry was readable. Type it from the pack.'}{' '}
+                        {proposal.expiry.printed &&
+                        proposal.expiry.confidence < PACK_LABEL_LOW_CONFIDENCE
+                          ? `Only ${sureness(proposal.expiry.confidence)}. Type the expiry from the pack.`
+                          : proposal.expiry.printed
+                            ? `Printed: “${proposal.expiry.printed}”${
+                                proposal.expiry.kind === 'read'
+                                  ? ` (${sureness(proposal.expiry.confidence)})`
+                                  : ''
+                              }.`
+                            : 'No expiry was readable. Type it from the pack.'}{' '}
                         Month-only prints use the last day of that month.
                       </p>
                     )}
                   </div>
                 </div>
 
-                {proposal.expiry.kind === 'ambiguous' ? (
+                {proposal.expiry.kind === 'ambiguous' &&
+                proposal.expiry.confidence >= PACK_LABEL_LOW_CONFIDENCE ? (
                   <fieldset className="space-y-2">
                     <legend className="text-sm font-medium text-text-body">
                       Which date is printed? “{proposal.expiry.printed}” can be read two ways.
@@ -560,45 +598,45 @@ export function PackPhotoReader(props: PackPhotoReaderProps) {
                     </p>
                   ) : (
                     <p className="text-xs text-text-muted" id={`${id}-mrp-hint`}>
-                      {proposal.price?.kind === 'read'
-                        ? `Printed: “${proposal.price.printed}” (${sureness(proposal.price.confidence)}). Correct it if the pack differs.`
-                        : proposal.price?.kind === 'ambiguous'
-                          ? `More than one price on the label (“${proposal.price.printed}”). Type the MRP printed on the pack.`
-                          : 'No price was readable. Type the MRP from the pack, or leave it blank to fill it on the line.'}
+                      {proposal.price?.kind === 'read' &&
+                      proposal.price.confidence < PACK_LABEL_LOW_CONFIDENCE
+                        ? `Only ${sureness(proposal.price.confidence)}. Type the MRP from the pack.`
+                        : proposal.price?.kind === 'read'
+                          ? `Printed: “${proposal.price.printed}” (${sureness(proposal.price.confidence)}). Correct it if the pack differs.`
+                          : proposal.price?.kind === 'ambiguous'
+                            ? `More than one price on the label (“${proposal.price.printed}”). Type the MRP printed on the pack.`
+                            : 'No price was readable. Type the MRP from the pack, or leave it blank to fill it on the line.'}
                     </p>
                   )}
                 </div>
 
-                {priceConflict(proposal) && proposal?.price?.kind === 'read' ? (
+                {enteredMrp && (
+                  <p className="text-sm text-text-body">
+                    MRP entered on this line: Rs {enteredMrp}
+                  </p>
+                )}
+
+                {choices.length && proposal?.price?.kind === 'read' ? (
                   <fieldset className="space-y-2">
                     <legend className="text-sm font-medium text-text-body">
-                      The printed price differs from the current price. Which one applies?
+                      {enteredMrp && enteredMinor !== proposal.price.amountMinor
+                        ? 'The printed price differs from the MRP entered on this line. Which one applies?'
+                        : 'The printed price differs from the current price. Which one applies?'}
                     </legend>
                     <div className="flex flex-wrap gap-3">
-                      {[
-                        {
-                          key: 'printed',
-                          label: `Printed on the pack: Rs ${minorToRupees(proposal.price.amountMinor)}`,
-                          value: minorToRupees(proposal.price.amountMinor),
-                        },
-                        {
-                          key: 'current',
-                          label: `Current price: Rs ${minorToRupees(proposal.currentMrpMinor!)}`,
-                          value: minorToRupees(proposal.currentMrpMinor!),
-                        },
-                      ].map((option) => (
+                      {choices.map((option) => (
                         <label
                           className="flex min-h-11 items-center gap-2 font-mono text-sm tabular-nums text-text-body"
-                          key={option.key}
+                          key={option.amount}
                         >
                           <input
                             form={formId}
-                            checked={draft.mrp === option.value}
+                            checked={draft.mrp === minorToRupees(option.amount)}
                             name={`${id}-price-choice`}
-                            onChange={() => update({ mrp: option.value })}
+                            onChange={() => update({ mrp: minorToRupees(option.amount) })}
                             type="radio"
                           />
-                          {option.label}
+                          {option.label}: Rs {minorToRupees(option.amount)}
                         </label>
                       ))}
                     </div>

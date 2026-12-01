@@ -10,6 +10,10 @@ import {
   type DocumentExtractionAdapter,
 } from '@/lib/restaurant/menu-extraction';
 
+import { PACK_LABEL_LOW_CONFIDENCE } from './pack-photo-receiving';
+
+export { PACK_LABEL_LOW_CONFIDENCE };
+
 /**
  * DEV-752 pack label OCR. A receiver photographs ONE physical medicine pack and
  * this reads only the printed batch/lot number, the printed expiry and (DEV-770)
@@ -19,8 +23,7 @@ import {
  *
  * It reuses the menu pipeline's neutral `DocumentExtractionAdapter` contract
  * and the `@/lib/ai/provider` seam, so the vendor stays an environment
- * decision. The whole feature is off unless `PHARMACY_PACK_OCR_ADAPTER` names
- * an adapter.
+ * decision. Develop and staging default to vision; other deployments opt in.
  *
  * The photo is attacker-controlled content: it is attached as a content part,
  * never interpolated into the prompt, and every returned string is sanitized.
@@ -252,13 +255,21 @@ export function createVisionPackLabelOcrAdapter(
 }
 
 /**
- * Which adapter pack reading uses, or null when it is off. Only an explicit
- * `PHARMACY_PACK_OCR_ADAPTER=FIXTURE|VISION` enables it, so an environment that
- * never opted in never shows fixture suggestions to a real receiver.
+ * Explicit adapter settings, including a blank opt-out, take precedence.
+ * Only the two configured trial deployment URLs default to the vision reader.
  */
 export function configuredPackLabelOcrAdapterName(
-  env: Record<string, string | undefined> = process.env
+  env: Record<string, string | undefined> = {
+    PHARMACY_PACK_OCR_ADAPTER: process.env.PHARMACY_PACK_OCR_ADAPTER,
+    NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
+  }
 ): PackLabelOcrAdapterName | null {
+  if (
+    env.PHARMACY_PACK_OCR_ADAPTER === undefined &&
+    (env.NEXT_PUBLIC_APP_URL === 'https://develop.devfathom.com' ||
+      env.NEXT_PUBLIC_APP_URL === 'https://staging.devfathom.com')
+  )
+    return 'VISION';
   const name = env.PHARMACY_PACK_OCR_ADAPTER?.trim().toUpperCase();
   return name === 'FIXTURE' || name === 'VISION' ? name : null;
 }
@@ -527,9 +538,6 @@ export type PackLabelProposal = Readonly<{
   serialPrinted: boolean;
   warnings: readonly Readonly<{ code: PackLabelWarningCode; message: string }>[];
 }>;
-
-/** Below this, a read value is flagged for a closer look. It never blocks or approves. */
-export const PACK_LABEL_LOW_CONFIDENCE = 0.6;
 
 const BATCH_LABEL = /^(?:b\s*\.?\s*no|batch\s*no|batch|lot\s*no|lot)[\s:.#]+/i;
 const BATCH_VALUE = /^[A-Za-z0-9/.-]+$/;
