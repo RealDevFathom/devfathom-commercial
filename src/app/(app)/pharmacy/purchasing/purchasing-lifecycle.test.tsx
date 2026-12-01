@@ -772,8 +772,7 @@ it.each([
     render(await ReturnsPage({ searchParams: params({ return: row.id }) }));
     const select = screen.getByRole('combobox', { name: /Dispatch witness/ });
     const witnessOption = within(select).getByRole<HTMLOptionElement>('option', {
-      name: 'Witness pharmacist',
-      exact: true,
+      name: /^Witness pharmacist$/,
     });
     const secret = screen.getByLabelText(label, { exact: true });
     expect(secret).toHaveAttribute('type', 'password');
@@ -1217,10 +1216,9 @@ it('collects a fresh independent witness when reversing a controlled receipt', a
   fireEvent.change(screen.getByLabelText(/Why is this being reversed/), {
     target: { value: 'Wrong consignment' },
   });
-  const witnessPicker = screen.getByRole('combobox', { name: 'Reversal witness', exact: true });
+  const witnessPicker = screen.getByRole('combobox', { name: /^Reversal witness$/ });
   const witnessOption = within(witnessPicker).getByRole<HTMLOptionElement>('option', {
-    name: 'Fresh pharmacist',
-    exact: true,
+    name: /^Fresh pharmacist$/,
   });
   fireEvent.change(witnessPicker, { target: { value: witnessOption.value } });
   fireEvent.change(screen.getByLabelText('PIN'), { target: { value: '1234' } });
