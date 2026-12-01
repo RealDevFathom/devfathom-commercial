@@ -201,7 +201,7 @@ export const SUPPORT_MAY_NOT_BY_ROUTER: ReadonlyArray<{
   },
   {
     reason:
-      'Owner-only control settings (who must approve, how much discount, cash mode, other-branch availability, offline cash selling): each resolver refuses a support session with its own owner-only message.',
+      'Owner-only control settings (who must approve, how much discount, cash mode, other-branch availability, offline cash selling, default sale unit, required payment details): each resolver refuses a support session with its own owner-only message.',
     mutations: [
       'pharmacyBranchAssignments.setCashMode',
       'pharmacyBranchAssignments.setOtherBranchAvailability',
@@ -209,6 +209,8 @@ export const SUPPORT_MAY_NOT_BY_ROUTER: ReadonlyArray<{
       'pharmacyPharmacistCheck.setPolicy',
       'pharmacyRxSoloShift.setPolicy',
       'pharmacySupplierCompliance.setPolicy',
+      'pharmacySales.saveCounterDefaultSaleUnit',
+      'pharmacySales.saveCounterPaymentDetails',
       'pharmacySales.saveDiscountMaximum',
       'pharmacySales.saveBillDiscountSetting',
     ],
