@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import pg from 'pg';
+import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { runMigrationSql } from '../../../tests/split-sql-statements';
@@ -21,9 +22,16 @@ if (databaseUrl) process.env.DATABASE_URL = databaseUrl;
 const ownerUrl = process.env.PHARMACY_TEST_OWNER_DATABASE_URL;
 const describeIfDatabase = databaseUrl && ownerUrl ? describe : describe.skip;
 
+vi.mock('@/lib/storage', () => ({ putUpload: vi.fn() }));
+
 vi.mock('@/server/audit', async () => {
   const actual = await vi.importActual<typeof import('@/server/audit')>('@/server/audit');
-  return { ...actual, recordTrpcAudit: vi.fn() };
+  return {
+    ...actual,
+    recordTrpcAudit: vi.fn((args: Parameters<typeof actual.recordTrpcAudit>[0]) => {
+      if (args.path === 'counterUploadReceiptLogo') return actual.recordTrpcAudit(args);
+    }),
+  };
 });
 
 const suffix = randomUUID().replaceAll('-', '').slice(0, 12);
@@ -61,6 +69,11 @@ const ids = {
 };
 
 type SalesCaller = {
+  counterUploadReceiptLogo: (input: {
+    branchId: string;
+    contentType: 'image/png';
+    dataBase64: string;
+  }) => Promise<{ assetId: string }>;
   counterSaveReceiptFormat: (input: {
     branchId: string;
     revision: number;
@@ -110,11 +123,16 @@ let withPlatformDb: typeof import('@/lib/tenancy/scoped-db').withPlatformDb;
 let pharmacySalesRouter: typeof import('./pharmacy-sales').pharmacySalesRouter;
 let disconnect: (() => Promise<void>) | null = null;
 
-function caller(
-  db: unknown,
-  tenantId: string,
-  user: { id: string; role: 'ADMIN' | 'EMPLOYEE'; organizationId: string }
-): SalesCaller {
+type ReceiptTestActor = {
+  id: string;
+  role: 'ADMIN' | 'EMPLOYEE';
+  organizationId: string;
+  isSupportSession?: boolean;
+  supportSessionId?: string;
+  platformUserId?: string;
+};
+
+function caller(db: unknown, tenantId: string, user: ReceiptTestActor): SalesCaller {
   return pharmacySalesRouter.createCaller({
     db,
     entitlements: {
@@ -128,11 +146,9 @@ function caller(
     session: {
       expires: 'later',
       user: {
-        id: user.id,
-        role: user.role,
+        ...user,
         department: 'LEADERSHIP',
         status: 'ACTIVE',
-        organizationId: user.organizationId,
       },
     },
     organization: { id: tenantId, vertical: 'PHARMACY' },
@@ -144,7 +160,7 @@ function caller(
 
 async function act<T>(
   organizationId: string,
-  user: { id: string; role: 'ADMIN' | 'EMPLOYEE'; organizationId: string },
+  user: ReceiptTestActor,
   run: (api: SalesCaller) => Promise<T>
 ) {
   return withTenantDb(organizationId, (db) => run(caller(db, organizationId, user)), {
@@ -436,8 +452,6 @@ describeIfDatabase('counter receipt authorization against Postgres', () => {
       );
     }
 
-    const { flushAuditWritesForTest } = await import('@/server/audit');
-    await flushAuditWritesForTest();
     const after = await withTenantDb(ids.orgA, (tx) =>
       Promise.all([
         tx.pharmacySale.count(),
@@ -1069,6 +1083,44 @@ describeIfDatabase('counter receipt authorization against Postgres', () => {
   });
 });
 describeIfDatabase('receipt design revision and protected facts', () => {
+  it('records the support operator on the successful logo upload audit row', async () => {
+    const admin = {
+      id: ids.admin,
+      role: 'ADMIN' as const,
+      organizationId: ids.orgA,
+      isSupportSession: true,
+      supportSessionId: 'receipt-support-session',
+      platformUserId: 'receipt-platform-operator',
+    };
+    const png = await sharp({
+      create: { width: 1, height: 1, channels: 3, background: 'white' },
+    })
+      .png()
+      .toBuffer();
+    await expect(
+      act(ids.orgA, admin, (api) =>
+        api.counterUploadReceiptLogo({
+          branchId: ids.branchA,
+          contentType: 'image/png',
+          dataBase64: png.toString('base64'),
+        })
+      )
+    ).resolves.toHaveProperty('assetId');
+    const { flushAuditWritesForTest } = await import('@/server/audit');
+    await flushAuditWritesForTest();
+    const audit = await withTenantDb(ids.orgA, (tx) =>
+      tx.auditLog.findFirst({ where: { action: 'counterUploadReceiptLogo', outcome: 'SUCCESS' } })
+    );
+    expect(audit).toMatchObject({
+      actorId: admin.id,
+      metadata: {
+        platformUserId: admin.platformUserId,
+        supportSessionId: admin.supportSessionId,
+        actingAsTenantUserId: admin.id,
+      },
+    });
+  });
+
   it('shows the legacy sale’s branch and registered counter names on the counter receipt', async () => {
     const receipt = await act(ids.orgA, dispenser, (api) =>
       api.counterReceipt({ branchId: ids.branchA, saleId: ids.legacyBrowserSale })
