@@ -1064,6 +1064,35 @@ describeIfDatabase('a refused controlled prescription line at the counter (DEV-1
       })
     );
 
+  it('refuses a witnessed controlled line of a prescription line refused on another bill', async () => {
+    const firstSale = await newSale(ids.pharmacist);
+    const first = await addControlled(firstSale, lines.controlledRefused);
+    const review = await reviewOf(first.line!.id);
+    const client = await openTransaction();
+    try {
+      await refuse(client, review.id);
+      await client.query('COMMIT');
+    } finally {
+      await client.end();
+    }
+    // The witness's signature at the counter cannot release the refused line on a new bill.
+    const saleId = await newSale(ids.pharmacist);
+    await expect(addControlled(saleId, lines.controlledRefused)).resolves.toEqual({
+      blocked: REFUSED_LINE,
+    });
+    await withTenantDb(ids.org, async (db) => {
+      expect(await db.pharmacySaleLine.count({ where: { saleId } })).toBe(0);
+      expect(
+        await db.prescriptionFill.count({ where: { prescriptionLineId: lines.controlledRefused } })
+      ).toBe(1);
+      expect(
+        await db.pharmacyControlledRegisterEntry.count({
+          where: { prescriptionLineId: lines.controlledRefused },
+        })
+      ).toBe(1);
+    });
+  });
+
   it('takes the bill before the prescription line, so a controlled add and a decision never deadlock', async () => {
     const saleId = await newSale(ids.pharmacist);
     const first = await addControlled(saleId, lines.controlledRace);
