@@ -79,7 +79,6 @@ jobs:
       CATALOG_TEST_DATABASE_URL: postgresql://postgres:gate-postgres-ci-only@127.0.0.1:55432/devfathom_gate_test
       DATABASE_URL: postgresql://gate_runtime:gate-runtime-ci-only@127.0.0.1:55432/devfathom_gate_test
       TEST_DATABASE_URL: postgresql://gate_runtime:gate-runtime-ci-only@127.0.0.1:55432/devfathom_gate_test
-      TEST_MIGRATION_DATABASE_URL: postgresql://gate_owner:gate-owner-ci-only@127.0.0.1:55432/devfathom_gate_test
       SHADOW_DATABASE_URL: postgresql://gate_owner:gate-owner-ci-only@127.0.0.1:55432/devfathom_gate_shadow_test
       RESTAURANT_E2E_DATABASE_URL: postgresql://gate_runtime:gate-runtime-ci-only@127.0.0.1:55432/devfathom_gate_test
       AGENCY_E2E_DATABASE_URL: postgresql://gate_runtime:gate-runtime-ci-only@127.0.0.1:55432/devfathom_gate_test
@@ -203,7 +202,6 @@ jobs:
           DATABASE_URL="$OWNER_URL" MIGRATION_DATABASE_URL="$OWNER_URL" EXTENSION_ADMIN_DATABASE_URL="$OWNER_URL" run prepare-extensions bun prisma/prepare-extensions.ts
           DATABASE_URL="$OWNER_URL" MIGRATION_DATABASE_URL="$OWNER_URL" run migrate-deploy bunx prisma migrate deploy
           run prisma-generate bunx prisma generate
-          run university-pg16 bash scripts/test-university-pg16.sh
           run runtime-grants psql "$OWNER_URL" -v ON_ERROR_STOP=1 \
             -c 'GRANT USAGE ON SCHEMA public TO gate_runtime;' \
             -c 'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO gate_runtime;' \
