@@ -342,6 +342,7 @@ export const navigation: NavItem[] = [
       '/pharmacy/settings/data-export',
       '/pharmacy/settings/pharmacist-check',
       '/pharmacy/settings/one-pharmacist-per-shift',
+      '/pharmacy/settings/whatsapp',
     ],
   },
   {
