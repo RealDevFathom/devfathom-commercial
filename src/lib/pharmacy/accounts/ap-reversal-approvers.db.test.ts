@@ -1761,6 +1761,41 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
         ).rejects.toThrow(notice);
       }
     });
+    it.each(['\u200c', '\u200d'])(
+      'accepts Arabic-script join controls and matches the spelling without them (%s)',
+      async (joiner) => {
+        await set(100);
+        const suffix = joiner === '\u200c' ? 'اول' : 'دوم';
+        const name = 'گل' + suffix;
+        const invoice = await callerFor(financeEmployee).record({
+          branchId,
+          createKey: id(suffix),
+          reference: id(suffix),
+          payeeName: 'گ' + joiner + 'ل' + suffix,
+          supplierInvoiceRef: id(suffix),
+          invoiceDate: day(-1),
+          dueDate: day(1),
+          amountMinor: 60,
+          currency: 'PKR',
+          description: 'Supplies',
+          evidenceReference: 'Slip',
+        });
+        await callerFor(financePayer).pay(billPayment(invoice.id, 60, suffix));
+        const draft = await api(financeEmployee).post({
+          branchId,
+          kind: 'VOUCHER',
+          counterpartyName: name,
+          amountMinor: 50,
+          occurredAt: new Date(),
+          reference: id(suffix),
+          idempotencyKey: id(suffix),
+        });
+        await expect(pay(draft.id)).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Enter the approving administrator’s PIN or authenticator code.',
+        });
+      }
+    );
     it('includes a historical free-text draft with invisible characters in the daily payee total', async () => {
       await set(100000);
       const first = await api(financeEmployee).post({
