@@ -558,6 +558,7 @@ describeIfDatabase('prescription references on counter sale lines (#518)', () =>
       },
       refusal
     );
+    const saleId = await newSale(ids.admin);
     await withTenantDb(ids.org, async (db) => {
       expect(
         await db.prescriptionFill.count({
@@ -573,26 +574,55 @@ describeIfDatabase('prescription references on counter sale lines (#518)', () =>
         data: { branchId: ids.branch, userId: ids.admin },
       });
     });
-    await expectRefused(
-      ids.admin,
-      controlled,
-      {
-        controlledAuthorization: {
-          patientId: patients.controlled,
-          patientAddress: { useAddressOnFile: true },
-          prescriptionLineId: lines.controlled,
-          staffProfileId: 'synthetic-witness',
-          pin: '4628',
-          emergency: false,
-          rxSerialWritten: true,
+    try {
+      await expectRefused(
+        ids.admin,
+        controlled,
+        {
+          controlledAuthorization: {
+            patientId: patients.controlled,
+            patientAddress: { useAddressOnFile: true },
+            prescriptionLineId: lines.controlled,
+            staffProfileId: 'synthetic-witness',
+            pin: '4628',
+            emergency: false,
+            rxSerialWritten: true,
+          },
         },
-      },
-      refusal
-    );
-    const saleId = await newSale(ids.admin);
-    await expect(
-      act(ids.admin, (api) => api.addLine(line(saleId, otc, withReference(lines.otcForAyesha))))
-    ).resolves.toHaveProperty('line.id');
+        refusal
+      );
+      await expect(
+        act(ids.admin, (api) => api.addLine(line(saleId, otc, withReference(lines.otcForAyesha))))
+      ).resolves.toHaveProperty('line.id');
+    } finally {
+      try {
+        await act(ids.admin, (api) =>
+          api.transition({
+            branchId: ids.branch,
+            saleId,
+            action: 'void',
+            voidReason: { code: 'OTHER', note: 'Synthetic fixture cleanup' },
+          })
+        );
+      } finally {
+        await withTenantDb(ids.org, (db) =>
+          db.pharmacyClinicalBranchAssignment.updateMany({
+            where: { branchId: ids.branch, userId: ids.admin },
+            data: { active: false },
+          })
+        );
+      }
+    }
+    await withTenantDb(ids.org, async (db) => {
+      expect(
+        await db.pharmacyClinicalBranchAssignment.count({
+          where: { branchId: ids.branch, userId: ids.admin, active: true },
+        })
+      ).toBe(0);
+      expect(await db.pharmacySaleLine.count({ where: { saleId, sale: { status: 'OPEN' } } })).toBe(
+        0
+      );
+    });
   });
 
   it('records the saved address and its audited read for the selected patient after independent approval', async () => {
