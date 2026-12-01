@@ -516,15 +516,15 @@ export const pharmacyOrderingRouter = router({
         isStaff(ctx),
       ]);
       if (!pharmacist && !counter && !orders) throw new TRPCError({ code: 'FORBIDDEN' });
-      const requests = await ctx.db.$transaction(async (tx) => {
+      const { requests, admitted } = await ctx.db.$transaction(async (tx) => {
         const scope = await staffScopeFor(ctx, input.branchId);
-        if (!(await hasClinicalAdmission(ctx, scope))) throw outsideScope();
+        const admitted = await hasClinicalAdmission(ctx, scope);
         await bindBranch(txDb(tx), scope.branchId);
-        return listPortalQueue(txDb(tx), scope);
+        return { requests: await listPortalQueue(txDb(tx), scope, admitted), admitted };
       });
       return {
         requests,
-        canVerifyPrescriptions: pharmacist,
+        canVerifyPrescriptions: pharmacist && admitted,
         canConfirmPayments: counter,
         canSendCodes: portalWhatsAppReady(ctx.entitlements.organizationId),
       };

@@ -15,6 +15,7 @@ import {
   hashPortalSecret,
   maskPhone,
   mintPortalLink,
+  listPortalQueue,
   PharmacyPortalError,
   portalCodeSender,
   portalCodeMessage,
@@ -191,7 +192,10 @@ describe('DEV-15 customer PWA sign-in', () => {
         findUnique: async ({ where }: { where: { tokenHash: string } }) =>
           rows.find((row) => row.tokenHash === where.tokenHash) ?? null,
         update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) =>
-          apply(rows.find((row) => row.id === where.id)!, data),
+          apply(
+            rows.find((row) => row.id === where.id)!,
+            data
+          ),
         updateMany: async ({
           where,
           data,
@@ -633,4 +637,19 @@ describe('DEV-15 sign-in code delivery', () => {
       },
     ]);
   });
+});
+
+it('limits the unadmitted portal queue to nonclinical notices before loading rows', async () => {
+  const findMany = vi.fn().mockResolvedValue([]);
+  await listPortalQueue(asDb({ pharmacyCustomerPortalRequest: { findMany } }), scope, false);
+  expect(findMany).toHaveBeenCalledWith(
+    expect.objectContaining({
+      where: {
+        organizationId: ORG,
+        branchId: scope.branchId,
+        status: 'PENDING',
+        kind: 'KHATA_PAYMENT',
+      },
+    })
+  );
 });

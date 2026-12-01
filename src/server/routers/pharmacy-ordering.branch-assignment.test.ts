@@ -535,14 +535,21 @@ const portalPaths: StaffPath[] = [
 describe('DEV-845 pharmacyOrdering portal staff procedures: branch assignment', () => {
   it('refuses South prescription queue, verification and refill candidates for an administrator admitted only to North', async () => {
     const { caller } = fixture({ role: 'ADMIN', rules: PORTAL_STAFF, assigned: ['north'] });
-    await expect(caller.portalQueue({ branchId: 'south' })).rejects.toMatchObject(OUTSIDE);
+    await expect(caller.portalQueue({ branchId: 'south' })).resolves.toMatchObject({
+      requests: [],
+      canVerifyPrescriptions: false,
+    });
     await expect(
       caller.portalDecide({ branchId: 'south', requestId: 'request-1', decision: 'VERIFY' })
     ).rejects.toMatchObject(OUTSIDE);
     await expect(
       caller.subscriptionCyclePrescriptions({ branchId: 'south', cycleId: 'cycle-1' })
     ).rejects.toMatchObject(OUTSIDE);
-    expect(listPortalQueue).not.toHaveBeenCalled();
+    expect(listPortalQueue).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ branchId: 'south' }),
+      false
+    );
     expect(decidePortalRequest).not.toHaveBeenCalled();
     await caller.portalQueue({ branchId: 'north' });
     await caller.portalDecide({ branchId: 'north', requestId: 'request-1', decision: 'VERIFY' });
@@ -555,6 +562,14 @@ describe('DEV-845 pharmacyOrdering portal staff procedures: branch assignment', 
     expect(path.command()).not.toHaveBeenCalled();
   });
 
+  it.each(portalPaths.filter((path) => ['portalLink', 'portalConfirmPayment'].includes(path.name)))(
+    '$name works for an administrator without clinical admission',
+    async (path) => {
+      const { caller } = fixture({ role: 'ADMIN', rules: PORTAL_STAFF, assigned: [] });
+      await path.run(caller, 'south');
+      expect(path.command()).toHaveBeenCalledOnce();
+    }
+  );
   it.each(portalPaths)('$name admits a staff member assigned to the branch', async (path) => {
     const { caller } = fixture({ role: 'EMPLOYEE', rules: PORTAL_STAFF, assigned: ['branch-a'] });
     await path.run(caller, 'branch-a');
