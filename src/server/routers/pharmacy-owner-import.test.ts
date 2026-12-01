@@ -60,8 +60,10 @@ describe('owner importer authorization and audit', () => {
     expect(commitOwnerImport).not.toHaveBeenCalled();
   });
   it('pins actor/tenant to the session and audits the receipt without the uploaded bytes', async () => {
-    vi.mocked(commitOwnerImport).mockResolvedValueOnce({ sessionId: 'session_a', sourceHash: 'b'.repeat(64), totalUnits: 10, totalValueMinor: '1250', replayed: false });
-    await caller().commit(payload);
+    const recallHolds = [{ sourceRef: 'SYNTH-LINE', reference: 'SYNTH-RECALL', units: 10 }];
+    vi.mocked(commitOwnerImport).mockResolvedValueOnce({ recallHolds, sessionId: 'session_a', sourceHash: 'b'.repeat(64), totalUnits: 10, totalValueMinor: '1250', replayed: false });
+    await expect(caller().commit(payload)).resolves.toMatchObject({ recallHolds });
+    expect(JSON.stringify(vi.mocked(recordTrpcAudit).mock.calls)).not.toContain('SYNTH-LINE');
     expect(commitOwnerImport).toHaveBeenCalledWith(db, { organizationId: 'org_a', actorId: 'owner_a', branchId: 'branch_a' }, payload);
     expect(recordTrpcAudit).toHaveBeenCalledWith(expect.objectContaining({ path: 'pharmacyOwnerImport.commit', outcome: 'SUCCESS', ctx: expect.objectContaining({ audit: { detail: expect.objectContaining({ skipInput: true, targetType: 'PharmacyOpeningSession', targetId: 'session_a', result: expect.objectContaining({ sourceHash: 'b'.repeat(64) }) }) } }) }));
   });
