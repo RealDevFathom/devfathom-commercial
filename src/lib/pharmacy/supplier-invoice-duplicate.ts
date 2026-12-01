@@ -26,3 +26,24 @@ export async function findDuplicateSupplierInvoice(
   });
   return found ?? null;
 }
+
+export class DuplicateSupplierInvoiceError extends Error {
+  readonly reason = 'DUPLICATE_SUPPLIER_INVOICE';
+  constructor(
+    readonly supplierInvoiceRef: string,
+    readonly existing: DuplicateSupplierInvoice
+  ) {
+    super(
+      `Supplier invoice ${supplierInvoiceRef} is already filed as receipt ${existing.reference}. A bill is received once.`
+    );
+    this.name = 'DuplicateSupplierInvoiceError';
+  }
+}
+
+export async function assertSupplierInvoiceUnfiled(
+  db: Pick<ScopedDb, 'pharmacyGoodsReceipt' | '$executeRaw'>,
+  input: { organizationId: string; supplierId: string; supplierInvoiceRef: string }
+): Promise<void> {
+  const duplicate = await findDuplicateSupplierInvoice(db, input);
+  if (duplicate) throw new DuplicateSupplierInvoiceError(input.supplierInvoiceRef.trim(), duplicate);
+}
