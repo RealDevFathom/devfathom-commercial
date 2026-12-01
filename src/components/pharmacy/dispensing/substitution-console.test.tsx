@@ -1,8 +1,13 @@
 import { selectFieldControl } from '@/lib/testing/select-field';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider, useMutation } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ canViewPatients: false, canRecord: false }));
+const h = vi.hoisted(() => ({
+  canViewPatients: false,
+  canRecord: false,
+  record: vi.fn<() => Promise<void>>(),
+}));
 
 function line(patient: { id: string; displayName: string } | null, second = false) {
   return {
@@ -44,7 +49,7 @@ vi.mock('@/lib/trpc', () => ({
         }),
       },
       recordSubstitution: {
-        useMutation: () => ({ mutateAsync: vi.fn(), isPending: false, error: null }),
+        useMutation: () => useMutation({ mutationFn: h.record }),
       },
     },
   },
@@ -52,16 +57,25 @@ vi.mock('@/lib/trpc', () => ({
 
 import { SubstitutionConsole } from './substitution-console';
 
+function renderConsole() {
+  return render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SubstitutionConsole />
+    </QueryClientProvider>
+  );
+}
+
 afterEach(() => {
   cleanup();
   h.canRecord = false;
+  h.record.mockReset();
 });
 
 describe('QA-7 substitution screen patient records', () => {
   it('hides patient records from a caller without the patient-record permission', () => {
     h.canViewPatients = false;
 
-    render(<SubstitutionConsole />);
+    renderConsole();
 
     expect(
       screen.getByRole('option', {
@@ -79,7 +93,7 @@ describe('QA-7 substitution screen patient records', () => {
   it('shows the patient name to a holder of the patient-record permission', () => {
     h.canViewPatients = true;
 
-    render(<SubstitutionConsole />);
+    renderConsole();
 
     expect(
       screen.getByRole('option', {
@@ -97,7 +111,7 @@ function selectField(label: string) {
 
 it('clears all substitution evidence when the pharmacist switches bill lines', () => {
   h.canRecord = true;
-  render(<SubstitutionConsole />);
+  renderConsole();
   const choose = (value: string) =>
     fireEvent.change(selectField('Prescription line'), { target: { value } });
   choose('review-1');
@@ -120,7 +134,7 @@ it('clears all substitution evidence when the pharmacist switches bill lines', (
 
 it('names the form with the receipt, bill line number and medicine without exposing database IDs', () => {
   h.canRecord = true;
-  const { container } = render(<SubstitutionConsole />);
+  const { container } = renderConsole();
   fireEvent.change(selectField('Prescription line'), { target: { value: 'review-1' } });
   expect(screen.getByRole('form')).toHaveAccessibleName(
     'North · Receipt 417 · Line 3 · Medicine A'
@@ -131,3 +145,38 @@ it('names the form with the receipt, bill line number and medicine without expos
   );
   expect(container.textContent).not.toMatch(/bill-[12]|sale-line|rx-line|review-[12]/);
 });
+
+it.each(['success', 'error'] as const)(
+  'keeps the bill line selected until a save reports %s',
+  async (outcome) => {
+    h.canRecord = true;
+    let finish!: () => void;
+    h.record.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          finish =
+            outcome === 'success' ? resolve : () => reject(new Error('Synthetic save refused'));
+        })
+    );
+    renderConsole();
+    const selector = screen.getByRole('combobox', { name: 'Prescription line' });
+    fireEvent.change(selectFieldControl(selector), { target: { value: 'review-1' } });
+    fireEvent.change(selectField('Supplied presentation'), { target: { value: 'alternate' } });
+    for (const label of ['Equivalence basis', 'Governing rule reference', 'Patient communication'])
+      fireEvent.change(screen.getByLabelText(label), { target: { value: `Synthetic ${label}` } });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Record substitution' }));
+
+    await screen.findByRole('button', { name: 'Recording…' });
+    expect(selector).toBeDisabled();
+    expect(selectFieldControl(selector)).toHaveValue('review-1');
+    finish();
+    const message =
+      outcome === 'success' ? 'Substitution evidence recorded.' : 'Synthetic save refused';
+    expect(await screen.findByText(message)).toBeVisible();
+    await waitFor(() => expect(selector).toBeEnabled());
+    fireEvent.change(selectFieldControl(selector), { target: { value: 'review-2' } });
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Patient communication')).toHaveValue('');
+  }
+);

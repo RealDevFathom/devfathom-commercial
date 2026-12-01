@@ -33,6 +33,7 @@ export const trpc = {
         const [isSuccess, setSuccess] = useState(false);
         return {
           isSuccess,
+          reset: () => setSuccess(false),
           mutate(input: unknown) {
             window.dispatchEvent(new CustomEvent('synthetic-substitution', { detail: input }));
             setSuccess(true);

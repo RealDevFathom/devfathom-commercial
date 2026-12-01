@@ -21,57 +21,22 @@ function lineReference(item: WorkspaceLine) {
   return `${target} · ${item.line.medicine.productName}`;
 }
 
-function RecordSubstitution({
-  item,
-  saleId,
-  referenceId,
-}: {
-  item: WorkspaceLine;
-  saleId: string;
-  referenceId: string;
-}) {
+export function SubstitutionConsole() {
+  const workspace = trpc.pharmacyDispensing.substitutionWorkspace.useQuery();
   const mutation = trpc.pharmacyDispensing.recordSubstitution.useMutation();
+  const referenceId = useId();
+  const [itemId, setItemId] = useState('');
+  const item = workspace.data?.lines.find((entry) => entry.id === itemId);
   function submit(value: SubstitutionValue) {
+    if (!item?.saleId || mutation.isPending) return;
     mutation.mutate({
-      saleId,
+      saleId: item.saleId,
       saleLineId: item.saleLineId,
       prescriptionLineId: item.prescriptionLineId,
       prescribedPresentationId: item.line.presentationId,
       ...value,
     });
   }
-  return (
-    <>
-      <SubstitutionForm
-        reviewItemId={item.id}
-        labelledBy={referenceId}
-        prescribed={{ id: item.line.presentation.id, label: item.line.presentation.presentation }}
-        choices={item.line.medicine.presentations.map((presentation) => ({
-          id: presentation.id,
-          label: presentation.presentation,
-        }))}
-        pending={mutation.isPending}
-        onSubmit={submit}
-      />
-      {mutation.error ? (
-        <p role="alert" className="mt-3 text-sm text-destructive">
-          {mutation.error.message}
-        </p>
-      ) : null}
-      {mutation.isSuccess ? (
-        <p role="status" className="mt-3 text-sm text-success">
-          Substitution evidence recorded.
-        </p>
-      ) : null}
-    </>
-  );
-}
-
-export function SubstitutionConsole() {
-  const workspace = trpc.pharmacyDispensing.substitutionWorkspace.useQuery();
-  const referenceId = useId();
-  const [itemId, setItemId] = useState('');
-  const item = workspace.data?.lines.find((entry) => entry.id === itemId);
   return (
     <div className="space-y-6">
       <PageHeader
@@ -103,7 +68,12 @@ export function SubstitutionConsole() {
               <StudioSelect
                 className={fieldClass}
                 value={itemId}
-                onChange={(e) => setItemId(e.target.value)}
+                disabled={mutation.isPending}
+                onChange={(e) => {
+                  if (mutation.isPending) return;
+                  mutation.reset();
+                  setItemId(e.target.value);
+                }}
               >
                 <option value="">
                   {workspace.data.canViewPatients
@@ -137,11 +107,20 @@ export function SubstitutionConsole() {
               Recording substitution evidence needs the pharmacist dispensing permission.
             </WorkspaceState>
           ) : item?.saleId ? (
-            <RecordSubstitution
+            <SubstitutionForm
               key={JSON.stringify([item.id, item.saleId, item.saleLineId, item.prescriptionLineId])}
-              referenceId={referenceId}
-              item={item}
-              saleId={item.saleId}
+              reviewItemId={item.id}
+              labelledBy={referenceId}
+              prescribed={{
+                id: item.line.presentation.id,
+                label: item.line.presentation.presentation,
+              }}
+              choices={item.line.medicine.presentations.map((presentation) => ({
+                id: presentation.id,
+                label: presentation.presentation,
+              }))}
+              pending={mutation.isPending}
+              onSubmit={submit}
             />
           ) : item ? (
             <WorkspaceState title="Bill unavailable">
@@ -153,6 +132,16 @@ export function SubstitutionConsole() {
               saved silently.
             </WorkspaceState>
           )}
+          {mutation.error ? (
+            <p role="alert" className="mt-3 text-sm text-destructive">
+              {mutation.error.message}
+            </p>
+          ) : null}
+          {mutation.isSuccess ? (
+            <p role="status" className="mt-3 text-sm text-success">
+              Substitution evidence recorded.
+            </p>
+          ) : null}
         </SectionCard>
       ) : null}
     </div>
