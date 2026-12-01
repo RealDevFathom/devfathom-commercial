@@ -236,13 +236,13 @@ export function PackPhotoReader(props: PackPhotoReaderProps) {
       const currentShelf = fieldValue(form, `stockLocation:${props.fieldKey}`);
       const entered = fieldValue(form, `printedMrp:${props.fieldKey}`);
       setEnteredMrp(entered);
-      const clearExpiry =
+      const shouldPrefillExpiry =
         result.expiry.kind === 'read' && result.expiry.confidence >= PACK_LABEL_LOW_CONFIDENCE;
       setDraft({
         batch:
           result.batch.confidence >= PACK_LABEL_LOW_CONFIDENCE ? (result.batch.value ?? '') : '',
-        expiryDate: clearExpiry ? result.expiry.candidate.date : '',
-        precision: clearExpiry ? result.expiry.candidate.precision : '',
+        expiryDate: shouldPrefillExpiry ? result.expiry.candidate.date : '',
+        precision: shouldPrefillExpiry ? result.expiry.candidate.precision : '',
         // A price that disagrees with the current one is left for the receiver to choose.
         mrp:
           result.price?.kind === 'read' &&
@@ -626,9 +626,9 @@ export function PackPhotoReader(props: PackPhotoReaderProps) {
                   )}
                 </div>
 
-                {enteredMrp && (
+                {enteredMinor !== null && (
                   <p className="text-sm text-text-body">
-                    MRP entered on this line: Rs {enteredMrp}
+                    MRP entered on this line: Rs {minorToRupees(enteredMinor)}
                   </p>
                 )}
 
