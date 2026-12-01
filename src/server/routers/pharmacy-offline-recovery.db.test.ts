@@ -544,6 +544,14 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
     );
     expect(assigned.rows.map((row) => row.reason)).toEqual(['DRAWER_NOT_OPEN']);
     await expect(
+      supervisor(
+        (api) =>
+          api.matchingUnpaidSales({ branchId: scope.branchId, eventId: assigned.rows[0]!.id }),
+        outsider,
+        'EMPLOYEE'
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
       supervisor((api) => api.refusedReceipts({ branchId: scope.branchId }), outsider, 'EMPLOYEE')
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(
@@ -852,6 +860,13 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
             requiredLooseUnits: 11,
             idempotencyKey: tag('loose-stock'),
             at: new Date(),
+          });
+          const differentBalance = await createSale(db, scope);
+          await addSaleLine(db, scope, {
+            ...command.lines[0]!,
+            quantity: 2 * command.lines[0]!.quantity,
+            saleId: differentBalance.id,
+            idempotencyKey: tag('different-balance-line'),
           });
           const sale = await createSale(db, scope);
           await addSaleLine(db, scope, {
