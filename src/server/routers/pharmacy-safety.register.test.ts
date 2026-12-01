@@ -61,7 +61,7 @@ function fixture(provisional: boolean | undefined, profileExists = true, branchP
     requestMeta: { ip: null },
     audit: { detail: {} },
   } as unknown as TRPCContext;
-  return { db, caller: pharmacySafetyRouter.createCaller(ctx) };
+  return { ctx, db, caller: pharmacySafetyRouter.createCaller(ctx) };
 }
 
 it.each([true, false, undefined])(
@@ -133,4 +133,24 @@ it('refuses an unassigned branch before reading its regulatory status or registe
   });
   expect(db.pharmacyBranch.findFirstOrThrow).not.toHaveBeenCalled();
   expect(db.pharmacyControlledRegisterEntry.findMany).not.toHaveBeenCalled();
+});
+
+it('refuses support acknowledgement before writing an audit or acknowledgement', async () => {
+  const { ctx, db } = fixture(false);
+  const writes = {
+    auditLog: { create: vi.fn() },
+    pharmacyLateSaleAcknowledgement: { create: vi.fn() },
+  };
+  Object.assign(db, {
+    $transaction: (run: (tx: typeof writes) => unknown) => run(writes),
+  });
+  const caller = pharmacySafetyRouter.createCaller({
+    ...ctx,
+    support: { supportSessionId: 'support-1', platformUserId: 'operator-1' },
+  });
+  await expect(
+    caller.acknowledgeLateSale({ branchId: 'branch-1', saleLineId: 'line-1' })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(writes.auditLog.create).not.toHaveBeenCalled();
+  expect(writes.pharmacyLateSaleAcknowledgement.create).not.toHaveBeenCalled();
 });

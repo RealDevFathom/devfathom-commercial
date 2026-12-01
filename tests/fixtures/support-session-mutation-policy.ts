@@ -200,10 +200,15 @@ export const SUPPORT_MAY_NOT_BY_ROUTER: ReadonlyArray<{
     mutations: ['pharmacyPin.resetForMember', 'pharmacyPin.setMine'],
   },
   {
+    reason: 'Support sessions cannot acknowledge late controlled sale entries.',
+    mutations: ['pharmacySafety.acknowledgeLateSale'],
+  },
+  {
     reason:
       'Owner-only control settings (who must approve, how much discount, cash mode, other-branch availability, offline cash selling): each resolver refuses a support session with its own owner-only message.',
     mutations: [
       'pharmacyBranchAssignments.setCashMode',
+      'pharmacyBranchAssignments.setControlledWitness',
       'pharmacyBranchAssignments.setOtherBranchAvailability',
       'pharmacyOffline.setOfflineCashSelling',
       'pharmacyPharmacistCheck.setPolicy',
