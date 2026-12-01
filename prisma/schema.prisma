@@ -3173,6 +3173,33 @@ model PharmacyRecallQuarantineAction {
   @@map("pharmacy_recall_quarantine_actions")
 }
 
+/// DEV-1052: append-only ownership of manual quarantine holds. One signed quantity per
+/// authority at a lot and location: positive when a hold is placed, negative when it is
+/// released or leaves quarantine another way. Recall holds stay in
+/// PharmacyRecallQuarantineAction.
+model PharmacyQuarantineHoldEntry {
+  id              String   @id @default(cuid())
+  organizationId  String   @default(dbgenerated("current_setting('app.current_organization_id', true)"))
+  branchId        String
+  inventoryLotId  String
+  stockLocationId String
+  /// SAFETY or INVENTORY.
+  authority       String
+  /// MANUAL, EXPIRY, CUSTOMER_RETURN, DELIVERY_RETURN, GOODS_IN, LEGACY, UNATTRIBUTED,
+  /// RELEASE or REMOVED.
+  origin          String
+  quantityUnits   Int
+  movementId      String?
+  actorId         String?
+  reason          String?
+  createdAt       DateTime @default(now())
+
+  @@unique([organizationId, id], map: "pharmacy_quarantine_hold_entries_org_id_key")
+  @@unique([organizationId, movementId, authority], map: "pharmacy_quarantine_hold_entries_movement_key")
+  @@index([organizationId, branchId, inventoryLotId, stockLocationId], map: "pharmacy_quarantine_hold_entries_position_idx")
+  @@map("pharmacy_quarantine_hold_entries")
+}
+
 model PharmacyRecallAcknowledgement {
   id             String               @id @default(cuid())
   organizationId String               @default(dbgenerated("current_setting('app.current_organization_id', true)"))
@@ -4809,14 +4836,29 @@ model RecurringExpense {
   currency       Currency        @default(USD)
   category       ExpenseCategory
   interval       String // monthly, yearly, quarterly
+  billingDay     Int             @db.SmallInt
   nextDueDate    DateTime
   vendorName     String?
   active         Boolean         @default(true)
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
 
+  postings       RecurringExpensePosting[]
+
+  @@unique([organizationId, id])
   @@index([organizationId])
   @@map("recurring_expenses")
+}
+
+/// One claim per civil billing date, committed with its ledger transaction.
+model RecurringExpensePosting {
+  organizationId     String   @default(dbgenerated("current_setting('app.current_organization_id', true)"))
+  recurringExpenseId String
+  dueDate            DateTime @db.Date
+  expense            RecurringExpense @relation(fields: [organizationId, recurringExpenseId], references: [organizationId, id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@id([organizationId, recurringExpenseId, dueDate])
+  @@map("recurring_expense_postings")
 }
 
 /// FIN-01 / §8A invariant 15 — the shared double-entry journal. One entry per
@@ -13761,6 +13803,7 @@ model PharmacySupplierDocument {
   id             String   @id @default(cuid())
   organizationId String   @default(dbgenerated("current_setting('app.current_organization_id', true)"))
   branchId       String
+  ownerType      String   @default("PHARMACY_PURCHASE_ORDER")
   submissionId   String
   fileName       String
   mimeType       String

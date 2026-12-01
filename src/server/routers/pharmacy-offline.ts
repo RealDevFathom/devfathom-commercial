@@ -114,6 +114,7 @@ import {
 } from '@/lib/pharmacy/offline-cash-resolution';
 import { authenticateRefundPin } from '@/lib/pharmacy/refund-authorization';
 import { adminProcedure, router } from '../trpc';
+import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 
 const id = z.string().min(1).max(160);
 const branchInput = z.object({ branchId: id }).strict();
@@ -501,8 +502,12 @@ export const pharmacyOfflineRouter = router({
    */
   setOfflineCashSelling: adminProcedure
     .input(branchInput.extend({ enabled: z.boolean() }))
-    .mutation(({ ctx, input }) =>
-      ctx.db.$transaction(async (tx) => {
+    .mutation(({ ctx, input }) => {
+      // DEV-1053: owner only means the owner's own session. A support session acting as the
+      // owner is refused before anything is read or written, as `setCashMode` refuses it.
+      if (ctx.support || ctx.session.user.isSupportSession)
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Only the owner can change this.' });
+      return ctx.db.$transaction(async (tx) => {
         const db = tx as ScopedDb;
         const organizationId = ctx.entitlements.organizationId;
         await managedBranch(db, ctx.session.user, organizationId, input.branchId);
@@ -525,8 +530,8 @@ export const pharmacyOfflineRouter = router({
             });
           throw error;
         }
-      })
-    ),
+      });
+    }),
   /**
    * DEV-957 phase 2 (review B2): a manager records what was done with one offline sale a
    * revoked (or removed) counter kept and never sent. The sale itself stays on that
@@ -635,6 +640,7 @@ export const pharmacyOfflineRouter = router({
       })
     ),
   enroll: adminProcedure
+    .meta(refuseSupportSession)
     .input(branchInput.extend({ name: z.string().trim().min(1).max(100) }))
     .mutation(({ ctx, input }) =>
       ctx.db.$transaction(async (tx) => {
@@ -652,6 +658,7 @@ export const pharmacyOfflineRouter = router({
       })
     ),
   rotate: adminProcedure
+    .meta(refuseSupportSession)
     .input(branchInput.extend({ deviceId: id, sessionToken: z.string().max(4096).optional() }))
     .mutation(({ ctx, input }) =>
       ctx.db.$transaction(async (tx) => {
@@ -706,62 +713,65 @@ export const pharmacyOfflineRouter = router({
         return { deviceId: device.id, secret };
       })
     ),
-  revoke: adminProcedure.input(branchInput.extend({ deviceId: id })).mutation(({ ctx, input }) =>
-    ctx.db.$transaction(async (tx) => {
-      const db = tx as ScopedDb;
-      const scope = {
-        organizationId: ctx.entitlements.organizationId,
-        branchId: input.branchId,
-        actorId: ctx.session.user.id,
-      };
-      await managedBranch(db, ctx.session.user, scope.organizationId, scope.branchId);
-      const now = new Date();
-      const device = await revokePharmacyCounter(db, scope, input.deviceId, now).catch(
-        deviceRefusal
-      );
-      // DEV-957: a revoked counter can never sell what it was earmarked, so its
-      // open quotas go back to the branch in the same transaction. The rows stay
-      // (release is final and audited), so nothing is counted twice.
-      const open = await db.pharmacyDeviceLotQuota.findMany({
-        where: {
-          organizationId: scope.organizationId,
-          branchId: scope.branchId,
-          deviceId: device.id,
-          releasedAt: null,
-        },
-        select: { id: true, quotaUnits: true, consumedUnits: true },
-        orderBy: { id: 'asc' },
-      });
-      for (const quota of open) await releaseDeviceLotQuota(db, scope, quota.id, now);
-      if (open.length) {
-        await db.auditLog.create({
-          data: {
+  revoke: adminProcedure
+    .meta(refuseSupportSession)
+    .input(branchInput.extend({ deviceId: id }))
+    .mutation(({ ctx, input }) =>
+      ctx.db.$transaction(async (tx) => {
+        const db = tx as ScopedDb;
+        const scope = {
+          organizationId: ctx.entitlements.organizationId,
+          branchId: input.branchId,
+          actorId: ctx.session.user.id,
+        };
+        await managedBranch(db, ctx.session.user, scope.organizationId, scope.branchId);
+        const now = new Date();
+        const device = await revokePharmacyCounter(db, scope, input.deviceId, now).catch(
+          deviceRefusal
+        );
+        // DEV-957: a revoked counter can never sell what it was earmarked, so its
+        // open quotas go back to the branch in the same transaction. The rows stay
+        // (release is final and audited), so nothing is counted twice.
+        const open = await db.pharmacyDeviceLotQuota.findMany({
+          where: {
             organizationId: scope.organizationId,
-            actorId: scope.actorId,
-            actorName: ctx.session.user.name ?? null,
-            actorEmail: ctx.session.user.email ?? null,
-            actorRole: ctx.session.user.role ?? null,
-            source: 'TRPC',
-            category: 'PHARMACY',
-            operation: 'UPDATE',
-            action: 'pharmacyOffline.releaseOfflineQuotas',
-            targetType: 'PharmacyRegisteredDevice',
-            targetId: device.id,
-            metadata: {
-              branchId: scope.branchId,
-              deviceId: device.id,
-              quotasReleased: open.length,
-              unitsReleased: open.reduce(
-                (total, quota) => total + quota.quotaUnits - quota.consumedUnits,
-                0
-              ),
-            },
+            branchId: scope.branchId,
+            deviceId: device.id,
+            releasedAt: null,
           },
+          select: { id: true, quotaUnits: true, consumedUnits: true },
+          orderBy: { id: 'asc' },
         });
-      }
-      return { deviceId: device.id, status: device.status, quotasReleased: open.length };
-    })
-  ),
+        for (const quota of open) await releaseDeviceLotQuota(db, scope, quota.id, now);
+        if (open.length) {
+          await db.auditLog.create({
+            data: {
+              organizationId: scope.organizationId,
+              actorId: scope.actorId,
+              actorName: ctx.session.user.name ?? null,
+              actorEmail: ctx.session.user.email ?? null,
+              actorRole: ctx.session.user.role ?? null,
+              source: 'TRPC',
+              category: 'PHARMACY',
+              operation: 'UPDATE',
+              action: 'pharmacyOffline.releaseOfflineQuotas',
+              targetType: 'PharmacyRegisteredDevice',
+              targetId: device.id,
+              metadata: {
+                branchId: scope.branchId,
+                deviceId: device.id,
+                quotasReleased: open.length,
+                unitsReleased: open.reduce(
+                  (total, quota) => total + quota.quotaUnits - quota.consumedUnits,
+                  0
+                ),
+              },
+            },
+          });
+        }
+        return { deviceId: device.id, status: device.status, quotasReleased: open.length };
+      })
+    ),
 });
 
 export type ReceiptNumberGap = {

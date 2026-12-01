@@ -659,10 +659,18 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['manage-stock/run-stock-branches-locations'],
   },
   'pharmacyInventory.releaseQuarantinedPart': {
-    gate: 'inventoryControl -> pharmacy:inventory (assigned branch / admin exception)',
+    gate: 'inventoryControl -> pharmacy:inventory (assigned branch / admin exception); inside the stock transaction each unit is checked against its own hold: a workflow (inventory) hold is released on pharmacy:inventory, a safety hold only if the caller also holds pharmacy:safety; DRAP recall units never',
     lines: [
       'manage-stock/run-stock-branches-locations',
       'manage-stock/workspace-administrator-reach-stock',
+      'controlled-medicines/release-safety-quarantine-their-branches',
+    ],
+  },
+  'pharmacyInventory.releaseSafetyQuarantine': {
+    gate: 'regulatory -> pharmacy:safety (assigned branch / admin exception); inside the stock transaction each unit is checked against its own hold: a safety hold is released on pharmacy:safety, a workflow (inventory) hold only if the caller also holds pharmacy:inventory; DRAP recall units never',
+    lines: [
+      'controlled-medicines/release-safety-quarantine-their-branches',
+      'manage-stock/run-stock-branches-locations',
     ],
   },
   'pharmacyInventory.reserveSupplierClaim': {
@@ -1512,10 +1520,6 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
       'dispense-prescriptions/everything-record-prescriptions',
     ],
   },
-  'pharmacyPrescriptions.fill': {
-    gate: "capabilityProcedure('pharmacy:dispense'); non-controlled lines only; + branch assignment (counterBranchAssignmentDenial) when a dispensing branchId is sent (DEV-962)",
-    lines: ['dispense-prescriptions/record-fills-noncontrolled-prescriptions'],
-  },
   'pharmacyPrescriptions.readPatient': {
     gate: "capabilityProcedure('pharmacy:prescriptions')",
     lines: [
@@ -1884,7 +1888,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyReports.branches': {
-    gate: 'auditedProtectedProcedure + pharmacy-reports module; reports:operational/Manager see more branches, others see their assigned branches',
+    gate: 'auditedProtectedProcedure + pharmacy-reports module; normal report scope or dashboard scope (live owner/admin:access across the tenant, otherwise active admitted branches)',
     none: 'any signed-in member of the licensed workspace (branch picker list)',
   },
   'pharmacyReports.catalog': {
@@ -1899,6 +1903,22 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: [
       'financial-reports/workspace-administrator-use-operational',
       'operational-reports/run-seasonal-calendar-demandspike',
+    ],
+  },
+  'pharmacyReports.ownerWatch': {
+    gate: 'branchReports + dashboard branch scope; licensed operational queues require their actions, customer balances require reports:financial, supplier balances also require finance:read, historical register work also requires live ownership',
+    lines: [
+      'operational-reports/open-reports-centre-replenishment',
+      'financial-reports/see-sales-margin-cash',
+      'run-branches/read-reports-centre-replenishment',
+    ],
+  },
+  'pharmacyReports.ownerTrading': {
+    gate: 'branchReports + active assigned branches (all active tenant branches for a live owner or admin:access holder); amounts require reports:financial',
+    lines: [
+      'operational-reports/open-reports-centre-replenishment',
+      'financial-reports/see-sales-margin-cash',
+      'run-branches/read-reports-centre-replenishment',
     ],
   },
   'pharmacyReports.commandCentre': {
@@ -2719,8 +2739,11 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['run-branches/see-demand-lostsales-restockrecovery'],
   },
   'pharmacySales.upsellSuggestions': {
-    gate: 'assignedBranchScope only; no capability checked',
-    none: 'any signed-in member assigned to the branch (or a workspace administrator); no permission action is checked',
+    gate: 'assignedBranchScope then requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt (DEV-1056)',
+    lines: [
+      'take-payment/open-hold-resume-void',
+      'dispense-prescriptions/use-counter-without-counter',
+    ],
   },
   'pharmacySop.access': {
     gate: 'protectedProcedure; returns canManage/canComplete/canVerify flags',
@@ -2934,10 +2957,6 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
   'pharmacySupplierLinks.submit': {
     gate: 'publicProcedure (supplier link token)',
     none: 'public supplier response link: the supplier submits with the link token, no staff permission involved',
-  },
-  'pharmacySupplierLinks.uploadDocument': {
-    gate: 'publicProcedure (supplier link token)',
-    none: 'public supplier response link: the supplier uploads with the link token, no staff permission involved',
   },
   'pharmacySupplierPriceLists.decide': {
     gate: 'meta PRICE_LIST_APPROVAL -> admin:access; importer cannot approve own list unless solo owner with approval code',
