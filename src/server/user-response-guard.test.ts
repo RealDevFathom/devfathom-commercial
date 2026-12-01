@@ -290,6 +290,7 @@ const REVIEWED_ROW_READS: Record<string, Record<string, number>> = {
     RestaurantOperatorCredential: 1,
     User: 1,
   },
+  'src/lib/pharmacy/controlled-sale-approval.ts': { RestaurantOperatorCredential: 1 },
   'src/lib/pharmacy/counter-line-approval.ts': { RestaurantOperatorCredential: 2, User: 3 },
   'src/lib/pharmacy/customer-ordering.ts': { User: 1 },
   'src/lib/pharmacy/goods-receipt.ts': { RestaurantOperatorCredential: 1 },
@@ -330,7 +331,6 @@ const REVIEWED_ROW_READS: Record<string, Record<string, number>> = {
   'src/server/routers/pharmacy-offline.ts': { PharmacyRegisteredDevice: 1 },
   'src/server/routers/pharmacy-reports.ts': { RestaurantOperatorCredential: 1 },
   'src/server/routers/pharmacy-safety.ts': { RestaurantOperatorCredential: 1 },
-  'src/server/routers/pharmacy-sales.ts': { RestaurantOperatorCredential: 1 },
   'src/server/routers/restaurant-cameras.ts': { RestaurantCameraGateway: 4 },
   'src/server/routers/restaurant-devices.ts': { RestaurantRegisteredDevice: 3 },
 };
@@ -347,6 +347,7 @@ const REVIEWED_RELATION_READS: Record<string, Record<string, number>> = {
   'src/lib/cameras/evidence.ts': { 'Camera.gateway': 1 },
   'src/lib/pharmacy/controlled-register.ts': { 'RestaurantStaffProfile.user': 1 },
   'src/lib/pharmacy/controlled-restoration-authorization.ts': { 'RestaurantStaffProfile.user': 1 },
+  'src/lib/pharmacy/controlled-sale-approval.ts': { 'RestaurantStaffProfile.user': 1 },
   'src/lib/pharmacy/counter-line-approval.ts': { 'RestaurantStaffProfile.user': 3 },
   'src/lib/pharmacy/goods-receipt.ts': { 'RestaurantStaffProfile.user': 1 },
   'src/lib/pharmacy/refill-subscriptions.ts': { 'RestaurantStaffProfile.user': 1 },
@@ -354,7 +355,6 @@ const REVIEWED_RELATION_READS: Record<string, Record<string, number>> = {
   'src/lib/platform/commands.ts': { 'Organization.users': 1 },
   'src/server/routers/pharmacy-cameras.ts': { 'Camera.gateway': 1 },
   'src/server/routers/pharmacy-safety.ts': { 'RestaurantStaffProfile.user': 1 },
-  'src/server/routers/pharmacy-sales.ts': { 'RestaurantStaffProfile.user': 1 },
 };
 
 function tally(findings: (Finding & { path: string })[]) {
