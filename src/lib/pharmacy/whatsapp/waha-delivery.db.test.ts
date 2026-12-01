@@ -887,7 +887,7 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
     const now = new Date('2026-11-30T09:00:00Z');
     const ready = new Date(+now + 60000);
     expect((await queue.claim('REFILL_REMINDER', now)).result).toBe('SENT');
-    const reminders = [];
+    const reminders: string[] = [];
     for (let n = 0; n < 100; n++) {
       const { id, result } = await queue.claim('REFILL_REMINDER', now);
       expect(result).toBe('DEFERRED');
