@@ -4783,11 +4783,14 @@ model Payment {
   note           String?
   paidAt         DateTime @default(now())
   createdAt      DateTime @default(now())
+  // A retried addPayment with the same key returns this row instead of recording twice.
+  idempotencyKey String?
 
   invoice     Invoice      @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   // DEV-166: the INCOME ledger entry this payment posted, so revenue reports see it.
   transaction Transaction?
 
+  @@unique([organizationId, idempotencyKey])
   @@index([invoiceId])
   @@index([organizationId])
   @@map("payments")
