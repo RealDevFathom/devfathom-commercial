@@ -74,9 +74,13 @@ export async function handlePreparedUpload(request: Request, readUploadForm: Rea
     if (options.step === 'stock') actions.push('pharmacy:inventory');
     await assertCapabilities(
       ctx,
-      confirmed ? 'pharmacyOwnerImport.commit' : 'pharmacyOwnerImport.preview',
+      new URL(request.url).pathname === '/api/upload'
+        ? '/api/upload?purpose=pharmacy-abuzar'
+        : '/api/pharmacy/abuzar-import',
       confirmed ? 'mutation' : 'query',
-      actions
+      actions,
+      undefined,
+      'REST'
     );
     let data: Awaited<ReturnType<typeof parsePreparedExport>>;
     try {

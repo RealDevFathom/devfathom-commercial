@@ -471,7 +471,8 @@ export async function assertCapabilities(
   path: string,
   type: 'query' | 'mutation' | 'subscription',
   actions: readonly Action[],
-  refusalMessage?: string
+  refusalMessage?: string,
+  source: 'TRPC' | 'REST' = 'TRPC'
 ): Promise<Session> {
   const session = ctx.session;
   if (!session?.user) {
@@ -495,7 +496,7 @@ export async function assertCapabilities(
   for (const action of actions) {
     const allowed = await can(subject, action, undefined, {
       db: ctx.db as Prisma.TransactionClient,
-      source: 'TRPC',
+      source,
       ip: ctx.requestMeta.ip,
     });
     if (!allowed) throw capabilityRefusal(action, refusalMessage);
