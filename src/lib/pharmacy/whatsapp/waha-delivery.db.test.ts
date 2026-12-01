@@ -9,6 +9,7 @@ import { decryptSecret } from '@/lib/secret-crypto';
 import { claimMessageLog, sendClaimedMessage, type MessageLogEntry } from './message-log';
 import { drainWahaDeferred } from './waha-deferred';
 import * as eligibility from './waha-deferred-eligibility';
+import { mintHostedReceiptToken } from '../hosted-receipt';
 import { guardedWahaSend } from './waha-policy';
 import { prepareWahaSession, readWahaSession } from './waha-session';
 import { wahaMessageId } from './waha-client';
@@ -322,9 +323,39 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
     });
   }
 
+  async function catalogFixture(
+    db: import('@/lib/tenancy/scoped-db').ScopedDb,
+    organizationId: string
+  ) {
+    const medicine = await db.medicine.create({
+      data: {
+        organizationId: organizationId,
+        productName: `Synthetic medicine ${randomUUID()}`,
+        productFamily: 'PHARMACEUTICAL',
+        saleable: true,
+        otc: true,
+        presentations: {
+          create: { organizationId: organizationId, presentation: 'Tablet', dosageForm: 'TABLET' },
+        },
+      },
+      include: { presentations: true },
+    });
+    const pack = await db.packLevel.create({
+      data: {
+        organizationId: organizationId,
+        presentationId: medicine.presentations[0]!.id,
+        versionGroupId: `UNIT-${randomUUID()}`,
+        version: 1,
+        effectiveFrom: new Date('2026-01-01T00:00:00.000Z'),
+        level: 'UNIT',
+        unitsPerParent: 1,
+      },
+    });
+    return { medicine, pack };
+  }
   async function holdFixture(
     queue: Awaited<ReturnType<typeof timedQueue>>,
-    kind: MessageLogEntry['kind'],
+    kind: 'KHATA_REMINDER' | 'REFILL_REMINDER' | 'RECEIPT_LINK' | 'BACK_IN_STOCK',
     key: string,
     queuedAt: Date,
     body = 'Synthetic reminder'
@@ -340,7 +371,12 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
     await withTenantDb(queue.org, (db) =>
       db.pharmacyMessageLog.update({ where: { id }, data: { createdAt: queuedAt } })
     );
-    const purpose = kind === 'KHATA_REMINDER' ? 'khataReminder' : 'backInStock';
+    const purpose = {
+      KHATA_REMINDER: 'khataReminder',
+      REFILL_REMINDER: 'refillReminder',
+      RECEIPT_LINK: 'receiptLink',
+      BACK_IN_STOCK: 'backInStock',
+    }[kind];
     expect(
       await sendClaimedMessage(entry, id, () =>
         guardedWahaSend(queue.org, phone, purpose, { text: body }, queuedAt)
@@ -421,70 +457,263 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
     }
   );
 
-  it('cancels a held restock notification when its interest was withdrawn', async () => {
-    const queue = await timedQueue();
-    const now = new Date('2026-11-30T08:30:00Z');
-    const { interest, notice } = await withFixtureBranch(queue.org, async (db, branchId) => {
-      const customer = await db.pharmacyCustomer.findUniqueOrThrow({
-        where: { id: queue.customer },
+  it.each([true, false])(
+    'rechecks a held restock notification with withdrawn interest %s',
+    async (withdrawn) => {
+      const queue = await timedQueue();
+      const now = new Date('2026-11-30T08:30:00Z');
+      const { interest, notice } = await withFixtureBranch(queue.org, async (db, branchId) => {
+        const customer = await db.pharmacyCustomer.findUniqueOrThrow({
+          where: { id: queue.customer },
+        });
+        const consent = await db.patientConsent.findFirstOrThrow({
+          where: { patientId: customer.patientId },
+        });
+        const { medicine, pack } = await catalogFixture(db, queue.org);
+        const location = await db.pharmacyStockLocation.create({
+          data: {
+            organizationId: queue.org,
+            branchId,
+            code: `MAIN-${randomUUID()}`,
+            name: 'Main',
+            kind: 'STORE',
+          },
+        });
+        const expiresAt = new Date('2028-01-01');
+        const batch = await db.pharmacyManufacturingBatch.create({
+          data: {
+            organizationId: queue.org,
+            medicineId: medicine.id,
+            batchNumber: `B-${randomUUID()}`,
+            expiresAt,
+            expiryPrecision: 'DAY',
+          },
+        });
+        const lot = await db.pharmacyInventoryLot.create({
+          data: {
+            organizationId: queue.org,
+            branchId,
+            manufacturingBatchId: batch.id,
+            packLevelId: pack.id,
+            unitsPerPack: 1,
+            supplierName: 'Supplier',
+            supplierInvoiceRef: `INV-${randomUUID()}`,
+            unitCostMinor: 10,
+            printedMrpMinor: 100,
+            receivedExpiresAt: expiresAt,
+            receivedExpiryPrecision: 'DAY',
+            receivedAt: new Date('2025-12-01T00:00:00.000Z'),
+          },
+        });
+        await db.pharmacyStockMovement.create({
+          data: {
+            organizationId: queue.org,
+            branchId,
+            inventoryLotId: lot.id,
+            stockLocationId: location.id,
+            kind: 'RECEIPT',
+            disposition: 'AVAILABLE',
+            quantityUnits: 12,
+            sealedPackDelta: 12,
+            looseUnitDelta: 0,
+            actorId: 'fixture',
+            idempotencyKey: `receipt-${randomUUID()}`,
+            occurredAt: new Date('2025-12-01T00:00:00.000Z'),
+          },
+        });
+        const demand = await db.unfulfilledDemandEvent.create({
+          data: {
+            organizationId: queue.org,
+            branchId,
+            requestedText: 'Synthetic item',
+            saleUnit: 'UNIT',
+            quantity: 1,
+            reason: 'STOCKOUT',
+            inventoryRuleSnapshot: {},
+            capturedByUserId: 'fixture',
+          },
+        });
+        const interest = await db.pharmacyRestockInterest.create({
+          data: {
+            organizationId: queue.org,
+            branchId,
+            demandEventId: demand.id,
+            patientId: customer.patientId,
+            quantityUnits: 1,
+            status: 'NOTIFIED',
+            channel: 'WHATSAPP',
+            createdByUserId: 'fixture',
+            createdAt: now,
+          },
+        });
+        const notice = await db.pharmacyRestockNotification.create({
+          data: {
+            organizationId: queue.org,
+            branchId,
+            interestId: interest.id,
+            channel: 'WHATSAPP',
+            destination: 'synthetic',
+            consentId: consent.id,
+            inventoryLotId: lot.id,
+            idempotencyKey: randomUUID(),
+          },
+        });
+        return { interest, notice };
       });
-      const consent = await db.patientConsent.findFirstOrThrow({
-        where: { patientId: customer.patientId },
+      const held = await holdFixture(queue, 'BACK_IN_STOCK', 'back-in-stock:' + notice.id, now);
+      if (withdrawn)
+        await withFixtureBranch(queue.org, (db) =>
+          db.pharmacyRestockInterest.update({
+            where: { id: interest.id },
+            data: { status: 'OPTED_OUT' },
+          })
+        );
+      const before = attempts;
+      await drainWahaDeferred(queue.org, ['BACK_IN_STOCK'], 1, new Date('2026-11-30T09:00:00Z'));
+      if (!withdrawn) {
+        expect(attempts).toBe(before + 1);
+        expect((await queue.log(held)).status).toBe('SENT');
+        return;
+      }
+      expect(attempts).toBe(before);
+      expect(await queue.log(held)).toMatchObject({
+        status: 'CANCELLED_STALE',
+        error: 'WAHA_RESTOCK_NOT_OPEN',
       });
-      const demand = await db.unfulfilledDemandEvent.create({
+    }
+  );
+
+  async function receiptFixture(queue: Awaited<ReturnType<typeof timedQueue>>, now: Date) {
+    const { token, tokenHash } = mintHostedReceiptToken();
+    const receipt = await withFixtureBranch(queue.org, async (db, branchId) => {
+      const sale = await db.pharmacySale.create({
         data: {
           organizationId: queue.org,
           branchId,
-          requestedText: 'Synthetic item',
-          saleUnit: 'UNIT',
-          quantity: 1,
-          reason: 'STOCKOUT',
-          inventoryRuleSnapshot: {},
-          capturedByUserId: 'fixture',
-        },
-      });
-      const interest = await db.pharmacyRestockInterest.create({
-        data: {
-          organizationId: queue.org,
-          branchId,
-          demandEventId: demand.id,
-          patientId: customer.patientId,
-          quantityUnits: 1,
-          status: 'NOTIFIED',
-          channel: 'WHATSAPP',
+          customerId: queue.customer,
+          status: 'COMPLETED',
           createdByUserId: 'fixture',
-          createdAt: now,
+          completedAt: now,
+          receiptNumber: 42,
         },
       });
-      const notice = await db.pharmacyRestockNotification.create({
+      return db.pharmacyHostedReceipt.create({
         data: {
           organizationId: queue.org,
           branchId,
-          interestId: interest.id,
-          channel: 'WHATSAPP',
-          destination: 'synthetic',
-          consentId: consent.id,
-          inventoryLotId: 'synthetic',
-          idempotencyKey: randomUUID(),
+          customerId: queue.customer,
+          saleId: sale.id,
+          tokenHash,
+          expiresAt: new Date(+now + 86400000),
+          rxProtected: false,
+          createdByUserId: 'fixture',
         },
       });
-      return { interest, notice };
     });
-    const held = await holdFixture(queue, 'BACK_IN_STOCK', 'back-in-stock:' + notice.id, now);
-    await withFixtureBranch(queue.org, (db) =>
-      db.pharmacyRestockInterest.update({
-        where: { id: interest.id },
-        data: { status: 'OPTED_OUT' },
-      })
+    const body = 'Your receipt: https://fixture.invalid/receipt/' + token;
+    const held = await holdFixture(
+      queue,
+      'RECEIPT_LINK',
+      'receipt-link:' + receipt.saleId + ':2026-11-30',
+      now,
+      body
     );
+    return { held, receipt, body };
+  }
+
+  it.each([true, false])('rechecks a held receipt with revoked link %s', async (revoked) => {
+    const queue = await timedQueue();
+    const now = new Date('2026-11-30T09:00:00Z');
+    expect((await queue.claim('REFILL_REMINDER', now)).result).toBe('SENT');
+    const { held, receipt } = await receiptFixture(queue, now);
+    if (revoked)
+      await withFixtureBranch(queue.org, (db) =>
+        db.pharmacyHostedReceipt.update({ where: { id: receipt.id }, data: { revokedAt: now } })
+      );
     const before = attempts;
-    await drainWahaDeferred(queue.org, ['BACK_IN_STOCK'], 1, new Date('2026-11-30T09:00:00Z'));
-    expect(attempts).toBe(before);
-    expect(await queue.log(held)).toMatchObject({
-      status: 'CANCELLED_STALE',
-      error: 'WAHA_RESTOCK_NOT_OPEN',
-    });
+    await drainWahaDeferred(queue.org, ['RECEIPT_LINK'], 1, new Date(+now + 60000));
+    expect(attempts - before).toBe(revoked ? 0 : 1);
+    expect(await queue.log(held)).toMatchObject(
+      revoked
+        ? { status: 'CANCELLED_STALE', error: 'WAHA_RECEIPT_NO_LONGER_VALID' }
+        : { status: 'SENT' }
+    );
   });
+
+  it.each([true, false])(
+    'rechecks a held refill with cancelled subscription %s',
+    async (cancelled) => {
+      const queue = await timedQueue();
+      const now = new Date('2026-11-30T08:30:00Z');
+      const dueAt = new Date('2026-12-01T12:00:00Z');
+      const { cycle, subscription } = await withFixtureBranch(queue.org, async (db, branchId) => {
+        const { medicine, pack } = await catalogFixture(db, queue.org);
+        await db.organizationDepartment.create({
+          data: { organizationId: queue.org, key: 'Pharmacy', name: 'Pharmacy' },
+        });
+        const actor = await db.user.create({
+          data: {
+            organizationId: queue.org,
+            email: queue.org + '@example.invalid',
+            name: 'Fixture',
+            title: 'Fixture',
+            department: 'Pharmacy',
+          },
+        });
+        const subscription = await db.pharmacyRefillSubscription.create({
+          data: {
+            organizationId: queue.org,
+            branchId,
+            customerId: queue.customer,
+            medicineId: medicine.id,
+            presentationId: medicine.presentations[0]!.id,
+            packLevelId: pack.id,
+            packsPerCycle: 1,
+            cycleDays: 30,
+            reminderLeadDays: 3,
+            fulfillment: 'COLLECT',
+            paymentMode: 'PREPAY',
+            nextDueAt: dueAt,
+            createdByUserId: actor.id,
+          },
+        });
+        const cycle = await db.pharmacyRefillSubscriptionCycle.create({
+          data: {
+            organizationId: queue.org,
+            branchId,
+            subscriptionId: subscription.id,
+            dueAt,
+            canonicalUnits: 1,
+            requiresPharmacist: false,
+            status: 'RESERVED',
+            openedByUserId: actor.id,
+          },
+        });
+        return { cycle, subscription };
+      });
+      const held = await holdFixture(
+        queue,
+        'REFILL_REMINDER',
+        'refill-subscription:' + cycle.id,
+        now
+      );
+      if (cancelled)
+        await withFixtureBranch(queue.org, (db) =>
+          db.pharmacyRefillSubscription.update({
+            where: { id: subscription.id },
+            data: { status: 'CANCELLED', cancelledAt: now },
+          })
+        );
+      const before = attempts;
+      await drainWahaDeferred(queue.org, ['REFILL_REMINDER'], 1, new Date('2026-11-30T09:00:00Z'));
+      expect(attempts - before).toBe(cancelled ? 0 : 1);
+      expect(await queue.log(held)).toMatchObject(
+        cancelled
+          ? { status: 'CANCELLED_STALE', error: 'WAHA_REFILL_NO_LONGER_DUE' }
+          : { status: 'SENT' }
+      );
+    }
+  );
 
   it('reports an opted-out deferred customer as ignored and never held', async () => {
     const queue = await timedQueue();
