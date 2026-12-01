@@ -13,6 +13,7 @@ function makeDb() {
   return {
     $queryRaw: vi.fn().mockResolvedValue([]),
     $executeRaw: vi.fn().mockResolvedValue(1),
+    pharmacyDrapIngest: { findFirst: vi.fn().mockResolvedValue(null) },
     pharmacyBranch: { findFirst: vi.fn().mockResolvedValue({ id: scope.branchId }) },
     pharmacyStockLocation: { findFirst: vi.fn().mockResolvedValue({ id: 'location', coldChain: false }) },
     pharmacyOpeningSession: { findFirst: vi.fn().mockResolvedValue(null), create: vi.fn() },

@@ -35,6 +35,8 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { expiryInstant, normalizeExpiryBoundary } from '../stock-ledger';
 import type { LedgerScope } from '../stock-ledger';
+import { holdReceivedDrapUnits, recallForIncomingBatch } from '../drap-recall-stock';
+import { lockReceiptRecallScope } from '../drap-recall-lock';
 import { postOpeningLedgerEntry } from '../finance-postings';
 
 export class PharmacyOpeningError extends Error {
@@ -337,6 +339,16 @@ export async function postOpeningSession(
     orderBy: { id: 'asc' },
   });
 
+  const batchIds = lines.flatMap((line) =>
+    line.manufacturingBatchId ? [line.manufacturingBatchId] : []
+  );
+  const batches = await db.pharmacyManufacturingBatch.findMany({
+    where: { organizationId: scope.organizationId, id: { in: batchIds } },
+    select: { id: true, medicineId: true },
+  });
+  for (const medicineId of [...new Set(batches.map((batch) => batch.medicineId))].sort())
+    await lockReceiptRecallScope(db, scope.organizationId, medicineId);
+  const recallHolds: { sourceRef: string; units: number; reference: string }[] = [];
   let totalUnits = 0;
   let totalValueMinor = BigInt(0);
   let postedLineCount = 0;
@@ -358,7 +370,7 @@ export async function postOpeningSession(
         id: line.manufacturingBatchId as string,
         organizationId: scope.organizationId,
       },
-      select: { expiresAt: true },
+      select: { id: true, medicineId: true, state: true, expiresAt: true },
     });
     if (!batch) throw new PharmacyOpeningError('NOT_FOUND');
     // A line that states an expiry must agree with its batch. A line with no
@@ -377,6 +389,7 @@ export async function postOpeningSession(
     const sealedPacks = Math.floor(countedUnits / unitsPerPack);
     const looseUnits = countedUnits - sealedPacks * unitsPerPack;
 
+    const ingest = await recallForIncomingBatch(db, scope.organizationId, batch);
     const lot = await db.pharmacyInventoryLot.create({
       data: {
         organizationId: scope.organizationId,
@@ -419,6 +432,14 @@ export async function postOpeningSession(
           occurredAt: session.openingAt,
         },
       });
+      if (ingest?.recallNotice) {
+        await holdReceivedDrapUnits(db, scope, ingest.id, ingest.recallNotice, movement);
+        recallHolds.push({
+          sourceRef: line.sourceRef!,
+          units: countedUnits,
+          reference: ingest.recallNotice.reference,
+        });
+      }
       movementId = movement.id;
     }
 
@@ -458,7 +479,7 @@ export async function postOpeningSession(
     },
   });
 
-  return { total, postedLineCount };
+  return { total, postedLineCount, recallHolds };
 }
 
 export type OpeningLedgerAccount = 'ACCOUNTS_PAYABLE' | 'ACCOUNTS_RECEIVABLE' | 'CASH' | 'BANK';

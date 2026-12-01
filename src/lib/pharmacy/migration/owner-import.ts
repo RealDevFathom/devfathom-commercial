@@ -6,6 +6,8 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import type { LedgerScope } from '../stock-ledger';
 import { expiryInstant, normalizeExpiryBoundary } from '../stock-ledger';
 import { postOpeningStockEntry } from '../finance-postings';
+import { openReceiptRecall } from '../drap-recall-stock';
+import { lockReceiptRecallScope } from '../drap-recall-lock';
 import { lockStockRowsFrom } from '../stock-lock-order';
 import { isEffective, type PackLevelNode } from '../pack-conversion';
 import { draftLine, explainVariance, postOpeningSession } from './opening-stock';
@@ -45,6 +47,22 @@ function conversion(levels: PackLevelNode[], packId: string, at: Date): number |
   return units;
 }
 
+/** The opening line and recall action prove which two adjustments were part
+ * of the import itself. Later stock operations still end the opening window. */
+function openingRecallRows(scope: LedgerScope) {
+  return Prisma.sql`
+    FROM pharmacy_opening_stock_lines l
+    JOIN pharmacy_recall_quarantine_actions a
+      ON a."organizationId" = l."organizationId" AND a."branchId" = l."branchId"
+      AND a."inventoryLotId" = l."postedLotId"
+    JOIN pharmacy_stock_movements held
+      ON held."organizationId" = a."organizationId" AND held.id = a."heldMovementId"
+      AND starts_with(held."idempotencyKey", 'drap-opening:')
+    JOIN pharmacy_recall_notices n ON n."organizationId" = a."organizationId" AND n.id = a."recallNoticeId"
+    WHERE l."organizationId" = ${scope.organizationId} AND l."branchId" = ${scope.branchId}
+    `;
+}
+
 export async function previewOwnerImport(db: ScopedDb, scope: LedgerScope, input: OwnerImportInput, lockReferences = false) {
   const bytes = Buffer.from(input.content, 'base64');
   const identity = openingImportIdentity(scope.organizationId, scope.branchId, bytes);
@@ -64,9 +82,15 @@ export async function previewOwnerImport(db: ScopedDb, scope: LedgerScope, input
   });
   const existingMovements = await db.pharmacyStockMovement.count({ where: { organizationId: scope.organizationId, branchId: scope.branchId } });
   const operatingMovements = await db.pharmacyStockMovement.count({ where: { organizationId: scope.organizationId, branchId: scope.branchId, kind: { not: 'OPENING' } } });
+  let openingAdjustments = 0;
+  if (!prior && operatingMovements > 0) {
+    const [row] = await db.$queryRaw<Array<{ adjustments: number }>>(Prisma.sql`
+      SELECT 2 * count(DISTINCT a.id)::int AS adjustments ${openingRecallRows(scope)}`);
+    openingAdjustments = row?.adjustments ?? 0;
+  }
   const blockers: string[] = [];
   if (prior) blockers.push('This file has already been committed for this branch.');
-  else if (operatingMovements > 0) blockers.push('Opening imports must finish before sales, receiving, or other stock operations begin. Use inventory receiving or counts for an operating branch.');
+  else if (operatingMovements > openingAdjustments) blockers.push('Opening imports must finish before sales, receiving, or other stock operations begin. Use inventory receiving or counts for an operating branch.');
   const now = new Date();
   const seenRefs = new Set<string>();
   const seenLots = new Set<string>();
@@ -152,7 +176,9 @@ export async function previewOwnerImport(db: ScopedDb, scope: LedgerScope, input
       batch = await findBatch(medicineId);
     }
     // A row without an expiry may join a batch whose expiry is already known.
-    if (batch && (batch.state !== 'ACTIVE' || (expiresAt !== null && (batch.expiresAt === null ||
+    const coveredByRecall = batch?.state === 'RECALLED' && medicineId &&
+      (await openReceiptRecall(db, scope.organizationId, medicineId))?.recallNotice;
+    if (batch && ((batch.state !== 'ACTIVE' && !coveredByRecall) || (expiresAt !== null && (batch.expiresAt === null ||
         batch.expiryPrecision !== expiryPrecision ||
         normalizeExpiryBoundary(batch.expiresAt).getTime() !== normalizeExpiryBoundary(expiresAt).getTime())))) errors.push('Existing batch is blocked or its expiry conflicts with this row.');
     const existingLots = batch && pack ? await db.pharmacyInventoryLot.findMany({
@@ -199,12 +225,12 @@ export async function commitOwnerImport(
   const existing = await db.pharmacyOpeningTotal.findFirst({
     where: { organizationId: scope.organizationId, branchId: scope.branchId, sessionId: identity.sessionId },
   });
-  if (existing) return { sessionId: identity.sessionId, sourceHash: identity.sourceHash, totalUnits: existing.totalUnits, totalValueMinor: existing.totalValueMinor.toString(), replayed: true };
-  // FK row locks serialize this initial opening against ordinary receiving as
-  // well as other imports. Lock existing lots/locations too: an unreceived lot
-  // can acquire its first movement without creating another branch reference.
-  await db.$queryRaw`SELECT id FROM pharmacy_branches WHERE "organizationId" = ${scope.organizationId} AND id = ${scope.branchId} FOR UPDATE`;
-  await db.$queryRaw`SELECT id FROM pharmacy_stock_locations WHERE "organizationId" = ${scope.organizationId} AND "branchId" = ${scope.branchId} ORDER BY id FOR UPDATE`;
+  if (existing) {
+    const recallHolds = await db.$queryRaw<Array<{ sourceRef: string; units: number; reference: string }>>(Prisma.sql`
+      SELECT l."sourceRef", a."quantityUnits" AS units, n.reference ${openingRecallRows(scope)}
+      AND l."sessionId" = ${identity.sessionId} ORDER BY l.id`);
+    return { sessionId: identity.sessionId, sourceHash: identity.sourceHash, totalUnits: existing.totalUnits, totalValueMinor: existing.totalValueMinor.toString(), replayed: true, recallHolds };
+  }
   // DEV-825: stock rows in the global order (stock-lock-order.ts). A lock-free
   // dry run names the batches and medicines the rows resolve to, so they are
   // locked before the lots; the locked preview below re-enters those locks.
@@ -213,6 +239,12 @@ export async function commitOwnerImport(
     [...new Set(draft.lines.map(pick).filter((id): id is string => Boolean(id)))];
   const draftBatchIds = draftIds((line) => line.manufacturingBatchId);
   const draftMedicineIds = draftIds((line) => line.medicineId);
+  for (const medicineId of draftMedicineIds.sort()) await lockReceiptRecallScope(db, scope.organizationId, medicineId);
+  // FK row locks serialize this initial opening against ordinary receiving as
+  // well as other imports. Lock existing lots/locations too: an unreceived lot
+  // can acquire its first movement without creating another branch reference.
+  await db.$queryRaw`SELECT id FROM pharmacy_branches WHERE "organizationId" = ${scope.organizationId} AND id = ${scope.branchId} FOR UPDATE`;
+  await db.$queryRaw`SELECT id FROM pharmacy_stock_locations WHERE "organizationId" = ${scope.organizationId} AND "branchId" = ${scope.branchId} ORDER BY id FOR UPDATE`;
   if (draftBatchIds.length) await lockStockRowsFrom(db, scope.organizationId, Prisma.sql`SELECT unnest(${draftBatchIds}::text[]) AS "batchId"`, { batch: 'share' });
   if (draftMedicineIds.length) await lockStockRowsFrom(db, scope.organizationId, Prisma.sql`SELECT unnest(${draftMedicineIds}::text[]) AS "medicineId"`, { medicine: 'share' });
   // FOR UPDATE, not NO KEY UPDATE: it must block a first movement into an existing lot.
@@ -256,9 +288,9 @@ export async function commitOwnerImport(
     });
     if (line.varianceNote) await explainVariance(db, scope, { lineId: drafted.line.id, note: line.varianceNote });
   }
-  const { total } = await postOpeningSession(db, scope, {
+  const { total, recallHolds } = await postOpeningSession(db, scope, {
     sessionId: preview.sessionId, idempotencyKeyPrefix: preview.sessionId,
   });
   if (total.totalValueMinor > BigInt(0)) await postOpeningStockEntry(db, scope, { sessionId: preview.sessionId, at: openingAt });
-  return { sessionId: preview.sessionId, sourceHash: identity.sourceHash, totalUnits: total.totalUnits, totalValueMinor: total.totalValueMinor.toString(), replayed: false };
+  return { sessionId: preview.sessionId, sourceHash: identity.sourceHash, totalUnits: total.totalUnits, totalValueMinor: total.totalValueMinor.toString(), replayed: false, recallHolds };
 }

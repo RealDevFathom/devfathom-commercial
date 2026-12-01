@@ -19,7 +19,7 @@
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
-import { openReceiptRecall, holdReceivedDrapUnits } from './drap-recall-stock';
+import { recallForIncomingBatch, holdReceivedDrapUnits } from './drap-recall-stock';
 import { lockReceiptRecallScope } from './drap-recall-lock';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
 import { counterSetAsidesInForce } from './offline-cash-selling';
@@ -383,17 +383,9 @@ export async function receiveLot(db: ScopedDb, scope: LedgerScope, input: Receiv
   const receivedAt = input.receivedAt ?? null;
 
   const ingest = receivedAt
-    ? await openReceiptRecall(db, scope.organizationId, batch.medicineId)
+    ? await recallForIncomingBatch(db, scope.organizationId, batch)
     : null;
   const recall = ingest?.recallNotice;
-  // Older one-batch roots still own the hold on this new lot. Altering their original
-  // batch scope here would also change the status of previously received stock.
-  if (recall && recall.medicineId === batch.medicineId && batch.state !== 'RECALLED') {
-    await db.pharmacyManufacturingBatch.updateMany({
-      where: { organizationId: scope.organizationId, id: batch.id },
-      data: { state: 'RECALLED', stateReason: recall.reason, stateChangedAt: new Date() },
-    });
-  }
   const lot = await db.pharmacyInventoryLot.create({
     data: {
       organizationId: scope.organizationId,

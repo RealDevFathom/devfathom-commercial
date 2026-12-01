@@ -60,12 +60,12 @@ export const pharmacyOwnerImportRouter = router({
   commit: adminProcedure.input(ownerImportInput.extend({ previewHash: z.string().regex(/^[a-f0-9]{64}$/), confirmed: z.literal(true) }).strict())
     .mutation(({ ctx, input }) => readable(async () => {
       const scope = { ...actor(ctx), branchId: input.branchId };
-      const result = await commitOwnerImport(ctx.db, scope, input);
+      const { recallHolds, ...result } = await commitOwnerImport(ctx.db, scope, input);
       annotateAudit(ctx, {
         targetType: 'PharmacyOpeningSession', targetId: result.sessionId,
         description: 'Owner opening-stock import', result,
         metadata: { fileName: input.fileName, branchId: input.branchId, stockLocationId: input.stockLocationId, mapping: input.mapping, previewHash: input.previewHash },
       });
-      return result;
+      return { ...result, recallHolds };
     })),
 });

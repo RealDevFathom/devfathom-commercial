@@ -25,6 +25,24 @@ export async function openReceiptRecall(db: ScopedDb, organizationId: string, me
   });
 }
 
+/** Caller holds the medicine's receipt lock until commit. Historical single-batch
+ * notice roots own the new lot's hold without changing prior stock's batch state. */
+export async function recallForIncomingBatch(
+  db: ScopedDb,
+  organizationId: string,
+  batch: { id: string; medicineId: string; state: string }
+) {
+  const ingest = await openReceiptRecall(db, organizationId, batch.medicineId);
+  const recall = ingest?.recallNotice;
+  if (recall && recall.medicineId === batch.medicineId && batch.state !== 'RECALLED') {
+    await db.pharmacyManufacturingBatch.updateMany({
+      where: { organizationId, id: batch.id },
+      data: { state: 'RECALLED', stateReason: recall.reason, stateChangedAt: new Date() },
+    });
+  }
+  return ingest;
+}
+
 /** The newly posted lot is private to this transaction. Move the exact opening
  * movement so reversal restores its original receiving disposition and packing.
  * Rejected units have their own movement and inventory hold.
@@ -38,7 +56,8 @@ export async function holdReceivedDrapUnits(
 ) {
   const { inventoryLotId, stockLocationId, quantityUnits, sealedPackDelta, looseUnitDelta } =
     receipt;
-  const prefix = `drap:${ingestId}:${inventoryLotId}:${stockLocationId}`;
+  const origin = receipt.kind === 'OPENING' ? 'drap-opening' : 'drap';
+  const prefix = `${origin}:${ingestId}:${inventoryLotId}:${stockLocationId}`;
   const common = {
     ...scope,
     inventoryLotId,

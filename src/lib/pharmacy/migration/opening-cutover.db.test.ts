@@ -272,6 +272,47 @@ describeIfDatabase('Owner opening importer — transactional stock and valuation
     return { fixture, input: { ...input, previewHash: preview.previewHash }, preview, commitOwnerImport, previewOwnerImport };
   }
 
+  it.each(['owner import', 'opening session'])('quarantines a new batch during %s and names the recall', async (path) => {
+    const { fixture, input, commitOwnerImport, previewOwnerImport } = await handover('recalled-' + path);
+    const scope = scopeOf(fixture);
+    const reference = tag('recall');
+    const drap = await import('../drap-monitoring');
+    await inOrg(fixture.organizationId, async db => {
+      const registration = tag('registration');
+      await db.medicine.update({ where: { id: fixture.medicineId }, data: { drapRegistrationNumber: registration } });
+      await manufacturingBatch(db, fixture, 'original');
+      const draft = await drap.ingestDrapNotice(db, scope, 'MANUAL', {
+        kind: 'RECALL', sourceReference: reference, drapRegistrationNumber: registration, reason: 'Synthetic opening test',
+      });
+      await drap.confirmDrapRecall(db, scope, draft.id);
+    });
+    if (path === 'owner import') {
+      for (const replayed of [false, true]) {
+        const receipt = await inOrg(fixture.organizationId, db => commitOwnerImport(db, scope, input));
+        expect(receipt).toMatchObject({ replayed, recallHolds: [{ reference, units: 10, sourceRef: 'OWNER-recalled-owner import' }] });
+      }
+      // The hold's paired adjustments belong to opening, so another handover file can follow.
+      const content = Buffer.from(input.content, 'base64').toString().replace('B-recalled-owner import', 'NEXT');
+      const next = { ...input, content: Buffer.from(content).toString('base64') };
+      expect(await inOrg(fixture.organizationId, db => previewOwnerImport(db, scope, next))).toMatchObject({ canCommit: true });
+    } else {
+      await inOrg(fixture.organizationId, async db => {
+        const session = await deps.opening.createOpeningSession(db, scope, { openingAt: OPENING_AT });
+        const batch = await manufacturingBatch(db, fixture, 'new');
+        const line = completeLine(fixture, batch.id, 'new', 10);
+        await deps.opening.draftLine(db, scope, { sessionId: session.id, ...line });
+        expect(await deps.opening.postOpeningSession(db, scope, { sessionId: session.id, idempotencyKeyPrefix: tag('open') }))
+          .toMatchObject({ recallHolds: [{ reference, units: 10, sourceRef: line.sourceRef }] });
+      });
+    }
+    await inOrg(fixture.organizationId, async db => {
+      const balances = await db.pharmacyStockBalance.findMany({ where: { branchId: fixture.branchId, onHandUnits: { gt: 0 } }, include: { lot: { include: { batch: true } } } });
+      expect(balances).toHaveLength(1);
+      expect(balances[0]).toMatchObject({ disposition: 'QUARANTINE', onHandUnits: 10, sealedPacks: 1, looseUnits: 0, lot: { batch: { state: 'RECALLED' } } });
+      expect(await db.pharmacyRecallQuarantineAction.count({ where: { branchId: fixture.branchId, reversedAt: null } })).toBe(1);
+    });
+  });
+
   it('keeps dry run read-only, posts the physical count and balanced valuation, and recovers a retry', async () => {
     const { fixture, input, preview, commitOwnerImport } = await handover('commit');
     await inOrg(fixture.organizationId, async (db) => {

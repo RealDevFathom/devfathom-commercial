@@ -113,6 +113,8 @@ const SCOPE = { organizationId: 'org_a', branchId: 'branch_a', actorId: 'user_a'
 
 function openingDb(precision: 'DAY' | 'MONTH', stored: string) {
   const db = {
+    $queryRaw: vi.fn().mockResolvedValue([]),
+    pharmacyDrapIngest: { findFirst: vi.fn().mockResolvedValue(null) },
     pharmacyOpeningSession: {
       findFirst: vi.fn().mockResolvedValue({
         id: 'session',
@@ -134,6 +136,7 @@ function openingDb(precision: 'DAY' | 'MONTH', stored: string) {
       update: vi.fn().mockResolvedValue({}),
     },
     pharmacyManufacturingBatch: {
+      findMany: vi.fn().mockResolvedValue([{ id: 'batch_1', medicineId: 'medicine' }]),
       findFirst: vi.fn().mockResolvedValue({ expiresAt: new Date(stored) }),
     },
     pharmacyInventoryLot: { create: vi.fn().mockResolvedValue({ id: 'lot' }) },
@@ -170,7 +173,7 @@ describe('opening stock expiry boundaries', () => {
     });
     expect(models.pharmacyManufacturingBatch.findFirst).toHaveBeenCalledWith({
       where: { id: 'batch_1', organizationId: SCOPE.organizationId },
-      select: { expiresAt: true },
+      select: { id: true, medicineId: true, state: true, expiresAt: true },
     });
   });
 
