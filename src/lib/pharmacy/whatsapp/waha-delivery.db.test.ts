@@ -784,6 +784,38 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
     expect(attempts - before).toBe(1);
   });
 
+  it('drains a ready requested receipt before a hundred queued reminders and holds competing work', async () => {
+    const queue = await timedQueue(250);
+    const now = new Date('2026-11-30T09:00:00Z');
+    const ready = new Date(+now + 60000);
+    expect((await queue.claim('REFILL_REMINDER', now)).result).toBe('SENT');
+    const reminders = [];
+    for (let n = 0; n < 100; n++) {
+      const { id, result } = await queue.claim('REFILL_REMINDER', now);
+      expect(result).toBe('DEFERRED');
+      reminders.push(id);
+    }
+    const { held, body } = await receiptFixture(queue, now);
+    const before = attempts;
+    const competitor = await queue.claim('REFILL_REMINDER', ready);
+    expect(await queue.log(competitor.id)).toMatchObject({
+      status: 'DEFERRED',
+      error: 'WAHA_CUSTOMER_PRIORITY',
+    });
+    expect(attempts).toBe(before);
+    expect(
+      (await drainWahaDeferred(queue.org, ['REFILL_REMINDER', 'RECEIPT_LINK'], 1, ready)).sent
+    ).toBe(1);
+    expect(await queue.log(held)).toMatchObject({ status: 'SENT' });
+    expect(lastText === body).toBe(true);
+    expect(attempts).toBe(before + 1);
+    expect(
+      await withTenantDb(queue.org, (db) =>
+        db.pharmacyMessageLog.count({ where: { id: { in: reminders }, status: 'DEFERRED' } })
+      )
+    ).toBe(100);
+  }, 45000);
+
   it('sends fifty claimed refill reminders in order at one per minute', async () => {
     // These synthetic transport fixtures intentionally have no clinical source documents.
     const live = vi
