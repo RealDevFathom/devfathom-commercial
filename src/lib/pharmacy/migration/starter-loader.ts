@@ -37,11 +37,12 @@ async function existingProducts(
     JOIN pharmacy_migration_batches b ON b."organizationId"=l."organizationId" AND b.id=l."batchId"
     JOIN pharmacy_migration_sources s ON s."organizationId"=b."organizationId" AND s.id=b."sourceId"
     WHERE s.kind='ABUZAR' AND l."medicineId" IS NOT NULL`;
+  const failures = new Map<string, string>();
   const sourceIds = new Map<string, string>();
   for (const { sourceId, medicineId } of sources) {
     const existing = sourceIds.get(sourceId);
     if (existing !== undefined && existing !== medicineId)
-      throw new Error('Ambiguous Abuzar starter identity.');
+      failures.set(sourceId, 'Ambiguous source identity');
     sourceIds.set(sourceId, medicineId);
   }
   const codes = rows.flatMap((r) =>
@@ -76,9 +77,23 @@ async function existingProducts(
     if (source) ids.set(row.sourceId, source);
     else if (aliases?.length) {
       if (aliases.length !== 1 || snapshot?.legacyCounts.get(row.legacyCode!) !== 1)
-        throw new Error('Ambiguous legacy code in starter import. Source identity required.');
-      ids.set(row.sourceId, aliases[0]!);
+        failures.set(row.sourceId, 'Ambiguous legacy code');
+      else ids.set(row.sourceId, aliases[0]!);
     }
+  }
+  const bound = await db.pharmacyStarterIdentity.findMany({
+    where: { organizationId, medicineId: { in: [...ids.values()] } },
+    select: { medicineId: true },
+  });
+  const claimed = new Map<string, string>();
+  const occupied = new Set(bound.map((r) => r.medicineId));
+  for (const [sourceId, medicineId] of ids) {
+    const prior = claimed.get(medicineId);
+    if (prior || occupied.has(medicineId)) {
+      failures.set(sourceId, 'Multiple source identities for one medicine');
+      if (prior) failures.set(prior, 'Multiple source identities for one medicine');
+    }
+    claimed.set(medicineId, sourceId);
   }
   // Serialize the read/compare with approved catalogue edits while touching only matched medicines.
   if (ids.size)
@@ -91,7 +106,7 @@ async function existingProducts(
       aliases: { where: { type: 'GENERIC' } },
     },
   });
-  return { ids, medicines: new Map(existing.map((m) => [m.id, m])) };
+  return { ids, failures, medicines: new Map(existing.map((m) => [m.id, m])) };
 }
 
 /** Called only by the worker, inside a single tenant transaction. The cursor commits with its rows. */
@@ -103,6 +118,19 @@ export async function loadStarterBatch(db: ScopedDb, organizationId: string) {
   if (!run) return 0;
   if (run.catalogueHash && snapshot.hash !== run.catalogueHash)
     throw new Error('Starter catalogue changed during an unfinished import.');
+  await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`pharmacy-staged-medicine-create:${organizationId}`}, 0))`;
+  if (run.processed === 0)
+    await db.auditLog.create({
+      data: {
+        organizationId,
+        actorType: 'SYSTEM',
+        source: 'SYSTEM',
+        category: 'PHARMACY',
+        operation: 'CREATE',
+        action: 'pharmacy.starterCatalogue.started',
+        description: 'Started the starter catalogue import.',
+      },
+    });
   const rows = snapshot.rows.slice(run.processed, run.processed + STARTER_BATCH_SIZE);
   const normalized = await catalogueNormalizer(
     db,
@@ -119,12 +147,15 @@ export async function loadStarterBatch(db: ScopedDb, organizationId: string) {
   let editsKept = 0;
   const now = new Date();
   for (const row of rows) {
+    if (existing.failures.has(row.sourceId)) continue;
     const medicineId = existing.ids.get(row.sourceId) ?? randomUUID();
     identities.push({
       organizationId,
       sourceId: row.sourceId,
       medicineId,
-      narcoticsReview: row.narcoticsClass,
+      narcoticsReview:
+        row.narcoticsClass ||
+        (row.controlled && existing.medicines.get(medicineId)?.controlled === false),
     });
     const local = existing.medicines.get(medicineId);
     if (local) {
@@ -213,6 +244,25 @@ export async function loadStarterBatch(db: ScopedDb, organizationId: string) {
       where: { organizationId, id: { in: controlled }, controlled: false },
       data: { controlled: true },
     });
+  await db.auditLog.createMany({
+    data: controlled.map((medicineId) => ({
+      organizationId,
+      actorType: 'SYSTEM' as const,
+      source: 'SYSTEM' as const,
+      category: 'PHARMACY' as const,
+      operation: 'UPDATE' as const,
+      action: 'pharmacy.starterCatalogue.controlledRaised',
+      description: 'Raised the controlled flag during starter import.',
+      result: { medicineId, previous: false, controlled: true },
+    })),
+  });
+  await db.pharmacyStarterPlacementFailure.createMany({
+    data: [...existing.failures].map(([sourceId, reason]) => ({
+      organizationId,
+      sourceId,
+      reason,
+    })),
+  });
   await db.pharmacyStarterIdentity.createMany({ data: identities });
   await db.pharmacyStarterConflict.createMany({ data: conflicts });
   const processed = run.processed + rows.length;
@@ -224,7 +274,9 @@ export async function loadStarterBatch(db: ScopedDb, organizationId: string) {
       total: snapshot.rows.length,
       processed,
       added: { increment: medicines.length },
-      matched: { increment: rows.length - medicines.length },
+      matched: { increment: identities.length - medicines.length },
+      controlledRaised: { increment: controlled.length },
+      unplaced: { increment: existing.failures.size },
       editsKept: { increment: editsKept },
       progressedAt: now,
       completedAt: complete ? now : null,
@@ -244,6 +296,8 @@ export async function loadStarterBatch(db: ScopedDb, organizationId: string) {
           processed,
           added: result.added,
           matched: result.matched,
+          unplaced: result.unplaced,
+          controlledRaised: result.controlledRaised,
           editsKept: result.editsKept,
           catalogueHash: snapshot.hash,
         },

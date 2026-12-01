@@ -416,6 +416,43 @@ async function earlierMedicines(
   };
 }
 
+/** Resolve trusted native identities first. File row numbers are not catalogue identities. */
+async function starterMatches(
+  tx: ScopedDb,
+  organizationId: string,
+  batchId: string,
+  planned: { row: StagedRowForCreation; plan: StagedMedicinePlan }[],
+  normalized: (value: string) => string
+) {
+  const ids = planned.map(({ row }) => row.sourceKey.replace(/^abuzar-item:/, ''));
+  const codes = planned.flatMap(({ plan }) =>
+    plan.legacyCode ? [normalized(plan.legacyCode)] : []
+  );
+  const matches = await tx.$queryRaw<(EarlierMedicine & { kind: string })[]>`
+ SELECT i."sourceId" AS key,'id' AS kind,i."medicineId",NULL::text AS "packLevelId",m."productName",m.controlled
+ FROM pharmacy_starter_identities i
+ JOIN pharmacy_medicines m ON m."organizationId"=i."organizationId" AND m.id=i."medicineId"
+ WHERE i."organizationId"=${organizationId} AND i."sourceId"=ANY(${ids}::text[])
+ AND EXISTS(SELECT 1 FROM pharmacy_migration_batches b JOIN pharmacy_migration_sources s
+ ON s.id=b."sourceId" AND s."organizationId"=b."organizationId" WHERE b.id=${batchId} AND b."organizationId"=${organizationId} AND s.kind='ABUZAR')
+ UNION ALL
+ SELECT a.value,'code',i."medicineId",NULL::text,m."productName",m.controlled
+ FROM pharmacy_medicine_aliases a JOIN pharmacy_starter_identities i USING ("organizationId","medicineId")
+ JOIN pharmacy_medicines m ON m."organizationId"=i."organizationId" AND m.id=i."medicineId"
+ WHERE a."organizationId"=${organizationId} AND a.type='LEGACY_CODE' AND a."normalizedValue"=ANY(${codes}::text[])`;
+  const byKey = new Map<string, EarlierMedicine | null>();
+  for (const match of matches) {
+    const key = match.kind === 'id' ? 'id:' + match.key : 'code:' + normalizeMatchText(match.key);
+    byKey.set(
+      key,
+      byKey.has(key) && byKey.get(key)?.medicineId !== match.medicineId ? null : match
+    );
+  }
+  return (row: StagedRowForCreation, plan: StagedMedicinePlan) =>
+    byKey.get('id:' + row.sourceKey.replace(/^abuzar-item:/, '')) ??
+    byKey.get(stagedMatchKey(plan) ?? '');
+}
+
 /**
  * The organization's existing supplier a supplier cell names: exactly one supplier whose name is
  * the same after `normalizeMatchText`. None, or two that normalise alike, is no match: the row
@@ -726,6 +763,13 @@ export async function createStagedMedicinesChunk(
       [plan.genericName, plan.legacyCode, plan.barcode].filter((value) => value !== null)
     )
   );
+  const starterMatch = await starterMatches(
+    tx,
+    organizationId,
+    request.batchId,
+    planned,
+    normalized
+  );
   // A barcode is unique in the organization: one already on another pack is skipped and
   // reported on the row's link, never moved. Within this chunk the first row written keeps it
   // (writeRows), so a row refused by the database never takes it from the next (DEV-1004).
@@ -771,7 +815,12 @@ export async function createStagedMedicinesChunk(
       reorderLevelPacks: plan.reorderLevelPacks,
       createdById: scope.actorId,
     };
-    const existing = earlier(plan);
+    const starter = starterMatch(row, plan);
+    if (starter === null) {
+      notCreated.push({ row, reason: 'Ambiguous starter legacy code', detail: null });
+      continue;
+    }
+    const existing = starter ?? earlier(plan);
     if (existing) {
       // The medicine is already in the catalogue from an earlier file: link the row, add nothing.
       // Its barcode is reported as not added, because the existing medicine is not changed here.

@@ -13,7 +13,7 @@ vi.mock('@/lib/pharmacy/migration/starter-package', () => ({
     name: i === 1 ? 'QA archived medicine' : 'QA catalogue ' + i,
     active: i !== 1,
     controlled: i === 0,
-    narcoticsClass: i === 0,
+    narcoticsClass: i === 0 || i === 2,
     packSize: 12,
     verifiedGeneric: 'QA generic',
     manufacturerLabel: 'QA manufacturer',
@@ -155,9 +155,17 @@ describe.runIf(process.env.TEST_DATABASE_URL)('starter load in disposable Postgr
             data: { productName: 'QA ambiguous identity', productFamily: 'PHARMACEUTICAL' },
           });
           await linkAbuzarMedicine(db, provenance, other.id, '0000', 2);
-          await loadStarterBatch(db, b);
+          expect(await loadStarterBatch(db, b)).toBe(250);
+          expect(
+            await db.pharmacyStarterPlacementFailure.findUniqueOrThrow({
+              where: { organizationId_sourceId: { organizationId: b, sourceId: '0000' } },
+            })
+          ).toMatchObject({ reason: 'Ambiguous source identity' });
+          expect(await db.pharmacyStarterIdentity.count()).toBe(249);
+          expect(await loadStarterBatch(db, b)).toBe(1);
+          throw new Error('Rollback verified ambiguity');
         })
-      ).rejects.toThrow('Ambiguous Abuzar starter identity');
+      ).rejects.toThrow('Rollback verified ambiguity');
       for (const id of [a, b]) {
         await expect(
           withTenantDb(id, async (db) => {
@@ -204,8 +212,54 @@ describe.runIf(process.env.TEST_DATABASE_URL)('starter load in disposable Postgr
           { field: 'packSize', existingValue: '20', starterValue: '12' },
         ]);
         expect(await db.pharmacyStarterIdentity.count({ where: { narcoticsReview: true } })).toBe(
-          1
+          2
         );
+        expect(
+          await db.auditLog.count({
+            where: { action: 'pharmacy.starterCatalogue.controlledRaised' },
+          })
+        ).toBe(1);
+        expect(
+          await db.auditLog.count({ where: { action: 'pharmacy.starterCatalogue.started' } })
+        ).toBe(1);
+        expect(await db.pharmacyStarterImport.findFirstOrThrow()).toMatchObject({
+          controlledRaised: 1,
+          unplaced: 0,
+        });
+        expect(
+          await db.medicine.findFirstOrThrow({ where: { productName: 'QA catalogue 2' } })
+        ).toMatchObject({ controlled: false });
+        const { createStagedMedicinesChunk } =
+          await import('@/lib/pharmacy/migration/staged-creation');
+        await db.pharmacyMigrationRow.createMany({
+          data: [
+            { sourceKey: 'abuzar-item:0002', rawPayload: {}, rowNumber: 10 },
+            {
+              sourceKey: 'synthetic-file:88',
+              rawPayload: { 'Legacy Code': 'QA-3' },
+              rowNumber: 11,
+            },
+          ].map((r) => ({
+            ...r,
+            batchId: provenance.batchId,
+            productName: 'Synthetic staged name',
+            targetModelKey: 'med.product',
+          })),
+        });
+        await createStagedMedicinesChunk(
+          db,
+          { organizationId: b, actorId: provenance.createdById },
+          { ...provenance, editorId: provenance.createdById, reviewerId: provenance.createdById }
+        );
+        expect(await db.medicine.count()).toBe(251);
+        expect(
+          await db.pharmacyStagedMedicineLink.count({
+            where: {
+              outcome: 'MATCHED',
+              sourceKey: { in: ['abuzar-item:0002', 'synthetic-file:88'] },
+            },
+          })
+        ).toBe(2);
         const pack = existing.presentations[0]!.packLevels[0]!;
         const branch = await db.pharmacyBranch.create({
           data: {

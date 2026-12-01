@@ -12,7 +12,9 @@ CREATE TABLE IF NOT EXISTS pharmacy_starter_imports (
   "createdAt" timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "progressedAt" timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "completedAt" timestamp(3),
-  CHECK (processed = added + matched)
+  unplaced integer NOT NULL DEFAULT 0 CHECK (unplaced >= 0),
+  "controlledRaised" integer NOT NULL DEFAULT 0 CHECK ("controlledRaised" >= 0),
+  CHECK (processed = added + matched + unplaced)
 );
 CREATE TABLE IF NOT EXISTS pharmacy_starter_identities (
   "organizationId" text NOT NULL REFERENCES pharmacy_starter_imports("organizationId"),
@@ -32,10 +34,16 @@ CREATE TABLE IF NOT EXISTS pharmacy_starter_conflicts (
   PRIMARY KEY ("organizationId","sourceId",field),
   FOREIGN KEY ("organizationId","sourceId") REFERENCES pharmacy_starter_identities("organizationId","sourceId")
 );
+CREATE TABLE IF NOT EXISTS pharmacy_starter_placement_failures (
+ "organizationId" text NOT NULL REFERENCES pharmacy_starter_imports("organizationId"),
+ "sourceId" text NOT NULL,
+ reason text NOT NULL,
+ PRIMARY KEY ("organizationId","sourceId")
+);
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['pharmacy_starter_imports','pharmacy_starter_identities','pharmacy_starter_conflicts']
+  FOREACH t IN ARRAY ARRAY['pharmacy_starter_imports','pharmacy_starter_identities','pharmacy_starter_conflicts','pharmacy_starter_placement_failures']
   LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY',t);

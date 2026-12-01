@@ -15,7 +15,10 @@ export async function starterHistory(
     FROM pharmacy_starter_conflicts c
     JOIN pharmacy_starter_identities i USING ("organizationId","sourceId")
     JOIN pharmacy_medicines m ON m.id=i."medicineId" AND m."organizationId"=i."organizationId"
-    WHERE i."organizationId"=${organizationId} ORDER BY i."sourceId",c.field`
+    WHERE i."organizationId"=${organizationId}
+    UNION ALL SELECT reason AS "productName","sourceId",'placement' AS field,NULL::text,NULL::text
+    FROM pharmacy_starter_placement_failures WHERE "organizationId"=${organizationId}
+    ORDER BY "sourceId",field`
       : Prisma.sql`
     SELECT m."productName",i."sourceId",'NARCOTICS' AS field, NULL::text AS "existingValue",NULL::text AS "starterValue"
     FROM pharmacy_starter_identities i
