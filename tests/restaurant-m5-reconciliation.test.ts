@@ -205,6 +205,8 @@ beforeAll(async () => {
         legalName: 'WHA-62 Reconciliation Test',
         displayName: 'WHA-62 Reconciliation',
         status: 'ACTIVE',
+        // Exercise refund reconciliation with a permanent manager PIN approval.
+        requireApprovalAuthenticator: false,
       },
     });
     await seedDepartments(tx, [orgId], ['LEADERSHIP']);
