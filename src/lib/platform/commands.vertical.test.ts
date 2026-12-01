@@ -1559,8 +1559,8 @@ describe('pharmacy approval by a super admin (DEV-905)', () => {
         type: 'pharmacy_approved',
         title: 'Pharmacy approved',
         message: 'Your pharmacy is approved. You can start selling.',
-        entityType: 'Organization',
-        entityId: 'org_p',
+        entityType: 'Link',
+        entityId: '/pharmacy/counter',
       })),
     });
   });

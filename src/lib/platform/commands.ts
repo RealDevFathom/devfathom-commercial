@@ -61,6 +61,7 @@ import { isDedicatedProvisioningConfigured } from '@/lib/platform/provisioning-c
 import { evaluatePharmacyReadiness } from '@/lib/pharmacy/onboarding';
 import { hasPlatformApproval } from '@/lib/pharmacy/platform-approval';
 import { pharmacyApprovalUnmetChecks } from '@/lib/platform/pharmacy-approval-queue';
+import { NOTIFICATION_LINK_ENTITY } from '@/lib/notification-link';
 import {
   confirmsUnmetChecks,
   PHARMACY_APPROVAL_NOTE_MAX_LENGTH,
@@ -2145,8 +2146,8 @@ async function runCommand(
             type: 'pharmacy_approved',
             title: 'Pharmacy approved',
             message: 'Your pharmacy is approved. You can start selling.',
-            entityType: 'Organization',
-            entityId: input.id,
+            entityType: NOTIFICATION_LINK_ENTITY,
+            entityId: '/pharmacy/counter',
           })),
         });
       }
