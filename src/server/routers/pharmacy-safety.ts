@@ -435,6 +435,14 @@ export const pharmacySafetyRouter = router({
               retentionDays: input.retentionDays,
               effectiveFrom: input.effectiveFrom.toISOString(),
               reason: input.reason,
+              // A support session may set retention: name the operator behind it.
+              ...(user.isSupportSession
+                ? {
+                    supportSessionId: user.supportSessionId ?? null,
+                    platformUserId: user.platformUserId ?? null,
+                    actingAsTenantUserId: user.id,
+                  }
+                : {}),
             },
             path: 'pharmacySafety.setRetentionClass',
           },
