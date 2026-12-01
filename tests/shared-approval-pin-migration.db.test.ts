@@ -11,7 +11,7 @@ vi.mock('server-only', () => ({}));
 
 const url = process.env.PHARMACY_DB_TEST_OWNER_URL;
 const migration = readFileSync(
-  'prisma/migrations/20261126020000_shared_approval_pin_provenance/migration.sql',
+  'prisma/migrations/20261202080000_shared_approval_pin_provenance/migration.sql',
   'utf8'
 );
 
