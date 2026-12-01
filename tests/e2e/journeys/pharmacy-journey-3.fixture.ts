@@ -129,6 +129,8 @@ async function seedOnePackBranch(
     const batch = await tx.pharmacyManufacturingBatch.findUniqueOrThrow({
       where: { id: medicine.batchId },
     });
+    if (!batch.expiresAt)
+      throw new Error('The synthetic counter seed must give this batch an expiry.');
     const { lot } = await receiveLot(tx as unknown as ScopedDb, scope, {
       manufacturingBatchId: batch.id,
       packLevelId: medicine.packLevelIds.box,
