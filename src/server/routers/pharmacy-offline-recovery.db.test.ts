@@ -285,7 +285,46 @@ vi.mock('@/lib/rate-limit', () => ({
   clientIp: () => '127.0.0.1',
 }));
 
-async function setup(openDrawer = true) {
+async function seedOpeningCash(
+  db: ScopedDb,
+  scope: ReturnType<typeof scopeOf>,
+  amountMinor: number
+) {
+  const { postJournalEntry } = await import('@/lib/finance/journal');
+  await db.pharmacyBranch.update({
+    where: { id: scope.branchId },
+    data: { cashShiftVarianceToleranceMinor: 1000 },
+  });
+  await postJournalEntry(db, scope, {
+    sourceKind: 'PHARMACY_OPENING_LEDGER',
+    sourceId: scope.branchId,
+    branchId: scope.branchId,
+    occurredAt: new Date(),
+    idempotencyKey: 'opening:' + scope.branchId,
+    description: 'Synthetic opening float',
+    lines: [
+      { accountCode: 'CASH', side: 'DEBIT', branchId: scope.branchId, amountMinor },
+      {
+        accountCode: 'OPENING_BALANCE_EQUITY',
+        side: 'CREDIT',
+        branchId: scope.branchId,
+        amountMinor,
+      },
+    ],
+  });
+}
+async function cashBalances(db: ScopedDb, branchId: string) {
+  const balances = { CASH: 0, CASH_OVER_SHORT: 0 };
+  for (const row of await db.financeJournalLine.findMany({
+    where: { branchId, accountCode: { in: ['CASH', 'CASH_OVER_SHORT'] } },
+  })) {
+    if (row.accountCode === 'CASH' || row.accountCode === 'CASH_OVER_SHORT')
+      balances[row.accountCode] += (row.side === 'DEBIT' ? 1 : -1) * row.amountMinor;
+  }
+  return balances;
+}
+
+async function setup(openDrawer = true, openingFloatMinor = 0) {
   const fixture = await scenario(ORG_A, tag('branch'), 'recovery');
   const { withPlatformDb } = await import('@/lib/tenancy/scoped-db');
   regulatedBranches.set(
@@ -312,7 +351,7 @@ async function setup(openDrawer = true) {
       openPharmacyDrawer(db, scopeOf(fixture), {
         deviceId: fixture.deviceId,
         businessDate: new Date(),
-        openingFloatMinor: 0,
+        openingFloatMinor,
       })
     );
   const { pharmacyCounterRoute } = await import('./pharmacy-offline');
@@ -1003,7 +1042,8 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
   it.each([0, 1])(
     'shows rejected cash on its closed shift and recording day after %i days',
     async (daysLater) => {
-      const counter = await setup();
+      const float = 200;
+      const counter = await setup(true, float);
       const scope = scopeOf(counter.fixture);
       const { closePharmacyCashShift, readPharmacyCashShiftReport } =
         await import('@/lib/pharmacy/cash-shifts');
@@ -1014,18 +1054,28 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
         db.pharmacyCashShift.findFirstOrThrow({ where: { deviceId: counter.fixture.deviceId } })
       );
       const frozen = await inOrg(ORG_A, async (db) => {
+        await seedOpeningCash(db, scope, float);
         const result = await closePharmacyCashShift(
           db,
           scope,
-          { shiftId: shift.id, countedCashMinor: 0 },
+          {
+            shiftId: shift.id,
+            countedCashMinor: float + command.amountMinor,
+            varianceNote: 'Unbooked offline receipt',
+          },
           { actorIsManager: true }
         );
         const preview = await readPharmacyClose(db, scope, shift.businessDate);
         await closePharmacyDay(db, scope, {
           businessDate: shift.businessDate,
           sourceHash: preview.totals.sourceHash,
-          counts: [{ drawerSessionId: shift.drawerSessionId, countedCashMinor: 0 }],
-          varianceNote: '',
+          counts: [
+            {
+              drawerSessionId: shift.drawerSessionId,
+              countedCashMinor: float + command.amountMinor,
+            },
+          ],
+          varianceNote: 'Unbooked offline receipt',
         });
         return result.report;
       });
@@ -1052,6 +1102,10 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
             actorIsManager: true,
           });
           expect(report.cash).toEqual(frozen.cash);
+          expect(await cashBalances(db, scope.branchId)).toEqual({
+            CASH: float + command.amountMinor,
+            CASH_OVER_SHORT: 0,
+          });
           expect(report.lateOfflineCash).toMatchObject([
             {
               receiptNumber: command.leasedReceipt.receiptNumber,

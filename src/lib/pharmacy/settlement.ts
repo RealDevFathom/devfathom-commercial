@@ -1522,6 +1522,7 @@ export async function recordRejectedOfflineCash(
     : [];
   const recordedAt = new Date();
   let sourceLineId = input.commandId;
+  let debitAccount: 'CASH' | 'CASH_OVER_SHORT' = 'CASH';
   if (
     drawer?.status === 'OPEN' &&
     (!drawer.cashShifts || shift?.status === 'OPEN') &&
@@ -1541,6 +1542,8 @@ export async function recordRejectedOfflineCash(
     );
     sourceLineId = movement.id;
   } else {
+    // The physical close already debited cash for the over. Reclassify that variance.
+    debitAccount = 'CASH_OVER_SHORT';
     await db.$queryRaw`SELECT set_config('app.current_branch_id',${scope.branchId},true)`;
     await db.$executeRaw`INSERT INTO pharmacy_late_offline_cash ("commandId","organizationId","branchId","deviceId","shiftId","receiptNumber","amountMinor","soldAt","recordedAt","recordedDay")
       VALUES (${input.commandId},${scope.organizationId},${scope.branchId},${input.deviceId},${shift?.id ?? null},${input.receiptNumber},${input.amountMinor},${input.soldAt},${recordedAt},${pharmacyBusinessDate(clock, recordedAt)})`;
@@ -1558,7 +1561,7 @@ export async function recordRejectedOfflineCash(
     description: 'Cash from a rejected offline sale',
     idempotencyKey: `rejected-offline-cash:${input.commandId}`,
     lines: [
-      { ...leg, accountCode: 'CASH', side: 'DEBIT' },
+      { ...leg, accountCode: debitAccount, side: 'DEBIT' },
       { ...leg, accountCode: 'OFFLINE_CASH_SUSPENSE', side: 'CREDIT' },
     ],
   });
