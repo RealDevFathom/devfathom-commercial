@@ -9,7 +9,11 @@ import {
   type ScopedDb,
 } from '@/lib/tenancy/scoped-db';
 import { seedDepartments } from '@/lib/test-support/departments';
-import { seedPharmacyRegulatoryProfile } from '@/lib/test-support/pharmacy-regulatory';
+import {
+  pharmacyRegulatoryFixture,
+  retirePharmacyRegulatoryRules,
+  seedPharmacyRegulatoryProfile,
+} from '@/lib/test-support/pharmacy-regulatory';
 import { PHARMACY_MODULES, PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
 import { hashOperatorCredential } from '@/lib/restaurant/operator-credentials';
 import { receiveLot } from '@/lib/pharmacy/stock-ledger';
@@ -256,80 +260,88 @@ export async function setupRole(role: RoleKey) {
       controlled: await product('controlled'),
     };
   });
-  const rulesId = await seedPharmacyRegulatoryProfile(withPlatformDb, tenant, branchId);
-  function context(person: Person) {
-    const userId = id('user_' + person);
-    return {
-      db: createTenantDb(org, userId),
-      entitlements: {
-        organizationId: org,
-        enabledModules: [...PHARMACY_MODULES.map((m) => m.key), 'hr'],
-        modules: [],
-        limits: {},
-        seatLimit: 15,
-        activeSeats: 7,
-      },
-      session: {
-        expires: 'later',
-        user: {
-          id: userId,
-          role: userRole(person),
-          status: 'ACTIVE',
-          department: 'LEADERSHIP',
+  const rulesId = pharmacyRegulatoryFixture(branchId).rules.id;
+  let setupComplete = false;
+  try {
+    await seedPharmacyRegulatoryProfile(withPlatformDb, tenant, branchId);
+    function context(person: Person) {
+      const userId = id('user_' + person);
+      return {
+        db: createTenantDb(org, userId),
+        entitlements: {
           organizationId: org,
+          enabledModules: [...PHARMACY_MODULES.map((m) => m.key), 'hr'],
+          modules: [],
+          limits: {},
+          seatLimit: 15,
+          activeSeats: 7,
         },
-      },
-      organization: { id: org, vertical: 'PHARMACY', timezone: 'UTC' },
-      support: null,
-      requestMeta: { ip: null, userAgent: null },
-      audit: { detail: {} },
-    } as unknown as TRPCContext;
-  }
-  const as = (person: Person) =>
-    api.createCaller(context(person), {
-      onError: ({ error, path }) => {
-        // Only the role under test can satisfy a refusal assertion. A failed setup,
-        // witness signature, or cashier handoff must fail the scenario.
-        if (person !== 'subject')
-          throw new Error(person + ' could not complete ' + path, { cause: error });
-      },
+        session: {
+          expires: 'later',
+          user: {
+            id: userId,
+            role: userRole(person),
+            status: 'ACTIVE',
+            department: 'LEADERSHIP',
+            organizationId: org,
+          },
+        },
+        organization: { id: org, vertical: 'PHARMACY', timezone: 'UTC' },
+        support: null,
+        requestMeta: { ip: null, userAgent: null },
+        audit: { detail: {} },
+      } as unknown as TRPCContext;
+    }
+    const as = (person: Person) =>
+      api.createCaller(context(person), {
+        onError: ({ error, path }) => {
+          // Only the role under test can satisfy a refusal assertion. A failed setup,
+          // witness signature, or cashier handoff must fail the scenario.
+          if (person !== 'subject')
+            throw new Error(person + ' could not complete ' + path, { cause: error });
+        },
+      });
+    const staging = pharmacyStagedReviewRouter.createCaller(context('editor')).pharmacyMedicine;
+    const businessDate = new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00Z');
+    const till = await as('cashier').pharmacySales.openDrawer({
+      branchId,
+      deviceId: id('main-till'),
+      businessDate,
+      openingFloatMinor: 0,
     });
-  const staging = pharmacyStagedReviewRouter.createCaller(context('editor')).pharmacyMedicine;
-  const businessDate = new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00Z');
-  const till = await as('cashier').pharmacySales.openDrawer({
-    branchId,
-    deviceId: id('main-till'),
-    businessDate,
-    openingFloatMinor: 0,
-  });
-  expect(till.branchId).toBe(branchId);
-  const ctx = context('subject');
-  const subjectRole = await ctx.db.organizationRole.findFirstOrThrow({
-    where: { id: id(role) },
-    include: { permissions: true },
-  });
-  function names(action: Action) {
-    return decideFromRules(subjectRole.permissions, action) === true;
-  }
-  function holds(action: Action) {
-    return can(subjectFromSession(ctx.session!.user), action, undefined, {
-      db: ctx.db,
-      source: 'TRPC',
+    expect(till.branchId).toBe(branchId);
+    const ctx = context('subject');
+    const subjectRole = await ctx.db.organizationRole.findFirstOrThrow({
+      where: { id: id(role) },
+      include: { permissions: true },
     });
+    function names(action: Action) {
+      return decideFromRules(subjectRole.permissions, action) === true;
+    }
+    function holds(action: Action) {
+      return can(subjectFromSession(ctx.session!.user), action, undefined, {
+        db: ctx.db,
+        source: 'TRPC',
+      });
+    }
+    const fixture = {
+      branchId,
+      closeBranchId,
+      tenant,
+      id,
+      as,
+      staging,
+      role,
+      ...stock,
+      rulesId,
+      businessDate,
+      names,
+      holds,
+    };
+    setupComplete = true;
+    return fixture;
+  } finally {
+    if (!setupComplete) await retirePharmacyRegulatoryRules(withPlatformDb, [rulesId]);
   }
-  return {
-    branchId,
-    closeBranchId,
-    tenant,
-    id,
-    as,
-    staging,
-    role,
-    ...stock,
-    rulesId,
-    businessDate,
-    names,
-    holds,
-  };
 }
 export type PharmacyFixture = Awaited<ReturnType<typeof setupRole>>;
