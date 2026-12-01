@@ -1339,6 +1339,7 @@ export async function readCounterReceipt(
       : counterLabel(sale.receiptDeviceId, device?.name),
     ...(snapshot?.seller?.registeredName ? { registeredName: snapshot.seller.registeredName } : {}),
     offlineReference: sale.offlineReceiptReference ?? null,
+    ...(snapshot?.offlineSoldDay ? { offlineSoldDay: snapshot.offlineSoldDay } : {}),
     branchName: snapshot?.seller?.branchName ?? branch.name,
     businessDate: sale.businessDate ? sale.businessDate.toISOString().slice(0, 10) : null,
     completedAt: sale.completedAt ? sale.completedAt.toISOString() : null,
