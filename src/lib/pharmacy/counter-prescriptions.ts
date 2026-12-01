@@ -16,7 +16,11 @@
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { pharmacyCalendarDay } from './business-day';
-import { assignedClinicalBranchIds, isClinicalOwner } from './clinical-branch-access';
+import {
+  assignedClinicalBranchIds,
+  ownerCountsAsFullyAssigned,
+  type BranchAdmissionActor,
+} from './clinical-branch-access';
 import { maskedPatient } from './patient-prescriptions';
 import { prescriptionIsCurrent } from './prescription-calendar';
 
@@ -110,7 +114,9 @@ export async function readCounterPatientPanel(
   organizationId: string,
   patientId: string,
   viewerId: string,
-  at: Date = new Date()
+  at: Date = new Date(),
+  /** DEV-1021: from `branchAdmissionActor`; the owner sees every branch only outside a support session. */
+  admission?: BranchAdmissionActor
 ): Promise<CounterPatientPanel> {
   const patient = await db.pharmacyPatient.findFirst({
     where: { id: patientId, organizationId },
@@ -184,7 +190,7 @@ export async function readCounterPatientPanel(
     }
   }
   const visible =
-    branches.size && !(await isClinicalOwner(db, organizationId, viewerId))
+    branches.size && !(await ownerCountsAsFullyAssigned(db, organizationId, viewerId, admission))
       ? new Set(await assignedClinicalBranchIds(db, organizationId, viewerId, [...branches]))
       : branches;
 

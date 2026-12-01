@@ -271,7 +271,7 @@ describe('DEV-505 Manager template: reports', () => {
     expect(readPharmacyOwnerCommandCentre).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ branchIds: [ASSIGNED, OTHER] }),
-      { organizationId: ORG, userId: 'manager-1' }
+      { organizationId: ORG, userId: 'manager-1', admission: { supportSession: false } }
     );
   });
 });

@@ -77,7 +77,7 @@ describe('command-centre transaction-local Khata context', () => {
         branchIds: ['branch_1'],
         timeZone: 'Asia/Karachi',
       },
-      { organizationId: 'org_1', userId: 'owner_1' }
+      { organizationId: 'org_1', userId: 'owner_1', admission: { supportSession: false } }
     );
     expect(result.permissions).toEqual({ operational: true, financial: true });
     expect(result.metrics.khataAgingMinor).toBe(4200);
@@ -106,6 +106,7 @@ describe('command-centre transaction-local Khata context', () => {
     expect(mocks.read).toHaveBeenCalledWith(mocks.tx, expect.any(Object), {
       organizationId: 'org_1',
       userId: 'owner_1',
+      admission: { supportSession: false },
     });
     expect(result.permissions.financial).toBe(false);
     expect(result.metrics.khataAgingMinor).toBeNull();

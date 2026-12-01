@@ -250,7 +250,7 @@ describe('DEV-1021: gates name the full-assignment rule and the System Owner adm
     'pharmacyCardTerminal.charge',
   ] as const)('%s documents clinical admission', (path) => {
     expect(PHARMACY_PROCEDURE_GATES[path].gate).toContain(
-      'clinical admission (an active full assignment, an active administrator with a clinical-only assignment, or the System Owner)'
+      'clinical admission (an active full assignment, an active administrator with a clinical-only assignment, or the System Owner outside a support session)'
     );
   });
 

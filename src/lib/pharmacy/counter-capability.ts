@@ -147,14 +147,16 @@ export async function requireControlledCounterBranch(
 /** Apply inside the sale transaction, before returning a clinical replay or writing a fill. */
 export async function requireClinicalCounterBranch(
   db: ScopedDb,
-  scope: { actorId: string; organizationId: string; branchId: string }
+  scope: { actorId: string; organizationId: string; branchId: string },
+  actor?: BranchAdmissionActor
 ) {
   if (
     await clinicalBranchAssignmentDenial(
       db,
       { id: scope.actorId },
       scope.organizationId,
-      scope.branchId
+      scope.branchId,
+      actor
     )
   ) {
     throw new CounterBranchAdmissionError();
@@ -173,7 +175,8 @@ export async function requirePrescriptionFillBranch(
 ) {
   if (lines.some((line) => line.medicine?.controlled))
     return requireControlledCounterBranch(db, scope, actor);
-  if (lines.some((line) => line.prescriptionLineId)) await requireClinicalCounterBranch(db, scope);
+  if (lines.some((line) => line.prescriptionLineId))
+    await requireClinicalCounterBranch(db, scope, actor);
 }
 
 const DRAWER_MANAGER_CAPABILITIES = ['pharmacy:manage', 'pharmacy.manage'] as const;

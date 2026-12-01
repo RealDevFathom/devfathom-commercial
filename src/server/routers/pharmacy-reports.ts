@@ -23,6 +23,7 @@ import {
 } from '@/lib/pharmacy/replenishment-report';
 
 import { assignedRegisterBranchIds } from '@/lib/pharmacy/controlled-register';
+import { branchAdmissionActor } from '@/lib/pharmacy/clinical-branch-access';
 import {
   clearLockout,
   isLockedOut,
@@ -1288,7 +1289,11 @@ export const pharmacyReportsRouter = router({
               ...reportDayEnds(available, branchIds),
             },
             ctx.reportBranches === 'ALL'
-              ? { organizationId: available.organizationId, userId: ctx.session!.user.id }
+              ? {
+                  organizationId: available.organizationId,
+                  userId: ctx.session!.user.id,
+                  admission: branchAdmissionActor(ctx),
+                }
               : undefined,
             ...(input.dashboard ? ([new Date()] as const) : [])
           )

@@ -10,6 +10,7 @@ import { authenticateRefundPin } from '@/lib/pharmacy/refund-authorization';
 import { readOwnPinState } from '@/lib/pharmacy/own-pin';
 import { NO_PIN_SET_MESSAGE } from '@/lib/pharmacy/own-pin-policy';
 import {
+  branchAdmissionActor,
   clinicalBranchAssignmentDenial,
   isClinicalOwner,
 } from '@/lib/pharmacy/clinical-branch-access';
@@ -47,7 +48,8 @@ async function assertSaleLineBranch(ctx: TRPCContext, saleLineId: string) {
       ctx.db as unknown as ScopedDb,
       ctx.session!.user,
       organizationId,
-      line.branchId
+      line.branchId,
+      branchAdmissionActor(ctx)
     )
   )
     throw new TRPCError({ code: 'FORBIDDEN', message: RX_REVIEW_SIGNER_MESSAGES.BRANCH });
@@ -72,7 +74,10 @@ export async function clinicalReviewScope(ctx: TRPCContext, pendingBranches?: st
   const organizationId = ctx.entitlements?.organizationId;
   if (!organizationId) throw new TRPCError({ code: 'UNAUTHORIZED' });
   const userId = ctx.session!.user.id;
-  const owner = await isClinicalOwner(ctx.db, organizationId, userId);
+  // DEV-1021: the System Owner's all-branch admission never applies inside a support session.
+  const owner =
+    !branchAdmissionActor(ctx).supportSession &&
+    (await isClinicalOwner(ctx.db, organizationId, userId));
   if (owner && !pendingBranches) return { organizationId };
   if (pendingBranches?.length === 0) return { organizationId, id: { in: [] as string[] } };
 
@@ -143,7 +148,13 @@ export const pharmacyDispensingRouter = router({
       if (
         !branch ||
         user.organizationId !== organizationId ||
-        (await clinicalBranchAssignmentDenial(ctx.db, user, organizationId, input.branchId))
+        (await clinicalBranchAssignmentDenial(
+          ctx.db,
+          user,
+          organizationId,
+          input.branchId,
+          branchAdmissionActor(ctx)
+        ))
       )
         throw new TRPCError({ code: 'NOT_FOUND', message: 'This branch is unavailable.' });
       return ctx.db.pharmacyReturnVerificationTask.findMany({
@@ -292,6 +303,7 @@ export const pharmacyDispensingRouter = router({
         organizationId,
         branchId: line.branchId,
         userId: ctx.session!.user.id,
+        admission: branchAdmissionActor(ctx),
       });
       if (denial)
         throw new TRPCError({ code: 'FORBIDDEN', message: RX_REVIEW_SIGNER_MESSAGES[denial] });
@@ -313,7 +325,15 @@ export const pharmacyDispensingRouter = router({
       if (!organizationId) throw new TRPCError({ code: 'UNAUTHORIZED' });
       const user = ctx.session!.user;
       const db = ctx.db as unknown as ScopedDb;
-      if (await clinicalBranchAssignmentDenial(db, user, organizationId, input.branchId))
+      if (
+        await clinicalBranchAssignmentDenial(
+          db,
+          user,
+          organizationId,
+          input.branchId,
+          branchAdmissionActor(ctx)
+        )
+      )
         return { lines: [], pin: null };
       const saleLines = await ctx.db.pharmacySaleLine.findMany({
         where: { organizationId, branchId: input.branchId, saleId: input.saleId },
@@ -413,6 +433,7 @@ export const pharmacyDispensingRouter = router({
           actor,
           reviewItemId: input.reviewItemId,
           declaration: input.declaration,
+          admission: branchAdmissionActor(ctx),
         });
       } catch (error) {
         rxSelfSignFailure(error);
@@ -446,6 +467,7 @@ export const pharmacyDispensingRouter = router({
           actor,
           reviewItemId: input.reviewItemId,
           declaration: input.declaration,
+          admission: branchAdmissionActor(ctx),
         });
         annotateAudit(ctx, {
           metadata: {

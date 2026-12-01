@@ -22,7 +22,7 @@ const fullBranchAdmission =
   'an active full assignment at the branch, or the installed System Owner outside a support session (a clinical-only administrator grant does not count)';
 /** DEV-1021: who is admitted to prescription (clinical) work at a branch. */
 const clinicalAdmission =
-  'clinical admission (an active full assignment, an active administrator with a clinical-only assignment, or the System Owner)';
+  'clinical admission (an active full assignment, an active administrator with a clinical-only assignment, or the System Owner outside a support session)';
 /** DEV-1021: what any payment on a sale checks before a lease or provider charge. */
 const paymentAdmission = `a sale with a prescription-referenced line needs ${clinicalAdmission} and a sale with a controlled line needs ${fullBranchAdmission}, for every payment (partial included) before any receipt lease or provider charge`;
 const bookkeepingGate =
@@ -242,7 +242,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['dispense-prescriptions/sign-own-line-alone'],
   },
   'pharmacyDispensing.decideReview': {
-    gate: "capabilityProcedure('pharmacy:dispense') + rxReviewSignerDenial (active signer with a full assignment at the sale's branch, an active administrator with a clinical-only assignment there, or the installed System Owner)",
+    gate: "capabilityProcedure('pharmacy:dispense') + rxReviewSignerDenial (active signer with a full assignment at the sale's branch, an active administrator with a clinical-only assignment there, or the installed System Owner outside a support session)",
     lines: ['dispense-prescriptions/check-query-refuse-sign'],
   },
   'pharmacyDispensing.enqueueReview': {
@@ -254,11 +254,11 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['dispense-prescriptions/check-query-refuse-sign'],
   },
   'pharmacyDispensing.returnVerificationQueue': {
-    gate: "capabilityProcedure('pharmacy:dispense') + full assignment at the branch, clinical-only assignment there for an active administrator, or the installed System Owner",
+    gate: "capabilityProcedure('pharmacy:dispense') + full assignment at the branch, clinical-only assignment there for an active administrator, or the installed System Owner outside a support session",
     lines: ['dispense-prescriptions/see-returns-awaiting-verification'],
   },
   'pharmacyDispensing.reviewQueue': {
-    gate: "capabilityProcedure('pharmacy:dispense') + clinicalReviewScope (active full or clinical-only assignments, or System Owner); patient names require pharmacy:prescriptions",
+    gate: "capabilityProcedure('pharmacy:dispense') + clinicalReviewScope (active full or clinical-only assignments, or System Owner outside a support session); patient names require pharmacy:prescriptions",
     lines: ['dispense-prescriptions/check-query-refuse-sign'],
   },
   'pharmacyDispensing.selfSignReview': {
@@ -1306,7 +1306,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['take-payment/see-customerapp-request-queue'],
   },
   'pharmacyOrdering.portalDecide': {
-    gate: 'protectedProcedure + holds(): pharmacy:dispense decides REFILL/RX_ORDER, pharmacy:counter decides KHATA_PAYMENT (OR); branch assignment; clinical reads and prescription decisions require clinical admission (full, clinical-only administrator, or System Owner)',
+    gate: 'protectedProcedure + holds(): pharmacy:dispense decides REFILL/RX_ORDER, pharmacy:counter decides KHATA_PAYMENT (OR); branch assignment; clinical reads and prescription decisions require clinical admission (full, clinical-only administrator, or System Owner outside a support session)',
     lines: [
       'dispense-prescriptions/see-online-customer-requests',
       'take-payment/see-customerapp-request-queue',
@@ -1317,7 +1317,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['customer-orders/work-customer-order-queue'],
   },
   'pharmacyOrdering.portalQueue': {
-    gate: 'protectedProcedure + pharmacy:dispense OR pharmacy:counter OR pharmacy:orders; branch assignment; prescription items require clinical admission (full, clinical-only administrator, or System Owner); Khata payment notices remain visible without clinical admission',
+    gate: 'protectedProcedure + pharmacy:dispense OR pharmacy:counter OR pharmacy:orders; branch assignment; prescription items require clinical admission (full, clinical-only administrator, or System Owner outside a support session); Khata payment notices remain visible without clinical admission',
     lines: [
       'take-payment/see-customerapp-request-queue',
       'customer-orders/place-orders-customer-see',
@@ -1361,7 +1361,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['customer-orders/run-refill-cycles'],
   },
   'pharmacyOrdering.subscriptionCyclePrescriptions': {
-    gate: "capabilityProcedure('pharmacy:orders') AND holds('pharmacy:dispense'); branch assignment; clinical reads and prescription decisions require clinical admission (full, clinical-only administrator, or System Owner)",
+    gate: "capabilityProcedure('pharmacy:orders') AND holds('pharmacy:dispense'); branch assignment; clinical reads and prescription decisions require clinical admission (full, clinical-only administrator, or System Owner outside a support session)",
     lines: [
       'customer-orders/dispense-see-refill-prescriptions',
       'dispense-prescriptions/handle-customer-orders-see',
@@ -1460,11 +1460,11 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyPrescriptions.captureRefillReminder': {
-    gate: "capabilityProcedure('pharmacy:dispense') + branch assignment (clinicalBranchAssignmentDenial) + the fill's dispensing branch (DEV-962; only a tenant-owner ADMIN is excepted)",
+    gate: "capabilityProcedure('pharmacy:dispense') + branch assignment (clinicalBranchAssignmentDenial) + the fill's dispensing branch (DEV-962; only a tenant-owner ADMIN is excepted, never in a support session)",
     lines: ['dispense-prescriptions/record-fills-noncontrolled-prescriptions'],
   },
   'pharmacyPrescriptions.counterPatientPanel': {
-    gate: 'auditedProtectedProcedure + requireCounterPatientAccess: pharmacy:counter OR pharmacy:dispense; fill branch names require clinical admission or System Owner',
+    gate: 'auditedProtectedProcedure + requireCounterPatientAccess: pharmacy:counter OR pharmacy:dispense; fill branch names require clinical admission or System Owner outside a support session',
     lines: [
       'take-payment/search-patients-open-patients',
       'dispense-prescriptions/search-counter-patients-open',

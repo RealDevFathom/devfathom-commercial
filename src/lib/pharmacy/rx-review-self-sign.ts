@@ -3,7 +3,10 @@ import 'server-only';
 import { can, subjectFromSession } from '@/lib/abac';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
-import { clinicalBranchAssignmentDenial } from './clinical-branch-access';
+import {
+  clinicalBranchAssignmentDenial,
+  type BranchAdmissionActor,
+} from './clinical-branch-access';
 import { RX_ON_DUTY_DECLARATION, type RxDeclaredSoloSignOff } from './rx-solo-shift';
 import { readRxSoloShiftPolicy } from './rx-solo-shift-policy';
 
@@ -99,7 +102,7 @@ type SignerRow = {
 export async function rxReviewSignerRowDenial(
   db: ScopedDb,
   row: Omit<SignerRow, 'name'>,
-  scope: { organizationId: string; branchId: string },
+  scope: { organizationId: string; branchId: string; admission?: BranchAdmissionActor },
   now: Date
 ): Promise<RxReviewSignerRefusal | null> {
   if (row.organizationId !== scope.organizationId) return 'NOT_MEMBER';
@@ -112,7 +115,15 @@ export async function rxReviewSignerRowDenial(
     }))
   )
     return 'NO_RIGHT';
-  if (await clinicalBranchAssignmentDenial(db, row, scope.organizationId, scope.branchId))
+  if (
+    await clinicalBranchAssignmentDenial(
+      db,
+      row,
+      scope.organizationId,
+      scope.branchId,
+      scope.admission
+    )
+  )
     return 'BRANCH';
   return null;
 }
@@ -120,7 +131,13 @@ export async function rxReviewSignerRowDenial(
 /** Why this person may not decide a prescription review at this branch; null when they may. */
 export async function rxReviewSignerDenial(
   db: ScopedDb,
-  input: { organizationId: string; branchId: string; userId: string },
+  input: {
+    organizationId: string;
+    branchId: string;
+    userId: string;
+    /** DEV-1021: the request's support-session status, from `branchAdmissionActor`. */
+    admission?: BranchAdmissionActor;
+  },
   now = new Date()
 ): Promise<RxReviewSignerRefusal | null> {
   const row = await db.user.findFirst({
@@ -136,6 +153,8 @@ export async function rxReviewSignerDenial(
  * other member `rxReviewSignerDenial` accepts at the branch, with or without a PIN. Never the
  * actor. Stable order, so the refusal names the same person.
  */
+const OWN_ACCOUNT: BranchAdmissionActor = { supportSession: false };
+
 export async function otherRxReviewSigners(
   db: ScopedDb,
   scope: RxSelfSignScope,
@@ -168,8 +187,10 @@ export async function otherRxReviewSigners(
   const signers: { id: string; name: string | null }[] = [];
   for (const other of members) {
     if (other.id === scope.actorId) continue;
-    // The same rule `decideReview` applies, read live.
-    if (await rxReviewSignerRowDenial(db, other, scope, now)) continue;
+    // The same rule `decideReview` applies, read live. Each other person is judged as they would
+    // sign from their own account, never through this request's support session.
+    if (await rxReviewSignerRowDenial(db, other, { ...scope, admission: OWN_ACCOUNT }, now))
+      continue;
     signers.push({ id: other.id, name: other.name });
   }
   return signers;
@@ -245,6 +266,8 @@ export async function assertRxSelfSignAllowed(
     lock?: boolean;
     /** DEV-960: the requester declares they are the only pharmacist on duty now. */
     declaration?: RxOnDutyDeclaration | null;
+    /** DEV-1021: the request's support-session status, from `branchAdmissionActor`. */
+    admission?: BranchAdmissionActor;
   },
   now = new Date()
 ): Promise<RxSelfSignContext> {
@@ -266,7 +289,7 @@ export async function assertRxSelfSignAllowed(
   if (
     await rxReviewSignerDenial(
       db,
-      { organizationId, branchId: line.branchId, userId: actor.id },
+      { organizationId, branchId: line.branchId, userId: actor.id, admission: input.admission },
       now
     )
   )
@@ -315,6 +338,7 @@ export async function selfSignRxReview(
     actor: Actor;
     reviewItemId: string;
     declaration?: RxOnDutyDeclaration | null;
+    admission?: BranchAdmissionActor;
   },
   now = new Date()
 ) {

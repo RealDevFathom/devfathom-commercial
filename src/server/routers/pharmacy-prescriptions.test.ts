@@ -1583,6 +1583,34 @@ describe('DEV-938 refill reminder branch assignment', () => {
     expect(ctx.audit.detail.metadata).toMatchObject({ branchId: 'branch-a' });
   });
 
+  // DEV-1021: a support session acting as the System Owner never inherits owner admission.
+  it.each([
+    [
+      'ctx.support',
+      (ctx: ReturnType<typeof reminderContext>) => {
+        ctx.support = { supportSessionId: 'support-1', platformUserId: 'platform-1' } as never;
+      },
+    ],
+    [
+      'session.user.isSupportSession',
+      (ctx: ReturnType<typeof reminderContext>) => {
+        (ctx.session!.user as { isSupportSession?: boolean }).isSupportSession = true;
+      },
+    ],
+  ])(
+    'refuses the unassigned System Owner inside a support session (%s) and writes nothing',
+    async (_case, enterSupport) => {
+      const ctx = reminderContext('ADMIN', 'owner-a');
+      enterSupport(ctx);
+      await expect(caller(ctx).captureRefillReminder(reminderInput)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Branch is outside your scope.',
+      });
+      expect(fillFind).not.toHaveBeenCalled();
+      expect(reminderCreate).not.toHaveBeenCalled();
+    }
+  );
+
   // DEV-962: only the branch that dispensed the fill takes its one reminder slot.
   it.each([
     ['dispensed at another branch', 'branch-b', 'FILL_DISPENSED_AT_ANOTHER_BRANCH'],

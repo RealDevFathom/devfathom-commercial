@@ -27,6 +27,7 @@ import {
 import { attachPrescriptionReference } from './rx-prescription-reference';
 import { rxReviewSignerDenial, rxReviewSignerRowDenial } from './rx-review-self-sign';
 import { requireClinicalCounterBranch } from './counter-capability';
+import type { BranchAdmissionActor } from './clinical-branch-access';
 import { assertRxSaleAllowed } from './rx-sale-gate';
 import {
   isPharmacistCheckOffMarker,
@@ -591,7 +592,8 @@ export async function approveRefillCycle(
   scope: LedgerScope,
   cycleId: string,
   approval: RefillCycleApproval,
-  prescription: { prescriptionLineId: string }
+  prescription: { prescriptionLineId: string },
+  admission?: BranchAdmissionActor
 ) {
   await activateBranchScope(db, scope);
   const cycle = await lockCycle(db, scope, cycleId);
@@ -616,6 +618,7 @@ export async function approveRefillCycle(
     organizationId: scope.organizationId,
     branchId: cycle.branchId,
     userId: approval.approvedByUserId,
+    admission,
   });
   if (approverDenial === 'BRANCH') throw new RefillCycleApprovalDenied('BRANCH');
   if (approverDenial) throw new RefillCycleApprovalDenied();
@@ -734,11 +737,16 @@ export async function setRefillSubscriptionPaused(
  * khata) completes it. An Rx cycle without its pharmacist approval is refused
  * here and by the database CHECK behind it.
  */
-export async function startRefillCycleCheckout(db: ScopedDb, scope: LedgerScope, cycleId: string) {
+export async function startRefillCycleCheckout(
+  db: ScopedDb,
+  scope: LedgerScope,
+  cycleId: string,
+  admission?: BranchAdmissionActor
+) {
   await activateBranchScope(db, scope);
   const cycle = await lockCycle(db, scope, cycleId);
   const clinicalCycle = Boolean(cycle.requiresPharmacist || cycle.prescriptionLineId);
-  if (clinicalCycle) await requireClinicalCounterBranch(db, scope);
+  if (clinicalCycle) await requireClinicalCounterBranch(db, scope, admission);
   if (cycle.status === 'CHECKOUT_STARTED' && cycle.counterSaleId) {
     return {
       saleId: cycle.counterSaleId,
@@ -761,7 +769,7 @@ export async function startRefillCycleCheckout(db: ScopedDb, scope: LedgerScope,
   // a medicine reclassified as prescription-only since still needs its pharmacist.
   const prescriptionOnly = cycle.requiresPharmacist || medicine.rx;
   if (!clinicalCycle && (medicine.rx || medicine.restricted))
-    await requireClinicalCounterBranch(db, scope);
+    await requireClinicalCounterBranch(db, scope, admission);
   // A cycle readied while the check was off is no longer approved once it is back on.
   const approved =
     Boolean(cycle.approvedByUserId && cycle.approvedAt) &&
@@ -1057,7 +1065,11 @@ export async function listRefillCyclePrescriptionCandidates(
  * sole owner-pharmacist can self-approve by re-entering their PIN; the approval
  * itself re-checks everything and records the self-approval in the audit.
  */
-export async function listRefillCyclePharmacists(db: ScopedDb, scope: LedgerScope) {
+export async function listRefillCyclePharmacists(
+  db: ScopedDb,
+  scope: LedgerScope,
+  admission?: BranchAdmissionActor
+) {
   const now = new Date();
   const profiles = await db.restaurantStaffProfile.findMany({
     where: {
@@ -1079,7 +1091,7 @@ export async function listRefillCyclePharmacists(db: ScopedDb, scope: LedgerScop
   for (const profile of profiles) {
     const user = profile.user;
     // The approval's own rule (`rxReviewSignerDenial`), on the row already read.
-    if (!user || (await rxReviewSignerRowDenial(db, user, scope, now))) continue;
+    if (!user || (await rxReviewSignerRowDenial(db, user, { ...scope, admission }, now))) continue;
     eligible.push({ id: profile.id, name: profile.displayName, self: user.id === scope.actorId });
   }
   const others = eligible.filter((profile) => !profile.self);

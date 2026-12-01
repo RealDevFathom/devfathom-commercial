@@ -8,7 +8,11 @@ import {
 } from './business-day';
 import { pharmacyBranchWindowSql, spanOf } from './business-day-sql';
 
-import { assignedClinicalBranchIds, isClinicalOwner } from './clinical-branch-access';
+import {
+  assignedClinicalBranchIds,
+  ownerCountsAsFullyAssigned,
+  type BranchAdmissionActor,
+} from './clinical-branch-access';
 import { reportSaleLineMinor, reportSaleLineJoin, reportTenderTotal } from './trading-report-sql';
 import { grossMarginQuery } from './finance-reports';
 import {
@@ -375,7 +379,12 @@ export async function readKhataAgingMinor(
   return value;
 }
 
-type ClinicalReader = { organizationId: string; userId: string };
+type ClinicalReader = {
+  organizationId: string;
+  userId: string;
+  /** DEV-1021: from `branchAdmissionActor`; the owner's all-branch view never applies in a support session. */
+  admission?: BranchAdmissionActor;
+};
 
 async function scopedSafetyQueueQuery(
   db: Prisma.TransactionClient,
@@ -384,7 +393,7 @@ async function scopedSafetyQueueQuery(
 ) {
   if (!reader) return null;
   const { organizationId, userId } = reader;
-  const owner = await isClinicalOwner(db, organizationId, userId);
+  const owner = await ownerCountsAsFullyAssigned(db, organizationId, userId, reader.admission);
   const visible = owner
     ? selectedBranches
     : await assignedClinicalBranchIds(db, organizationId, userId, selectedBranches);

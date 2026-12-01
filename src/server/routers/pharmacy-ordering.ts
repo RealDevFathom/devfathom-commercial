@@ -27,7 +27,10 @@ import {
   PharmacyPortalError,
   type PortalRequestKind,
 } from '@/lib/pharmacy/customer-portal';
-import { clinicalBranchAssignmentDenial } from '@/lib/pharmacy/clinical-branch-access';
+import {
+  branchAdmissionActor,
+  clinicalBranchAssignmentDenial,
+} from '@/lib/pharmacy/clinical-branch-access';
 import { actorManagesBranchDrawers } from '@/lib/pharmacy/counter-capability';
 import { portalWhatsAppReady } from '@/lib/pharmacy/portal-delivery';
 import { FamilyKhataError } from '@/lib/pharmacy/family-khata';
@@ -167,7 +170,8 @@ async function hasClinicalAdmission(ctx: TRPCContext, scope: LedgerScope) {
       ctx.db,
       ctx.session!.user,
       scope.organizationId,
-      scope.branchId
+      scope.branchId,
+      branchAdmissionActor(ctx)
     )) === null
   );
 }
@@ -651,7 +655,9 @@ export const pharmacyOrderingRouter = router({
     .input(z.object({ branchId }).strict())
     .query(async ({ ctx, input }) => {
       const scope = await staffScopeFor(ctx, input.branchId);
-      return ctx.db.$transaction(async (tx) => listRefillCyclePharmacists(txDb(tx), scope));
+      return ctx.db.$transaction(async (tx) =>
+        listRefillCyclePharmacists(txDb(tx), scope, branchAdmissionActor(ctx))
+      );
     }),
 
   createSubscription: staffProcedure
@@ -777,9 +783,14 @@ export const pharmacyOrderingRouter = router({
         });
         if (!approval) throw new RefillCycleApprovalDenied();
         return await ctx.db.$transaction(async (tx) =>
-          approveRefillCycle(txDb(tx), scope, input.cycleId, approval, {
-            prescriptionLineId: input.prescriptionLineId,
-          })
+          approveRefillCycle(
+            txDb(tx),
+            scope,
+            input.cycleId,
+            approval,
+            { prescriptionLineId: input.prescriptionLineId },
+            branchAdmissionActor(ctx)
+          )
         );
       } catch (error) {
         fail(error);
@@ -806,7 +817,8 @@ export const pharmacyOrderingRouter = router({
           startRefillCycleCheckout(
             txDb(tx),
             await staffScopeFor(ctx, input.branchId),
-            input.cycleId
+            input.cycleId,
+            branchAdmissionActor(ctx)
           )
         );
       } catch (error) {

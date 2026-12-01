@@ -3365,7 +3365,7 @@ export const pharmacySalesRouter = router({
           if (medicine?.controlled || input.controlledAuthorization) {
             await requireControlledCounterBranch(db, scope, branchAdmissionActor(ctx));
           } else if (input.prescription || medicine?.rx || medicine?.restricted) {
-            await requireClinicalCounterBranch(db, scope);
+            await requireClinicalCounterBranch(db, scope, branchAdmissionActor(ctx));
           }
           if (!medicine?.controlled) {
             // #518: a controlled authorization, and the prescription reference inside it, means

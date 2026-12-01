@@ -35,7 +35,7 @@ const fullAssignmentWhere = (organizationId: string, userId: string) => ({
 });
 
 /** The owner decision applies only when the caller says this is not a support session. */
-async function ownerCountsAsFullyAssigned(
+export async function ownerCountsAsFullyAssigned(
   db: Pick<ScopedDb, 'user'>,
   organizationId: string,
   userId: string,
@@ -114,14 +114,21 @@ export async function assignedClinicalBranchIds(
   return [...new Set([...full, ...clinical].map((row) => row.branchId))];
 }
 
+/**
+ * Clinical admission at one branch: an active full assignment, an active clinical-only grant held
+ * by an active administrator, or (DEV-1021) the installed System Owner. The owner's admission
+ * follows the same rule as `fullAssignmentBranchIds`: it never applies inside a support session
+ * (`actor`, from `branchAdmissionActor`), so there only an assignment row admits.
+ */
 export async function clinicalBranchAssignmentDenial(
   db: ScopedDb,
   user: { id: string; role?: string },
   organizationId: string,
-  branchId: string
+  branchId: string,
+  actor: BranchAdmissionActor | undefined
 ): Promise<'branch_forbidden' | null> {
   async function ownsBranch() {
-    if (!(await isClinicalOwner(db, organizationId, user.id))) return false;
+    if (!(await ownerCountsAsFullyAssigned(db, organizationId, user.id, actor))) return false;
     return Boolean(
       await db.pharmacyBranch.findFirst({
         where: { id: branchId, organizationId },
