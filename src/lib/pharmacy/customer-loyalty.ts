@@ -772,8 +772,10 @@ export async function adjustLoyaltyPoints(
       throw new PharmacyLoyaltyError('IDEMPOTENCY_CONFLICT');
     return { entry: prior, balanceBefore: null, balanceAfter: null, replayed: true };
   }
-  // One instant, read after the customer lock, both picks the day and dates a manager's entry:
-  // the column default is the transaction start, which can fall in the previous day.
+  // One instant, read after the customer lock, both picks the day and dates a manager's entry,
+  // so the entry always falls in the day its ceiling was checked against. Without it the
+  // client stamps occurredAt (`@default(now())`) when the row is written, a later instant
+  // that can fall after midnight.
   const at = options.now ?? new Date();
   if (options.managerLimit !== undefined) {
     const day = loyaltyAdjustmentDay(at);
@@ -915,6 +917,8 @@ export async function readLoyaltyLiability(db: ScopedDb, organizationId: string)
 export function readLoyaltyLiabilitySnapshot(organizationId: string, userId?: string) {
   return withTenantDb(organizationId, (tx) => readLoyaltyLiability(tx, organizationId), {
     isolationLevel: 'RepeatableRead',
+    // The request transaction's limit, so a large tenant's report is not cut to the default.
+    timeout: 60_000,
     ...(userId ? { userId } : {}),
   });
 }

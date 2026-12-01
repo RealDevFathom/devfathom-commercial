@@ -659,6 +659,7 @@ describe('P35 points liability snapshot', () => {
     });
     expect(withTenantDb).toHaveBeenCalledWith('org-a', expect.any(Function), {
       isolationLevel: 'RepeatableRead',
+      timeout: 60_000,
       userId: 'owner-a',
     });
     expect(tx.pharmacyLoyaltyPointsEntry.groupBy).toHaveBeenCalledTimes(1);
