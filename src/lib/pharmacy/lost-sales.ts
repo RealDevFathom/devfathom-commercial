@@ -353,10 +353,18 @@ export async function setDemandOutcome(
     },
   });
   if (!demand) throw new LostSalesError('NOT_FOUND');
+  // An outcome edit must not rewrite captured consent: an omitted field keeps its
+  // stored value, and only an explicit opt-out clears the contact number.
   const notify =
     input.notifyOptIn === undefined && input.notifyPhone === undefined
       ? { notifyOptIn: demand.notifyOptIn, notifyPhone: demand.notifyPhone }
-      : notifyCapture(input);
+      : notifyCapture({
+          notifyOptIn: input.notifyOptIn ?? demand.notifyOptIn,
+          notifyPhone:
+            input.notifyOptIn === false
+              ? undefined
+              : (input.notifyPhone ?? demand.notifyPhone ?? undefined),
+        });
   const unknown =
     input.outcome === 'UNKNOWN' && demand.visitType !== 'WALK_OUT'
       ? (await branchUnknownLossProbability(db, scope, now)).probability

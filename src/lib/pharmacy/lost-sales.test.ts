@@ -314,6 +314,72 @@ describe('DEV-81 outcome chip and settlement', () => {
     );
   });
 
+  it.each([
+    [{ notifyOptIn: true }, true, '03001234567', { notifyOptIn: true, notifyPhone: '03001234567' }],
+    [
+      { notifyPhone: '03007654321' },
+      true,
+      '03001234567',
+      { notifyOptIn: true, notifyPhone: '03007654321' },
+    ],
+    [{ notifyOptIn: false }, true, '03001234567', { notifyOptIn: false, notifyPhone: null }],
+  ])(
+    'merges a partial notify edit %j with the captured consent',
+    async (notify, optIn, phone, expected) => {
+      const update = vi.fn(async (args: unknown) => args);
+      const db = {
+        unfulfilledDemandEvent: {
+          findFirst: vi.fn(async () => ({
+            id: 'demand-1',
+            quantity: 1,
+            unitPricePkrMinor: 500,
+            visitType: 'WALK_OUT',
+            createdAt: t0,
+            notifyOptIn: optIn,
+            notifyPhone: phone,
+          })),
+          update,
+        },
+      };
+      await setDemandOutcome(
+        db as never,
+        scope,
+        { demandId: 'demand-1', outcome: 'WENT_ELSEWHERE', ...notify },
+        t0
+      );
+      expect(update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining(expected) })
+      );
+    }
+  );
+
+  it('refuses a phone edit when the demand never captured notify consent', async () => {
+    const update = vi.fn();
+    const db = {
+      unfulfilledDemandEvent: {
+        findFirst: vi.fn(async () => ({
+          id: 'demand-1',
+          quantity: 1,
+          unitPricePkrMinor: 500,
+          visitType: 'WALK_OUT',
+          createdAt: t0,
+          notifyOptIn: false,
+          notifyPhone: null,
+        })),
+        update,
+      },
+    };
+    await expect(
+      setDemandOutcome(
+        db as never,
+        scope,
+        { demandId: 'demand-1', outcome: 'WENT_ELSEWHERE', notifyPhone: '03001234567' },
+        t0
+      )
+    ).rejects.toThrow('CONSENT_REQUIRED');
+    expect(update).not.toHaveBeenCalled();
+  });
+
   function settleDb(event: Record<string, unknown>, matched: unknown) {
     const update = vi.fn(async (args: unknown) => args);
     const db = {

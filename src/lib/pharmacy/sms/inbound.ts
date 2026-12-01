@@ -110,20 +110,21 @@ export async function handleInboundSmsMessage(
       });
       if (latest && latest.recordedAt >= message.receivedAt)
         return ignore('STALE_CONSENT', 'STALE_CONSENT');
-      if (!latest?.granted || latest.revokedAt)
-        await writePatientConsent(
-          db,
-          organizationId,
-          actor,
-          {
-            patientId: customer.patientId,
-            purpose: 'REMINDERS',
-            channel: 'SMS',
-            granted: true,
-            source: 'REPLY',
-          },
-          message.receivedAt
-        );
+      // Record every accepted START, even when consent is already granted: its
+      // message time is what a delayed older STOP must be compared against.
+      await writePatientConsent(
+        db,
+        organizationId,
+        actor,
+        {
+          patientId: customer.patientId,
+          purpose: 'REMINDERS',
+          channel: 'SMS',
+          granted: true,
+          source: 'REPLY',
+        },
+        message.receivedAt
+      );
       return { result: 'OPTED_IN' as const, customerId: customer.id };
     }
   );

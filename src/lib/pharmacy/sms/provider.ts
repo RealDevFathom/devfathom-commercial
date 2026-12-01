@@ -75,9 +75,29 @@ function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * Consent ordering depends on this instant, so only a positive whole number of
+ * Unix seconds (number or digit string) or a zoned ISO-8601 instant is accepted.
+ * Booleans, arrays and other values `Number()` would coerce are refused.
+ */
+function smsTimestamp(value: unknown): Date | null {
+  let ms: number;
+  if (typeof value === 'number' || (typeof value === 'string' && /^\d{1,16}$/.test(value))) {
+    const seconds = Number(value);
+    if (!Number.isSafeInteger(seconds) || seconds <= 0 || seconds > 8_640_000_000_000) return null;
+    ms = seconds * 1000;
+  } else if (typeof value === 'string' && ISO_INSTANT.test(value)) {
+    ms = Date.parse(value);
+    if (!Number.isFinite(ms) || ms <= 0) return null;
+  } else return null;
+  return new Date(ms);
+}
+
 /**
  * Gateway-neutral inbound shape: `{ "messages": [{ "id", "from", "text",
- * "timestamp" }] }` with a unix-seconds timestamp. An aggregator adapter maps
+ * "timestamp" }] }` with a unix-seconds (or zoned ISO-8601) timestamp. An aggregator adapter maps
  * its own callback onto this; malformed entries are ignored.
  */
 export function parseSmsInbound(payload: unknown): SmsInboundMessage[] {
@@ -96,13 +116,13 @@ export function parseSmsInbound(payload: unknown): SmsInboundMessage[] {
       typeof message.text !== 'string'
     )
       continue;
-    const seconds = Number(message.timestamp);
-    if (!Number.isSafeInteger(seconds) || seconds <= 0 || seconds > 8_640_000_000_000) continue;
+    const receivedAt = smsTimestamp(message.timestamp);
+    if (!receivedAt) continue;
     messages.push({
       providerMessageId: message.id,
       from: message.from,
       text: message.text.slice(0, 1000),
-      receivedAt: new Date(seconds * 1000),
+      receivedAt,
     });
   }
   return messages;
