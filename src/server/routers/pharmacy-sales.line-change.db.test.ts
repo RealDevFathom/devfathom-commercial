@@ -7,6 +7,7 @@
  * idempotent retries, the audit trail, and no oversell or lost stock under concurrent writes.
  * Skipped unless TEST_DATABASE_URL is set.
  */
+import { overlappingStockTransactions } from '@/lib/test-support/overlapping-stock-transactions';
 import { randomBytes } from 'node:crypto';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -248,7 +249,13 @@ let itemCount = 0;
 async function stockedItem(
   name: string,
   lots: Array<{ expiresAt: string; units: number; mrp: number }>,
-  flags: { rx?: boolean } = {}
+  flags: {
+    rx?: boolean;
+    openedUnits?: number;
+    unitsPerPack?: number;
+    boxOfThreeStrips?: boolean;
+    dosageForm?: string | null;
+  } = {}
 ): Promise<StockedItem> {
   itemCount += 1;
   const tag = `${itemCount}-${suffix}`;
@@ -261,7 +268,14 @@ async function stockedItem(
         rx: flags.rx ?? false,
         otc: !flags.rx,
         saleable: true,
-        presentations: { create: { presentation: 'Tablet, 10 per strip' } },
+        presentations: {
+          create: flags.boxOfThreeStrips
+            ? { dosageForm: 'Tablet', presentation: '3 x 10 tablets' }
+            : {
+                presentation: '10 per pack',
+                dosageForm: flags.dosageForm === undefined ? 'Tablet' : flags.dosageForm,
+              },
+        },
       },
       include: { presentations: true },
     });
@@ -270,8 +284,8 @@ async function stockedItem(
         presentationId: medicine.presentations[0]!.id,
         versionGroupId: `strip-${tag}`,
         version: 1,
-        level: 'STRIP',
-        unitsPerParent: 10,
+        level: flags.boxOfThreeStrips ? 'BOX' : 'STRIP',
+        unitsPerParent: flags.unitsPerPack ?? 10,
         effectiveFrom: new Date('2026-01-01T00:00:00.000Z'),
       },
     });
@@ -290,7 +304,7 @@ async function stockedItem(
         manufacturingBatchId: batch.id,
         packLevelId: packLevel.id,
         stockLocationId: locationId,
-        unitsPerPack: 10,
+        unitsPerPack: flags.unitsPerPack ?? 10,
         supplierName: 'Distributor Ltd',
         supplierInvoiceRef: `INV-${index}-${tag}`,
         unitCostMinor: 100,
@@ -304,7 +318,7 @@ async function stockedItem(
       await ledger.breakPack(tx, scope, {
         inventoryLotId: received.lot.id,
         stockLocationId: locationId,
-        requiredLooseUnits: lot.units,
+        requiredLooseUnits: flags.openedUnits ?? lot.units,
         idempotencyKey: `break-${index}-${tag}`,
         at: new Date('2026-02-01T00:00:00.000Z'),
       });
@@ -494,6 +508,344 @@ afterAll(async () => {
   if (databaseUrl)
     await retirePharmacyRegulatoryRules(withPlatformDb, [rulesId, otherRulesId, outsiderRulesId]);
   await disconnect?.();
+});
+
+describeIfDatabase('DEV-1049 counter pack opening', () => {
+  const stock = (units: number, openedUnits = 0, unitsPerPack = 10) =>
+    stockedItem('Synthetic counter pack', [{ expiresAt: '2032-01-01', units, mrp: 2000 }], {
+      openedUnits,
+      unitsPerPack,
+    });
+  const history = (item: StockedItem) =>
+    withTenantDb(ids.org, (db) =>
+      db.pharmacyStockMovement.findMany({
+        where: { inventoryLotId: item.lots[0]!, branchId: ids.branch },
+        orderBy: { id: 'asc' },
+      })
+    );
+  const balance = (item: StockedItem) =>
+    withTenantDb(ids.org, (db) =>
+      db.pharmacyStockBalance.findFirstOrThrow({
+        where: {
+          inventoryLotId: item.lots[0]!,
+          stockLocationId: locationId,
+          disposition: 'AVAILABLE',
+        },
+      })
+    );
+  it.each([
+    { quantity: 5, opened: 0, packs: 1, left: 5 },
+    { quantity: 23, opened: 0, packs: 3, left: 7 },
+    { quantity: 12, opened: 10, packs: 1, left: 8 },
+    { quantity: 5, opened: 10, packs: 0, left: 5 },
+  ])(
+    'sells $quantity with $opened already open and opens $packs packs',
+    async ({ quantity, opened, packs, left }) => {
+      const item = await stock(40, opened);
+      const { saleId, lineIds } = await bill(ids.cashier, [(id) => loose(item, id, quantity)]);
+      const movements = await history(item);
+      const openedHere = movements.filter((m) => m.reason === 'Pack opened at the counter');
+      expect(openedHere).toHaveLength(packs);
+      for (const m of openedHere)
+        expect(m).toMatchObject({
+          counterSaleId: saleId,
+          inventoryLotId: item.lots[0],
+          actorId: ids.cashier,
+          kind: 'BREAK_PACK',
+          quantityUnits: 0,
+          sealedPackDelta: -1,
+          looseUnitDelta: 10,
+        });
+      expect(movements.filter((m) => m.kind === 'SALE')).toEqual([
+        expect.objectContaining({
+          quantityUnits: -quantity,
+          looseUnitDelta: -quantity,
+          sealedPackDelta: 0,
+        }),
+      ]);
+      expect(await balance(item)).toMatchObject({
+        onHandUnits: 40 - quantity,
+        looseUnits: left,
+        sealedPacks: 4 - opened / 10 - packs,
+      });
+      await act(ids.cashier, (api) => api.removeLine(remove({ saleId, saleLineId: lineIds[0]! })));
+      expect(await balance(item)).toMatchObject({
+        onHandUnits: 40,
+        looseUnits: opened,
+        sealedPacks: 4 - opened / 10,
+      });
+      const afterRemoval = await history(item);
+      for (const original of openedHere) {
+        expect(afterRemoval).toContainEqual(
+          expect.objectContaining({
+            kind: 'ADJUSTMENT',
+            counterSaleId: saleId,
+            reversesMovementId: original.id,
+            quantityUnits: 0,
+            sealedPackDelta: 1,
+            looseUnitDelta: -10,
+            reason: 'Counter pack opening reversed',
+          })
+        );
+      }
+      expect(afterRemoval.filter((m) => m.reversesMovementId)).toHaveLength(1 + packs);
+    }
+  );
+  it('opens for strips and a prepayment void restores exclusive packs', async () => {
+    const item = await stock(30);
+    const { saleId } = await bill(ids.cashier, [(id) => strip(item, id, 2)]);
+    expect(
+      (await history(item)).filter((m) => m.reason === 'Pack opened at the counter')
+    ).toHaveLength(2);
+    await act(ids.cashier, (api) =>
+      api.transition({
+        branchId: ids.branch,
+        saleId,
+        action: 'void',
+        voidReason: { code: 'WRONG_ITEMS' },
+      })
+    );
+    expect(await balance(item)).toMatchObject({ onHandUnits: 30, sealedPacks: 3, looseUnits: 0 });
+    expect(
+      (await history(item)).filter((m) => m.reason === 'Counter pack opening reversed')
+    ).toHaveLength(2);
+  });
+  it('reseals only after the last line drawing from an opening is removed', async () => {
+    const item = await stock(10);
+    const first = await bill(ids.cashier, [(id) => loose(item, id, 1)]);
+    const other = await bill(ids.cashierB, [(id) => loose(item, id, 1)]);
+    await act(ids.cashier, (api) =>
+      api.removeLine(remove({ saleId: first.saleId, saleLineId: first.lineIds[0]! }))
+    );
+    expect(await balance(item)).toMatchObject({ sealedPacks: 0, looseUnits: 9 });
+    await act(ids.cashierB, (api) =>
+      api.removeLine(remove({ saleId: other.saleId, saleLineId: other.lineIds[0]! }))
+    );
+    expect(await balance(item)).toMatchObject({ sealedPacks: 1, looseUnits: 0 });
+    expect(
+      (await history(item)).filter((m) => m.reason === 'Counter pack opening reversed')
+    ).toHaveLength(1);
+  });
+  it.each(['remove first', 'sell first'] as const)(
+    'serializes resealing with another cashier drawing from the pack: %s',
+    async (order) => {
+      const item = await stock(10);
+      const openingBill = await bill(ids.cashier, [(id) => loose(item, id, 1)]);
+      const other = await bill(ids.cashierB, []);
+      const removeLine = (api: SalesCaller) =>
+        api.removeLine(remove({ saleId: openingBill.saleId, saleLineId: openingBill.lineIds[0]! }));
+      const addLine = (api: SalesCaller) => api.addLine(loose(item, other.saleId, 1));
+      const removingFirst = order === 'remove first';
+      const { outcomes, blockedMs } = await overlappingStockTransactions(
+        (hold) =>
+          act(removingFirst ? ids.cashier : ids.cashierB, async (api, db) => {
+            if (removingFirst) await removeLine(api);
+            else await addLine(api);
+            await hold(db);
+          }),
+        (announce) =>
+          act(removingFirst ? ids.cashierB : ids.cashier, async (api, db) => {
+            await announce(db);
+            if (removingFirst) await addLine(api);
+            else await removeLine(api);
+          })
+      );
+      expect(blockedMs).toBeGreaterThanOrEqual(200);
+      expect(outcomes.map((result) => result.status)).toEqual(['fulfilled', 'fulfilled']);
+      const movements = await history(item);
+      const openings = movements.filter((m) => m.kind === 'BREAK_PACK');
+      const original = openings.find((m) => m.counterSaleId === openingBill.saleId)!;
+      expect(original).toBeDefined();
+      const closing = movements.filter((m) => m.reason === 'Counter pack opening reversed');
+      expect(closing.map((m) => m.reversesMovementId)).toEqual(removingFirst ? [original.id] : []);
+      expect(openings).toHaveLength(removingFirst ? 2 : 1);
+      const liveOpening = removingFirst
+        ? openings.find((m) => m.counterSaleId === other.saleId)!
+        : original;
+      expect(
+        movements.filter((m) => m.kind === 'SALE' && m.counterSaleId === other.saleId)
+      ).toEqual([
+        expect.objectContaining({ looseUnitDelta: -1, counterPackDraws: { [liveOpening.id]: 1 } }),
+      ]);
+      expect(await balance(item)).toMatchObject({ sealedPacks: 0, looseUnits: 9, onHandUnits: 9 });
+      await expectStockMatchesBills(item.medicineId, 10);
+    }
+  );
+  it('retains a shared pack when the other cashier has already collected payment', async () => {
+    const item = await stock(10);
+    const unpaid = await bill(ids.cashierB, [(id) => loose(item, id, 1)]);
+    const paid = await bill(ids.cashier, [(id) => loose(item, id, 1)]);
+    const total = (await cartOf(paid.saleId)).totals.netMinor;
+    await pay(ids.cashier, paid.saleId, total);
+    await act(ids.cashierB, (api) =>
+      api.removeLine(remove({ saleId: unpaid.saleId, saleLineId: unpaid.lineIds[0]! }))
+    );
+    expect(await balance(item)).toMatchObject({ sealedPacks: 0, looseUnits: 9, onHandUnits: 9 });
+    expect(
+      (await history(item)).filter((m) => m.reason === 'Counter pack opening reversed')
+    ).toHaveLength(0);
+  });
+  it('replays a 23-tablet line without opening extra packs or posting another debit', async () => {
+    const item = await stock(40);
+    const { saleId } = await bill(ids.cashier, []);
+    const input = loose(item, saleId, 23);
+    const add = () => act(ids.cashier, (api) => api.addLine(input));
+    const initial = await add();
+    const original = await history(item);
+    expect(original.filter((m) => m.kind === 'BREAK_PACK')).toHaveLength(3);
+    expect(original.filter((m) => m.kind === 'SALE')).toHaveLength(1);
+    expect((await add()).line.id).toBe(initial.line.id);
+    expect(await history(item)).toEqual(original);
+    expect(await balance(item)).toMatchObject({ sealedPacks: 1, looseUnits: 7, onHandUnits: 17 });
+  });
+  it('dispenses a ten-tablet strip from a sealed box, leaving the other two strips open', async () => {
+    const item = await stockedItem(
+      'Synthetic three-strip box',
+      [{ expiresAt: '2032-01-01', units: 60, mrp: 3000 }],
+      { openedUnits: 0, unitsPerPack: 30, boxOfThreeStrips: true }
+    );
+    const { saleId } = await bill(ids.cashier, [(id) => strip(item, id, 1)]);
+    expect((await cartOf(saleId)).lines[0]).toMatchObject({
+      saleUnit: 'STRIP',
+      canonicalUnits: 10,
+      lineTotalMinor: 1000,
+    });
+    expect(await balance(item)).toMatchObject({ onHandUnits: 50, sealedPacks: 1, looseUnits: 20 });
+    expect((await history(item)).filter((m) => m.kind === 'BREAK_PACK')).toEqual([
+      expect.objectContaining({
+        counterSaleId: saleId,
+        reason: 'Pack opened at the counter',
+        sealedPackDelta: -1,
+        looseUnitDelta: 30,
+        quantityUnits: 0,
+      }),
+    ]);
+  });
+  it('reports the available units on shortage without writing movements', async () => {
+    const item = await stock(10);
+    const before = await history(item);
+    await expect(bill(ids.cashier, [(id) => loose(item, id, 11)])).rejects.toThrow(
+      /10 units available/i
+    );
+    expect(await history(item)).toEqual(before);
+  });
+  it('two cashiers competing for the final units can open and sell them only once', async () => {
+    const item = await stock(10);
+    const first = await bill(ids.cashier, []);
+    const second = await bill(ids.cashierB, []);
+    const { outcomes: attempts, blockedMs } = await overlappingStockTransactions(
+      (hold) =>
+        act(ids.cashier, async (api, db) => {
+          const result = await api.addLine(loose(item, first.saleId, 10));
+          await hold(db);
+          return result;
+        }),
+      (announce) =>
+        act(ids.cashierB, async (api, db) => {
+          await announce(db);
+          return api.addLine(loose(item, second.saleId, 10));
+        })
+    );
+    expect(blockedMs).toBeGreaterThanOrEqual(200);
+    expect(attempts.filter((a) => a.status === 'fulfilled')).toHaveLength(1);
+    expect(attempts.find((a) => a.status === 'rejected')).toMatchObject({
+      reason: expect.objectContaining({ message: expect.stringMatching(/0 units available/i) }),
+    });
+    expect(
+      (await history(item)).filter((m) => m.reason === 'Pack opened at the counter')
+    ).toHaveLength(1);
+    expect(await balance(item)).toMatchObject({ onHandUnits: 0, sealedPacks: 0, looseUnits: 0 });
+    await expectStockMatchesBills(item.medicineId, 10);
+  });
+  it.each(['Syrup', 'Ampoule', null])(
+    'sells one already-open unit of %s without opening a pack',
+    async (dosageForm) => {
+      const item = await stockedItem(
+        'Existing open stock',
+        [{ expiresAt: '2032-01-01', units: 20, mrp: 2000 }],
+        { openedUnits: 10, dosageForm }
+      );
+      const before = await history(item);
+      const sale = await bill(ids.cashier, [(id) => loose(item, id, 1)]);
+      expect((await cartOf(sale.saleId)).lines[0]).toMatchObject({
+        saleUnit: 'UNIT',
+        canonicalUnits: 1,
+        lineTotalMinor: 200,
+      });
+      expect(await balance(item)).toMatchObject({ onHandUnits: 19, sealedPacks: 1, looseUnits: 9 });
+      expect((await history(item)).filter((m) => !before.some((old) => old.id === m.id))).toEqual([
+        expect.objectContaining({ kind: 'SALE', looseUnitDelta: -1, sealedPackDelta: 0 }),
+      ]);
+    }
+  );
+  it.each(['TAB.', 'Tabs', 'caps', 'CAP', 'hard capsule', 'film-coated tablet', 'Caplet'])(
+    'auto-opens one pack for the countable dosage form %s',
+    async (dosageForm) => {
+      const item = await stockedItem(
+        'Countable form',
+        [{ expiresAt: '2032-01-01', units: 10, mrp: 2000 }],
+        { openedUnits: 0, dosageForm }
+      );
+      await bill(ids.cashier, [(id) => loose(item, id, 1)]);
+      expect(await balance(item)).toMatchObject({ onHandUnits: 9, sealedPacks: 0, looseUnits: 9 });
+      expect((await history(item)).filter((m) => m.kind === 'BREAK_PACK')).toHaveLength(1);
+    }
+  );
+  it.each([null, 'tabletlike', 'microcapsule', 'capillary'])(
+    'keeps sealed stock closed for %s',
+    async (dosageForm) => {
+      const item = await stockedItem(
+        'Unclassified stock',
+        [{ expiresAt: '2032-01-01', units: 10, mrp: 2000 }],
+        { openedUnits: 0, dosageForm }
+      );
+      const before = await history(item);
+      await expect(bill(ids.cashier, [(id) => loose(item, id, 1)])).rejects.toThrow();
+      expect(await history(item)).toEqual(before);
+      expect(await balance(item)).toMatchObject({ onHandUnits: 10, sealedPacks: 1, looseUnits: 0 });
+    }
+  );
+  it('review: a syrup cannot auto-open at the counter', async () => {
+    const item = await stockedItem(
+      'Synthetic syrup',
+      [{ expiresAt: '2032-01-01', units: 20, mrp: 2000 }],
+      { openedUnits: 0, dosageForm: 'Syrup' }
+    );
+    await expect(bill(ids.cashier, [(id) => loose(item, id, 1)])).rejects.toThrow();
+    expect((await history(item)).filter((m) => m.kind === 'BREAK_PACK')).toHaveLength(0);
+    await bill(ids.cashier, [(id) => ({ ...strip(item, id, 1), saleUnit: 'PACK' })]);
+    expect(await balance(item)).toMatchObject({ sealedPacks: 1, looseUnits: 0 });
+  });
+  it('does not break single-unit packs or whole-pack-only catalogue items', async () => {
+    const single = await stock(4, 0, 1);
+    await bill(ids.cashier, [(id) => loose(single, id, 1)]);
+    expect((await history(single)).filter((m) => m.kind === 'BREAK_PACK')).toHaveLength(0);
+    const whole = await stock(20);
+    await withTenantDb(ids.org, (db) =>
+      db.medicine.update({ where: { id: whole.medicineId }, data: { wholePackOnly: true } })
+    );
+    const { searchCounterCatalog } = await import('@/lib/pharmacy/counter');
+    const catalogue = await withTenantDb(ids.org, async (db) => {
+      const medicine = await db.medicine.findFirstOrThrow({
+        where: { id: whole.medicineId },
+        select: { productName: true },
+      });
+      return searchCounterCatalog(
+        db,
+        { organizationId: ids.org, branchId: ids.branch },
+        { query: medicine.productName }
+      );
+    });
+    expect(catalogue.rows.find((row) => row.medicineId === whole.medicineId)?.saleUnits).toEqual([
+      expect.objectContaining({ kind: 'PACK', canonicalUnitsPerSaleUnit: 10 }),
+    ]);
+    await expect(bill(ids.cashier, [(id) => loose(whole, id, 1)])).rejects.toThrow(
+      'This item is sold only as a whole pack.'
+    );
+    await bill(ids.cashier, [(id) => ({ ...strip(whole, id, 1), saleUnit: 'PACK' })]);
+    expect(await balance(whole)).toMatchObject({ onHandUnits: 10, sealedPacks: 1, looseUnits: 0 });
+    expect((await history(whole)).filter((m) => m.kind === 'BREAK_PACK')).toHaveLength(0);
+  });
 });
 
 describeIfDatabase('DEV-977B change and remove a bill line', () => {

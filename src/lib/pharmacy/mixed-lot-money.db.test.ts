@@ -6,7 +6,11 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { withTenantDb, withPlatformDb } from '@/lib/tenancy/scoped-db';
 import { createSale, addSaleLine, readReturnHistory, returnSaleLine } from '@/lib/pharmacy/sales';
 import { receiveLot } from '@/lib/pharmacy/stock-ledger';
-import { applyPharmacyTender, refundPharmacyTender } from '@/lib/pharmacy/settlement';
+import {
+  applyPharmacyTender,
+  readPharmacyTenderOutcome,
+  refundPharmacyTender,
+} from '@/lib/pharmacy/settlement';
 import { readCounterReceipt, readCounterCart } from '@/lib/pharmacy/counter';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
@@ -356,9 +360,100 @@ test('enforces an upper MRP bound on the new billed gross in PostgreSQL', async 
   ).rejects.toThrow();
 });
 
+test.each([
+  ['CARD', 'No slip details'],
+  ['BANK_TRANSFER', 'No transfer details'],
+] as const)(
+  'DEV-1045 settles a %s with no details and labels its recorded payment',
+  async (type, label) => {
+    const f = await cart();
+    const input = {
+      saleId: f.sale.id,
+      deviceId: randomUUID(),
+      businessDate: day,
+      type,
+      amountMinor: 300,
+      idempotencyKey: randomUUID(),
+    };
+    const result = await tenant((db) => applyPharmacyTender(db, scope, input));
+    expect(result).toMatchObject({ settled: true, remainingMinor: 0 });
+    const history = await tenant((db) => readReturnHistory(db, scope, f.sale.id));
+    expect(history.tenders[0]).toMatchObject({ type, amountMinor: 300, paymentDetails: label });
+    const receipt = await tenant((db) =>
+      readCounterReceipt(db, scope, f.sale.id, { name: 'QA', currency: 'PKR' })
+    );
+    expect(receipt?.tenders[0]).toMatchObject({ type, amountMinor: 300, paymentDetails: label });
+  }
+);
+
+test('DEV-1045 honours the wallet skip policy and recovers an explicitly skipped reference', async () => {
+  await tenant((db) =>
+    db.pharmacyBranch.update({
+      where: { id: scope.branchId },
+      data: {
+        requirePaymentDetails: false,
+        manualPaymentSettings: {
+          RAAST: { destination: 'Synthetic test till', allowReferenceSkip: false },
+        },
+      },
+    })
+  );
+  const sale = await cart();
+  const input = {
+    saleId: sale.sale.id,
+    deviceId: randomUUID(),
+    businessDate: day,
+    type: 'RAAST' as const,
+    amountMinor: 300,
+    payerName: 'Synthetic payer',
+    idempotencyKey: randomUUID(),
+  };
+  await expect(tenant((db) => applyPharmacyTender(db, scope, input))).rejects.toMatchObject({
+    reason: 'INVALID_MANUAL_CAPTURE',
+  });
+  const skipped = { ...input, referenceSkipped: true };
+  await expect(tenant((db) => applyPharmacyTender(db, scope, skipped))).rejects.toMatchObject({
+    reason: 'INVALID_MANUAL_CAPTURE',
+  });
+  await tenant((db) =>
+    db.pharmacyBranch.update({
+      where: { id: scope.branchId },
+      data: {
+        manualPaymentSettings: {
+          RAAST: { destination: 'Synthetic test till', allowReferenceSkip: true },
+        },
+      },
+    })
+  );
+  const result = await tenant((db) => applyPharmacyTender(db, scope, skipped));
+  expect(result).toMatchObject({ settled: true, replayed: false });
+  if (!('tenderId' in result)) throw new Error('Expected a new wallet tender');
+  expect(await tenant((db) => readPharmacyTenderOutcome(db, scope, skipped))).toEqual({
+    status: 'ACCEPTED',
+    replayUnsafe: true,
+    result: {
+      tenderId: result.tenderId,
+      remainingMinor: 0,
+      settled: true,
+      receiptNumber: result.receiptNumber,
+    },
+  });
+  expect(
+    await tenant((db) =>
+      readPharmacyTenderOutcome(db, scope, { ...skipped, payerName: 'Different payer' })
+    )
+  ).toMatchObject({ status: 'UNKNOWN', replayUnsafe: true });
+});
+
 test.each([undefined, '   '])(
   'DEV-875 rolls back a transfer without a reference (%j) and records valid evidence',
   async (providerRef) => {
+    await tenant((db) =>
+      db.pharmacyBranch.update({
+        where: { id: scope.branchId },
+        data: { requirePaymentDetails: true },
+      })
+    );
     const f = await cart();
     const input = {
       saleId: f.sale.id,
@@ -391,5 +486,71 @@ test.each([undefined, '   '])(
       type: 'BANK_TRANSFER',
       amountMinor: 300,
     });
+  }
+);
+
+test.each([false, true])(
+  'database manual card and transfer policy, requirePaymentDetails=%s',
+  async (required) => {
+    const f = await cart();
+    await tenant((db) =>
+      db.pharmacyBranch.update({
+        where: { id: scope.branchId },
+        data: { requirePaymentDetails: required },
+      })
+    );
+    const base = {
+      ...scope,
+      saleId: f.sale.id,
+      deviceId: randomUUID(),
+      businessDate: day,
+      amountMinor: 1,
+      confirmedById: scope.actorId,
+    };
+    const card = (evidence: { providerRef?: string; approvalCode?: string }) =>
+      tenant((db) =>
+        db.pharmacyTender.create({
+          data: { ...base, type: 'CARD', provider: 'MANUAL_TERMINAL', ...evidence },
+        })
+      );
+    const transfer = (providerRef?: string) =>
+      tenant((db) =>
+        db.pharmacyTender.create({ data: { ...base, type: 'BANK_TRANSFER', providerRef } })
+      );
+    for (const optional of [
+      () => card({}),
+      () => card({ providerRef: '1234' }),
+      () => card({ approvalCode: 'OK12' }),
+      () => transfer(),
+    ]) {
+      if (required) await expect(optional()).rejects.toThrow(/requires payment details/);
+      else await expect(optional()).resolves.toMatchObject({ confirmedById: scope.actorId });
+    }
+    await expect(card({ providerRef: '1234', approvalCode: 'OK12' })).resolves.toMatchObject({
+      providerRef: '1234',
+      approvalCode: 'OK12',
+    });
+    await expect(card({ providerRef: '1234567890123456', approvalCode: 'OK12' })).rejects.toThrow(
+      /pharmacy_manual_card_tender_capture_check/
+    );
+    await expect(card({ providerRef: '1234', approvalCode: '!' })).rejects.toThrow(
+      /pharmacy_manual_card_tender_capture_check/
+    );
+    await expect(transfer('QA-TRANSFER-100')).resolves.toMatchObject({
+      providerRef: 'QA-TRANSFER-100',
+    });
+    // The provider lane carries its own external approval. No standalone slip is required.
+    await expect(
+      tenant((db) =>
+        db.pharmacyTender.create({
+          data: {
+            ...base,
+            type: 'CARD',
+            provider: 'FAKE_TERMINAL',
+            providerRef: randomUUID(),
+          },
+        })
+      )
+    ).resolves.toMatchObject({ provider: 'FAKE_TERMINAL', approvalCode: null });
   }
 );

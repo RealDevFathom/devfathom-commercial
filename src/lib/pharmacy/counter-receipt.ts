@@ -82,6 +82,7 @@ export type CounterReceiptLine = {
 };
 
 export type CounterReceiptTender = {
+  paymentDetails?: string | null;
   tenderId: string;
   type: string;
   amountMinor: number;
@@ -157,6 +158,8 @@ type Strings = {
   tendered: string;
   change: string;
   tenders: string;
+  noSlipDetails: string;
+  noTransferDetails: string;
   invoice: string;
   cashier: string;
   offlineReference: string;
@@ -206,6 +209,8 @@ export const COUNTER_RECEIPT_STRINGS: Readonly<Record<CounterReceiptLocale, Stri
     tendered: 'Tendered',
     change: 'Change',
     tenders: 'Payments',
+    noSlipDetails: 'No slip details',
+    noTransferDetails: 'No transfer details',
     invoice: 'Receipt',
     cashier: 'Cashier',
     offlineReference: 'Printed offline as receipt',
@@ -259,6 +264,8 @@ export const COUNTER_RECEIPT_STRINGS: Readonly<Record<CounterReceiptLocale, Stri
     tendered: 'ادا شدہ',
     change: 'واپسی',
     tenders: 'ادائیگیاں',
+    noSlipDetails: 'کارڈ سلپ کی تفصیلات درج نہیں',
+    noTransferDetails: 'بینک ٹرانسفر کی تفصیلات درج نہیں',
     invoice: 'رسید',
     cashier: 'کیشیئر',
     offlineReference: 'آف لائن چھپی رسید نمبر',
@@ -470,6 +477,27 @@ export class PharmacyCounterReceiptError extends Error {
   constructor(readonly reason: 'EMPTY_RECEIPT' | 'INVALID_DOCUMENT') {
     super(reason);
   }
+}
+
+export function missingReceiptPaymentDetails(
+  type: string,
+  label: string | null | undefined,
+  locale: CounterReceiptLocale
+) {
+  const strings = COUNTER_RECEIPT_STRINGS[locale];
+  if (type === 'CARD' && label === COUNTER_RECEIPT_STRINGS.en.noSlipDetails) {
+    return strings.noSlipDetails;
+  }
+  if (type === 'BANK_TRANSFER' && label === COUNTER_RECEIPT_STRINGS.en.noTransferDetails) {
+    return strings.noTransferDetails;
+  }
+  return null;
+}
+
+export function receiptTenderLine(tender: CounterReceiptTender, locale: CounterReceiptLocale) {
+  const label = missingReceiptPaymentDetails(tender.type, tender.paymentDetails, locale);
+  const name = COUNTER_RECEIPT_STRINGS[locale].tenderName[tender.type] ?? tender.type;
+  return `${name}: ${formatMinor(tender.amountMinor, locale)}${label ? ' (' + label + ')' : ''}`;
 }
 
 /** Sum recorded cash only; legacy receipts may not retain the amount handed over. */
