@@ -58,8 +58,7 @@ export async function canReadPharmacyLedger(ctx: TRPCContext) {
     !ctx.organization?.id ||
     ctx.organization.id !== ctx.entitlements.organizationId ||
     user.organizationId !== ctx.organization.id ||
-    !hasModule(ctx.entitlements, 'pharmacy-reports') ||
-    !hasModule(ctx.entitlements, 'pharmacy-finance')
+    !hasModule(ctx.entitlements, 'pharmacy-reports')
   )
     return false;
   const options = { db: ctx.db, source: 'TRPC' as const, ip: ctx.requestMeta.ip };

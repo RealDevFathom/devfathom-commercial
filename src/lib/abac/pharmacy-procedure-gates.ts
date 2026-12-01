@@ -288,7 +288,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyFinance.financialStatements': {
-    gate: 'ledgerReportProcedure: admin:access + ADMIN role + Pharmacy Reports module + reports:operational AND reports:financial + finance:read (a live grant or the system Owner, subject to deny), within an active branch',
+    gate: 'canReadPharmacyLedger: ADMIN role and admin:access, Pharmacy Reports module, reports:operational, reports:financial and finance:read (live grant or system Owner, subject to deny), matching tenant and active branch',
     lines: [
       'read-finance-accounts/view-accounts',
       'financial-reports/workspace-administrator-use-operational-2',

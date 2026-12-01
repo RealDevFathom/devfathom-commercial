@@ -1320,6 +1320,7 @@ export const pharmacyReportsRouter = router({
           input.dashboard &&
           financial &&
           ctx.organization?.currency &&
+          hasModule(ctx.entitlements, 'pharmacy-finance') &&
           (await canReadPharmacyLedger(ctx))
             ? { organizationId: available.organizationId, currency: ctx.organization.currency }
             : undefined;
