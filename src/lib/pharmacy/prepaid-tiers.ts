@@ -299,19 +299,22 @@ export async function movePrepaid(
   return { ...entry, replayed: false };
 }
 
+export const PREPAID_CURRENCY_REFUSED =
+  'Prepaid cash was not recorded. This workspace’s drawers count a currency other than PKR, and pharmacy books are kept in PKR. Ask the platform team to correct the workspace currency.';
 /**
- * R3.5: the currency the drawer's cash is counted in. A pharmacy drawer holds the workspace's
- * currency (the day close and receipts print it). A currency the books cannot hold is refused,
- * never booked under another currency's label.
+ * R3.5: the currency the drawer's cash is counted in is the workspace currency (the day close
+ * and receipts print it). Every other pharmacy posting, including the wallet spend and its
+ * refund that later release this liability, is kept in PKR, so prepaid cash is booked in the
+ * drawer's currency only when that is PKR. Any other drawer currency is refused, never booked
+ * under the PKR label and never split into a second-currency liability.
  */
 export async function drawerCurrency(db: ScopedDb, organizationId: string): Promise<Currency> {
   const organization = await db.organization.findUnique({
     where: { id: organizationId },
     select: { currency: true },
   });
-  const currency = organization?.currency;
-  if (currency === 'PKR' || currency === 'USD') return currency;
-  throw new PrepaidError('The workspace currency cannot be posted to the books.');
+  if (organization?.currency === 'PKR') return 'PKR';
+  throw new PrepaidError(PREPAID_CURRENCY_REFUSED);
 }
 
 export async function postPrepaidCash(

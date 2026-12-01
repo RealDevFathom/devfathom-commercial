@@ -13,7 +13,11 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
-import { PREPAID_SETTINGS_STALE, publishPrepaidSettings } from './prepaid-tiers';
+import {
+  PREPAID_CURRENCY_REFUSED,
+  PREPAID_SETTINGS_STALE,
+  publishPrepaidSettings,
+} from './prepaid-tiers';
 import { PREPAID_REFUND_EXCEEDS_DRAWER, recordPrepaidCash } from './prepaid-cash';
 
 const runtimeUrl = process.env.TEST_DATABASE_URL;
@@ -89,10 +93,9 @@ suite('P26 prepaid cash through a drawer on PostgreSQL', () => {
     await owner.connect();
     db = new PrismaClient({ adapter: new PrismaPg({ connectionString: runtimeUrl }) });
     await owner.query(`SELECT set_config('app.is_platform_admin', 'true', false)`);
-    // The drawer counts US dollars: its journal must say so, not the PKR default.
     await owner.query(
       `INSERT INTO organizations (id, slug, "legalName", "displayName", status, currency, "updatedAt")
-       VALUES ($1, $1, 'Prepaid cash fixture', 'Prepaid cash fixture', 'ACTIVE', 'USD', now())`,
+       VALUES ($1, $1, 'Prepaid cash fixture', 'Prepaid cash fixture', 'ACTIVE', 'PKR', now())`,
       [t.organizationId]
     );
     await owner.query(
@@ -180,14 +183,32 @@ suite('P26 prepaid cash through a drawer on PostgreSQL', () => {
     expect(journals).toEqual([{ sourceId: first.id }]);
   });
 
-  it('posts the prepaid journal in the drawer’s currency (R3.5)', async () => {
-    const journals = await tenant((tx) =>
-      tx.financeJournalEntry.findMany({
-        where: { organizationId: t.organizationId, sourceKind: 'PHARMACY_PREPAID' },
-        select: { currency: true },
-      })
-    );
-    expect(journals).toEqual([{ currency: 'USD' }]);
+  it('posts prepaid cash in the drawer’s currency, and refuses a drawer the PKR books cannot hold (R3.5)', async () => {
+    const journals = () =>
+      tenant((tx) =>
+        tx.financeJournalEntry.findMany({
+          where: { organizationId: t.organizationId, sourceKind: 'PHARMACY_PREPAID' },
+          select: { currency: true },
+        })
+      );
+    expect(await journals()).toEqual([{ currency: 'PKR' }]);
+    // A drawer counting US dollars: never booked under the PKR label, never a second-currency
+    // liability that the PKR wallet spend could not release. Nothing is recorded.
+    await owner.query(`UPDATE organizations SET currency = 'USD' WHERE id = $1`, [
+      t.organizationId,
+    ]);
+    try {
+      await expect(record(t.bigDrawerId, 'PAYMENT', 2000)).rejects.toThrow(
+        PREPAID_CURRENCY_REFUSED
+      );
+    } finally {
+      await owner.query(`UPDATE organizations SET currency = 'PKR' WHERE id = $1`, [
+        t.organizationId,
+      ]);
+    }
+    expect(await journals()).toEqual([{ currency: 'PKR' }]);
+    expect(await balance()).toMatchObject({ balanceMinor: 10000 });
+    expect(await movements(t.bigDrawerId)).toEqual([{ kind: 'PAID_IN', amountMinor: 10000 }]);
   });
 
   it('refuses a refund larger than the drawer’s expected cash, and changes nothing (R3.3)', async () => {

@@ -64,6 +64,11 @@ export function TierSettingsForm({
     }))
   );
   const [state, action, pending] = useActionState(savePrepaid, initial);
+  // R3.6: the draft is checked against the version it was opened on, or the version this form's
+  // own last save created. A newer version arriving from another tab's save (a refresh keeps
+  // these rows) does not move it, so saving the old rows is refused instead of overwriting.
+  const [openedVersion] = useState(version);
+  const draftVersion = state.version ?? openedVersion;
   // DEV-942: the upfront amount is read by the shared exact reader; a refused entry is
   // explained and the settings are not sent. After a refused save the message follows the
   // fields, so it clears as soon as the amount is corrected.
@@ -88,7 +93,7 @@ export function TierSettingsForm({
   };
   return (
     <form action={action} onSubmit={refuseAmount} className="space-y-4">
-      <input type="hidden" name="expectedVersion" value={version} />
+      <input type="hidden" name="expectedVersion" value={draftVersion} />
       <input
         type="hidden"
         name="tiers"

@@ -15,6 +15,8 @@ export type PrepaidFormState = {
     tier: string | null;
     createdAt: string;
   };
+  /** R3.6: the settings version this save created; the form's next save is checked against it. */
+  version?: number;
 };
 export async function savePrepaid(
   _state: PrepaidFormState,
@@ -25,7 +27,7 @@ export async function savePrepaid(
     const tiers = JSON.parse(String(form.get('tiers') ?? '[]'));
     // R3.6: the version the form was opened on. A missing value is refused, not read as 0.
     const expectedVersion = String(form.get('expectedVersion') ?? '');
-    await caller.save({
+    const saved = await caller.save({
       refundable: form.get('refundable') === 'on',
       tiers,
       expectedVersion: /^\d{1,9}$/.test(expectedVersion) ? Number(expectedVersion) : -1,
@@ -33,6 +35,7 @@ export async function savePrepaid(
     revalidatePath('/pharmacy/loyalty/prepaid');
     return {
       status: 'saved',
+      version: saved.version,
       message:
         'Dated tier settings saved. Future upfront payments use these settings; existing funds keep their receipt terms.',
     };

@@ -87,8 +87,12 @@ describe('R3.2 prepaid movement kind', () => {
 });
 
 describe('R3.6 settings version', () => {
-  it('sends the version the form was opened on', async () => {
-    await savePrepaid(idle, settingsForm('4'));
+  it('sends the version the form was opened on and returns the version it created', async () => {
+    mocks.save.mockResolvedValue({ id: 'version-b', version: 5 });
+    await expect(savePrepaid(idle, settingsForm('4'))).resolves.toMatchObject({
+      status: 'saved',
+      version: 5,
+    });
     expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ expectedVersion: 4 }));
   });
 

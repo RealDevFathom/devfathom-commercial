@@ -68,6 +68,29 @@ describe('R3.4 prepaid payment draft reference', () => {
 });
 
 describe('R3.6 tier settings version', () => {
+  const expected = () =>
+    (document.querySelector('input[name="expectedVersion"]') as HTMLInputElement).value;
+  const bronze = [{ name: 'Bronze', upfrontMinor: 10000, discountBasisPoints: 200 }];
+
+  it('keeps the opened version when another tab’s newer settings refresh the page', () => {
+    const view = render(<TierSettingsForm tiers={bronze} refundable={false} version={3} />);
+    // A refresh (for example after recording a payment) brings version 4 but keeps these rows.
+    view.rerender(<TierSettingsForm tiers={bronze} refundable={false} version={4} />);
+    expect(expected()).toBe('3');
+  });
+
+  it('moves to the version its own save created', async () => {
+    actions.save.mockResolvedValue({
+      status: 'saved',
+      message: 'Dated tier settings saved.',
+      version: 4,
+    });
+    render(<TierSettingsForm tiers={bronze} refundable={false} version={3} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Save dated settings' }));
+    await screen.findByText('Dated tier settings saved.');
+    expect(expected()).toBe('4');
+  });
+
   it('submits the version the form was opened on', () => {
     render(<TierSettingsForm tiers={[]} refundable={false} version={7} />);
     expect(
