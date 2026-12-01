@@ -1,17 +1,21 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { selectFieldControl } from '@/lib/testing/select-field';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ canViewPatients: false }));
+const h = vi.hoisted(() => ({ canViewPatients: false, canRecord: false }));
 
-function line(patient: { id: string; displayName: string } | null) {
+function line(patient: { id: string; displayName: string } | null, second = false) {
   return {
-    id: 'review-1',
-    prescriptionLineId: 'rx-line',
-    saleLineId: 'sale-line',
-    saleId: 'bill-1',
+    id: second ? 'review-2' : 'review-1',
+    prescriptionLineId: second ? 'rx-line-2' : 'rx-line',
+    saleLineId: second ? 'sale-line-2' : 'sale-line',
+    saleId: second ? 'bill-2' : 'bill-1',
     line: {
       presentationId: 'tab-10',
-      medicine: { productName: 'Medicine A', presentations: [] },
+      medicine: {
+        productName: 'Medicine A',
+        presentations: [{ id: 'alternate', presentation: 'Alternate tablet' }],
+      },
       presentation: { id: 'tab-10', presentation: 'Tablet 10mg' },
       prescription: { patient },
     },
@@ -26,10 +30,11 @@ vi.mock('@/lib/trpc', () => ({
           isLoading: false,
           error: null,
           data: {
-            canRecord: false,
+            canRecord: h.canRecord,
             canViewPatients: h.canViewPatients,
             lines: [
               line(h.canViewPatients ? { id: 'patient-1', displayName: 'Patient One' } : null),
+              line(null, true),
             ],
           },
         }),
@@ -43,7 +48,10 @@ vi.mock('@/lib/trpc', () => ({
 
 import { SubstitutionConsole } from './substitution-console';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  h.canRecord = false;
+});
 
 describe('QA-7 substitution screen patient records', () => {
   it('hides patient records from a caller without the patient-record permission', () => {
@@ -77,4 +85,31 @@ describe('QA-7 substitution screen patient records', () => {
     ).toBeInTheDocument();
     expect(screen.queryByText(/Patient names are hidden/)).not.toBeInTheDocument();
   });
+});
+
+function selectField(label: string) {
+  return selectFieldControl(screen.getByRole('combobox', { name: label }));
+}
+
+it('clears all substitution evidence when the pharmacist switches bill lines', () => {
+  h.canRecord = true;
+  render(<SubstitutionConsole />);
+  const choose = (value: string) =>
+    fireEvent.change(selectField('Prescription line'), { target: { value } });
+  choose('review-1');
+  fireEvent.change(selectField('Supplied presentation'), { target: { value: 'alternate' } });
+  const fields = ['Equivalence basis', 'Governing rule reference', 'Patient communication'];
+  for (const label of fields) {
+    fireEvent.change(screen.getByLabelText(label), { target: { value: `Synthetic A: ${label}` } });
+    expect(screen.getByLabelText(label)).toHaveValue(`Synthetic A: ${label}`);
+  }
+  fireEvent.click(screen.getByRole('checkbox'));
+  expect(selectField('Supplied presentation')).toHaveValue('alternate');
+  expect(screen.getByRole('button', { name: 'Record substitution' })).toBeEnabled();
+
+  choose('review-2');
+  expect(selectField('Supplied presentation')).toHaveValue('');
+  for (const label of fields) expect(screen.getByLabelText(label)).toHaveValue('');
+  expect(screen.getByRole('checkbox')).not.toBeChecked();
+  expect(screen.getByRole('button', { name: 'Record substitution' })).toBeDisabled();
 });
