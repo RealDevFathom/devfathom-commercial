@@ -18,12 +18,14 @@ export type SubstitutionValue = {
 
 export function SubstitutionForm({
   reviewItemId,
+  labelledBy,
   prescribed,
   choices,
   pending = false,
   onSubmit,
 }: {
   reviewItemId: string;
+  labelledBy?: string;
   prescribed: SubstitutionChoice;
   choices: SubstitutionChoice[];
   pending?: boolean;
@@ -45,7 +47,7 @@ export function SubstitutionForm({
     });
   }
   return (
-    <form className="grid gap-4" onSubmit={submit}>
+    <form aria-labelledby={labelledBy} className="grid gap-4" onSubmit={submit}>
       <Field label="Prescribed presentation">
         <input readOnly value={prescribed.label} className={fieldClass} />
       </Field>

@@ -70,12 +70,12 @@ test('evidence belongs to the selected bill and line', async (t) => {
                 .nth(index)
                 .click();
             }
-            async function enterEvidence() {
+            async function enterEvidence(conversation = 'Synthetic conversation') {
               await replacement.click();
               await page.getByRole('option', { name: 'Alternate tablet' }).click();
               await basis.fill('Synthetic equivalence basis');
               await rule.fill('Synthetic rule');
-              await notes.fill('Synthetic conversation');
+              await notes.fill(conversation);
               await ack.check();
             }
             async function assertEmpty() {
@@ -92,6 +92,7 @@ test('evidence belongs to the selected bill and line', async (t) => {
               assert.equal(writes.length, 1);
             }
             await chooseLine(0);
+            await page.getByRole('form', { name: 'Bill bill-a · Line line-a1' }).waitFor();
             await enterEvidence();
             await save.click();
             await page.getByText('Substitution evidence recorded.').waitFor();
@@ -111,6 +112,23 @@ test('evidence belongs to the selected bill and line', async (t) => {
               .filter({ visible: true })
               .first()
               .waitFor();
+            await page.getByRole('form', { name: 'Bill bill-b · Line line-b2' }).waitFor();
+            await enterEvidence('New synthetic conversation');
+            await save.click();
+            await page.getByText('Substitution evidence recorded.').waitFor();
+            assert.equal(writes.length, 2);
+            assert.deepEqual(writes[1], {
+              saleId: 'bill-b',
+              saleLineId: 'line-b2',
+              prescriptionLineId: 'rx-line-b2',
+              prescribedPresentationId: 'original',
+              evidenceReviewItemId: 'review-line-b2',
+              acknowledged: true,
+              suppliedPresentationId: 'alternate',
+              equivalenceBasis: 'Synthetic equivalence basis',
+              patientCommunication: 'New synthetic conversation',
+              jurisdictionRuleRef: 'Synthetic rule',
+            });
             await select.focus();
             await select.press('ArrowDown');
             await page.getByRole('listbox').waitFor();

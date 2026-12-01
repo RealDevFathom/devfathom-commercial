@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@/server/routers/_app';
 import { trpc } from '@/lib/trpc';
@@ -18,7 +18,15 @@ function lineReference(item: WorkspaceLine) {
   return `Bill ${item.saleId ?? 'unavailable'} · Line ${item.saleLineId}`;
 }
 
-function RecordSubstitution({ item, saleId }: { item: WorkspaceLine; saleId: string }) {
+function RecordSubstitution({
+  item,
+  saleId,
+  referenceId,
+}: {
+  item: WorkspaceLine;
+  saleId: string;
+  referenceId: string;
+}) {
   const mutation = trpc.pharmacyDispensing.recordSubstitution.useMutation();
   function submit(value: SubstitutionValue) {
     mutation.mutate({
@@ -33,6 +41,7 @@ function RecordSubstitution({ item, saleId }: { item: WorkspaceLine; saleId: str
     <>
       <SubstitutionForm
         reviewItemId={item.id}
+        labelledBy={referenceId}
         prescribed={{ id: item.line.presentation.id, label: item.line.presentation.presentation }}
         choices={item.line.medicine.presentations.map((presentation) => ({
           id: presentation.id,
@@ -57,6 +66,7 @@ function RecordSubstitution({ item, saleId }: { item: WorkspaceLine; saleId: str
 
 export function SubstitutionConsole() {
   const workspace = trpc.pharmacyDispensing.substitutionWorkspace.useQuery();
+  const referenceId = useId();
   const [itemId, setItemId] = useState('');
   const item = workspace.data?.lines.find((entry) => entry.id === itemId);
   return (
@@ -109,7 +119,7 @@ export function SubstitutionConsole() {
               </StudioSelect>
             </Field>
             {item ? (
-              <p className="mt-2 break-all font-mono text-sm text-text-strong">
+              <p id={referenceId} className="mt-2 break-all font-mono text-sm text-text-strong">
                 {lineReference(item)}
               </p>
             ) : null}
@@ -127,6 +137,7 @@ export function SubstitutionConsole() {
           ) : item?.saleId ? (
             <RecordSubstitution
               key={JSON.stringify([item.id, item.saleId, item.saleLineId, item.prescriptionLineId])}
+              referenceId={referenceId}
               item={item}
               saleId={item.saleId}
             />
