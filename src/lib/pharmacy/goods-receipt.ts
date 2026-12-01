@@ -1125,11 +1125,22 @@ async function assertReceiptStockStillOnHand(
   // separate statement so the read sees anything that committed while the lock
   // was waited on.
   await lockStockBalances(db, scope, buckets);
+  const lotIds = [...new Set(buckets.map((bucket) => bucket.inventoryLotId))];
+  const recallHold = await db.pharmacyRecallQuarantineAction.findFirst({
+    where: {
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      inventoryLotId: { in: lotIds },
+      reversedAt: null,
+    },
+    select: { id: true },
+  });
+  if (recallHold) throw new PharmacyReceivingError('REVERSAL_RECALL_HOLD');
   const balances = await db.pharmacyStockBalance.findMany({
     where: {
       organizationId: scope.organizationId,
       branchId: scope.branchId,
-      inventoryLotId: { in: [...new Set(buckets.map((bucket) => bucket.inventoryLotId))] },
+      inventoryLotId: { in: lotIds },
     },
     select: {
       inventoryLotId: true,

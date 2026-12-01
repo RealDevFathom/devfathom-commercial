@@ -128,6 +128,7 @@ const DOMAIN_MESSAGES: Record<string, { message: string; field?: string }> = {
     field: 'amountMinor',
   },
   BLOCKED_STOCK: { message: 'That stock is quarantined or recalled and cannot be moved.' },
+  REVERSAL_RECALL_HOLD: { message: receiptReversalRefusals.REVERSAL_RECALL_HOLD },
   REVERSAL_STOCK_MOVED: { message: receiptReversalRefusals.REVERSAL_STOCK_MOVED },
   REVERSAL_PACKS_OPENED: { message: receiptReversalRefusals.REVERSAL_PACKS_OPENED },
   COLD_CHAIN_STORAGE_REQUIRED: {
@@ -189,6 +190,7 @@ const KNOWN_REJECTIONS = new Set([
   'SERIALIZED_PACK_QUANTITY',
   'CARTON_PACK_COUNT',
   'REVERSAL_STOCK_MOVED',
+  'REVERSAL_RECALL_HOLD',
   'REVERSAL_PACKS_OPENED',
 ]);
 

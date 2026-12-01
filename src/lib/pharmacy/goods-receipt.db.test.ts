@@ -2618,6 +2618,29 @@ describeIfDatabase('DEV-1070 receiving against a confirmed recall', () => {
       });
       const [line] = posted.lines;
       expect(line!.recallReference).toBe(named ? undefined : reference);
+      if (!named) {
+        await expect(
+          inOrg(ORG_A, (db) =>
+            deps.receipts.reverseGoodsReceipt(db, scope, {
+              goodsReceiptId: posted.goodsReceiptId,
+              reason: 'Synthetic reversal request',
+              at: RECEIVED_AT,
+            })
+          )
+        ).rejects.toMatchObject({ reason: 'REVERSAL_RECALL_HOLD' });
+        expect(
+          await inOrg(ORG_A, (db) =>
+            db.pharmacyGoodsReceipt.findUniqueOrThrow({ where: { id: posted.goodsReceiptId } })
+          )
+        ).toMatchObject({ status: 'POSTED' });
+        expect(
+          await inOrg(ORG_A, (db) =>
+            db.pharmacyRecallQuarantineAction.findFirst({
+              where: { inventoryLotId: line!.inventoryLotId },
+            })
+          )
+        ).toMatchObject({ reversedAt: null, quantityUnits: 110 });
+      }
       const balances = await inOrg(ORG_A, (db) =>
         db.pharmacyStockBalance.findMany({
           where: { inventoryLotId: line!.inventoryLotId, onHandUnits: { gt: 0 } },
