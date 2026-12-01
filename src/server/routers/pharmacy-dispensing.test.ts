@@ -23,7 +23,7 @@ vi.mock('@/server/audit', () => ({
   recordTrpcAudit: vi.fn(),
 }));
 
-import { SUPPORT_SESSION_REFUSED_MESSAGE } from '@/lib/tenancy/support-session-rule';
+import { SUPPORT_SESSION_CLINICAL_REFUSED_MESSAGE } from '@/lib/tenancy/support-session-rule';
 import type { TRPCContext } from '../trpc';
 import { clinicalReviewScope, pharmacyDispensingRouter } from './pharmacy-dispensing';
 
@@ -290,46 +290,72 @@ describe('DEV-1071 a support session never decides a prescription review', () =>
     mocks.can.mockResolvedValue(true);
   });
 
+  const supportDb = () => ({
+    $queryRaw: vi.fn(async () => []),
+    $executeRaw: vi.fn(async () => 0),
+    user: { findFirst: vi.fn(), findUnique: vi.fn() },
+    pharmacySaleLine: { findFirst: vi.fn() },
+    pharmacyPharmacistReviewItem: { findFirst: vi.fn() },
+    pharmacyPharmacistReviewDecision: { findFirst: vi.fn(), create: vi.fn() },
+  });
+  const expectNothingTouched = (db: ReturnType<typeof supportDb>) => {
+    expect(db.$queryRaw).not.toHaveBeenCalled();
+    expect(db.$executeRaw).not.toHaveBeenCalled();
+    expect(db.user.findFirst).not.toHaveBeenCalled();
+    expect(db.user.findUnique).not.toHaveBeenCalled();
+    expect(db.pharmacyPharmacistReviewItem.findFirst).not.toHaveBeenCalled();
+    expect(db.pharmacySaleLine.findFirst).not.toHaveBeenCalled();
+    expect(db.pharmacyPharmacistReviewDecision.findFirst).not.toHaveBeenCalled();
+    expect(db.pharmacyPharmacistReviewDecision.create).not.toHaveBeenCalled();
+  };
+  const CLINICAL_REFUSAL = { code: 'FORBIDDEN', message: SUPPORT_SESSION_CLINICAL_REFUSED_MESSAGE };
+
+  it('says the refusal is a clinical decision a support session cannot make', () => {
+    expect(SUPPORT_SESSION_CLINICAL_REFUSED_MESSAGE).toMatch(/clinical decision/);
+    expect(SUPPORT_SESSION_CLINICAL_REFUSED_MESSAGE).toMatch(/support session cannot make/);
+  });
+
+  it('refuses a self-signature before anything is read or written', async () => {
+    const db = supportDb();
+    await expect(
+      supportCaller(db).selfSignReview({ reviewItemId: 'review-1', pin: '4826' })
+    ).rejects.toMatchObject(CLINICAL_REFUSAL);
+    expectNothingTouched(db);
+  });
+
+  function supportCaller(db: ReturnType<typeof supportDb>) {
+    return pharmacyDispensingRouter.createCaller({
+      db,
+      entitlements: { organizationId: 'org-a', enabledModules: ['pharmacy-core'] },
+      session: {
+        expires: 'later',
+        user: {
+          id: 'pharmacist-acted-as',
+          role: 'EMPLOYEE',
+          status: 'ACTIVE',
+          organizationId: 'org-a',
+          isSupportSession: true,
+        },
+      },
+      organization: null,
+      support: { supportSessionId: 'support-1', platformUserId: 'operator-1' },
+      requestMeta: { ip: null, userAgent: null },
+      audit: { detail: {} },
+    } as unknown as TRPCContext);
+  }
+
   it.each(['SIGN', 'REFUSE', 'OVERRIDE'] as const)(
     'refuses a %s decision before anything is read or written',
     async (kind) => {
-      const db = {
-        $queryRaw: vi.fn(async () => []),
-        user: { findFirst: vi.fn(), findUnique: vi.fn() },
-        pharmacySaleLine: { findFirst: vi.fn() },
-        pharmacyPharmacistReviewItem: { findFirst: vi.fn() },
-        pharmacyPharmacistReviewDecision: { findFirst: vi.fn(), create: vi.fn() },
-      };
-      const supportCaller = pharmacyDispensingRouter.createCaller({
-        db,
-        entitlements: { organizationId: 'org-a', enabledModules: ['pharmacy-core'] },
-        session: {
-          expires: 'later',
-          user: {
-            id: 'pharmacist-acted-as',
-            role: 'EMPLOYEE',
-            status: 'ACTIVE',
-            organizationId: 'org-a',
-            isSupportSession: true,
-          },
-        },
-        organization: null,
-        support: { supportSessionId: 'support-1', platformUserId: 'operator-1' },
-        requestMeta: { ip: null, userAgent: null },
-        audit: { detail: {} },
-      } as unknown as TRPCContext);
+      const db = supportDb();
       await expect(
-        supportCaller.decideReview({
+        supportCaller(db).decideReview({
           reviewItemId: 'review-1',
           kind,
           reason: 'Dose confirmed with the prescriber.',
         })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: SUPPORT_SESSION_REFUSED_MESSAGE });
-      expect(db.$queryRaw).not.toHaveBeenCalled();
-      expect(db.pharmacyPharmacistReviewItem.findFirst).not.toHaveBeenCalled();
-      expect(db.pharmacySaleLine.findFirst).not.toHaveBeenCalled();
-      expect(db.pharmacyPharmacistReviewDecision.findFirst).not.toHaveBeenCalled();
-      expect(db.pharmacyPharmacistReviewDecision.create).not.toHaveBeenCalled();
+      ).rejects.toMatchObject(CLINICAL_REFUSAL);
+      expectNothingTouched(db);
     }
   );
 });

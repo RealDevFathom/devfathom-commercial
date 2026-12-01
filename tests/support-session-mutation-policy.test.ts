@@ -41,7 +41,7 @@ vi.mock('@/server/audit', async (importOriginal) => ({
 type Procedure = {
   _def: {
     type: 'query' | 'mutation' | 'subscription';
-    meta?: { supportSession?: 'refuse' };
+    meta?: { supportSession?: 'refuse'; supportRefusal?: 'clinical' };
     middlewares: readonly unknown[];
   };
 };
@@ -108,7 +108,17 @@ const NOT_A_SESSION_ROUTER: ReadonlySet<string> = new Set([
 const MESSAGE =
   'A support session cannot do this. It would create or change sign-in details, staff access, a device or a key, or export the whole business. Ask the business owner to do it from their own account.';
 
+/** DEV-1071: a pharmacist's clinical decision is refused with its own message. */
+const CLINICAL_MESSAGE =
+  'A support session cannot do this. Signing, refusing or overriding a pharmacist\u2019s check of a prescription line is a clinical decision a support session cannot make. Ask a pharmacist at the branch to do it from their own account.';
+
 const mayNot = SUPPORT_MAY_NOT.flatMap((group) => group.mutations);
+const clinical: ReadonlySet<string> = new Set(
+  SUPPORT_MAY_NOT.filter((group) => group.message === 'clinical').flatMap(
+    (group) => group.mutations
+  )
+);
+const messageFor = (name: string) => (clinical.has(name) ? CLINICAL_MESSAGE : MESSAGE);
 const mayNotByRouter = SUPPORT_MAY_NOT_BY_ROUTER.flatMap((group) => group.mutations);
 const mayNotQueries = SUPPORT_MAY_NOT_QUERIES.flatMap((group) => group.queries);
 /** Everything the central rule refuses: mutations and queries. */
@@ -266,6 +276,13 @@ describe('DEV-1053 every mutation has a support-session decision', () => {
     expect(ofType('mutation')).toEqual([...mayNot].sort());
     expect(ofType('query')).toEqual([...mayNotQueries].sort());
     expect(enforced.map(([name]) => name).sort()).toEqual([...refused].sort());
+    // DEV-1071: exactly the clinical decisions carry the clinical refusal.
+    expect(
+      enforced
+        .filter(([, entry]) => entry.procedure._def.meta?.supportRefusal === 'clinical')
+        .map(([name]) => name)
+        .sort()
+    ).toEqual([...clinical].sort());
   });
 
   it('classifies each refused query once, and only real queries', () => {
@@ -307,7 +324,7 @@ describe('DEV-1053 a refused mutation or query, called as a support session', ()
       for (const name of refused) {
         audited.calls.length = 0;
         const result = await call(name, kind);
-        expect(result, name).toEqual({ code: 'FORBIDDEN', message: MESSAGE });
+        expect(result, name).toEqual({ code: 'FORBIDDEN', message: messageFor(name) });
         expect(audited.calls, name).toHaveLength(1);
         const entry = audited.calls[0] as {
           path: string;
@@ -343,6 +360,7 @@ describe('DEV-1053 a refused mutation or query, called as a support session', ()
     for (const name of refused) {
       const result = await call(name, 'member');
       expect(result.message, name).not.toBe(MESSAGE);
+      expect(result.message, name).not.toBe(CLINICAL_MESSAGE);
     }
   }, 120_000);
 
@@ -350,6 +368,7 @@ describe('DEV-1053 a refused mutation or query, called as a support session', ()
     for (const name of [...may, ...mayNotByRouter]) {
       const result = await call(name, 'support');
       expect(result.message, name).not.toBe(MESSAGE);
+      expect(result.message, name).not.toBe(CLINICAL_MESSAGE);
     }
     expect(
       audited.calls.filter(

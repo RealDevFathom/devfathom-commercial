@@ -27,6 +27,20 @@ export const SUPPORT_SESSION_REFUSED_MESSAGE =
 /** The `.meta()` value that puts a procedure under the rule. */
 export const refuseSupportSession = { supportSession: 'refuse' } as const;
 
+/**
+ * DEV-1071: what a support session is told when it tries to sign, refuse or override a
+ * pharmacist's check of a prescription line. That is the registered pharmacist's own clinical
+ * judgement, never an operator's acting as them.
+ */
+export const SUPPORT_SESSION_CLINICAL_REFUSED_MESSAGE =
+  'A support session cannot do this. Signing, refusing or overriding a pharmacist\u2019s check of a prescription line is a clinical decision a support session cannot make. Ask a pharmacist at the branch to do it from their own account.';
+
+/** The `.meta()` value for a pharmacist's clinical decision: refused with the message above. */
+export const refuseSupportSessionClinical = {
+  supportSession: 'refuse',
+  supportRefusal: 'clinical',
+} as const;
+
 type SupportSessionUser = {
   id?: string;
   isSupportSession?: boolean;

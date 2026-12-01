@@ -17,6 +17,7 @@ import type { SupportIdentity } from '@/lib/tenancy/support-session';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import {
   isSupportSessionActor,
+  SUPPORT_SESSION_CLINICAL_REFUSED_MESSAGE,
   SUPPORT_SESSION_REFUSED_MESSAGE,
   supportOperatorIdentity,
 } from '@/lib/tenancy/support-session-rule';
@@ -127,6 +128,11 @@ export type ProcedureMeta = {
    * mutation declare a decision.
    */
   supportSession?: 'refuse';
+  /**
+   * DEV-1071: `'clinical'` refuses with the clinical-decision message
+   * (`.meta(refuseSupportSessionClinical)`): a pharmacist's signature, refusal or override.
+   */
+  supportRefusal?: 'clinical';
 };
 
 const t = initTRPC
@@ -216,7 +222,11 @@ const mapDatabaseErrors = t.middleware(async ({ next }) => {
 const refuseSupportSessions = t.middleware(async ({ ctx, next, meta, path, type }) => {
   if (meta?.supportSession !== 'refuse' || !isSupportSessionActor(ctx)) return next();
   const operator = supportOperatorIdentity(ctx);
-  const error = new TRPCError({ code: 'FORBIDDEN', message: SUPPORT_SESSION_REFUSED_MESSAGE });
+  const clinical = meta.supportRefusal === 'clinical';
+  const error = new TRPCError({
+    code: 'FORBIDDEN',
+    message: clinical ? SUPPORT_SESSION_CLINICAL_REFUSED_MESSAGE : SUPPORT_SESSION_REFUSED_MESSAGE,
+  });
   const user = ctx.session?.user;
   await recordTrpcAudit({
     ctx: {
@@ -236,7 +246,9 @@ const refuseSupportSessions = t.middleware(async ({ ctx, next, meta, path, type 
       audit: {
         ...(ctx.audit.db ? { db: ctx.audit.db } : {}),
         detail: {
-          description: 'Refused: a support session may not create or change access.',
+          description: clinical
+            ? 'Refused: a support session may not make a pharmacist\u2019s clinical decision.'
+            : 'Refused: a support session may not create or change access.',
           metadata: { supportSessionRefused: true },
           // These requests carry passwords, PINs and keys, and nothing has validated or
           // redacted this one yet: the entry names the action and the operator only.

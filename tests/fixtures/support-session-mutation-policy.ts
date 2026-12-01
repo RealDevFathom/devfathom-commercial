@@ -16,7 +16,12 @@
  */
 
 /** Refused by the central rule. Keys are paths; `standalone:` marks a router outside `appRouter`. */
-export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonly string[] }> = [
+export const SUPPORT_MAY_NOT: ReadonlyArray<{
+  reason: string;
+  mutations: readonly string[];
+  /** DEV-1071: refused with the clinical-decision message instead of the access one. */
+  message?: 'clinical';
+}> = [
   {
     reason:
       'Members: creating, inviting, activating or deactivating a member, or changing who a member is.',
@@ -146,8 +151,9 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
   },
   {
     reason:
-      'A pharmacist\u2019s clinical decision on a prescription line: signing, refusing or overriding a refusal. It is the registered pharmacist\u2019s own professional judgement, and an override releases a medicine another pharmacist refused, so an operator acting as a pharmacist may not make it (DEV-1071).',
-    mutations: ['pharmacyDispensing.decideReview'],
+      'A pharmacist\u2019s clinical decision on a prescription line: signing it (also signing a line one rang up alone under the solo rule, with one\u2019s own PIN), refusing it, or overriding a refusal. It is the registered pharmacist\u2019s own professional judgement, and a signature or an override releases a medicine for sale, so an operator acting as a pharmacist may not make it (DEV-1071).',
+    mutations: ['pharmacyDispensing.decideReview', 'pharmacyDispensing.selfSignReview'],
+    message: 'clinical',
   },
   {
     reason: 'Access links handed to people outside the business.',
@@ -255,7 +261,7 @@ export const SUPPORT_MAY: Readonly<Record<string, string>> = {
     'approveCreditSetOff pay record rejectCreditSetOff requestCreditSetOff reverseCreditSetOff reverseInvoice reverseSettlement',
   pharmacyCameras: 'capturePending setRetention testConnection',
   pharmacyCardTerminal: 'charge checkStatus recordRefundAction resolveReview',
-  pharmacyDispensing: 'enqueueReview recordSubstitution selfSignReview',
+  pharmacyDispensing: 'enqueueReview recordSubstitution',
   pharmacyFinance:
     'closePeriod createSettlementBatch importBankLine post publishTaxProfile reconcile reopenPeriod reverse',
   pharmacyGeneralJournal: 'cancelDraft createDraft post reverse updateDraft',

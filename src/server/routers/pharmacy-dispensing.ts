@@ -35,7 +35,7 @@ import {
 import { RX_ON_DUTY_DECLARATION } from '@/lib/pharmacy/rx-solo-shift';
 import { readRxSoloShiftPolicy } from '@/lib/pharmacy/rx-solo-shift-policy';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
-import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
+import { refuseSupportSessionClinical } from '@/lib/tenancy/support-session-rule';
 
 const dispense = capabilityProcedure('pharmacy:dispense');
 
@@ -294,7 +294,7 @@ export const pharmacyDispensingRouter = router({
   // DEV-1071: a pharmacist's clinical decision, an override included, is never made by a
   // platform support session acting as that pharmacist.
   decideReview: dispense
-    .meta(refuseSupportSession)
+    .meta(refuseSupportSessionClinical)
     .input(
       z
         .object({
@@ -477,7 +477,9 @@ export const pharmacyDispensingRouter = router({
   // DEV-950: the requester signs their own review under the solo rule, with their own PIN
   // re-entered now. Everything is refused before the PIN is checked when the rule does not apply,
   // so no lockout strike is spent on it.
+  // DEV-1071: signing is a pharmacist's clinical decision; a support session may not make it.
   selfSignReview: dispense
+    .meta(refuseSupportSessionClinical)
     .input(
       z
         .object({
