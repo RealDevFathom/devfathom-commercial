@@ -6329,8 +6329,8 @@ model Organization {
   isDemo                        Boolean                        @default(false)
   askFathomEnabled              Boolean                        @default(true)
   aiDeepStrategyEnabled         Boolean                        @default(false)
-  supplierPaymentApprovalLimitMinor Int?
-  pettyCashAllowanceMinor Int @default(0)
+  supplierPaymentApprovalLimitMinor Int? @default(5000000)
+  pettyCashAllowanceMinor Int @default(500000)
   /// DEV-879: when true, no member's fixed PIN is accepted for an approval; every approver
   /// must enter a code from their enrolled approval authenticator.
   /// DEV-961: on by default for every organization. While on, a member who can approve

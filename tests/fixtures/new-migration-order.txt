@@ -76,3 +76,4 @@
 20261127010400_cancel_outflow_draft
 20261127010500_immutable_bookkeeping_recorder
 20261127010600_authenticator_payment_attempts
+20261127010700_payment_policy_defaults

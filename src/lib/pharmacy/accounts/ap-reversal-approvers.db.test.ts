@@ -309,6 +309,13 @@ beforeAll(async () => {
         `INSERT INTO organizations (id,slug,"legalName","displayName",vertical,status,currency,"deploymentMode","requireApprovalAuthenticator","createdAt","updatedAt") VALUES ($1,$2,'AP approver fixture','AP approver fixture','PHARMACY','ACTIVE','PKR','SHARED',false,now(),now())`,
         [org, slug]
       );
+      // The shared scenarios exercise a business that disabled both defaults. The separate
+      // newly provisioned organization retains the database defaults for its regression.
+      if (org === organizationId)
+        await client.query(
+          'UPDATE organizations SET "supplierPaymentApprovalLimitMinor"=NULL,"pettyCashAllowanceMinor"=0 WHERE id=$1',
+          [org]
+        );
       await client.query(
         `INSERT INTO organization_departments (id,"organizationId",key,name,"updatedAt") VALUES ($1,$2,'Pharmacy','Pharmacy',now())`,
         [`${org}_department`, org]
@@ -1161,6 +1168,17 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
       code: 'FORBIDDEN',
       message: 'Administrator access is required to reopen a locked period.',
     });
+  });
+  it('gives a new business the 50,000 and 5,000 rupee payment defaults', async () => {
+    const { withTenantDb } = await import('@/lib/tenancy/scoped-db');
+    expect(
+      await withTenantDb(otherOrganizationId, (db) =>
+        db.organization.findUniqueOrThrow({
+          where: { id: otherOrganizationId },
+          select: { supplierPaymentApprovalLimitMinor: true, pettyCashAllowanceMinor: true },
+        })
+      )
+    ).toEqual({ supplierPaymentApprovalLimitMinor: 5_000_000, pettyCashAllowanceMinor: 500_000 });
   });
   describe('supplier payment approval limit', () => {
     let pharmacyFinanceRouter: (typeof import('@/server/routers/pharmacy-finance'))['pharmacyFinanceRouter'];
