@@ -79,7 +79,7 @@ import {
   reversePostingForSource,
 } from './finance-postings';
 
-import { lockReceiptRecallScope } from './inventory-operations';
+import { lockReceiptRecallScope } from './drap-recall-lock';
 
 export type ReceivingScope = LedgerScope;
 
@@ -494,7 +494,9 @@ export async function postGoodsReceipt(
     : null;
 
   // Acquire before resolving or updating any batch on this multi-line receipt.
-  await lockReceiptRecallScope(db, scope.organizationId);
+  for (const medicineId of [...new Set(receipt.lines.map((line) => line.medicineId))].sort()) {
+    await lockReceiptRecallScope(db, scope.organizationId, medicineId);
+  }
 
   // DEV-825: a controlled receipt writes the register, so it takes the branch
   // register lock before any batch, lot or balance row (stock-lock-order.ts),

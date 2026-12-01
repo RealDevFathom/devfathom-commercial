@@ -10,6 +10,7 @@ import {
   lockRecallBatches,
   releaseRecallBatches,
 } from './inventory-operations';
+import { lockConfirmingDrapRecall, lockClosingDrapRecall } from './drap-recall-lock';
 import { holdDrapRecallUnits } from './drap-recall-stock';
 import { confirmPriceChanges } from './pricing';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
@@ -363,6 +364,7 @@ export async function confirmDrapRecall(
   // every batch, including stock received after the alert. An alert that names
   // batches is medicine-scope only while those are still all the batches: if
   // another batch has arrived, confirming would broaden it, so it is refused.
+  if (!batchesNamed) await lockConfirmingDrapRecall(db, scope.organizationId, medicineId);
   const medicineScope = !batchesNamed || batchIds.length > 1;
   const current = await db.pharmacyManufacturingBatch.findMany({
     where: { organizationId: scope.organizationId, medicineId },
@@ -648,6 +650,7 @@ export async function reverseRecallQuarantine(
 ) {
   if (!reason.trim()) throw new PharmacyInventoryError('INVALID_STATE');
   await lockRecallAuthority(db, scope.organizationId);
+  await lockClosingDrapRecall(db, scope.organizationId, recallNoticeId);
   const actions = await db.pharmacyRecallQuarantineAction.findMany({
     where: { organizationId: scope.organizationId, recallNoticeId, reversedAt: null },
   });

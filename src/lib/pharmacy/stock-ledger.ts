@@ -20,7 +20,7 @@ import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { openReceiptRecall, holdDrapRecallUnits } from './drap-recall-stock';
-import { lockReceiptRecallScope } from './inventory-operations';
+import { lockReceiptRecallScope } from './drap-recall-lock';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
 import { counterSetAsidesInForce } from './offline-cash-selling';
 
@@ -358,12 +358,12 @@ export type ReceiveLotInput = {
  * visible, counted and unsellable rather than absent from the books.
  */
 export async function receiveLot(db: ScopedDb, scope: LedgerScope, input: ReceiveLotInput) {
-  if (input.receivedAt) await lockReceiptRecallScope(db, scope.organizationId);
   const batch = await db.pharmacyManufacturingBatch.findFirst({
     where: { id: input.manufacturingBatchId, organizationId: scope.organizationId },
     include: { medicine: { select: { coldChain: true } } },
   });
   if (!batch) throw new PharmacyInventoryError('CROSS_TENANT_REFERENCE');
+  if (input.receivedAt) await lockReceiptRecallScope(db, scope.organizationId, batch.medicineId);
 
   const receivingLocation = await assertLocationInBranch(db, scope, input.stockLocationId);
   assertColdChainStorage(batch.medicine.coldChain, receivingLocation.coldChain);
