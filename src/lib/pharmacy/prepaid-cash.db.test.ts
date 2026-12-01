@@ -96,6 +96,12 @@ suite('P26 prepaid cash through a drawer on PostgreSQL', () => {
     owner = new pg.Client({ connectionString: ownerUrl });
     await owner.connect();
     db = new PrismaClient({ adapter: new PrismaPg({ connectionString: runtimeUrl }) });
+    // Connected as a superuser or a BYPASSRLS role, every case below would pass for the wrong
+    // reason: the policies would simply not apply. Refuse before seeding anything.
+    const [role] = await db.$queryRaw<{ rolsuper: boolean; rolbypassrls: boolean }[]>`
+      SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user`;
+    if (!role || role.rolsuper || role.rolbypassrls)
+      throw new Error('TEST_DATABASE_URL must be a NOSUPERUSER NOBYPASSRLS runtime role.');
     await owner.query(`SELECT set_config('app.is_platform_admin', 'true', false)`);
     await owner.query(
       // The workspace keeps the schema's default currency (USD): prepaid cash must still post.
@@ -152,6 +158,29 @@ suite('P26 prepaid cash through a drawer on PostgreSQL', () => {
   afterAll(async () => {
     await db?.$disconnect();
     await owner?.end();
+  });
+
+  it('runs as a restricted role against ENABLE and FORCE row-level security on every table it writes', async () => {
+    const [role] = await tenant(
+      (tx) => tx.$queryRaw<{ rolsuper: boolean; rolbypassrls: boolean; rolcanlogin: boolean }[]>`
+        SELECT rolsuper, rolbypassrls, rolcanlogin FROM pg_roles WHERE rolname = current_user`
+    );
+    expect(role).toEqual({ rolsuper: false, rolbypassrls: false, rolcanlogin: true });
+    const tables = [
+      'finance_journal_entries',
+      'pharmacy_drawer_movements',
+      'pharmacy_prepaid_accounts',
+      'pharmacy_prepaid_entries',
+      'pharmacy_prepaid_tier_versions',
+    ];
+    const { rows } = await owner.query(
+      `SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class
+       WHERE relname = ANY($1) AND relkind = 'r' ORDER BY relname`,
+      [tables]
+    );
+    expect(rows).toEqual(
+      tables.map((relname) => ({ relname, relrowsecurity: true, relforcerowsecurity: true }))
+    );
   });
 
   it('refuses a settings save made from a stale form, and keeps the newer settings (R3.6)', async () => {
