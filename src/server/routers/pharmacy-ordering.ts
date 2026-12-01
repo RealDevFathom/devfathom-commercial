@@ -28,6 +28,7 @@ import {
   type PortalRequestKind,
 } from '@/lib/pharmacy/customer-portal';
 import { actorManagesBranchDrawers } from '@/lib/pharmacy/counter-capability';
+import { portalWhatsAppReady } from '@/lib/pharmacy/portal-delivery';
 import { FamilyKhataError } from '@/lib/pharmacy/family-khata';
 import { BranchOperationDeniedError } from '@/lib/pharmacy/regulatory';
 import { PharmacySettlementError } from '@/lib/pharmacy/settlement';
@@ -65,6 +66,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { assertInOrganization } from '../org-refs';
 import { capabilityProcedure, protectedProcedure, router, type TRPCContext } from '../trpc';
+import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 
 const branchId = z.string().trim().min(1).max(128);
 const staffProcedure = capabilityProcedure('pharmacy:orders');
@@ -479,6 +481,7 @@ export const pharmacyOrderingRouter = router({
   // DEV-15 (#762): customer PWA. A sign-in link for one customer; the customer
   // signs in with a code sent to their stored phone.
   portalLink: staffProcedure
+    .meta(refuseSupportSession)
     .input(z.object({ branchId, customerId: z.string().trim().min(1).max(128) }).strict())
     .mutation(async ({ ctx, input }) => {
       try {
@@ -506,7 +509,12 @@ export const pharmacyOrderingRouter = router({
         await bindBranch(txDb(tx), scope.branchId);
         return listPortalQueue(txDb(tx), scope);
       });
-      return { requests, canVerifyPrescriptions: pharmacist, canConfirmPayments: counter };
+      return {
+        requests,
+        canVerifyPrescriptions: pharmacist,
+        canConfirmPayments: counter,
+        canSendCodes: portalWhatsAppReady(ctx.entitlements.organizationId),
+      };
     }),
 
   portalDecide: protectedProcedure
