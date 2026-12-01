@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { PGlite, type Transaction } from '@electric-sql/pglite';
+import {
+  universityTestDatabase,
+  type Transaction,
+} from '../../../tests/helpers/university-database';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import type { UniversityContext } from './office-types';
@@ -23,7 +26,7 @@ vi.mock('@/lib/entitlements', () => ({
   }),
   hasModule: (view: { enabledModules: string[] }, key: string) => view.enabledModules.includes(key),
 }));
-const pg = new PGlite();
+const pg = universityTestDatabase();
 function context(tx: Transaction, userId: string, org: string): UniversityContext {
   const sql = (s: TemplateStringsArray) =>
     s.reduce((out, part, i) => out + (i ? '$' + i : '') + part, '');

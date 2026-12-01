@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
-import { PGlite, type Transaction } from '@electric-sql/pglite';
+import {
+  universityTestDatabase,
+  type Transaction,
+} from '../../../tests/helpers/university-database';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { UniversityContext } from './office-types';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -12,7 +15,7 @@ import {
 
 import { communityOffice, readLearnerCommunity, runLearnerCommunityAction } from './community';
 
-const pg = new PGlite();
+const pg = universityTestDatabase();
 function sql(parts: TemplateStringsArray) {
   return parts.reduce((out, part, i) => out + (i ? '$' + i : '') + part, '');
 }

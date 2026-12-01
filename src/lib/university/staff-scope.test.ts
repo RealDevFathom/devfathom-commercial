@@ -1,12 +1,12 @@
 // @vitest-environment node
 import { readFileSync, readdirSync } from 'node:fs';
-import { PGlite } from '@electric-sql/pglite';
+import { universityTestDatabase } from '../../../tests/helpers/university-database';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { canPerformOfficeAction, type StaffContext } from './access';
 import type { UniversityOffice } from './office-types';
 import { eventModule } from './events';
 
-const pg = new PGlite();
+const pg = universityTestDatabase();
 beforeAll(async () => {
   await pg.exec(`
     CREATE TYPE "OrganizationVertical" AS ENUM ('AGENCY');

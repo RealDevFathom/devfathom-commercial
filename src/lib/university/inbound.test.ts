@@ -1,5 +1,8 @@
 import { readFileSync } from 'node:fs';
-import { PGlite, type Transaction } from '@electric-sql/pglite';
+import {
+  universityTestDatabase,
+  type Transaction,
+} from '../../../tests/helpers/university-database';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ApiContext } from '@/lib/api-auth';
 import { roleTemplatesForVertical } from '@/lib/vertical-catalog';
@@ -20,7 +23,7 @@ vi.mock('@/lib/api-auth', () => ({
     }
   },
 }));
-const pg = new PGlite();
+const pg = universityTestDatabase();
 const staffRoles: Record<string, string> = {
   teacher: 'university-instructor',
   stranger: 'university-instructor',

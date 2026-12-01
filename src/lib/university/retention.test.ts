@@ -1,11 +1,14 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
-import { PGlite, type Transaction } from '@electric-sql/pglite';
+import {
+  universityTestDatabase,
+  type Transaction,
+} from '../../../tests/helpers/university-database';
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { retentionOffice } from './retention';
 
-const db = new PGlite();
+const db = universityTestDatabase();
 const migration = (name: string) => readFileSync(`prisma/migrations/${name}/migration.sql`, 'utf8');
 function scoped(tx: Transaction): ScopedDb {
   const sql = (parts: TemplateStringsArray) =>

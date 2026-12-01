@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
-import { PGlite, type Transaction } from '@electric-sql/pglite';
+import {
+  universityTestDatabase,
+  type Transaction,
+} from '../../../tests/helpers/university-database';
 import { beforeAll, afterAll, describe, it, expect } from 'vitest';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import type { UniversityContext } from './office-types';
@@ -11,7 +14,7 @@ import {
   listFeeDelegations,
 } from './delegation';
 
-const pg = new PGlite();
+const pg = universityTestDatabase();
 beforeAll(async () => {
   await pg.exec(`CREATE TABLE university_people(organization_id text,id text,full_name text,email text,PRIMARY KEY(organization_id,id));
     CREATE TABLE university_student_programs(organization_id text,person_id text,status text);

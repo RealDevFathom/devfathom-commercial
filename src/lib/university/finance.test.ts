@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { PGlite } from '@electric-sql/pglite';
+import { universityTestDatabase } from '../../../tests/helpers/university-database';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
@@ -69,9 +69,9 @@ describe('Pakistan university fees', () => {
 });
 
 describe('student finance database contract', () => {
-  let pg: PGlite;
+  let pg: ReturnType<typeof universityTestDatabase>;
   beforeAll(async () => {
-    pg = new PGlite();
+    pg = universityTestDatabase();
     await pg.exec(`CREATE TABLE organizations(id text PRIMARY KEY);
       CREATE TABLE university_people(organization_id text NOT NULL,id text NOT NULL,nationality text NOT NULL,PRIMARY KEY(organization_id,id));
       INSERT INTO organizations VALUES ('uni-pk'),('other');

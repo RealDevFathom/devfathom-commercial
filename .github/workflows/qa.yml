@@ -202,6 +202,7 @@ jobs:
           DATABASE_URL="$OWNER_URL" MIGRATION_DATABASE_URL="$OWNER_URL" EXTENSION_ADMIN_DATABASE_URL="$OWNER_URL" run prepare-extensions bun prisma/prepare-extensions.ts
           DATABASE_URL="$OWNER_URL" MIGRATION_DATABASE_URL="$OWNER_URL" run migrate-deploy bunx prisma migrate deploy
           run prisma-generate bunx prisma generate
+          run university-pg16 bash scripts/test-university-pg16.sh
           run runtime-grants psql "$OWNER_URL" -v ON_ERROR_STOP=1 \
             -c 'GRANT USAGE ON SCHEMA public TO gate_runtime;' \
             -c 'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO gate_runtime;' \

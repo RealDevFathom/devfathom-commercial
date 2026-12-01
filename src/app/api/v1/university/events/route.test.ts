@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
-import { PGlite, type Transaction } from '@electric-sql/pglite';
+import {
+  universityTestDatabase,
+  type Transaction,
+} from '../../../../../../tests/helpers/university-database';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ApiContext } from '@/lib/api-auth';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -15,7 +18,7 @@ vi.mock('@/lib/entitlements', () => ({
   hasModule: (view: { enabledModules: string[] }, key: string) => view.enabledModules.includes(key),
   resolveOrganizationEntitlements: vi.fn(),
 }));
-const pg = new PGlite();
+const pg = universityTestDatabase();
 const eventId = '11111111-1111-4111-8111-111111111111',
   kind = 'student.registered';
 const sql = (s: TemplateStringsArray) =>
