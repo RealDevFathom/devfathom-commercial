@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { toast } from 'sonner';
 
 import {
   counterOfflineReadiness,
@@ -70,6 +71,7 @@ import {
   ed25519Supported,
   webCryptoSnapshotVerifier,
 } from '@/lib/pharmacy/counter-snapshot-verifier';
+import { useReceiptLeaseRenewal } from './use-receipt-lease-renewal';
 
 export type CounterOfflineStatus =
   /** This browser is not an enrolled counter: online-only, exactly as before. */
@@ -182,6 +184,7 @@ type Opened = {
   state: CounterRuntimeState | null;
   unreachable?: boolean;
   hasSession?: boolean;
+  leaseSession?: { runtime: PharmacyCounterRuntime; sessionToken: string };
   credentialExpiresAt?: string | null;
   renewalFailed?: boolean;
 };
@@ -388,6 +391,10 @@ export function useCounterOffline(input: {
       finish({
         status: 'ready',
         hasSession: Boolean(counter.sessionToken),
+        leaseSession:
+          counter.sessionToken && !unreachable
+            ? { runtime: counter.runtime, sessionToken: counter.sessionToken }
+            : undefined,
         message,
         state: counter.runtime.snapshot(),
         unreachable,
@@ -425,6 +432,18 @@ export function useCounterOffline(input: {
   );
 
   const current = opened && opened.key === openKey && enrolledHere ? opened : null;
+  const state = current?.state ?? null;
+  const sellingOn = state ? offlineCashSellingOn(state) : false;
+  const leaseSession = current?.leaseSession;
+  const leaseRenewal = useReceiptLeaseRenewal(
+    sellingOn ? (leaseSession?.runtime ?? null) : null,
+    sellingOn ? (leaseSession ?? null) : null
+  );
+  useEffect(() => {
+    if (leaseRenewal?.status === 'RENEWED') refresh();
+  }, [leaseRenewal, refresh]);
+  const leaseWarning =
+    leaseRenewal?.status === 'FAILED' ? 'Receipt numbers could not be reserved.' : null;
   const serverUnreachable = online && current?.unreachable === true;
   // A dropped line behind a working Wi-Fi: try the server again every minute.
   useEffect(() => {
@@ -433,8 +452,6 @@ export function useCounterOffline(input: {
     const timer = window.setTimeout(() => setAttempt((value) => value + 1), 60_000);
     return () => window.clearTimeout(timer);
   }, [serverUnreachable, online, current]);
-  const state = current?.state ?? null;
-  const sellingOn = state ? offlineCashSellingOn(state) : false;
   // Review round 2: with offline cash selling off nothing is set aside, so the price check
   // lists the signed price list itself and "prepared" means only that it holds one.
   const rows = useMemo(
@@ -467,6 +484,15 @@ export function useCounterOffline(input: {
       state?.queue ? unsettledCommands(state.queue).sort((a, b) => a.sequence - b.sequence) : [],
     [state]
   );
+  // The online counter's inline offline message only appears with receipts waiting to send.
+  const leaseToast = queued.length === 0 || current?.message ? leaseWarning : null;
+  useEffect(() => {
+    if (!leaseToast) return;
+    const id = toast.warning(leaseToast);
+    return () => {
+      toast.dismiss(id);
+    };
+  }, [leaseToast]);
   const ready = current?.status === 'ready' && state !== null;
   const canResolveConflict = online && !serverUnreachable && current?.hasSession;
   const enrolmentName = enrolment?.name ?? '';
@@ -582,7 +608,7 @@ export function useCounterOffline(input: {
     status: current?.status ?? 'opening',
     hasSession: online && current?.hasSession === true && counterApprovalSessionActive(),
     enrolment,
-    message: current?.message ?? null,
+    message: current?.message ?? leaseWarning,
     readiness,
     rows,
     nowMs,
