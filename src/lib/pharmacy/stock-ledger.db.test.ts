@@ -3547,6 +3547,24 @@ describeIfDatabase('DEV-1070 all-batches DRAP recall', () => {
     ).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
   }
 
+  it('previews the current batch set and its units against the immutable draft', async () => {
+    const { f, draft, receive } = await singleBatchDraft();
+    const preview = async () =>
+      (await inOrg(ORG_A, (db) => deps.drap.drapRecallReviewQueue(db, scopeOf(f)))).pending.find(
+        (row) => row.id === draft.id
+      );
+    expect(await preview()).toMatchObject({ recallScope: 'MEDICINE', batchesChanged: false });
+    const late = await inOrg(ORG_A, receive);
+    const current = await preview();
+    expect(current?.batchesChanged).toBe(true);
+    expect(current?.batches).toHaveLength(2);
+    expect(current?.batches).toContainEqual({
+      id: late.batch.id,
+      batchNumber: late.batch.batchNumber,
+      availableUnits: 10,
+    });
+  });
+
   it('quarantines a batch received between draft and confirmation', async () => {
     const { f, receive, confirm } = await singleBatchDraft();
     await inOrg(ORG_A, receive);

@@ -506,18 +506,40 @@ export async function drapRecallReviewQueue(db: ScopedDb, scope: ActorScope) {
   ]);
   const medicineIds = new Set<string>();
   const batchIds = new Set<string>();
+  const allBatchMedicines = new Set<string>();
   for (const row of pending) {
     const details = (row.matchDetails ?? {}) as {
       medicineId?: unknown;
       batchIds?: unknown;
+      batchesNamed?: unknown;
       candidateMedicineIds?: unknown;
     };
     if (typeof details.medicineId === 'string') medicineIds.add(details.medicineId);
+    if (
+      row.matchStatus === 'MATCHED' &&
+      details.batchesNamed === false &&
+      typeof details.medicineId === 'string'
+    )
+      allBatchMedicines.add(details.medicineId);
     if (Array.isArray(details.candidateMedicineIds))
       for (const id of details.candidateMedicineIds)
         if (typeof id === 'string') medicineIds.add(id);
     if (row.matchStatus === 'MATCHED' && Array.isArray(details.batchIds))
       for (const id of details.batchIds) if (typeof id === 'string') batchIds.add(id);
+  }
+  const currentBatches = allBatchMedicines.size
+    ? await db.pharmacyManufacturingBatch.findMany({
+        where: { organizationId: scope.organizationId, medicineId: { in: [...allBatchMedicines] } },
+        select: { id: true, medicineId: true, batchNumber: true },
+        orderBy: [{ batchNumber: 'asc' }, { id: 'asc' }],
+      })
+    : [];
+  const byMedicine = new Map<string, typeof currentBatches>();
+  for (const batch of currentBatches) {
+    batchIds.add(batch.id);
+    const list = byMedicine.get(batch.medicineId) ?? [];
+    list.push(batch);
+    byMedicine.set(batch.medicineId, list);
   }
   const [medicines, stock] = await Promise.all([
     medicineIds.size
@@ -539,11 +561,19 @@ export async function drapRecallReviewQueue(db: ScopedDb, scope: ActorScope) {
     const details = (row.matchDetails ?? {}) as {
       medicineId?: string;
       batchIds?: string[];
+      batchesNamed?: boolean;
       batches?: Array<{ id: string; batchNumber: string }>;
       candidateMedicineIds?: string[];
       candidateBatches?: Array<{ id: string; batchNumber: string }>;
     };
-    const matchedBatches = row.matchStatus === 'MATCHED' ? (details.batches ?? []) : [];
+    const allBatches = row.matchStatus === 'MATCHED' && details.batchesNamed === false;
+    const preview = allBatches && row.reviewStatus === 'PENDING_REVIEW';
+    const matchedBatches = preview
+      ? (byMedicine.get(details.medicineId!) ?? [])
+      : row.matchStatus === 'MATCHED'
+        ? (details.batches ?? [])
+        : [];
+    const draftIds = new Set(details.batchIds ?? []);
     return {
       id: row.id,
       sourceReference: row.sourceReference,
@@ -569,13 +599,23 @@ export async function drapRecallReviewQueue(db: ScopedDb, scope: ActorScope) {
       candidateMedicines: (details.candidateMedicineIds ?? []).flatMap((id) =>
         medicineById.has(id) ? [medicineById.get(id)!] : []
       ),
+      allBatches,
+      batchesChanged:
+        preview &&
+        (matchedBatches.length !== draftIds.size ||
+          matchedBatches.some(({ id }) => !draftIds.has(id))),
       batches: matchedBatches.map((batch) => ({
-        ...batch,
+        id: batch.id,
+        batchNumber: batch.batchNumber,
         availableUnits: unitsByBatch.get(batch.id) ?? 0,
       })),
       candidateBatches: details.candidateBatches ?? [],
       recallScope:
-        row.matchStatus === 'MATCHED' ? (matchedBatches.length === 1 ? 'BATCH' : 'MEDICINE') : null,
+        row.matchStatus === 'MATCHED'
+          ? !allBatches && matchedBatches.length === 1
+            ? 'BATCH'
+            : 'MEDICINE'
+          : null,
     };
   };
   return { pending: pending.map(view), decided: decided.map(view) };
