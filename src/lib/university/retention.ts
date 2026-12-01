@@ -168,7 +168,13 @@ async function lockSources(ctx: UniversityContext, review: string, kind: Kind) {
   }
 }
 
+// Permanent deletion stays closed until the owner sets the retention and legal-hold rules.
+const universityPurgeEnabled = false;
 async function purge(ctx: UniversityContext, input: Form) {
+  if (!universityPurgeEnabled)
+    throw new Error(
+      'Permanent deletion is unavailable until the university retention and legal hold rules are approved.'
+    );
   const review = id.parse(input.reviewId);
   await lock(ctx);
   const [batch] = await ctx.db.$queryRaw<

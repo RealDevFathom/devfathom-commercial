@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { discoverOidc } from '@/lib/oidc-discovery';
+import { cleanUniversityPortalCredentials } from '@/lib/university/credential-cleanup';
 import { deleteSpentSsoStates, SSO_CLEANUP_BATCH_SIZE } from '@/lib/sso-state';
 
 import { resolveTxt } from 'node:dns/promises';
@@ -928,6 +929,7 @@ export async function processPlatformJobs(maxJobs = 10): Promise<ProcessJobsResu
   for (let batch = 0; batch < 16; batch++) {
     if ((await withPlatformDb(deleteSpentSsoStates)) < SSO_CLEANUP_BATCH_SIZE) break;
   }
+  await cleanUniversityPortalCredentials();
   await withPlatformDb((db) => deleteExpiredWhatsAppConsentArchives(db));
   await withPlatformDb((db) => purgeExpiredOwnerDataExports(db));
   await enqueueCameraEvidenceJobs(new Date());

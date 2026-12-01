@@ -6,6 +6,7 @@ import {
 } from '../../../tests/helpers/university-database';
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { deleteExpiredPortalCredentials } from './credential-cleanup';
 import { retentionOffice } from './retention';
 
 const db = universityTestDatabase();
@@ -53,7 +54,7 @@ async function prepare(kind: string) {
   const policyId = await approve(kind);
   const prep = await act('preview', { policyId });
   const reviewId = String(prep.reviewId);
-  await expect(act('purge', { reviewId })).rejects.toThrow('independent');
+  await expect(act('purge', { reviewId })).rejects.toThrow('Permanent deletion is unavailable');
   await expect(act('approve-review', { reviewId, reference: 'Vote' })).rejects.toThrow('second');
   await act('approve-review', { reviewId, reference: 'Recorded approval' }, 'checker');
   return reviewId;
@@ -126,15 +127,19 @@ describe('Institution-approved retention on disposable PostgreSQL', () => {
       target: 'file-b',
       authority: 'Legal case',
     });
-    const result = await act('purge', { reviewId });
-    expect(result.purged).toBe(1);
-    await expect(act('purge', { reviewId })).resolves.toMatchObject({ status: 'PURGED' });
+    await expect(act('purge', { reviewId })).rejects.toThrow('Permanent deletion is unavailable');
+    expect(await act('inspect-review', { reviewId })).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ currently_eligible: false }),
+        expect.objectContaining({ currently_eligible: true }),
+      ])
+    );
     const records = await tenant((tx) =>
       tx.query<{ id: string }>('SELECT id FROM university_documents ORDER BY id')
     );
-    expect(records.rows.map((r) => r.id)).toEqual(['file-b', 'file-draft', 'partial']);
+    expect(records.rows.map((r) => r.id)).toEqual(['file-a', 'file-b', 'file-draft', 'partial']);
     const audit = await tenant((tx) =>
-      tx.query('SELECT actor_realm FROM university_retained_access_audit')
+      tx.query('SELECT actor_realm FROM university_document_reads')
     );
     expect(audit.rows).toEqual([{ actor_realm: 'staff' }]);
     const foreign = await tenant(
@@ -143,6 +148,7 @@ describe('Institution-approved retention on disposable PostgreSQL', () => {
     );
     expect(foreign.rows).toEqual([{ ciphertext: 'encrypted-foreign' }]);
     await act('release-hold', { holdId: String(hold.id), reference: 'Release letter' });
+    await act('discard', { reviewId });
   });
   it('rechecks resumed incomplete uploads at execution', async () => {
     const reviewId = await prepare('INCOMPLETE_UPLOAD');
@@ -151,12 +157,14 @@ describe('Institution-approved retention on disposable PostgreSQL', () => {
         "UPDATE university_document_parts SET ciphertext='resumed-encrypted' WHERE organization_id='university' AND document_id='partial'"
       )
     );
-    expect((await act('purge', { reviewId })).purged).toBe(0);
+    await expect(act('purge', { reviewId })).rejects.toThrow('Permanent deletion is unavailable');
     expect(await act('inspect-review', { reviewId })).toEqual(
-      expect.arrayContaining([expect.objectContaining({ status: 'SKIPPED' })])
+      expect.arrayContaining([
+        expect.objectContaining({ status: 'PENDING', currently_eligible: false }),
+      ])
     );
   });
-  it('erases only expired credentials after the approved grace period and shields identifiers from review and monitoring', async () => {
+  it('cleans only expired credentials in bounded batches and shields identifiers from review and monitoring', async () => {
     const sessions = await prepare('EXPIRED_SESSION');
     const inspected = await act('inspect-review', { reviewId: sessions });
     expect(JSON.stringify(inspected)).not.toContain('expired-token-hash');
@@ -169,8 +177,36 @@ describe('Institution-approved retention on disposable PostgreSQL', () => {
       target: targets[0].candidate_id,
       authority: 'Evidence preservation',
     });
-    expect((await act('purge', { reviewId: challenge })).purged).toBe(0);
-    expect((await act('purge', { reviewId: sessions })).purged).toBe(1);
+    await expect(act('purge', { reviewId: sessions })).rejects.toThrow(
+      'Permanent deletion is unavailable'
+    );
+    // Credentials have a short technical lifetime independent of business retention.
+    await tenant((tx) =>
+      tx.exec(
+        "INSERT INTO university_portal_challenges(organization_id,id,email,code_hash,expires_at) SELECT 'university', 'batch-'||n,'batch@example.test','expired',now()-interval '1 minute' FROM generate_series(1,102) n"
+      )
+    );
+    await tenant(
+      (tx) =>
+        tx.exec(
+          "INSERT INTO university_portal_challenges(organization_id,id,email,code_hash,expires_at) VALUES('other','elsewhere','other@example.test','expired',now()-interval '1 hour')"
+        ),
+      'other'
+    );
+    expect(await tenant((tx) => deleteExpiredPortalCredentials(scoped(tx), 'university'))).toEqual({
+      codes: 100,
+      sessions: 1,
+    });
+    expect(await tenant((tx) => deleteExpiredPortalCredentials(scoped(tx), 'university'))).toEqual({
+      codes: 3,
+      sessions: 0,
+    });
+    expect(
+      (await tenant((tx) => tx.query('SELECT id FROM university_portal_challenges'))).rows
+    ).toEqual([{ id: 'recent-otp' }]);
+    expect(
+      (await tenant((tx) => tx.query('SELECT id FROM university_portal_challenges'), 'other')).rows
+    ).toEqual([{ id: 'elsewhere' }]);
     const sessionsLeft = await tenant((tx) =>
       tx.query('SELECT token_hash FROM university_portal_sessions')
     );
@@ -208,7 +244,12 @@ describe('Institution-approved retention on disposable PostgreSQL', () => {
       'checker'
     );
     const nextPolicy = await approve('APPLICATION_DOCUMENT', '3650', '2021-01-01');
-    expect((await act('purge', { reviewId: String(review.reviewId) })).purged).toBe(0);
+    await expect(act('purge', { reviewId: String(review.reviewId) })).rejects.toThrow(
+      'Permanent deletion is unavailable'
+    );
+    expect(await act('inspect-review', { reviewId: String(review.reviewId) })).toEqual(
+      expect.arrayContaining([expect.objectContaining({ currently_eligible: false })])
+    );
     const institution = await act('hold', {
       scope: 'INSTITUTION',
       authority: 'All files preserved',
