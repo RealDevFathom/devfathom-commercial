@@ -79,16 +79,19 @@ describe('every pharmacy procedure is explained by a sub-role or a reason', () =
 
   it('explains the support-session decision on each outflow draft and settings mutation', async () => {
     const { pharmacyFinanceRouter } = await import('@/server/routers/pharmacy-finance');
+    const { procedureRefusesSupportSession } = await import('@/server/trpc');
     for (const name of [
       'postSupplierPaymentDraft',
       'setSupplierPaymentLimit',
       'cancelOutflowDraft',
     ] as const) {
-      const decision = pharmacyFinanceRouter._def.procedures[name]._def.meta?.supportSession;
+      const procedure = pharmacyFinanceRouter._def.procedures[name] as unknown as Parameters<
+        typeof procedureRefusesSupportSession
+      >[0];
       expect(
         PHARMACY_PROCEDURE_GATES[`pharmacyFinance.${name}`].gate.includes('no support session'),
         name
-      ).toBe(decision === 'refuse');
+      ).toBe(procedureRefusesSupportSession(procedure));
     }
   });
 
