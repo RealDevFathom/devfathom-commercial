@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Client } from 'pg';
 import { expect, it } from 'vitest';
@@ -15,14 +16,15 @@ it.skipIf(!url)(
   async () => {
     assertDisposableRlsDatabase(url!);
     const db = new Client({ connectionString: url });
+    const schema = 'payment_defaults_' + randomUUID().replaceAll('-', '');
     await db.connect();
     try {
       expect(
         (await db.query('SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user'))
           .rows
       ).toEqual([{ rolsuper: false, rolbypassrls: false }]);
-      await db.query(`CREATE TEMP TABLE organizations (id text PRIMARY KEY, "supplierPaymentApprovalLimitMinor" integer, "pettyCashAllowanceMinor" integer DEFAULT 0);
-      SET search_path TO pg_temp;
+      await db.query(`CREATE SCHEMA ${schema}; SET search_path TO ${schema};
+      CREATE TABLE organizations (id text PRIMARY KEY, "supplierPaymentApprovalLimitMinor" integer, "pettyCashAllowanceMinor" integer DEFAULT 0);
       CREATE TEMP TABLE observed (size integer, exclusive boolean);
       INSERT INTO organizations (id) SELECT i::text FROM generate_series(1,1201) i;
       INSERT INTO organizations VALUES ('preset',413,20);
@@ -62,7 +64,12 @@ it.skipIf(!url)(
       expect(await amounts('new')).toEqual({ lim: null, allowance: 500000 });
       expect((await db.query('SELECT * FROM observed')).rows).toEqual([]);
     } finally {
-      await db.end();
+      try {
+        await db.query('ROLLBACK');
+        await db.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      } finally {
+        await db.end();
+      }
     }
   }
 );
