@@ -28,10 +28,18 @@ import type { LedgerScope } from './stock-ledger';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
 import { hasKnownExpiryPassed } from './unrecorded-batch';
 
+const recallAuthorityKey = (organizationId: string) =>
+  `pharmacy-recall-authority:${organizationId}`;
+
+/** Receipts share the lock with other receipts and exclude changes to recall authority. */
+export async function lockReceiptRecallScope(db: ScopedDb, organizationId: string) {
+  await db.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock_shared(hashtextextended(${recallAuthorityKey(organizationId)}, 0))`;
+}
+
 /** Serialize recall-authority decisions that can overlap at batch or medicine scope. */
 export async function lockRecallAuthority(db: ScopedDb, organizationId: string) {
   await db.$queryRaw(
-    Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`pharmacy-recall-authority:${organizationId}`}, 0))`
+    Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${recallAuthorityKey(organizationId)}, 0))`
   );
 }
 

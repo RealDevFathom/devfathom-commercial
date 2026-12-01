@@ -19,6 +19,8 @@
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
+import { openReceiptRecall, holdDrapRecallUnits } from './drap-recall-stock';
+import { lockReceiptRecallScope } from './inventory-operations';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
 import { counterSetAsidesInForce } from './offline-cash-selling';
 
@@ -356,6 +358,7 @@ export type ReceiveLotInput = {
  * visible, counted and unsellable rather than absent from the books.
  */
 export async function receiveLot(db: ScopedDb, scope: LedgerScope, input: ReceiveLotInput) {
+  if (input.receivedAt) await lockReceiptRecallScope(db, scope.organizationId);
   const batch = await db.pharmacyManufacturingBatch.findFirst({
     where: { id: input.manufacturingBatchId, organizationId: scope.organizationId },
     include: { medicine: { select: { coldChain: true } } },
@@ -379,6 +382,18 @@ export async function receiveLot(db: ScopedDb, scope: LedgerScope, input: Receiv
 
   const receivedAt = input.receivedAt ?? null;
 
+  const ingest = receivedAt
+    ? await openReceiptRecall(db, scope.organizationId, batch.medicineId)
+    : null;
+  const recall = ingest?.recallNotice;
+  // Older one-batch roots still own the hold on this new lot. Altering their original
+  // batch scope here would also change the status of previously received stock.
+  if (recall && recall.medicineId === batch.medicineId && batch.state !== 'RECALLED') {
+    await db.pharmacyManufacturingBatch.updateMany({
+      where: { organizationId: scope.organizationId, id: batch.id },
+      data: { state: 'RECALLED', stateReason: recall.reason, stateChangedAt: new Date() },
+    });
+  }
   const lot = await db.pharmacyInventoryLot.create({
     data: {
       organizationId: scope.organizationId,
@@ -435,7 +450,23 @@ export async function receiveLot(db: ScopedDb, scope: LedgerScope, input: Receiv
       reason: input.quarantine.reason,
     });
 
-  return { lot, movement, quarantineMovement };
+  if (ingest && recall && movement) {
+    await holdDrapRecallUnits(db, scope, {
+      ingestId: ingest.id,
+      recallNoticeId: recall.id,
+      reference: recall.reference,
+      reason: recall.reason,
+      inventoryLotId: lot.id,
+      stockLocationId: input.stockLocationId,
+      units: input.quantityUnits,
+    });
+  }
+  return {
+    lot,
+    movement,
+    quarantineMovement,
+    ...(recall ? { recallReference: recall.reference } : {}),
+  };
 }
 
 async function assertLocationInBranch(db: ScopedDb, scope: LedgerScope, stockLocationId: string) {

@@ -79,6 +79,8 @@ import {
   reversePostingForSource,
 } from './finance-postings';
 
+import { lockReceiptRecallScope } from './inventory-operations';
+
 export type ReceivingScope = LedgerScope;
 
 export type PostGoodsReceiptResult = {
@@ -87,6 +89,7 @@ export type PostGoodsReceiptResult = {
   lines: ReadonlyArray<{
     goodsReceiptLineId: string;
     inventoryLotId: string;
+    recallReference?: string;
     acceptedMovementId: string | null;
     quarantineMovementId: string | null;
   }>;
@@ -490,6 +493,9 @@ export async function postGoodsReceipt(
     ? await orderReceiptCostTerms(db, scope.organizationId, purchaseOrder)
     : null;
 
+  // Acquire before resolving or updating any batch on this multi-line receipt.
+  await lockReceiptRecallScope(db, scope.organizationId);
+
   // DEV-825: a controlled receipt writes the register, so it takes the branch
   // register lock before any batch, lot or balance row (stock-lock-order.ts),
   // the same order dispensing, voids, returns and reversals use. Taking it only
@@ -590,6 +596,7 @@ export async function postGoodsReceipt(
     lines.push({
       goodsReceiptLineId: line.id,
       inventoryLotId: posted.lot.id,
+      ...(posted.recallReference ? { recallReference: posted.recallReference } : {}),
       acceptedMovementId: posted.movement?.id ?? null,
       quarantineMovementId: posted.quarantineMovement?.id ?? null,
     });
