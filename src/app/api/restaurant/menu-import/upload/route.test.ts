@@ -71,7 +71,12 @@ function file(size = 16, type = 'image/png', signature = png) {
 function request(body: BodyInit, headers: Record<string, string> = {}) {
   return new Request(origin + MENU_IMPORT_UPLOAD_URL, {
     method: 'POST',
-    headers: { origin, 'sec-fetch-site': 'same-origin', ...headers },
+    headers: {
+      origin,
+      'sec-fetch-site': 'same-origin',
+      'user-agent': 'Synthetic browser',
+      ...headers,
+    },
     body,
   });
 }
@@ -134,6 +139,7 @@ describe('restaurant menu multipart upload', () => {
         expect.objectContaining({
           action: 'restaurantMenuImport.upload',
           targetId: 'imp_1',
+          userAgent: 'Synthetic browser',
           description: 'Uploaded a menu for import (1 page(s))',
           metadata: { branchId: 'branch-a' },
         })

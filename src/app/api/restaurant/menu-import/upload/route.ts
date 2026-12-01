@@ -20,7 +20,7 @@ import { StorageUnavailableError } from '@/lib/storage';
 import { DEMO_UNAVAILABLE_MESSAGE, isDemoProcedureBlocked } from '@/lib/tenancy/demo-isolation';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { uploadPost } from '@/lib/uploads/multipart-request';
-import { categoryForPath, recordAudit } from '@/server/audit';
+import { categoryForPath, ipFromHeaders, recordAudit } from '@/server/audit';
 import { assertModuleLicensed, createTRPCContext, type TRPCContext } from '@/server/trpc';
 
 export const runtime = 'nodejs';
@@ -144,6 +144,8 @@ export const POST = uploadPost(async (request, readUploadForm) => {
       action: ACTION,
       httpMethod: 'POST',
       path: MENU_IMPORT_UPLOAD_URL,
+      ip: ipFromHeaders(request.headers),
+      userAgent: request.headers.get('user-agent'),
       statusCode: response.status,
       outcome: response.ok ? 'SUCCESS' : 'FAILURE',
       targetType: result ? 'RestaurantMenuImport' : undefined,
