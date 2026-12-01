@@ -289,13 +289,15 @@ suite('P34 Khata branch totals, reminder amount and repayment references (Postgr
     const familyAccountId = `pay_${suffix}_0`;
     const notice = (
       idempotencyKey: string,
-      payerReference = 'RAAST-TXN-0001',
-      account = familyAccountId
+      // The portal carries the last 4-6 digits of the Raast transaction ID.
+      payerReference = '123456',
+      account = familyAccountId,
+      amountMinor = 4_000
     ) =>
       inScope(main, (db) =>
         recordKhataRepayment(db, scope, {
           familyAccountId: account,
-          amountMinor: 4_000,
+          amountMinor,
           tender: 'RAAST',
           payerReference,
           businessDate: new Date(),
@@ -304,32 +306,41 @@ suite('P34 Khata branch totals, reminder amount and repayment references (Postgr
       );
     const balance = (account = familyAccountId) =>
       inScope(main, (db) => khata.readKhataBalance(db, scope, account));
+    const receipts = () =>
+      inScope(main, (db) =>
+        db.pharmacyBookkeepingTransaction.count({
+          where: { organizationId: orgB, branchId: main.branchId, kind: 'CUSTOMER_RECEIPT' },
+        })
+      );
 
     const first = await notice(`portal-request:a-${suffix}`);
     expect(first.replayed).toBe(false);
     expect(await balance()).toBe(6_000);
     // The same submit retried keeps its own idempotent replay.
     await expect(notice(`portal-request:a-${suffix}`)).resolves.toMatchObject({ replayed: true });
-    // A second notice for the same transfer, under a new request id, a different case
-    // or stray spaces, or against another account, is refused and moves no money.
-    for (const [key, reference, account] of [
-      [`portal-request:b-${suffix}`, 'RAAST-TXN-0001', familyAccountId],
-      [`portal-request:c-${suffix}`, ' raast-txn-0001 ', familyAccountId],
-      [`portal-request:d-${suffix}`, 'RAAST-TXN-0001', `pay_${suffix}_1`],
+    // A second notice for the same transfer on the same account and amount, under a new
+    // request id, with stray spaces, or as a shorter or longer tail of the same Raast ID,
+    // is refused and moves no money.
+    for (const [key, reference] of [
+      [`portal-request:b-${suffix}`, '123456'],
+      [`portal-request:c-${suffix}`, ' 123456 '],
+      [`portal-request:d-${suffix}`, '3456'],
+      [`portal-request:e-${suffix}`, '9123456'],
     ] as const)
-      await expect(notice(key, reference, account)).rejects.toMatchObject({
+      await expect(notice(key, reference)).rejects.toMatchObject({
         reason: 'REFERENCE_ALREADY_RECORDED',
       });
     expect(await balance()).toBe(6_000);
-    expect(await balance(`pay_${suffix}_1`)).toBe(10_000);
-    const receipts = await inScope(main, (db) =>
-      db.pharmacyBookkeepingTransaction.count({
-        where: { organizationId: orgB, branchId: main.branchId, kind: 'CUSTOMER_RECEIPT' },
-      })
-    );
-    expect(receipts).toBe(1);
+    expect(await receipts()).toBe(1);
+    // Short references collide across unrelated transfers, so they are not unique branch
+    // wide: another account, or another amount on this account, still records.
+    await notice(`portal-request:f-${suffix}`, '123456', `pay_${suffix}_1`);
+    expect(await balance(`pay_${suffix}_1`)).toBe(6_000);
+    await notice(`portal-request:g-${suffix}`, '123456', familyAccountId, 1_000);
+    expect(await balance()).toBe(5_000);
     // A different transfer still records.
-    await notice(`portal-request:e-${suffix}`, 'RAAST-TXN-0002');
-    expect(await balance()).toBe(2_000);
+    await notice(`portal-request:h-${suffix}`, '654321');
+    expect(await balance()).toBe(1_000);
+    expect(await receipts()).toBe(4);
   });
 });
