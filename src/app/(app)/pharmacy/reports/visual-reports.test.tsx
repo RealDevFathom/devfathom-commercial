@@ -43,6 +43,9 @@ it('compares recorded sales against an empty prior period and opens the selected
     expect.objectContaining({ previous: true, bucket: '2026-11-23' }),
     expect.anything()
   );
+  for (const [, options] of read.mock.calls) {
+    expect(options).toMatchObject({ trpc: { context: { independentSection: true } } });
+  }
 });
 
 it('reserves the chart area for each independently loading panel', () => {

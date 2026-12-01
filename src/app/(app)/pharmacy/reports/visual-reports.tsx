@@ -74,10 +74,12 @@ function total(rows: ChartRow[] | undefined, chart: ChartId) {
     rows.reduce((n, r) => n + r.base, 0)
   );
 }
+const chartQueryOptions = { retry: false, trpc: { context: { independentSection: true } } };
+
 function useChart(chart: ChartId, filters: Filters, previous = false, enabled = true) {
   return trpc.pharmacyReports.visualChart.useQuery(
     { ...filters, chart, previous },
-    { enabled, retry: false }
+    { ...chartQueryOptions, enabled }
   );
 }
 function ChangeStat({
@@ -329,7 +331,7 @@ function DetailPanel({
       previous: selection.previous,
       offset,
     },
-    { retry: false }
+    chartQueryOptions
   );
   const postedCurrency = q.data?.postedCurrencies?.[0] ?? currency;
   const amount = (v: number) =>
@@ -400,7 +402,7 @@ function Figures({
   const ranked = isRankedChart(chart);
   const q = trpc.pharmacyReports.visualChart.useQuery(
     { ...filters, chart, previous: false, ...(ranked ? { allRankedFigures: true as const } : {}) },
-    { retry: false }
+    chartQueryOptions
   );
   if (!q.data)
     return <p role="status">{q.isError ? 'Figures could not be loaded.' : 'Loading figures…'}</p>;

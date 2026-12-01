@@ -18,7 +18,7 @@ import {
   chartValue,
   type ChartId,
 } from './visual-chart';
-import { completedLineRevenue } from './visual-report-sales-basis';
+import { reportSaleLineJoin, reportSaleLineMinor } from './trading-report-sql';
 
 type Branch = { id: string; businessDayEndsAtHistory?: unknown };
 type ChartInput = {
@@ -65,14 +65,13 @@ function saleFacts(chart: ChartId, zone: string) {
     key = sql`COALESCE(completion."actorId",s."createdByUserId")`;
     label = sql`COALESCE(u.name, 'Unknown cashier')`;
   }
-  const revenue = completedLineRevenue;
   const returns = chart === 'returnRate' || chart === 'returnsDay';
   return sql`SELECT ${key} AS key, ${label} AS label, l.id AS ref,
     concat(${receiptLabel}, ' · ',m."productName") AS detail,
-    ${returns ? sql`0` : revenue}::bigint AS amount, ${returns ? revenue : sql`0`}::bigint AS base, 0 AS excluded
+    ${returns ? sql`0` : reportSaleLineMinor}::bigint AS amount, ${returns ? reportSaleLineMinor : sql`0`}::bigint AS base, 0 AS excluded
     FROM bounds b JOIN pharmacy_sales s ON s."organizationId"=${org} AND s."branchId"=b.id
       AND s.status='COMPLETED' AND s."businessDate">=b.first AND s."businessDate"<b.stop
-    JOIN pharmacy_sale_lines l ON l."organizationId"=s."organizationId" AND l."branchId"=s."branchId" AND l."saleId"=s.id
+    JOIN pharmacy_sale_lines l ON ${reportSaleLineJoin}
     LEFT JOIN pharmacy_medicines m ON m."organizationId"=l."organizationId" AND m.id=l."medicineId"
     ${joins}`;
 }

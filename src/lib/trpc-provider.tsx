@@ -69,7 +69,7 @@ export function TRPCProvider({ children }: { children: React.ReactNode }) {
     trpc.createClient({
       links: [
         splitLink({
-          condition: (op) => op.path === 'pharmacyReports.visualChart',
+          condition: (op) => op.context.independentSection === true && op.type === 'query',
           true: httpLink({ url: `${getBaseUrl()}/api/trpc`, transformer: superjson }),
           false: httpBatchLink({ url: `${getBaseUrl()}/api/trpc`, transformer: superjson }),
         }),
