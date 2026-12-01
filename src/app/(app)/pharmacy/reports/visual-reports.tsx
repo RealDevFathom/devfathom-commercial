@@ -4,7 +4,7 @@ import {
   BusinessChart,
   reportMoney,
   type BusinessChartPoint,
-} from '@/components/charts/business-chart';
+} from '@/components/dashboard/business-chart';
 import { SectionCard } from '@/components/ui/section-card';
 import { Stat } from '@/components/ui/stat';
 import { Button } from '@/components/ui/button';

@@ -20,3 +20,18 @@ it('gives keyboard users the same selectable zero and unknown chart values', () 
   expect(select).toHaveBeenCalledWith({ label: 'Monday', value: 0 });
   expect(screen.getByText('Unavailable')).toBeVisible();
 });
+
+it('preserves the dashboard comparison and its screen-reader table', () => {
+  render(
+    <BusinessChart
+      title="Dashboard receipts"
+      points={[{ label: 'Monday', value: 100, previous: null }]}
+      empty="No receipts"
+      comparison
+      format={String}
+    />
+  );
+  expect(screen.getByRole('table', { name: 'Dashboard receipts' })).toHaveClass('sr-only');
+  expect(screen.getByRole('columnheader', { name: 'Previous 30 days' })).toBeInTheDocument();
+  expect(screen.getByText('No recorded value')).toBeInTheDocument();
+});
