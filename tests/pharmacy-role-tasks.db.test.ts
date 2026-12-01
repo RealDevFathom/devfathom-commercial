@@ -96,6 +96,7 @@ const roles = Object.keys(duties) as RoleKey[];
 const compoundGates: Partial<
   Record<Job, Partial<Record<RoleKey, readonly [held: Action, missing: Action]>>>
 > = {
+  reports: { finance: ['reports:financial', 'admin:access'] },
   supplierPayment: { finance: ['finance:manage', 'admin:access'] },
   controlledReturn: {
     owner: ['pharmacy:procurement', 'pharmacy:dispense'],
@@ -172,8 +173,8 @@ describe.skipIf(!databaseUrl)('built-in pharmacy roles', () => {
         if (gates) {
           const [held, missing] = gates;
           expect(fixture.names(held), held).toBe(true);
-          // Shipped Finance grants themselves also require the tenant ADMIN role.
-          expect(await fixture.holds(held), held).toBe(role !== 'finance');
+          // Only the built-in finance:* grants themselves require tenant ADMIN.
+          expect(await fixture.holds(held), held).toBe(!held.startsWith('finance:'));
           expect(await fixture.holds(missing), missing).toBe(false);
         }
         const attempt = run[job]();
