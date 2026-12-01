@@ -1,4 +1,4 @@
-import { latestGatingDecision, reviewRelease } from './review-release';
+import { readSaleLineReviews } from './review-release';
 import { readPrepaidAccount } from './prepaid-tiers';
 import { pricePrepaidSale } from './prepaid-discount';
 /**
@@ -1134,17 +1134,9 @@ export async function readCounterCart(
   const referencedLineIds = sale.lines
     .filter((line) => !line.medicine.controlled && line.prescriptionLineId)
     .map((line) => line.id);
-  const reviews = referencedLineIds.length
-    ? await db.pharmacyPharmacistReviewItem.findMany({
-        where: {
-          organizationId: scope.organizationId,
-          saleLineId: { in: referencedLineIds },
-        },
-        select: { saleLineId: true, decisions: latestGatingDecision },
-      })
-    : [];
+  const reviews = await readSaleLineReviews(db, scope.organizationId, referencedLineIds);
   const signedLineIds = new Set(
-    reviews.filter((row) => reviewRelease(row.decisions[0]).signature).map((row) => row.saleLineId)
+    reviews.filter((row) => row.signature).map((row) => row.saleLineId)
   );
 
   const lines: CounterCartLine[] = sale.lines.map((line) => {

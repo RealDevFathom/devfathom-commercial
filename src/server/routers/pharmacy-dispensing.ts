@@ -105,7 +105,10 @@ export async function clinicalReviewScope(ctx: TRPCContext, pendingBranches?: st
       ${
         pendingBranches
           ? Prisma.sql`AND branch.id IN (${Prisma.join(pendingBranches)})
-        AND NOT EXISTS (SELECT 1 FROM pharmacy_pharmacist_review_decisions done WHERE done."organizationId"=review."organizationId" AND done."reviewItemId"=review.id AND done.kind='SIGN')`
+        AND NOT EXISTS (
+          SELECT 1 FROM pharmacy_rx_latest_gate(review."organizationId", review.id) latest
+          WHERE latest.kind <> 'REFUSE'
+        )`
           : Prisma.empty
       }
   `;

@@ -6,6 +6,17 @@ SET LOCAL lock_timeout = '5s';
 ALTER TABLE pharmacy_pharmacist_review_decisions
   ADD COLUMN IF NOT EXISTS "overrideSignedAt" timestamp(3);
 
+-- The trigger, the pending queue and the as-of-completion report use the same ordering.
+CREATE OR REPLACE FUNCTION pharmacy_rx_latest_gate(org_id text, item_id text, as_of timestamp DEFAULT NULL)
+RETURNS SETOF pharmacy_pharmacist_review_decisions
+LANGUAGE sql STABLE SECURITY INVOKER AS $$
+  SELECT d.* FROM pharmacy_pharmacist_review_decisions d
+   WHERE d."organizationId" = org_id AND d."reviewItemId" = item_id
+     AND (as_of IS NULL OR d."createdAt" <= as_of)
+     AND (d.kind IN ('SIGN', 'REFUSE') OR d."overrideSignedAt" IS NOT NULL)
+   ORDER BY d."createdAt" DESC, d.id DESC LIMIT 1
+$$;
+
 CREATE OR REPLACE FUNCTION pharmacy_rx_guard_gating_decision() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -27,10 +38,7 @@ BEGIN
        FOR SHARE OF sale;
   END IF;
 
-  SELECT * INTO prior FROM pharmacy_pharmacist_review_decisions
-   WHERE "organizationId" = NEW."organizationId" AND "reviewItemId" = NEW."reviewItemId"
-     AND (kind IN ('SIGN', 'REFUSE') OR "overrideSignedAt" IS NOT NULL)
-   ORDER BY "createdAt" DESC, id DESC LIMIT 1;
+  SELECT * INTO prior FROM pharmacy_rx_latest_gate(NEW."organizationId", NEW."reviewItemId");
 
   IF NEW.kind = 'SIGN' AND prior.kind = 'REFUSE' THEN
     RAISE EXCEPTION 'a refused review requires an independent override' USING ERRCODE = '23514';
@@ -40,7 +48,7 @@ BEGIN
        COALESCE(NEW.reason, '') !~ '[^[:space:]]' THEN
       RAISE EXCEPTION 'a refusal override requires a different pharmacist and a reason' USING ERRCODE = '23514';
     END IF;
-    NEW."overrideSignedAt" := clock_timestamp();
+    NEW."overrideSignedAt" := clock_timestamp() AT TIME ZONE 'UTC';
   ELSIF NEW."overrideSignedAt" IS NOT NULL THEN
     RAISE EXCEPTION 'only an override of a refusal can carry an override signature' USING ERRCODE = '23514';
   END IF;

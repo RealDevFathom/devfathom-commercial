@@ -59,6 +59,7 @@ function tenderDb(
     },
     // No regulatory profile at all, so no qualified person either.
     branchRegulatoryProfile: { findFirst: vi.fn().mockResolvedValue(null) },
+    pharmacyPharmacistReviewItem: { findMany: vi.fn(async () => []) },
     pharmacyPharmacistReviewDecision: {
       findFirst: vi
         .fn()

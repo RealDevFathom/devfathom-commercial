@@ -111,7 +111,10 @@ describe('assertRxLinesPrescribed (DEV-629)', () => {
       .fn()
       .mockResolvedValue(signed ? { id: 'decision-1', kind: 'SIGN', signedAt: new Date() } : null);
     return {
-      db: { pharmacyPharmacistReviewDecision: { findFirst } } as unknown as ScopedDb,
+      db: {
+        pharmacyPharmacistReviewDecision: { findFirst },
+        pharmacyPharmacistReviewItem: { findMany: vi.fn(async () => []) },
+      } as unknown as ScopedDb,
       findFirst,
     };
   };

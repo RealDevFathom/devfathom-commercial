@@ -46,6 +46,22 @@ export async function readReviewRelease(
   return reviewRelease(decision);
 }
 
+export async function readSaleLineReviews(
+  db: ScopedDb,
+  organizationId: string | undefined,
+  saleLineIds: string[]
+) {
+  if (!saleLineIds.length) return [];
+  const items = await db.pharmacyPharmacistReviewItem.findMany({
+    where: { organizationId, saleLineId: { in: saleLineIds } },
+    select: { saleLineId: true, decisions: latestGatingDecision },
+  });
+  return items.map((item) => ({
+    saleLineId: item.saleLineId,
+    ...reviewRelease(item.decisions[0]),
+  }));
+}
+
 export async function lockReviewItem(db: ScopedDb, organizationId: string, reviewItemId: string) {
   await db.$queryRaw`SELECT id FROM pharmacy_pharmacist_review_items
     WHERE "organizationId"=${organizationId} AND id=${reviewItemId} FOR UPDATE`;

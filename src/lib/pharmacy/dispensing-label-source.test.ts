@@ -86,6 +86,29 @@ describe('label source provenance', () => {
     });
     expect(db.branchRegulatoryProfile.findFirst.mock.calls[0]![0].where).toMatchObject(scope);
   });
+  it('withholds an earlier capture after refusal and requires the override signer for a new label', async () => {
+    const { db, read } = fixture();
+    db.pharmacyPharmacistReviewDecision.findFirst.mockResolvedValue({
+      id: 'refused',
+      kind: 'REFUSE',
+    });
+    expect(await read()).toEqual([]);
+    expect(db.pharmacyRefillReminderCapture.findMany).not.toHaveBeenCalled();
+    db.pharmacyPharmacistReviewDecision.findFirst.mockResolvedValue({
+      id: 'override',
+      kind: 'OVERRIDE',
+      overrideSignedAt: new Date(),
+    });
+    db.pharmacyRefillReminderCapture.findMany.mockResolvedValue([]);
+    expect(await read()).toEqual([]);
+    expect(
+      db.pharmacyRefillReminderCapture.findMany.mock.calls[0]![0].where.pharmacistDecision
+    ).toMatchObject({
+      id: 'override',
+      kind: 'OVERRIDE',
+      overrideSignedAt: { not: null },
+    });
+  });
   it('omits missing actor name, retains registration and distinct licence', async () => {
     const { db, read } = fixture();
     db.user.findFirst.mockResolvedValue(null);

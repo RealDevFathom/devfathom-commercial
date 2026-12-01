@@ -138,7 +138,10 @@ describe('a controlled line added while the check was off', () => {
   ];
   function registerDb(stored: Stored, marked: boolean) {
     const findFirst = vi.fn(async () => (marked ? { id: 'entry-1' } : null));
-    const { db } = dbWith(stored, { pharmacyControlledRegisterEntry: { findFirst } });
+    const { db } = dbWith(stored, {
+      pharmacyControlledRegisterEntry: { findFirst },
+      pharmacyPharmacistReviewItem: { findMany: vi.fn(async () => []) },
+    });
     return { db, findFirst };
   }
 
