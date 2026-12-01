@@ -267,7 +267,7 @@ export async function authorizeCounterApproval(
   // a verified session may charge a physical till or identify an unnamed approver.
   if (!input.staffProfileId && !deviceId) throw counterProofRequired(kind);
   let counterReservation: { key: string; attempt: RateLimitResult } | undefined;
-  if (deviceId) {
+  if (deviceId && !input.staffProfileId) {
     const key = JSON.stringify(['pharmacy-approval-counter', scope.organizationId, deviceId]);
     const reservation = await rateLimit(key, MAX_FAILED_ATTEMPTS, LOCKOUT_DURATION_MS);
     if (!reservation.ok || !reservation.windowStartedAt)

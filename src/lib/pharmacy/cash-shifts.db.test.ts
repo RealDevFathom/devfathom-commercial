@@ -199,6 +199,60 @@ async function shop(
   return { owner: as(manager), as, manager, cashier, cashier2, locationId, today } satisfies Shop;
 }
 
+/** A single enrolled synthetic manager and a frozen step for counter-limit assertions. */
+async function approvalLimitFixture(s: Shop) {
+  const { encryptSecret } = await import('@/lib/secret-crypto');
+  const { generateTotpSecret } = await import('@/lib/totp');
+  const { establishToken, issueApprovalDeviceProof } = await import('./counter-terminal-session');
+  const { authorizeCounterApproval } = await import('./counter-line-approval');
+  const seed = generateTotpSecret();
+  const profile = await tenant(s.owner, async (db) => {
+    await db.approvalAuthenticator.create({
+      data: { userId: s.manager, enabledAt: new Date(), encryptedSecret: encryptSecret(seed) },
+    });
+    return db.restaurantStaffProfile.findFirstOrThrow({ where: { userId: s.manager } });
+  });
+  const at = new Date();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(at);
+  vi.stubEnv('RATE_LIMIT_STORE', 'postgres');
+  const codes = [-30_000, 0, 30_000].map((offset) => codeAt(seed, new Date(+at + offset)));
+  // Reuse one known nonmatch throughout. No credential search is involved.
+  const wrong = ['000000', '111111', '222222', '333333'].find((value) => !codes.includes(value))!;
+  async function enroll(name: string) {
+    const { device, secret } = await tenant(s.owner, (db) =>
+      devices.enrollPharmacyCounter(db, s.owner, { name })
+    );
+    return {
+      id: device.id,
+      session(actorId: string) {
+        const sessionToken = establishToken({
+          scope: s.as(actorId),
+          deviceId: device.id,
+          deviceSecret: secret,
+        });
+        return {
+          deviceId: device.id,
+          sessionToken,
+          deviceProof: issueApprovalDeviceProof(sessionToken),
+        };
+      },
+    };
+  }
+  function approve(
+    actorId: string,
+    counter: ReturnType<Awaited<ReturnType<typeof enroll>>['session']>,
+    pin: string,
+    staffProfileId?: string
+  ) {
+    const scope = s.as(actorId);
+    return tenant(scope, (db) =>
+      authorizeCounterApproval(db, scope, 'DISCOUNT', { counter, pin, staffProfileId })
+    );
+  }
+  return { profileId: profile.id, wrong, previous: codes[0]!, current: codes[1]!, enroll, approve };
+}
+
 /** An open bill for one OTC unit at `priceMinor`, with its stock received first. */
 async function bill(s: Shop, priceMinor: number, quantity = 1) {
   return tenant(s.owner, async (db) => {
@@ -2201,6 +2255,45 @@ describeDatabase('pharmacy cash shifts on migrated PostgreSQL', { timeout: 60_00
           db.auditLog.count({ where: { action: 'pharmacy.counterApproval.DISCOUNT' } })
         )
       ).toBe(2);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+    }
+  });
+
+  it('DEV-961: an exhausted till still admits a named approval from another cashier', async () => {
+    const s = await shop('named_at_cap', { shifts: true, approvalAuthenticator: true });
+    const { rateLimitStorageKey } = await import('@/lib/rate-limit');
+    const { CounterApprovalDenied } = await import('./counter-line-approval');
+    try {
+      const f = await approvalLimitFixture(s);
+      const till = await f.enroll('Shared fixture till');
+      const a = till.session(s.cashier);
+      const b = till.session(s.cashier2);
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await expect(f.approve(s.cashier, a, f.wrong)).rejects.toBeInstanceOf(
+          CounterApprovalDenied
+        );
+      }
+      await expect(f.approve(s.cashier2, b, f.previous, f.profileId)).resolves.toMatchObject({
+        approvedByUserId: s.manager,
+      });
+      await expect(f.approve(s.cashier2, b, f.current)).rejects.toBeInstanceOf(
+        CounterApprovalDenied
+      );
+      // PostgreSQL owns the limiter clock. Expire only this till's window.
+      const key = rateLimitStorageKey(
+        JSON.stringify(['pharmacy-approval-counter', s.owner.organizationId, till.id])
+      );
+      expect(
+        await tenant(
+          s.owner,
+          (db) => db.$executeRaw`UPDATE rate_limit_buckets SET "resetAt" = NOW() WHERE key = ${key}`
+        )
+      ).toBe(1);
+      await expect(f.approve(s.cashier2, b, f.current)).resolves.toMatchObject({
+        approvedByUserId: s.manager,
+      });
     } finally {
       vi.unstubAllEnvs();
       vi.useRealTimers();
