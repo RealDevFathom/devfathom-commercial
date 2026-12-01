@@ -55,9 +55,19 @@ describe('R3.4 prepaid payment draft reference', () => {
     fireEvent.change(screen.getByLabelText('Amount (PKR)'), { target: { value: '25' } });
     fireEvent.click(screen.getByRole('button', { name: 'Record cash received' }));
     await screen.findByText('Payment was not confirmed.');
+    // S2: an unconfirmed payment may already be recorded, so the only way on is the same
+    // reference: no new draft (and new reference) is offered.
+    expect(
+      screen.queryByRole('button', { name: /start a new payment|start another payment/i })
+    ).toBeNull();
+    expect(
+      screen.getByText(
+        'Retrying uses the same payment reference. If the first attempt was recorded, you see that record; it is never recorded twice.'
+      )
+    ).toBeInTheDocument();
     // React resets the form after an action; the owner re-enters the same amount and retries.
     fireEvent.change(screen.getByLabelText('Amount (PKR)'), { target: { value: '25' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Record cash received' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry with the same reference' }));
     await screen.findByText('Payment recorded. Print the receipt for the customer.');
     const keys = actions.record.mock.calls.map(([, form]) =>
       (form as FormData).get('idempotencyKey')

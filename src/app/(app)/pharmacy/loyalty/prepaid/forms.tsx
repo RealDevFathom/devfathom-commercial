@@ -227,6 +227,9 @@ export function PrepaidPaymentForm({
   useEffect(() => {
     if (receipt) writeDraftReference(null);
   }, [receipt]);
+  // S2: after an unconfirmed attempt the only way on is the same reference, never a new draft,
+  // because the first attempt may already hold the customer's money.
+  const retrying = state.status === 'error' && !receipt;
   const startNewDraft = () => {
     writeDraftReference(null);
     window.location.reload();
@@ -371,17 +374,25 @@ export function PrepaidPaymentForm({
         >
           {pending
             ? 'Recording…'
-            : kind === 'REFUND'
-              ? 'Record cash refund'
-              : 'Record cash received'}
+            : retrying
+              ? 'Retry with the same reference'
+              : kind === 'REFUND'
+                ? 'Record cash refund'
+                : 'Record cash received'}
         </Button>
-        {(receipt || state.status === 'error') && (
+        {receipt && (
           <Button className="min-h-11" type="button" variant="secondary" onClick={startNewDraft}>
-            {receipt ? 'Start another payment' : 'Discard and start a new payment'}
+            Start another payment
           </Button>
         )}
         {state.message && (
           <p role={state.status === 'error' ? 'alert' : 'status'}>{state.message}</p>
+        )}
+        {retrying && (
+          <p className="text-sm text-text-muted">
+            Retrying uses the same payment reference. If the first attempt was recorded, you see
+            that record; it is never recorded twice.
+          </p>
         )}
       </form>
       {receipt && (
