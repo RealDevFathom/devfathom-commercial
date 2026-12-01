@@ -33,3 +33,23 @@ it('does not look up notices for a different business', async () => {
     context.userOrg = 'fixture';
   }
 });
+
+it.each([
+  ['RESTRICTED', 'WAHA_RESTRICTED', /WhatsApp has restricted the pharmacy number/],
+  ['DISCONNECTED', 'UNAVAILABLE', /WhatsApp is disconnected/],
+  ['OWNER_PAUSED', 'WAHA_OWNER_PAUSED', /The owner paused WhatsApp sending/],
+])(
+  'shows one %s notice when the session and two delivery rows share the text',
+  async (session, delivery, text) => {
+    query.mockResolvedValue(
+      [session, delivery, delivery].map((outcome) => ({
+        outcome,
+        receiptNumber: null,
+        saleId: null,
+        branchId: null,
+      }))
+    );
+    render(await WahaDeliveryNotice());
+    expect(screen.getAllByText(text)).toHaveLength(1);
+  }
+);

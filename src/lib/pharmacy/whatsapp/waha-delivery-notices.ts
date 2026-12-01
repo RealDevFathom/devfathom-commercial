@@ -54,6 +54,7 @@ export async function readWahaDeliveryNotices() {
         AND log.channel='WHATSAPP' AND log."updatedAt">now()-interval '1 day') OR
       (log.status='EXPIRED' AND log."updatedAt">now()-interval '1 day') OR
       (log.error='WAHA_RECEIPT_EXPIRED' AND log."createdAt">now()-interval '1 day')`;
+    const seen = new Set<string>();
     return results.flatMap(({ outcome, receiptNumber, saleId, branchId }) => {
       const text = deliveryNotice(outcome, { receiptNumber });
       if (!text) return [];
@@ -61,6 +62,10 @@ export async function readWahaDeliveryNotices() {
         outcome === 'WAHA_RECEIPT_EXPIRED' && receiptNumber != null && saleId && branchId
           ? '/pharmacy/counter?' + new URLSearchParams({ orderSaleId: saleId, branchId })
           : null;
+      // Numbered receipts in different branches can share text but have distinct print actions.
+      const key = printHref ?? text;
+      if (seen.has(key)) return [];
+      seen.add(key);
       return [{ text, printHref, receiptNumber }];
     });
   } catch (error) {
