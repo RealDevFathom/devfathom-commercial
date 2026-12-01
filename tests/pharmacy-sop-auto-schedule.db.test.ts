@@ -231,8 +231,11 @@ async function cleanup() {
   await su.query('BEGIN');
   await su.query(`SET LOCAL session_replication_role = replica`);
   const tables = await sql<{ table_name: string }>(
-    `SELECT table_name FROM information_schema.columns
-      WHERE table_schema='public' AND column_name='organizationId'`
+    `SELECT c.table_name FROM information_schema.columns c
+       JOIN information_schema.tables t
+         ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+      WHERE c.table_schema='public' AND c.column_name='organizationId'
+        AND t.table_type = 'BASE TABLE'`
   );
   for (const { table_name } of tables) {
     await su.query(`DELETE FROM "${table_name}" WHERE "organizationId" = ANY($1::text[])`, [ORGS]);
