@@ -292,7 +292,7 @@ export async function ingestDrapNotice(
     medicineId,
     batchIds: batches.map(({ id }) => id),
     batches,
-    recallScope: batches.length === 1 ? 'BATCH' : 'MEDICINE',
+    recallScope: notice.batchNumbers?.length && batches.length === 1 ? 'BATCH' : 'MEDICINE',
     batchesNamed: !!notice.batchNumbers?.length,
   });
 }
@@ -363,13 +363,13 @@ export async function confirmDrapRecall(
   // every batch, including stock received after the alert. An alert that names
   // batches is medicine-scope only while those are still all the batches: if
   // another batch has arrived, confirming would broaden it, so it is refused.
-  const medicineScope = batchIds.length > 1;
+  const medicineScope = !batchesNamed || batchIds.length > 1;
   const current = await db.pharmacyManufacturingBatch.findMany({
     where: { organizationId: scope.organizationId, medicineId },
     select: { id: true },
   });
   const currentIds = new Set(current.map(({ id }) => id));
-  if (!batchIds.every((id) => currentIds.has(id)))
+  if (batchesNamed && !batchIds.every((id) => currentIds.has(id)))
     throw new PharmacyInventoryError('INVALID_STATE');
   if (medicineScope && batchesNamed && current.length !== batchIds.length)
     throw new PharmacyInventoryError('INVALID_STATE');
