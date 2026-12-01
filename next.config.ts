@@ -12,6 +12,9 @@ const nextConfig: NextConfig = {
   logging: {
     incomingRequests: {
       ignore: [
+        // Join URLs contain private links, including in local development.
+        /^\/my-pharmacy\/join\//,
+        /^\/wallet\/join\//,
         /^\/supplier\/po\//,
         /^\/receipt(?:\/|\?|$)/,
         /^\/api\/trpc\/(?:[^?]*(?:,|%2c))?pharmacySupplierLinks(?:\.|%2e)/i,
