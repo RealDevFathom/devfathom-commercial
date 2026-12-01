@@ -336,6 +336,7 @@ export function OwnerCharts({
               <Link
                 className={styles.approvals}
                 aria-description={approvalReturnExclusions}
+                title={approvalReturnExclusions}
                 href={
                   '/dashboard/approvals' +
                   (branchId ? '?' + new URLSearchParams({ branch: branchId }) : '')

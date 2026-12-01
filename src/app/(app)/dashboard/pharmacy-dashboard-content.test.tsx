@@ -591,6 +591,10 @@ describe('owner chart dashboard', () => {
     show();
     const pill = screen.getByRole('link', { name: '3 approvals waiting' });
     expect(pill).toHaveAttribute('href', '/dashboard/approvals');
+    expect(pill).toHaveAttribute(
+      'title',
+      'Not included: returns waiting to be checked and unidentified returns.'
+    );
     expect(pill).toHaveAccessibleDescription(
       'Not included: returns waiting to be checked and unidentified returns.'
     );
