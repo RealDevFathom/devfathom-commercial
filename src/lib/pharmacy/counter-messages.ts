@@ -283,6 +283,8 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
     'That payment is more than the khata balance still owed. Enter the amount owed or less.',
   ACCOUNT_NOT_FOUND: 'That khata account is not active on this branch. Search again.',
   REFERENCE_REQUIRED: 'Enter the transfer or wallet reference for a non-cash payment.',
+  REFERENCE_ALREADY_RECORDED:
+    'A khata payment with this transfer or wallet reference is already recorded. Check the reference; the balance was not reduced again.',
   PERIOD_CLOSED: 'The accounting period for today is closed. Ask the owner to reopen it.',
   // DEV-622: the server's Rx sale refusal (a default Cashier on a prescription line, at
   // add-line or at payment) names who can finish the bill.

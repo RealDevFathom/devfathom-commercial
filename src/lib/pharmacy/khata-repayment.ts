@@ -200,6 +200,28 @@ export async function recordKhataRepayment(
   // A recorded payment still replays above; only new money needs an active account.
   if (!account.active) throw new FamilyKhataError('ACCOUNT_NOT_FOUND');
 
+  if (input.tender !== 'CASH' && payerReference) {
+    // P34 (R19.2): one bank transfer or wallet payment pays off khata once. A second notice
+    // for the same reference (a re-submitted portal request, a counter re-entry under a new
+    // key) is refused before any money moves. The lock serializes competing notices for one
+    // reference across accounts; the account lock above does not.
+    const referenceKey = payerReference.toUpperCase();
+    await db.$queryRaw(
+      Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`khata-repayment-reference:${scope.organizationId}:${scope.branchId}:${referenceKey}`}, 0))`
+    );
+    const recorded = await db.pharmacyBookkeepingTransaction.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        kind: 'CUSTOMER_RECEIPT',
+        idempotencyKey: { startsWith: KHATA_REPAYMENT_KEY_PREFIX },
+        bankReference: { equals: payerReference, mode: 'insensitive' },
+      },
+      select: { id: true },
+    });
+    if (recorded) throw new FamilyKhataError('REFERENCE_ALREADY_RECORDED');
+  }
+
   if (input.tender === 'CASH') {
     // DEV-821: the shared cash-drawer resolver: this device's open drawer for the
     // business date on the caller's branch, run by the caller or a manager/owner.
