@@ -121,11 +121,13 @@ export function StarterHistory({
       <p role="status" className="text-sm">
         {!run
           ? 'No system import recorded.'
-          : run.completedAt
-            ? `Complete. ${run.added} medicines added, ${run.matched} already present, ${run.editsKept} existing products with differences. ${run.controlledRaised} raised to controlled, ${run.unplaced} could not be placed.`
-            : run.total
-              ? `${run.processed} of ${run.total} products loaded. You can use the catalogue while setup continues.`
-              : 'Queued. Waiting for the starter catalogue to load.'}
+          : run.pausedForHash
+            ? `Paused at ${run.processed} products because the starter catalogue changed. Contact your platform administrator.`
+            : run.completedAt
+              ? `Complete. ${run.added} medicines added, ${run.matched} already present, ${run.editsKept} existing products with differences. ${run.controlledRaised} raised to controlled, ${run.unplaced} could not be placed.`
+              : run.total
+                ? `${run.processed} of ${run.total} products loaded. You can use the catalogue while setup continues.`
+                : 'Queued. Waiting for the starter catalogue to load.'}
       </p>
       {run && !run.completedAt && (
         <p>

@@ -8,7 +8,11 @@ const mocks = vi.hoisted(() => ({
   scopes: [] as string[],
 }));
 vi.mock('node:timers/promises', () => ({ setTimeout: mocks.pause }));
-vi.mock('./starter-loader', () => ({ loadStarterBatch: mocks.load, starterProductCount: 251 }));
+vi.mock('./starter-loader', () => ({
+  loadStarterBatch: mocks.load,
+  starterProductCount: 251,
+  starterCatalogueHash: 'qa',
+}));
 vi.mock('@/lib/tenancy/scoped-db', () => ({
   withPlatformDb: (fn: (db: unknown) => unknown) =>
     fn({ pharmacyStarterImport: { findFirst: mocks.find } }),

@@ -653,6 +653,7 @@ model Ingredient {
 }
 
 model PharmacyStarterImport {
+  pausedForHash    String?
   catalogueHash    String?
   total            Int?
   organizationId   String    @id

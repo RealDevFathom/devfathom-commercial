@@ -20,6 +20,7 @@ function referenceSnapshot(rows: typeof shipped) {
   return { rows, hash, legacyCounts };
 }
 const snapshot = referenceSnapshot(shipped);
+export const starterCatalogueHash = snapshot.hash;
 export const starterProductCount = snapshot?.rows.length ?? 0;
 
 async function existingProducts(
@@ -116,8 +117,13 @@ export async function loadStarterBatch(db: ScopedDb, organizationId: string) {
     SELECT processed,"catalogueHash" FROM pharmacy_starter_imports
     WHERE "organizationId"=${organizationId} AND "completedAt" IS NULL FOR UPDATE SKIP LOCKED`;
   if (!run) return 0;
-  if (run.catalogueHash && snapshot.hash !== run.catalogueHash)
-    throw new Error('Starter catalogue changed during an unfinished import.');
+  if (run.catalogueHash && snapshot.hash !== run.catalogueHash) {
+    await db.pharmacyStarterImport.update({
+      where: { organizationId },
+      data: { pausedForHash: snapshot.hash },
+    });
+    return 0;
+  }
   await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`pharmacy-staged-medicine-create:${organizationId}`}, 0))`;
   if (run.processed === 0)
     await db.auditLog.create({
@@ -278,6 +284,7 @@ export async function loadStarterBatch(db: ScopedDb, organizationId: string) {
       controlledRaised: { increment: controlled.length },
       unplaced: { increment: existing.failures.size },
       editsKept: { increment: editsKept },
+      pausedForHash: null,
       progressedAt: now,
       completedAt: complete ? now : null,
     },

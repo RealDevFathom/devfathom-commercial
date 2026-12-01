@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS pharmacy_starter_imports (
 );
 -- The earlier draft created this table under the original migration timestamp.
 ALTER TABLE pharmacy_starter_imports
+  ADD COLUMN IF NOT EXISTS "pausedForHash" text,
   ADD COLUMN IF NOT EXISTS unplaced integer NOT NULL DEFAULT 0 CHECK (unplaced >= 0),
   ADD COLUMN IF NOT EXISTS "controlledRaised" integer NOT NULL DEFAULT 0 CHECK ("controlledRaised" >= 0);
 ALTER TABLE pharmacy_starter_imports DROP CONSTRAINT IF EXISTS pharmacy_starter_imports_check;

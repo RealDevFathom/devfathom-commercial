@@ -1,7 +1,7 @@
 import 'server-only';
 import { setTimeout as wait } from 'node:timers/promises';
 import { withPlatformDb, withTenantDb } from '@/lib/tenancy/scoped-db';
-import { loadStarterBatch, starterProductCount } from './starter-loader';
+import { loadStarterBatch, starterProductCount, starterCatalogueHash } from './starter-loader';
 
 export async function processStarterImports(newOrganizationId?: string) {
   const result = { processed: 0, failed: 0 };
@@ -15,6 +15,7 @@ export async function processStarterImports(newOrganizationId?: string) {
       db.pharmacyStarterImport.findFirst({
         where: {
           completedAt: null,
+          OR: [{ pausedForHash: null }, { pausedForHash: { not: starterCatalogueHash } }],
           organizationId: {
             ...(newOrganizationId ? { equals: newOrganizationId } : {}),
             notIn: [...deferred],

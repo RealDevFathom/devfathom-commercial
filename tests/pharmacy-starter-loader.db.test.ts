@@ -83,6 +83,22 @@ describe.runIf(process.env.TEST_DATABASE_URL)('starter load in disposable Postgr
           await enqueueStarterImport(db, id);
         });
       }
+      await expect(
+        withTenantDb(a, async (db) => {
+          await loadStarterBatch(db, a);
+          await db.pharmacyStarterImport.update({
+            where: { organizationId: a },
+            data: { catalogueHash: 'different-synthetic-release' },
+          });
+          expect(await loadStarterBatch(db, a)).toBe(0);
+          const paused = await db.pharmacyStarterImport.findUniqueOrThrow({
+            where: { organizationId: a },
+          });
+          expect(paused.pausedForHash).toMatch(/^[a-f0-9]{64}$/);
+          expect(paused.processed).toBe(250);
+          throw new Error('Rollback verified release pause');
+        })
+      ).rejects.toThrow('Rollback verified release pause');
       const { existing, provenance } = await withTenantDb(b, async (db) => {
         const row = await db.medicine.create({
           data: {
