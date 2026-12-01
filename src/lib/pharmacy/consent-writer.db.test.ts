@@ -14,6 +14,7 @@ import { withPlatformDb, withTenantDb } from '@/lib/tenancy/scoped-db';
 import { assertRlsEnforcingRole } from '@/lib/testing/rls-role-guard';
 
 import { hasEffectiveConsent, writePatientConsent } from './consent-writer';
+import { readCounterPatientPanel } from './counter-prescriptions';
 import { hasLoyaltyEarningConsent } from './loyalty-program';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -123,6 +124,10 @@ describeDatabase('channel-agnostic consent reads under PostgreSQL RLS', () => {
       await expect(hasEffectiveConsent(tx, organizationId, patientId, 'DISPENSING')).resolves.toBe(
         false
       );
+      // The counter Rx panel must not show consent the server dispensing gate refuses.
+      expect(
+        (await readCounterPatientPanel(tx, organizationId, patientId, at(10))).dispensingConsent
+      ).toBe(false);
       await expect(hasEffectiveConsent(tx, organizationId, patientId, 'LOYALTY')).resolves.toBe(
         true
       );
