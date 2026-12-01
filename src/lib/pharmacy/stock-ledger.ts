@@ -382,9 +382,7 @@ export async function receiveLot(db: ScopedDb, scope: LedgerScope, input: Receiv
 
   const receivedAt = input.receivedAt ?? null;
 
-  const ingest = receivedAt
-    ? await recallForIncomingBatch(db, scope.organizationId, batch)
-    : null;
+  const ingest = receivedAt ? await recallForIncomingBatch(db, scope.organizationId, batch) : null;
   const recall = ingest?.recallNotice;
   const lot = await db.pharmacyInventoryLot.create({
     data: {

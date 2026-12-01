@@ -135,7 +135,9 @@ describe('owner importer wizard', () => {
       })
     );
     expect(screen.getByText(/10 single units posted/)).toBeVisible();
-    expect(screen.getByText(/SRC · 10 units quarantined at posting under recall SYNTH-RECALL/)).toBeVisible();
+    expect(
+      screen.getByText(/SRC · 10 units quarantined at posting under recall SYNTH-RECALL/)
+    ).toBeVisible();
   });
   it('invalidates the dry run and confirmation after a mapping edit', async () => {
     render(<OwnerImportWizard />);
