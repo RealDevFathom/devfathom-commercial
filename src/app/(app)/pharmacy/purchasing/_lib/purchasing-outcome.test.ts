@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
+import { TRPCError } from '@trpc/server';
+
+import { DuplicateSupplierInvoiceError } from '@/lib/pharmacy/supplier-invoice-duplicate';
+
 import { PurchasingValidationError, purchasingOutcome } from './console';
 
 const DUPLICATE =
@@ -37,6 +41,21 @@ describe('purchasingOutcome', () => {
         true
       )
     ).resolves.toMatchObject({ message: DUPLICATE, outcome: 'rejected' });
+  });
+
+  it('names the receipt that already holds a supplier bill, on the invoice field (P31a)', async () => {
+    const cause = new DuplicateSupplierInvoiceError('INV-77', {
+      id: 'fixture-receipt',
+      reference: 'GR-A',
+      status: 'POSTED',
+    });
+    await expect(
+      fail(new TRPCError({ code: 'CONFLICT', message: cause.message, cause }), true)
+    ).resolves.toEqual({
+      message: 'Supplier invoice INV-77 is already filed as receipt GR-A. A bill is received once.',
+      field: 'supplierInvoiceRef',
+      outcome: 'rejected',
+    });
   });
 
   it('explains a pack conversion mismatch as a definite rejection (DEV-201)', async () => {

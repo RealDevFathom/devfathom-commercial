@@ -18,7 +18,12 @@ const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 if (TEST_DATABASE_URL) process.env.DATABASE_URL = TEST_DATABASE_URL;
 
 type ScopedDb = import('@/lib/tenancy/scoped-db').ScopedDb;
-type Shop = { organizationId: string; branchId: string; supplierId: string; otherSupplierId: string };
+type Shop = {
+  organizationId: string;
+  branchId: string;
+  supplierId: string;
+  otherSupplierId: string;
+};
 
 let scoped: typeof import('@/lib/tenancy/scoped-db');
 let guard: typeof import('./supplier-invoice-duplicate');
@@ -76,7 +81,13 @@ async function makeShop(label: string): Promise<Shop> {
   });
 }
 
-function draftReceipt(db: ScopedDb, shop: Shop, reference: string, ref: string, supplierId = shop.supplierId) {
+function draftReceipt(
+  db: ScopedDb,
+  shop: Shop,
+  reference: string,
+  ref: string,
+  supplierId = shop.supplierId
+) {
   return db.pharmacyGoodsReceipt.create({
     data: {
       organizationId: shop.organizationId,
@@ -117,8 +128,9 @@ async function settledOrWaitingForLock(pending: Promise<unknown>): Promise<void>
   );
   const deadline = Date.now() + 10_000;
   while (!settled && Date.now() < deadline) {
-    const [{ waiting }] = await scoped.withPlatformDb((db) =>
-      db.$queryRaw<{ waiting: number }[]>`
+    const [{ waiting }] = await scoped.withPlatformDb(
+      (db) =>
+        db.$queryRaw<{ waiting: number }[]>`
         SELECT count(*)::int AS waiting FROM pg_locks WHERE NOT granted AND locktype = 'advisory'`
     );
     if (waiting > 0) return;
@@ -182,9 +194,14 @@ describeDatabase('a supplier invoice number is recorded once (P31a)', () => {
       [`GR-D-${run}`, 'inv-88'],
       [`GR-E-${run}`, '  Inv-88  '],
     ] as const) {
-      await expect(
-        scoped.withTenantDb(shop.organizationId, (db) => draftReceipt(db, shop, reference, variant))
-      ).rejects.toMatchObject({ code: 'P2002' });
+      const refusal = await scoped
+        .withTenantDb(shop.organizationId, (db) => draftReceipt(db, shop, reference, variant))
+        .then(
+          () => null,
+          (error: unknown) => error
+        );
+      expect(refusal).toMatchObject({ code: 'P2002' });
+      expect(guard.isSupplierInvoiceUniqueViolation(refusal)).toBe(true);
     }
   }, 60_000);
 
