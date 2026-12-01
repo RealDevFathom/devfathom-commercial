@@ -119,10 +119,11 @@ export async function drainWahaDeferred(
           branchId: string | null;
           dedupeKey: string;
           refillCaptureId: string | null;
+          ownerRequestedKhata: boolean;
           encryptedDeferredPayload: string;
         }[]
       >`
-        SELECT log.id,log.kind,log."customerId",log."branchId",log."dedupeKey",log."refillCaptureId",a."encryptedDeferredPayload"
+        SELECT log.id,log.kind,log."customerId",log."branchId",log."dedupeKey",log."refillCaptureId",log."ownerRequestedKhata",a."encryptedDeferredPayload"
         FROM pharmacy_message_logs log JOIN pharmacy_waha_attempts a
           ON a."organizationId"=log."organizationId" AND a."deferredLogId"=log.id
         WHERE log."organizationId"=${organizationId} AND log.status='DEFERRED'

@@ -16526,6 +16526,7 @@ model PharmacyWahaEvent {
 }
 
 model PharmacyMessageLog {
+  ownerRequestedKhata Boolean @default(false)
   wahaAck           Int?     @db.SmallInt
   earliestSendAt    DateTime? @db.Timestamptz(6)
   wahaDeferred      PharmacyWahaAttempt?

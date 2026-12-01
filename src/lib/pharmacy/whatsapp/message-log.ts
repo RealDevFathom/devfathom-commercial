@@ -42,6 +42,7 @@ export type MessageLogEntry = {
  * the key was already claimed (a duplicate reminder run or webhook retry).
  */
 type MessageLogClaim = MessageLogEntry & {
+  ownerRequestedKhata?: boolean;
   direction: 'OUTBOUND' | 'INBOUND';
   status: 'PENDING' | 'RECEIVED';
   providerMessageId?: string;

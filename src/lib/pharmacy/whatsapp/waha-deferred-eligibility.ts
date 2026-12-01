@@ -29,6 +29,7 @@ type DeferredSource = {
   branchId: string | null;
   customerId: string | null;
   refillCaptureId: string | null;
+  ownerRequestedKhata: boolean;
 };
 async function checkRefill(
   db: ScopedDb,
@@ -167,6 +168,7 @@ export async function refreshDeferredContent(
         branchId,
         familyAccountId,
         retryLogId: source.id,
+        ownerRequestedKhata: source.ownerRequestedKhata,
       })
     : [];
   if (!account?.oldestOverdueAt || account.payerCustomerId !== source.customerId)

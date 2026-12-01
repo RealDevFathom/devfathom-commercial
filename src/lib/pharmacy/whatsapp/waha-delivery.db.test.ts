@@ -9,6 +9,7 @@ import { decryptSecret } from '@/lib/secret-crypto';
 import { claimMessageLog, sendClaimedMessage, type MessageLogEntry } from './message-log';
 import { drainWahaDeferred, runDeferredSenderJob } from './waha-deferred';
 import * as eligibility from './waha-deferred-eligibility';
+import { processDueWhatsAppKhataReminders } from './khata-reminders';
 import { mintHostedReceiptToken } from '../hosted-receipt';
 import { guardedWahaSend } from './waha-policy';
 import { prepareWahaSession, readWahaSession } from './waha-session';
@@ -385,42 +386,81 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
     return id;
   }
 
+  async function overdueFixture(queue: Awaited<ReturnType<typeof timedQueue>>) {
+    return withFixtureBranch(queue.org, async (db, branchId) => {
+      const account = await db.pharmacyFamilyAccount.create({
+        data: {
+          organizationId: queue.org,
+          branchId,
+          displayName: 'Synthetic account',
+          payerCustomerId: queue.customer,
+        },
+      });
+      const member = await db.pharmacyFamilyMember.create({
+        data: {
+          organizationId: queue.org,
+          branchId,
+          familyAccountId: account.id,
+          customerId: queue.customer,
+        },
+      });
+      const charge = await db.pharmacyKhataEvent.create({
+        data: {
+          organizationId: queue.org,
+          branchId,
+          familyAccountId: account.id,
+          memberId: member.id,
+          kind: 'CHARGE',
+          amountMinor: 50000,
+          occurredAt: new Date('2026-11-28'),
+          dueAt: new Date('2026-11-29'),
+          actorId: 'fixture',
+        },
+      });
+      return { account, charge };
+    });
+  }
+  it.each([true, false])(
+    'rechecks the disabled schedule after a single-account owner send %s',
+    async (manual) => {
+      const queue = await timedQueue();
+      const { account } = await overdueFixture(queue);
+      const now = new Date('2026-11-30T22:30:00Z');
+      const config = bindWhatsAppTenant(readWhatsAppConfig(), queue.org);
+      const provider = createWhatsAppProvider(config);
+      vi.spyOn(provider, 'sendTemplate').mockImplementation(({ to }) =>
+        guardedWahaSend(queue.org, to, 'khataReminder', { text: 'Synthetic reminder' }, now)
+      );
+      const result = await processDueWhatsAppKhataReminders({
+        now,
+        config,
+        provider,
+        account: manual
+          ? { organizationId: queue.org, branchId: queue.org, familyAccountId: account.id }
+          : undefined,
+      });
+      expect(result.held).toBe(1);
+      await withFixtureBranch(queue.org, (db, id) =>
+        db.pharmacyBranch.update({ where: { id }, data: { khataReminderEnabled: false } })
+      );
+      const before = attempts;
+      const held = await withTenantDb(queue.org, (db) =>
+        db.pharmacyMessageLog.findFirstOrThrow({ where: { status: 'DEFERRED' } })
+      );
+      await withTenantDb(queue.org, (db) =>
+        db.pharmacyMessageLog.update({ where: { id: held.id }, data: { createdAt: now } })
+      );
+      await drainWahaDeferred(queue.org, ['KHATA_REMINDER'], 1, new Date('2026-12-01T09:00:00Z'));
+      expect(attempts - before).toBe(manual ? 1 : 0);
+      expect((await queue.log(held.id)).status).toBe(manual ? 'SENT' : 'CANCELLED_STALE');
+    }
+  );
+
   it.each([50000, 20000])(
     'refreshes an overnight khata hold after payment of %s at 08:45',
     async (paid) => {
       const queue = await timedQueue();
-      const family = await withFixtureBranch(queue.org, async (db, branchId) => {
-        const account = await db.pharmacyFamilyAccount.create({
-          data: {
-            organizationId: queue.org,
-            branchId,
-            displayName: 'Synthetic account',
-            payerCustomerId: queue.customer,
-          },
-        });
-        const member = await db.pharmacyFamilyMember.create({
-          data: {
-            organizationId: queue.org,
-            branchId,
-            familyAccountId: account.id,
-            customerId: queue.customer,
-          },
-        });
-        const charge = await db.pharmacyKhataEvent.create({
-          data: {
-            organizationId: queue.org,
-            branchId,
-            familyAccountId: account.id,
-            memberId: member.id,
-            kind: 'CHARGE',
-            amountMinor: 50000,
-            occurredAt: new Date('2026-11-28'),
-            dueAt: new Date('2026-11-29'),
-            actorId: 'fixture',
-          },
-        });
-        return { account, charge };
-      });
+      const family = await overdueFixture(queue);
       const held = await holdFixture(
         queue,
         'KHATA_REMINDER',
