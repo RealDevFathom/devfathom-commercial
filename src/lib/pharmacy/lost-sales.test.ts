@@ -317,7 +317,7 @@ describe('DEV-81 outcome chip and settlement', () => {
   it.each([
     [{ notifyOptIn: true }, true, '03001234567', { notifyOptIn: true, notifyPhone: '03001234567' }],
     [
-      { notifyPhone: '03007654321' },
+      { notifyOptIn: true, notifyPhone: '03007654321' },
       true,
       '03001234567',
       { notifyOptIn: true, notifyPhone: '03007654321' },
@@ -350,6 +350,37 @@ describe('DEV-81 outcome chip and settlement', () => {
       expect(update).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining(expected) })
       );
+    }
+  );
+
+  it.each([false, true])(
+    'refuses a phone-only edit, even when the old number had opted in (%s)',
+    async (optIn) => {
+      const update = vi.fn();
+      const db = {
+        unfulfilledDemandEvent: {
+          findFirst: vi.fn(async () => ({
+            id: 'demand-1',
+            quantity: 1,
+            unitPricePkrMinor: 500,
+            visitType: 'WALK_OUT',
+            createdAt: t0,
+            notifyOptIn: optIn,
+            notifyPhone: optIn ? '03001234567' : null,
+          })),
+          update,
+        },
+      };
+      // The old number's opt-in is not consent for a new number.
+      await expect(
+        setDemandOutcome(
+          db as never,
+          scope,
+          { demandId: 'demand-1', outcome: 'WENT_ELSEWHERE', notifyPhone: '03007654321' },
+          t0
+        )
+      ).rejects.toThrow('CONSENT_REQUIRED');
+      expect(update).not.toHaveBeenCalled();
     }
   );
 

@@ -121,6 +121,22 @@ describeDatabase('lost-sales demand edits leave consent alone under PostgreSQL R
     expect(await snapshot(scope.organizationId, demandId)).toEqual(before);
   });
 
+  it('refuses a phone-only edit without new consent and leaves the captured number', async () => {
+    const { scope, demandId } = await fixture();
+    const before = await snapshot(scope.organizationId, demandId);
+    await expect(
+      withTenantDb(scope.organizationId, (tx) =>
+        setDemandOutcome(
+          tx,
+          scope,
+          { demandId, outcome: 'WENT_ELSEWHERE', notifyPhone: '03007654321' },
+          now
+        )
+      )
+    ).rejects.toThrow('CONSENT_REQUIRED');
+    expect(await snapshot(scope.organizationId, demandId)).toEqual(before);
+  });
+
   it('still honours an explicit notify withdrawal without touching patient consent', async () => {
     const { scope, demandId } = await fixture();
     const before = await snapshot(scope.organizationId, demandId);
