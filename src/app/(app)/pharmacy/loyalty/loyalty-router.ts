@@ -8,7 +8,7 @@ import {
   listLoyaltyCustomers,
   listLoyaltyRedemptions,
   readLoyaltyHistory,
-  readLoyaltyLiability,
+  readLoyaltyLiabilitySnapshot,
   LOYALTY_HISTORY_MAX_PAGE,
   LOYALTY_MAX_ADJUSTMENT_POINTS,
   PharmacyLoyaltyError,
@@ -363,7 +363,8 @@ export const pharmacyLoyaltyRouter = router({
   // DEV-764: value of unredeemed points, organization-wide and per branch.
   liability: adminProcedure.query(async ({ ctx }) => {
     const scope = scopeFor(ctx);
-    return readLoyaltyLiability(ctx.db, scope.organizationId);
+    // P35: one snapshot, so the totals and the per-branch rows agree.
+    return readLoyaltyLiabilitySnapshot(ctx.db, scope.organizationId);
   }),
   // DEV-764: points redemptions at one branch, newest first.
   redemptions: adminProcedure

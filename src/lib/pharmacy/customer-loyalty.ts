@@ -904,6 +904,18 @@ export async function readLoyaltyLiability(db: ScopedDb, organizationId: string)
   };
 }
 
+/**
+ * P35 (R2.4): the liability report from one REPEATABLE READ snapshot. Its balance, expiry and
+ * program reads are separate statements; read committed, a sale, sweep or owner save between
+ * them gives totals that never existed together. Takes a client that can open a transaction
+ * (a request's tenant client), not one already inside a transaction.
+ */
+export function readLoyaltyLiabilitySnapshot(db: ScopedDb, organizationId: string) {
+  return db.$transaction((tx) => readLoyaltyLiability(tx as ScopedDb, organizationId), {
+    isolationLevel: 'RepeatableRead',
+  });
+}
+
 export const LOYALTY_REDEMPTION_PAGE_SIZE = 25;
 
 /**

@@ -12,6 +12,7 @@ import { createTRPCContext } from '@/server/trpc';
 import { pharmacyLoyaltyRouter } from './loyalty-router';
 import { formatWorkspaceDate, formatWorkspaceDateTime } from '@/lib/timezone';
 import { LoyaltyCustomerSearch } from './customer-search';
+import { savedEarnChoice } from './earn-rate-choice';
 import { EarnRateForm } from './earn-rate-form';
 import { AdjustPointsForm } from './adjust-points-form';
 import { LoyaltyCardPanel } from './loyalty-card-panel';
@@ -227,6 +228,8 @@ export default async function LoyaltyPage({
             khataEarns: current?.khataEarns ?? true,
             managerAdjustLimitPoints:
               current?.managerAdjustLimitPoints ?? DEFAULT_MANAGER_ADJUST_LIMIT_POINTS,
+            // P35: start from the rate in force, so saving another setting keeps it.
+            earn: savedEarnChoice(current, LOYALTY_EARN_PRESETS),
           }}
         />
         {earnRate.versions.length > 1 && (
