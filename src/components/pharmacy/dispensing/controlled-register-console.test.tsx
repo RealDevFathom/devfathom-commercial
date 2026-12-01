@@ -253,3 +253,10 @@ it.each([
   );
   expect(container).toHaveTextContent(date);
 });
+
+it('labels a counted opening on the printable register and mobile card', () => {
+  h.branches = { isLoading: false, error: null, data: [{ id: 'br-1', name: 'Main' }] };
+  h.entries = [{ ...entry, entryKind: 'OPENING' }];
+  render(<ControlledRegisterConsole />);
+  expect(screen.getAllByText('Opening stock').length).toBeGreaterThanOrEqual(2);
+});

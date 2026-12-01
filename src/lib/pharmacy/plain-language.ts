@@ -655,6 +655,7 @@ export const SHOP_SCREEN_COPY = {
 } as const;
 
 export const REGISTER_KIND_WORDS: Readonly<Record<string, string>> = {
+  OPENING: 'Opening stock',
   RETURN_TO_SUPPLIER: 'Returned to supplier',
   SALE: 'Sale',
   PURCHASE: 'Purchase',

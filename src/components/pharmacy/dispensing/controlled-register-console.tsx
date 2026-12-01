@@ -16,6 +16,7 @@ import {
 } from '@/lib/browser-print/print-window';
 import { useWorkspaceTimeZone } from '@/components/entitlements-provider';
 import { formatWorkspaceDateTime } from '@/lib/timezone';
+import { REGISTER_KIND_WORDS } from '@/lib/pharmacy/plain-language';
 import { registerPrintTotals } from '@/lib/pharmacy/register-print';
 import { trpc } from '@/lib/trpc';
 import { PageHeader } from '@/components/ui/page-header';
@@ -288,17 +289,19 @@ export function ControlledRegisterConsole() {
                           <td className={cell}>
                             {formatWorkspaceDateTime(entry.createdAt, timeZone)}
                             <span className="mt-0.5 block text-text-muted">
-                              {entry.entryKind === 'PURCHASE'
-                                ? 'Purchase'
-                                : entry.entryKind === 'CORRECTION'
-                                  ? `Correction of ${entry.correctsEntry?.serial ?? '—'}`
-                                  : entry.entryKind === 'RETURN_TO_SUPPLIER'
-                                    ? supplierReturnLabel(entry, timeZone)
-                                    : entry.originalSaleAt
-                                      ? lateSaleLabel(entry, timeZone)
-                                      : entry.emergency
-                                        ? 'Emergency sale'
-                                        : 'Sale'}
+                              {entry.entryKind === 'OPENING'
+                                ? REGISTER_KIND_WORDS.OPENING
+                                : entry.entryKind === 'PURCHASE'
+                                  ? 'Purchase'
+                                  : entry.entryKind === 'CORRECTION'
+                                    ? `Correction of ${entry.correctsEntry?.serial ?? '—'}`
+                                    : entry.entryKind === 'RETURN_TO_SUPPLIER'
+                                      ? supplierReturnLabel(entry, timeZone)
+                                      : entry.originalSaleAt
+                                        ? lateSaleLabel(entry, timeZone)
+                                        : entry.emergency
+                                          ? 'Emergency sale'
+                                          : 'Sale'}
                               {entry.refEntry ? ` · repeats ${entry.refEntry.serial}` : ''}
                             </span>
                           </td>
@@ -682,6 +685,9 @@ function RegisterCards({ entries }: { entries: readonly ShownEntry[] }) {
             <p className="font-mono text-text-strong">
               {entry.serial} · {formatWorkspaceDateTime(entry.createdAt, timeZone)}
             </p>
+            {entry.entryKind === 'OPENING' && (
+              <p className="mt-1 text-text-muted">{REGISTER_KIND_WORDS.OPENING}</p>
+            )}
             {entry.originalSaleAt && (
               <p className="mt-1 text-text-muted">{lateSaleLabel(entry, timeZone)}</p>
             )}
