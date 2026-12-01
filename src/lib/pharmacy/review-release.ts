@@ -1,4 +1,4 @@
-import type { Prisma } from '@/generated/prisma/client';
+import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 // Clinical notes and historical unsigned overrides do not change release.
@@ -27,15 +27,34 @@ type Decision = Prisma.PharmacyPharmacistReviewDecisionGetPayload<{
   select: typeof latestGatingDecision.select;
 }>;
 
-export function reviewRelease(decision?: Decision | null) {
+/** What the counter says when a refusal of the prescription line holds it. */
+export const PRESCRIPTION_LINE_REFUSED =
+  'A pharmacist refused this prescription line. Another pharmacist must override the refusal, with a reason, before it can be sold.';
+
+/** The refusal in force on a prescription line, whichever bill or branch it was given on. */
+export type LineRefusal = { id: string; actorUserId: string };
+
+/**
+ * A review item is released only when its own latest gating decision is a signature (a SIGN, or
+ * the signed override of a refusal) AND no refusal holds its prescription line (DEV-1071): a
+ * pharmacist's refusal binds the prescription line on every bill, branch, retry and re-added
+ * line until an independent pharmacist's reasoned override clears it.
+ */
+export function reviewRelease(decision?: Decision | null, lineRefusal?: LineRefusal | null) {
+  const refusal = decision?.kind === 'REFUSE' ? decision : (lineRefusal ?? null);
   const signed = decision?.kind === 'SIGN' && decision.signedAt != null;
   const overridden = decision?.kind === 'OVERRIDE' && decision.overrideSignedAt != null;
   return {
-    signature: signed || overridden ? decision : null,
-    refusal: decision?.kind === 'REFUSE' ? decision : null,
+    signature: !refusal && (signed || overridden) ? decision : null,
+    refusal,
   };
 }
 
+/**
+ * This review item's own latest decision, ignoring its prescription line. Only for evidence of a
+ * sale that already completed (its dispensing label, its refill reminder), where the decision
+ * that released that sale is what counts. Release gates use `readLineReviewRelease`.
+ */
 export async function readReviewRelease(
   db: ScopedDb,
   where: Prisma.PharmacyPharmacistReviewDecisionWhereInput
@@ -47,19 +66,107 @@ export async function readReviewRelease(
   return reviewRelease(decision);
 }
 
+/**
+ * DEV-1071: the refusals in force on these prescription lines: a line is refused while the newest
+ * gating decision across all of its review items (every bill, branch, retry and re-added line)
+ * is a refusal, in the order of `latestGatingDecision` (as `pharmacy_rx_line_latest_gate` in the
+ * database). With `hold`, the lines are locked first, the lock the decision trigger takes, so a
+ * decision being written on another bill of the same line commits before this read and is seen
+ * by it: tender and completion pass it.
+ */
+export async function readPrescriptionLineRefusals(
+  db: ScopedDb,
+  organizationId: string | undefined,
+  prescriptionLineIds: ReadonlyArray<string>,
+  options: { hold?: boolean } = {}
+): Promise<Map<string, LineRefusal>> {
+  const lineIds = [...new Set(prescriptionLineIds.filter(Boolean))].sort();
+  if (!lineIds.length) return new Map();
+  if (options.hold)
+    await db.$executeRaw(
+      Prisma.sql`SELECT id FROM pharmacy_prescription_lines WHERE "organizationId"=COALESCE(${organizationId ?? null}::text, current_setting('app.current_organization_id', true)) AND id IN (${Prisma.join(lineIds)}) ORDER BY id FOR UPDATE`
+    );
+  const decisions = await db.pharmacyPharmacistReviewDecision.findMany({
+    where: {
+      organizationId,
+      reviewItem: { prescriptionLineId: { in: lineIds } },
+      ...latestGatingDecision.where,
+    },
+    orderBy: latestGatingDecision.orderBy,
+    select: {
+      id: true,
+      kind: true,
+      actorUserId: true,
+      reviewItem: { select: { prescriptionLineId: true } },
+    },
+  });
+  const refusals = new Map<string, LineRefusal>();
+  const seen = new Set<string>();
+  for (const decision of decisions) {
+    const lineId = decision.reviewItem.prescriptionLineId;
+    if (seen.has(lineId)) continue;
+    seen.add(lineId);
+    if (decision.kind === 'REFUSE')
+      refusals.set(lineId, { id: decision.id, actorUserId: decision.actorUserId });
+  }
+  return refusals;
+}
+
+/** Release of one review item for sale: its own latest decision and its prescription line's. */
+export async function readLineReviewRelease(
+  db: ScopedDb,
+  item: { organizationId: string; reviewItemId: string }
+) {
+  const decision = await db.pharmacyPharmacistReviewDecision.findFirst({
+    ...latestGatingDecision,
+    where: {
+      organizationId: item.organizationId,
+      reviewItemId: item.reviewItemId,
+      ...latestGatingDecision.where,
+    },
+  });
+  const reviewed = await db.pharmacyPharmacistReviewItem.findFirst({
+    where: { organizationId: item.organizationId, id: item.reviewItemId },
+    select: { prescriptionLineId: true },
+  });
+  const refusals = reviewed
+    ? await readPrescriptionLineRefusals(db, item.organizationId, [reviewed.prescriptionLineId])
+    : new Map<string, LineRefusal>();
+  return reviewRelease(decision, reviewed ? refusals.get(reviewed.prescriptionLineId) : null);
+}
+
+/** Who may not file the override that clears the refusal holding this review item. */
+export async function readOverrideBarred(
+  db: ScopedDb,
+  organizationId: string,
+  reviewItemId: string
+): Promise<Set<string>> {
+  const rows = await db.$queryRaw<Array<{ userId: string }>>(
+    Prisma.sql`SELECT barred AS "userId" FROM pharmacy_rx_override_barred(${organizationId}, ${reviewItemId}) barred`
+  );
+  return new Set(rows.map((row) => row.userId));
+}
+
 export async function readSaleLineReviews(
   db: ScopedDb,
   organizationId: string | undefined,
-  saleLineIds: string[]
+  saleLineIds: string[],
+  options: { hold?: boolean } = {}
 ) {
   if (!saleLineIds.length) return [];
   const items = await db.pharmacyPharmacistReviewItem.findMany({
     where: { organizationId, saleLineId: { in: saleLineIds } },
-    select: { saleLineId: true, decisions: latestGatingDecision },
+    select: { saleLineId: true, prescriptionLineId: true, decisions: latestGatingDecision },
   });
+  const refusals = await readPrescriptionLineRefusals(
+    db,
+    organizationId,
+    items.map((item) => item.prescriptionLineId),
+    options
+  );
   return items.map((item) => ({
     saleLineId: item.saleLineId,
-    ...reviewRelease(item.decisions[0]),
+    ...reviewRelease(item.decisions[0], refusals.get(item.prescriptionLineId)),
   }));
 }
 

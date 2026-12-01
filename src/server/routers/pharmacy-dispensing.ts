@@ -25,7 +25,9 @@ import {
 import {
   latestGatingDecision,
   lockReviewItem,
-  readReviewRelease,
+  readLineReviewRelease,
+  readOverrideBarred,
+  readPrescriptionLineRefusals,
   reviewRelease,
 } from '@/lib/pharmacy/review-release';
 import { RX_ON_DUTY_DECLARATION } from '@/lib/pharmacy/rx-solo-shift';
@@ -290,7 +292,7 @@ export const pharmacyDispensingRouter = router({
       if (!organizationId) throw new TRPCError({ code: 'UNAUTHORIZED' });
       const item = await ctx.db.pharmacyPharmacistReviewItem.findFirst({
         where: { id: input.reviewItemId, organizationId },
-        select: { saleLineId: true, requestedByUserId: true },
+        select: { saleLineId: true },
       });
       const line = item
         ? await ctx.db.pharmacySaleLine.findFirst({
@@ -317,16 +319,20 @@ export const pharmacyDispensingRouter = router({
       const db = ctx.db as unknown as ScopedDb;
       await lockReviewItem(db, organizationId, input.reviewItemId);
       if (input.kind === 'SIGN' || input.kind === 'OVERRIDE') {
-        const { refusal } = await readReviewRelease(db, {
+        // DEV-1071: the refusal that holds this item may have been given on another bill or
+        // branch of the same prescription line; it binds the line until an override clears it.
+        const { refusal } = await readLineReviewRelease(db, {
           organizationId,
           reviewItemId: input.reviewItemId,
         });
         if (refusal) {
+          // Not the pharmacist who rang it up, nor anyone who refused it since the last override.
           if (
             input.kind !== 'OVERRIDE' ||
             !input.reason ||
-            ctx.session!.user.id === refusal.actorUserId ||
-            ctx.session!.user.id === item?.requestedByUserId
+            (await readOverrideBarred(db, organizationId, input.reviewItemId)).has(
+              ctx.session!.user.id
+            )
           )
             throw new TRPCError({
               code: 'FORBIDDEN',
@@ -369,12 +375,22 @@ export const pharmacyDispensingRouter = router({
         select: {
           id: true,
           saleLineId: true,
+          prescriptionLineId: true,
           requestedByUserId: true,
           decisions: latestGatingDecision,
         },
       });
+      // DEV-1071: a refusal of the prescription line on any bill holds these lines too.
+      const lineRefusals = await readPrescriptionLineRefusals(
+        db,
+        organizationId,
+        items.map((item) => item.prescriptionLineId)
+      );
       const waiting = items
-        .map((item) => ({ ...item, release: reviewRelease(item.decisions[0]) }))
+        .map((item) => ({
+          ...item,
+          release: reviewRelease(item.decisions[0], lineRefusals.get(item.prescriptionLineId)),
+        }))
         .filter((item) => !item.release.signature);
       if (waiting.length === 0) return { lines: [], pin: null };
       const [other] = await otherRxReviewSigners(db, {

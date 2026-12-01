@@ -29,6 +29,10 @@ import { readPharmacistCheckPolicy } from '@/lib/pharmacy/pharmacist-check-polic
 import { pharmacistCheckOffSignature } from '@/lib/pharmacy/pharmacist-check';
 import { PharmacyDispensingError } from '@/lib/pharmacy/dispensing';
 import {
+  PRESCRIPTION_LINE_REFUSED,
+  readPrescriptionLineRefusals,
+} from '@/lib/pharmacy/review-release';
+import {
   PharmacyRxReferenceError,
   attachPrescriptionReference,
   resolvePrescriptionReference,
@@ -3788,6 +3792,10 @@ export const pharmacySalesRouter = router({
             rx.fills.length > rx.prescription.authorizedRepeats
           )
             return { blocked: 'Prescription quantity or repeat allowance is exhausted.' };
+          // DEV-1071: a refusal binds the prescription line (locked above), so the witnessed
+          // signature below cannot release it. Only a reasoned override in the queue clears it.
+          if ((await readPrescriptionLineRefusals(db, scope.organizationId, [rx.id])).size)
+            return { blocked: PRESCRIPTION_LINE_REFUSED };
           const consent = await db.patientConsent.findFirst({
             where: {
               organizationId: scope.organizationId,

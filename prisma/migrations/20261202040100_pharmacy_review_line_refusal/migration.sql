@@ -1,0 +1,113 @@
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+
+-- DEV-1071: a pharmacist's refusal binds the prescription line, not only the bill that carried
+-- it. The decision in force on a prescription line is its newest gating decision across every
+-- review item of that line: every bill, branch, retry and re-added line. Same ordering as
+-- pharmacy_rx_latest_gate.
+CREATE OR REPLACE FUNCTION pharmacy_rx_line_latest_gate(org_id text, prescription_line_id text, as_of timestamp DEFAULT NULL)
+RETURNS SETOF pharmacy_pharmacist_review_decisions
+LANGUAGE sql STABLE SECURITY INVOKER AS $$
+  SELECT d.* FROM pharmacy_pharmacist_review_decisions d
+    JOIN pharmacy_pharmacist_review_items item
+      ON item."organizationId" = d."organizationId" AND item.id = d."reviewItemId"
+   WHERE d."organizationId" = org_id AND item."prescriptionLineId" = prescription_line_id
+     AND (as_of IS NULL OR d."createdAt" <= as_of)
+     AND (d.kind IN ('SIGN', 'REFUSE') OR d."overrideSignedAt" IS NOT NULL)
+   ORDER BY d."createdAt" DESC, d.kind ASC, d.id DESC LIMIT 1
+$$;
+
+-- Who may not overturn the refusal that holds this review item: the pharmacist who rang it up,
+-- the refuser of the item itself, and everyone who refused the prescription line since its
+-- last signed override.
+CREATE OR REPLACE FUNCTION pharmacy_rx_override_barred(org_id text, item_id text)
+RETURNS SETOF text
+LANGUAGE sql STABLE SECURITY INVOKER AS $$
+  SELECT item."requestedByUserId" FROM pharmacy_pharmacist_review_items item
+   WHERE item."organizationId" = org_id AND item.id = item_id
+  UNION
+  SELECT own."actorUserId" FROM pharmacy_rx_latest_gate(org_id, item_id) own
+   WHERE own.kind = 'REFUSE'
+  UNION
+  SELECT d."actorUserId"
+    FROM pharmacy_pharmacist_review_items item
+    JOIN pharmacy_pharmacist_review_items sibling
+      ON sibling."organizationId" = item."organizationId"
+     AND sibling."prescriptionLineId" = item."prescriptionLineId"
+    JOIN pharmacy_pharmacist_review_decisions d
+      ON d."organizationId" = sibling."organizationId" AND d."reviewItemId" = sibling.id
+   WHERE item."organizationId" = org_id AND item.id = item_id AND d.kind = 'REFUSE'
+     AND d."createdAt" > COALESCE((
+       SELECT max(o."createdAt")
+         FROM pharmacy_pharmacist_review_items oi
+         JOIN pharmacy_pharmacist_review_decisions o
+           ON o."organizationId" = oi."organizationId" AND o."reviewItemId" = oi.id
+        WHERE oi."organizationId" = item."organizationId"
+          AND oi."prescriptionLineId" = item."prescriptionLineId"
+          AND o."overrideSignedAt" IS NOT NULL
+     ), '-infinity'::timestamp)
+$$;
+
+CREATE OR REPLACE FUNCTION pharmacy_rx_guard_gating_decision() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  line_id text;
+  prior pharmacy_pharmacist_review_decisions%ROWTYPE;
+  line_prior pharmacy_pharmacist_review_decisions%ROWTYPE;
+  refused boolean;
+BEGIN
+  SELECT "prescriptionLineId" INTO STRICT line_id
+    FROM pharmacy_pharmacist_review_items
+   WHERE "organizationId" = NEW."organizationId" AND id = NEW."reviewItemId"
+     FOR UPDATE;
+
+  IF NEW.kind IN ('SIGN', 'REFUSE', 'OVERRIDE') THEN
+    -- Tender and completion hold the sale row FOR UPDATE. Keep a decision from
+    -- committing between their review check and the financial write.
+    PERFORM sale.id FROM pharmacy_sales sale
+      JOIN pharmacy_sale_lines line ON line."organizationId" = sale."organizationId" AND line."saleId" = sale.id
+      JOIN pharmacy_pharmacist_review_items item ON item."organizationId" = line."organizationId" AND item."saleLineId" = line.id
+     WHERE item."organizationId" = NEW."organizationId" AND item.id = NEW."reviewItemId"
+       FOR SHARE OF sale;
+    -- Decisions on every bill of one prescription line take turns, and tender and completion
+    -- read the line's refusal under the same row lock.
+    PERFORM rx.id FROM pharmacy_prescription_lines rx
+     WHERE rx."organizationId" = NEW."organizationId" AND rx.id = line_id
+       FOR UPDATE;
+  END IF;
+
+  SELECT * INTO prior FROM pharmacy_rx_latest_gate(NEW."organizationId", NEW."reviewItemId");
+  SELECT * INTO line_prior FROM pharmacy_rx_line_latest_gate(NEW."organizationId", line_id);
+  refused := prior.kind IS NOT DISTINCT FROM 'REFUSE' OR line_prior.kind IS NOT DISTINCT FROM 'REFUSE';
+
+  IF NEW.kind = 'SIGN' AND refused THEN
+    RAISE EXCEPTION 'a refused review requires an independent override' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.kind = 'OVERRIDE' AND refused THEN
+    IF NEW."actorUserId" IN (SELECT pharmacy_rx_override_barred(NEW."organizationId", NEW."reviewItemId")) OR
+       COALESCE(NEW.reason, '') !~ '[^[:space:]]' THEN
+      RAISE EXCEPTION 'a refusal override requires a different pharmacist and a reason' USING ERRCODE = '23514';
+    END IF;
+    NEW."overrideSignedAt" := clock_timestamp() AT TIME ZONE 'UTC';
+  ELSIF NEW."overrideSignedAt" IS NOT NULL THEN
+    RAISE EXCEPTION 'only an override of a refusal can carry an override signature' USING ERRCODE = '23514';
+  END IF;
+
+  -- CURRENT_TIMESTAMP is the transaction start, which can precede a decision
+  -- committed while waiting for the locks. Keep the append order at ms precision
+  -- across every review item of the prescription line.
+  IF NEW.kind IN ('SIGN', 'REFUSE') OR NEW."overrideSignedAt" IS NOT NULL THEN
+    NEW."createdAt" := greatest(
+      clock_timestamp() AT TIME ZONE 'UTC',
+      prior."createdAt" + interval '1 millisecond',
+      line_prior."createdAt" + interval '1 millisecond'
+    );
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE OR REPLACE TRIGGER pharmacy_rx_latest_gating_decision
+BEFORE INSERT ON pharmacy_pharmacist_review_decisions
+FOR EACH ROW EXECUTE FUNCTION pharmacy_rx_guard_gating_decision();
+
+COMMIT;

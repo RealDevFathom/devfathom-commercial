@@ -112,8 +112,10 @@ describe('assertRxLinesPrescribed (DEV-629)', () => {
       .mockResolvedValue(signed ? { id: 'decision-1', kind: 'SIGN', signedAt: new Date() } : null);
     return {
       db: {
-        pharmacyPharmacistReviewDecision: { findFirst },
+        // DEV-1071: no prescription line is refused on another bill.
+        pharmacyPharmacistReviewDecision: { findFirst, findMany: vi.fn(async () => []) },
         pharmacyPharmacistReviewItem: { findMany: vi.fn(async () => []) },
+        $executeRaw: vi.fn(async () => 1),
       } as unknown as ScopedDb,
       findFirst,
     };

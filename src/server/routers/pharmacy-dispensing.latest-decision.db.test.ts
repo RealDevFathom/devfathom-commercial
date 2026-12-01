@@ -2,8 +2,10 @@
  * DEV-1071 — a prescription line is released for sale only when the LATEST gating decision on its
  * pharmacist review is a signature. A refusal after a signature holds the line again; a plain
  * signature cannot follow a refusal; only an independent pharmacist's reasoned override clears
- * it, and the database refuses anything else. The read-only report counts completed sales whose
- * line was refused when the sale completed.
+ * it, and the database refuses anything else. A refusal binds the prescription line itself: a
+ * removed and re-added line, a new bill and a bill at another branch stay held until the
+ * override. The read-only report counts completed sales whose line was refused when the sale
+ * completed.
  * Real routers, the migrated schema and persisted roles, PostgreSQL as a NOSUPERUSER NOBYPASSRLS
  * role. Skipped unless TEST_DATABASE_URL is set; the historical-row cases also need
  * PHARMACY_TEST_OWNER_DATABASE_URL (the migration owner) to write rows the trigger now refuses.
@@ -18,8 +20,8 @@ import { recordTrpcAudit } from '@/server/audit';
 import { workspaceToday } from '@/lib/timezone';
 import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
 import {
-  pharmacyRegulatoryFixture,
   retirePharmacyRegulatoryRules,
+  seedPharmacyRegulatoryProfile,
 } from '@/lib/test-support/pharmacy-regulatory';
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
@@ -38,14 +40,21 @@ const suffix = randomBytes(6).toString('hex');
 const ids = {
   org: `org_d1071_${suffix}`,
   branch: `br_d1071_${suffix}`,
-  /** Rings up every prescription line: the requester of each review. */
+  otherBranch: `br_d1071_other_${suffix}`,
+  /** Rings up the prescription lines at the branch: the requester of their reviews. */
   seller: `user_d1071_seller_${suffix}`,
+  /** Rings up prescription lines at the other branch. */
+  sellerElsewhere: `user_d1071_seller_other_${suffix}`,
   /** Pharmacists assigned to the branch. */
   p1: `user_d1071_p1_${suffix}`,
   p2: `user_d1071_p2_${suffix}`,
-  p3: `user_d1071_p3_${suffix}`,
+  /** A pharmacist assigned to the branch who files the overrides. */
+  reviewer: `user_d1071_reviewer_${suffix}`,
 };
-const rulesId = pharmacyRegulatoryFixture(ids.branch).rules.id;
+const branchOf: Record<string, string> = {
+  [ids.sellerElsewhere]: ids.otherBranch,
+};
+const ruleSetIds: string[] = [];
 const businessDate = new Date(`${workspaceToday('UTC')}T00:00:00.000Z`);
 const deviceFor = (userId: string) => `device-${userId}`;
 const key = () => randomBytes(8).toString('hex');
@@ -53,6 +62,10 @@ const SIGN_REQUIRED = { code: 'BAD_REQUEST', message: 'A signed pharmacist decis
 const OVERRIDE_REQUIRED = {
   code: 'FORBIDDEN',
   message: 'A refused review requires an override with a reason from a different pharmacist.',
+};
+const SELF_SIGN_REFUSED = {
+  code: 'FORBIDDEN',
+  message: 'A refused prescription review cannot be self-signed.',
 };
 const REASON = 'Dose and indication confirmed with the prescriber.';
 const report = readFileSync('scripts/reports/pharmacy-refused-at-completion.sql', 'utf8');
@@ -66,6 +79,7 @@ type Cart = {
 type SalesCaller = {
   create: (input: { branchId: string; deviceId: string }) => Promise<{ id: string }>;
   addLine: (input: Record<string, unknown>) => Promise<{ line: { id: string } }>;
+  removeLine: (input: Record<string, unknown>) => Promise<unknown>;
   counterCart: (input: { branchId: string; saleId: string }) => Promise<Cart>;
   openDrawer: (input: Record<string, unknown>) => Promise<unknown>;
   tender: (input: Record<string, unknown>) => Promise<{ settled: boolean }>;
@@ -78,6 +92,9 @@ type Decided = {
   overrideSignedAt: Date | null;
   createdAt: Date;
 };
+type SignStatus = {
+  lines: Array<{ reviewItemId: string; maySelfSign: boolean; mayDeclareSolo: boolean }>;
+};
 type DispensingCaller = {
   decideReview: (input: {
     reviewItemId: string;
@@ -85,6 +102,7 @@ type DispensingCaller = {
     reason?: string;
   }) => Promise<Decided>;
   selfSignReview: (input: { reviewItemId: string; pin: string }) => Promise<unknown>;
+  counterSignStatus: (input: { branchId: string; saleId: string }) => Promise<SignStatus>;
 };
 
 let withTenantDb: typeof import('@/lib/tenancy/scoped-db').withTenantDb;
@@ -93,7 +111,7 @@ let pharmacySalesRouter: typeof import('./pharmacy-sales').pharmacySalesRouter;
 let pharmacyDispensingRouter: typeof import('./pharmacy-dispensing').pharmacyDispensingRouter;
 let disconnect: (() => Promise<void>) | null = null;
 let patientId: string;
-let prescriptionLineId: string;
+let prescriberId: string;
 let rx: { medicineId: string; presentationId: string; packLevelId: string };
 
 function context(userId: string) {
@@ -158,15 +176,56 @@ const decide = (userId: string, reviewItemId: string, kind: string, reason?: str
 const tenant = <T>(run: (db: ScopedDb) => Promise<T>) =>
   withTenantDb(ids.org, run, { userId: ids.seller });
 
-type Bill = { saleId: string; saleLineId: string; reviewItemId: string; netMinor: number };
+/** A new prescription with one line for the stocked medicine; each case uses its own. */
+const newPrescriptionLine = () =>
+  tenant(async (db) => {
+    const prescription = await db.prescription.create({
+      data: {
+        patientId,
+        prescriberId,
+        sourceKind: 'PAPER_IMAGE',
+        sourceFileRef: `paper:${key()}`,
+        validFrom: new Date(Date.now() - 30 * 86_400_000),
+        validUntil: new Date(Date.now() + 365 * 86_400_000),
+        authorizedRepeats: 100,
+        capturedByUserId: ids.seller,
+        lines: {
+          create: {
+            lineNumber: 1,
+            medicineId: rx.medicineId,
+            presentationId: rx.presentationId,
+            authorizedCanonicalUnits: 100_000,
+            directions: 'One capsule three times a day',
+          },
+        },
+      },
+      include: { lines: true },
+    });
+    return prescription.lines[0]!.id;
+  });
 
-/** A bill the seller rang up holding one prescription line; addLine queued its review. */
-function ringUp(): Promise<Bill> {
-  return sales(ids.seller, async (api, db) => {
-    const sale = await api.create({ branchId: ids.branch, deviceId: deviceFor(ids.seller) });
+type Bill = {
+  branchId: string;
+  sellerId: string;
+  saleId: string;
+  saleLineId: string;
+  reviewItemId: string;
+  netMinor: number;
+};
+
+/** Adds the prescription line to a bill (a new one unless given) and returns its review. */
+function ringUp(
+  prescriptionLineId: string,
+  options: { sellerId?: string; saleId?: string } = {}
+): Promise<Bill> {
+  const sellerId = options.sellerId ?? ids.seller;
+  const branchId = branchOf[sellerId] ?? ids.branch;
+  return sales(sellerId, async (api, db) => {
+    const saleId =
+      options.saleId ?? (await api.create({ branchId, deviceId: deviceFor(sellerId) })).id;
     const added = await api.addLine({
-      branchId: ids.branch,
-      saleId: sale.id,
+      branchId,
+      saleId,
       ...rx,
       saleUnit: 'STRIP',
       quantity: 1,
@@ -177,9 +236,11 @@ function ringUp(): Promise<Bill> {
     const review = await db.pharmacyPharmacistReviewItem.findFirstOrThrow({
       where: { saleLineId: added.line.id },
     });
-    const bill = await api.counterCart({ branchId: ids.branch, saleId: sale.id });
+    const bill = await api.counterCart({ branchId, saleId });
     return {
-      saleId: sale.id,
+      branchId,
+      sellerId,
+      saleId,
       saleLineId: added.line.id,
       reviewItemId: review.id,
       netMinor: bill.totals.netMinor,
@@ -187,12 +248,23 @@ function ringUp(): Promise<Bill> {
   });
 }
 
-const payInCash = (bill: Bill) =>
-  sales(ids.seller, (api) =>
-    api.tender({
-      branchId: ids.branch,
+const removeLine = (bill: Bill) =>
+  sales(bill.sellerId, (api) =>
+    api.removeLine({
+      branchId: bill.branchId,
       saleId: bill.saleId,
-      deviceId: deviceFor(ids.seller),
+      saleLineId: bill.saleLineId,
+      idempotencyKey: key(),
+      deviceId: deviceFor(bill.sellerId),
+    })
+  );
+
+const payInCash = (bill: Bill) =>
+  sales(bill.sellerId, (api) =>
+    api.tender({
+      branchId: bill.branchId,
+      saleId: bill.saleId,
+      deviceId: deviceFor(bill.sellerId),
       businessDate,
       type: 'CASH',
       amountMinor: bill.netMinor,
@@ -202,10 +274,15 @@ const payInCash = (bill: Bill) =>
   );
 
 const signedAtCounter = (bill: Bill) =>
-  sales(ids.seller, async (api) => {
-    const cart = await api.counterCart({ branchId: ids.branch, saleId: bill.saleId });
+  sales(bill.sellerId, async (api) => {
+    const cart = await api.counterCart({ branchId: bill.branchId, saleId: bill.saleId });
     return cart.lines.find((line) => line.id === bill.saleLineId)?.prescriptionSigned;
   });
+
+const selfSign = (bill: Bill) =>
+  dispensing(bill.sellerId, (api) =>
+    api.selfSignReview({ reviewItemId: bill.reviewItemId, pin: '4826' })
+  );
 
 const decisions = (reviewItemId: string) =>
   tenant((db) =>
@@ -254,8 +331,16 @@ async function writeHistoricalDecisions(
         `INSERT INTO pharmacy_pharmacist_review_decisions
            (id, "organizationId", "reviewItemId", kind, "actorUserId", "signedAt", "createdAt")
          VALUES ($1, $2, $3, $4::"PharmacyReviewDecisionKind", $5,
-                 CASE WHEN $4::text = 'SIGN' THEN $6::timestamp END, $6::timestamp)`,
-        [`hist_${key()}`, ids.org, row.reviewItemId, row.kind, row.actorUserId, row.createdAt]
+                 CASE WHEN $4::text = 'SIGN' THEN ($6::timestamptz AT TIME ZONE 'UTC') END,
+                 $6::timestamptz AT TIME ZONE 'UTC')`,
+        [
+          `hist_${key()}`,
+          ids.org,
+          row.reviewItemId,
+          row.kind,
+          row.actorUserId,
+          row.createdAt.toISOString(),
+        ]
       );
     await owner.query(
       'ALTER TABLE pharmacy_pharmacist_review_decisions ENABLE TRIGGER pharmacy_rx_latest_gating_decision'
@@ -300,8 +385,6 @@ beforeAll(async () => {
     )
   );
   expect(role).toEqual({ rolsuper: false, rolbypassrls: false });
-  const { rules, profile } = pharmacyRegulatoryFixture(ids.branch);
-  await withPlatformDb((tx) => tx.jurisdictionRuleSet.create({ data: rules }));
   await withPlatformDb((tx) =>
     tx.$executeRawUnsafe(
       `INSERT INTO organizations (id, slug, "legalName", "displayName", vertical, status, "deploymentMode", "createdAt", "updatedAt")
@@ -311,55 +394,54 @@ beforeAll(async () => {
   );
   const template = (name: string) =>
     PHARMACY_ROLE_TEMPLATES.find((role) => role.key === name)!.capabilities;
+  const people: Array<{ id: string; roleKey: string; branchId: string }> = [
+    { id: ids.seller, roleKey: 'pharmacist-cashier', branchId: ids.branch },
+    { id: ids.sellerElsewhere, roleKey: 'pharmacist-cashier', branchId: ids.otherBranch },
+    { id: ids.p1, roleKey: 'pharmacist', branchId: ids.branch },
+    { id: ids.p2, roleKey: 'pharmacist', branchId: ids.branch },
+    { id: ids.reviewer, roleKey: 'pharmacist', branchId: ids.branch },
+  ];
   await tenant(async (tx) => {
     await seedDepartments(tx, [ids.org], ['LEADERSHIP']);
-    await tx.pharmacyBranch.create({
-      data: {
-        id: ids.branch,
-        code: 'HERE',
-        name: 'HERE',
-        addressLine: '1 Road',
-        city: 'Lahore',
-        provinceCode: 'PB',
-      },
-    });
-    await tx.branchRegulatoryProfile.create({
-      data: { ...profile, premises: { addressLine: '1 Road', city: 'Lahore' } },
-    });
-    const people: Array<[string, string]> = [
-      [ids.seller, 'pharmacist-cashier'],
-      [ids.p1, 'pharmacist'],
-      [ids.p2, 'pharmacist'],
-      [ids.p3, 'pharmacist'],
-    ];
-    for (const [id, roleKey] of people) {
+    for (const [id, code] of [
+      [ids.branch, 'HERE'],
+      [ids.otherBranch, 'OTHER'],
+    ] as const)
+      await tx.pharmacyBranch.create({
+        data: { id, code, name: code, addressLine: '1 Road', city: 'Lahore', provinceCode: 'PB' },
+      });
+    for (const person of people) {
       await tx.organizationRole.create({
         data: {
-          id: `role_${id}`,
-          key: `role_${id}`,
-          name: id,
+          id: `role_${person.id}`,
+          key: `role_${person.id}`,
+          name: person.id,
           permissions: {
-            create: template(roleKey).map((capability) => ({ capability, effect: 'ALLOW' })),
+            create: template(person.roleKey).map((capability) => ({
+              capability,
+              effect: 'ALLOW',
+            })),
           },
         },
       });
       await tx.user.create({
         data: {
-          id,
-          name: id,
-          email: `${id}@example.test`,
+          id: person.id,
+          name: person.id,
+          email: `${person.id}@example.test`,
           department: 'LEADERSHIP',
           title: 'Counter',
-          organizationRoleId: `role_${id}`,
+          organizationRoleId: `role_${person.id}`,
         },
       });
       await tx.pharmacyBranchAssignment.create({
-        data: { userId: id, branchId: ids.branch, active: true },
+        data: { userId: person.id, branchId: person.branchId, active: true },
       });
     }
-    const location = await tx.pharmacyStockLocation.create({
-      data: { branchId: ids.branch, code: `MAIN-${suffix}`, name: 'Main', kind: 'STORE' },
-    });
+  });
+  for (const branchId of [ids.branch, ids.otherBranch])
+    ruleSetIds.push(await seedPharmacyRegulatoryProfile(withPlatformDb, tenant, branchId));
+  await tenant(async (tx) => {
     const medicine = await tx.medicine.create({
       data: {
         productName: `Amoxicillin ${suffix}`,
@@ -388,25 +470,33 @@ beforeAll(async () => {
         expiryPrecision: 'DAY',
       },
     });
-    await ledger.receiveLot(
-      tx,
-      { organizationId: ids.org, branchId: ids.branch, actorId: ids.seller },
-      {
-        manufacturingBatchId: batch.id,
-        packLevelId: packLevel.id,
-        stockLocationId: location.id,
-        unitsPerPack: 10,
-        supplierName: 'Distributor Ltd',
-        supplierInvoiceRef: `INV-${suffix}`,
-        unitCostMinor: 100,
-        printedMrpMinor: 2000,
-        receivedExpiresAt: new Date('2028-10-01T00:00:00.000Z'),
-        receivedExpiryPrecision: 'DAY',
-        quantityUnits: 2000,
-        idempotencyKey: `receipt-${suffix}`,
-        receivedAt: new Date('2026-02-01T00:00:00.000Z'),
-      }
-    );
+    for (const [branchId, actorId] of [
+      [ids.branch, ids.seller],
+      [ids.otherBranch, ids.sellerElsewhere],
+    ] as const) {
+      const location = await tx.pharmacyStockLocation.create({
+        data: { branchId, code: `MAIN-${branchId}`, name: 'Main', kind: 'STORE' },
+      });
+      await ledger.receiveLot(
+        tx,
+        { organizationId: ids.org, branchId, actorId },
+        {
+          manufacturingBatchId: batch.id,
+          packLevelId: packLevel.id,
+          stockLocationId: location.id,
+          unitsPerPack: 10,
+          supplierName: 'Distributor Ltd',
+          supplierInvoiceRef: `INV-${branchId}`,
+          unitCostMinor: 100,
+          printedMrpMinor: 2000,
+          receivedExpiresAt: new Date('2028-10-01T00:00:00.000Z'),
+          receivedExpiryPrecision: 'DAY',
+          quantityUnits: 2000,
+          idempotencyKey: `receipt-${branchId}`,
+          receivedAt: new Date('2026-02-01T00:00:00.000Z'),
+        }
+      );
+    }
     rx = {
       medicineId: medicine.id,
       presentationId: medicine.presentations[0]!.id,
@@ -417,48 +507,27 @@ beforeAll(async () => {
     const prescriber = await tx.pharmacyPrescriber.create({
       data: { name: 'Dr Synthetic', registrationNumber: `PMDC-${suffix}` },
     });
-    const prescription = await tx.prescription.create({
-      data: {
-        patientId,
-        prescriberId: prescriber.id,
-        sourceKind: 'PAPER_IMAGE',
-        sourceFileRef: `paper:${suffix}`,
-        validFrom: new Date(Date.now() - 30 * 86_400_000),
-        validUntil: new Date(Date.now() + 365 * 86_400_000),
-        authorizedRepeats: 100,
-        capturedByUserId: ids.seller,
-        lines: {
-          create: {
-            lineNumber: 1,
-            medicineId: rx.medicineId,
-            presentationId: rx.presentationId,
-            authorizedCanonicalUnits: 100_000,
-            directions: 'One capsule three times a day',
-          },
-        },
-      },
-      include: { lines: true },
-    });
-    prescriptionLineId = prescription.lines[0]!.id;
+    prescriberId = prescriber.id;
   });
-  await sales(ids.seller, (api) =>
-    api.openDrawer({
-      branchId: ids.branch,
-      deviceId: deviceFor(ids.seller),
-      businessDate,
-      openingFloatMinor: 0,
-    })
-  );
+  for (const sellerId of [ids.seller, ids.sellerElsewhere])
+    await sales(sellerId, (api) =>
+      api.openDrawer({
+        branchId: branchOf[sellerId] ?? ids.branch,
+        deviceId: deviceFor(sellerId),
+        businessDate,
+        openingFloatMinor: 0,
+      })
+    );
 }, 120_000);
 
 afterAll(async () => {
-  if (databaseUrl) await retirePharmacyRegulatoryRules(withPlatformDb, [rulesId]);
+  if (databaseUrl) await retirePharmacyRegulatoryRules(withPlatformDb, ruleSetIds);
   await disconnect?.();
 });
 
 describeIfDatabase('the latest pharmacist decision releases a prescription line (DEV-1071)', () => {
   it('holds a signed line again after a refusal, through a later clinical note', async () => {
-    const bill = await ringUp();
+    const bill = await ringUp(await newPrescriptionLine());
     await decide(ids.p1, bill.reviewItemId, 'SIGN');
     expect(await signedAtCounter(bill)).toBe(true);
     await decide(ids.p2, bill.reviewItemId, 'REFUSE', 'Interacts with the current medicines.');
@@ -471,16 +540,9 @@ describeIfDatabase('the latest pharmacist decision releases a prescription line 
   });
 
   it('refuses a plain signature and a self-signature after a refusal, in the app and the database', async () => {
-    const bill = await ringUp();
+    const bill = await ringUp(await newPrescriptionLine());
     await decide(ids.p2, bill.reviewItemId, 'REFUSE', 'Not for this patient.');
-    await expect(
-      dispensing(ids.seller, (api) =>
-        api.selfSignReview({ reviewItemId: bill.reviewItemId, pin: '4826' })
-      )
-    ).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: 'A refused prescription review cannot be self-signed.',
-    });
+    await expect(selfSign(bill)).rejects.toMatchObject(SELF_SIGN_REFUSED);
     await expect(decide(ids.p1, bill.reviewItemId, 'SIGN')).rejects.toMatchObject(
       OVERRIDE_REQUIRED
     );
@@ -492,30 +554,30 @@ describeIfDatabase('the latest pharmacist decision releases a prescription line 
   });
 
   it('releases only a reasoned override by a pharmacist other than the refuser and the seller, audited', async () => {
-    const bill = await ringUp();
+    const bill = await ringUp(await newPrescriptionLine());
     const refusal = await decide(ids.p2, bill.reviewItemId, 'REFUSE', 'Dose too high.');
     for (const userId of [ids.p2, ids.seller])
       await expect(decide(userId, bill.reviewItemId, 'OVERRIDE', REASON)).rejects.toMatchObject(
         OVERRIDE_REQUIRED
       );
-    await expect(decide(ids.p1, bill.reviewItemId, 'OVERRIDE')).rejects.toMatchObject(
+    await expect(decide(ids.reviewer, bill.reviewItemId, 'OVERRIDE')).rejects.toMatchObject(
       OVERRIDE_REQUIRED
     );
     // The database holds the same rule for a write that skips the application.
     for (const [actor, reason] of [
       [ids.p2, REASON],
       [ids.seller, REASON],
-      [ids.p1, '   '],
+      [ids.reviewer, '   '],
     ] as const)
       await expect(rawDecision(bill.reviewItemId, 'OVERRIDE', actor, reason)).rejects.toThrow(
         /different pharmacist and a reason/
       );
     vi.mocked(recordTrpcAudit).mockClear();
-    const override = await decide(ids.p1, bill.reviewItemId, 'OVERRIDE', REASON);
+    const override = await decide(ids.reviewer, bill.reviewItemId, 'OVERRIDE', REASON);
     expect(override).toMatchObject({
       kind: 'OVERRIDE',
       reason: REASON,
-      actorUserId: ids.p1,
+      actorUserId: ids.reviewer,
       overrideSignedAt: expect.any(Date),
     });
     const [entry] = vi
@@ -542,7 +604,7 @@ describeIfDatabase('the latest pharmacist decision releases a prescription line 
   });
 
   it('stamps an override signature only on an override of a refusal', async () => {
-    const bill = await ringUp();
+    const bill = await ringUp(await newPrescriptionLine());
     const note = await decide(ids.p1, bill.reviewItemId, 'OVERRIDE', 'Clinical note only.');
     expect(note.overrideSignedAt).toBeNull();
     await expect(payInCash(bill)).rejects.toMatchObject(SIGN_REQUIRED);
@@ -562,9 +624,92 @@ describeIfDatabase('the latest pharmacist decision releases a prescription line 
   });
 });
 
+describeIfDatabase(
+  'a refusal binds the prescription line on every bill and branch (DEV-1071)',
+  () => {
+    /** Every way to sell the refused line again is held, and nothing releases it but an override. */
+    async function expectHeld(bill: Bill, refusedBy: string) {
+      expect(await signedAtCounter(bill)).toBe(false);
+      await expect(payInCash(bill)).rejects.toMatchObject(SIGN_REQUIRED);
+      // Another pharmacist's plain signature: refused by the app and by the database.
+      await expect(decide(ids.p1, bill.reviewItemId, 'SIGN')).rejects.toMatchObject(
+        OVERRIDE_REQUIRED
+      );
+      await expect(rawDecision(bill.reviewItemId, 'SIGN', ids.p1)).rejects.toThrow(
+        /independent override/
+      );
+      // The seller's own signature under the solo rule is refused before any PIN is checked.
+      await expect(selfSign(bill)).rejects.toMatchObject(SELF_SIGN_REFUSED);
+      const status = await dispensing(bill.sellerId, (api) =>
+        api.counterSignStatus({ branchId: bill.branchId, saleId: bill.saleId })
+      );
+      expect(status.lines).toEqual([
+        expect.objectContaining({
+          reviewItemId: bill.reviewItemId,
+          maySelfSign: false,
+          mayDeclareSolo: false,
+        }),
+      ]);
+      // The refuser cannot clear their own refusal on the new item either.
+      await expect(decide(refusedBy, bill.reviewItemId, 'OVERRIDE', REASON)).rejects.toMatchObject(
+        OVERRIDE_REQUIRED
+      );
+      await expect(rawDecision(bill.reviewItemId, 'OVERRIDE', refusedBy, REASON)).rejects.toThrow(
+        /different pharmacist and a reason/
+      );
+      expect(await decisions(bill.reviewItemId)).toEqual([]);
+    }
+
+    it('holds a removed and re-added line, a new bill and a bill at another branch until an override', async () => {
+      const prescriptionLineId = await newPrescriptionLine();
+      const first = await ringUp(prescriptionLineId);
+      await decide(ids.p2, first.reviewItemId, 'REFUSE', 'Contraindicated for this patient.');
+
+      // Remove the refused line and add the same prescription line again on the same bill.
+      await removeLine(first);
+      const readded = await ringUp(prescriptionLineId, { saleId: first.saleId });
+      expect(readded.reviewItemId).not.toBe(first.reviewItemId);
+      await expectHeld(readded, ids.p2);
+
+      // A new bill at the same branch.
+      const newBill = await ringUp(prescriptionLineId);
+      await expectHeld(newBill, ids.p2);
+
+      // A bill at another branch of the same pharmacy.
+      const elsewhere = await ringUp(prescriptionLineId, { sellerId: ids.sellerElsewhere });
+      expect(elsewhere.branchId).toBe(ids.otherBranch);
+      expect(await signedAtCounter(elsewhere)).toBe(false);
+      await expect(payInCash(elsewhere)).rejects.toMatchObject(SIGN_REQUIRED);
+      await expect(selfSign(elsewhere)).rejects.toMatchObject(SELF_SIGN_REFUSED);
+      await expect(rawDecision(elsewhere.reviewItemId, 'SIGN', ids.p1)).rejects.toThrow(
+        /independent override/
+      );
+
+      // The reasoned override of a pharmacist other than the refuser and the seller clears the
+      // prescription line: the bill it was filed on is sold, and the line can be signed again.
+      await decide(ids.reviewer, newBill.reviewItemId, 'OVERRIDE', REASON);
+      expect(await signedAtCounter(newBill)).toBe(true);
+      await expect(payInCash(newBill)).resolves.toMatchObject({ settled: true });
+      await decide(ids.p1, readded.reviewItemId, 'SIGN');
+      await expect(payInCash(readded)).resolves.toMatchObject({ settled: true });
+    });
+
+    it('holds a bill signed earlier once the same prescription line is refused on another bill', async () => {
+      const prescriptionLineId = await newPrescriptionLine();
+      const signedEarlier = await ringUp(prescriptionLineId);
+      await decide(ids.p1, signedEarlier.reviewItemId, 'SIGN');
+      expect(await signedAtCounter(signedEarlier)).toBe(true);
+      const refused = await ringUp(prescriptionLineId);
+      await decide(ids.p2, refused.reviewItemId, 'REFUSE', 'Duplicate therapy.');
+      expect(await signedAtCounter(signedEarlier)).toBe(false);
+      await expect(payInCash(signedEarlier)).rejects.toMatchObject(SIGN_REQUIRED);
+    });
+  }
+);
+
 describeIfOwner('historical decisions and the read-only report (DEV-1071)', () => {
   it('holds a historical review whose signature and refusal share a timestamp', async () => {
-    const bill = await ringUp();
+    const bill = await ringUp(await newPrescriptionLine());
     const at = new Date('2026-01-02T00:00:00.000Z');
     await writeHistoricalDecisions([
       { reviewItemId: bill.reviewItemId, kind: 'SIGN', actorUserId: ids.p1, createdAt: at },
@@ -581,10 +726,11 @@ describeIfOwner('historical decisions and the read-only report (DEV-1071)', () =
     await expect(payInCash(bill)).rejects.toMatchObject(SIGN_REQUIRED);
   });
 
-  it('counts only sales completed while their line was refused', async () => {
+  it('counts only sales completed while their line was refused, on any bill of the line', async () => {
     const before = await runReport();
     // Signed and paid: the signature is the decision in force at completion.
-    const paid = await ringUp();
+    const prescriptionLineId = await newPrescriptionLine();
+    const paid = await ringUp(prescriptionLineId);
     await decide(ids.p1, paid.reviewItemId, 'SIGN');
     await payInCash(paid);
     const { completedAt } = await tenant((db) =>
@@ -593,15 +739,18 @@ describeIfOwner('historical decisions and the read-only report (DEV-1071)', () =
         select: { completedAt: true },
       })
     );
-    // A refusal recorded after completion does not change what was in force then.
+    // A refusal recorded after completion, on this bill or another, does not change what was in
+    // force then.
     await decide(ids.p2, paid.reviewItemId, 'REFUSE', 'Reviewed after the sale.');
     expect(await runReport()).toEqual(before);
-    // A refusal in force when the sale completed (written as history) is counted once.
+    // A refusal of the same prescription line on another bill, in force when this sale
+    // completed (written as history), is counted once.
+    const other = await ringUp(prescriptionLineId);
     await writeHistoricalDecisions([
       {
-        reviewItemId: paid.reviewItemId,
+        reviewItemId: other.reviewItemId,
         kind: 'REFUSE',
-        actorUserId: ids.p3,
+        actorUserId: ids.reviewer,
         createdAt: new Date(completedAt!.getTime() - 1),
       },
     ]);

@@ -66,6 +66,8 @@ function tenderDb(
         .mockResolvedValue(
           signedReview ? { id: 'review-1', kind: 'SIGN', signedAt: new Date() } : null
         ),
+      // DEV-1071: no refusal holds the prescription line on another bill.
+      findMany: vi.fn(async () => []),
     },
     $executeRaw: vi.fn().mockResolvedValue(1),
     $queryRaw: vi.fn().mockResolvedValue([]),

@@ -3,7 +3,7 @@ import 'server-only';
 import { can, subjectFromSession } from '@/lib/abac';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
-import { lockReviewItem, readReviewRelease } from './review-release';
+import { lockReviewItem, readLineReviewRelease } from './review-release';
 import { counterBranchAssignmentDenial } from './counter-capability';
 import { RX_ON_DUTY_DECLARATION, type RxDeclaredSoloSignOff } from './rx-solo-shift';
 import { readRxSoloShiftPolicy } from './rx-solo-shift-policy';
@@ -272,7 +272,8 @@ export async function assertRxSelfSignAllowed(
   )
     throw new RxSelfSignError('NOT_ALLOWED');
   if (line.medicine.controlled) throw new RxSelfSignError('CONTROLLED');
-  const { refusal, signature } = await readReviewRelease(db, { organizationId, reviewItemId });
+  // DEV-1071: a refusal of this prescription line on any bill or branch holds this item too.
+  const { refusal, signature } = await readLineReviewRelease(db, { organizationId, reviewItemId });
   if (refusal) throw new RxSelfSignError('REFUSED');
   if (signature) throw new RxSelfSignError('ALREADY_SIGNED');
   const others = await otherRxReviewSigners(
