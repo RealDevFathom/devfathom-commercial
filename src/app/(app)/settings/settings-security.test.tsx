@@ -8,6 +8,7 @@ type MutationOptions = {
 };
 const mocks = vi.hoisted(() => ({
   role: 'USER',
+  twoFactorEnabled: false,
   profileSave: vi.fn(),
   passwordSave: vi.fn(),
   signOut: vi.fn(),
@@ -51,7 +52,9 @@ vi.mock('@/lib/trpc', () => {
             data:
               path === 'team.getById'
                 ? { name: 'Pharmacy owner', skills: [], phone: null, bio: null }
-                : undefined,
+                : path === 'twoFactor.getStatus'
+                  ? { enabled: mocks.twoFactorEnabled }
+                  : undefined,
             isLoading: false,
             isError: false,
           });
@@ -82,6 +85,7 @@ beforeEach(() => {
   mocks.options = {};
   mocks.mutations = {};
   mocks.pending = '';
+  mocks.twoFactorEnabled = false;
 });
 
 describe('DEV-48 settings security', () => {
@@ -157,10 +161,42 @@ describe('DEV-48 settings security', () => {
     expect(mocks.signOut).toHaveBeenCalledTimes(1);
   });
 
+  it('requires both fields to disable and clears them when cancelled', () => {
+    mocks.twoFactorEnabled = true;
+    render(<SettingsContent />);
+    fireEvent.click(screen.getByRole('button', { name: 'Disable' }));
+    const submit = screen.getByRole('button', { name: 'Disable' });
+    expect(submit).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Account password'), {
+      target: { value: 'synthetic password' },
+    });
+    expect(submit).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('6-digit code from your app'), {
+      target: { value: '123456' },
+    });
+    fireEvent.click(submit);
+    expect(mocks.mutations['twoFactor.disable']).toHaveBeenCalledWith({
+      password: 'synthetic password',
+      token: '123456',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Disable' }));
+    expect(screen.getByLabelText('Account password')).toHaveValue('');
+    expect(screen.getByLabelText('6-digit code from your app')).toHaveValue('');
+  });
+
   it('explains manual authenticator setup, verification, and saving recovery codes', () => {
     render(<SettingsContent />);
     expect(screen.getByText(/along with your password/)).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'Enable two-factor authentication' }));
+    const start = screen.getByRole('button', { name: 'Enable two-factor authentication' });
+    expect(start).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Account password'), {
+      target: { value: 'synthetic password' },
+    });
+    fireEvent.click(start);
+    expect(mocks.mutations['twoFactor.beginEnrollment']).toHaveBeenCalledWith({
+      password: 'synthetic password',
+    });
     expect(mocks.mutations['twoFactor.beginEnrollment']).toHaveBeenCalledTimes(1);
     act(() =>
       mocks.options['twoFactor.beginEnrollment'].onSuccess?.({
@@ -189,6 +225,7 @@ describe('DEV-48 settings security', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Verify & enable' }));
     expect(mocks.mutations['twoFactor.confirmEnrollment']).toHaveBeenCalledWith({
       token: '123456',
+      password: 'synthetic password',
     });
     act(() =>
       mocks.options['twoFactor.confirmEnrollment'].onSuccess?.({
