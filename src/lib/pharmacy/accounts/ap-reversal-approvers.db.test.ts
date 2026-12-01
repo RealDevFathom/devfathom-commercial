@@ -1767,12 +1767,13 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
         await set(100);
         const suffix = joiner === '\u200c' ? 'اول' : 'دوم';
         const name = 'گل' + suffix;
+        const reference = joiner === '\u200c' ? 'urdu-zwnj' : 'urdu-zwj';
         const invoice = await callerFor(financeEmployee).record({
           branchId,
-          createKey: id(suffix),
-          reference: id(suffix),
+          createKey: id(reference),
+          reference: id(reference),
           payeeName: 'گ' + joiner + 'ل' + suffix,
-          supplierInvoiceRef: id(suffix),
+          supplierInvoiceRef: id(reference),
           invoiceDate: day(-1),
           dueDate: day(1),
           amountMinor: 60,
@@ -1780,15 +1781,15 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
           description: 'Supplies',
           evidenceReference: 'Slip',
         });
-        await callerFor(financePayer).pay(billPayment(invoice.id, 60, suffix));
+        await callerFor(financePayer).pay(billPayment(invoice.id, 60, reference));
         const draft = await api(financeEmployee).post({
           branchId,
           kind: 'VOUCHER',
           counterpartyName: name,
           amountMinor: 50,
           occurredAt: new Date(),
-          reference: id(suffix),
-          idempotencyKey: id(suffix),
+          reference: id(reference),
+          idempotencyKey: id(reference),
         });
         await expect(pay(draft.id)).rejects.toMatchObject({
           code: 'FORBIDDEN',
