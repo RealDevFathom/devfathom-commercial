@@ -1,3 +1,4 @@
+import { validPayeeCharacters, payeeCharacterMessage } from '@/lib/pharmacy/accounts/payment-payee';
 import {
   Dialog,
   DialogTrigger,
@@ -190,6 +191,9 @@ export default async function PharmacyFinancePage({
         redirect(destination(branchId, 'Supplier payment approval limit saved.'));
       }
       if (action === 'post') {
+        const name = String(data.get('counterpartyName') ?? '');
+        if (!validPayeeCharacters(name))
+          redirect(destination(branchId, payeeCharacterMessage, 'error'));
         const kind = field(data, 'transactionKind') as
           | 'SUPPLIER_PAYMENT'
           | 'CUSTOMER_RECEIPT'

@@ -1,3 +1,4 @@
+import { paymentPayeeName } from '@/lib/pharmacy/accounts/payment-payee';
 import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { isPaymentOutflow, outflowKinds } from '@/lib/pharmacy/accounts/outflow-policy';
 import { workspaceTimezone } from '@/lib/timezone';
@@ -543,7 +544,7 @@ export const pharmacyFinanceRouter = router({
         currency: z.enum(['PKR', 'USD']).optional(),
         occurredAt: at,
         idempotencyKey: id,
-        counterpartyName: z.string().trim().max(160).optional(),
+        counterpartyName: paymentPayeeName.optional(),
         memo: z.string().trim().max(500).optional(),
         bankReference: z.string().trim().max(160).optional(),
         chequeNumber: z.string().trim().max(80).optional(),

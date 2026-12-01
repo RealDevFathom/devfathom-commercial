@@ -1632,6 +1632,71 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
       ).toBe('POSTED');
     });
 
+    it('refuses control and format characters in submitted payee names', async () => {
+      const notice = 'Remove invisible or control characters from the payee name.';
+      for (const char of ['\u200B', '\u200C', '\u200D', '\u2060', '\u00AD', '\n']) {
+        const name = 'Ali Traders' + char;
+        await expect(
+          api(financeEmployee).post({
+            branchId,
+            kind: 'VOUCHER',
+            amountMinor: 90000,
+            occurredAt: new Date(),
+            idempotencyKey: id('bad-name'),
+            reference: id('bad-name'),
+            counterpartyName: name,
+          })
+        ).rejects.toThrow(notice);
+        await expect(
+          callerFor(financeEmployee).record({
+            branchId,
+            createKey: id('bad-ap'),
+            reference: id('bad-ap'),
+            payeeName: name,
+            supplierInvoiceRef: id('bad-invoice'),
+            invoiceDate: day(-1),
+            dueDate: day(1),
+            amountMinor: 90000,
+            currency: 'PKR',
+            description: 'Supplies',
+            evidenceReference: 'Slip',
+          })
+        ).rejects.toThrow(notice);
+      }
+    });
+    it('includes a historical free-text draft with invisible characters in the daily payee total', async () => {
+      await set(100000);
+      const first = await api(financeEmployee).post({
+        branchId,
+        kind: 'VOUCHER',
+        amountMinor: 90000,
+        occurredAt: new Date(),
+        idempotencyKey: id('ali-first'),
+        reference: id('ali-first'),
+        counterpartyName: 'Ali Traders',
+      });
+      expect((await pay(first.id)).status).toBe('POSTED');
+      const legacy = await inTenant((db) =>
+        db.pharmacyBookkeepingTransaction.create({
+          data: {
+            organizationId,
+            branchId,
+            kind: 'VOUCHER',
+            counterpartyName: 'Ali\u200B Tra-ders',
+            amountMinor: 90000,
+            occurredAt: new Date(),
+            reference: id('ali-legacy'),
+            idempotencyKey: id('ali-legacy'),
+            supplierDraftFunding: 'BANK',
+            createdByUserId: userId(financeEmployee),
+          },
+        })
+      );
+      await expect(pay(legacy.id)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Enter the approving administrator’s PIN or authenticator code.',
+      });
+    });
     it('combines an invoice and a direct outflow to the same normalized payee on the posting business day', async () => {
       await set(100);
       const invoice = await recordBill('split');

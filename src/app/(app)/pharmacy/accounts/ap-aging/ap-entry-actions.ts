@@ -1,5 +1,6 @@
 'use server';
 
+import { validPayeeCharacters, payeeCharacterMessage } from '@/lib/pharmacy/accounts/payment-payee';
 import { revalidatePath } from 'next/cache';
 import { unstable_rethrow } from 'next/navigation';
 import { TRPCError } from '@trpc/server';
@@ -77,6 +78,8 @@ export async function recordApInvoiceFromForm(
 ): Promise<ApEntryFormState> {
   const amount = amountMinor(field(form, 'amount'));
   if (amount === null) return { status: 'error', message: AMOUNT_HELP };
+  if (!validPayeeCharacters(String(form.get('payeeName') ?? '')))
+    return { status: 'error', message: payeeCharacterMessage };
   const currency = field(form, 'currency') || 'PKR';
   if (currency !== 'PKR' && currency !== 'USD') {
     return { status: 'error', message: 'Choose PKR or USD.' };

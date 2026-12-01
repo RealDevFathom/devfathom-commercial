@@ -15,8 +15,11 @@ export function isPaymentOutflow(kind: PharmacyBookkeepingKind) {
   return outflowKinds.some((outflow) => outflow === kind);
 }
 
+// PostgreSQL 16 regexes have POSIX punctuation but no Unicode General_Category escape.
+// These are the Unicode Cf ranges, including supplementary-plane format characters.
+const payeeSeparators = String.raw`[[:punct:][:space:][:cntrl:]\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\U000110bd\U000110cd\U00013430-\U0001343f\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0001\U000e0020-\U000e007f]+`;
 function normalized(text: Prisma.Sql) {
-  return Prisma.sql`lower(btrim(regexp_replace(normalize(coalesce(${text}, ''), NFKC), '[[:space:]]+', ' ', 'g')))`;
+  return Prisma.sql`lower(regexp_replace(normalize(coalesce(${text}, ''), NFKC) COLLATE "und-x-icu", ${payeeSeparators}, '', 'g'))`;
 }
 
 // These entry points take a payee name. Snapshot the tenant's supplier ID when the name identifies one supplier.
@@ -94,9 +97,11 @@ export async function outflowPolicy(db: ScopedDb, scope: BookkeepingScope, payme
       ),
       ' OR '
     )})
-    AND (("outflowSupplierId"=${payment.outflowSupplierId}::text) OR
-      (("outflowSupplierId" IS NULL OR ${payment.outflowSupplierId}::text IS NULL) AND
-       ${normalized(Prisma.sql`"counterpartyName"`)} = ${normalized(Prisma.sql`${payment.counterpartyName}::text`)}))`;
+    AND ${
+      payment.outflowSupplierId !== null
+        ? Prisma.sql`"outflowSupplierId"=${payment.outflowSupplierId}`
+        : Prisma.sql`"outflowSupplierId" IS NULL AND ${normalized(Prisma.sql`"counterpartyName"`)} = ${normalized(Prisma.sql`${payment.counterpartyName}::text`)}`
+    }`;
   return {
     ...business,
     postedAt,
