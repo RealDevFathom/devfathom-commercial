@@ -3509,7 +3509,7 @@ describeIfDatabase('DEV-1070 all-batches DRAP recall', () => {
       const registration = tag('all-batches');
       await db.medicine.update({
         where: { id: f.medicineId },
-        data: { drapRegistrationNumber: registration },
+        data: { drapRegistrationNumber: registration, saleable: true, otc: true },
       });
       await receive(db);
       return deps.drap.ingestDrapNotice(db, scope, 'MANUAL', {
@@ -3619,6 +3619,13 @@ describeIfDatabase('DEV-1070 all-batches DRAP recall', () => {
         })
       )
     ).toMatchObject({ onHandUnits: 10 });
+    await inOrg(ORG_A, (db) =>
+      db.medicine.update({ where: { id: f.medicineId }, data: { saleable: false } })
+    );
+    expect(await report(ORG_A)).toMatchObject({
+      affected_open_recalls: 0,
+      sellable_gap_batches: 0,
+    });
   });
 
   it('previews the current batch set and its units against the immutable draft', async () => {

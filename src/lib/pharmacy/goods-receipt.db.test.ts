@@ -2574,3 +2574,67 @@ describeIfDatabase('PUR-05 — direct purchase, same validation and same posting
     expect(message).not.toContain('ACCEPTED');
   });
 });
+
+describeIfDatabase('DEV-1070 receiving against a confirmed recall', () => {
+  it.each([false, true])(
+    'reports the quarantine on a supplier receipt only for all batches (named=%s)',
+    async (named) => {
+      const f = await fixture(ORG_A, BRANCH_A, 'recall-grn');
+      const scope = scopeOf(f);
+      const drap = await import('./drap-monitoring');
+      const registration = tag('registration');
+      const reference = tag('synthetic-recall');
+      await inOrg(ORG_A, async (db) => {
+        await db.medicine.update({
+          where: { id: f.medicineId },
+          data: { drapRegistrationNumber: registration },
+        });
+        const first = await draftReceipt(db, f, 'first', {
+          direct: true,
+          line: { batchNumber: 'SYNTH-FIRST' },
+        });
+        await deps.receipts.postGoodsReceipt(db, scope, {
+          goodsReceiptId: first.id,
+          at: RECEIVED_AT,
+        });
+        const draft = await drap.ingestDrapNotice(db, scope, 'MANUAL', {
+          kind: 'RECALL',
+          sourceReference: reference,
+          drapRegistrationNumber: registration,
+          ...(named ? { batchNumbers: ['SYNTH-FIRST'] } : {}),
+          reason: 'Synthetic quality check',
+        });
+        await drap.confirmDrapRecall(db, scope, draft.id);
+      });
+      const posted = await inOrg(ORG_A, async (db) => {
+        const receipt = await draftReceipt(db, f, 'later', {
+          direct: true,
+          line: { batchNumber: 'SYNTH-LATER', rejectedCanonicalUnits: 10 },
+        });
+        return deps.receipts.postGoodsReceipt(db, scope, {
+          goodsReceiptId: receipt.id,
+          at: RECEIVED_AT,
+        });
+      });
+      const [line] = posted.lines;
+      expect(line!.recallReference).toBe(named ? undefined : reference);
+      const balances = await inOrg(ORG_A, (db) =>
+        db.pharmacyStockBalance.findMany({
+          where: { inventoryLotId: line!.inventoryLotId, onHandUnits: { gt: 0 } },
+          select: { stockLocationId: true, disposition: true, onHandUnits: true },
+        })
+      );
+      expect(balances).toHaveLength(2);
+      expect(balances).toEqual(
+        expect.arrayContaining([
+          {
+            stockLocationId: f.storeId,
+            disposition: named ? 'AVAILABLE' : 'QUARANTINE',
+            onHandUnits: 110,
+          },
+          { stockLocationId: f.quarantineId, disposition: 'QUARANTINE', onHandUnits: 10 },
+        ])
+      );
+    }
+  );
+});

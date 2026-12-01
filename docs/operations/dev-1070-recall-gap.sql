@@ -19,6 +19,8 @@ WITH confirmed AS (
   JOIN pharmacy_manufacturing_batches b
     ON b."organizationId" = c."organizationId"
    AND b."medicineId" = c."matchDetails"->>'medicineId'
+  JOIN pharmacy_medicines med
+    ON med."organizationId" = b."organizationId" AND med.id = b."medicineId" AND med.saleable
   CROSS JOIN LATERAL (
     -- The immutable posting time is distinct from the supplier's arrival
     -- date, which can be backdated. Ignore lots that were only booked.
