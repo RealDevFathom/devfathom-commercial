@@ -62,6 +62,7 @@ it('publishes synthetic approved totals atomically and preserves the artifact on
     active: i < 18170,
     class: i < 1476 ? 'NARCOTICS' : null,
     controlled: i < 1558,
+    categoryName: i >= 1558 && i < 1581 ? 'NARCOTICS' : null,
   }));
   const verified = Array.from({ length: 18068 + 42 + 821 }, (_, i) => ({
     sourceId: String(i < 18110 ? i : i + 26054).padStart(6, '0'),
@@ -86,6 +87,7 @@ it('publishes synthetic approved totals atomically and preserves the artifact on
         active: 18170,
         inactive: 7884,
         narcotics: 1476,
+        categoryReview: 23,
         controlled: 1558,
         generic: 5496,
       },
@@ -115,7 +117,7 @@ it('publishes synthetic approved totals atomically and preserves the artifact on
     expect(records[5496]![9]).toBe('starter');
     expect(records.filter((row) => row[4] === 'true')).toHaveLength(18170);
     expect(records.filter((row) => row[4] === 'false')).toHaveLength(7884);
-    expect(records.filter((row) => row[5] === 'true')).toHaveLength(1476);
+    expect(records.filter((row) => row[5] === 'true' && row[6] === 'true')).toHaveLength(1476);
     expect(records.filter((row) => row[6] === 'true')).toHaveLength(1558);
     expect(records.filter((row) => row[7] !== '')).toHaveLength(5496);
     expect(packaged).not.toContain('SYNTHETIC-CONFLICT-DETAIL');
@@ -123,6 +125,7 @@ it('publishes synthetic approved totals atomically and preserves the artifact on
     for (const [rows, index, patch, message] of [
       [source, 0, { active: false }, /counts differ/],
       [source, 0, { class: null }, /counts differ/],
+      [source, 1558, { categoryName: null }, /counts differ/],
       [source, 1557, { controlled: false }, /counts differ/],
       [verified, 0, { verifiedGeneric: null }, /counts differ/],
       [verified, 5496, { name: 'SYNTHETIC-CONFLICT-DETAIL' }, /V4 reconciliation differs/],

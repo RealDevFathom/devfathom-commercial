@@ -91,6 +91,7 @@ export function buildStarterCatalogue(source: unknown, verified: unknown) {
     ({ class: sourceClass, categoryName, ...product }) => ({
       ...product,
       controlled: product.controlled || isLegacyControlledClass(sourceClass),
+      // The flag selects the pharmacist list. A category-only row stays uncontrolled.
       narcoticsClass:
         isLegacyControlledClass(sourceClass) ||
         (!product.controlled && isLegacyControlledClass(categoryName)),
@@ -247,6 +248,7 @@ export function validateStarterRelease(rows: StarterProduct[]) {
     products: rows.length,
     active: rows.filter((row) => row.active).length,
     inactive: rows.filter((row) => !row.active).length,
+    categoryReview: rows.filter((row) => row.narcoticsClass && !row.controlled).length,
     narcotics: rows.filter((row) => row.narcoticsClass && row.controlled).length,
     controlled: rows.filter((row) => row.controlled).length,
     generic: rows.filter((row) => row.verifiedGeneric !== null).length,
@@ -256,6 +258,7 @@ export function validateStarterRelease(rows: StarterProduct[]) {
     counts.active !== 18170 ||
     counts.inactive !== 7884 ||
     counts.narcotics !== 1476 ||
+    counts.categoryReview !== 23 ||
     counts.controlled !== 1558 ||
     counts.generic !== 5496
   )
