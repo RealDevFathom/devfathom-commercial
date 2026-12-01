@@ -2,7 +2,9 @@ import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
+import { fixtureTotp } from '../fixtures/restaurant-totp';
 import { FIXTURE } from './pharmacy-purchasing-fixture';
+import { chooseSelectField } from './fixtures/select-field';
 
 /**
  * WHA-1196 — the PH-PUR browser acceptance: PO → receive → exception → resolve
@@ -91,10 +93,12 @@ test('PO → receive → exception → resolve → stock visible', async ({ page
   await expect(shellText(page, `Receiving into ${FIXTURE.branch.name}`)).toBeVisible();
 
   // ── 2. pick the sent purchase order ─────────────────────────────────────
-  await page
-    .getByLabel('Purchase order')
-    .first()
-    .selectOption({ label: `${purchaseOrderReference} — ${FIXTURE.supplier.name} (1 lines)` });
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Purchase order', exact: true }).first(),
+    {
+      label: `${purchaseOrderReference} — ${FIXTURE.supplier.name} (1 lines)`,
+    }
+  );
   await page.getByRole('button', { name: 'Open order', exact: true }).first().click();
 
   const capture = page
@@ -115,11 +119,15 @@ test('PO → receive → exception → resolve → stock visible', async ({ page
 
   await capture.getByLabel('Batch number').fill(batchNumber);
   await capture.getByLabel('Printed expiry').fill('2028-06-30');
-  await capture.getByLabel('Expiry precision').selectOption('MONTH');
+  await capture
+    .getByRole('combobox', { name: 'Expiry precision', exact: true })
+    .selectOption('MONTH');
   await capture.getByLabel('Printed MRP (PKR)').fill('320.00');
   await capture.getByLabel('Packs received').fill(String(FIXTURE.delivery.receivedPacks));
   await capture.getByLabel('Invoiced price / pack (PKR)').fill('250.00');
-  await capture.getByLabel('Receive into').selectOption({ label: `${FIXTURE.shelf.name} (STORE)` });
+  await capture
+    .getByRole('combobox', { name: 'Receive into', exact: true })
+    .selectOption({ label: `${FIXTURE.shelf.name} (STORE)` });
 
   await page.getByRole('button', { name: 'File receipt (draft)' }).first().click();
 
@@ -216,18 +224,21 @@ test('PUR-01 offers an unauthorized supplier as an explained, unselectable optio
   await expect(shellText(page, 'Trade with this supplier is not authorized')).toBeVisible();
 
   await page.goto(`${ROUTE}/orders`);
-  const option = page.getByRole('option', { name: `${name} — not authorized` }).first();
+  const supplier = page.getByRole('combobox', { name: 'Supplier', exact: true }).first();
+  const option = supplier.getByRole('option', { name: `${name} — not authorized`, exact: true });
   await expect(option).toHaveCount(1);
   await expect(option).toBeDisabled();
   // The licensed fixture supplier is still selectable beside it, so this is the
   // eligibility rule and not an empty picker.
-  await expect(page.getByRole('option', { name: FIXTURE.supplier.name }).first()).toBeEnabled();
+  await expect(
+    supplier.getByRole('option', { name: FIXTURE.supplier.name, exact: true })
+  ).toBeEnabled();
 });
 
 test('PUR-05 never offers the receiver as their own bypass approver', async ({ page }) => {
   await page.goto(`${ROUTE}/receiving`);
 
-  const approver = page.getByLabel('Approved by').first();
+  const approver = page.getByRole('combobox', { name: 'Approved by', exact: true }).first();
   await expect(approver).toBeVisible();
   await expect(
     approver.getByRole('option', { name: new RegExp(FIXTURE.approver.email) })
@@ -295,3 +306,136 @@ async function firstSupplierId(page: Page): Promise<string> {
   if (!id) throw new Error('The supplier register did not link to the fixture supplier.');
   return id;
 }
+
+test('an outside supplier confirms one order, proposes a date and attaches a PDF', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  const fixture = JSON.parse(
+    readFileSync(
+      path.join('playwright-artifacts', 'pharmacy-purchasing-fixture', 'fixture-handle.json'),
+      'utf8'
+    )
+  );
+  const status = await page.request.get('/api/trpc/approvalAuthenticator.getStatus');
+  expect(status.status()).toBe(200);
+  if ((await status.json()).result.data.json.setupRequired) {
+    const begin = await page.request.post('/api/trpc/approvalAuthenticator.beginEnrollment', {
+      data: { json: { currentPassword: FIXTURE.receiver.password } },
+    });
+    expect(begin.status()).toBe(200);
+    const secret = (await begin.json()).result.data.json.secret;
+    const confirmed = await page.request.post('/api/trpc/approvalAuthenticator.confirmEnrollment', {
+      data: { json: { token: fixtureTotp(secret) } },
+    });
+    expect(confirmed.status()).toBe(200);
+  }
+  const issue = await page.request.post('/api/trpc/pharmacySupplierLinks.issue', {
+    data: {
+      json: { ...fixture.supplierOrder, expiresAt: new Date(Date.now() + 3_600_000).toISOString() },
+      meta: { values: { expiresAt: ['Date'] } },
+    },
+  });
+  expect(issue.status()).toBe(200);
+  const token = (await issue.json()).result.data.json.token;
+  const shortExpiry = new Date(Date.now() + 10_000);
+  const shortLink = await page.request.post('/api/trpc/pharmacySupplierLinks.issue', {
+    data: {
+      json: {
+        ...fixture.supplierOrder,
+        purchaseOrderId: fixture.expiryOrderId,
+        expiresAt: shortExpiry.toISOString(),
+      },
+      meta: { values: { expiresAt: ['Date'] } },
+    },
+  });
+  expect(shortLink.status()).toBe(200);
+  const expiringToken = (await shortLink.json()).result.data.json.token;
+  const guest = await browser.newContext({ baseURL, viewport: { width: 375, height: 812 } });
+  try {
+    const supplier = await guest.newPage();
+    const errors: string[] = [];
+    supplier.on('pageerror', (error) => errors.push(error.name));
+    supplier.on('console', (entry) => {
+      if (entry.type() === 'error') errors.push('console error');
+    });
+    await supplier.goto('/supplier/po/' + token);
+    await expect(supplier.getByRole('heading', { level: 1 })).toHaveText(
+      'Purchase order ' + fixture.purchaseOrderReference
+    );
+    await expect(supplier.getByText(FIXTURE.medicine.productName, { exact: false })).toBeVisible();
+    for (const theme of ['light', 'dark']) {
+      await supplier.evaluate((value) => {
+        localStorage.setItem('theme', value);
+        window.dispatchEvent(new Event('storage'));
+      }, theme);
+      await expect(supplier.locator('html')).toHaveAttribute('data-theme', theme);
+      for (const width of [375, 768, 1024, 1440]) {
+        await supplier.setViewportSize({ width, height: 812 });
+        for (const reducedMotion of ['reduce', 'no-preference'] as const) {
+          await supplier.emulateMedia({ reducedMotion });
+          expect(
+            await supplier.evaluate(() => document.documentElement.scrollWidth <= innerWidth)
+          ).toBe(true);
+        }
+      }
+    }
+    await supplier.setViewportSize({ width: 375, height: 812 });
+    const confirm = supplier.getByRole('button', { name: 'Confirm order', exact: true });
+    await supplier.getByRole('spinbutton').focus();
+    await supplier.keyboard.press('Tab');
+    await expect(confirm).toBeFocused();
+    await expect(supplier.getByRole('button', { name: 'Send delivery date' })).toBeDisabled();
+    await supplier.getByRole('button', { name: 'Decline order', exact: true }).click();
+    const cancel = supplier.getByRole('button', { name: 'Cancel', exact: true });
+    await cancel.focus();
+    await supplier.keyboard.press('Escape');
+    await expect(cancel).toHaveCount(0);
+    await confirm.click();
+    await expect(supplier.getByRole('status')).toHaveText(
+      'Response sent. The pharmacy will review it.'
+    );
+    await supplier.getByLabel('Estimated arrival').fill('2030-06-18T15:30');
+    const saved = supplier.waitForResponse(
+      (res) =>
+        res.url().includes('pharmacySupplierLinks.submit') && res.request().method() === 'POST'
+    );
+    await supplier.getByRole('button', { name: 'Send delivery date' }).click();
+    expect((await saved).status()).toBe(200);
+    await supplier.getByLabel('Supporting document').setInputFiles({
+      name: 'invoice.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.7\n%%EOF'),
+    });
+    await expect(supplier.getByRole('status')).toHaveText('Document sent to the pharmacy.');
+    await expect(supplier.getByRole('link', { name: /download/i })).toHaveCount(0);
+    expect(errors).toEqual([]);
+    const revoke = await page.request.post('/api/trpc/pharmacySupplierLinks.revoke', {
+      data: { json: { linkId: token.split('.')[0] } },
+    });
+    expect(revoke.status()).toBe(200);
+    await supplier.reload();
+    await expect(supplier.getByRole('heading', { level: 1 })).toHaveText('This link is not valid');
+    expect(await supplier.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true
+    );
+
+    await expect.poll(() => Date.now()).toBeGreaterThanOrEqual(shortExpiry.getTime());
+    const invalidPages: string[] = [];
+    for (const invalidToken of [expiringToken, 'synthetic-unknown-supplier-link']) {
+      const lookup = supplier.waitForResponse((res) =>
+        res.url().includes('/api/trpc/pharmacySupplierLinks.get')
+      );
+      await supplier.goto('/supplier/po/' + invalidToken);
+      expect((await lookup).status()).toBe(404);
+      await expect(supplier.getByRole('heading', { level: 1 })).toHaveText(
+        'This link is not valid'
+      );
+      invalidPages.push(await supplier.locator('main').innerText());
+    }
+    expect(invalidPages[0]).toBe(invalidPages[1]);
+  } finally {
+    await guest.close();
+  }
+});

@@ -35,7 +35,7 @@ import type { ProcedureMeta, TRPCContext } from '../trpc';
 
 const PERMISSION = 'You do not have permission for this action.';
 const OUTSIDE_BRANCH = 'Branch is outside your scope.';
-const FUTURE = new Date('2030-01-01T00:00:00.000Z');
+const FUTURE = new Date(Date.now() + 24 * 60 * 60 * 1000);
 
 const template = (key: string) =>
   PHARMACY_ROLE_TEMPLATES.find((role) => role.key === key)!.capabilities;
@@ -166,9 +166,7 @@ describe('supplier links deny by default (PR J)', () => {
     for (const name of STAFF) {
       expect(procedures[name]!._def.meta?.capabilities, name).toEqual(['pharmacy:procurement']);
     }
-    expect(Object.keys(procedures).sort()).toEqual(
-      [...STAFF, 'get', 'submit', 'uploadDocument'].sort()
-    );
+    expect(Object.keys(procedures).sort()).toEqual([...STAFF, 'get', 'submit'].sort());
   });
 
   it.each(STAFF.flatMap((name) => ['cashier', 'pharmacist'].map((who) => [name, who] as const)))(
