@@ -1,3 +1,4 @@
+import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { approvalAuthenticatorPartySelect } from '@/lib/approval-authenticator-party';
 import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import { rotateTerminalWebhookKey } from '@/lib/restaurant/terminal-webhook-keys';
@@ -136,6 +137,7 @@ export const restaurantPaymentsRouter = router({
     }),
 
   rotateTerminalWebhookSecret: configureProcedure
+    .meta(refuseSupportSession)
     .input(z.object({ branchId: ID, configId: ID }).strict())
     .mutation(async ({ ctx, input }) => {
       const user = ctx.session!.user;

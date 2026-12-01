@@ -108,6 +108,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
       'webhooks.create',
       'webhooks.update',
       'webhooks.delete',
+      'restaurantPayments.rotateTerminalWebhookSecret',
       'restaurantNotifications.configureWebhook',
       'restaurantNotifications.deleteWebhook',
       'organizationAdmin.updateEmail',
