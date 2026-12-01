@@ -117,9 +117,10 @@ describe('sign-in two-factor changes', () => {
       });
       expect(support.db.user.findUnique).not.toHaveBeenCalled();
       const other = setup(operation === 'disable', 'member_two');
-      await expect(
-        other.caller[operation]({ ...input, userId: account.id } as typeof credentials)
-      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      const targeted = { ...credentials, userId: account.id };
+      await expect(other.caller[operation](targeted)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
       await expect(other.caller[operation](input as typeof credentials)).rejects.toMatchObject({
         code: 'FORBIDDEN',
       });
