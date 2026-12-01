@@ -19,6 +19,9 @@ function fixture() {
     pharmacistDecision: { actorUserId: 'signer', reviewItem: { prescriptionLineId: 'rx-line' } },
   };
   const db = {
+    pharmacyPharmacistReviewDecision: {
+      findFirst: vi.fn().mockResolvedValue({ id: 'signature', kind: 'SIGN', signedAt: new Date() }),
+    },
     branchRegulatoryProfile: {
       findFirst: vi
         .fn()
@@ -67,6 +70,7 @@ describe('label source provenance', () => {
       ...scope,
       pharmacistDecision: {
         organizationId: 'org',
+        id: 'signature',
         kind: 'SIGN',
         signedAt: { not: null },
         reviewItem: {

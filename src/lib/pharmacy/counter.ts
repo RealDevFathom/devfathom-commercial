@@ -1,3 +1,4 @@
+import { latestGatingDecision, reviewRelease } from './review-release';
 import { readPrepaidAccount } from './prepaid-tiers';
 import { pricePrepaidSale } from './prepaid-discount';
 /**
@@ -1133,17 +1134,18 @@ export async function readCounterCart(
   const referencedLineIds = sale.lines
     .filter((line) => !line.medicine.controlled && line.prescriptionLineId)
     .map((line) => line.id);
-  const signedReviews = referencedLineIds.length
+  const reviews = referencedLineIds.length
     ? await db.pharmacyPharmacistReviewItem.findMany({
         where: {
           organizationId: scope.organizationId,
           saleLineId: { in: referencedLineIds },
-          decisions: { some: { kind: 'SIGN', signedAt: { not: null } } },
         },
-        select: { saleLineId: true },
+        select: { saleLineId: true, decisions: latestGatingDecision },
       })
     : [];
-  const signedLineIds = new Set(signedReviews.map((row) => row.saleLineId));
+  const signedLineIds = new Set(
+    reviews.filter((row) => reviewRelease(row.decisions[0]).signature).map((row) => row.saleLineId)
+  );
 
   const lines: CounterCartLine[] = sale.lines.map((line) => {
     // The earliest expiry among this line's own allocations is what FEFO would

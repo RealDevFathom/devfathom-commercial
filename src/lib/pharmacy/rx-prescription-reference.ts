@@ -72,17 +72,19 @@ export async function assertRxLinesPrescribed(
 ): Promise<void> {
   await assertControlledLinesCheckedWhileOn(db, lines, scope);
   const regulated = lines.filter((line) => needsRxSaleGrant(line.medicine));
-  try {
-    if (regulated.some((line) => !line.prescriptionLineId))
-      throw new PharmacyRxReferenceError('PRESCRIPTION_REQUIRED');
-    for (const line of regulated) await assertPharmacistApproved(db, line.id);
-  } catch (error) {
-    if (
-      (error instanceof PharmacyRxReferenceError || error instanceof PharmacyDispensingError) &&
-      !(await pharmacistCheckAtSaleEnabled(db, scope?.organizationId))
-    )
-      return;
-    throw error;
+  let checkEnabled: boolean | undefined;
+  for (const line of regulated) {
+    try {
+      if (!line.prescriptionLineId) {
+        checkEnabled ??= await pharmacistCheckAtSaleEnabled(db, scope?.organizationId);
+        if (checkEnabled) throw new PharmacyRxReferenceError('PRESCRIPTION_REQUIRED');
+      }
+      await assertPharmacistApproved(db, line.id);
+    } catch (error) {
+      if (!(error instanceof PharmacyDispensingError) || error.refused) throw error;
+      checkEnabled ??= await pharmacistCheckAtSaleEnabled(db, scope?.organizationId);
+      if (checkEnabled) throw error;
+    }
   }
 }
 

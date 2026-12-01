@@ -1,3 +1,4 @@
+import { readReviewRelease } from './review-release';
 import 'server-only';
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -159,16 +160,12 @@ export async function captureRefillReminder(
   if (!consent?.granted) throw new RefillSupportError('REMINDER_CONSENT_REQUIRED');
 
   const pharmacistDecision = fill.line.medicine.rx
-    ? await db.pharmacyPharmacistReviewDecision.findFirst({
-        where: {
+    ? (
+        await readReviewRelease(db, {
           organizationId: scope.organizationId,
-          kind: 'SIGN',
-          signedAt: { not: null },
           reviewItem: { prescriptionLineId: fill.prescriptionLineId },
-        },
-        orderBy: { createdAt: 'desc' },
-        include: { reviewItem: { select: { saleLineId: true } } },
-      })
+        })
+      ).signature
     : null;
   const reviewedSaleLine = pharmacistDecision
     ? await db.pharmacySaleLine.findFirst({

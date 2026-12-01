@@ -60,7 +60,11 @@ function tenderDb(
     // No regulatory profile at all, so no qualified person either.
     branchRegulatoryProfile: { findFirst: vi.fn().mockResolvedValue(null) },
     pharmacyPharmacistReviewDecision: {
-      findFirst: vi.fn().mockResolvedValue(signedReview ? { id: 'review-1' } : null),
+      findFirst: vi
+        .fn()
+        .mockResolvedValue(
+          signedReview ? { id: 'review-1', kind: 'SIGN', signedAt: new Date() } : null
+        ),
     },
     $executeRaw: vi.fn().mockResolvedValue(1),
     $queryRaw: vi.fn().mockResolvedValue([]),

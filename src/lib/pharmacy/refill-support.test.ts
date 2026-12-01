@@ -50,6 +50,7 @@ function mockDb(
           ? null
           : {
               id: 'decision_1',
+              kind: 'SIGN',
               signedAt: dispensedAt,
               reviewItem: { saleLineId: 'sale_line_1' },
             }
