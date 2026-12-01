@@ -136,7 +136,7 @@ type DispensingCaller = {
 
 type DispensingWrites = {
   enqueueReview: (input: { prescriptionLineId: string; saleLineId: string }) => Promise<unknown>;
-  recordSubstitution: (input: Record<string, string>) => Promise<unknown>;
+  recordSubstitution: (input: Record<string, string | boolean>) => Promise<unknown>;
 };
 
 let withTenantDb: typeof import('@/lib/tenancy/scoped-db').withTenantDb;
@@ -453,6 +453,52 @@ describeIfDatabase('prescription checks are decided only at the signer’s branc
     expect(await decisions(sale.reviewItemId)).toEqual([]);
   });
 
+  it('requires evidence captured for the exact bill and sale line even for the same prescription', async () => {
+    const first = await ringUp();
+    const second = await ringUp();
+    const alternate = await tenant((db) =>
+      db.presentation.create({
+        data: { medicineId: rx.medicineId, presentation: 'Synthetic alternate capsule' },
+      })
+    );
+    const legacy = {
+      prescriptionLineId,
+      saleLineId: second.saleLineId,
+      prescribedPresentationId: rx.presentationId,
+      suppliedPresentationId: alternate.id,
+      equivalenceBasis: 'Synthetic basis',
+      patientCommunication: 'Synthetic conversation',
+      jurisdictionRuleRef: 'Synthetic rule',
+    };
+    const record = (input: Record<string, string | boolean>) =>
+      dispensing(ids.here, (api) => (api as unknown as DispensingWrites).recordSubstitution(input));
+    const current = {
+      ...legacy,
+      saleId: second.saleId,
+      acknowledged: true,
+      evidenceReviewItemId: second.reviewItemId,
+    };
+    for (const invalid of [
+      legacy,
+      { ...current, evidenceReviewItemId: first.reviewItemId },
+      { ...current, saleId: first.saleId },
+      { ...current, acknowledged: false },
+    ]) {
+      await expect(record(invalid)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+    expect(
+      await tenant((db) =>
+        db.pharmacySubstitutionRecord.count({
+          where: { saleLineId: { in: [first.saleLineId, second.saleLineId] } },
+        })
+      )
+    ).toBe(0);
+    await expect(record(current)).resolves.toMatchObject({
+      saleLineId: second.saleLineId,
+      actorUserId: ids.here,
+    });
+  });
+
   it('refuses a pharmacist of another branch to queue a review or record a substitution here', async () => {
     const sale = await ringUp();
     const api = (run: (dispense: DispensingWrites) => Promise<unknown>) =>
@@ -463,6 +509,9 @@ describeIfDatabase('prescription checks are decided only at the signer’s branc
     await expect(
       api((dispense) =>
         dispense.recordSubstitution({
+          acknowledged: true,
+          evidenceReviewItemId: sale.reviewItemId,
+          saleId: sale.saleId,
           prescriptionLineId,
           saleLineId: sale.saleLineId,
           prescribedPresentationId: rx.presentationId,
@@ -620,6 +669,9 @@ describeIfDatabase('branch-scoped clinical reads (DEV-1010)', () => {
         const api = read(userId);
         const queue = await api.reviewQueue();
         const workspace = await api.substitutionWorkspace();
+        expect(workspace.lines.find((row) => row.id === expected)?.saleId).toBe(
+          userId === ids.here ? first.saleId : otherSale.id
+        );
         for (const rows of [queue.items, workspace.lines]) {
           expect(rows.map((row) => row.id)).toContain(expected);
           expect(rows.map((row) => row.id)).not.toContain(hidden);

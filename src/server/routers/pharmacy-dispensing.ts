@@ -38,7 +38,7 @@ const dispense = capabilityProcedure('pharmacy:dispense');
 async function assertSaleLineBranch(ctx: TRPCContext, saleLineId: string) {
   const line = await ctx.db.pharmacySaleLine.findFirst({
     where: { id: saleLineId },
-    select: { branchId: true },
+    select: { branchId: true, saleId: true, prescriptionLineId: true },
   });
   annotateAuditBranch(ctx, line?.branchId);
   if (!line) return;
@@ -53,6 +53,7 @@ async function assertSaleLineBranch(ctx: TRPCContext, saleLineId: string) {
     )
   )
     throw new TRPCError({ code: 'FORBIDDEN', message: RX_REVIEW_SIGNER_MESSAGES.BRANCH });
+  return line;
 }
 
 // DEV-832: dispensing queues show who the prescription is for, nothing more.
@@ -230,8 +231,15 @@ export const pharmacyDispensingRouter = router({
         },
       },
     });
+    // Review items reference a sale line by ID, without a Prisma relation.
+    const saleLines = await ctx.db.pharmacySaleLine.findMany({
+      where: { id: { in: items.map((item) => item.saleLineId) } },
+      select: { id: true, saleId: true },
+    });
+    const bills = new Map(saleLines.map((line) => [line.id, line.saleId]));
     const lines = items.map((item) => ({
       ...item,
+      saleId: bills.get(item.saleLineId) ?? null,
       line: {
         ...item.line,
         prescription: {
@@ -464,6 +472,9 @@ export const pharmacyDispensingRouter = router({
     .input(
       z
         .object({
+          evidenceReviewItemId: z.string().min(1),
+          saleId: z.string().min(1),
+          acknowledged: z.literal(true),
           prescriptionLineId: z.string().min(1),
           saleLineId: z.string().min(1),
           prescribedPresentationId: z.string().min(1),
@@ -475,9 +486,32 @@ export const pharmacyDispensingRouter = router({
         .strict()
     )
     .mutation(async ({ ctx, input }) => {
-      await assertSaleLineBranch(ctx, input.saleLineId);
+      const saleLine = await assertSaleLineBranch(ctx, input.saleLineId);
+      const { evidenceReviewItemId, saleId, acknowledged, ...record } = input;
+      // The immutable review identifies the line on which the form captured evidence.
+      // Each fill of the same prescription has its own review and sale line.
+      const review = await ctx.db.pharmacyPharmacistReviewItem.findFirst({
+        where: {
+          id: evidenceReviewItemId,
+          saleLineId: record.saleLineId,
+          prescriptionLineId: record.prescriptionLineId,
+          line: { presentationId: record.prescribedPresentationId },
+        },
+        select: { id: true },
+      });
+      if (
+        !saleLine ||
+        saleLine.saleId !== saleId ||
+        saleLine.prescriptionLineId !== record.prescriptionLineId ||
+        !review
+      )
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Choose the bill line again and enter its substitution evidence.',
+        });
+      annotateAudit(ctx, { metadata: { evidenceReviewItemId, saleId, acknowledged } });
       return ctx.db.pharmacySubstitutionRecord.create({
-        data: { ...input, actorUserId: ctx.session!.user.id },
+        data: { ...record, actorUserId: ctx.session!.user.id },
       });
     }),
 });
