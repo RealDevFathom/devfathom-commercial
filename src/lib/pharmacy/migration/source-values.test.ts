@@ -176,6 +176,14 @@ describe('exact source cells', () => {
     expect(readMoneyMinor(raw)).toBe(expected);
   });
 
+  // A zero or zero-padded first group is not grouping.
+  it.each(['0,250', '01,250', '00,250', '-0,250', '001,250.50', '0,25,000', '01,25,000'])(
+    'refuses money %j whose first group starts with zero',
+    (raw) => {
+      expect(readMoneyMinor(raw)).toBeNull();
+    }
+  );
+
   it.each(['123,45,678', '1,23,456,789', '1,2,34,567', '1,25,00', '12,34,56'])(
     'refuses money %j that mixes or breaks lakh grouping',
     (raw) => {
@@ -184,9 +192,12 @@ describe('exact source cells', () => {
   );
 
   // The quantity parser has the same independent grouping issue.
-  it.each(['1,2', '12,50', '1,2345', ',100', '100,'])('refuses quantity grouping %j', (raw) => {
-    expect(readQuantity(raw)).toBeNull();
-  });
+  it.each(['1,2', '12,50', '1,2345', ',100', '100,', '0,250', '01,250'])(
+    'refuses quantity grouping %j',
+    (raw) => {
+      expect(readQuantity(raw)).toBeNull();
+    }
+  );
 
   it.each([
     ['1,250', BigInt(1250)],

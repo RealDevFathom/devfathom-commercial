@@ -165,10 +165,11 @@ function splitRecords(text: string, delimiter: string): string[][] {
  * An optionally signed decimal number whose whole part's commas, if any, are exact
  * grouping: thousands ("1,250", "12,345,678") or South Asian lakh ("1,25,000",
  * "12,34,567"). Any other comma ("12,50", a decimal comma; "1,2"; a mix of both
- * styles) is ambiguous and does not match, so the cell is refused rather than read
- * as a different number.
+ * styles; a first group that is zero or zero-padded, "0,250" or "01,250") is
+ * ambiguous and does not match, so the cell is refused rather than read as a
+ * different number.
  */
-const GROUPED_NUMBER = /^(-?)(\d{1,3}(?:,\d{3})+|[1-9]\d?(?:,\d{2})+,\d{3}|\d+)(?:\.(\d+))?$/;
+const GROUPED_NUMBER = /^(-?)([1-9]\d{0,2}(?:,\d{3})+|[1-9]\d?(?:,\d{2})+,\d{3}|\d+)(?:\.(\d+))?$/;
 
 function readGroupedNumber(
   value: string
