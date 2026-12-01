@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { dashboardPeriodInput, resolveDashboardPeriod } from './dashboard-period';
+import {
+  dashboardPeriodInput,
+  formatDashboardPeriod,
+  resolveDashboardPeriod,
+} from './dashboard-period';
 import { pharmacyBusinessDay } from './business-day';
 
 describe('dashboard business periods', () => {
@@ -50,5 +54,32 @@ describe('dashboard business periods', () => {
       { from: '2026-99-99', to: today },
     ])
       expect(dashboardPeriodInput.safeParse(input).success).toBe(false);
+  });
+  it('recomputes relative presets from today and keeps only custom ranges pinned', () => {
+    const shared = {
+      view: 'live' as const,
+      preset: 'month' as const,
+      from: '2026-11-01',
+      to: '2026-11-15',
+    };
+    expect(resolveDashboardPeriod(shared, today, today)).toEqual({
+      view: 'live',
+      preset: 'month',
+      from: '2026-12-01',
+      to: '2026-12-01',
+    });
+    expect(
+      resolveDashboardPeriod({ ...shared, preset: 'custom' }, '2027-03-01', today)
+    ).toMatchObject({ from: '2026-11-01', to: '2026-11-15' });
+    expect(dashboardPeriodInput.safeParse({ preset: 'custom' }).success).toBe(false);
+  });
+  it('formats periods in plain dates', () => {
+    expect(formatDashboardPeriod({ from: today, to: today })).toBe('1 Dec 2026');
+    expect(formatDashboardPeriod({ from: '2026-11-01', to: '2026-11-30' })).toBe(
+      '1 Nov – 30 Nov 2026'
+    );
+    expect(formatDashboardPeriod({ from: '2025-12-29', to: '2026-01-04' })).toBe(
+      '29 Dec 2025 – 4 Jan 2026'
+    );
   });
 });

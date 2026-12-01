@@ -43,6 +43,7 @@ export function BranchComparison({
   const total = (key: AmountKey) =>
     rows.every((r) => r[key] != null) ? rows.reduce((n, r) => n + r[key]!, 0) : null;
   const sales = total('salesMinor');
+  const heading = periodLabel === 'Today' ? 'Branches today' : `Branches · ${periodLabel}`;
   const leader = rows.reduce<Comparison | undefined>(
     (a, r) => (!a || (r.salesMinor ?? 0) > (a.salesMinor ?? 0) ? r : a),
     undefined
@@ -63,24 +64,19 @@ export function BranchComparison({
   return (
     <SectionCard className={styles.panel}>
       <div className={styles.chartHead}>
-        <h2>Branches · {periodLabel.toLowerCase()}</h2>
+        <h2>{heading}</h2>
         <Link href="/pharmacy/reports/branch-comparison">Compare branches</Link>
       </div>
       <p>
         {leader && sales ? (
           <>
-            {leader.branchName} brings in <b>{percentage(leader.salesMinor, sales)}</b> of
-            selected-period sales.{' '}
+            {leader.branchName} brings in <b>{percentage(leader.salesMinor, sales)}</b> of sales in
+            this period.{' '}
           </>
         ) : null}
-        Pick a branch to see only its figures. Stock and credit columns show current position when
-        available; historical snapshots are unavailable.
+        Pick a branch to see only its figures. Expiry and credit columns are as of today.
       </p>
-      <div
-        className={styles.branchTable}
-        role="table"
-        aria-label={`Branches · ${periodLabel.toLowerCase()}`}
-      >
+      <div className={styles.branchTable} role="table" aria-label={heading}>
         <div role="row" className={styles.branchHead}>
           {branchColumns.map((c) => (
             <span key={c} role="columnheader">

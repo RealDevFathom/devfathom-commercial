@@ -19,6 +19,9 @@ const query = (data: unknown, overrides: Record<string, unknown> = {}) => ({
 const state = vi.hoisted(() => ({
   search: '',
   comparisonInput: undefined as unknown,
+  tradeInputs: [] as unknown[],
+  lastImportedDay: null as string | null,
+  sources: null as unknown,
   branches: undefined as unknown,
   loadingSeries: false,
   series: [] as {
@@ -73,17 +76,21 @@ vi.mock('@/lib/trpc', () => ({
     useUtils: () => ({ pharmacyReports: { getPreferences: { setData: vi.fn() } } }),
     pharmacyReports: {
       dashboardTrade: {
-        useQuery: () =>
-          query(
+        useQuery: (input: unknown, options?: { enabled?: boolean }) => {
+          if (options?.enabled !== false) state.tradeInputs.push(input);
+          return query(
             state.loadingSeries
               ? undefined
               : {
                   points: state.series,
                   total: state.series.at(-1),
                   rows: state.compare,
-                  currentPositionAvailable: true,
+                  currentPositionAvailable: !state.search.includes('last-month'),
+                  lastImportedDay: state.lastImportedDay,
+                  sources: state.sources,
                 }
-          ),
+          );
+        },
       },
       branchComparison: {
         useQuery: (input: unknown) => {
@@ -158,6 +165,9 @@ const REPORT_HOOKS = [
 
 beforeEach(() => {
   state.search = '';
+  state.tradeInputs = [];
+  state.lastImportedDay = null;
+  state.sources = null;
   state.loadingSeries = false;
   state.expiry = undefined;
   state.approvals = [];
@@ -599,10 +609,60 @@ describe('owner chart dashboard', () => {
     expect(bars).toHaveLength(30);
     fireEvent.focus(bars[0]!);
     expect(within(chart).getByRole('status')).toHaveTextContent('Rs 100');
-    expect(screen.getByRole('button', { name: 'Live sales' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
+    expect(screen.getByRole('button', { name: 'Live' })).toHaveAttribute('aria-pressed', 'true');
+  });
+  it('opens Live for today by default and asks the server for exactly that', () => {
+    show();
+    expect(
+      within(screen.getByRole('group', { name: 'Sales view' })).getByRole('button', {
+        name: 'Live',
+      })
+    ).toHaveAttribute('aria-pressed', 'true');
+    // No preset in the URL: the server resolves Live to the branches' current business day.
+    expect(state.tradeInputs[0]).toEqual({ view: 'live' });
+    expect(screen.getByRole('link', { name: /^Sales today/ })).toBeVisible();
+  });
+  it('totals every tile for the chosen period and keeps stock figures labelled as today', () => {
+    state.search = 'view=live&preset=last-month';
+    show();
+    expect(state.tradeInputs[0]).toMatchObject({ view: 'live', preset: 'last-month' });
+    const sales = screen.getByRole('link', { name: /^Sales Rs/ });
+    expect(sales).toHaveTextContent('Rs 129');
+    expect(screen.getAllByText('As of today · not part of the period').length).toBeGreaterThan(0);
+    expect(screen.getByRole('heading', { name: 'Money owed' })).toBeVisible();
+  });
+  it('labels All-time sales with the Abuzar cut-over and shows where the total comes from', () => {
+    state.search = 'view=all-time&preset=all';
+    state.lastImportedDay = '2026-06-30';
+    state.sources = {
+      imported: { from: '2024-01-01', to: '2026-06-30', salesMinor: 500000, refundsMinor: 1000 },
+      devFathom: { from: '2026-07-01', to: '2026-12-01', salesMinor: 250000, refundsMinor: 500 },
+    };
+    show();
+    expect(
+      screen.getByText('Includes sales imported from Abuzar up to 30 Jun 2026.')
+    ).toBeVisible();
+    const sources = screen.getByRole('region', { name: 'Where these sales come from' });
+    expect(within(sources).getByRole('row', { name: /Imported from Abuzar/ })).toHaveTextContent(
+      '1 Jan 2024 – 30 Jun 2026Rs 5,000Rs 10'
     );
+    expect(within(sources).getByRole('row', { name: /Recorded in DevFathom/ })).toHaveTextContent(
+      '1 Jul – 1 Dec 2026Rs 2,500Rs 5'
+    );
+    // Same tiles, same order as Live.
+    expect(
+      screen.getAllByRole('link', { name: /^(Sales|Margin|Cash over or short|Refunds)/ })
+    ).toHaveLength(4);
+  });
+  it('says plainly when All-time has no imported history', () => {
+    state.search = 'view=all-time&preset=all';
+    show();
+    expect(
+      screen.getByText(
+        'No Abuzar history is set up for this choice, so this shows DevFathom sales only.'
+      )
+    ).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Where these sales come from' })).toBeNull();
   });
   it('requests selected live demand dates with dashboard scope', () => {
     state.search = 'view=live&preset=custom&from=2026-10-01&to=2026-10-07';
@@ -657,11 +717,11 @@ describe('owner chart dashboard', () => {
     Object.assign(last, { salesMinor: 0, cashVarianceMinor: null, closedBranches: 0 });
     const view = show();
     const cash = () => screen.getByRole('link', { name: /Cash over or short/ });
-    expect(cash()).toHaveTextContent('Unavailable for selected period');
+    expect(cash()).toHaveTextContent('No till closed yet');
     expect(cash()).not.toHaveTextContent('Rs 0');
     Object.assign(last, { cashVarianceMinor: 0, closedBranches: 2 });
     view.rerender(<PharmacyDashboardContent role="ADMIN" />);
-    expect(cash()).toHaveTextContent('Selected period');
+    expect(cash()).toHaveTextContent('Balanced at every till close');
   });
   it('keeps a hidden stock widget’s grid position between money and safety', () => {
     const layout = pharmacyDashboardDefault('ADMIN');
@@ -711,6 +771,10 @@ describe('owner chart dashboard', () => {
     show();
     expect(screen.getByText("You don't have access to money figures.")).toBeVisible();
     expect(screen.queryByText(/Rs [\d,]+/)).toBeNull();
+    // No sales figures, so no sales period controls and no sales request either.
+    expect(screen.queryByRole('group', { name: 'Sales view' })).toBeNull();
+    expect(screen.queryByLabelText('Period')).toBeNull();
+    expect(state.tradeInputs).toHaveLength(0);
     expect(screen.queryByRole('heading', { name: 'Branches today' })).toBeNull();
   });
 });

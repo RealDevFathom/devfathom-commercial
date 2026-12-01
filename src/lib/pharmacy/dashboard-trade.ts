@@ -23,6 +23,22 @@ export function totalTrade(points: DailyTradePoint[]): DailyTradePoint {
   };
 }
 
+/**
+ * Cut-over rule between the Abuzar summary and DevFathom's own sales, per imported branch:
+ * the summary owns every business day up to and including `lastImportedDay`, and DevFathom
+ * sales count from the next business day. A day is never counted from both sources, so a sale
+ * recorded in DevFathom on or before the cut-over day is left out of All-time sales (the
+ * summary already holds that day). Other branches always use DevFathom sales only.
+ */
+export function devFathomSalesStartDay(lastImportedDay: string) {
+  return shiftPharmacyDay(lastImportedDay, 1);
+}
+
+export type DashboardTradeSources = {
+  imported: { from: string; to: string; salesMinor: number; refundsMinor: number } | null;
+  devFathom: { from: string; to: string; salesMinor: number; refundsMinor: number } | null;
+};
+
 export async function readDashboardTrade(
   db: ScopedDb,
   organizationId: string,
@@ -39,16 +55,17 @@ export async function readDashboardTrade(
   const afterCutover = archive
     ? Prisma.sql`AND ("branchId" <> ${archive.branchId} OR "businessDate" > ${new Date(archive.lastImportedDay + 'T00:00:00Z')})`
     : Prisma.empty;
-  const firstRows =
-    input.view === 'all-time' && !input.from && (!input.preset || input.preset === 'all')
-      ? await db.$queryRaw<{ date: string | null }[]>(Prisma.sql`
+  const lifetime =
+    input.view === 'all-time' && (input.preset === 'all' || (!input.preset && !input.from));
+  const firstRows = lifetime
+    ? await db.$queryRaw<{ date: string | null }[]>(Prisma.sql`
     SELECT MIN(day)::text AS date FROM (
       SELECT MIN("businessDate") AS day FROM pharmacy_sales WHERE "organizationId"=${organizationId}
         AND "branchId" IN (${Prisma.join(branches.map((b) => b.id))}) AND status='COMPLETED' ${afterCutover}
       UNION ALL SELECT MIN("businessDate") FROM pharmacy_refunds WHERE "organizationId"=${organizationId}
         AND "branchId" IN (${Prisma.join(branches.map((b) => b.id))}) ${afterCutover}
     ) first_days`)
-      : [];
+    : [];
   const today = branches
     .map((b) => b.today)
     .sort()
@@ -58,13 +75,18 @@ export async function readDashboardTrade(
     ...(archive?.days.map((d) => d.date) ?? []),
   ].sort()[0]!;
   const period = resolveDashboardPeriod(input, today, first);
+  // A period shorter than a week is one or a few bars on its own. Chart the 14 days ending
+  // with it for context; every total below still covers the chosen period only.
+  const periodDays = (Date.parse(period.to) - Date.parse(period.from)) / 86400000 + 1;
+  const chartFrom = periodDays < 7 ? shiftPharmacyDay(period.to, -13) : period.from;
+  const inPeriod = (point: DailyTradePoint) => point.date >= period.from;
   const rows = await Promise.all(
     branches.map(async (branch) => {
       const imported = archive?.branchId === branch.id ? archive : null;
       const nativeFrom =
-        imported && imported.lastImportedDay >= period.from
-          ? shiftPharmacyDay(imported.lastImportedDay, 1)
-          : period.from;
+        imported && imported.lastImportedDay >= chartFrom
+          ? devFathomSalesStartDay(imported.lastImportedDay)
+          : chartFrom;
       const windows = [];
       for (let date = nativeFrom; date <= period.to; date = shiftPharmacyDay(date, 1)) {
         windows.push({
@@ -78,7 +100,7 @@ export async function readDashboardTrade(
       const historical: DailyTradePoint[] = [];
       const importedDays = new Map(imported?.days.map((day) => [day.date, day]));
       for (
-        let date = period.from;
+        let date = chartFrom;
         imported && date <= imported.lastImportedDay && date <= period.to;
         date = shiftPharmacyDay(date, 1)
       ) {
@@ -94,13 +116,25 @@ export async function readDashboardTrade(
         });
       }
       const points = [...historical, ...native].sort((a, b) => a.date.localeCompare(b.date));
-      const total = totalTrade(points);
+      const periodHistorical = historical.filter(inPeriod),
+        periodNative = native.filter(inPeriod);
+      const total = totalTrade(points.filter(inPeriod));
       // Sparse archive days still mean unknown margin/cash throughout its covered range.
       if (imported && period.from <= imported.lastImportedDay) {
         total.marginMinor = null;
         total.cashVarianceMinor = null;
       }
-      return { branchId: branch.id, branchName: branch.name, points, total };
+      return {
+        branchId: branch.id,
+        branchName: branch.name,
+        points,
+        total,
+        historical: totalTrade(periodHistorical),
+        native: totalTrade(periodNative),
+        historicalTo: periodHistorical.at(-1)?.date ?? null,
+        nativeFrom:
+          nativeFrom <= period.to ? (nativeFrom > period.from ? nativeFrom : period.from) : null,
+      };
     })
   );
   const daily = new Map<string, DailyTradePoint[]>();
@@ -113,7 +147,8 @@ export async function readDashboardTrade(
   const points = [...daily]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([date, values]) => ({ ...totalTrade(values), date }));
-  const chartUnit = points.length > 1095 ? 'year' : points.length > 93 ? 'month' : 'day';
+  const chartUnit: 'day' | 'month' | 'year' =
+    points.length > 1095 ? 'year' : points.length > 93 ? 'month' : 'day';
   const buckets = new Map<string, DailyTradePoint[]>();
   for (const point of points) {
     const date =
@@ -125,9 +160,34 @@ export async function readDashboardTrade(
     buckets.set(date, [...(buckets.get(date) ?? []), point]);
   }
   const chartPoints = [...buckets].map(([date, values]) => ({ ...totalTrade(values), date }));
+  // All-time only: how much of the period came from the Abuzar summary and how much was
+  // recorded in DevFathom, so the owner can see the join instead of trusting one number.
+  const importedRow = rows.find((row) => row.historicalTo);
+  const sources: DashboardTradeSources | null =
+    input.view === 'all-time'
+      ? {
+          imported: importedRow
+            ? {
+                from: period.from,
+                to: importedRow.historicalTo!,
+                salesMinor: importedRow.historical.salesMinor,
+                refundsMinor: importedRow.historical.refundsMinor,
+              }
+            : null,
+          devFathom: rows.some((row) => row.nativeFrom)
+            ? {
+                from: rows.flatMap((row) => (row.nativeFrom ? [row.nativeFrom] : [])).sort()[0]!,
+                to: period.to,
+                salesMinor: rows.reduce((sum, row) => sum + row.native.salesMinor, 0),
+                refundsMinor: rows.reduce((sum, row) => sum + row.native.refundsMinor, 0),
+              }
+            : null,
+        }
+      : null;
   return {
     period,
     today,
+    sources,
     points: chartPoints,
     chartUnit,
     total: totalTrade(rows.map((r) => r.total)),

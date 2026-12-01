@@ -24,6 +24,9 @@ import {
 import { Balances, BranchComparison, Expiry, Reorder, Safety } from './owner-position-cards';
 import styles from './owner-charts.module.css';
 import { DashboardSalesFilter, useDashboardSalesPeriod } from './dashboard-sales-filter';
+import { FilterChips } from '@/components/ui/filter-chips';
+import { formatDashboardDay, formatDashboardPeriod } from '@/lib/pharmacy/dashboard-period';
+import type { DashboardTradeSources } from '@/lib/pharmacy/dashboard-trade';
 
 export const dashboardRefresh = {
   retry: false,
@@ -148,7 +151,8 @@ export function OwnerCharts({
     const amount = Math.abs(n) / 100;
     return (
       (n < 0 ? '−' : '') +
-      (prefix ? prefix + ' ' : '') +
+      // A no-break space keeps the currency with its amount when a narrow cell wraps.
+      (prefix ? prefix + '\u00a0' : '') +
       (compact && amount >= 1000
         ? new Intl.NumberFormat('en-GB', { notation: 'compact', maximumFractionDigits: 1 })
             .format(amount)
@@ -203,7 +207,8 @@ export function OwnerCharts({
     year: 'numeric',
     timeZone: 'UTC',
   }).format(new Date(today + 'T12:00:00Z'));
-  const m = currentPosition ? (command.data?.metrics ?? {}) : {};
+  // Stock, reorder and money owed are positions, not period totals: they always show today.
+  const m = command.data?.metrics ?? {};
   const safetyKeys = (['safety', 'coverage', 'exceptions'] as const).filter(visible);
   const registryOrder = layout.widgets.every((w, i) => w.key === PHARMACY_WIDGET_REGISTRY[i]?.key);
   const slot = (key: PharmacyWidgetKey, rank: number, span: string, content: ReactNode) => {
@@ -231,19 +236,18 @@ export function OwnerCharts({
     };
   };
   const ready = (label: string, children: ReactNode) =>
-    !currentPosition ? (
-      <SectionCard className={styles.panel}>
-        <h2>{label}</h2>
-        <p>Unavailable for this period. Historical position snapshots are not recorded.</p>
-      </SectionCard>
-    ) : command.data ? (
+    command.data ? (
       <div className="flex h-full flex-col">
-        <p className="mb-2 text-sm text-text-muted">Current position · {today}</p>
+        {!currentPosition && (
+          <p className="mb-2 text-sm text-text-muted">As of today · not part of the period</p>
+        )}
         {children}
       </div>
     ) : (
       <Pending query={command} label={label} />
     );
+  const sources = trade.data?.sources ?? null;
+  const periodText = formatDashboardPeriod(period);
   const cards = [
     financial &&
       slot(
@@ -254,14 +258,16 @@ export function OwnerCharts({
           <TradeTiles
             points={days.data}
             total={trade.data?.total}
-            periodLabel="Selected period"
+            periodLabel={periodText}
+            todayOnly={period.from === today && period.to === today}
+            unavailable={sources?.imported ? 'Not in Abuzar history' : undefined}
             unit={trade.data?.chartUnit}
             money={money}
             branches={selected ? [selected] : branches}
             href={href}
           />
         ) : days.error ? (
-          <Pending query={days} label="Today’s trading figures" />
+          <Pending query={days} label="Sales figures" />
         ) : (
           <TradeTilesLoading />
         )
@@ -306,13 +312,13 @@ export function OwnerCharts({
                 khataAgingMinor: currentPosition ? (position?.khataAgingMinor ?? null) : null,
               };
             })}
-            periodLabel="Selected period"
+            periodLabel={period.from === today && period.to === today ? 'Today' : periodText}
             selected={branchId}
             pick={pick}
             money={money}
           />
         ) : (
-          <Pending query={compared} label="Branches in selected period" />
+          <Pending query={compared} label="Branches" />
         )
       ),
     financial &&
@@ -384,18 +390,17 @@ export function OwnerCharts({
         actions={
           <>
             {branches.length > 1 && (
-              <div className={styles.segment} role="group" aria-label="Dashboard branch">
-                {[{ id: '', name: 'All branches' }, ...branches].map((b) => (
-                  <Button
-                    key={b.id}
-                    variant="ghost"
-                    onClick={() => pick(b.id)}
-                    aria-pressed={branchId === b.id}
-                  >
-                    {b.name}
-                  </Button>
-                ))}
-              </div>
+              <FilterChips
+                variant="segmented"
+                role="group"
+                aria-label="Dashboard branch"
+                value={branchId}
+                onChange={pick}
+                items={[{ id: '', name: 'All branches' }, ...branches].map((b) => ({
+                  value: b.id,
+                  label: b.name,
+                }))}
+              />
             )}
             {waiting > 0 && (
               <Link
@@ -424,25 +429,22 @@ export function OwnerCharts({
           </>
         }
       />
-      <DashboardSalesFilter
-        key={JSON.stringify(trade.data?.period ?? periodControl.period)}
-        control={periodControl}
-        resolved={financial ? trade.data?.period : undefined}
-        disabled={!financial}
-      />
-      {financial && trade.data?.lastImportedDay && (
-        <p className="text-sm text-text-muted">
-          Includes sales imported from Abuzar up to {trade.data.lastImportedDay}
-        </p>
+      {financial && (
+        <div className="flex flex-col gap-2">
+          <DashboardSalesFilter
+            key={JSON.stringify(trade.data?.period ?? periodControl.period)}
+            control={periodControl}
+            resolved={trade.data?.period}
+          />
+          {period.view === 'all-time' && trade.data && (
+            <p className="text-sm text-text-muted">
+              {trade.data.lastImportedDay
+                ? `Includes sales imported from Abuzar up to ${formatDashboardDay(trade.data.lastImportedDay)}.`
+                : 'No Abuzar history is set up for this choice, so this shows DevFathom sales only.'}
+            </p>
+          )}
+        </div>
       )}
-      {financial &&
-        periodControl.input.view === 'all-time' &&
-        trade.data &&
-        !trade.data.lastImportedDay && (
-          <p className="text-sm text-text-muted">
-            No imported sales configured in this scope. Showing native sales.
-          </p>
-        )}
       {editor}
       {!financial && (
         <p role="status" className={styles.restricted}>
@@ -453,6 +455,76 @@ export function OwnerCharts({
       <div className={styles.grid} aria-label="Business dashboard" role="region">
         {cards.map((card) => card.node)}
       </div>
+      {financial && sources?.imported && <SalesSources sources={sources} money={money} />}
     </div>
+  );
+}
+
+/** All-time only: the two halves of the total, either side of the Abuzar cut-over. */
+function SalesSources({ sources, money }: { sources: DashboardTradeSources; money: Money }) {
+  const rows = [
+    sources.imported && {
+      key: 'imported',
+      name: 'Imported from Abuzar',
+      ...sources.imported,
+    },
+    sources.devFathom && {
+      key: 'devfathom',
+      name: 'Recorded in DevFathom',
+      ...sources.devFathom,
+    },
+  ].filter((row) => Boolean(row)) as {
+    key: string;
+    name: string;
+    from: string;
+    to: string;
+    salesMinor: number;
+    refundsMinor: number;
+  }[];
+  return (
+    <SectionCard
+      role="region"
+      className={styles.panel + ' mt-4'}
+      aria-labelledby="sales-sources-heading"
+    >
+      <h2 id="sales-sources-heading">Where these sales come from</h2>
+      <p>
+        Abuzar history covers every day up to its last imported day; DevFathom takes over the next
+        day, so no day is counted twice.
+      </p>
+      <div className="mt-3 overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-border-subtle text-left font-mono text-[11px] tracking-wide text-text-muted uppercase">
+              <th scope="col" className="py-2 pr-3 font-medium">
+                Source and days
+              </th>
+              <th scope="col" className="py-2 pr-3 text-right font-medium">
+                Sales
+              </th>
+              <th scope="col" className="py-2 text-right font-medium">
+                Refunds
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.key} className="border-b border-border-subtle last:border-0">
+                <th scope="row" className="py-2 pr-3 text-left align-top font-normal">
+                  <span className="block font-medium text-text-strong">{row.name}</span>
+                  <span className="block text-text-muted">{formatDashboardPeriod(row)}</span>
+                </th>
+                <td className="py-2 pr-3 text-right align-top whitespace-nowrap tabular-nums">
+                  {money(row.salesMinor)}
+                </td>
+                <td className="py-2 text-right align-top whitespace-nowrap tabular-nums">
+                  {money(row.refundsMinor)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </SectionCard>
   );
 }

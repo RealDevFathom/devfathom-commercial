@@ -9,19 +9,21 @@ import { Button } from '@/components/ui/button';
 import {
   dashboardPeriodInput,
   dashboardPresets,
+  formatDashboardPeriod,
   resolveDashboardPeriod,
   type DashboardPeriodInput,
+  type ResolvedDashboardPeriod,
 } from '@/lib/pharmacy/dashboard-period';
 
-type Period = ReturnType<typeof resolveDashboardPeriod>;
+const keys = ['view', 'preset', 'from', 'to'] as const;
+
+/** Reads `?view=&preset=&from=&to=`; a malformed link falls back to Live, today. */
 export function useDashboardSalesPeriod(today: string) {
   const router = useRouter(),
     path = usePathname(),
     search = useSearchParams();
   const raw = Object.fromEntries(
-    ['view', 'preset', 'from', 'to'].flatMap((key) =>
-      search.get(key) ? [[key, search.get(key)!]] : []
-    )
+    keys.flatMap((key) => (search.get(key) ? [[key, search.get(key)!]] : []))
   );
   const parsed = dashboardPeriodInput.safeParse(raw);
   const input: DashboardPeriodInput = parsed.success
@@ -37,80 +39,78 @@ export function useDashboardSalesPeriod(today: string) {
     if (replace) router.replace(url, { scroll: false });
     else router.push(url, { scroll: false });
   };
-  const period = resolveDashboardPeriod(
-    input.preset === 'custom' && !input.from ? { view: input.view } : input,
-    today,
-    today
-  );
+  const period = resolveDashboardPeriod(input, today, today);
   return { input, period, navigate, invalid: !parsed.success, search };
 }
 
+/**
+ * One toolbar for both views: the Live | All-time sales switch, then the period. Each view
+ * opens on its own default period (Live: today; All-time: everything) and every preset is
+ * available in both.
+ */
 export function DashboardSalesFilter({
   control,
   resolved,
-  disabled,
 }: {
   control: ReturnType<typeof useDashboardSalesPeriod>;
-  resolved?: Period;
-  disabled?: boolean;
+  /** The server's period, once branch clocks and the first sale day are known. */
+  resolved?: ResolvedDashboardPeriod;
 }) {
   const { input, period, navigate, search } = control;
   const active = resolved ?? period;
-  const [custom, setCustom] = useState(false);
+  const view = input.view ?? 'live';
+  const [custom, setCustom] = useState(active.preset === 'custom');
   const [from, setFrom] = useState(active.from),
     [to, setTo] = useState(active.to);
   const canonical = resolved && new URLSearchParams(resolved).toString();
   useEffect(() => {
     if (!resolved) return;
-    if (
-      ['view', 'preset', 'from', 'to'].some(
-        (key) => search.get(key) !== resolved[key as keyof Period]
-      )
-    )
-      navigate(resolved, true);
-    // Canonicalize only after the server has resolved branch clocks and lifetime bounds.
+    // Write the server's dates beside the preset so the link reads plainly; replace, not
+    // push, so Back still leaves the dashboard in one step.
+    if (keys.some((key) => search.get(key) !== resolved[key])) navigate(resolved, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canonical]);
+  const rangeValid = Boolean(from && to && from <= to);
   return (
-    <fieldset disabled={disabled} className="min-w-0 space-y-3" aria-label="Sales period">
+    <section aria-label="Sales period" className="flex min-w-0 flex-col gap-3">
       <div className="flex flex-wrap items-end gap-3">
         <FilterChips
+          variant="segmented"
           role="group"
           aria-label="Sales view"
-          className="min-h-11 [&_button]:min-h-11"
-          value={input.view ?? 'live'}
+          value={view}
           items={[
-            { value: 'live', label: 'Live sales' },
+            { value: 'live', label: 'Live' },
             { value: 'all-time', label: 'All-time sales' },
           ]}
-          onChange={(view) => {
+          onChange={(next) => {
+            if (next === view) return;
             setCustom(false);
             navigate({
-              view,
-              preset: view === 'live' ? 'today' : 'all',
+              view: next,
+              preset: next === 'live' ? 'today' : 'all',
               from: undefined,
               to: undefined,
             });
           }}
         />
-        <label className="grid gap-1 text-sm">
+        <label className="grid min-w-44 gap-1 text-xs font-medium text-text-muted">
           Period
           <SelectField
             value={custom ? 'custom' : active.preset}
-            disabled={disabled}
-            className="min-h-11"
             onChange={(event) => {
               const preset = event.target.value;
-              setCustom(preset === 'custom');
               if (preset === 'custom') {
+                setCustom(true);
                 setFrom(active.from);
                 setTo(active.to);
                 return;
               }
+              setCustom(false);
               navigate({ preset, from: undefined, to: undefined });
             }}
           >
-            {input.view === 'all-time' && <option value="all">All time</option>}
+            {view === 'all-time' && <option value="all">All time</option>}
             {dashboardPresets.map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
@@ -118,56 +118,52 @@ export function DashboardSalesFilter({
             ))}
           </SelectField>
         </label>
-      </div>
-      <div className="flex flex-wrap items-end gap-3">
-        {(custom || active.preset === 'custom') && (
+        {custom && (
           <form
             className="flex flex-wrap items-end gap-3"
+            aria-label="Custom range"
             onSubmit={(event) => {
               event.preventDefault();
-              if (
-                dashboardPeriodInput.safeParse({ view: input.view, preset: 'custom', from, to })
-                  .success
-              )
-                navigate({ preset: 'custom', from, to });
+              if (rangeValid) navigate({ preset: 'custom', from, to });
             }}
           >
-            <label className="grid gap-1 text-sm">
+            <label className="grid gap-1 text-xs font-medium text-text-muted">
               From
               <Input
                 className="min-h-11"
                 type="date"
                 required
                 value={from}
-                max={to}
+                max={to || undefined}
                 onChange={(event) => setFrom(event.target.value)}
               />
             </label>
-            <label className="grid gap-1 text-sm">
+            <label className="grid gap-1 text-xs font-medium text-text-muted">
               To
               <Input
                 className="min-h-11"
                 type="date"
                 required
                 value={to}
-                min={from}
+                min={from || undefined}
                 onChange={(event) => setTo(event.target.value)}
               />
             </label>
-            <Button type="submit" disabled={disabled || !from || !to || from > to}>
-              Apply range
+            <Button type="submit" className="min-h-11" disabled={!rangeValid}>
+              Show range
             </Button>
           </form>
         )}
-        <p className="pb-2 text-sm text-text-muted">
-          {active.from} – {active.to} · branch business dates
-        </p>
       </div>
+      <p className="text-sm text-text-muted">
+        <span className="font-medium text-text-body">{formatDashboardPeriod(active)}</span> · each
+        day ends at the branch&apos;s day-end time
+      </p>
       {control.invalid && (
         <p role="status" className="text-sm text-text-muted">
-          Invalid sales link. Showing Live sales for today.
+          That dashboard link wasn&apos;t valid, so it shows Live for today.
         </p>
       )}
-    </fieldset>
+    </section>
   );
 }

@@ -1,17 +1,22 @@
 # Pharmacy dashboard sales periods
 
-`/dashboard` opens Live sales for today's branch business date. `view=live|all-time`,
-`from=YYYY-MM-DD`, `to=YYYY-MM-DD`, and `preset` preserve the selection across refresh,
-back navigation and shared links. Dates are inclusive business dates, using each branch's
-existing day-end history for journal windows. An explicit range stays fixed when reopened.
-Weeks start Monday. All-time sales defaults to the earliest available native or imported day.
+`/dashboard` opens **Live** for today's branch business day. One segmented control switches
+between **Live** (DevFathom sales only) and **All-time sales** (imported Abuzar history plus
+DevFathom sales). A period picker sits next to it with the same choices in both views: Today,
+Yesterday, This week, This month, Last month, This year and Custom range; All-time sales adds
+All time, which is its default. Weeks start Monday. Business days follow each branch's day-end.
 
-The dashboard reader is separate from the interactive 90-day reports reader. Tiles and branch
-sales comparisons total the selected period. Charts group periods exceeding 93 days by month,
-and exceeding 1,095 days by year. Links into operational reports open their normal bounded
-view; lifetime dates are never forwarded to those routes. Stock, balances, coverage and open
-work are current positions, labelled with the current date. Past periods show unavailable
-instead of an invented closing position. Imported margin and cash variance remain null.
+The URL holds `view`, `preset`, `from` and `to`, so refresh, Back and shared links keep the
+choice. Only a custom range is pinned to its dates; every other preset moves with the calendar
+("This month" opened next month means next month), and `from`/`to` are rewritten to match.
+
+Both views use one layout: the same tiles in the same order and the same branch picker. Every
+tile and total covers the chosen period. A period shorter than a week charts the 14 days ending
+with it for context, without changing any total. Charts group periods over 93 days by month and
+over 1,095 days by year. Stock, reorder and money-owed cards are positions, not period totals:
+they always show today and say so when the period does not include today. All-time sales adds a
+"Where these sales come from" section that splits the total into imported and DevFathom parts.
+Money tiles, the period controls and the sales request exist only for `reports:financial`.
 
 ## Optional private import
 

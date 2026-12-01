@@ -39,17 +39,35 @@ export const dashboardPresets = [
   ['custom', 'Custom range'],
 ] as const;
 
-export function resolveDashboardPeriod(input: DashboardPeriodInput, today: string, first: string) {
+export type DashboardPeriodPreset = NonNullable<z.output<typeof dashboardPeriodInput>['preset']>;
+export type ResolvedDashboardPeriod = {
+  view: 'live' | 'all-time';
+  preset: DashboardPeriodPreset;
+  from: string;
+  to: string;
+};
+
+export function resolveDashboardPeriod(
+  input: DashboardPeriodInput,
+  today: string,
+  first: string
+): ResolvedDashboardPeriod {
   const parsed = dashboardPeriodInput.parse(input);
   const preset =
     parsed.preset ?? (parsed.from ? 'custom' : parsed.view === 'all-time' ? 'all' : 'today');
   if (preset === 'all' && parsed.view !== 'all-time')
     throw new Error('All time requires All-time sales.');
-  if (parsed.from && parsed.to)
+  // Only a custom range is pinned to its dates. Every other preset moves with the calendar, so
+  // a shared or refreshed "Today" link opened tomorrow means tomorrow; from/to in the URL are
+  // then written for readability and recomputed here.
+  if (preset === 'custom') {
+    if (!parsed.from || !parsed.to) throw new Error('Choose both dates for a custom range.');
     return { view: parsed.view, preset, from: parsed.from, to: parsed.to };
+  }
   let from = today,
     to = today;
   if (preset === 'yesterday') from = to = shiftPharmacyDay(today, -1);
+  // Weeks start on Monday.
   if (preset === 'week')
     from = shiftPharmacyDay(today, -(new Date(today + 'T12:00:00Z').getUTCDay() + 6) % 7);
   if (preset === 'month') from = today.slice(0, 7) + '-01';
@@ -59,6 +77,22 @@ export function resolveDashboardPeriod(input: DashboardPeriodInput, today: strin
   }
   if (preset === 'year') from = today.slice(0, 4) + '-01-01';
   if (preset === 'all') from = first < today ? first : today;
-  if (preset === 'custom') throw new Error('Choose both dates for a custom range.');
   return { view: parsed.view, preset, from, to };
+}
+
+const day = (value: string, withYear: boolean) =>
+  new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    ...(withYear ? { year: 'numeric' as const } : {}),
+    timeZone: 'UTC',
+  }).format(new Date(value + 'T12:00:00Z'));
+
+/** "1 Dec 2026" for one day, "1 Nov – 30 Nov 2026" or "1 Dec 2025 – 3 Jan 2026" for a range. */
+export function formatDashboardDay(value: string) {
+  return day(value, true);
+}
+export function formatDashboardPeriod({ from, to }: { from: string; to: string }) {
+  if (from === to) return day(from, true);
+  return `${day(from, from.slice(0, 4) !== to.slice(0, 4))} – ${day(to, true)}`;
 }

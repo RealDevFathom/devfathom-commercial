@@ -54,11 +54,18 @@ export function TradeTiles({
   href,
   total,
   periodLabel,
+  unavailable,
+  todayOnly = false,
   unit = 'day',
 }: {
+  /** The period is today alone, so tiles keep their "today" labels. */
+  todayOnly?: boolean;
   unit?: 'day' | 'month' | 'year';
   total?: DailyTradePoint;
+  /** The period in words; when set, tiles total that period instead of today. */
   periodLabel?: string;
+  /** Why margin or cash over/short has no figure, in words a shop owner uses. */
+  unavailable?: string;
   points: DailyTradePoint[];
   money: Money;
   branches: Branch[];
@@ -69,14 +76,11 @@ export function TradeTiles({
   const short = last?.shortBranches ?? [],
     over = last?.overBranches ?? [];
   const affected = [...short, ...over];
-  const cashText =
-    last?.cashVarianceMinor == null
-      ? 'Unavailable · no complete close data'
-      : affected.length
-        ? `${short.length && over.length ? 'Out' : short.length ? 'Short' : 'Over'} at ${affected.length === 1 ? (branches.find((b) => b.id === affected[0])?.name ?? 'one branch') : affected.length + ' branches'}`
-        : last.closedBranches < branches.length
-          ? `Balanced at ${last.closedBranches} of ${branches.length} branches closed`
-          : 'Balanced at the last day close';
+  const cashText = affected.length
+    ? `${short.length && over.length ? 'Out' : short.length ? 'Short' : 'Over'} at ${affected.length === 1 ? (branches.find((b) => b.id === affected[0])?.name ?? 'one branch') : affected.length + ' branches'}`
+    : points.length === 1 && last && last.closedBranches < branches.length
+      ? `Balanced at ${last.closedBranches} of ${branches.length} branches closed`
+      : 'Balanced at every till close';
   const strips = points.slice(-14);
   return (
     <div className={styles.tiles}>
@@ -85,26 +89,25 @@ export function TradeTiles({
         const value = last?.[key] ?? null;
         const detail =
           value == null
-            ? 'Unavailable for selected period'
-            : periodLabel
-              ? key === 'marginMinor' || key === 'refundsMinor'
-                ? percentage(value, last?.salesMinor) + ' of sales'
-                : periodLabel
-              : key === 'salesMinor'
-                ? yesterday
+            ? key === 'cashVarianceMinor'
+              ? (unavailable ?? 'No till closed yet')
+              : (unavailable ?? 'No sales yet')
+            : key === 'salesMinor'
+              ? (periodLabel ??
+                (yesterday
                   ? money(yesterday.salesMinor) + ' all day yesterday'
-                  : 'First day of trading'
-                : key === 'cashVarianceMinor'
-                  ? cashText
-                  : last?.salesMinor
-                    ? percentage(value, last.salesMinor) + ' of sales'
-                    : 'No sales yet';
+                  : 'First day of trading'))
+              : key === 'cashVarianceMinor'
+                ? cashText
+                : last?.salesMinor
+                  ? percentage(value, last.salesMinor) + ' of sales'
+                  : 'No sales yet';
         return (
           <Link key={key} href={href(key)} className={styles.tileLink}>
             <SectionCard className={styles.tile}>
               <div>
                 <div className={styles.muted}>
-                  {periodLabel ? label.replace(' today', '') : label}
+                  {periodLabel && !todayOnly ? label.replace(' today', '') : label}
                 </div>
                 <strong className={styles.big}>{money(value)}</strong>
                 <small
@@ -366,9 +369,9 @@ export function DailyChart({
           </span>
           {difference != null && (
             <span>
-              {todaySelected
-                ? `${Math.round(100 + difference)}% of a normal day so far`
-                : `${Math.abs(difference).toFixed(1)}% ${difference < 0 ? 'below' : 'above'} a normal day`}
+              {selected.date === currentBucket
+                ? `${Math.round(100 + difference)}% of a typical ${unit} so far`
+                : `${Math.abs(difference).toFixed(1)}% ${difference < 0 ? 'below' : 'above'} a typical ${unit}`}
             </span>
           )}
         </div>
