@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
-import { lockCustomerConsent, writePatientConsent } from './consent-writer';
+import { hasEffectiveConsent, lockCustomerConsent, writePatientConsent } from './consent-writer';
 
 it('locks patient before customer and never locks another tenant implicitly', async () => {
   const query = vi.fn().mockResolvedValue([{ id: 'p', patientId: 'p' }]);
@@ -88,3 +88,36 @@ it('records self-service provenance without inventing a staff member', async () 
     data: expect.objectContaining({ source: 'QR', staffId: null }),
   });
 });
+it.each([
+  ['no decisions', [], false],
+  ['one current grant', [{ granted: true, revokedAt: null, recordedAt: new Date(2) }], true],
+  [
+    'a refusal on another channel at the same instant (refusal wins ties)',
+    [
+      { granted: true, revokedAt: null, recordedAt: new Date(2) },
+      { granted: false, revokedAt: new Date(2), recordedAt: new Date(2) },
+    ],
+    false,
+  ],
+  [
+    'an older refusal on another channel',
+    [
+      { granted: false, revokedAt: new Date(1), recordedAt: new Date(1) },
+      { granted: true, revokedAt: null, recordedAt: new Date(2) },
+    ],
+    true,
+  ],
+])(
+  'reads channel-agnostic consent from each channel’s newest decision: %s',
+  async (_name, rows, expected) => {
+    const findMany = vi.fn().mockResolvedValue(rows);
+    const db = { patientConsent: { findMany } } as unknown as ScopedDb;
+    await expect(hasEffectiveConsent(db, 'org-a', 'p', 'LOYALTY')).resolves.toBe(expected);
+    expect(findMany).toHaveBeenCalledWith({
+      where: { organizationId: 'org-a', patientId: 'p', purpose: 'LOYALTY' },
+      orderBy: [{ channel: 'asc' }, { version: 'desc' }, { id: 'asc' }],
+      distinct: ['channel'],
+      select: { granted: true, revokedAt: true, recordedAt: true },
+    });
+  }
+);

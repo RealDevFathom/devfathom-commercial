@@ -8,6 +8,7 @@ import {
   PREPAID_PIN_REFUSED,
 } from '@/lib/pharmacy/prepaid-tiers';
 import { ControlledRestorationDenied } from '@/lib/pharmacy/controlled-restoration-authorization';
+import { hasEffectiveConsent } from '@/lib/pharmacy/consent-writer';
 import { pharmacyPromotionInput, promotionCreatorMayManage } from '@/lib/pharmacy/promotions';
 import { counterLabel } from '@/lib/pharmacy/counter-label';
 import { HostedReceiptError } from '@/lib/pharmacy/hosted-receipt';
@@ -3694,15 +3695,14 @@ export const pharmacySalesRouter = router({
               policy,
             });
             if (emergencyRefusal) return { blocked: emergencyRefusal };
-            const consent = await db.patientConsent.findFirst({
-              where: {
-                organizationId: scope.organizationId,
-                patientId: authorization.patientId,
-                purpose: 'DISPENSING',
-              },
-              orderBy: { version: 'desc' },
-            });
-            if (!consent?.granted || consent.revokedAt) {
+            if (
+              !(await hasEffectiveConsent(
+                db,
+                scope.organizationId,
+                authorization.patientId,
+                'DISPENSING'
+              ))
+            ) {
               return { blocked: 'Patient dispensing consent is required.' };
             }
             const patientAddress = await resolveAddress();
@@ -3788,15 +3788,14 @@ export const pharmacySalesRouter = router({
             rx.fills.length > rx.prescription.authorizedRepeats
           )
             return { blocked: 'Prescription quantity or repeat allowance is exhausted.' };
-          const consent = await db.patientConsent.findFirst({
-            where: {
-              organizationId: scope.organizationId,
-              patientId: authorization.patientId,
-              purpose: 'DISPENSING',
-            },
-            orderBy: { version: 'desc' },
-          });
-          if (!consent?.granted || consent.revokedAt)
+          if (
+            !(await hasEffectiveConsent(
+              db,
+              scope.organizationId,
+              authorization.patientId,
+              'DISPENSING'
+            ))
+          )
             return { blocked: 'Patient dispensing consent is required.' };
           const patientAddress = await resolveAddress();
           if (!patientAddress) return addressRequired;

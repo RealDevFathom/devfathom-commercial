@@ -80,3 +80,31 @@ export async function writePatientConsent(
     },
   });
 }
+
+/**
+ * Channel-agnostic consent for one purpose. Versions are numbered per
+ * (purpose, channel), so they are never compared across channels: each
+ * channel's newest version is its current decision, and a refusal on any
+ * channel at or after the newest grant wins.
+ */
+export async function hasEffectiveConsent(
+  db: ScopedDb,
+  organizationId: string,
+  patientId: string,
+  purpose: PatientConsentPurpose
+): Promise<boolean> {
+  const current = await db.patientConsent.findMany({
+    where: { organizationId, patientId, purpose },
+    orderBy: [{ channel: 'asc' }, { version: 'desc' }, { id: 'asc' }],
+    distinct: ['channel'],
+    select: { granted: true, revokedAt: true, recordedAt: true },
+  });
+  let grantedAt = -Infinity;
+  let refusedAt = -Infinity;
+  for (const decision of current) {
+    if (decision.granted && !decision.revokedAt)
+      grantedAt = Math.max(grantedAt, +decision.recordedAt);
+    else refusedAt = Math.max(refusedAt, +(decision.revokedAt ?? decision.recordedAt));
+  }
+  return grantedAt > refusedAt;
+}
