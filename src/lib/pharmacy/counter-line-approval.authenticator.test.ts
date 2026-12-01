@@ -229,6 +229,25 @@ describe('DEV-879 counter approvals with an authenticator code', () => {
 describe('DEV-879 manager or owner refunds with an authenticator code', () => {
   const input = { organizationId: 'org', actorId: 'manager', action: 'pharmacySales.refundTender' };
 
+  it('shares twenty delegated attempts per administrator while preserving that administrator’s own approvals', async () => {
+    fixture({ required: false });
+    const request = {
+      organizationId: 'named-approval-budget',
+      actorId: 'admin-B',
+      administratorApproval: true as const,
+    };
+    // Each requester stays below their personal threshold.
+    for (let i = 0; i < 19; i++) {
+      await expect(
+        authenticateRefundPin({ ...request, requestedById: 'employee-' + (i % 5), pin: '0000' })
+      ).resolves.toHaveProperty('blocked');
+    }
+    const approve = (requestedById: string) =>
+      authenticateRefundPin({ ...request, requestedById, pin: '1234' });
+    await expect(approve('employee-six')).resolves.toEqual({ verified: true });
+    await expect(approve('employee-seven')).resolves.toHaveProperty('blocked');
+    await expect(approve('admin-B')).resolves.toEqual({ verified: true });
+  });
   it('charges rejected payment codes to the requester and leaves the named administrator able to approve', async () => {
     const db = fixture({ enrolled: ['administrator-B'] });
     const request = {

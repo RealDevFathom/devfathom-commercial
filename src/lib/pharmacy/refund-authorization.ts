@@ -99,6 +99,19 @@ export async function verifyRefundPin(
     ? await rateLimit(budgetKey, MAX_FAILED_ATTEMPTS, LOCKOUT_DURATION_MS)
     : null;
   if (budget && !budget.ok) return { blocked: REFUND_PIN_BLOCKED };
+  if (input.administratorApproval && requester !== actorId) {
+    const approverBudget = await rateLimit(
+      'supplier-payment-delegated-approver:' + JSON.stringify([organizationId, actorId]),
+      20,
+      15 * 60_000
+    );
+    if (!approverBudget.ok) {
+      // No credential was checked, so this refusal is not a personal failed attempt.
+      if (budget?.windowStartedAt)
+        await refundRateLimit(budgetKey, LOCKOUT_DURATION_MS, budget.windowStartedAt);
+      return { blocked: REFUND_PIN_BLOCKED };
+    }
+  }
   // Serialize strikes for simultaneous attempts on the same credential.
   await db.$queryRaw`SELECT c.id FROM restaurant_operator_credentials c JOIN restaurant_staff_profiles s ON s.id=c."staffProfileId" AND s."organizationId"=c."organizationId" WHERE c."organizationId"=${organizationId} AND s."userId"=${actorId} AND c.type='PIN' AND c."revokedAt" IS NULL AND c."deviceId" IS NULL ORDER BY c.id FOR UPDATE OF c`;
   const credential = await db.restaurantOperatorCredential.findFirst({
