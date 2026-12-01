@@ -1293,6 +1293,45 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
       expect((await ap.pay(above)).id).toBe(approved.id);
     });
 
+    it.each([false, true])(
+      'keeps the daily total when the payee acquires a new supplier ID (previously linked: %s)',
+      async (previouslyLinked) => {
+        await set(100);
+        const name = id('directory-transition-' + previouslyLinked);
+        const draft = (reference: string) =>
+          api(financeEmployee).post({
+            branchId,
+            kind: 'SUPPLIER_PAYMENT',
+            counterpartyName: name,
+            amountMinor: 60,
+            occurredAt: new Date(),
+            reference: id(reference),
+            idempotencyKey: id(reference),
+          });
+        const supplier = () =>
+          inTenant((db) => db.pharmacySupplier.create({ data: { organizationId, name } }));
+        const firstSupplier = previouslyLinked ? await supplier() : null;
+        const first = await draft('directory-first-' + previouslyLinked);
+        expect(first.outflowSupplierId).toBe(firstSupplier?.id ?? null);
+        expect((await pay(first.id)).status).toBe('POSTED');
+        // A second supplier can take the old trading name after a directory rename.
+        if (firstSupplier)
+          await inTenant((db) =>
+            db.pharmacySupplier.update({
+              where: { id: firstSupplier.id },
+              data: { name: name + ' Distribution' },
+            })
+          );
+        const newSupplier = await supplier();
+        const next = await draft('directory-second-' + previouslyLinked);
+        expect(next.outflowSupplierId).toBe(newSupplier.id);
+        expect(next.outflowSupplierId).not.toBe(first.outflowSupplierId);
+        await expect(pay(next.id)).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Enter the approving administrator’s PIN or authenticator code.',
+        });
+      }
+    );
     it('serializes concurrent postings for one supplier across admitted branches and directory name changes', async () => {
       await set(100);
       const supplier = await inTenant((db) =>

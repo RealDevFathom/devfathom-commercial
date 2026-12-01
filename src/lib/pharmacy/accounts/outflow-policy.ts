@@ -114,11 +114,8 @@ export async function outflowPolicy(db: ScopedDb, scope: BookkeepingScope, payme
       ),
       ' OR '
     )})
-    AND ${
-      payment.outflowSupplierId !== null
-        ? Prisma.sql`"outflowSupplierId"=${payment.outflowSupplierId}`
-        : Prisma.sql`"outflowSupplierId" IS NULL AND ${normalized(Prisma.sql`"counterpartyName"`)} = ${normalized(Prisma.sql`${payment.counterpartyName}::text`)}`
-    }`;
+    AND ("outflowSupplierId"=${payment.outflowSupplierId}
+      OR ${normalized(Prisma.sql`"counterpartyName"`)} = ${normalized(Prisma.sql`${payment.counterpartyName}::text`)})`;
   return {
     ...business,
     withinAllowance,
