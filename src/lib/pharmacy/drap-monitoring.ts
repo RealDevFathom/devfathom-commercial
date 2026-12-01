@@ -8,10 +8,10 @@ import { PharmacyInventoryError } from './inventory';
 import {
   lockRecallAuthority,
   lockRecallBatches,
+  quarantinePart,
   releaseRecallBatches,
 } from './inventory-operations';
 import { lockConfirmingDrapRecall, lockClosingDrapRecall } from './drap-recall-lock';
-import { holdDrapRecallUnits } from './drap-recall-stock';
 import { confirmPriceChanges } from './pricing';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
 
@@ -434,19 +434,33 @@ export async function confirmDrapRecall(
     )
   );
   for (const balance of balances) {
-    await holdDrapRecallUnits(
+    const moved = await quarantinePart(
       db,
       { ...scope, branchId: balance.branchId },
       {
-        ingestId: ingest.id,
-        recallNoticeId: recall.id,
-        reference: ingest.sourceReference,
-        reason,
         inventoryLotId: balance.inventoryLotId,
         stockLocationId: balance.stockLocationId,
         units: balance.onHandUnits,
+        reason: `DRAP recall ${ingest.sourceReference}: ${reason}`,
+        idempotencyKeyPrefix: `drap:${ingest.id}:${balance.inventoryLotId}:${balance.stockLocationId}`,
+        cause: 'RECALL',
+        // DEV-1052: unchanged. The recall action below owns these units.
+        hold: 'RECALL',
       }
     );
+    await db.pharmacyRecallQuarantineAction.create({
+      data: {
+        organizationId: scope.organizationId,
+        ingestId: ingest.id,
+        recallNoticeId: recall.id,
+        branchId: balance.branchId,
+        inventoryLotId: balance.inventoryLotId,
+        stockLocationId: balance.stockLocationId,
+        quantityUnits: balance.onHandUnits,
+        removedMovementId: moved.removed.id,
+        heldMovementId: moved.held.id,
+      },
+    });
   }
   // DEV-957: every counter quota left on the recalled batches goes too, so no counter
   // keeps selling them offline (the quarantine above released the ones it emptied).

@@ -19,7 +19,7 @@
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
-import { openReceiptRecall, holdDrapRecallUnits } from './drap-recall-stock';
+import { openReceiptRecall, holdReceivedDrapUnits } from './drap-recall-stock';
 import { lockReceiptRecallScope } from './drap-recall-lock';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
 import { counterSetAsidesInForce } from './offline-cash-selling';
@@ -451,15 +451,7 @@ export async function receiveLot(db: ScopedDb, scope: LedgerScope, input: Receiv
     });
 
   if (ingest && recall && movement) {
-    await holdDrapRecallUnits(db, scope, {
-      ingestId: ingest.id,
-      recallNoticeId: recall.id,
-      reference: recall.reference,
-      reason: recall.reason,
-      inventoryLotId: lot.id,
-      stockLocationId: input.stockLocationId,
-      units: input.quantityUnits,
-    });
+    await holdReceivedDrapUnits(db, scope, ingest.id, recall, movement);
   }
   return {
     lot,
