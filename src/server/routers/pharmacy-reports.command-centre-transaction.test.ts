@@ -115,11 +115,23 @@ describe('command-centre transaction-local Khata context', () => {
     });
   });
   it('returns a plain message when the dashboard ledger read fails', async () => {
-    mocks.read.mockRejectedValueOnce(new Error('Synthetic database diagnostic'));
-    await expect(caller().commandCentre({ ...input, dashboard: true })).rejects.toMatchObject({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Dashboard figures could not be loaded.',
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const original = Object.assign(new TypeError('Synthetic private query detail'), {
+      code: 'P2010',
     });
+    mocks.read.mockRejectedValueOnce(original);
+    try {
+      await expect(caller().commandCentre({ ...input, dashboard: true })).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Dashboard figures could not be loaded.',
+      });
+      expect(log).toHaveBeenCalledWith('[pharmacyReports.commandCentre] dashboard read failed', {
+        error: 'TypeError',
+        code: 'P2010',
+      });
+    } finally {
+      log.mockRestore();
+    }
   });
   it('preserves financial masking after the transaction read', async () => {
     mocks.can.mockResolvedValueOnce(true).mockResolvedValueOnce(false);

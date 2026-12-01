@@ -1371,6 +1371,13 @@ export const pharmacyReportsRouter = router({
         };
       } catch (error) {
         if (input.dashboard) {
+          // Driver messages and metadata may contain SQL arguments. Log only the error type and code.
+          const code = error instanceof Error && 'code' in error ? error.code : undefined;
+          console.error('[pharmacyReports.commandCentre] dashboard read failed', {
+            error: error instanceof Error ? error.constructor.name : 'UnknownError',
+            code:
+              typeof code === 'string' && /^(?:P\d{4}|[0-9A-Z]{5})$/.test(code) ? code : undefined,
+          });
           throw new TRPCError({
             code: 'INTERNAL_SERVER_ERROR',
             message: 'Dashboard figures could not be loaded.',
