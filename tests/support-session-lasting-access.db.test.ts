@@ -573,6 +573,11 @@ describeIfDatabase('DEV-1053 a support session cannot create lasting access (Pos
     await expect(
       schedule({ ...cutover, id: replacement.id, replacementId: old.id })
     ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    // An operator can paste the displayed bearer where the form expects a record ID.
+    // Even a rejected request must keep that submitted value out of the immutable ledger.
+    await expect(schedule({ ...cutover, replacementId: replacement.token })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
     await expect(schedule({ ...cutover, replacementId: 'missing' })).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });

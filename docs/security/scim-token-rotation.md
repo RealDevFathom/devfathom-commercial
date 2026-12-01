@@ -35,15 +35,15 @@ enforces `expiresAt` when it is set — so time does not close this for you.
 
 ## Who
 
-| Role                                      | Does                                                                                |
-| ----------------------------------------- | ----------------------------------------------------------------------------------- |
+| Role                                               | Does                                                                                |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | Platform operator (`organizations:security:write`) | Issues and revokes credentials in the console                                       |
-| Tenant IdP administrator                  | Installs the new bearer token in Okta / Entra / the tenant's provisioning connector |
-| Incident owner                            | Sequences the tenants, confirms completion, closes the record                       |
+| Tenant IdP administrator                           | Installs the new bearer token in Okta / Entra / the tenant's provisioning connector |
+| Incident owner                                     | Sequences the tenants, confirms completion, closes the record                       |
 
-The platform operator cannot finish alone: a revoked token stops that tenant's
-provisioning until its administrator installs the replacement. Contact each
-tenant administrator **before** revoking anything.
+Before issuing a replacement, agree on a window with the tenant administrator
+and record the coordination date. Confirm who can change the connector and
+who has tenant administrator access to schedule the cutoff.
 
 ## Order
 
@@ -56,8 +56,9 @@ before the replacement is installed and proven.
 2. **Hand off** the new token to the tenant IdP administrator over your normal
    secret-sharing channel. Not email, not a ticket comment.
 3. **Install and verify.** The administrator swaps the token in the provisioning
-   connector and runs one provisioning test. Confirm the SCIM events feed for
-   that organization shows a successful operation against the new credential.
+   connector and runs one provisioning test. Confirm success in the connector,
+   check the replacement record's last-use time, and corroborate the operation
+   in the organization's SCIM events feed.
 4. **Set the agreed cutoff.** After the tenant administrator confirms the
    successful provisioning run, their authenticated tenant admin tRPC client
    can call `organizationAdmin.scheduleScimRetirement`. Supply the old
@@ -90,8 +91,7 @@ rotation.
 
 The same defect wrote `{ "encrypted": "[REDACTED]" }` over sensitive settings.
 Those values are **not recoverable** — the ciphertext was destroyed before it
-reached the database, and no copy exists. For each key the inventory lists under
-"sensitive settings that do not decrypt", the owner of that integration must
+reached the database, and no copy exists. For each confirmed destroyed setting, the owner of that integration must
 re-enter the secret through **Platform settings → Configuration registry**, which
 stores newly encrypted values. Leave the setting marked sensitive and enter the
 original value from its owner. An empty object or redaction placeholder cannot
