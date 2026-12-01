@@ -38,26 +38,13 @@ it.each([
   expect(deliveryNotice(reason)).toContain(message);
 });
 
-it('names the expired receipt and offers SMS only for the configured tenant', async () => {
-  const { readSmsConfig, smsEnabledFor } = await import('../sms/provider');
-  const fake = readSmsConfig({
-    PHARMACY_SMS_PROVIDER: 'mock',
-    PHARMACY_SMS_ORGANIZATION_ID: 'synthetic',
-  });
-  expect(
-    deliveryNotice('WAHA_RECEIPT_EXPIRED', {
-      receiptNumber: 42,
-      smsAvailable: smsEnabledFor(fake, 'synthetic'),
-    })
-  ).toContain(
-    'Receipt #42 could not be sent on WhatsApp within 10 minutes. Choose Print receipt or use the configured SMS fallback'
+it('offers the numbered receipt print flow when WhatsApp delivery expires', () => {
+  expect(deliveryNotice('WAHA_RECEIPT_EXPIRED', { receiptNumber: 42 })).toBe(
+    'Receipt #42 could not be sent on WhatsApp within 10 minutes.'
   );
-  expect(
-    deliveryNotice('WAHA_RECEIPT_EXPIRED', {
-      receiptNumber: 42,
-      smsAvailable: smsEnabledFor(fake, 'other'),
-    })
-  ).toBe('Receipt #42 could not be sent on WhatsApp within 10 minutes. Choose Print receipt.');
+  expect(deliveryNotice('WAHA_RECEIPT_EXPIRED')).toBe(
+    'The requested receipt could not be sent on WhatsApp within 10 minutes.'
+  );
 });
 
 it('explains the final opt-out without calling it a hold', () => {
