@@ -1,0 +1,34 @@
+// Synthetic workspace used only by the isolated browser bundle.
+const lines = [
+  ['bill-a', 'line-a1'],
+  ['bill-b', 'line-b1'],
+  ['bill-b', 'line-b2'],
+].map(([saleId, saleLineId]) => ({
+  id: `review-${saleLineId}`,
+  prescriptionLineId: `rx-${saleLineId}`,
+  saleLineId,
+  saleId,
+  line: {
+    presentationId: 'original',
+    presentation: { id: 'original', presentation: 'Original tablet' },
+    medicine: {
+      productName: 'Synthetic medicine',
+      presentations: [{ id: 'alternate', presentation: 'Alternate tablet' }],
+    },
+    prescription: { patient: null },
+  },
+}));
+
+export const trpc = {
+  pharmacyDispensing: {
+    substitutionWorkspace: {
+      useQuery: () => ({ data: { canRecord: true, canViewPatients: false, lines } }),
+    },
+    recordSubstitution: {
+      useMutation: () => ({
+        mutateAsync: async (input: unknown) =>
+          window.dispatchEvent(new CustomEvent('synthetic-substitution', { detail: input })),
+      }),
+    },
+  },
+};
