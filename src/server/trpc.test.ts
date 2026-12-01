@@ -459,19 +459,21 @@ describe('camera renewal audit redaction before resolver suppression (F3-R1)', (
         errorCode: code,
         action: `${denial === 'license' ? 'projects' : 'restaurantCameras'}.issueStreamGrant`,
         input: { cameraId: input.cameraId, previousGrantId: '[REDACTED]' },
-        metadata: { reason: 'camera verification', grant: 'ordinary business grant', count: 2 },
+        metadata: { reason: 'camera verification', grant: '[REDACTED]', count: 2 },
       });
       expect(JSON.stringify(row)).not.toContain(input.previousGrantId);
+      expect(JSON.stringify(row)).not.toContain('ordinary business grant');
     }
   );
 
-  it('redacts exact nested identifier keys without changing unrelated grant metadata', async () => {
+  it('redacts every camera grant identifier, nested or exact, keeping unrelated labels', async () => {
     const { toAuditJson } = await vi.importActual<typeof import('./audit')>('./audit');
     const value = {
       previousGrantId: 'synthetic',
       nested: [{ PREVIOUSGRANTID: 'synthetic' }],
       grant: 'business',
       grantId: 'ordinary-id',
+      liveGrantIds: ['grant-a'],
       previousGrantIdentifier: 'label',
       cameraId: 'camera-a',
       password: 'synthetic-password',
@@ -480,8 +482,12 @@ describe('camera renewal audit redaction before resolver suppression (F3-R1)', (
       ...value,
       previousGrantId: '[REDACTED]',
       nested: [{ PREVIOUSGRANTID: '[REDACTED]' }],
+      grant: '[REDACTED]',
+      grantId: '[REDACTED]',
+      liveGrantIds: '[REDACTED]',
       password: '[REDACTED]',
     });
+    expect(JSON.stringify(toAuditJson(value))).not.toContain('ordinary-id');
     expect(value.previousGrantId).toBe('synthetic');
   });
 

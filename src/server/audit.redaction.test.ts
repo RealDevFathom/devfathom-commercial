@@ -292,6 +292,11 @@ describe('toAuditJson redaction table', () => {
       expected: { property: { name: 'Lakeside', city: 'Lahore' }, name: 'Main', city: 'Karachi' },
     },
     {
+      name: 'pharmacyCameras.revokeViewerGrant keeps the camera, not the stream grant',
+      input: { cameraId: 'cam_1', grantId: 'grant_live_1', streamGrantToken: 'tok' },
+      expected: { cameraId: 'cam_1', grantId: '[REDACTED]', streamGrantToken: '[REDACTED]' },
+    },
+    {
       name: 'a report date range named from/to stays readable',
       input: { from: '2026-11-01', to: '2026-11-30', branchId: 'br_1' },
       expected: { from: '2026-11-01', to: '2026-11-30', branchId: 'br_1' },

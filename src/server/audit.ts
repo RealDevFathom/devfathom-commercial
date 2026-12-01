@@ -121,7 +121,22 @@ function isSensitiveKey(key: string): boolean {
     // a card number by mistake; the service refuses one, but raw input is audited before that.
     k === 'slipref' ||
     k === 'resolutionreason' ||
+    // A camera viewer grant id is the bearer secret in the stream URL (`?grant=`); a request
+    // refused before its resolver (where the camera procedures skip their input) would keep it.
+    isGrantKey(key) ||
     SENSITIVE_SUBSTRINGS.some((s) => k.includes(s))
+  );
+}
+
+/** `grant`, `grants`, `grantId`, `liveGrantIds`, `streamGrantToken`; not `previousGrantIdentifier`. */
+function isGrantKey(key: string): boolean {
+  const words = keyWords(key);
+  const last = words.at(-1);
+  if (last === 'grant' || last === 'grants') return true;
+  const previous = words.at(-2);
+  return (
+    (previous === 'grant' || previous === 'grants') &&
+    (last === 'id' || last === 'ids' || last === 'token')
   );
 }
 
