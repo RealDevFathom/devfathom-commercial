@@ -573,6 +573,22 @@ describeIfDatabase('prescription references on counter sale lines (#518)', () =>
         data: { branchId: ids.branch, userId: ids.admin },
       });
     });
+    await expectRefused(
+      ids.admin,
+      controlled,
+      {
+        controlledAuthorization: {
+          patientId: patients.controlled,
+          patientAddress: { useAddressOnFile: true },
+          prescriptionLineId: lines.controlled,
+          staffProfileId: 'synthetic-witness',
+          pin: '4628',
+          emergency: false,
+          rxSerialWritten: true,
+        },
+      },
+      refusal
+    );
     const saleId = await newSale(ids.admin);
     await expect(
       act(ids.admin, (api) => api.addLine(line(saleId, otc, withReference(lines.otcForAyesha))))

@@ -91,6 +91,7 @@ import {
   counterCapabilityDecision,
   RECEIPT_READ_CAPABILITIES,
   requireClinicalCounterBranch,
+  requireControlledCounterBranch,
 } from '@/lib/pharmacy/counter-capability';
 import {
   appendControlledSaleEntries,
@@ -3358,13 +3359,9 @@ export const pharmacySalesRouter = router({
           const medicine = await db.medicine.findFirst({
             where: { id: input.medicineId, organizationId: scope.organizationId },
           });
-          if (
-            input.prescription ||
-            input.controlledAuthorization ||
-            medicine?.controlled ||
-            medicine?.rx ||
-            medicine?.restricted
-          ) {
+          if (medicine?.controlled || input.controlledAuthorization) {
+            await requireControlledCounterBranch(db, scope);
+          } else if (input.prescription || medicine?.rx || medicine?.restricted) {
             await requireClinicalCounterBranch(db, scope);
           }
           if (!medicine?.controlled) {

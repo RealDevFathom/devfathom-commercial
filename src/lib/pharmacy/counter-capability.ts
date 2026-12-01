@@ -119,6 +119,28 @@ export async function counterBranchAssignmentDenial(
   return assignment ? null : 'branch_forbidden';
 }
 
+export class CounterBranchAdmissionError extends TRPCError {
+  constructor() {
+    super({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+  }
+}
+
+export async function requireControlledCounterBranch(db: ScopedDb, scope: LedgerScope) {
+  const { organizationId, branchId, actorId } = scope;
+  const assignment = await db.pharmacyBranchAssignment.findFirst({
+    where: {
+      organizationId,
+      branchId,
+      userId: actorId,
+      active: true,
+      user: { organizationId, status: 'ACTIVE' },
+      branch: { organizationId, active: true },
+    },
+    select: { branchId: true },
+  });
+  if (assignment?.branchId !== branchId) throw new CounterBranchAdmissionError();
+}
+
 /** Apply inside the sale transaction, before returning a clinical replay or writing a fill. */
 export async function requireClinicalCounterBranch(
   db: ScopedDb,
@@ -132,7 +154,7 @@ export async function requireClinicalCounterBranch(
       scope.branchId
     )
   ) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+    throw new CounterBranchAdmissionError();
   }
 }
 
@@ -140,8 +162,13 @@ export async function requireClinicalCounterBranch(
 export async function requirePrescriptionFillBranch(
   db: ScopedDb,
   scope: LedgerScope,
-  lines: readonly { prescriptionLineId: string | null }[]
+  lines: readonly {
+    prescriptionLineId: string | null;
+    medicine?: { controlled?: boolean } | null;
+  }[]
 ) {
+  if (lines.some((line) => line.medicine?.controlled))
+    return requireControlledCounterBranch(db, scope);
   if (lines.some((line) => line.prescriptionLineId)) await requireClinicalCounterBranch(db, scope);
 }
 
