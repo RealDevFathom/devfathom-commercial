@@ -61,6 +61,7 @@ import {
   applyPharmacyTender,
   lockPharmacyDay,
   recordRejectedOfflineCash,
+  applyClosedCountToOfflineTender,
   pharmacyDayClosedForTrading,
 } from '@/lib/pharmacy/settlement';
 import {
@@ -1393,6 +1394,7 @@ export async function replayCounterCommand(
     )
       throw new CounterTransportError('offline_lot_changed', 409);
   }
+  const fundedFromClosedCount = bookOnCurrentDay && command.action === 'CASH_OTC_SALE';
   const result = await applyPharmacyTender(
     db,
     saleScope,
@@ -1418,11 +1420,28 @@ export async function replayCounterCommand(
     // the device is authenticated by its secret and the signed command above.
     {
       drawerOperator: { kind: 'REGISTERED_DEVICE_REPLAY' },
+      ...(fundedFromClosedCount ? { fundedFromClosedCount: true } : {}),
       ...(bookOnCurrentDay ? { offlineSoldDay: soldDay.toISOString().slice(0, 10) } : {}),
     }
   );
   if (!('settled' in result) || !result.settled)
     throw new CounterTransportError('offline_total_changed', 409);
+  if (fundedFromClosedCount) {
+    if (!('tenderId' in result) || typeof result.tenderId !== 'string')
+      throw new CounterTransportError('offline_total_changed', 409);
+    await applyClosedCountToOfflineTender(
+      db,
+      scope,
+      {
+        deviceId,
+        commandId: recorded.command.id,
+        receiptNumber: command.leasedReceipt.receiptNumber,
+        amountMinor: command.amountMinor,
+        soldAt: saleUnitAt,
+      },
+      result.tenderId
+    );
+  }
   await settleOfflineCommand(
     db,
     scope,

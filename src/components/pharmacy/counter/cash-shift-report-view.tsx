@@ -110,7 +110,7 @@ export function LateOfflineCashLines({
 }) {
   return (
     <section className="space-y-1">
-      <h4 className="font-semibold text-text-strong">Late cash from rejected offline sales</h4>
+      <h4 className="font-semibold text-text-strong">Late cash from offline sales</h4>
       <ul>
         {rows.map((row) => (
           <li key={row.commandId} className="text-sm text-text-body">

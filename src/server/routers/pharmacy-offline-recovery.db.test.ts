@@ -967,7 +967,8 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
     }
   });
   it('rebooks a closed-day receipt on the current open day and preserves its printed sale date', async () => {
-    const counter = await setup();
+    const float = 200;
+    const counter = await setup(true, float);
     const scope = scopeOf(counter.fixture),
       command = counter.chain.seal(counter.command);
     const { closePharmacyCashShift } = await import('@/lib/pharmacy/cash-shifts');
@@ -980,18 +981,25 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
       const shift = await db.pharmacyCashShift.findFirstOrThrow({
         where: { deviceId: counter.fixture.deviceId },
       });
+      await seedOpeningCash(db, scope, float);
       await closePharmacyCashShift(
         db,
         scope,
-        { shiftId: shift.id, countedCashMinor: 0 },
+        {
+          shiftId: shift.id,
+          countedCashMinor: float + command.amountMinor,
+          varianceNote: 'Offline cash counted',
+        },
         { actorIsManager: true }
       );
       const day = await readPharmacyClose(db, scope, shift.businessDate);
       await closePharmacyDay(db, scope, {
         businessDate: shift.businessDate,
         sourceHash: day.totals.sourceHash,
-        counts: [{ drawerSessionId: shift.drawerSessionId, countedCashMinor: 0 }],
-        varianceNote: '',
+        counts: [
+          { drawerSessionId: shift.drawerSessionId, countedCashMinor: float + command.amountMinor },
+        ],
+        varianceNote: 'Offline cash counted',
       });
       return shift.businessDate;
     });
@@ -1024,7 +1032,40 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
       const response = await retry();
       const result = await response.json();
       expect(response.status, JSON.stringify(result)).toBe(200);
+      expect((await (await retry()).json()).saleId).toBe(result.saleId);
       await inOrg(ORG_A, async (db) => {
+        const original = await readPharmacyClose(db, scope, soldDay);
+        expect(original.shifts?.[0]?.lateOfflineCash).toMatchObject([
+          { receiptNumber: command.leasedReceipt.receiptNumber, amountMinor: command.amountMinor },
+        ]);
+        const current = await db.pharmacyCashShift.findFirstOrThrow({
+          where: { branchId: scope.branchId, businessDate: today },
+        });
+        const closed = await closePharmacyCashShift(
+          db,
+          scope,
+          { shiftId: current.id, countedCashMinor: 0 },
+          { actorIsManager: true }
+        );
+        expect(closed.report.varianceMinor).toBe(0);
+        const tender = await db.pharmacyTender.findFirstOrThrow({
+          where: { saleId: result.saleId },
+        });
+        const entry = await db.financeJournalEntry.findFirstOrThrow({
+          where: { branchId: scope.branchId, sourceKind: 'PHARMACY_OFFLINE_CASH_RESOLUTION' },
+          include: { lines: true },
+        });
+        expect(entry.idempotencyKey).toBe('closed-day-offline-cash:' + entry.sourceId);
+        expect(
+          entry.lines.map((l) => [l.accountCode, l.side, l.amountMinor, l.sourceLineId]).sort()
+        ).toEqual([
+          ['CASH', 'CREDIT', command.amountMinor, tender.id],
+          ['CASH_OVER_SHORT', 'DEBIT', command.amountMinor, tender.id],
+        ]);
+        expect(await cashBalances(db, scope.branchId)).toEqual({
+          CASH: float + command.amountMinor,
+          CASH_OVER_SHORT: 0,
+        });
         const receipt = await readCounterReceipt(db, scope, result.saleId, {
           name: 'Counter',
           currency: 'PKR',
