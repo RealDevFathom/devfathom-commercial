@@ -1068,6 +1068,106 @@ describeIfDatabase('DEV-1070 a batch received under an open all-batches DRAP rec
     }
   );
 
+  it.each(['drap-named', 'manual-batch', 'manual-medicine'] as const)(
+    'keeps batch C recalled when a %s recall covering it closes while the old root is open',
+    async (second) => {
+      const { medicineId, noticeId, batchId, c } = await receivedUnderRecall(
+        `second-${second}`,
+        'legacy'
+      );
+      expect(await batchState(batchId)).toBe('RECALLED');
+      expect(await units(c)).toEqual({ saleable: 0, held: 110 });
+      const reference = tag('second');
+      const reason = 'Synthetic second recall';
+      let secondId: string;
+      if (second === 'drap-named') {
+        // A DRAP alert holds only available units, so a safety user first releases the 10
+        // rejected units. The alert naming C then holds them, and reversing it returns them.
+        await act(both, (api) => api.releaseQuarantinedPart(release(c, 10)));
+        const drap = await import('@/lib/pharmacy/drap-monitoring');
+        secondId = await withTenantDb(ids.orgA, async (db) => {
+          const batch = await db.pharmacyManufacturingBatch.findUniqueOrThrow({
+            where: { id: batchId },
+            include: { medicine: true },
+          });
+          const draft = await drap.ingestDrapNotice(db, officerScope, 'MANUAL', {
+            kind: 'RECALL',
+            sourceReference: reference,
+            drapRegistrationNumber: batch.medicine.drapRegistrationNumber!,
+            batchNumbers: [batch.batchNumber!],
+            reason,
+          });
+          return (await drap.confirmDrapRecall(db, officerScope, draft.id)).recallNoticeId!;
+        });
+        expect(await units(c)).toEqual({ saleable: 0, held: 110 });
+        await act(officer, (api) =>
+          api.reverseDrapRecall({ recallNoticeId: secondId, reason: 'Synthetic clearance' })
+        );
+      } else {
+        const target = second === 'manual-batch' ? { batchId } : { medicineId };
+        secondId = (await act(officer, (api) =>
+          api.createRecall({ ...target, reference, reason })
+        ))!.id;
+        await act(officer, (api) =>
+          api.acknowledgeRecall({ branchId: ids.branchA, recallNoticeId: secondId })
+        );
+        await act(officer, (api) => api.closeRecall({ recallNoticeId: secondId }));
+      }
+      expect(
+        await withTenantDb(ids.orgA, (db) =>
+          db.pharmacyRecallNotice.findUniqueOrThrow({ where: { id: secondId } })
+        )
+      ).toMatchObject({ status: 'CLOSED' });
+      // The old root still covers C: the second recall's end does not reactivate it.
+      expect(await batchState(batchId)).toBe('RECALLED');
+      const released = second === 'drap-named' ? 10 : 0;
+      expect(await units(c)).toEqual({ saleable: released, held: 110 - released });
+      if (second !== 'drap-named')
+        expect(await refusal(clerk, (api) => api.releaseQuarantinedPart(release(c, 10)))).toEqual(
+          RECALLED_RELEASE
+        );
+      const count = await act(clerk, (api) =>
+        api.createCount({
+          branchId: ids.branchA,
+          varianceThreshold: 1000,
+          readings: [
+            {
+              inventoryLotId: c.lotId,
+              stockLocationId: c.locationId,
+              countedSealedPacks: released + 100,
+              countedLooseUnits: 0,
+            },
+          ],
+        })
+      );
+      expect(count.lines).toEqual([expect.objectContaining({ varianceUnits: 100 })]);
+      expect(
+        await refusal(clerk, (api) =>
+          api.approveCount({
+            branchId: ids.branchA,
+            countId: count.id,
+            idempotencyKeyPrefix: tag('count'),
+            varianceReason: 'Found on the shelf',
+          })
+        )
+      ).toEqual(RECALLED_COUNT);
+      expect(await units(c)).toEqual({ saleable: released, held: 110 - released });
+      await expect(sell(medicineId, 1)).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
+
+      const reactivate = (api: InventoryCaller) =>
+        api.setBatchState({ manufacturingBatchId: batchId, state: 'ACTIVE' });
+      expect(await refusal(officer, reactivate)).toEqual(OPEN_RECALL);
+      await act(officer, (api) =>
+        api.acknowledgeRecall({ branchId: ids.branchA, recallNoticeId: noticeId })
+      );
+      await act(officer, (api) => api.closeRecall({ recallNoticeId: noticeId }));
+      expect(await batchState(batchId)).toBe('RECALLED');
+      expect(await refusal(clerk, reactivate)).toEqual(NO_PERMISSION);
+      await act(officer, reactivate);
+      expect(await batchState(batchId)).toBe('ACTIVE');
+    }
+  );
+
   it('leaves a batch received under a recall that names another batch as it was', async () => {
     const { medicineId, batchId, c } = await receivedUnderRecall('named-batch', 'named');
     expect(await batchState(batchId)).toBe('ACTIVE');

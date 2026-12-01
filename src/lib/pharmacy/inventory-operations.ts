@@ -16,7 +16,7 @@ import {
   type CounterQuotaSafetyCause,
 } from './counter-stock-holds';
 import { lockClosingDrapRecall } from './drap-recall-lock';
-import { openReceiptRecall } from './drap-recall-stock';
+import { medicineHasOpenAllBatchesRecall } from './drap-recall-stock';
 import { arrangementFor, PharmacyInventoryError } from './inventory';
 import {
   planQuarantineRelease,
@@ -45,7 +45,8 @@ export async function releaseRecallBatches(
   notice: { id: string; batchId: string | null; medicineId: string | null }
 ) {
   // DEV-825: batch class first, in key order, through the shared helper.
-  await lockRecallBatches(db, organizationId, notice);
+  const batches = await lockRecallBatches(db, organizationId, notice);
+  const covered = await medicinesHeldByOtherRecalls(db, organizationId, batches, notice.id);
   // Decide per batch: a medicine recall can overlap batch recalls for only some
   // of its batches, and a batch recall can overlap a medicine-wide recall.
   await db.$executeRaw(Prisma.sql`
@@ -54,13 +55,28 @@ export async function releaseRecallBatches(
         "updatedAt" = clock_timestamp()
     WHERE batch."organizationId" = ${organizationId}
       AND ${notice.batchId ? Prisma.sql`batch.id = ${notice.batchId}` : Prisma.sql`batch."medicineId" = ${notice.medicineId}`}
+      AND NOT (batch."medicineId" = ANY(${[...covered]}::text[]))
       AND NOT EXISTS (
         SELECT 1 FROM "pharmacy_recall_notices" AS recall
         WHERE recall."organizationId" = batch."organizationId"
           AND recall.status = 'OPEN' AND recall.id <> ${notice.id}
-          AND (recall."batchId" = batch.id OR recall."medicineId" = batch."medicineId")
+          AND recall."batchId" = batch.id
       )
   `);
+}
+
+/** DEV-1070: the medicines of `batches` that another open all-batches recall still covers. */
+async function medicinesHeldByOtherRecalls(
+  db: ScopedDb,
+  organizationId: string,
+  batches: ReadonlyArray<{ medicineId: string }>,
+  noticeId: string
+) {
+  const covered = new Set<string>();
+  for (const medicineId of new Set(batches.map((batch) => batch.medicineId)))
+    if (await medicineHasOpenAllBatchesRecall(db, organizationId, medicineId, noticeId))
+      covered.add(medicineId);
+  return covered;
 }
 
 export class OpenRecallConflictError extends Error {
@@ -89,16 +105,15 @@ export async function setManufacturingBatchState(
   if (!batch) throw new PharmacyInventoryError('NOT_FOUND');
 
   if (input.state === 'ACTIVE') {
-    const openRecalls = await db.pharmacyRecallNotice.count({
-      where: {
-        organizationId,
-        status: 'OPEN',
-        OR: [{ batchId: batch.id }, { medicineId: batch.medicineId }],
-      },
+    const batchRecalls = await db.pharmacyRecallNotice.count({
+      where: { organizationId, status: 'OPEN', batchId: batch.id },
     });
-    // DEV-1070: an open all-batches DRAP recall, including an old one-batch notice root,
+    // DEV-1070: an open all-batches recall, including an old one-batch notice root,
     // recalled every batch of its medicine that received stock while it was open.
-    if (openRecalls || (await openReceiptRecall(db, organizationId, batch.medicineId)))
+    if (
+      batchRecalls ||
+      (await medicineHasOpenAllBatchesRecall(db, organizationId, batch.medicineId))
+    )
       throw new OpenRecallConflictError();
   }
 
@@ -1512,25 +1527,29 @@ export async function closeRecall(
     });
     if (affectedLot) throw new PharmacyInventoryError('INVALID_STATE');
   }
-  const batchIds = lockedBatches.map(({ id }) => id);
-  const medicineIds = [...new Set(lockedBatches.map(({ medicineId }) => medicineId))];
   const remaining = await db.pharmacyRecallNotice.findMany({
     where: {
       organizationId: scope.organizationId,
       status: 'OPEN',
       id: { not: notice.id },
-      OR: [{ batchId: { in: batchIds } }, { medicineId: { in: medicineIds } }],
+      batchId: { in: lockedBatches.map(({ id }) => id) },
     },
-    select: { batchId: true, medicineId: true },
+    select: { batchId: true },
   });
+  // DEV-1070: medicine-wide and all-batches recalls, including an old one-batch root.
+  const covered = await medicinesHeldByOtherRecalls(
+    db,
+    scope.organizationId,
+    lockedBatches,
+    notice.id
+  );
   // Release only locked batches with no other open recall. A medicine-wide
   // update could overwrite a newly inserted batch's independent recall, and
   // one overlapping notice must not keep every other batch blocked.
   const releasableIds = lockedBatches
-    .filter((batch) =>
-      remaining.every(
-        (other) => other.batchId !== batch.id && other.medicineId !== batch.medicineId
-      )
+    .filter(
+      (batch) =>
+        !covered.has(batch.medicineId) && remaining.every((other) => other.batchId !== batch.id)
     )
     .map(({ id }) => id);
   if (releasableIds.length)

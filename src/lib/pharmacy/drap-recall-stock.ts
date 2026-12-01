@@ -4,8 +4,15 @@ import type { PharmacyStockMovement } from '@/generated/prisma/client';
 import { isAllBatches } from './drap-recall-lock';
 import type { LedgerScope } from './stock-ledger';
 
-/** Include old one-batch notice roots only when the original matched notice covers all batches. */
-export async function openReceiptRecall(db: ScopedDb, organizationId: string, medicineId: string) {
+/** Include old one-batch notice roots only when the original matched notice covers all batches.
+ * `exceptNoticeId` leaves out the notice a caller is closing or reversing.
+ */
+export async function openReceiptRecall(
+  db: ScopedDb,
+  organizationId: string,
+  medicineId: string,
+  exceptNoticeId?: string
+) {
   const candidates = await db.pharmacyDrapIngest.findMany({
     where: {
       organizationId,
@@ -13,7 +20,11 @@ export async function openReceiptRecall(db: ScopedDb, organizationId: string, me
       reviewStatus: 'CONFIRMED',
       matchStatus: 'MATCHED',
       matchDetails: { path: ['medicineId'], equals: medicineId },
-      recallNotice: { organizationId, status: 'OPEN' },
+      recallNotice: {
+        organizationId,
+        status: 'OPEN',
+        ...(exceptNoticeId ? { id: { not: exceptNoticeId } } : {}),
+      },
     },
     orderBy: [{ reviewedAt: 'asc' }, { id: 'asc' }],
     select: {
@@ -29,6 +40,33 @@ export async function openReceiptRecall(db: ScopedDb, organizationId: string, me
     candidates.find(({ matchDetails, recallPayload }) =>
       isAllBatches((matchDetails as { batchesNamed?: unknown })?.batchesNamed, recallPayload)
     ) ?? null
+  );
+}
+
+/**
+ * DEV-1070: whether an open recall other than `exceptNoticeId` covers every batch of this
+ * medicine: a medicine-wide notice, or an all-batches DRAP notice in any form, including an
+ * old one-batch notice root (its batchId is the medicine's first batch and its medicineId is
+ * NULL). No recall closure, reversal or reactivation may make a batch of such a medicine
+ * ACTIVE: closing, reversing and reactivating all ask this one question.
+ */
+export async function medicineHasOpenAllBatchesRecall(
+  db: ScopedDb,
+  organizationId: string,
+  medicineId: string,
+  exceptNoticeId?: string
+) {
+  const medicineWide = await db.pharmacyRecallNotice.count({
+    where: {
+      organizationId,
+      status: 'OPEN',
+      medicineId,
+      ...(exceptNoticeId ? { id: { not: exceptNoticeId } } : {}),
+    },
+  });
+  return (
+    medicineWide > 0 ||
+    (await openReceiptRecall(db, organizationId, medicineId, exceptNoticeId)) !== null
   );
 }
 
