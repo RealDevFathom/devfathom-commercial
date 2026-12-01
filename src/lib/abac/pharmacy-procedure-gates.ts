@@ -234,7 +234,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['dispense-prescriptions/sign-own-line-alone'],
   },
   'pharmacyDispensing.decideReview': {
-    gate: "capabilityProcedure('pharmacy:dispense') + rxReviewSignerDenial (active, assigned to the sale's branch or org ADMIN); overriding a refusal also needs pharmacy:safety, a reason, and someone other than the seller and the refusers",
+    gate: "capabilityProcedure('pharmacy:dispense') + rxReviewSignerDenial (active, assigned to the sale's branch or org ADMIN); overriding a refusal also needs pharmacy:safety, a reason, and someone other than the seller and the refusers; no support session",
     lines: [
       'dispense-prescriptions/check-query-refuse-sign',
       'controlled-medicines/override-refused-prescription-line',

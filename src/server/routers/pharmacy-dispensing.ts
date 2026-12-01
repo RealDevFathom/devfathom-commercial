@@ -33,6 +33,7 @@ import {
 import { RX_ON_DUTY_DECLARATION } from '@/lib/pharmacy/rx-solo-shift';
 import { readRxSoloShiftPolicy } from '@/lib/pharmacy/rx-solo-shift-policy';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 
 const dispense = capabilityProcedure('pharmacy:dispense');
 
@@ -281,7 +282,10 @@ export const pharmacyDispensingRouter = router({
         data: { ...input, requestedByUserId: ctx.session!.user.id },
       });
     }),
+  // DEV-1071: a pharmacist's clinical decision, an override included, is never made by a
+  // platform support session acting as that pharmacist.
   decideReview: dispense
+    .meta(refuseSupportSession)
     .input(
       z
         .object({

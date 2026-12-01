@@ -145,6 +145,11 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
     ],
   },
   {
+    reason:
+      'A pharmacist\u2019s clinical decision on a prescription line: signing, refusing or overriding a refusal. It is the registered pharmacist\u2019s own professional judgement, and an override releases a medicine another pharmacist refused, so an operator acting as a pharmacist may not make it (DEV-1071).',
+    mutations: ['pharmacyDispensing.decideReview'],
+  },
+  {
     reason: 'Access links handed to people outside the business.',
     mutations: [
       'meetings.createGuestInvitation',
@@ -250,7 +255,7 @@ export const SUPPORT_MAY: Readonly<Record<string, string>> = {
     'approveCreditSetOff pay record rejectCreditSetOff requestCreditSetOff reverseCreditSetOff reverseInvoice reverseSettlement',
   pharmacyCameras: 'capturePending setRetention testConnection',
   pharmacyCardTerminal: 'charge checkStatus recordRefundAction resolveReview',
-  pharmacyDispensing: 'decideReview enqueueReview recordSubstitution selfSignReview',
+  pharmacyDispensing: 'enqueueReview recordSubstitution selfSignReview',
   pharmacyFinance:
     'closePeriod createSettlementBatch importBankLine post publishTaxProfile reconcile reopenPeriod reverse',
   pharmacyGeneralJournal: 'cancelDraft createDraft post reverse updateDraft',

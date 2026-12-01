@@ -23,6 +23,7 @@ vi.mock('@/server/audit', () => ({
   recordTrpcAudit: vi.fn(),
 }));
 
+import { SUPPORT_SESSION_REFUSED_MESSAGE } from '@/lib/tenancy/support-session-rule';
 import type { TRPCContext } from '../trpc';
 import { pharmacyDispensingRouter } from './pharmacy-dispensing';
 
@@ -281,4 +282,54 @@ describe('QA-7 substitution workspace patient records', () => {
     expect(result.lines[0]!.line.prescription.patient).toEqual(patient);
     expect(query()).toContain('"patient":{"select":{"id":true,"displayName":true}}');
   });
+});
+
+describe('DEV-1071 a support session never decides a prescription review', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.can.mockResolvedValue(true);
+  });
+
+  it.each(['SIGN', 'REFUSE', 'OVERRIDE'] as const)(
+    'refuses a %s decision before anything is read or written',
+    async (kind) => {
+      const db = {
+        $queryRaw: vi.fn(async () => []),
+        user: { findFirst: vi.fn(), findUnique: vi.fn() },
+        pharmacySaleLine: { findFirst: vi.fn() },
+        pharmacyPharmacistReviewItem: { findFirst: vi.fn() },
+        pharmacyPharmacistReviewDecision: { findFirst: vi.fn(), create: vi.fn() },
+      };
+      const supportCaller = pharmacyDispensingRouter.createCaller({
+        db,
+        entitlements: { organizationId: 'org-a', enabledModules: ['pharmacy-core'] },
+        session: {
+          expires: 'later',
+          user: {
+            id: 'pharmacist-acted-as',
+            role: 'EMPLOYEE',
+            status: 'ACTIVE',
+            organizationId: 'org-a',
+            isSupportSession: true,
+          },
+        },
+        organization: null,
+        support: { supportSessionId: 'support-1', platformUserId: 'operator-1' },
+        requestMeta: { ip: null, userAgent: null },
+        audit: { detail: {} },
+      } as unknown as TRPCContext);
+      await expect(
+        supportCaller.decideReview({
+          reviewItemId: 'review-1',
+          kind,
+          reason: 'Dose confirmed with the prescriber.',
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: SUPPORT_SESSION_REFUSED_MESSAGE });
+      expect(db.$queryRaw).not.toHaveBeenCalled();
+      expect(db.pharmacyPharmacistReviewItem.findFirst).not.toHaveBeenCalled();
+      expect(db.pharmacySaleLine.findFirst).not.toHaveBeenCalled();
+      expect(db.pharmacyPharmacistReviewDecision.findFirst).not.toHaveBeenCalled();
+      expect(db.pharmacyPharmacistReviewDecision.create).not.toHaveBeenCalled();
+    }
+  );
 });
