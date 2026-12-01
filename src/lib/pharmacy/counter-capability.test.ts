@@ -6,7 +6,11 @@ vi.mock('@/lib/abac', async () => ({
   can: abac.can,
 }));
 
-import { actorManagesBranchDrawers } from './counter-capability';
+import {
+  actorManagesBranchDrawers,
+  requireControlledCounterBranch,
+  requirePrescriptionFillBranch,
+} from './counter-capability';
 
 type Rule = { capability: string; effect: 'ALLOW' | 'DENY' };
 const manager: Rule[] = [
@@ -109,5 +113,93 @@ describe('actorManagesBranchDrawers (DEV-821)', () => {
     const db = fixture({ assigned: false });
     await expect(decide(db, { ...employee, role: 'ADMIN' })).resolves.toBe(true);
     expect(db.pharmacyBranchAssignment.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+describe('DEV-1021: full branch admission for controlled counter work', () => {
+  const systemOwner = {
+    role: 'ADMIN',
+    status: 'ACTIVE',
+    organizationRole: { key: 'owner', isSystem: true, permissions: [] },
+    permissionOverrides: [],
+  };
+  const clinicalAdmin = { ...systemOwner, organizationRole: null };
+  function admissionDb(options: { member?: object | null; full?: boolean; clinical?: boolean }) {
+    return {
+      user: { findUnique: vi.fn().mockResolvedValue(options.member ?? null) },
+      pharmacyBranchAssignment: {
+        findFirst: vi.fn().mockResolvedValue(options.full ? { branchId: 'south' } : null),
+      },
+      pharmacyClinicalBranchAssignment: {
+        findFirst: vi.fn().mockResolvedValue(options.clinical ? { branchId: 'south' } : null),
+      },
+      // Only org-1 owns South; any other business's lookup finds no branch.
+      pharmacyBranch: {
+        findFirst: vi.fn(async ({ where }: { where: { id: string; organizationId: string } }) =>
+          where.id === 'south' && where.organizationId === 'org-1' ? { id: 'south' } : null
+        ),
+      },
+    };
+  }
+  const south = { organizationId: 'org-1', branchId: 'south', actorId: 'owner-1' };
+  const controlledLine = [{ prescriptionLineId: null, medicine: { controlled: true } }];
+  const refusal = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
+
+  it('admits the System Owner at a branch with no assignment row outside a support session', async () => {
+    const db = admissionDb({ member: systemOwner });
+    await expect(
+      requireControlledCounterBranch(db as never, south, { supportSession: false })
+    ).resolves.toBeUndefined();
+    await expect(
+      requirePrescriptionFillBranch(db as never, south, controlledLine, { supportSession: false })
+    ).resolves.toBeUndefined();
+    expect(db.pharmacyBranch.findFirst).toHaveBeenCalledWith({
+      where: { id: 'south', organizationId: 'org-1', active: true },
+      select: { id: true },
+    });
+  });
+
+  const refused: [string, Parameters<typeof admissionDb>[0], typeof south, unknown][] = [
+    [
+      'the System Owner in a support session',
+      { member: systemOwner },
+      south,
+      { supportSession: true },
+    ],
+    [
+      'a caller that cannot say it is outside a support session',
+      { member: systemOwner },
+      south,
+      undefined,
+    ],
+    [
+      'a clinical-only administrator',
+      { member: clinicalAdmin, clinical: true },
+      south,
+      { supportSession: false },
+    ],
+    [
+      'the System Owner at a branch of another business',
+      { member: systemOwner },
+      { ...south, organizationId: 'org-2' },
+      { supportSession: false },
+    ],
+  ];
+  it.each(refused)('refuses %s', async (_case, options, scope, actor) => {
+    const db = admissionDb(options);
+    await expect(
+      requireControlledCounterBranch(db as never, scope, actor as never)
+    ).rejects.toMatchObject(refusal);
+    await expect(
+      requirePrescriptionFillBranch(db as never, scope, controlledLine, actor as never)
+    ).rejects.toMatchObject(refusal);
+  });
+
+  it('still admits an active full assignment row, whoever asks', async () => {
+    const db = admissionDb({ full: true });
+    await expect(
+      requireControlledCounterBranch(db as never, south, { supportSession: true })
+    ).resolves.toBeUndefined();
+    expect(db.user.findUnique).not.toHaveBeenCalled();
   });
 });

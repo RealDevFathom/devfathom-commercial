@@ -85,6 +85,7 @@ import {
 } from './back-in-stock';
 import { priceCounterPromotion, promotionApprovalPolicy } from './promotions';
 import { hasKnownExpiryPassed } from './unrecorded-batch';
+import type { BranchAdmissionActor } from './clinical-branch-access';
 
 /**
  * DEV-911: the witness for restoring a controlled sale line (a void or a return at the counter).
@@ -1626,7 +1627,13 @@ export async function changeSaleLine(
  * delivery path has already authorized voids its own order sale.
  */
 export type SaleTransitionAuthority =
-  { kind: 'COUNTER'; actorIsManager: boolean } | { kind: 'FAILED_DELIVERY_RETURN' };
+  | {
+      kind: 'COUNTER';
+      actorIsManager: boolean;
+      /** DEV-1021: the counter user's support-session state, for a controlled void. */
+      admission?: BranchAdmissionActor;
+    }
+  | { kind: 'FAILED_DELIVERY_RETURN' };
 
 function mayVoidSale(
   authority: SaleTransitionAuthority | undefined,
@@ -1778,6 +1785,7 @@ export async function changeSaleStatus(
       branchId: scope.branchId,
       recordedByUserId: scope.actorId,
       witness,
+      admission: authority?.kind === 'COUNTER' ? authority.admission : undefined,
       reason: reason ?? 'Sale voided',
       lines: movements.map((movement) => ({
         sourceMovementId: movement.id,
@@ -2093,7 +2101,9 @@ export async function returnSaleLine(
     integrityDecision: string;
     idempotencyKey: string;
   },
-  group?: ReturnGroup
+  group?: ReturnGroup,
+  /** DEV-1021: the counter user's support-session state, for a controlled return. */
+  admission?: BranchAdmissionActor
 ) {
   // Serialize the operation key across lines, then quantity checks for this sold line.
   await db.$queryRaw(
@@ -2403,6 +2413,7 @@ export async function returnSaleLine(
     branchId: scope.branchId,
     recordedByUserId: scope.actorId,
     witness,
+    admission,
     reason: disposition === 'RESTOCK' ? 'Returned to stock' : 'Returned to quarantine',
     lines: restorations,
   });
@@ -2462,7 +2473,9 @@ export async function returnSaleLines(
       amountMinor?: number;
       manualCashFallback: boolean;
     };
-  }
+  },
+  /** DEV-1021: the counter user's support-session state, for a controlled return. */
+  admission?: BranchAdmissionActor
 ) {
   const ids = input.lines.map((l) => l.saleLineId);
   if (ids.length < 2 || ids.length > 100 || new Set(ids).size !== ids.length)
@@ -2527,7 +2540,8 @@ export async function returnSaleLines(
       db,
       scope,
       { ...line, reason: input.reason, idempotencyKey: id + ':' + line.saleLineId },
-      { [returnGroup]: true, header, witness }
+      { [returnGroup]: true, header, witness },
+      admission
     );
     if (returned.replayed) throw new PharmacySaleError('IDEMPOTENCY_CONFLICT');
   }

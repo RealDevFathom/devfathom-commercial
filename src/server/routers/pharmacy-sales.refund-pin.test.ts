@@ -404,7 +404,9 @@ describe('DEV-621 returns need a manager or owner PIN', () => {
       expect(returnSaleLine).toHaveBeenCalledExactlyOnceWith(
         f.db,
         { organizationId: 'org-a', branchId: 'branch-a', actorId: 'user-a' },
-        saleReturn
+        saleReturn,
+        undefined,
+        { supportSession: false }
       );
       expect(f.db.restaurantOperatorCredential.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -549,7 +551,9 @@ describe('DEV-501 one confirm records the return and refunds it', () => {
       const scope = { organizationId: 'org-a', branchId: 'branch-a', actorId: 'user-a' };
       // One transaction: the return, then the refund of that return's own value.
       expect(f.db.$transaction).toHaveBeenCalledOnce();
-      expect(returnSaleLine).toHaveBeenCalledExactlyOnceWith(f.db, scope, saleReturn);
+      expect(returnSaleLine).toHaveBeenCalledExactlyOnceWith(f.db, scope, saleReturn, undefined, {
+        supportSession: false,
+      });
       expect(f.db.pharmacySaleReturnLine.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { organizationId: 'org-a', branchId: 'branch-a', returnId: 'return-1' },

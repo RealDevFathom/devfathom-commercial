@@ -183,3 +183,86 @@ describe('DEV-629: the server refuses to sell an Rx line with no prescription', 
     }
   );
 });
+
+describe('DEV-1021: the System Owner pays for a controlled line at any branch of the business', () => {
+  const ownerScope = { ...scope, actorId: 'owner-1' };
+  const systemOwner = {
+    role: 'ADMIN',
+    status: 'ACTIVE',
+    organizationRole: { key: 'owner', isSystem: true, permissions: [] },
+    permissionOverrides: [],
+  };
+
+  function controlledTender(amountMinor: number) {
+    const base = rxLine(null);
+    const line = {
+      ...base,
+      medicine: { ...base.medicine, productName: 'Tramadol 50mg', rx: false, controlled: true },
+    };
+    // No assignment row at this branch for anyone in these cases.
+    const db = Object.assign(saleDb(line), {
+      pharmacyBranch: { findFirst: vi.fn().mockResolvedValue({ id: scope.branchId }) },
+      pharmacyAccountingPeriod: { findFirst: vi.fn().mockResolvedValue(null) },
+    });
+    db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+    // The provider is the first thing past every guard; reaching it proves admission.
+    const charged = new Error('the provider was asked to charge');
+    const adapter = {
+      name: 'CERTIFIED_TEST_PROVIDER',
+      certified: true,
+      execute: vi.fn(async () => {
+        throw charged;
+      }),
+    };
+    const input = {
+      saleId: 'sale-1',
+      deviceId: 'device-1',
+      businessDate: new Date('2026-11-03T00:00:00Z'),
+      type: 'CARD' as const,
+      amountMinor,
+      idempotencyKey: `controlled-owner-${amountMinor}`,
+      adapter,
+    };
+    db.pharmacyMoneyIdempotencyKey.findUnique.mockResolvedValue({
+      id: 'idem',
+      commandType: 'tender',
+      payloadHash: createHash('sha256').update(JSON.stringify(input)).digest('hex'),
+      resultPayload: null,
+    });
+    return { db, adapter, input, charged };
+  }
+
+  it('admits the System Owner with no assignment row outside a support session', async () => {
+    const { db, adapter, input, charged } = controlledTender(100);
+    db.user.findUnique.mockResolvedValue(systemOwner);
+    await expect(
+      applyPharmacyTender(db as never, ownerScope, input, undefined, {
+        prepaidPricingFrozen: true,
+        admission: { supportSession: false },
+      } as never)
+    ).rejects.toBe(charged);
+    expect(adapter.execute).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['the System Owner in a support session', systemOwner, { supportSession: true }],
+    ['the System Owner on a path that cannot rule out support', systemOwner, undefined],
+    [
+      'a clinical-only administrator',
+      { ...systemOwner, organizationRole: null },
+      { supportSession: false },
+    ],
+  ])('refuses %s before the provider is asked to charge', async (_case, member, admission) => {
+    const { db, adapter, input } = controlledTender(100);
+    db.user.findUnique.mockResolvedValue(member);
+    db.pharmacyClinicalBranchAssignment.findFirst.mockResolvedValue({ branchId: scope.branchId });
+    await expect(
+      applyPharmacyTender(db as never, ownerScope, input, undefined, {
+        prepaidPricingFrozen: true,
+        admission,
+      } as never)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+    expect(adapter.execute).not.toHaveBeenCalled();
+    expect(db.pharmacyTender.create).not.toHaveBeenCalled();
+  });
+});

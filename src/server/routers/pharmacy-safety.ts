@@ -1,5 +1,8 @@
 import { can, subjectFromSession } from '@/lib/abac';
-import { isClinicalOwner } from '@/lib/pharmacy/clinical-branch-access';
+import {
+  branchAdmissionActor,
+  fullAssignmentBranchIds,
+} from '@/lib/pharmacy/clinical-branch-access';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { annotateAudit } from '@/server/audit';
@@ -27,32 +30,20 @@ import {
 import { verifyApprovalSecret } from '@/lib/approval-authenticator';
 import { protectedProcedure, capabilityProcedure, router, type TRPCContext } from '../trpc';
 
-async function registerReadScope(ctx: TRPCContext, organizationId: string, userId: string) {
-  if (!ctx.support && (await isClinicalOwner(ctx.db, organizationId, userId))) return null;
-  return fullRegisterBranches(ctx.db, organizationId, userId);
+/**
+ * Register views, corrections, inspection packs and incident approvals need an active full
+ * assignment at the branch. DEV-1021: the installed System Owner counts as fully assigned to
+ * every branch of the business, except in a support session. Null means every active branch.
+ */
+function registerScope(ctx: TRPCContext, organizationId: string, userId: string) {
+  return fullAssignmentBranchIds(ctx.db, organizationId, userId, branchAdmissionActor(ctx));
 }
 
-async function fullRegisterBranches(db: ScopedDb, organizationId: string, userId: string) {
-  const grants = await db.pharmacyBranchAssignment.findMany({
-    where: {
-      organizationId,
-      userId,
-      active: true,
-      user: { organizationId, status: 'ACTIVE' },
-      branch: { organizationId, active: true },
-    },
-    select: { branchId: true },
-  });
-  return grants.map((row) => row.branchId);
-}
-
-async function organizationBranch(ctx: TRPCContext, branchId: string, registerView = false) {
+async function organizationBranch(ctx: TRPCContext, branchId: string) {
   const organizationId = ctx.entitlements?.organizationId;
   const userId = ctx.session?.user?.id;
   if (!organizationId || !userId) throw new TRPCError({ code: 'UNAUTHORIZED' });
-  const assigned = registerView
-    ? await registerReadScope(ctx, organizationId, userId)
-    : await fullRegisterBranches(ctx.db, organizationId, userId);
+  const assigned = await registerScope(ctx, organizationId, userId);
   if (assigned && !assigned.includes(branchId)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your pharmacy scope.' });
   }
@@ -97,7 +88,7 @@ export const pharmacySafetyRouter = router({
     const organizationId = ctx.entitlements?.organizationId;
     const userId = ctx.session?.user?.id;
     if (!organizationId || !userId) throw new TRPCError({ code: 'UNAUTHORIZED' });
-    const assigned = await registerReadScope(ctx, organizationId, userId);
+    const assigned = await registerScope(ctx, organizationId, userId);
     if (assigned?.length === 0) return [];
     return ctx.db.pharmacyBranch.findMany({
       where: { organizationId, active: true, ...(assigned ? { id: { in: assigned } } : {}) },
@@ -108,7 +99,7 @@ export const pharmacySafetyRouter = router({
   controlledRegister: safety
     .input(z.object({ branchId: z.string().min(1) }).strict())
     .query(async ({ ctx, input }) => {
-      const organizationId = await organizationBranch(ctx, input.branchId, true);
+      const organizationId = await organizationBranch(ctx, input.branchId);
       const now = new Date();
       const branch = await ctx.db.pharmacyBranch.findFirstOrThrow({
         where: { id: input.branchId, organizationId, active: true },

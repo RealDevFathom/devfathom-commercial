@@ -208,3 +208,70 @@ it('checks the incident tenant and full branch assignment before approving it', 
   db.pharmacyRegisterIncident.findFirst.mockResolvedValue({ branchId: 'branch-1' });
   await expect(caller.approveRegisterIncident(input)).resolves.toEqual({ id: 'approval' });
 });
+
+describe('DEV-1021: the System Owner approves register incidents at every branch', () => {
+  const systemOwner = {
+    role: 'ADMIN',
+    status: 'ACTIVE',
+    organizationRole: { key: 'owner', isSystem: true, permissions: [] },
+    permissionOverrides: [],
+  };
+  const input = { incidentId: 'incident', reason: 'Synthetic recount' };
+  const refusal = { code: 'FORBIDDEN', message: 'Branch is outside your pharmacy scope.' };
+  function ownerFixture() {
+    const fixtureResult = fixture(false);
+    const { db, ctx } = fixtureResult;
+    ctx.session!.user.role = 'ADMIN';
+    db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+    db.user.findUnique.mockResolvedValue(systemOwner);
+    // The incident is at South (branch-2), where nobody holds an assignment row.
+    db.pharmacyBranch.findFirst.mockImplementation(
+      async ({ where }: { where: { id: string; organizationId: string } }) =>
+        where.organizationId === 'org-1' ? { id: where.id } : null
+    );
+    return fixtureResult;
+  }
+
+  it('lets the System Owner approve without an assignment row at the branch', async () => {
+    const { db, caller } = ownerFixture();
+    await expect(caller.approveRegisterIncident(input)).resolves.toEqual({ id: 'approval' });
+    expect(db.pharmacyRegisterIncidentApproval.create).toHaveBeenCalledWith({
+      data: { ...input, approvedByUserId: 'user-1' },
+    });
+  });
+
+  it.each([
+    [
+      'a support context',
+      (ctx: TRPCContext) => Object.assign(ctx, { support: { supportSessionId: 's' } }),
+    ],
+    [
+      'a support session user',
+      (ctx: TRPCContext) => Object.assign(ctx.session!.user, { isSupportSession: true }),
+    ],
+  ])('refuses the same owner acting through %s', async (_case, enterSupport) => {
+    const { db, ctx, caller } = ownerFixture();
+    enterSupport(ctx);
+    await expect(caller.approveRegisterIncident(input)).rejects.toMatchObject(refusal);
+    expect(db.pharmacyRegisterIncidentApproval.create).not.toHaveBeenCalled();
+  });
+
+  it('refuses a clinical-only administrator', async () => {
+    const { db, caller } = ownerFixture();
+    db.user.findUnique.mockResolvedValue({ ...systemOwner, organizationRole: null });
+    db.pharmacyClinicalBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch-2' }]);
+    db.pharmacyClinicalBranchAssignment.findFirst.mockResolvedValue({ branchId: 'branch-2' });
+    await expect(caller.approveRegisterIncident(input)).rejects.toMatchObject(refusal);
+    expect(db.pharmacyRegisterIncidentApproval.create).not.toHaveBeenCalled();
+  });
+
+  it('refuses an incident or branch of another business', async () => {
+    const { db, caller } = ownerFixture();
+    db.pharmacyRegisterIncident.findFirst.mockResolvedValue(null);
+    await expect(caller.approveRegisterIncident(input)).rejects.toMatchObject(refusal);
+    db.pharmacyRegisterIncident.findFirst.mockResolvedValue({ branchId: 'branch-2' });
+    db.pharmacyBranch.findFirst.mockResolvedValue(null);
+    await expect(caller.approveRegisterIncident(input)).rejects.toMatchObject(refusal);
+    expect(db.pharmacyRegisterIncidentApproval.create).not.toHaveBeenCalled();
+  });
+});

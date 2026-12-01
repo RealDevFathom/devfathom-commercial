@@ -1,5 +1,6 @@
 import { can, subjectFromSession } from '@/lib/abac';
 import { actorIsPharmacyOwner } from '@/lib/pharmacy/procurement-access';
+import { branchAdmissionActor } from '@/lib/pharmacy/clinical-branch-access';
 import { hasModule } from '@/lib/entitlements';
 import { pharmacyRefundPostingMutation } from '@/server/pharmacy-finance-gate';
 import {
@@ -137,9 +138,11 @@ export const COUNTER_TERMINAL_TIMEOUT_MS = CARD_TERMINAL_TIMEOUT_MS;
  * batch sibling or the request timeout would roll them back after money moved. These commits
  * never wait on the request's transaction, which holds no attempt or sale lock.
  */
-function storeFor(scope: LedgerScope): CardTerminalAttemptStore {
-  return prismaCardTerminalAttemptStore((work) =>
-    withTenantDb(scope.organizationId, work, { userId: scope.actorId })
+function storeFor(ctx: TRPCContext, scope: LedgerScope): CardTerminalAttemptStore {
+  return prismaCardTerminalAttemptStore(
+    (work) => withTenantDb(scope.organizationId, work, { userId: scope.actorId }),
+    'USER',
+    branchAdmissionActor(ctx)
   );
 }
 
@@ -154,6 +157,7 @@ function admitted(terminal: ResolvedCardTerminal | null): terminal is ResolvedCa
 }
 
 async function depsFor(
+  ctx: TRPCContext,
   scope: LedgerScope,
   deviceId: string
 ): Promise<{ deps: CardTerminalDeps; terminal: ResolvedCardTerminal }> {
@@ -163,7 +167,7 @@ async function depsFor(
   return {
     terminal,
     deps: {
-      store: storeFor(scope),
+      store: storeFor(ctx, scope),
       adapter: terminal.adapter,
       timeoutMs: COUNTER_TERMINAL_TIMEOUT_MS,
       ...(terminal.admission ? { admission: terminal.admission } : {}),
@@ -486,7 +490,7 @@ export const pharmacyCardTerminalRouter = router({
     .input(z.object({ branchId, saleId: z.string().min(1).max(128) }).strict())
     .query(async ({ ctx, input }) => {
       const scope = await requireCounterReceiptAccess(ctx, input.branchId, true);
-      const latest = await storeFor(scope).latestForSale(scope, input.saleId);
+      const latest = await storeFor(ctx, scope).latestForSale(scope, input.saleId);
       if (!latest) return null;
       return {
         ...cardTerminalCounterView(latest),
@@ -510,7 +514,7 @@ export const pharmacyCardTerminalRouter = router({
     .mutation(async ({ ctx, input }) => {
       try {
         const scope = await requireCounterReceiptAccess(ctx, input.branchId, true);
-        const { deps, terminal } = await depsFor(scope, input.deviceId);
+        const { deps, terminal } = await depsFor(ctx, scope, input.deviceId);
         const attempt = await chargeCardTerminal(deps, scope, {
           saleId: input.saleId,
           deviceId: input.deviceId,
@@ -530,11 +534,11 @@ export const pharmacyCardTerminalRouter = router({
     .mutation(async ({ ctx, input }) => {
       try {
         const scope = await requireCounterReceiptAccess(ctx, input.branchId, true);
-        const store = storeFor(scope);
+        const store = storeFor(ctx, scope);
         const attempt = await store.get(scope, input.attemptKey);
         if (!attempt) throw new CardTerminalError('ATTEMPT_NOT_FOUND');
         // The terminal that took the charge answers for it.
-        const { deps } = await depsFor(scope, attempt.deviceId);
+        const { deps } = await depsFor(ctx, scope, attempt.deviceId);
         return cardTerminalCounterView(
           await recoverCardTerminalAttempt({ ...deps, store }, scope, input.attemptKey)
         );
@@ -567,7 +571,7 @@ export const pharmacyCardTerminalRouter = router({
           if (!(await actorMayRefund(ctx.db, ctx.session!.user)))
             throw new TRPCError({ code: 'FORBIDDEN', message: CARD_TERMINAL_REVIEW_FORBIDDEN });
           const { managerPin, resolutionReason, ...resolution } = input;
-          const store = storeFor(scope);
+          const store = storeFor(ctx, scope);
           const attempt = await store.get(scope, input.attemptKey);
           if (!attempt) throw new CardTerminalError('ATTEMPT_NOT_FOUND');
           // Second person: a charge you took is resolved by someone else who could resolve it at

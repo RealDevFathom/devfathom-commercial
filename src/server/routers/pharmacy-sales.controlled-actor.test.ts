@@ -556,6 +556,77 @@ describe('pharmacySales.addLine controlled actor', () => {
   });
 });
 
+describe('DEV-1021: controlled lines at a branch with no assignment row', () => {
+  const systemOwnerRole = (permissions: Permission[]) => ({
+    key: 'owner',
+    isSystem: true,
+    permissions,
+  });
+  const WITNESS_REFUSED =
+    'Controlled medicine requires the patient address, an independent pharmacist PIN, and either a valid prescription or an emergency supply with the prescriber name.';
+  const OUTSIDE = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
+
+  /** The signed-in administrator has no assignment row at branch-1. */
+  function adminCaller(options: { systemOwner: boolean; supportSession?: boolean }) {
+    const fixture = callerFor([{ capability: 'pharmacy:dispense', effect: 'ALLOW' }]);
+    const permissions: Permission[] = [{ capability: 'pharmacy:dispense', effect: 'ALLOW' }];
+    Object.assign(fixture.db.user, {
+      findUnique: async () => ({
+        role: 'ADMIN',
+        status: 'ACTIVE',
+        organizationId: 'org-1',
+        organizationRole: options.systemOwner
+          ? systemOwnerRole(permissions)
+          : { key: 'pharmacist', isSystem: false, permissions },
+        permissionOverrides: [],
+      }),
+    });
+    Object.assign(fixture.db, {
+      pharmacyClinicalBranchAssignment: {
+        findFirst: async () => (options.systemOwner ? null : { branchId: 'branch-1' }),
+      },
+    });
+    const context = {
+      db: fixture.db,
+      entitlements: { organizationId: 'org-1', enabledModules: ['pharmacy-counter'], modules: [] },
+      session: {
+        expires: 'later',
+        user: {
+          id: 'owner-1',
+          role: 'ADMIN',
+          status: 'ACTIVE',
+          organizationId: 'org-1',
+          ...(options.supportSession ? { isSupportSession: true } : {}),
+        },
+      },
+      organization: { id: 'org-1' },
+      support: null,
+      requestMeta: { ip: null, userAgent: null },
+      audit: { detail: {} },
+    } as unknown as TRPCContext;
+    fixture.credential.mockResolvedValue(null);
+    return { ...fixture, caller: app.createCaller(context).pharmacySales };
+  }
+
+  it('admits the System Owner to the controlled line, which then checks its witness', async () => {
+    const { caller, credential, register } = adminCaller({ systemOwner: true });
+    await expect(caller.addLine(line)).resolves.toEqual({ blocked: WITNESS_REFUSED });
+    expect(credential).toHaveBeenCalledOnce();
+    expect(register).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the System Owner in a support session', { systemOwner: true, supportSession: true }],
+    ['a clinical-only administrator', { systemOwner: false }],
+  ])('refuses %s before the witness PIN', async (_case, options) => {
+    const { caller, credential, register } = adminCaller(options);
+    await expect(caller.addLine(line)).rejects.toMatchObject(OUTSIDE);
+    expect(credential).not.toHaveBeenCalled();
+    expect(addSaleLine).not.toHaveBeenCalled();
+    expect(register).not.toHaveBeenCalled();
+  });
+});
+
 describe('emergency supply rules on a profile start day (DEV-298)', () => {
   it.each([
     ['00:30 PKT on the start day', '2026-10-20T19:30:00.000Z', '2026-10-21T00:00:00.000Z'],

@@ -39,6 +39,8 @@ const app = router({ pharmacySafety: pharmacySafetyRouter });
 
 function fixture(assignedBranchIds: string[]) {
   const db = {
+    // Not the System Owner (DEV-1021), so only assignment rows admit.
+    user: { findUnique: vi.fn().mockResolvedValue(null) },
     pharmacyBranchAssignment: {
       findMany: vi.fn().mockResolvedValue(assignedBranchIds.map((branchId) => ({ branchId }))),
     },

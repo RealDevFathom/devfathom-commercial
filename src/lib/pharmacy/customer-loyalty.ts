@@ -3,6 +3,7 @@ import 'server-only';
 
 import { assertSaleBatchesSellable } from './sale-batch-safety';
 import { completePaidPharmacySale, completionSaleInclude } from './sale-completion';
+import type { BranchAdmissionActor } from './clinical-branch-access';
 import { postTenderEntry } from './finance-postings';
 import { requestCounterEvidence } from './counter-evidence';
 import { lockCustomerConsent } from './consent-writer';
@@ -203,7 +204,9 @@ export async function redeemSalePoints(
     deviceId: string;
     businessDate: Date;
     idempotencyKey: string;
-  }
+  },
+  /** DEV-1021: see `PharmacySettlementOptions.admission`. */
+  admission?: BranchAdmissionActor
 ) {
   const key = `loyalty:redeem:${input.idempotencyKey}`;
   await db.$queryRaw(
@@ -342,7 +345,15 @@ export async function redeemSalePoints(
   const settled = redemption.amountMinor === outstandingMinor;
   let receiptNumber: number | null = null;
   if (settled) {
-    receiptNumber = await completePaidPharmacySale(db, scope, sale, input);
+    receiptNumber = await completePaidPharmacySale(
+      db,
+      scope,
+      sale,
+      input,
+      undefined,
+      undefined,
+      admission
+    );
     await accrueSalePoints(db, scope, sale.id);
   }
   await requestCounterEvidence(db, scope, { kind: 'TENDER', subjectId: tender.id });

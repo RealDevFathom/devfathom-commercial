@@ -58,10 +58,7 @@ import {
   listCounterApprovers,
   mayApproveCounterLine,
 } from '@/lib/pharmacy/counter-line-approval';
-import {
-  recordKhataRepayment,
-  searchKhataRepaymentAccounts,
-} from '@/lib/pharmacy/khata-repayment';
+import { recordKhataRepayment, searchKhataRepaymentAccounts } from '@/lib/pharmacy/khata-repayment';
 import { can, subjectFromSession } from '@/lib/abac';
 import * as abac from '@/lib/abac';
 import { pharmacyRegulatoryFixture } from '@/lib/test-support/pharmacy-regulatory';
@@ -292,7 +289,7 @@ describe('Khata read and write permissions (#831)', () => {
         { organizationId: 'org-a', branchId: 'branch-a', actorId: 'owner-a' },
         { ...input, type: 'CREDIT' },
         undefined,
-        { requireCurrentBusinessDate: true }
+        { requireCurrentBusinessDate: true, admission: { supportSession: false } }
       );
       expect(f.db.pharmacyKhataEvent.create).toHaveBeenCalledExactlyOnceWith({
         data: expect.objectContaining({ kind: 'CHARGE', amountMinor: 100 }),
@@ -511,7 +508,9 @@ describe.each(
     async (source) => {
       const f = fixture();
       f.user.role = 'EMPLOYEE';
-      f.member.organizationRole.permissions = [{ capability: 'reports:financial', effect: 'ALLOW' }];
+      f.member.organizationRole.permissions = [
+        { capability: 'reports:financial', effect: 'ALLOW' },
+      ];
       const denial = { capability: 'pharmacy:dispense', effect: 'DENY' };
       if (source === 'user') f.member.permissionOverrides = [denial];
       else f.member.organizationRole.permissions.push(denial);
@@ -731,7 +730,7 @@ describe('Khata router trust and recovery boundary', () => {
       { organizationId: 'org-a', branchId: 'branch-a', actorId: 'owner-a' },
       { ...input, type: 'CREDIT' },
       undefined,
-      { requireCurrentBusinessDate: true }
+      { requireCurrentBusinessDate: true, admission: { supportSession: false } }
     );
     expect(f.db.pharmacyKhataEvent.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -936,7 +935,11 @@ describe('Khata router trust and recovery boundary', () => {
         });
         expect(isSoleActiveApprover).toHaveBeenCalledWith(
           f.db,
-          expect.objectContaining({ organizationId: 'org-a', branchId: 'branch-a', actorId: 'owner-a' }),
+          expect.objectContaining({
+            organizationId: 'org-a',
+            branchId: 'branch-a',
+            actorId: 'owner-a',
+          }),
           'KHATA_OVER_LIMIT'
         );
         expect(f.db.pharmacyFamilyAccount.update).not.toHaveBeenCalled();
@@ -1515,17 +1518,22 @@ describe('DEV-821 the drawer operator decision', () => {
     expect(operatorOf()).toEqual({
       requireCurrentBusinessDate: true,
       drawerOperator: { kind: 'COUNTER', actorIsManager: false },
+      admission: { supportSession: false },
     });
   });
 
   it('passes manager for a manager or owner on the branch', async () => {
     const f = fixture(managingAdmin(), 'EMPLOYEE');
     await f.caller().tender(cash);
-    expect(operatorOf()).toMatchObject({ drawerOperator: { kind: 'COUNTER', actorIsManager: true } });
+    expect(operatorOf()).toMatchObject({
+      drawerOperator: { kind: 'COUNTER', actorIsManager: true },
+    });
   });
 
   it('lets an explicit DENY on the manager family win over a manager ALLOW', async () => {
-    const f = fixture(managingAdmin(), 'ADMIN', [{ capability: 'pharmacy.manage', effect: 'DENY' }]);
+    const f = fixture(managingAdmin(), 'ADMIN', [
+      { capability: 'pharmacy.manage', effect: 'DENY' },
+    ]);
     await f.caller().tender(cash);
     expect(operatorOf()).toMatchObject({
       drawerOperator: { kind: 'COUNTER', actorIsManager: false },

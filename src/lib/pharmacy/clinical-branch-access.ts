@@ -1,4 +1,8 @@
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import {
+  isSupportSessionActor,
+  type SupportSessionCarrier,
+} from '@/lib/tenancy/support-session-rule';
 import { actorIsPharmacyOwner } from './procurement-access';
 
 export function isClinicalOwner(
@@ -7,6 +11,78 @@ export function isClinicalOwner(
   userId: string
 ) {
   return actorIsPharmacyOwner(db, organizationId, userId, 'system-owner');
+}
+
+/**
+ * DEV-1021: whether the request is a platform support session. The System Owner's all-branch
+ * admission below never applies inside one. A caller that cannot tell passes nothing, and then
+ * only an assignment row admits.
+ */
+export type BranchAdmissionActor = { supportSession: boolean };
+
+export function branchAdmissionActor(carrier: SupportSessionCarrier): BranchAdmissionActor {
+  return { supportSession: isSupportSessionActor(carrier) };
+}
+
+type FullAdmissionDb = Pick<ScopedDb, 'user' | 'pharmacyBranchAssignment' | 'pharmacyBranch'>;
+
+const fullAssignmentWhere = (organizationId: string, userId: string) => ({
+  organizationId,
+  userId,
+  active: true,
+  user: { organizationId, status: 'ACTIVE' as const },
+  branch: { organizationId, active: true },
+});
+
+/** The owner decision applies only when the caller says this is not a support session. */
+async function ownerCountsAsFullyAssigned(
+  db: Pick<ScopedDb, 'user'>,
+  organizationId: string,
+  userId: string,
+  actor: BranchAdmissionActor | undefined
+) {
+  return actor?.supportSession === false && isClinicalOwner(db, organizationId, userId);
+}
+
+/**
+ * DEV-1021 owner decision: the installed System Owner counts as fully assigned to every active
+ * branch of their business, with no assignment row, except in a support session. Everyone else,
+ * a clinical-only administrator included, needs an active full assignment. The System Owner
+ * still needs each action's own permission; this answers only "which branches". Null means
+ * every active branch of the business.
+ */
+export async function fullAssignmentBranchIds(
+  db: Pick<ScopedDb, 'user' | 'pharmacyBranchAssignment'>,
+  organizationId: string,
+  userId: string,
+  actor?: BranchAdmissionActor
+): Promise<string[] | null> {
+  if (await ownerCountsAsFullyAssigned(db, organizationId, userId, actor)) return null;
+  const grants = await db.pharmacyBranchAssignment.findMany({
+    where: fullAssignmentWhere(organizationId, userId),
+    select: { branchId: true },
+  });
+  return grants.map((row) => row.branchId);
+}
+
+/** `fullAssignmentBranchIds` for one branch, which must be an active branch of the business. */
+export async function hasFullBranchAssignment(
+  db: FullAdmissionDb,
+  scope: { organizationId: string; branchId: string; userId: string },
+  actor?: BranchAdmissionActor
+): Promise<boolean> {
+  const { organizationId, branchId, userId } = scope;
+  const assignment = await db.pharmacyBranchAssignment.findFirst({
+    where: { ...fullAssignmentWhere(organizationId, userId), branchId },
+    select: { branchId: true },
+  });
+  if (assignment?.branchId === branchId) return true;
+  if (!(await ownerCountsAsFullyAssigned(db, organizationId, userId, actor))) return false;
+  const branch = await db.pharmacyBranch.findFirst({
+    where: { id: branchId, organizationId, active: true },
+    select: { id: true },
+  });
+  return branch?.id === branchId;
 }
 
 type ClinicalDb = Pick<ScopedDb, 'pharmacyBranchAssignment' | 'pharmacyClinicalBranchAssignment'>;

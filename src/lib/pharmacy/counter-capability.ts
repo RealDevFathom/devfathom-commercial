@@ -1,6 +1,10 @@
 import { TRPCError } from '@trpc/server';
 import type { LedgerScope } from './stock-ledger';
-import { clinicalBranchAssignmentDenial } from './clinical-branch-access';
+import {
+  clinicalBranchAssignmentDenial,
+  hasFullBranchAssignment,
+  type BranchAdmissionActor,
+} from './clinical-branch-access';
 import { can, subjectFromSession } from '@/lib/abac';
 import { capabilityMatches } from '@/lib/abac/capabilities';
 import { ACTIVE_STATUSES } from '@/lib/auth/session-state';
@@ -125,20 +129,19 @@ export class CounterBranchAdmissionError extends TRPCError {
   }
 }
 
-export async function requireControlledCounterBranch(db: ScopedDb, scope: LedgerScope) {
+/**
+ * Controlled counter work needs an active full assignment at the branch. DEV-1021: the
+ * installed System Owner counts as fully assigned everywhere in their business, outside a
+ * support session (`actor`); a clinical-only administrator grant never admits.
+ */
+export async function requireControlledCounterBranch(
+  db: ScopedDb,
+  scope: LedgerScope,
+  actor?: BranchAdmissionActor
+) {
   const { organizationId, branchId, actorId } = scope;
-  const assignment = await db.pharmacyBranchAssignment.findFirst({
-    where: {
-      organizationId,
-      branchId,
-      userId: actorId,
-      active: true,
-      user: { organizationId, status: 'ACTIVE' },
-      branch: { organizationId, active: true },
-    },
-    select: { branchId: true },
-  });
-  if (assignment?.branchId !== branchId) throw new CounterBranchAdmissionError();
+  if (!(await hasFullBranchAssignment(db, { organizationId, branchId, userId: actorId }, actor)))
+    throw new CounterBranchAdmissionError();
 }
 
 /** Apply inside the sale transaction, before returning a clinical replay or writing a fill. */
@@ -165,10 +168,11 @@ export async function requirePrescriptionFillBranch(
   lines: readonly {
     prescriptionLineId: string | null;
     medicine?: { controlled?: boolean } | null;
-  }[]
+  }[],
+  actor?: BranchAdmissionActor
 ) {
   if (lines.some((line) => line.medicine?.controlled))
-    return requireControlledCounterBranch(db, scope);
+    return requireControlledCounterBranch(db, scope, actor);
   if (lines.some((line) => line.prescriptionLineId)) await requireClinicalCounterBranch(db, scope);
 }
 
