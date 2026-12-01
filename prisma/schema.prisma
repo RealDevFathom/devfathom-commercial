@@ -6302,6 +6302,7 @@ enum RestaurantActivationAcknowledgementKind {
 }
 
 model Organization {
+  pharmacyWahaConnected Boolean @default(false)
   pharmacyChurnScoringRuns      PharmacyChurnScoringRun[]
   pharmacyDrapRecallFeedRuns    PharmacyDrapRecallFeedRun[]
   pharmacyMigrationSources      PharmacyMigrationSource[]

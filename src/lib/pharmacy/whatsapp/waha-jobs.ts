@@ -66,6 +66,7 @@ export async function runSenderJob(
         where: {
           vertical: 'PHARMACY',
           isDemo: false,
+          pharmacyWahaConnected: true,
           ...(cursor ? { id: { gt: cursor } } : {}),
           ...(pending ? { pharmacyMessageLogs: { some: pending } } : {}),
         },

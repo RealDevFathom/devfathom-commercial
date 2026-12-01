@@ -51,6 +51,18 @@ describe.skipIf(!url)('WAHA session storage on restricted PostgreSQL', () => {
         ).toBe(true);
         expect(!!row && decryptSecret(row.encryptedWebhookSecret).length >= 32).toBe(true);
         expect(row?.perDay).toBe(200);
+        const discoverable = async () =>
+          (
+            await tx.organization.findUniqueOrThrow({
+              where: { id: tenants[0] },
+              select: { pharmacyWahaConnected: true },
+            })
+          ).pharmacyWahaConnected;
+        expect(await discoverable()).toBe(false);
+        await tx.$executeRaw`UPDATE pharmacy_waha_sessions SET status='WORKING' WHERE "organizationId"=${tenants[0]}`;
+        expect(await discoverable()).toBe(true);
+        await tx.$executeRaw`UPDATE pharmacy_waha_sessions SET status='STOPPED' WHERE "organizationId"=${tenants[0]}`;
+        expect(await discoverable()).toBe(false);
         expect(row?.portalCodes).toBe(false);
         await tx.$executeRaw`UPDATE pharmacy_waha_sessions SET "perDay"=0 WHERE "organizationId"=${tenants[0]}`;
         await prepareWahaSession(tx, tenants[0], apiKey);

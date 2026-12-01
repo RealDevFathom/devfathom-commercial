@@ -165,6 +165,7 @@ export async function processDueWhatsAppRefillReminders(
       JOIN "pharmacy_prescription_lines" line
         ON line."organizationId" = fill."organizationId" AND line."id" = fill."prescriptionLineId"
       WHERE capture."channel" = 'WHATSAPP'
+        ${config.provider === 'waha' ? Prisma.sql`AND org."pharmacyWahaConnected"` : Prisma.empty}
         AND capture."expectedExhaustionAt" > ${now}
         AND capture."expectedExhaustionAt" <= ${windowEnd}
         AND NOT EXISTS (
@@ -476,6 +477,7 @@ export async function processDueSubscriptionRefillReminders(
         ON customer."organizationId" = subscription."organizationId"
        AND customer."id" = subscription."customerId"
       WHERE cycle."status" IN ('AWAITING_PHARMACIST', 'RESERVED')
+        ${config.provider === 'waha' ? Prisma.sql`AND org."pharmacyWahaConnected"` : Prisma.empty}
         AND subscription."status" = 'ACTIVE'
         AND cycle."dueAt" > ${now}
         AND NOT EXISTS (

@@ -105,3 +105,14 @@ it('checks only due businesses and never invokes the deferred worker for a disco
     session.disconnected.clear();
   }
 });
+it('filters regular job discovery by connected status before opening tenant transactions', async () => {
+  vi.stubEnv('PHARMACY_WHATSAPP_PROVIDER', 'waha');
+  session.organizations.mockClear();
+  await runSenderJob(1, async () => ({ scanned: 1 }));
+  expect(session.organizations).toHaveBeenCalledWith(
+    expect.objectContaining({
+      where: expect.objectContaining({ pharmacyWahaConnected: true }),
+      select: { id: true },
+    })
+  );
+});
