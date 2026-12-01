@@ -58,6 +58,7 @@ import { regulatoryProfileInForceWhere } from '@/lib/pharmacy/regulatory-start';
 import { PAKISTAN_PROVINCES } from '@/lib/pharmacy/regulatory-profile-form';
 import { DEFAULT_EMERGENCY_SUPPLY_POLICY } from '@/lib/pharmacy/controlled-register';
 import { isDedicatedProvisioningConfigured } from '@/lib/platform/provisioning-config';
+import { enqueueStarterImport } from '@/lib/pharmacy/migration/starter-queue';
 import { evaluatePharmacyReadiness } from '@/lib/pharmacy/onboarding';
 import { hasPlatformApproval } from '@/lib/pharmacy/platform-approval';
 import { pharmacyApprovalUnmetChecks } from '@/lib/platform/pharmacy-approval-queue';
@@ -334,6 +335,7 @@ function sensitiveCommand(action: string): boolean {
       PHARMACY_APPROVE_ACTION,
       PHARMACY_APPROVAL_WITHDRAW_ACTION,
     ].includes(action) ||
+    action === 'organization.pharmacy.starter.queue' ||
     action === 'organization.identity' ||
     action.startsWith('organization.identity.') ||
     action.startsWith('organization.hotelproperty.')
@@ -1229,6 +1231,7 @@ async function bootstrapOrganization(
   // gate working, and pre-seeding a profile here would be exactly the "seed data
   // fakes readiness" move PLAT-03 exists to refuse.
   if (input.vertical === 'PHARMACY') {
+    await enqueueStarterImport(db, organization.id);
     const mainBranch = await db.pharmacyBranch.create({
       data: {
         organizationId: organization.id,
@@ -2196,6 +2199,23 @@ async function runCommand(
           platformApproved: false,
           returnedToOnboarding: demote,
         },
+      };
+    }
+    case 'organization.pharmacy.starter.queue': {
+      const input = z.strictObject({ organizationId: id, reason: sensitiveReason }).parse(payload);
+      const organization = await db.organization.findUnique({
+        where: { id: input.organizationId },
+        select: { id: true, vertical: true },
+      });
+      if (organization?.vertical !== 'PHARMACY')
+        throw new PlatformSecurityError('A pharmacy organization is required.', 400);
+      await enqueueStarterImport(db, organization.id);
+      return {
+        targetType: 'Organization',
+        targetId: organization.id,
+        organizationId: organization.id,
+        data: organization,
+        audit: { reason: input.reason },
       };
     }
     case 'organization.create': {

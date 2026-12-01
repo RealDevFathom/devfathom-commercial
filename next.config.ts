@@ -5,6 +5,10 @@ import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
   output: 'standalone',
+  outputFileTracingIncludes: {
+    '/api/platform/control': ['src/lib/pharmacy/migration/starter-products.csv'],
+    '/api/platform/jobs/process': ['src/lib/pharmacy/migration/starter-products.csv'],
+  },
   logging: {
     incomingRequests: {
       ignore: [
