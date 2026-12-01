@@ -26,9 +26,14 @@ import { applyPharmacyTender } from './settlement';
  */
 const scope = { organizationId: 'org-1', branchId: 'branch-1', actorId: 'pharmacist-1' };
 
-function line(medicine: { rx: boolean; controlled: boolean }, prescriptionLineId: string | null) {
+function line(
+  medicine: { rx: boolean; controlled: boolean },
+  prescriptionLineId: string | null,
+  allocations: { stockMovementId: string | null }[] = []
+) {
   return {
     id: 'line-1',
+    allocations,
     quantity: 1,
     unitPriceMinor: 100,
     discountMinor: 0,
@@ -47,7 +52,11 @@ function line(medicine: { rx: boolean; controlled: boolean }, prescriptionLineId
 function tenderDb(
   saleLine: ReturnType<typeof line>,
   organization: { status: string; platformApprovedAt: Date | null },
-  signedReview: boolean
+  signedReview: boolean,
+  controlledRegister: { checkOffEntry: boolean; saleEntries: number } = {
+    checkOffEntry: false,
+    saleEntries: 0,
+  }
 ) {
   return {
     organization: {
@@ -61,6 +70,13 @@ function tenderDb(
     branchRegulatoryProfile: { findFirst: vi.fn().mockResolvedValue(null) },
     pharmacyPharmacistReviewDecision: {
       findFirst: vi.fn().mockResolvedValue(signedReview ? { id: 'review-1' } : null),
+    },
+    // The register entries a pharmacist's add-line approval wrote for each stock movement.
+    pharmacyControlledRegisterEntry: {
+      findFirst: vi
+        .fn()
+        .mockResolvedValue(controlledRegister.checkOffEntry ? { id: 'register-off-1' } : null),
+      count: vi.fn().mockResolvedValue(controlledRegister.saleEntries),
     },
     $executeRaw: vi.fn().mockResolvedValue(1),
     $queryRaw: vi.fn().mockResolvedValue([]),
@@ -124,10 +140,38 @@ describe('an approved pharmacy with no regulatory profile and no pharmacist', ()
     expect(batchSafety.assertSaleBatchesSellable).toHaveBeenCalled();
   });
 
-  it('sells a controlled line, whose witness and register checks run at add-line', async () => {
+  // DEV-1043: a controlled line needs a pharmacist's decision. The approval at add-line
+  // allocates stock and writes one register entry per stock movement; payment checks them.
+  it('refuses a controlled line no pharmacist approved, before any payment', async () => {
     const db = tenderDb(line(CONTROLLED, null), APPROVED, false);
+    const { outcome, adapter } = await pay(db);
+    expect(outcome).toMatchObject({
+      name: 'PharmacyRxReferenceError',
+      reason: 'CONTROLLED_LINE_UNCHECKED',
+      message: 'A pharmacist must approve this controlled medicine.',
+    });
+    expect(adapter.execute).not.toHaveBeenCalled();
+    expect(db.pharmacyTender.create).not.toHaveBeenCalled();
+    expect(batchSafety.assertSaleBatchesSellable).not.toHaveBeenCalled();
+  });
+
+  it('sells a controlled line a pharmacist approved, with a register entry for its stock', async () => {
+    const db = tenderDb(
+      line(CONTROLLED, null, [{ stockMovementId: 'movement-1' }]),
+      APPROVED,
+      false,
+      { checkOffEntry: false, saleEntries: 1 }
+    );
     const { outcome } = await pay(db);
     expect(outcome).toMatchObject({ message: 'PAST_PER_SALE_CHECKS' });
+    expect(db.pharmacyControlledRegisterEntry.count).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        entryKind: 'SALE',
+        stockMovementId: { in: ['movement-1'] },
+      },
+    });
+    expect(batchSafety.assertSaleBatchesSellable).toHaveBeenCalled();
   });
 
   it.each([
