@@ -2,6 +2,12 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { pharmacyDashboardDefault } from '@/lib/pharmacy/dashboard';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  usePathname: () => '/dashboard',
+  useSearchParams: () => new URLSearchParams(state.search),
+}));
+
 const query = (data: unknown, overrides: Record<string, unknown> = {}) => ({
   data,
   error: null,
@@ -11,6 +17,8 @@ const query = (data: unknown, overrides: Record<string, unknown> = {}) => ({
 });
 
 const state = vi.hoisted(() => ({
+  search: '',
+  comparisonInput: undefined as unknown,
   branches: undefined as unknown,
   loadingSeries: false,
   series: [] as {
@@ -64,8 +72,25 @@ vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({ pharmacyReports: { getPreferences: { setData: vi.fn() } } }),
     pharmacyReports: {
-      dailyTrade: { useQuery: () => query(state.loadingSeries ? undefined : state.series) },
-      branchComparison: { useQuery: () => query({ rows: state.compare }) },
+      dashboardTrade: {
+        useQuery: () =>
+          query(
+            state.loadingSeries
+              ? undefined
+              : {
+                  points: state.series,
+                  total: state.series.at(-1),
+                  rows: state.compare,
+                  currentPositionAvailable: true,
+                }
+          ),
+      },
+      branchComparison: {
+        useQuery: (input: unknown) => {
+          state.comparisonInput = input;
+          return query({ rows: state.compare });
+        },
+      },
       ownerWatch: {
         useQuery: ({ section }: { section: string }) =>
           query(section === 'approvals' ? state.approvals : []),
@@ -132,6 +157,7 @@ const REPORT_HOOKS = [
 ];
 
 beforeEach(() => {
+  state.search = '';
   state.loadingSeries = false;
   state.expiry = undefined;
   state.approvals = [];
@@ -559,24 +585,47 @@ describe('owner chart dashboard', () => {
     show();
     state.commandCalls.length = 0;
     fireEvent.click(screen.getByRole('button', { name: 'East' }));
-    expect(screen.getByRole('heading', { name: 'Today at East' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Sales at East' })).toBeVisible();
     expect(state.commandCalls[0]).toMatchObject({ branchId: 'b2' });
     expect(state.commandCalls.at(-1)).not.toHaveProperty('branchId');
     fireEvent.click(screen.getByRole('button', { name: 'Compare East' }));
-    expect(screen.getByRole('heading', { name: 'Today at Crescent' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Sales at Crescent' })).toBeVisible();
     expect(state.commandInput).not.toHaveProperty('branchId');
   });
-  it('changes the day range and announces the focused day’s sales and margin', () => {
+  it('shows every selected-period day and announces the focused day', () => {
     show();
     const chart = screen.getByRole('region', { name: 'Sales and margin by day' });
-    const bars = () => within(chart).getAllByRole('button', { name: /sales Rs/ });
-    expect(bars()).toHaveLength(14);
-    fireEvent.click(within(chart).getByRole('button', { name: '7 days' }));
-    expect(bars()).toHaveLength(7);
-    fireEvent.focus(bars()[0]!);
-    expect(within(chart).getByRole('status')).toHaveTextContent('Rs 123');
-    fireEvent.click(within(chart).getByRole('button', { name: '30 days' }));
-    expect(bars()).toHaveLength(30);
+    const bars = within(chart).getAllByRole('button', { name: /sales Rs/ });
+    expect(bars).toHaveLength(30);
+    fireEvent.focus(bars[0]!);
+    expect(within(chart).getByRole('status')).toHaveTextContent('Rs 100');
+    expect(screen.getByRole('button', { name: 'Live sales' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+  });
+  it('requests selected live demand dates with dashboard scope', () => {
+    state.search = 'view=live&preset=custom&from=2026-10-01&to=2026-10-07';
+    show();
+    expect(state.comparisonInput).toEqual({
+      from: '2026-10-01',
+      to: '2026-10-07',
+      dashboard: true,
+      dashboardDemandPeriod: true,
+    });
+  });
+  it('keeps lifetime dates out of the interactive comparison reader', () => {
+    state.search = 'view=all-time&preset=all&from=2020-01-01&to=2026-12-01';
+    show();
+    expect(state.comparisonInput).toMatchObject({ dashboard: true });
+    expect(state.comparisonInput).not.toHaveProperty('dashboardDemandPeriod');
+    const input = state.comparisonInput as { from: string; to: string };
+    expect(input.from).toBe(input.to);
+    expect(input.from).not.toBe('2020-01-01');
+    expect(screen.getByRole('button', { name: 'All-time sales' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
   });
   it('links the shared approval count and explains the excluded return queues', () => {
     state.approvals = [
@@ -608,11 +657,11 @@ describe('owner chart dashboard', () => {
     Object.assign(last, { salesMinor: 0, cashVarianceMinor: null, closedBranches: 0 });
     const view = show();
     const cash = () => screen.getByRole('link', { name: /Cash over or short/ });
-    expect(cash()).toHaveTextContent('No close yet today');
+    expect(cash()).toHaveTextContent('Unavailable for selected period');
     expect(cash()).not.toHaveTextContent('Rs 0');
     Object.assign(last, { cashVarianceMinor: 0, closedBranches: 2 });
     view.rerender(<PharmacyDashboardContent role="ADMIN" />);
-    expect(cash()).toHaveTextContent('Balanced at 2 of 3 branches closed');
+    expect(cash()).toHaveTextContent('Selected period');
   });
   it('keeps a hidden stock widget’s grid position between money and safety', () => {
     const layout = pharmacyDashboardDefault('ADMIN');
@@ -649,7 +698,7 @@ describe('owner chart dashboard', () => {
       freshness: { asOf: new Date().toISOString() },
     });
     show();
-    expect(screen.getByText('No sales yet today.')).toBeVisible();
+    expect(screen.getByText('The chart shows the selected trading period.')).toBeVisible();
     expect(screen.getAllByText('Rs 0').length).toBeGreaterThan(0);
     expect(screen.queryByText(/A normal day brings/)).toBeNull();
   });

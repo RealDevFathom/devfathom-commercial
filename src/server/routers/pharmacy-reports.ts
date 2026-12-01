@@ -1,3 +1,5 @@
+import { dashboardPeriodInput } from '@/lib/pharmacy/dashboard-period';
+import { readDashboardTrade } from '@/lib/pharmacy/dashboard-trade';
 import { readDashboardApprovals } from '../pharmacy-dashboard-approvals';
 import {
   type WatchRow,
@@ -975,8 +977,16 @@ export const pharmacyReportsRouter = router({
   branchComparison: reports
     .input(
       z
-        .object({ from: z.iso.date(), to: z.iso.date(), dashboard: z.literal(true).optional() })
+        .object({
+          from: z.iso.date(),
+          to: z.iso.date(),
+          dashboard: z.literal(true).optional(),
+          dashboardDemandPeriod: z.literal(true).optional(),
+        })
         .strict()
+        .refine((input) => !input.dashboardDemandPeriod || input.dashboard, {
+          message: 'Selected demand dates require dashboard scope.',
+        })
         .refine((input) => input.from <= input.to, {
           message: 'The report start date must not be after the end date.',
         })
@@ -1001,6 +1011,7 @@ export const pharmacyReportsRouter = router({
       return ctx.db.$transaction((tx) =>
         readPharmacyBranchComparison(tx as typeof ctx.db, {
           ...(input.dashboard ? { dashboardAt: new Date() } : {}),
+          ...(input.dashboardDemandPeriod ? { dashboardDemandPeriod: true as const } : {}),
           branches: available.branches,
           from: input.from,
           to: input.to,
@@ -1215,6 +1226,22 @@ export const pharmacyReportsRouter = router({
         },
       ];
     }),
+  dashboardTrade: branchReports.input(dashboardPeriodInput).query(async ({ ctx, input }) => {
+    await requireFinancialReports(ctx);
+    const available = await dashboardScope(ctx, ctx.reportBranches);
+    const branches = available.branches.filter((b) => !input.branchId || b.id === input.branchId);
+    if (!branches.length)
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Branch is outside your dashboard scope.',
+      });
+    return readDashboardTrade(
+      ctx.db,
+      available.organizationId,
+      dashboardPeriods(branches, ctx.organization?.timezone),
+      input
+    );
+  }),
   dailyTrade: branchReports
     .input(
       z

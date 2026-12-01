@@ -52,20 +52,26 @@ export function TradeTiles({
   money,
   branches,
   href,
+  total,
+  periodLabel,
+  unit = 'day',
 }: {
+  unit?: 'day' | 'month' | 'year';
+  total?: DailyTradePoint;
+  periodLabel?: string;
   points: DailyTradePoint[];
   money: Money;
   branches: Branch[];
   href: (key: string) => string;
 }) {
-  const last = points.at(-1),
+  const last = total ?? points.at(-1),
     yesterday = points.at(-2);
   const short = last?.shortBranches ?? [],
     over = last?.overBranches ?? [];
   const affected = [...short, ...over];
   const cashText =
     last?.cashVarianceMinor == null
-      ? 'No close yet today'
+      ? 'Unavailable · no complete close data'
       : affected.length
         ? `${short.length && over.length ? 'Out' : short.length ? 'Short' : 'Over'} at ${affected.length === 1 ? (branches.find((b) => b.id === affected[0])?.name ?? 'one branch') : affected.length + ' branches'}`
         : last.closedBranches < branches.length
@@ -76,22 +82,30 @@ export function TradeTiles({
     <div className={styles.tiles}>
       {tiles.map(([key, label, color]) => {
         const max = Math.max(1, ...strips.map((p) => Math.abs(p[key] ?? 0)));
-        const value = last?.[key] ?? (last?.salesMinor === 0 && key === 'marginMinor' ? 0 : null);
+        const value = last?.[key] ?? null;
         const detail =
-          key === 'salesMinor'
-            ? yesterday
-              ? money(yesterday.salesMinor) + ' all day yesterday'
-              : 'First day of trading'
-            : key === 'cashVarianceMinor'
-              ? cashText
-              : last?.salesMinor
-                ? percentage(value, last.salesMinor) + ' of sales'
-                : 'No sales yet';
+          value == null
+            ? 'Unavailable for selected period'
+            : periodLabel
+              ? key === 'marginMinor' || key === 'refundsMinor'
+                ? percentage(value, last?.salesMinor) + ' of sales'
+                : periodLabel
+              : key === 'salesMinor'
+                ? yesterday
+                  ? money(yesterday.salesMinor) + ' all day yesterday'
+                  : 'First day of trading'
+                : key === 'cashVarianceMinor'
+                  ? cashText
+                  : last?.salesMinor
+                    ? percentage(value, last.salesMinor) + ' of sales'
+                    : 'No sales yet';
         return (
           <Link key={key} href={href(key)} className={styles.tileLink}>
             <SectionCard className={styles.tile}>
               <div>
-                <div className={styles.muted}>{label}</div>
+                <div className={styles.muted}>
+                  {periodLabel ? label.replace(' today', '') : label}
+                </div>
                 <strong className={styles.big}>{money(value)}</strong>
                 <small
                   className={
@@ -126,7 +140,8 @@ export function TradeTiles({
                   ))}
                 </div>
                 <small>
-                  Last {strips.length} {strips.length === 1 ? 'day' : 'days'}
+                  Last {strips.length} {unit}
+                  {strips.length === 1 ? '' : 's'}
                 </small>
               </div>
             </SectionCard>
@@ -137,10 +152,32 @@ export function TradeTiles({
   );
 }
 
-export function DailyChart({ points, money }: { points: DailyTradePoint[]; money: Money }) {
+export function DailyChart({
+  points,
+  money,
+  today: businessToday,
+  fullPeriod = false,
+  unit = 'day',
+}: {
+  points: DailyTradePoint[];
+  money: Money;
+  today?: string;
+  fullPeriod?: boolean;
+  unit?: 'day' | 'month' | 'year';
+}) {
+  const labelFor = (date: string) =>
+    unit === 'year'
+      ? date.slice(0, 4)
+      : unit === 'month'
+        ? new Intl.DateTimeFormat('en-GB', {
+            month: 'short',
+            year: 'numeric',
+            timeZone: 'UTC',
+          }).format(new Date(date + 'T12:00:00Z'))
+        : dateLabel(date, true);
   const [range, setRange] = useState(14),
     [active, setActive] = useState('');
-  const days = points.slice(-range),
+  const days = fullPeriod ? points : points.slice(-range),
     today = days.at(-1),
     selected = days.find((p) => p.date === active) ?? today;
   const chartViewport = useRef<HTMLDivElement>(null);
@@ -155,7 +192,15 @@ export function DailyChart({ points, money }: { points: DailyTradePoint[]; money
       } as ScrollIntoViewOptions);
     }
   }, [range, today?.date]);
-  const complete = days.slice(0, -1);
+  const currentDate = businessToday ?? today?.date;
+  const currentBucket =
+    currentDate &&
+    (unit === 'year'
+      ? currentDate.slice(0, 4) + '-01-01'
+      : unit === 'month'
+        ? currentDate.slice(0, 7) + '-01'
+        : currentDate);
+  const complete = days.filter((day) => day.date !== currentBucket);
   const avg =
     complete.length && points.length >= 14
       ? complete.reduce((n, p) => n + p.salesMinor, 0) / complete.length
@@ -168,41 +213,43 @@ export function DailyChart({ points, money }: { points: DailyTradePoint[]; money
   const base = 10 ** Math.floor(Math.log10(max / 3));
   const step = Math.ceil(max / (3 * base)) * base,
     ceiling = 3 * step;
-  const todaySelected = selected === today;
+  const todaySelected = unit === 'day' && selected?.date === (businessToday ?? today?.date);
   const difference = selected && avg ? 100 * (selected.salesMinor / avg - 1) : null;
   return (
-    <SectionCard role="region" aria-label="Sales and margin by day" className={styles.panel}>
+    <SectionCard role="region" aria-label={`Sales and margin by ${unit}`} className={styles.panel}>
       <div className={styles.chartHead}>
         <div>
-          <h2>Sales and margin by day</h2>
+          <h2>Sales and margin by {unit}</h2>
           <p>
-            {today?.salesMinor === 0 ? (
+            {!fullPeriod && today?.salesMinor === 0 ? (
               'No sales yet today.'
             ) : avg != null && best ? (
               <>
-                A normal day brings in <b>{money(avg)}</b>. {dateLabel(best.date, true)} was the
-                best day.
+                A typical {unit} brings in <b>{money(avg)}</b>. {labelFor(best.date)} was the best{' '}
+                {unit}.
               </>
             ) : (
-              'The chart shows the trading days recorded so far.'
+              'The chart shows the selected trading period.'
             )}
           </p>
         </div>
-        <div className={styles.segment} aria-label="Chart range">
-          {[7, 14, 30].map((n) => (
-            <Button
-              variant="ghost"
-              key={n}
-              aria-pressed={range === n}
-              onClick={() => {
-                setRange(n);
-                setActive('');
-              }}
-            >
-              {n} days
-            </Button>
-          ))}
-        </div>
+        {!fullPeriod && (
+          <div className={styles.segment} aria-label="Chart range">
+            {[7, 14, 30].map((n) => (
+              <Button
+                variant="ghost"
+                key={n}
+                aria-pressed={range === n}
+                onClick={() => {
+                  setRange(n);
+                  setActive('');
+                }}
+              >
+                {n} days
+              </Button>
+            ))}
+          </div>
+        )}
       </div>
       <div className={styles.legend}>
         <span>
@@ -215,12 +262,12 @@ export function DailyChart({ points, money }: { points: DailyTradePoint[]; money
         </span>
         <span>
           <i className={styles.stripe} />
-          Today so far
+          Current business day
         </span>
         {avg != null && (
           <span>
             <i className={styles.dash} />
-            Daily average
+            Average per {unit}
           </span>
         )}
       </div>
@@ -251,9 +298,9 @@ export function DailyChart({ points, money }: { points: DailyTradePoint[]; money
               />
             )}
             {days.map((p, i) => {
-              const isToday = p === today,
-                label = dateLabel(p.date),
-                fullLabel = dateLabel(p.date, true);
+              const isToday = unit === 'day' && p.date === (businessToday ?? today?.date),
+                label = labelFor(p.date),
+                fullLabel = labelFor(p.date);
               const sparse = days.length > 7 && i % Math.ceil(days.length / 7) !== 0;
               return (
                 <button
@@ -264,7 +311,7 @@ export function DailyChart({ points, money }: { points: DailyTradePoint[]; money
                     ': sales ' +
                     money(p.salesMinor) +
                     ', margin ' +
-                    money(p.marginMinor)
+                    (p.marginMinor == null ? 'unavailable' : money(p.marginMinor))
                   }
                   onClick={() => setActive(p.date)}
                   onFocus={() => setActive(p.date)}
@@ -294,7 +341,9 @@ export function DailyChart({ points, money }: { points: DailyTradePoint[]; money
                       (days.length > 14 && i % 5 !== 0 && !isToday ? styles.desktopHide : '')
                     }
                   >
-                    {days.length <= 7 ? label : label[0] + ' ' + Number(p.date.slice(-2))}
+                    {unit !== 'day' || days.length <= 7
+                      ? label
+                      : label[0] + ' ' + Number(p.date.slice(-2))}
                   </small>
                 </button>
               );
@@ -304,7 +353,7 @@ export function DailyChart({ points, money }: { points: DailyTradePoint[]; money
       </div>
       {selected && (
         <div role="status" className={styles.readout}>
-          <b>{todaySelected ? 'Today so far' : dateLabel(selected.date, true)}</b>
+          <b>{todaySelected ? 'Today so far' : labelFor(selected.date)}</b>
           <span>
             Sales <b>{money(selected.salesMinor)}</b>
           </span>

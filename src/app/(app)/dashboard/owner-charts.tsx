@@ -23,6 +23,7 @@ import {
 } from './owner-trade-charts';
 import { Balances, BranchComparison, Expiry, Reorder, Safety } from './owner-position-cards';
 import styles from './owner-charts.module.css';
+import { DashboardSalesFilter, useDashboardSalesPeriod } from './dashboard-sales-filter';
 
 export const dashboardRefresh = {
   retry: false,
@@ -97,13 +98,40 @@ export function OwnerCharts({
   const financial = catalog.permissions.financial && command.data?.permissions.financial !== false;
   const hasComparison = branches.length > 1 && catalog.permissions.owner;
   const scope = branchId ? { branchId } : {};
-  const days = trpc.pharmacyReports.dailyTrade.useQuery(
-    { ...scope, days: 30 },
-    { ...dashboardRefresh, enabled: financial && visible('trade') }
+  const periodControl = useDashboardSalesPeriod(today);
+  const trade = trpc.pharmacyReports.dashboardTrade.useQuery(
+    { ...periodControl.input, ...scope },
+    { ...dashboardRefresh, enabled: financial && (visible('trade') || visible('branches')) }
   );
-  const comparison = trpc.pharmacyReports.branchComparison.useQuery(
-    { from: today, to: today, dashboard: true },
-    { ...dashboardRefresh, enabled: financial && hasComparison && visible('branches') }
+  const days = { ...trade, data: trade.data?.points };
+  const comparison = trpc.pharmacyReports.dashboardTrade.useQuery(periodControl.input, {
+    ...dashboardRefresh,
+    enabled: financial && hasComparison && visible('branches') && Boolean(branchId),
+  });
+  const compared = branchId ? comparison : trade;
+  const currentPosition =
+    trade.data?.currentPositionAvailable ??
+    (periodControl.period.from <= today && today <= periodControl.period.to);
+  const period = trade.data?.period ?? periodControl.period;
+  const periodDays = (Date.parse(period.to) - Date.parse(period.from)) / 86400000 + 1;
+  const boundedComparison = periodDays <= 90;
+  const comparisonPosition = trpc.pharmacyReports.branchComparison.useQuery(
+    {
+      from: boundedComparison ? period.from : today,
+      to: boundedComparison ? period.to : today,
+      dashboard: true,
+      ...(period.view === 'live' && boundedComparison
+        ? { dashboardDemandPeriod: true as const }
+        : {}),
+    },
+    {
+      ...dashboardRefresh,
+      enabled:
+        financial &&
+        hasComparison &&
+        visible('branches') &&
+        (currentPosition || (period.view === 'live' && boundedComparison)),
+    }
   );
   const allStock = trpc.pharmacyReports.commandCentre.useQuery(
     { from: today, to: today, dashboard: true },
@@ -138,7 +166,7 @@ export function OwnerCharts({
     command,
     approvals,
     ...(financial && visible('trade') ? [days] : []),
-    ...(financial && hasComparison && visible('branches') ? [comparison] : []),
+    ...(financial && hasComparison && visible('branches') && branchId ? [comparison] : []),
     ...(branchId && visible('stock') ? [allStock] : []),
   ];
   const asOf = command.data?.freshness.asOf;
@@ -175,7 +203,7 @@ export function OwnerCharts({
     year: 'numeric',
     timeZone: 'UTC',
   }).format(new Date(today + 'T12:00:00Z'));
-  const m = command.data?.metrics ?? {};
+  const m = currentPosition ? (command.data?.metrics ?? {}) : {};
   const safetyKeys = (['safety', 'coverage', 'exceptions'] as const).filter(visible);
   const registryOrder = layout.widgets.every((w, i) => w.key === PHARMACY_WIDGET_REGISTRY[i]?.key);
   const slot = (key: PharmacyWidgetKey, rank: number, span: string, content: ReactNode) => {
@@ -203,7 +231,19 @@ export function OwnerCharts({
     };
   };
   const ready = (label: string, children: ReactNode) =>
-    command.data ? children : <Pending query={command} label={label} />;
+    !currentPosition ? (
+      <SectionCard className={styles.panel}>
+        <h2>{label}</h2>
+        <p>Unavailable for this period. Historical position snapshots are not recorded.</p>
+      </SectionCard>
+    ) : command.data ? (
+      <div className="flex h-full flex-col">
+        <p className="mb-2 text-sm text-text-muted">Current position · {today}</p>
+        {children}
+      </div>
+    ) : (
+      <Pending query={command} label={label} />
+    );
   const cards = [
     financial &&
       slot(
@@ -213,6 +253,9 @@ export function OwnerCharts({
         days.data ? (
           <TradeTiles
             points={days.data}
+            total={trade.data?.total}
+            periodLabel="Selected period"
+            unit={trade.data?.chartUnit}
             money={money}
             branches={selected ? [selected] : branches}
             href={href}
@@ -229,7 +272,14 @@ export function OwnerCharts({
         1,
         hasComparison ? styles.half : styles.full,
         days.data ? (
-          <DailyChart key={branchId} points={days.data} money={money} />
+          <DailyChart
+            key={branchId}
+            points={days.data}
+            money={money}
+            today={today}
+            unit={trade.data?.chartUnit}
+            fullPeriod
+          />
         ) : (
           <Pending query={days} label="Sales and margin by day" />
         )
@@ -240,15 +290,29 @@ export function OwnerCharts({
         'branches',
         2,
         styles.half,
-        comparison.data ? (
+        compared.data ? (
           <BranchComparison
-            rows={comparison.data.rows}
+            rows={compared.data.rows.map((row) => {
+              const position = comparisonPosition.data?.rows.find(
+                (p) => p.branchId === row.branchId
+              );
+              return {
+                ...row,
+                lostDemandEstimateMinor:
+                  period.view === 'live' && boundedComparison
+                    ? (position?.lostDemandEstimateMinor ?? null)
+                    : null,
+                expiryAtRiskMinor: currentPosition ? (position?.expiryAtRiskMinor ?? null) : null,
+                khataAgingMinor: currentPosition ? (position?.khataAgingMinor ?? null) : null,
+              };
+            })}
+            periodLabel="Selected period"
             selected={branchId}
             pick={pick}
             money={money}
           />
         ) : (
-          <Pending query={comparison} label="Branches today" />
+          <Pending query={compared} label="Branches in selected period" />
         )
       ),
     financial &&
@@ -315,7 +379,7 @@ export function OwnerCharts({
         variant="compact"
         showMarker={false}
         className={styles.header}
-        heading={'Today at ' + (selected?.name ?? organizationName)}
+        heading={'Sales at ' + (selected?.name ?? organizationName)}
         description={fullDate + (stamp ? ' · figures up to ' + stamp : '')}
         actions={
           <>
@@ -360,6 +424,25 @@ export function OwnerCharts({
           </>
         }
       />
+      <DashboardSalesFilter
+        key={JSON.stringify(trade.data?.period ?? periodControl.period)}
+        control={periodControl}
+        resolved={financial ? trade.data?.period : undefined}
+        disabled={!financial}
+      />
+      {financial && trade.data?.lastImportedDay && (
+        <p className="text-sm text-text-muted">
+          Includes sales imported from Abuzar up to {trade.data.lastImportedDay}
+        </p>
+      )}
+      {financial &&
+        periodControl.input.view === 'all-time' &&
+        trade.data &&
+        !trade.data.lastImportedDay && (
+          <p className="text-sm text-text-muted">
+            No imported sales configured in this scope. Showing native sales.
+          </p>
+        )}
       {editor}
       {!financial && (
         <p role="status" className={styles.restricted}>
