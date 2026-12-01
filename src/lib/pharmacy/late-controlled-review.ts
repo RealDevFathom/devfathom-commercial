@@ -161,7 +161,7 @@ export async function completeLateControlledReview(
           saleLineId: line.id,
           saleId: line.saleId,
           reason,
-          selfApproved: true,
+          selfApproved: !witness,
           approvalMethod: approval.method,
           ...(witness && { witnessId: witness.id, witnessApprovalMethod: witness.method }),
           pinVerified: approval.method === 'PIN',

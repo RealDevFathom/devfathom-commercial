@@ -63,7 +63,7 @@ BEGIN
         AND a.action='pharmacyDispensing.lateControlledReview' AND a.outcome='SUCCESS'
         AND a."targetType"='PharmacyPharmacistReviewItem' AND a."targetId"=NEW."reviewItemId"
         AND length(btrim(NEW.reason)) BETWEEN 1 AND 500
-        AND a.metadata @> jsonb_build_object('selfApproved',true,'branchId',l."branchId",
+        AND a.metadata @> jsonb_build_object('selfApproved',NOT b."requireSecondPharmacist",'branchId',l."branchId",
             'saleId',l."saleId",'saleLineId',l.id,'reviewItemId',NEW."reviewItemId",'reason',NEW.reason)
         AND (a.metadata @> '{"approvalMethod":"PIN","pinVerified":true}'
           OR a.metadata @> '{"approvalMethod":"AUTHENTICATOR","authenticatorVerified":true}')

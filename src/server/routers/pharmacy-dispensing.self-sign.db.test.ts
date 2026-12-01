@@ -1092,7 +1092,12 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
     ).toMatchObject({
       actorId: ids.solo,
       targetId: sale.reviewItemId,
-      metadata: expect.objectContaining({ reason, pinVerified: true, saleLineId: original.id }),
+      metadata: expect.objectContaining({
+        reason,
+        selfApproved: true,
+        pinVerified: true,
+        saleLineId: original.id,
+      }),
     });
     const pharmacist = await registerReader('pharmacist', ids.branch);
     const owner = await registerReader('owner', ids.branch);
@@ -1248,6 +1253,15 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
         dispensing(ids.solo, (api) => api.selfSignReview(withWitness)),
       ]);
       expect(retry.decisionId).toBe(first.decisionId);
+      const audit = await tenant((db) =>
+        db.auditLog.findFirstOrThrow({
+          where: { action: 'pharmacyDispensing.lateControlledReview', targetId: sale.reviewItemId },
+        })
+      );
+      expect(audit).toMatchObject({
+        actorId: ids.solo,
+        metadata: expect.objectContaining({ selfApproved: false, witnessId: ids.elsewhere }),
+      });
       const rows = await tenant((db) =>
         db.pharmacyControlledRegisterEntry.findMany({ where: { lateSaleLineId: sale.saleLineId } })
       );
