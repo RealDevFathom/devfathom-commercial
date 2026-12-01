@@ -26,6 +26,7 @@ import {
 
 import { attachPrescriptionReference } from './rx-prescription-reference';
 import { rxReviewSignerDenial, rxReviewSignerRowDenial } from './rx-review-self-sign';
+import { requireClinicalCounterBranch } from './counter-capability';
 import { assertRxSaleAllowed } from './rx-sale-gate';
 import {
   isPharmacistCheckOffMarker,
@@ -736,6 +737,8 @@ export async function setRefillSubscriptionPaused(
 export async function startRefillCycleCheckout(db: ScopedDb, scope: LedgerScope, cycleId: string) {
   await activateBranchScope(db, scope);
   const cycle = await lockCycle(db, scope, cycleId);
+  const clinicalCycle = Boolean(cycle.requiresPharmacist || cycle.prescriptionLineId);
+  if (clinicalCycle) await requireClinicalCounterBranch(db, scope);
   if (cycle.status === 'CHECKOUT_STARTED' && cycle.counterSaleId) {
     return {
       saleId: cycle.counterSaleId,
@@ -757,6 +760,8 @@ export async function startRefillCycleCheckout(db: ScopedDb, scope: LedgerScope,
   // Both the flag snapshotted at opening and the medicine's current schedule count:
   // a medicine reclassified as prescription-only since still needs its pharmacist.
   const prescriptionOnly = cycle.requiresPharmacist || medicine.rx;
+  if (!clinicalCycle && (medicine.rx || medicine.restricted))
+    await requireClinicalCounterBranch(db, scope);
   // A cycle readied while the check was off is no longer approved once it is back on.
   const approved =
     Boolean(cycle.approvedByUserId && cycle.approvedAt) &&

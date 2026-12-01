@@ -237,7 +237,9 @@ function fakeDb(
     },
     pharmacyBranchAssignment: {
       findFirst: vi.fn(async ({ where }: { where: { userId: string; branchId: string } }) =>
-        where.userId === 'pharmacist' && where.branchId === 'branch' ? { branchId: 'branch' } : null
+        ['pharmacist', 'cashier'].includes(where.userId) && where.branchId === 'branch'
+          ? { branchId: 'branch' }
+          : null
       ),
     },
     restaurantOperatorCredential: {
@@ -874,6 +876,25 @@ describe('DEV-73 an Rx cycle is held until a valid prescription covers it and a 
     });
     await expect(startRefillCycleCheckout(db as never, scope, 'cycle-1')).rejects.toMatchObject({
       reason: 'PRESCRIPTION_EXHAUSTED',
+    });
+    expect(createSale).not.toHaveBeenCalled();
+  });
+
+  it('refuses a prescription cycle checkout after the counter operator loses branch admission', async () => {
+    const { db } = fakeDb({
+      cycle: {
+        ...awaiting,
+        status: 'RESERVED',
+        approvedByUserId: 'pharmacist',
+        approvedAt: new Date(),
+        prescriptionLineId: 'rx-line-1',
+      },
+      medicine: medicine({ otc: false, rx: true }),
+    });
+    db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+    await expect(startRefillCycleCheckout(db as never, scope, 'cycle-1')).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Branch is outside your scope.',
     });
     expect(createSale).not.toHaveBeenCalled();
   });
