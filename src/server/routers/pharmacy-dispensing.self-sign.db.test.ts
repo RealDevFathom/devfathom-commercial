@@ -8,6 +8,7 @@
  * Skipped unless TEST_DATABASE_URL is set.
  */
 import { randomBytes } from 'node:crypto';
+import { pharmacySafetyRouter } from './pharmacy-safety';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { workspaceToday } from '@/lib/timezone';
@@ -79,7 +80,12 @@ type SignStatus = {
 };
 type DispensingCaller = {
   counterSignStatus: (input: { branchId: string; saleId: string }) => Promise<SignStatus>;
-  selfSignReview: (input: { reviewItemId: string; pin: string }) => Promise<{ decisionId: string }>;
+  selfSignReview: (input: {
+    reviewItemId: string;
+    pin: string;
+    reason?: string;
+    witness?: { staffProfileId: string; pin: string };
+  }) => Promise<{ decisionId: string }>;
   decideReview: (input: { reviewItemId: string; kind: string }) => Promise<{ id: string }>;
 };
 
@@ -95,6 +101,10 @@ let controlledPrescriptionLineId: string;
 type Medicine = { medicineId: string; presentationId: string; packLevelId: string };
 let rx: Medicine;
 let laterControlled: Medicine;
+let controlledAtSale: Medicine;
+let checkedRxLineId: string;
+let completedMedicine: Medicine;
+let completedRxLineId: string;
 
 function context(userId: string) {
   return {
@@ -149,6 +159,102 @@ function dispensing<T>(userId: string, run: (api: DispensingCaller) => Promise<T
         } as never) as unknown as DispensingCaller
       ),
     { timeout: 60_000, userId }
+  );
+}
+
+async function registerReader(key: string, branchId: string) {
+  const userId = key + randomBytes(8).toString('hex');
+  await tenant(async (db) => {
+    const role = await db.organizationRole.upsert({
+      where: { organizationId_key: { organizationId: ids.org, key } },
+      update: {},
+      create: { key, name: key, isSystem: ['admin', 'owner', 'owner-operator'].includes(key) },
+    });
+    for (const capability of key === 'admin'
+      ? ['*', 'pharmacy:safety']
+      : key === 'pharmacist'
+        ? ['pharmacy:safety', 'pharmacy:dispense']
+        : ['pharmacy:safety']) {
+      await db.organizationRolePermission.upsert({
+        where: { organizationRoleId_capability: { organizationRoleId: role.id, capability } },
+        update: {},
+        create: { organizationRoleId: role.id, capability, effect: 'ALLOW' },
+      });
+    }
+    await db.user.create({
+      data: {
+        id: userId,
+        organizationRoleId: role.id,
+        role: key === 'admin' ? 'ADMIN' : 'EMPLOYEE',
+        name: userId,
+        email: userId + '@example.test',
+        department: 'LEADERSHIP',
+        title: key,
+      },
+    });
+    await db.pharmacyBranchAssignment.create({ data: { userId, branchId } });
+  });
+  return userId;
+}
+async function expectDirectReviewRefusal(
+  userId: string,
+  saleLineId: string,
+  kind: 'missing' | 'late'
+) {
+  const branchId = ids.branch;
+  const reason = 'Synthetic independent review test';
+  await expect(
+    withTenantDb(
+      ids.org,
+      async (db) => {
+        const audit = await db.auditLog.create({
+          data: {
+            actorId: userId,
+            source: 'TRPC',
+            category: 'PHARMACY',
+            operation: 'EXECUTE',
+            outcome: 'SUCCESS',
+            action:
+              kind === 'late'
+                ? 'pharmacySafety.acknowledgeLateSale'
+                : 'pharmacySafety.reviewMissingControlledSale',
+            targetType: 'PharmacySaleLine',
+            targetId: saleLineId,
+            description: reason,
+            metadata: { branchId, reason },
+          },
+        });
+        const scope = { organizationId: ids.org, branchId, saleLineId, auditLogId: audit.id };
+        if (kind === 'late')
+          await db.pharmacyLateSaleAcknowledgement.create({
+            data: { ...scope, acknowledgedByUserId: userId },
+          });
+        else
+          await db.pharmacyMissingControlledSaleReview.create({
+            data: { ...scope, reviewedByUserId: userId, reason },
+          });
+      },
+      { userId }
+    )
+  ).rejects.toThrow(
+    kind === 'late'
+      ? /Independent controlled sale reviewer required|42501/
+      : /Missing sale review requires/
+  );
+}
+
+function safety<T>(
+  userId: string,
+  run: (api: ReturnType<typeof pharmacySafetyRouter.createCaller>) => Promise<T>
+) {
+  return withTenantDb(
+    ids.org,
+    (db) => {
+      const ctx = context(userId);
+      ctx.entitlements.enabledModules.push('pharmacy-safety');
+      return run(pharmacySafetyRouter.createCaller({ ...ctx, db } as never));
+    },
+    { userId }
   );
 }
 
@@ -397,7 +503,30 @@ beforeAll(async () => {
     };
     rx = await stocked('Amoxicillin');
     laterControlled = await stocked('Tramadol');
-    const patient = await tx.pharmacyPatient.create({ data: { displayName: 'Synthetic patient' } });
+    controlledAtSale = await stocked('Synthetic controlled test');
+    completedMedicine = await stocked('Synthetic historical sale');
+    await tx.medicine.update({
+      where: { id: controlledAtSale.medicineId },
+      data: { controlled: true },
+    });
+    const patient = await tx.pharmacyPatient.create({
+      data: {
+        displayName: 'Synthetic patient',
+        address: '12 Synthetic Street',
+        cnic: '0000000000000',
+      },
+    });
+    await tx.patientConsent.create({
+      data: {
+        patientId: patient.id,
+        purpose: 'DISPENSING',
+        channel: 'IN_PERSON',
+        granted: true,
+        version: 1,
+        recordedByUserId: ids.solo,
+      },
+    });
+
     patientId = patient.id;
     const prescriber = await tx.pharmacyPrescriber.create({
       data: { name: 'Dr Synthetic', registrationNumber: `PMDC-${suffix}` },
@@ -413,19 +542,23 @@ beforeAll(async () => {
         authorizedRepeats: 100,
         capturedByUserId: ids.solo,
         lines: {
-          create: [rx, laterControlled].map((medicine, index) => ({
-            lineNumber: index + 1,
-            medicineId: medicine.medicineId,
-            presentationId: medicine.presentationId,
-            authorizedCanonicalUnits: 100_000,
-            directions: 'One capsule three times a day',
-          })),
+          create: [rx, laterControlled, controlledAtSale, completedMedicine].map(
+            (medicine, index) => ({
+              lineNumber: index + 1,
+              medicineId: medicine.medicineId,
+              presentationId: medicine.presentationId,
+              authorizedCanonicalUnits: 100_000,
+              directions: 'One capsule three times a day',
+            })
+          ),
         },
       },
       include: { lines: { orderBy: { lineNumber: 'asc' } } },
     });
     prescriptionLineId = prescription.lines[0]!.id;
     controlledPrescriptionLineId = prescription.lines[1]!.id;
+    checkedRxLineId = prescription.lines[2]!.id;
+    completedRxLineId = prescription.lines[3]!.id;
   });
   for (const userId of [ids.solo, ids.cashier])
     await sales(userId, (api) =>
@@ -444,6 +577,393 @@ afterAll(async () => {
 });
 
 describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)', () => {
+  it('requires a pharmacist for the controlled item on the same cashier bill with both switches OFF', async () => {
+    const owner = 'owner_' + suffix;
+    await tenant(async (db) => {
+      const role = await db.organizationRole.create({
+        data: { key: 'owner', name: 'Synthetic owner', isSystem: true },
+      });
+      await db.user.create({
+        data: {
+          id: owner,
+          name: owner,
+          email: owner + '@example.test',
+          department: 'LEADERSHIP',
+          title: 'Owner',
+          organizationRoleId: role.id,
+        },
+      });
+    });
+    const { writePharmacistCheckPolicy } = await import('@/lib/pharmacy/pharmacist-check-policy');
+    const { PHARMACIST_CHECK_DISCLAIMER } = await import('@/lib/pharmacy/pharmacist-check');
+    const setPolicy = (enabled: boolean, expectedVersion: number) =>
+      withTenantDb(
+        ids.org,
+        (db) =>
+          writePharmacistCheckPolicy(
+            db,
+            { organizationId: ids.org, actorId: owner },
+            {
+              enabled,
+              expectedVersion,
+              disclaimer: { accepted: true, version: PHARMACIST_CHECK_DISCLAIMER.version },
+            }
+          ),
+        { userId: owner }
+      );
+    const off = await setPolicy(false, 0);
+    try {
+      const sale = await sales(ids.cashier, (api) =>
+        api.create({ branchId: ids.branch, deviceId: deviceFor(ids.cashier) })
+      );
+      const base = {
+        branchId: ids.branch,
+        saleId: sale.id,
+        saleUnit: 'STRIP',
+        quantity: 1,
+        canonicalUnitsPerSaleUnit: 10,
+      };
+      const ordinary = await sales(ids.cashier, (api) =>
+        api.addLine({ ...base, ...rx, idempotencyKey: key() })
+      );
+      expect(ordinary.line.id).toBeTruthy();
+      const controlled = { ...base, ...controlledAtSale, idempotencyKey: key() };
+      await expect(sales(ids.cashier, (api) => api.addLine(controlled))).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'A pharmacist must approve this controlled medicine.',
+      });
+      const own = await tenant((db) =>
+        db.restaurantStaffProfile.findFirstOrThrow({ where: { userId: ids.solo } })
+      );
+      const approved = await sales(ids.solo, (api) =>
+        api.addLine({
+          ...controlled,
+          controlledAuthorization: {
+            selfApproval: true,
+            staffProfileId: own.id,
+            pin: PINS.solo,
+            patientId,
+            patientAddress: 'Synthetic address for approval',
+            prescriptionLineId: checkedRxLineId,
+            emergency: false,
+            rxSerialWritten: true,
+          },
+        })
+      );
+      const reg = await tenant((db) =>
+        db.pharmacyControlledRegisterEntry.findFirstOrThrow({
+          where: { prescriptionLineId: checkedRxLineId },
+        })
+      );
+      expect(reg).toMatchObject({
+        recordedByUserId: ids.solo,
+        witnessedByUserId: null,
+        witnessStatement: 'No witness: dispensed by one pharmacist',
+        patientId,
+      });
+      expect(approved.line.id).toBeTruthy();
+      const bill = await sales(ids.cashier, (api) =>
+        api.counterCart({ branchId: ids.branch, saleId: sale.id })
+      );
+      await expect(
+        payInCash(ids.cashier, { saleId: sale.id, netMinor: bill.totals.netMinor })
+      ).resolves.toMatchObject({ settled: true });
+      const open = await sales(ids.cashier, (api) =>
+        api.create({ branchId: ids.branch, deviceId: deviceFor(ids.cashier) })
+      );
+      await sales(ids.cashier, (api) =>
+        api.addLine({ ...base, saleId: open.id, ...rx, idempotencyKey: key() })
+      );
+      const ownerReader = await registerReader('admin', ids.branch);
+      const ownerView = () =>
+        safety(ownerReader, (api) => api.controlledRegister({ branchId: ids.branch }));
+      const { readPharmacyOwnerCommandCentre } = await import('@/lib/pharmacy/reports');
+      const attention = () =>
+        tenant(
+          async (db) =>
+            (
+              await readPharmacyOwnerCommandCentre(db, {
+                branchIds: [ids.branch],
+                from: workspaceToday('UTC'),
+                to: workspaceToday('UTC'),
+              })
+            ).metrics.safetyQueue
+        );
+      const previousCount = await attention();
+      try {
+        expect((await ownerView()).missingControlledSales).toEqual([]);
+        await tenant((db) =>
+          db.medicine.update({ where: { id: rx.medicineId }, data: { controlled: true } })
+        );
+        const view = await ownerView();
+        expect(view.missingControlledSales).toEqual([
+          expect.objectContaining({
+            saleLineId: ordinary.line.id,
+            completedAt: expect.any(Date),
+            receiptNumber: expect.any(Number),
+          }),
+        ]);
+        expect(await attention()).toBe(previousCount + 1);
+        expect(view.entries.map((row) => row.id)).toEqual([reg.id]);
+        const otherReader = await registerReader('safety-reader', ids.branch);
+        try {
+          expect(
+            (await safety(otherReader, (api) => api.controlledRegister({ branchId: ids.branch })))
+              .missingControlledSales
+          ).toEqual([]);
+          const review = (reviewer: string, reason: string, saleLineId = ordinary.line.id) =>
+            safety(reviewer, (api) =>
+              api.reviewMissingControlledSale({ branchId: ids.branch, saleLineId, reason })
+            );
+          // Give the seller independent review authority so the maker check is decisive.
+          await tenant(async (db) => {
+            await db.userPermissionOverride.createMany({
+              data: ['pharmacy:safety', 'pharmacy:dispense'].map((capability) => ({
+                userId: ids.cashier,
+                capability,
+                effect: 'ALLOW' as const,
+                reason: 'Synthetic seller review test',
+              })),
+            });
+          });
+          try {
+            await expect(review(ids.cashier, 'Checked receipt')).rejects.toMatchObject({
+              code: 'FORBIDDEN',
+              message: 'Another reviewer must review your sale.',
+            });
+            expect(
+              (await safety(ids.cashier, (api) => api.controlledRegister({ branchId: ids.branch })))
+                .missingControlledSales
+            ).toEqual([
+              expect.objectContaining({ saleLineId: ordinary.line.id, mayReview: false }),
+            ]);
+            await expectDirectReviewRefusal(ids.cashier, ordinary.line.id, 'missing');
+          } finally {
+            await tenant((db) =>
+              db.userPermissionOverride.deleteMany({
+                where: { userId: ids.cashier, reason: 'Synthetic seller review test' },
+              })
+            );
+          }
+          await expect(review(otherReader, 'Checked receipt')).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+          await expect(review(ownerReader, '  ')).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+          await expect(
+            review(ownerReader, 'Checked receipt', approved.line.id)
+          ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+          const reason = 'Receipt checked against the original sale';
+          const [first, retry] = await Promise.all([
+            review(ownerReader, reason),
+            review(ownerReader, reason),
+          ]);
+          expect(first).toEqual(retry);
+          expect((await ownerView()).missingControlledSales).toEqual([]);
+          expect(await attention()).toBe(previousCount);
+          expect((await ownerView()).entries).toEqual(view.entries);
+          const audits = await tenant((db) =>
+            db.auditLog.findMany({
+              where: {
+                action: 'pharmacySafety.reviewMissingControlledSale',
+                targetId: ordinary.line.id,
+              },
+            })
+          );
+          expect(audits).toEqual([
+            expect.objectContaining({
+              actorId: ownerReader,
+              metadata: { branchId: ids.branch, reason },
+            }),
+          ]);
+        } finally {
+          await tenant((db) =>
+            db.pharmacyBranchAssignment.updateMany({
+              where: { userId: otherReader },
+              data: { active: false },
+            })
+          );
+        }
+      } finally {
+        await tenant((db) =>
+          db.medicine.update({ where: { id: rx.medicineId }, data: { controlled: false } })
+        );
+        await tenant((db) =>
+          db.pharmacyBranchAssignment.updateMany({
+            where: { userId: ownerReader },
+            data: { active: false },
+          })
+        );
+      }
+    } finally {
+      await setPolicy(true, off.policy.version);
+    }
+  });
+
+  it('refuses the missing-sale review to the member who added the line to a bill another opened and completed', async () => {
+    const owner = 'owner_' + suffix;
+    await tenant(async (db) => {
+      const role = await db.organizationRole.upsert({
+        where: { organizationId_key: { organizationId: ids.org, key: 'owner' } },
+        update: {},
+        create: { key: 'owner', name: 'Synthetic owner', isSystem: true },
+      });
+      await db.user.upsert({
+        where: { id: owner },
+        update: {},
+        create: {
+          id: owner,
+          name: owner,
+          email: owner + '@example.test',
+          department: 'LEADERSHIP',
+          title: 'Owner',
+          organizationRoleId: role.id,
+        },
+      });
+    });
+    const { readPharmacistCheckPolicy, writePharmacistCheckPolicy } =
+      await import('@/lib/pharmacy/pharmacist-check-policy');
+    const { PHARMACIST_CHECK_DISCLAIMER } = await import('@/lib/pharmacy/pharmacist-check');
+    const setPolicy = (enabled: boolean, expectedVersion: number) =>
+      withTenantDb(
+        ids.org,
+        (db) =>
+          writePharmacistCheckPolicy(
+            db,
+            { organizationId: ids.org, actorId: owner },
+            {
+              enabled,
+              expectedVersion,
+              disclaimer: { accepted: true, version: PHARMACIST_CHECK_DISCLAIMER.version },
+            }
+          ),
+        { userId: owner }
+      );
+    const initial = await tenant((db) => readPharmacistCheckPolicy(db, ids.org));
+    const off = await setPolicy(false, initial.version);
+    try {
+      // The cashier opens the bill, the pharmacist rings up the line, the cashier completes it.
+      const sale = await sales(ids.cashier, (api) =>
+        api.create({ branchId: ids.branch, deviceId: deviceFor(ids.cashier) })
+      );
+      const added = await sales(ids.solo, (api) =>
+        api.addLine({
+          branchId: ids.branch,
+          saleId: sale.id,
+          ...rx,
+          saleUnit: 'STRIP',
+          quantity: 1,
+          canonicalUnitsPerSaleUnit: 10,
+          idempotencyKey: key(),
+        })
+      );
+      const bill = await sales(ids.cashier, (api) =>
+        api.counterCart({ branchId: ids.branch, saleId: sale.id })
+      );
+      await expect(
+        payInCash(ids.cashier, { saleId: sale.id, netMinor: bill.totals.netMinor })
+      ).resolves.toMatchObject({ settled: true });
+      const sold = await tenant((db) =>
+        db.pharmacySale.findFirstOrThrow({
+          where: { id: sale.id },
+          select: { status: true, createdByUserId: true },
+        })
+      );
+      expect(sold).toEqual({ status: 'COMPLETED', createdByUserId: ids.cashier });
+      const events = await tenant((db) =>
+        db.pharmacySaleEvent.findMany({
+          where: { saleId: sale.id, kind: { in: ['LINE_ADDED', 'COMPLETED'] } },
+          select: { kind: true, actorId: true, payload: true },
+        })
+      );
+      expect(events.filter((row) => row.kind === 'COMPLETED')).toEqual([
+        expect.objectContaining({ actorId: ids.cashier }),
+      ]);
+      expect(events.filter((row) => row.kind === 'LINE_ADDED')).toEqual([
+        expect.objectContaining({
+          actorId: ids.solo,
+          payload: expect.objectContaining({ saleLineId: added.line.id }),
+        }),
+      ]);
+      await tenant((db) =>
+        db.medicine.update({ where: { id: rx.medicineId }, data: { controlled: true } })
+      );
+      const reviewer = await registerReader('pharmacist', ids.branch);
+      try {
+        const pending = async (userId: string) =>
+          (
+            await safety(userId, (api) => api.controlledRegister({ branchId: ids.branch }))
+          ).missingControlledSales.filter((row) => row.saleLineId === added.line.id);
+        const review = (userId: string, reason: string) =>
+          safety(userId, (api) =>
+            api.reviewMissingControlledSale({
+              branchId: ids.branch,
+              saleLineId: added.line.id,
+              reason,
+            })
+          );
+        // Give the pharmacist who rang up the line full review authority, so the seller rule decides.
+        await tenant((db) =>
+          db.userPermissionOverride.createMany({
+            data: ['pharmacy:safety', 'pharmacy:dispense'].map((capability) => ({
+              userId: ids.solo,
+              capability,
+              effect: 'ALLOW' as const,
+              reason: 'Synthetic line adder review test',
+            })),
+          })
+        );
+        try {
+          expect(await pending(ids.solo)).toEqual([
+            expect.objectContaining({ saleLineId: added.line.id, mayReview: false }),
+          ]);
+          await expect(review(ids.solo, 'Checked receipt')).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+            message: 'Another reviewer must review your sale.',
+          });
+          await expectDirectReviewRefusal(ids.solo, added.line.id, 'missing');
+        } finally {
+          await tenant((db) =>
+            db.userPermissionOverride.deleteMany({
+              where: { userId: ids.solo, reason: 'Synthetic line adder review test' },
+            })
+          );
+        }
+        expect(await pending(reviewer)).toEqual([
+          expect.objectContaining({ saleLineId: added.line.id, mayReview: true }),
+        ]);
+        const reason = 'Receipt checked with the pharmacist who rang it up';
+        await expect(review(reviewer, reason)).resolves.toEqual({ reviewedAt: expect.any(Date) });
+        expect(await pending(reviewer)).toEqual([]);
+        const audits = await tenant((db) =>
+          db.auditLog.findMany({
+            where: {
+              action: 'pharmacySafety.reviewMissingControlledSale',
+              targetId: added.line.id,
+            },
+          })
+        );
+        expect(audits).toEqual([
+          expect.objectContaining({
+            actorId: reviewer,
+            metadata: { branchId: ids.branch, reason },
+          }),
+        ]);
+      } finally {
+        await tenant((db) =>
+          db.pharmacyBranchAssignment.updateMany({
+            where: { userId: reviewer },
+            data: { active: false },
+          })
+        );
+      }
+    } finally {
+      await tenant((db) =>
+        db.medicine.update({ where: { id: rx.medicineId }, data: { controlled: false } })
+      );
+      await setPolicy(initial.enabled, off.policy.version);
+    }
+  });
+
   it('still refuses payment until the line is signed', async () => {
     const sale = await ringUp();
     expect(sale.requestedByUserId).toBe(ids.solo);
@@ -729,7 +1249,7 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
     });
   });
 
-  it('never self-signs a controlled medicine, in the router or at the database', async () => {
+  it('records a reclassified line once with a fresh pharmacist approval and a late-entry reason', async () => {
     const sale = await ringUp(ids.solo, laterControlled, controlledPrescriptionLineId);
     // The medicine is controlled by the time the review is signed.
     await tenant((db) =>
@@ -754,8 +1274,268 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
       /controlled medicine needs an independent pharmacist signature/
     );
     expect(await signDecisions(sale.reviewItemId)).toEqual([]);
+    const reason = 'The classification was updated after this sale line was recorded.';
+    const request = { reviewItemId: sale.reviewItemId, pin: PINS.solo, reason };
+    await expect(
+      dispensing(ids.cashier, (api) => api.selfSignReview(request))
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      dispensing(ids.elsewhere, (api) => api.selfSignReview({ ...request, pin: PINS.elsewhere }))
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      dispensing(ids.solo, (api) => api.selfSignReview({ ...request, pin: WRONG_PIN }))
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(await soloCredential()).toMatchObject({ failedAttempts: 1 });
+    const original = await tenant((db) =>
+      db.pharmacySaleLine.findUniqueOrThrow({ where: { id: sale.saleLineId } })
+    );
+    await expect(payInCash(ids.solo, sale)).rejects.toMatchObject({
+      message: 'A pharmacist must approve this controlled medicine.',
+    });
+    const { readPharmacyOwnerCommandCentre } = await import('@/lib/pharmacy/reports');
+    const attention = () =>
+      tenant(
+        async (db) =>
+          (
+            await readPharmacyOwnerCommandCentre(db, {
+              branchIds: [ids.branch],
+              from: workspaceToday('UTC'),
+              to: workspaceToday('UTC'),
+            })
+          ).metrics.safetyQueue
+      );
+    const pendingCount = await attention();
+    const signed = await dispensing(ids.solo, (api) => api.selfSignReview(request));
+    expect(await dispensing(ids.solo, (api) => api.selfSignReview(request))).toMatchObject({
+      decisionId: signed.decisionId,
+    });
+    const rows = await tenant((db) =>
+      db.pharmacyControlledRegisterEntry.findMany({
+        where: { prescriptionLineId: controlledPrescriptionLineId },
+      })
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      lateSaleLineId: original.id,
+      originalSaleAt: original.createdAt,
+      lateEntryReason: reason,
+      witnessedByUserId: null,
+      recordedByUserId: ids.solo,
+      patientId,
+      quantityCanonicalUnits: original.canonicalUnits,
+      signatureRef: signed.decisionId,
+    });
+    expect(rows[0]!.createdAt.getTime()).toBeGreaterThan(original.createdAt.getTime());
+    // The signed review leaves the queue while the late register item stays on the owner's count.
+    expect(await attention()).toBe(pendingCount);
+    const decisions = await signDecisions(sale.reviewItemId);
+    expect(decisions).toHaveLength(1);
+    expect(
+      await tenant((db) =>
+        db.auditLog.findUniqueOrThrow({ where: { id: decisions[0]!.selfApprovalAuditId! } })
+      )
+    ).toMatchObject({
+      actorId: ids.solo,
+      targetId: sale.reviewItemId,
+      metadata: expect.objectContaining({
+        reason,
+        selfApproved: true,
+        pinVerified: true,
+        saleLineId: original.id,
+      }),
+    });
+    const admin = await registerReader('admin', ids.branch);
+    const pharmacist = await registerReader('pharmacist', ids.branch);
+    const owner = await registerReader('owner', ids.branch);
+    const operator = await registerReader('owner-operator', ids.branch);
+    const safetyOnly = await registerReader('safety-reader', ids.branch);
+    const elsewhere = await registerReader('pharmacist', ids.otherBranch);
+    await tenant((db) =>
+      db.userPermissionOverride.create({
+        data: {
+          userId: ids.solo,
+          capability: 'pharmacy:safety',
+          effect: 'ALLOW',
+          reason: 'Synthetic reviewer fixture',
+        },
+      })
+    );
+    const ack = (userId: string) =>
+      safety(userId, (api) =>
+        api.acknowledgeLateSale({ branchId: ids.branch, saleLineId: original.id })
+      );
+    for (const id of [safetyOnly, elsewhere, ids.solo])
+      await expect(ack(id)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expectDirectReviewRefusal(ids.solo, original.id, 'late');
+    const before = await safety(pharmacist, (api) =>
+      api.controlledRegister({ branchId: ids.branch })
+    );
+    expect(before.lateSaleAttentionCount).toBe(1);
+    await Promise.all([ack(admin), ack(admin)]);
+    await ack(pharmacist);
+    await ack(owner);
+    await ack(operator);
+    const after = await safety(owner, (api) => api.controlledRegister({ branchId: ids.branch }));
+    expect(after.lateSaleAttentionCount).toBe(0);
+    expect(await attention()).toBe(pendingCount - 1);
+    expect(
+      await tenant((db) =>
+        db.auditLog.count({
+          where: {
+            action: 'pharmacySafety.acknowledgeLateSale',
+            actorId: admin,
+            targetId: original.id,
+            outcome: 'SUCCESS',
+          },
+        })
+      )
+    ).toBe(1);
+    expect(
+      await tenant((db) =>
+        db.pharmacyControlledRegisterEntry.findMany({ where: { lateSaleLineId: original.id } })
+      )
+    ).toEqual(rows);
+    await tenant((db) =>
+      db.pharmacyBranchAssignment.updateMany({
+        where: { userId: { in: [admin, pharmacist, owner, operator, safetyOnly, elsewhere] } },
+        data: { active: false },
+      })
+    );
+    await expect(payInCash(ids.solo, sale)).resolves.toMatchObject({ settled: true });
   });
 
+  it('requires an independent pharmacist for a late entry when the branch switch is on', async () => {
+    const sale = await ringUp(ids.solo, completedMedicine, completedRxLineId);
+    await dispensing(ids.solo, (api) =>
+      api.selfSignReview({ reviewItemId: sale.reviewItemId, pin: PINS.solo })
+    );
+    await payInCash(ids.solo, sale);
+    const receipt = await tenant((db) =>
+      db.pharmacySale.findUniqueOrThrow({ where: { id: sale.saleId } })
+    );
+    expect(receipt.completedAt).toBeInstanceOf(Date);
+    await tenant(async (db) => {
+      await db.medicine.update({
+        where: { id: completedMedicine.medicineId },
+        data: { controlled: true },
+      });
+      await db.pharmacyBranch.update({
+        where: { id: ids.branch },
+        data: { requireSecondPharmacist: true },
+      });
+    });
+    try {
+      const status = await dispensing(ids.solo, (api) =>
+        api.counterSignStatus({ branchId: ids.branch, saleId: sale.saleId })
+      );
+      expect(status.lines).toMatchObject([
+        { reviewItemId: sale.reviewItemId, maySelfSign: false, mayRecordLate: true },
+      ]);
+      const request = {
+        reviewItemId: sale.reviewItemId,
+        pin: PINS.solo,
+        reason: 'Classification updated after the receipt was issued.',
+      };
+      await expect(
+        dispensing(ids.solo, (api) => api.selfSignReview(request))
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      const witness = await tenant((db) =>
+        db.restaurantStaffProfile.findFirstOrThrow({ where: { userId: ids.elsewhere } })
+      );
+      const withWitness = {
+        ...request,
+        witness: { staffProfileId: witness.id, pin: PINS.elsewhere },
+      };
+      await expect(
+        dispensing(ids.solo, (api) => api.selfSignReview(withWitness))
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await tenant((db) =>
+        db.pharmacyBranchAssignment.create({
+          data: { userId: ids.elsewhere, branchId: ids.branch },
+        })
+      );
+      await expect(
+        dispensing(ids.solo, (api) =>
+          api.selfSignReview({
+            ...withWitness,
+            witness: { ...withWitness.witness, pin: WRONG_PIN },
+          })
+        )
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(
+        await tenant((db) =>
+          db.restaurantOperatorCredential.findFirstOrThrow({
+            where: { staffProfileId: witness.id, type: 'PIN' },
+          })
+        )
+      ).toMatchObject({ failedAttempts: 1 });
+      const [first, retry] = await Promise.all([
+        dispensing(ids.solo, (api) => api.selfSignReview(withWitness)),
+        dispensing(ids.solo, (api) => api.selfSignReview(withWitness)),
+      ]);
+      expect(retry.decisionId).toBe(first.decisionId);
+      const audit = await tenant((db) =>
+        db.auditLog.findFirstOrThrow({
+          where: { action: 'pharmacyDispensing.lateControlledReview', targetId: sale.reviewItemId },
+        })
+      );
+      expect(audit).toMatchObject({
+        actorId: ids.solo,
+        metadata: expect.objectContaining({ selfApproved: false, witnessId: ids.elsewhere }),
+      });
+      const rows = await tenant((db) =>
+        db.pharmacyControlledRegisterEntry.findMany({ where: { lateSaleLineId: sale.saleLineId } })
+      );
+      await tenant((db) =>
+        db.userPermissionOverride.create({
+          data: {
+            userId: ids.elsewhere,
+            capability: 'pharmacy:safety',
+            effect: 'ALLOW',
+            reason: 'Synthetic witness review test',
+          },
+        })
+      );
+      await expect(
+        safety(ids.elsewhere, (api) =>
+          api.acknowledgeLateSale({ branchId: ids.branch, saleLineId: sale.saleLineId })
+        )
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Another reviewer must acknowledge an entry you recorded or witnessed.',
+      });
+      await expectDirectReviewRefusal(ids.elsewhere, sale.saleLineId, 'late');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        originalSaleAt: receipt.completedAt,
+        witnessedByUserId: ids.elsewhere,
+        recordedByUserId: ids.solo,
+        lateEntryReason: request.reason,
+        signatureRef: first.decisionId,
+      });
+      expect(
+        await tenant((db) =>
+          db.prescriptionFill.count({ where: { prescriptionLineId: completedRxLineId } })
+        )
+      ).toBe(1);
+      expect(
+        await tenant((db) => db.pharmacySale.findUniqueOrThrow({ where: { id: sale.saleId } }))
+      ).toEqual(receipt);
+    } finally {
+      await tenant((db) =>
+        db.pharmacyBranchAssignment.updateMany({
+          where: { userId: ids.elsewhere, branchId: ids.branch },
+          data: { active: false },
+        })
+      );
+      await tenant((db) =>
+        db.pharmacyBranch.update({
+          where: { id: ids.branch },
+          data: { requireSecondPharmacist: false },
+        })
+      );
+    }
+  });
   it('refuses the right PIN once it is locked out (the shared lockout)', async () => {
     const sale = await ringUp();
     for (let attempt = 1; attempt < 5; attempt++)

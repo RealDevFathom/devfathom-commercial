@@ -211,9 +211,9 @@ export const PHARMACY_METRIC_CONTRACT: readonly PharmacyMetricContract[] = [
   [
     'safetyQueue',
     'Safety queue',
-    'Unsigned pharmacist review items plus open controlled-register incidents.',
-    'pharmacy_pharmacist_review_items + pharmacy_pharmacist_review_decisions + pharmacy_register_incidents',
-    'selected branches at read time',
+    'Unsigned pharmacist review items, open controlled-register incidents, unacknowledged late controlled sales and completed controlled sales with neither a prescription on the line nor a register entry.',
+    'pharmacy_pharmacist_review_items + pharmacy_pharmacist_review_decisions + pharmacy_register_incidents + pharmacy_controlled_register_entries + pharmacy_late_sale_acknowledgements + pharmacy_sales + pharmacy_sale_lines + pharmacy_sale_line_allocations + pharmacy_medicines',
+    'organization at read time',
     '/pharmacy/pharmacist-queue',
     'reports:operational',
   ],
@@ -535,7 +535,11 @@ export async function readPharmacyOwnerCommandCentre(
             },
           }),
       db.$queryRaw<Array<{ value: number }>>(
-        Prisma.sql`SELECT (SELECT COUNT(*)::int FROM "pharmacy_pharmacist_review_items" i WHERE i."organizationId"=current_setting('app.current_organization_id',true) AND NOT EXISTS (SELECT 1 FROM "pharmacy_pharmacist_review_decisions" d WHERE d."organizationId"=i."organizationId" AND d."reviewItemId"=i."id" AND d."kind"='SIGN')) + (SELECT COUNT(*)::int FROM "pharmacy_register_incidents" r WHERE r."organizationId"=current_setting('app.current_organization_id',true) AND r."status"='OPEN') AS value`
+        Prisma.sql`SELECT (SELECT COUNT(*)::int FROM "pharmacy_pharmacist_review_items" i WHERE i."organizationId"=current_setting('app.current_organization_id',true) AND NOT EXISTS (SELECT 1 FROM "pharmacy_pharmacist_review_decisions" d WHERE d."organizationId"=i."organizationId" AND d."reviewItemId"=i."id" AND d."kind"='SIGN')) + (SELECT COUNT(*)::int FROM "pharmacy_register_incidents" r WHERE r."organizationId"=current_setting('app.current_organization_id',true) AND r."status"='OPEN')
+          + (SELECT COUNT(DISTINCT r."lateSaleLineId")::int FROM pharmacy_controlled_register_entries r
+             WHERE r."organizationId"=current_setting('app.current_organization_id',true) AND r."lateSaleLineId" IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM pharmacy_late_sale_acknowledgements ack WHERE ack."organizationId"=r."organizationId" AND ack."saleLineId"=r."lateSaleLineId"))
+          + (SELECT COUNT(*)::int FROM pharmacy_missing_controlled_sales WHERE "organizationId"=current_setting('app.current_organization_id',true)) AS value`
       ),
       dimensional
         ? none

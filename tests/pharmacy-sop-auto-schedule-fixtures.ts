@@ -89,8 +89,11 @@ export async function seedOrganization(
 
 async function orgTables(su: Client): Promise<string[]> {
   const { rows } = await su.query<{ table_name: string }>(
-    `SELECT table_name FROM information_schema.columns
-      WHERE table_schema='public' AND column_name='organizationId'`
+    `SELECT c.table_name FROM information_schema.columns c
+       JOIN information_schema.tables t
+         ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+      WHERE c.table_schema='public' AND c.column_name='organizationId'
+        AND t.table_type = 'BASE TABLE'`
   );
   return rows.map((row) => row.table_name);
 }

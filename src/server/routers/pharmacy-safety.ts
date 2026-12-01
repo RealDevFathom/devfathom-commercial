@@ -8,6 +8,7 @@ import {
   assignedRegisterBranchIds,
   listControlledPinWitnesses,
 } from '@/lib/pharmacy/controlled-register';
+import { counterBranchAssignmentDenial } from '@/lib/pharmacy/counter-capability';
 import { chooseRegisterPersonName } from '@/lib/pharmacy/register-print';
 import {
   normalizeRegulatoryProvince,
@@ -45,6 +46,20 @@ async function organizationBranch(ctx: TRPCContext, branchId: string) {
   return organizationId;
 }
 
+async function canReviewControlledSale(
+  ctx: TRPCContext,
+  db: ScopedDb,
+  organizationId: string,
+  branchId: string
+) {
+  const userId = ctx.session!.user.id;
+  if (ctx.support || ctx.session!.user.isSupportSession) return false;
+  // The SQL rule recognizes the bootstrap system admin as an owner for both review actions.
+  const [result] = await db.$queryRaw<
+    { allowed: boolean }[]
+  >`SELECT pharmacy_can_review_controlled_sale(${organizationId}, ${branchId}, ${userId}) AS allowed`;
+  return result?.allowed === true;
+}
 const safety = capabilityProcedure('pharmacy:safety');
 /** DEV-96: 100 years. Matches the cap in pharmacy_retention_days(). */
 const MAX_RETENTION_DAYS = 36_525;
@@ -60,18 +75,39 @@ export const pharmacySafetyRouter = router({
       }),
     };
   }),
-  controlledPharmacists: protectedProcedure.query(async ({ ctx }) => {
-    const actor = subjectFromSession(ctx.session!.user);
-    if (
-      !(await can(actor, 'pharmacy:safety', undefined, { db: ctx.db })) &&
-      !(await can(actor, 'pharmacy:dispense', undefined, { db: ctx.db }))
-    ) {
-      throw new TRPCError({ code: 'FORBIDDEN' });
-    }
-    const organizationId = ctx.entitlements?.organizationId;
-    if (!organizationId) throw new TRPCError({ code: 'UNAUTHORIZED' });
-    return listControlledPinWitnesses(ctx.db, organizationId, actor.id);
-  }),
+  controlledPharmacists: protectedProcedure
+    .input(z.strictObject({ branchId: z.string().min(1) }).optional())
+    .query(
+      async ({ ctx, input }): Promise<Array<{ id: string; name: string; ownApproval?: true }>> => {
+        const actor = subjectFromSession(ctx.session!.user);
+        if (
+          !(await can(actor, 'pharmacy:safety', undefined, { db: ctx.db })) &&
+          !(await can(actor, 'pharmacy:dispense', undefined, { db: ctx.db }))
+        ) {
+          throw new TRPCError({ code: 'FORBIDDEN' });
+        }
+        const organizationId = ctx.entitlements?.organizationId;
+        if (!organizationId) throw new TRPCError({ code: 'UNAUTHORIZED' });
+        const others = await listControlledPinWitnesses(ctx.db, organizationId, actor.id);
+        if (
+          !input ||
+          (await counterBranchAssignmentDenial(
+            ctx.db,
+            ctx.session!.user,
+            organizationId,
+            input.branchId
+          ))
+        )
+          return others;
+        const branch = await ctx.db.pharmacyBranch.findFirst({
+          where: { organizationId, id: input.branchId, active: true },
+          select: { requireSecondPharmacist: true },
+        });
+        if (branch?.requireSecondPharmacist !== false) return others;
+        const own = await listControlledPinWitnesses(ctx.db, organizationId, actor.id, actor.id);
+        return [...own.map((staff) => ({ ...staff, ownApproval: true as const })), ...others];
+      }
+    ),
   branches: safety.query(async ({ ctx }) => {
     const organizationId = ctx.entitlements?.organizationId;
     const userId = ctx.session?.user?.id;
@@ -158,7 +194,11 @@ export const pharmacySafetyRouter = router({
         ...new Set(
           [
             ...entries.map((entry) => entry.witnessedByUserId),
-            ...lateEntries.map((entry) => entry.recordedByUserId),
+            ...entries
+              .filter(
+                (entry) => entry.lateDispatchAt || entry.witnessStatement || entry.lateSaleLineId
+              )
+              .map((entry) => entry.recordedByUserId),
             ...senderByMovement.values(),
           ].filter((id): id is string => typeof id === 'string')
         ),
@@ -187,15 +227,60 @@ export const pharmacySafetyRouter = router({
         id
           ? chooseRegisterPersonName([...(staffNames.get(id) ?? []), userNames.get(id)], id)
           : null;
+      const mayReview = await canReviewControlledSale(ctx, ctx.db, organizationId, input.branchId);
+      const missingControlledSales = mayReview
+        ? await ctx.db.$queryRaw<
+            {
+              saleLineId: string;
+              receiptNumber: number | null;
+              completedAt: Date;
+              productName: string;
+              mayReview: boolean;
+            }[]
+          >`
+            SELECT "saleLineId","receiptNumber","completedAt","productName",
+              NOT pharmacy_is_controlled_sale_seller("organizationId","branchId","saleLineId",${ctx.session!.user.id}) AS "mayReview"
+            FROM pharmacy_missing_controlled_sales
+             WHERE "organizationId"=${organizationId} AND "branchId"=${input.branchId}
+             ORDER BY "completedAt","saleLineId"`
+        : [];
+      const lateLines = [
+        ...new Set(
+          entries.map((entry) => entry.lateSaleLineId).filter((id): id is string => Boolean(id))
+        ),
+      ];
+      const acknowledgements = lateLines.length
+        ? await ctx.db.pharmacyLateSaleAcknowledgement.findMany({
+            where: { organizationId, branchId: input.branchId, saleLineId: { in: lateLines } },
+            select: { saleLineId: true },
+          })
+        : [];
+      const seen = new Set(acknowledgements.map((ack) => ack.saleLineId));
+      const pendingLateLines = lateLines.filter((id) => !seen.has(id));
       return {
         provinceName: provinceName(profile?.provinceCode ?? branch.provinceCode),
         pendingLegalReview: ruleSet ? rulesPendingLegalReview(ruleSet) : false,
+        lateSaleAttentionCount: pendingLateLines.length,
+        pendingLateLines: pendingLateLines.filter(
+          (id) =>
+            !entries.some(
+              (row) =>
+                row.lateSaleLineId === id &&
+                (row.recordedByUserId === ctx.session!.user.id ||
+                  row.witnessedByUserId === ctx.session!.user.id)
+            )
+        ),
+        missingControlledSales,
+        mayAcknowledge: pendingLateLines.length > 0 && mayReview,
         entries: entries.map((entry) => ({
           ...entry,
           patient: entry.patient
             ? { displayName: entry.patient.displayName, cnic: maskCnic(entry.patient.cnic) }
             : null,
           witnessName: personName(entry.witnessedByUserId),
+          ...(entry.witnessStatement || entry.lateSaleLineId
+            ? { recordedByName: personName(entry.recordedByUserId) }
+            : {}),
           ...(entry.lateDispatchAt
             ? {
                 sentByName: personName(senderByMovement.get(entry.stockMovementId ?? '')),
@@ -204,6 +289,138 @@ export const pharmacySafetyRouter = router({
             : {}),
         })),
       };
+    }),
+  reviewMissingControlledSale: safety
+    .input(
+      z.strictObject({
+        branchId: z.string().min(1),
+        saleLineId: z.string().min(1),
+        reason: z.string().trim().min(1).max(500),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { branchId, saleLineId, reason } = input;
+      const organizationId = await organizationBranch(ctx, branchId);
+      annotateAuditBranch(ctx, branchId);
+      return ctx.db.$transaction(async (transaction) => {
+        const db = transaction as ScopedDb;
+        if (!(await canReviewControlledSale(ctx, db, organizationId, branchId)))
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message:
+              'You do not have permission to review missing controlled sales at this branch.',
+          });
+        const scope = { organizationId, branchId, saleLineId };
+        // The review trigger's own rule: whoever opened the bill, added this line or completed it.
+        const [lineActor] = await db.$queryRaw<
+          { seller: boolean }[]
+        >`SELECT pharmacy_is_controlled_sale_seller(${organizationId},${branchId},id,${ctx.session!.user.id}) AS seller FROM pharmacy_sale_lines WHERE "organizationId"=${organizationId} AND "branchId"=${branchId} AND id=${saleLineId} FOR UPDATE`;
+        if (lineActor?.seller)
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Another reviewer must review your sale.',
+          });
+        const previous = await db.pharmacyMissingControlledSaleReview.findFirst({
+          where: scope,
+          select: { reviewedAt: true },
+        });
+        if (previous) return previous;
+        const [line] = await db.$queryRaw<
+          { saleLineId: string }[]
+        >`SELECT "saleLineId" FROM pharmacy_missing_controlled_sales WHERE "organizationId"=${organizationId} AND "branchId"=${branchId} AND "saleLineId"=${saleLineId}`;
+        if (!line)
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'No outstanding controlled sale found for this line.',
+          });
+        const reviewer = ctx.session!.user.id;
+        const audit = await db.auditLog.create({
+          data: {
+            organizationId,
+            actorId: reviewer,
+            source: 'TRPC',
+            category: 'PHARMACY',
+            operation: 'EXECUTE',
+            outcome: 'SUCCESS',
+            action: 'pharmacySafety.reviewMissingControlledSale',
+            targetType: 'PharmacySaleLine',
+            targetId: saleLineId,
+            description: 'Reviewed a controlled sale with no register entry',
+            metadata: { branchId, reason },
+          },
+        });
+        return db.pharmacyMissingControlledSaleReview.create({
+          data: { ...scope, reviewedByUserId: reviewer, reason, auditLogId: audit.id },
+          select: { reviewedAt: true },
+        });
+      });
+    }),
+  acknowledgeLateSale: safety
+    .input(z.strictObject({ branchId: z.string().min(1), saleLineId: z.string().min(1) }))
+    .mutation(async ({ ctx, input }) => {
+      const organizationId = await organizationBranch(ctx, input.branchId);
+      annotateAuditBranch(ctx, input.branchId);
+      return ctx.db.$transaction(async (transaction) => {
+        const db = transaction as ScopedDb;
+        const userId = ctx.session!.user.id;
+        if (!(await canReviewControlledSale(ctx, db, organizationId, input.branchId)))
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'You do not have permission to acknowledge late entries at this branch.',
+          });
+        const [line] = await db.$queryRaw<
+          { id: string }[]
+        >`SELECT id FROM pharmacy_sale_lines l WHERE l."organizationId"=${organizationId} AND l."branchId"=${input.branchId} AND l.id=${input.saleLineId}
+        AND EXISTS (SELECT 1 FROM pharmacy_controlled_register_entries r WHERE r."organizationId"=l."organizationId" AND r."branchId"=l."branchId" AND r."lateSaleLineId"=l.id) FOR UPDATE`;
+        if (!line)
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'Late entry not found at this branch.',
+          });
+        const ownEntry = await db.pharmacyControlledRegisterEntry.findFirst({
+          where: {
+            organizationId,
+            branchId: input.branchId,
+            lateSaleLineId: line.id,
+            OR: [{ recordedByUserId: userId }, { witnessedByUserId: userId }],
+          },
+          select: { id: true },
+        });
+        if (ownEntry)
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Another reviewer must acknowledge an entry you recorded or witnessed.',
+          });
+        const previous = await db.pharmacyLateSaleAcknowledgement.findUnique({
+          where: { organizationId_saleLineId: { organizationId, saleLineId: line.id } },
+        });
+        if (previous) return { acknowledgedAt: previous.acknowledgedAt };
+        const audit = await db.auditLog.create({
+          data: {
+            organizationId,
+            actorId: userId,
+            source: 'TRPC',
+            category: 'PHARMACY',
+            operation: 'EXECUTE',
+            outcome: 'SUCCESS',
+            action: 'pharmacySafety.acknowledgeLateSale',
+            targetType: 'PharmacySaleLine',
+            targetId: line.id,
+            description: 'Acknowledged a late controlled sale entry',
+            metadata: { branchId: input.branchId },
+          },
+        });
+        return db.pharmacyLateSaleAcknowledgement.create({
+          data: {
+            organizationId,
+            branchId: input.branchId,
+            saleLineId: line.id,
+            acknowledgedByUserId: userId,
+            auditLogId: audit.id,
+          },
+          select: { acknowledgedAt: true },
+        });
+      });
     }),
   recordCorrection: safety
     .input(
