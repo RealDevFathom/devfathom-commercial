@@ -83,6 +83,43 @@ describe('local fake-machine link', () => {
     expect(fake.testCount).toBe(1);
   });
 
+  it('replays a lost simulated receipt on reconnect without another test charge', async () => {
+    const fake = new FakeMachine();
+    const device = fake.port();
+    const cable = serialFixture();
+    await device.open({ baudRate: 9600 });
+    const writer = device.writable!.getWriter();
+    cable.input.enqueue(bytes(READY));
+    cable.sent.mockImplementation(async (frame) => {
+      // The device acted, but its reply never made it back to the computer.
+      await writer.write(frame);
+      cable.port.dispatchEvent(new Event('disconnect'));
+    });
+    const first = await connectTestMachine(cable.port, lifetime());
+    expect(await first.sendTestAmount(ref, 100)).toBe('UNKNOWN');
+    expect(fake.testCount).toBe(1);
+    await first.disconnect();
+    writer.releaseLock();
+    await device.close();
+
+    const second = await connectTestMachine(fake.port(), lifetime());
+    expect(await second.sendTestAmount(ref, 100)).toBe('RECEIVED');
+    expect(fake.testCount).toBe(1);
+    await second.disconnect();
+  });
+
+  it('refuses unexpected card fields before entering anything in the fake ledger', async () => {
+    const fake = new FakeMachine();
+    const port = fake.port();
+    await port.open({ baudRate: 9600 });
+    const writer = port.writable!.getWriter();
+    const unexpected = testFrame(ref, 100).trimEnd() + ' cvv=000\n';
+    await expect(writer.write(bytes(unexpected))).rejects.toThrow('Invalid test frame');
+    expect(fake.testCount).toBe(0);
+    writer.releaseLock();
+    await port.close();
+  });
+
   it('closes a silent connection on timeout and reports UNKNOWN', async () => {
     vi.useFakeTimers();
     const { port, input } = serialFixture();

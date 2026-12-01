@@ -13,12 +13,10 @@ export function validTest(ref: string, amount: number) {
 
 export function newTestReference() {
   // Alphabetic encoding keeps even coincidental card-number sequences off the wire.
+  const random = crypto.getRandomValues(new Uint8Array(16));
   return (
     'test-' +
-    crypto
-      .randomUUID()
-      .replaceAll('-', '')
-      .replace(/[0-9a-f]/g, (digit) => String.fromCharCode(97 + Number.parseInt(digit, 16)))
+    Array.from(random, (byte) => String.fromCharCode(97 + (byte >> 4), 97 + (byte & 15))).join('')
   );
 }
 

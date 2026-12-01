@@ -17,6 +17,12 @@ export interface LocalTerminalConnection {
 
 export function browserSerial(): { requestPort(): Promise<SetupPort> } | undefined {
   if (typeof navigator === 'undefined' || !globalThis.isSecureContext) return undefined;
+  // iPadOS can identify itself as a touch-capable Mac in desktop browsing mode.
+  if (
+    /Android|iPad|iPhone/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  )
+    return undefined;
   return (navigator as Navigator & { serial?: { requestPort(): Promise<SetupPort> } }).serial;
 }
 
