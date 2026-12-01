@@ -501,6 +501,44 @@ describeIfDatabase('prescription references on counter sale lines (#518)', () =>
     expect(scope).toEqual({ organization_id: ids.org, is_platform_admin: 'false' });
   });
 
+  it('refuses a partial terminal tender on a referenced sale before recording an attempt or tender', async () => {
+    const { prismaCardTerminalAttemptStore } = await import('@/lib/pharmacy/card-terminal/store');
+    const saleId = await newSale(ids.pharmacist, (api, saleId) =>
+      api.addLine(line(saleId, otc, withReference(lines.otcForAyesha)))
+    );
+    const scope = { organizationId: ids.org, branchId: ids.branch, actorId: ids.admin };
+    const store = prismaCardTerminalAttemptStore((work) =>
+      withTenantDb(ids.org, work, { userId: ids.admin })
+    );
+    try {
+      await expect(
+        store.create(scope, {
+          saleId,
+          deviceId: counterDevice,
+          terminalId: 'synthetic',
+          provider: 'FAKE_TERMINAL',
+          attemptKey: key(),
+          amountMinor: 1,
+          currency: 'PKR',
+          businessDate: new Date(new Date().toISOString().slice(0, 10)),
+        })
+      ).rejects.toMatchObject(refused('Branch is outside your scope.', 'FORBIDDEN'));
+      await withTenantDb(ids.org, async (db) => {
+        expect(await db.pharmacyCardTerminalAttempt.count({ where: { saleId } })).toBe(0);
+        expect(await db.pharmacyTender.count({ where: { saleId } })).toBe(0);
+      });
+    } finally {
+      await act(ids.pharmacist, (api) =>
+        api.transition({
+          branchId: ids.branch,
+          saleId,
+          action: 'void',
+          voidReason: { code: 'OTHER', note: 'Synthetic fixture cleanup' },
+        })
+      );
+    }
+  });
+
   it('requires clinical branch admission for an administrator adding prescription and controlled lines', async () => {
     const refusal = refused('Branch is outside your scope.', 'FORBIDDEN');
     await expectRefused(ids.admin, rx, withReference(lines.valid), refusal);

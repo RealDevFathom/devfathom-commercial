@@ -739,8 +739,8 @@ export async function applyPharmacyTender(
     throw new PharmacySettlementError('OVER_TENDER');
 
   const settled = tenderedMinor + input.amountMinor === totalMinor;
-  // A completing tender must be eligible to record its fill before a provider can charge.
-  if (settled) await requirePrescriptionFillBranch(db, scope, sale.lines);
+  // Check every payment, including partial terminal preflight, before charging.
+  await requirePrescriptionFillBranch(db, scope, sale.lines);
   if (input.leasedReceipt && !settled)
     throw new PharmacySettlementError('LEASE_REQUIRES_SETTLEMENT');
 
