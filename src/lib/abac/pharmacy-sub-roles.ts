@@ -1110,6 +1110,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
         sites: { 'src/server/routers/pharmacy-safety.ts': 1 },
       },
       {
+        id: 'review-controlled-sales',
+        text: 'Acknowledge late entries recorded by someone else at an assigned branch as an owner, owner-operator, or pharmacist with dispensing permission',
+        sites: {},
+      },
+      {
         id: 'see-which-pharmacists-can',
         text: 'See which pharmacists can witness controlled-medicine entries',
         sites: { 'src/server/routers/pharmacy-safety.ts': 1 },

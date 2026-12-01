@@ -168,9 +168,11 @@ async function registerReader(key: string, branchId: string) {
     const role = await db.organizationRole.upsert({
       where: { organizationId_key: { organizationId: ids.org, key } },
       update: {},
-      create: { key, name: key, isSystem: key === 'owner' },
+      create: { key, name: key, isSystem: ['owner', 'owner-operator'].includes(key) },
     });
-    for (const capability of ['pharmacy:safety', 'pharmacy:dispense']) {
+    for (const capability of key === 'pharmacist'
+      ? ['pharmacy:safety', 'pharmacy:dispense']
+      : ['pharmacy:safety']) {
       await db.organizationRolePermission.upsert({
         where: { organizationRoleId_capability: { organizationRoleId: role.id, capability } },
         update: {},
@@ -1058,20 +1060,61 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
       targetId: sale.reviewItemId,
       metadata: expect.objectContaining({ reason, pinVerified: true, saleLineId: original.id }),
     });
-    const pic = await registerReader('pharmacist-in-charge', ids.branch);
+    const pharmacist = await registerReader('pharmacist', ids.branch);
     const owner = await registerReader('owner', ids.branch);
-    const general = await registerReader('pharmacist', ids.branch);
-    const elsewhere = await registerReader('pharmacist-in-charge', ids.otherBranch);
+    const operator = await registerReader('owner-operator', ids.branch);
+    const safetyOnly = await registerReader('safety-reader', ids.branch);
+    const elsewhere = await registerReader('pharmacist', ids.otherBranch);
+    await tenant((db) =>
+      db.userPermissionOverride.create({
+        data: {
+          userId: ids.solo,
+          capability: 'pharmacy:safety',
+          effect: 'ALLOW',
+          reason: 'Synthetic reviewer fixture',
+        },
+      })
+    );
     const ack = (userId: string) =>
       safety(userId, (api) =>
         api.acknowledgeLateSale({ branchId: ids.branch, saleLineId: original.id })
       );
-    for (const id of [general, elsewhere])
+    for (const id of [safetyOnly, elsewhere, ids.solo])
       await expect(ack(id)).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    const before = await safety(pic, (api) => api.controlledRegister({ branchId: ids.branch }));
+    await expect(
+      tenant(async (db) => {
+        const audit = await db.auditLog.create({
+          data: {
+            actorId: ids.solo,
+            source: 'TRPC',
+            category: 'PHARMACY',
+            operation: 'EXECUTE',
+            outcome: 'SUCCESS',
+            action: 'pharmacySafety.acknowledgeLateSale',
+            targetType: 'PharmacySaleLine',
+            targetId: original.id,
+            description: 'Synthetic self-review',
+            metadata: { branchId: ids.branch },
+          },
+        });
+        return db.pharmacyLateSaleAcknowledgement.create({
+          data: {
+            organizationId: ids.org,
+            branchId: ids.branch,
+            saleLineId: original.id,
+            acknowledgedByUserId: ids.solo,
+            auditLogId: audit.id,
+          },
+        });
+      })
+    ).rejects.toThrow(/Independent controlled sale reviewer required|42501/);
+    const before = await safety(pharmacist, (api) =>
+      api.controlledRegister({ branchId: ids.branch })
+    );
     expect(before.lateSaleAttentionCount).toBe(1);
-    await Promise.all([ack(pic), ack(pic)]);
+    await Promise.all([ack(pharmacist), ack(pharmacist)]);
     await ack(owner);
+    await ack(operator);
     const after = await safety(owner, (api) => api.controlledRegister({ branchId: ids.branch }));
     expect(after.lateSaleAttentionCount).toBe(0);
     expect(await attention()).toBe(pendingCount - 1);
@@ -1080,7 +1123,7 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
         db.auditLog.count({
           where: {
             action: 'pharmacySafety.acknowledgeLateSale',
-            actorId: pic,
+            actorId: pharmacist,
             targetId: original.id,
             outcome: 'SUCCESS',
           },
@@ -1094,7 +1137,7 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
     ).toEqual(rows);
     await tenant((db) =>
       db.pharmacyBranchAssignment.updateMany({
-        where: { userId: { in: [pic, owner, general, elsewhere] } },
+        where: { userId: { in: [pharmacist, owner, operator, safetyOnly, elsewhere] } },
         data: { active: false },
       })
     );

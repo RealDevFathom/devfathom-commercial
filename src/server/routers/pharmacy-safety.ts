@@ -1,5 +1,4 @@
 import { isPharmacistCheckPolicyOwner } from '@/lib/pharmacy/pharmacist-check-policy';
-import { rxReviewSignerDenial } from '@/lib/pharmacy/rx-review-self-sign';
 import { can, subjectFromSession } from '@/lib/abac';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -56,19 +55,10 @@ async function canAcknowledgeLateSale(
 ) {
   const userId = ctx.session!.user.id;
   if (ctx.support || ctx.session!.user.isSupportSession) return false;
-  if (await isPharmacistCheckPolicyOwner(db, organizationId, userId)) return true;
-  const inCharge = await db.user.findFirst({
-    where: {
-      id: userId,
-      organizationId,
-      status: 'ACTIVE',
-      organizationRole: { organizationId, key: 'pharmacist-in-charge' },
-    },
-    select: { id: true },
-  });
-  return (
-    Boolean(inCharge) && !(await rxReviewSignerDenial(db, { organizationId, branchId, userId }))
-  );
+  const [result] = await db.$queryRaw<
+    { allowed: boolean }[]
+  >`SELECT pharmacy_can_review_controlled_sale(${organizationId}, ${branchId}, ${userId}) AS allowed`;
+  return result?.allowed === true;
 }
 const safety = capabilityProcedure('pharmacy:safety');
 /** DEV-96: 100 years. Matches the cap in pharmacy_retention_days(). */
@@ -271,7 +261,12 @@ export const pharmacySafetyRouter = router({
         provinceName: provinceName(profile?.provinceCode ?? branch.provinceCode),
         pendingLegalReview: ruleSet ? rulesPendingLegalReview(ruleSet) : false,
         lateSaleAttentionCount: pendingLateLines.length,
-        pendingLateLines,
+        pendingLateLines: pendingLateLines.filter(
+          (id) =>
+            !entries.some(
+              (row) => row.lateSaleLineId === id && row.recordedByUserId === ctx.session!.user.id
+            )
+        ),
         missingControlledSales,
         mayAcknowledge:
           pendingLateLines.length > 0 &&
@@ -305,7 +300,7 @@ export const pharmacySafetyRouter = router({
         if (!(await canAcknowledgeLateSale(ctx, db, organizationId, input.branchId)))
           throw new TRPCError({
             code: 'FORBIDDEN',
-            message: 'Only the owner or pharmacist in charge can acknowledge a late entry.',
+            message: 'You do not have permission to acknowledge late entries at this branch.',
           });
         const [line] = await db.$queryRaw<
           { id: string }[]
@@ -315,6 +310,20 @@ export const pharmacySafetyRouter = router({
           throw new TRPCError({
             code: 'NOT_FOUND',
             message: 'Late entry not found at this branch.',
+          });
+        const ownEntry = await db.pharmacyControlledRegisterEntry.findFirst({
+          where: {
+            organizationId,
+            branchId: input.branchId,
+            lateSaleLineId: line.id,
+            recordedByUserId: userId,
+          },
+          select: { id: true },
+        });
+        if (ownEntry)
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Another reviewer must acknowledge your late entry.',
           });
         const previous = await db.pharmacyLateSaleAcknowledgement.findUnique({
           where: { organizationId_saleLineId: { organizationId, saleLineId: line.id } },

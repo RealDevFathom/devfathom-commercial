@@ -146,7 +146,15 @@ it('refuses support acknowledgement before writing an audit or acknowledgement',
   });
   const caller = pharmacySafetyRouter.createCaller({
     ...ctx,
-    support: { supportSessionId: 'support-1', platformUserId: 'operator-1' },
+    support: {
+      supportSessionId: 'support-1',
+      organizationId: 'org-1',
+      platformUserId: 'operator-1',
+      tenantUserId: 'user-1',
+      tenantUserRole: 'ADMIN',
+      expiresAt: new Date(Date.now() + 60000),
+      reason: 'Synthetic support fixture',
+    },
   });
   await expect(
     caller.acknowledgeLateSale({ branchId: 'branch-1', saleLineId: 'line-1' })
