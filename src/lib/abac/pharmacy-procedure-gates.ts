@@ -17,6 +17,14 @@ export type PharmacyProcedureGate =
 
 const accountsGate =
   'adminProcedure (admin:access) + ADMIN role, Pharmacy Finance module, finance:read (a live grant or the system Owner, subject to deny) and an active branch of the organization';
+/** DEV-1021: who counts as fully assigned to a branch for controlled and register work. */
+const fullBranchAdmission =
+  'an active full assignment at the branch, or the installed System Owner outside a support session (a clinical-only administrator grant does not count)';
+/** DEV-1021: who is admitted to prescription (clinical) work at a branch. */
+const clinicalAdmission =
+  'clinical admission (an active full assignment, an active administrator with a clinical-only assignment, or the System Owner)';
+/** DEV-1021: what any payment on a sale checks before a lease or provider charge. */
+const paymentAdmission = `a sale with a prescription-referenced line needs ${clinicalAdmission} and a sale with a controlled line needs ${fullBranchAdmission}, for every payment (partial included) before any receipt lease or provider charge`;
 const bookkeepingGate =
   'bookkeepingProcedure: admin:access + Pharmacy Finance module + finance:read (a live grant or the system Owner, subject to deny) + active branch';
 
@@ -194,7 +202,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['take-payment/take-payment-branches-by'],
   },
   'pharmacyCardTerminal.charge': {
-    gate: 'protectedProcedure + requireCounterReceiptAccess(canonical pharmacy:counter)',
+    gate: `protectedProcedure + requireCounterReceiptAccess(canonical pharmacy:counter); the preflight tender checks that ${paymentAdmission}; an approved charge the payer may no longer record goes to manual review`,
     lines: ['take-payment/take-payment-branches-by'],
   },
   'pharmacyCardTerminal.checkStatus': {
@@ -1341,7 +1349,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['customer-orders/work-customer-order-queue'],
   },
   'pharmacyOrdering.startSubscriptionCycleCheckout': {
-    gate: "capabilityProcedure('pharmacy:orders') + branch assignment",
+    gate: `capabilityProcedure('pharmacy:orders') + branch assignment; a cycle needing a pharmacist or holding a prescription line, or an Rx/restricted medicine, also needs ${clinicalAdmission}, checked before a replayed checkout is returned or any write`,
     lines: ['customer-orders/create-pause-cancel-repeatrefill'],
   },
   'pharmacyOrdering.subscriptionCatalog': {
@@ -2073,7 +2081,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'any signed-in member (only reports whether they hold Controlled medicines and safety)',
   },
   'pharmacySafety.approveRegisterIncident': {
-    gate: "capabilityProcedure('pharmacy:safety') + active full assignment at the incident’s branch in the tenant",
+    gate: `capabilityProcedure('pharmacy:safety') + the incident in this tenant + ${fullBranchAdmission.replace('the branch', 'the incident’s branch')}`,
     lines: ['controlled-medicines/view-controlled-medicines-register'],
   },
   'pharmacySafety.branches': {
@@ -2088,11 +2096,11 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacySafety.controlledRegister': {
-    gate: "capabilityProcedure('pharmacy:safety') + full register assignment (organizationBranch); System Owner can view all tenant branches, support requires assignment",
+    gate: `capabilityProcedure('pharmacy:safety') + organizationBranch: ${fullBranchAdmission}`,
     lines: ['controlled-medicines/view-controlled-medicines-register'],
   },
   'pharmacySafety.createInspectionPack': {
-    gate: "capabilityProcedure('pharmacy:safety') + branch scope",
+    gate: `capabilityProcedure('pharmacy:safety') + organizationBranch: ${fullBranchAdmission}`,
     lines: ['controlled-medicines/view-controlled-medicines-register'],
   },
   'pharmacySafety.installSopLibrary': {
@@ -2104,7 +2112,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['controlled-medicines/view-controlled-medicines-register'],
   },
   'pharmacySafety.recordCorrection': {
-    gate: "capabilityProcedure('pharmacy:safety') + branch scope; approval code must be a different active person holding pharmacy:dispense",
+    gate: `capabilityProcedure('pharmacy:safety') + organizationBranch: ${fullBranchAdmission}; approval code must be a different active person holding pharmacy:dispense`,
     lines: [
       'controlled-medicines/view-controlled-medicines-register',
       'dispense-prescriptions/witness-controlledregister-corrections-controlled',
@@ -2126,7 +2134,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacySales.addLine': {
-    gate: "requireCartWriteAccess (pharmacy:counter or pharmacy:dispense, assigned branch or ADMIN); discount -> pharmacy:discount or a pharmacy:manage approval code; batch override -> pharmacy:dispense on duty or a dispense approval code; scanned pack out of FEFO -> pharmacy:manage approval code; clinical lines additionally require a full assignment, clinical-only administrator admission or System Owner; Rx/restricted line and prescription fill -> pharmacy:dispense; controlled -> pharmacy:dispense + a different pharmacist's approval code (unless owner switched check off); voucher -> own approval code",
+    gate: `requireCartWriteAccess (pharmacy:counter or pharmacy:dispense, assigned branch or ADMIN); discount -> pharmacy:discount or a pharmacy:manage approval code; batch override -> pharmacy:dispense on duty or a dispense approval code; scanned pack out of FEFO -> pharmacy:manage approval code; Rx/restricted or prescription-referenced lines additionally require ${clinicalAdmission}; controlled lines additionally require ${fullBranchAdmission}; Rx/restricted line and prescription fill -> pharmacy:dispense; controlled -> pharmacy:dispense + a different pharmacist's approval code (unless owner switched check off); voucher -> own approval code`,
     lines: [
       'take-payment/ring-up-medicines',
       'dispense-prescriptions/ring-up-medicines-without-counter',
@@ -2527,7 +2535,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['take-payment/follow-up-outofstock-requests'],
   },
   'pharmacySales.redeemPoints': {
-    gate: "capabilityProcedure('pharmacy:dispense') AND requireCounterReceiptAccess default (assigned branch)",
+    gate: `capabilityProcedure('pharmacy:dispense') AND requireCounterReceiptAccess default (assigned branch); a redemption that completes the sale re-checks ${clinicalAdmission} for prescription-referenced lines and ${fullBranchAdmission} for controlled lines`,
     lines: ['dispense-prescriptions/redeem-customers-loyalty-points'],
   },
   'pharmacySales.refundAccess': {
@@ -2561,7 +2569,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacySales.returnAndRefund': {
-    gate: "requireCounterReceiptAccess default (pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt) AND pharmacy:manage AND own approval code; khata refund needs pharmacy:counter; controlled line needs pharmacy:dispense + a witnessing pharmacist's approval code; integrated terminal liabilities also require pharmacyRefundPostingMutation (admin:access + finance:manage + finance:read)",
+    gate: `requireCounterReceiptAccess default (pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt) AND pharmacy:manage AND own approval code; khata refund needs pharmacy:counter; controlled line needs pharmacy:dispense + a witnessing pharmacist's approval code + ${fullBranchAdmission}; integrated terminal liabilities also require pharmacyRefundPostingMutation (admin:access + finance:manage + finance:read)`,
     lines: [
       'manage-finance-accounts/manage-transactions',
       'run-branches/refund-sales-take-returns',
@@ -2579,7 +2587,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacySales.returnLines': {
-    gate: 'requireCounterReceiptAccess default as returnLine/returnAndRefund (receipt, dispensing or counter capability family; DENY wins), assigned branch or ADMIN AND pharmacy:manage AND own approval code; khata refund needs pharmacy:counter; controlled line needs pharmacy:dispense + witness approval code',
+    gate: `requireCounterReceiptAccess default as returnLine/returnAndRefund (receipt, dispensing or counter capability family; DENY wins), assigned branch or ADMIN AND pharmacy:manage AND own approval code; khata refund needs pharmacy:counter; controlled line needs pharmacy:dispense + witness approval code + ${fullBranchAdmission}`,
     lines: [
       'run-branches/refund-sales-take-returns',
       'take-payment/open-hold-resume-void',
@@ -2589,7 +2597,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacySales.returnLine': {
-    gate: 'requireCounterReceiptAccess default (pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt) AND pharmacy:manage AND own approval code; controlled line needs pharmacy:dispense + witness approval code',
+    gate: `requireCounterReceiptAccess default (pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt) AND pharmacy:manage AND own approval code; controlled line needs pharmacy:dispense + witness approval code + ${fullBranchAdmission}`,
     lines: [
       'run-branches/refund-sales-take-returns',
       'take-payment/open-hold-resume-void',
@@ -2687,7 +2695,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'any signed-in member assigned to the branch (or a workspace administrator); no permission action is checked',
   },
   'pharmacySales.tender': {
-    gate: "non-khata -> pharmacy:counter (canonical), cash into another's till only for pharmacy:manage, wallet needs customer's prepaid PIN; khata -> khataScope write (pharmacy:counter), over limit -> a pharmacy:manage approver's approval code (or sole manager password re-auth)",
+    gate: `non-khata -> pharmacy:counter (canonical), cash into another's till only for pharmacy:manage, wallet needs customer's prepaid PIN; khata -> khataScope write (pharmacy:counter), over limit -> a pharmacy:manage approver's approval code (or sole manager password re-auth); ${paymentAdmission}`,
     lines: [
       'take-payment/take-payment-branches-by',
       'take-payment/view-khata-accounts-statements',
@@ -2713,7 +2721,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacySales.transition': {
-    gate: "requireCartWriteAccess (pharmacy:counter or pharmacy:dispense) for hold/resume/convert/void; voiding another's bill -> pharmacy:manage; controlled line void -> pharmacy:dispense + witness approval code",
+    gate: `requireCartWriteAccess (pharmacy:counter or pharmacy:dispense) for hold/resume/convert/void; voiding another's bill -> pharmacy:manage; controlled line void -> pharmacy:dispense + witness approval code + ${fullBranchAdmission} (the register correction is refused otherwise)`,
     lines: [
       'take-payment/open-hold-resume-void',
       'dispense-prescriptions/use-counter-without-counter',
