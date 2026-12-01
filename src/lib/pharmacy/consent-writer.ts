@@ -97,7 +97,7 @@ export async function hasEffectiveConsent(
     where: { organizationId, patientId, purpose },
     orderBy: [{ channel: 'asc' }, { version: 'desc' }, { id: 'asc' }],
     distinct: ['channel'],
-    select: { granted: true, revokedAt: true, recordedAt: true },
+    select: { channel: true, granted: true, revokedAt: true, recordedAt: true },
   });
   let grantedAt = -Infinity;
   let refusedAt = -Infinity;
