@@ -211,6 +211,7 @@ const staffPaths: StaffPath[] = [
     run: (caller, branchId) =>
       caller.createSubscription({
         branchId,
+        idempotencyKey: 'subscribe-1',
         customerId: 'customer-1',
         medicineId: 'medicine-1',
         presentationId: 'presentation-1',
@@ -360,6 +361,7 @@ const ORDER_LINE = {
 const placeFor = (caller: Caller, customerId?: string) =>
   caller.place({
     branchId: 'branch-a',
+    idempotencyKey: 'place-1',
     ...(customerId ? { customerId } : {}),
     fulfillment: 'COLLECT',
     intendedPaymentMethod: 'CASH',

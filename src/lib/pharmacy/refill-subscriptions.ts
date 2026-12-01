@@ -12,7 +12,12 @@ import { verifyApprovalSecret } from '@/lib/approval-authenticator';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { workspaceTimezone } from '@/lib/timezone';
 
-import { activateBranchScope, reservationCandidates } from './customer-ordering';
+import {
+  activateBranchScope,
+  lockRequestKey,
+  requestFingerprint,
+  reservationCandidates,
+} from './customer-ordering';
 import { planAllocation, PharmacyInventoryError } from './inventory';
 import { prescriptionIsCurrent } from './prescription-calendar';
 import {
@@ -82,6 +87,7 @@ export class RefillSubscriptionError extends Error {
       | 'PRESCRIPTION_PATIENT_MISMATCH'
       | 'PRESCRIPTION_NOT_IN_DATE'
       | 'PRESCRIPTION_EXHAUSTED'
+      | 'IDEMPOTENCY_CONFLICT'
   ) {
     super(reason);
     this.name = 'RefillSubscriptionError';
@@ -124,6 +130,11 @@ export type CreateRefillSubscriptionInput = {
   fulfillment: 'COLLECT' | 'DELIVER';
   paymentMode: 'PREPAY' | 'KHATA';
   firstDueAt: Date;
+  /**
+   * P37: the client's key for this subscribe. A retry with the same key returns the
+   * subscription the first attempt created; the same key with other details is refused.
+   */
+  idempotencyKey?: string;
 };
 
 async function subscribableMedicine(
@@ -156,6 +167,30 @@ export async function createRefillSubscription(
   input: CreateRefillSubscriptionInput
 ) {
   await activateBranchScope(db, scope);
+  const { idempotencyKey, ...request } = input;
+  const requestHash =
+    idempotencyKey === undefined
+      ? undefined
+      : requestFingerprint({
+          branchId: scope.branchId,
+          ...request,
+          firstDueAt: input.firstDueAt.getTime(),
+        });
+  if (idempotencyKey !== undefined) {
+    await lockRequestKey(db, 'refill-subscription', scope, idempotencyKey);
+    const created = await db.pharmacyRefillSubscription.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        createdByUserId: scope.actorId,
+        idempotencyKey,
+      },
+    });
+    if (created) {
+      if (created.requestHash !== requestHash)
+        throw new RefillSubscriptionError('IDEMPOTENCY_CONFLICT');
+      return created;
+    }
+  }
   const cycleDays = input.cycleDays ?? REFILL_SUBSCRIPTION_DEFAULTS.cycleDays;
   const reminderLeadDays = input.reminderLeadDays ?? REFILL_SUBSCRIPTION_DEFAULTS.reminderLeadDays;
   if (
@@ -192,6 +227,7 @@ export async function createRefillSubscription(
       paymentMode: input.paymentMode,
       nextDueAt: input.firstDueAt,
       createdByUserId: scope.actorId,
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey, requestHash }),
     },
   });
 }

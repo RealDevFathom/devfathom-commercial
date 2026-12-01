@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import Link from 'next/link';
 import type { inferRouterOutputs } from '@trpc/server';
 
@@ -36,6 +36,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   INVALID_SCHEDULE: 'Check the schedule: the reminder must come before the cycle ends.',
   KHATA_NOT_AVAILABLE: 'This customer has no khata credit limit. Choose prepay.',
   SUBSCRIPTION_NOT_FOUND: 'This subscription was changed elsewhere. Refresh the list.',
+  IDEMPOTENCY_CONFLICT:
+    'An earlier attempt already created a subscription with other details. Check the list before subscribing again.',
   CYCLE_NOT_FOUND: 'This cycle was changed elsewhere. Refresh the list.',
   CYCLE_ALREADY_OPEN: 'This subscription already has an open cycle.',
   INSUFFICIENT_STOCK: 'There is not enough stock on the shelf to hold this cycle.',
@@ -553,6 +555,8 @@ function NewSubscriptionForm({
   const [paymentMode, setPaymentMode] = useState<'PREPAY' | 'KHATA'>('PREPAY');
   const [firstDue, setFirstDue] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // P37: one key per subscribe attempt; a retry sends the same key, so it subscribes once.
+  const subscribeKey = useRef<string | null>(null);
 
   const items = catalogQuery.data ?? [];
   const item = items.find(
@@ -565,8 +569,10 @@ function NewSubscriptionForm({
     if (!item || !ready) return;
     setError(null);
     try {
+      subscribeKey.current ??= crypto.randomUUID();
       await create.mutateAsync({
         branchId,
+        idempotencyKey: subscribeKey.current,
         customerId,
         medicineId: item.medicineId,
         presentationId: item.presentationId,
@@ -578,6 +584,7 @@ function NewSubscriptionForm({
         paymentMode,
         firstDueAt: dateFromInput(firstDue),
       });
+      subscribeKey.current = null;
       setItemKey('');
       setFirstDue('');
       await onCreated();

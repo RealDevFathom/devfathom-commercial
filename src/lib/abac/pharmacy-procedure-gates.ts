@@ -1270,7 +1270,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['customer-orders/place-orders-customer-see'],
   },
   'pharmacyOrdering.deliveryCommand': {
-    gate: "capabilityProcedure('pharmacy:orders') + branch assignment; a physical return that refunds cash/returns a completed sale also needs pharmacy:manage (actorMayRefund) + own approval code; REMIT into a till they do not run needs pharmacy:manage (actorManagesBranchDrawers)",
+    gate: "capabilityProcedure('pharmacy:orders') + branch assignment; a physical return that refunds cash/returns a completed sale also needs pharmacy:manage (actorMayRefund) and the counter drawer decision (actorManagesBranchDrawers) + own approval code; REMIT into a till they do not run needs pharmacy:manage (actorManagesBranchDrawers)",
     lines: [
       'customer-orders/work-customer-order-queue',
       'customer-orders/record-failed-returned-deliveries',

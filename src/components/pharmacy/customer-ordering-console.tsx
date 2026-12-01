@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { useWorkspaceTimeZone } from '@/components/entitlements-provider';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { inferRouterOutputs } from '@trpc/server';
 import { PackageCheck, Search, ShoppingBasket, Store, Truck } from 'lucide-react';
@@ -34,6 +34,8 @@ export function customerOrderingErrorMessage(error: { message: string }) {
     INVALID_STATE: 'That order has already moved to another stage. Refresh and try again.',
     RUNNER_REQUIRED: 'Assign a staff runner before dispatch.',
     SALE_NOT_COMPLETED: 'Complete the linked counter sale before completing this order.',
+    IDEMPOTENCY_CONFLICT:
+      'This basket changed after an earlier attempt was already placed. Check My orders before placing it again.',
   };
   return messages[error.message] ?? error.message;
 }
@@ -218,6 +220,9 @@ export function PharmacyCustomerOrderingConsole() {
   const [runnerByOrder, setRunnerByOrder] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  // P37: one key per placement attempt. A retry after an error or a lost reply sends the
+  // same key, so the order is placed once; a successful placement starts a new key.
+  const placeKey = useRef<string | null>(null);
 
   const branchesQuery = trpc.pharmacyOrdering.branches.useQuery();
   const branches = branchesQuery.data?.branches ?? [];
@@ -270,8 +275,10 @@ export function PharmacyCustomerOrderingConsole() {
     setPending('place');
     setNotice(null);
     try {
+      placeKey.current ??= crypto.randomUUID();
       await place.mutateAsync({
         branchId,
+        idempotencyKey: placeKey.current,
         ...(staff && actingCustomerId ? { customerId: actingCustomerId } : {}),
         fulfillment,
         intendedPaymentMethod: payment,
@@ -290,6 +297,7 @@ export function PharmacyCustomerOrderingConsole() {
           quantity: line.quantity,
         })),
       });
+      placeKey.current = null;
       setCart([]);
       setNotice({ tone: 'success', message: 'Order proposed and branch stock reserved.' });
       await refresh();

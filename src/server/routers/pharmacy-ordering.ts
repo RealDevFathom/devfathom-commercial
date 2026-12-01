@@ -231,7 +231,9 @@ function fail(error: unknown): never {
         ? 'NOT_FOUND'
         : error.reason === 'PHARMACIST_APPROVAL_REQUIRED'
           ? 'FORBIDDEN'
-          : 'BAD_REQUEST';
+          : error.reason === 'IDEMPOTENCY_CONFLICT'
+            ? 'CONFLICT'
+            : 'BAD_REQUEST';
     throw new TRPCError({ code, message: error.reason });
   }
   if (error instanceof PharmacyCustomerOrderError) {
@@ -240,7 +242,9 @@ function fail(error: unknown): never {
         ? 'NOT_FOUND'
         : error.reason === 'STAFF_ACCESS_REQUIRED'
           ? 'FORBIDDEN'
-          : 'BAD_REQUEST';
+          : error.reason === 'IDEMPOTENCY_CONFLICT'
+            ? 'CONFLICT'
+            : 'BAD_REQUEST';
     throw new TRPCError({ code, message: error.reason });
   }
   throw error;
@@ -277,8 +281,19 @@ export const pharmacyOrderingRouter = router({
             )),
           // DEV-647 / DEV-786: a physical return that refunds cash or returns a completed sale
           // needs a manager or owner PIN.
+          // P37: the refund is paid from any open till of the branch, so the actor must also
+          // pass the counter's drawer decision (explicit counter DENY wins, branch assignment).
           authorizeRefund: async () => {
-            if (!(await actorMayRefund(ctx.db, ctx.session.user)))
+            if (
+              !(await actorMayRefund(ctx.db, ctx.session.user)) ||
+              !(await actorManagesBranchDrawers(
+                ctx.db,
+                ctx.session.user,
+                scope.organizationId,
+                scope.branchId,
+                { source: 'TRPC' }
+              ))
+            )
               throw new TRPCError({ code: 'FORBIDDEN', message: REFUND_FORBIDDEN });
             // An independent transaction, so a refused PIN commits its lockout strike.
             const pin = input.managerPin
@@ -347,6 +362,8 @@ export const pharmacyOrderingRouter = router({
           addressLine: z.string().trim().min(1).max(300).optional(),
           city: z.string().trim().min(1).max(120).optional(),
           deliveryInstructions: z.string().trim().max(500).optional(),
+          // P37: one key per placement attempt; a retry sends the same key.
+          idempotencyKey: z.string().trim().min(1).max(160),
           lines: z.array(orderLine).min(1).max(30),
         })
         .strict()
@@ -647,6 +664,8 @@ export const pharmacyOrderingRouter = router({
           fulfillment: z.enum(['COLLECT', 'DELIVER']),
           paymentMode: z.enum(['PREPAY', 'KHATA']),
           firstDueAt: z.coerce.date(),
+          // P37: one key per subscribe attempt; a retry sends the same key.
+          idempotencyKey: z.string().trim().min(1).max(160),
         })
         .strict()
     )

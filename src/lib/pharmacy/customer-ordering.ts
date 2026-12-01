@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { createHash } from 'node:crypto';
+
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
@@ -40,6 +42,7 @@ export class PharmacyCustomerOrderError extends Error {
       | 'SALE_NOT_COMPLETED'
       | 'RESERVATION_UNAVAILABLE'
       | 'INVALID_DELIVERY_DISTANCE'
+      | 'IDEMPOTENCY_CONFLICT'
   ) {
     super(reason);
   }
@@ -310,6 +313,27 @@ async function reserveOrderLine(
   }
 }
 
+/** P37: the SHA-256 of a request, compared when a client key is reused. */
+export function requestFingerprint(request: unknown) {
+  return createHash('sha256').update(JSON.stringify(request)).digest('hex');
+}
+
+/**
+ * P37: serializes every request carrying the same client key from the same person,
+ * so a retry sent while the first attempt is still running waits for it, then sees
+ * what it committed. Held until the caller's transaction ends.
+ */
+export async function lockRequestKey(
+  db: ScopedDb,
+  kind: string,
+  scope: Pick<LedgerScope, 'organizationId' | 'actorId'>,
+  key: string
+) {
+  await db.$queryRaw(
+    Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${kind}:${scope.organizationId}:${scope.actorId}:${key}`}, 0))`
+  );
+}
+
 async function resolveCustomer(
   db: ScopedDb,
   organizationId: string,
@@ -343,6 +367,11 @@ export async function placeCustomerOrder(
     city?: string;
     deliveryInstructions?: string;
     reservationMinutes?: number;
+    /**
+     * P37: the client's key for this placement. A retry with the same key returns the
+     * order the first attempt placed; the same key with other details is refused.
+     */
+    idempotencyKey?: string;
     lines: Array<{
       medicineId: string;
       presentationId: string;
@@ -353,6 +382,27 @@ export async function placeCustomerOrder(
   }
 ) {
   await activateBranchScope(db, scope);
+  const { idempotencyKey, ...request } = input;
+  const requestHash =
+    idempotencyKey === undefined
+      ? undefined
+      : requestFingerprint({ branchId: scope.branchId, ...request });
+  if (idempotencyKey !== undefined) {
+    await lockRequestKey(db, 'customer-order', scope, idempotencyKey);
+    const placed = await db.pharmacyCustomerOrder.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        placedByUserId: scope.actorId,
+        idempotencyKey,
+      },
+      select: { id: true, requestHash: true },
+    });
+    if (placed) {
+      if (placed.requestHash !== requestHash)
+        throw new PharmacyCustomerOrderError('IDEMPOTENCY_CONFLICT');
+      return readOrder(db, scope.organizationId, placed.id);
+    }
+  }
   const customer = await resolveCustomer(
     db,
     scope.organizationId,
@@ -388,6 +438,7 @@ export async function placeCustomerOrder(
       reservationExpiresAt: new Date(
         Date.now() + Math.min(Math.max(input.reservationMinutes ?? 30, 5), 120) * 60_000
       ),
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey, requestHash }),
     },
   });
 
@@ -848,10 +899,11 @@ export async function startCustomerOrderCheckout(
   // DEV-631: no counter bill is opened, and no hold is released into one, while today's
   // business day is closed for trading. Takes the day lock before any stock lock.
   await requirePharmacyTodayOpenForTrading(db, scope);
+  // P37: the placement hold window ends at ready or dispatch, which refuse a lapsed hold.
+  // From then on the order's own holds stay RESERVED until its lifecycle settles them,
+  // so a ready or out-for-delivery order checks out however long collection or the
+  // runner takes. The stock itself is still re-checked here.
   const reservations = await revalidateOrderReservations(db, scope, order.id);
-  if (order.reservationExpiresAt.getTime() <= Date.now()) {
-    throw new PharmacyCustomerOrderError('RESERVATION_UNAVAILABLE');
-  }
   await releaseOrderReservations(db, scope, order.id);
   const sale = await createSale(db, scope);
   await db.pharmacySale.update({
@@ -873,7 +925,8 @@ export async function startCustomerOrderCheckout(
         idempotencyKey: `customer-order:${order.id}:${line.id}`,
       },
       {
-        expiresAt: order.reservationExpiresAt,
+        // The held stock is handed to the sale in this transaction.
+        expiresAt: new Date(Date.now() + 60_000),
         allocations: reservations
           .filter((row) => row.orderLineId === line.id)
           .map((row) => ({
