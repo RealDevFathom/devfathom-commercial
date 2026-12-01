@@ -599,11 +599,16 @@ export function auditRequestBranchIds(input: unknown): string[] {
  * validation, a rate limit). Their input is never recorded, whatever the outcome.
  */
 const SECRET_INPUT_PATHS: ReadonlySet<string> = new Set([
+  'twoFactor.beginEnrollment',
+  'twoFactor.confirmEnrollment',
+  'twoFactor.disable',
   'approvalAuthenticator.beginEnrollment',
   'approvalAuthenticator.confirmEnrollment',
   'approvalAuthenticator.useRecoveryCode',
   'approvalAuthenticator.resetForMember',
   'approvalAuthenticator.setRequired',
+  // Keep pasted bearer values out of failed cutovers. The resolver records verified IDs.
+  'organizationAdmin.scheduleScimRetirement',
 ]);
 
 export function recordTrpcAudit(args: {

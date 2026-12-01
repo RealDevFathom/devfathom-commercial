@@ -6,6 +6,7 @@ import { httpBatchLink, httpLink, splitLink, TRPCClientError } from '@trpc/clien
 import superjson from 'superjson';
 import { signInRedirectPath } from '@/lib/auth/session-state';
 import { trpc } from './trpc';
+import { counterApprovalHeaders } from './pharmacy/counter-offline-transport';
 
 function getBaseUrl() {
   if (typeof window !== 'undefined') return '';
@@ -71,7 +72,11 @@ export function TRPCProvider({ children }: { children: React.ReactNode }) {
         splitLink({
           condition: (op) => op.context.independentSection === true && op.type === 'query',
           true: httpLink({ url: `${getBaseUrl()}/api/trpc`, transformer: superjson }),
-          false: httpBatchLink({ url: `${getBaseUrl()}/api/trpc`, transformer: superjson }),
+          false: httpBatchLink({
+            url: `${getBaseUrl()}/api/trpc`,
+            transformer: superjson,
+            headers: ({ opList }) => counterApprovalHeaders(opList),
+          }),
         }),
       ],
     })
