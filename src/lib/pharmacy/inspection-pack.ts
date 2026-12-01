@@ -95,6 +95,55 @@ WHERE a."createdAt" >= $1 AND a."createdAt" <= $2
   AND NOT jsonb_exists(COALESCE(a."metadata", '{}'::jsonb), 'requestedBranchId')
 ORDER BY a."createdAt", a."id"`;
 
+/**
+ * R29.1: the condition that keeps each section to the pack's branch (`$3`) for
+ * row `t`. Branch-owned rows match on their own branch. Organization records
+ * count only through this branch's business: a purchase order without a branch
+ * when this branch received goods against it, a supplier's licence when this
+ * branch ordered from or received from that supplier, a batch this branch holds
+ * stock of, and a recall this branch acknowledged, quarantined stock for, or
+ * holds stock of the recalled batch or medicine.
+ */
+export const INSPECTION_PACK_BRANCH_SCOPE: Record<
+  Exclude<(typeof INSPECTION_PACK_SECTIONS)[number][1], 'audit_logs'>,
+  string
+> = {
+  pharmacy_branch_regulatory_profiles: `t."branchId" = $3`,
+  pharmacy_controlled_register_entries: `t."branchId" = $3`,
+  pharmacy_sales: `t."branchId" = $3`,
+  pharmacy_sale_returns: `t."branchId" = $3`,
+  pharmacy_purchase_orders: `(t."branchId" = $3 OR (t."branchId" IS NULL AND EXISTS (
+      SELECT 1 FROM "pharmacy_goods_receipts" gr
+      WHERE gr."organizationId" = t."organizationId" AND gr."purchaseOrderId" = t."id"
+        AND gr."branchId" = $3)))`,
+  pharmacy_supplier_licences: `(EXISTS (
+      SELECT 1 FROM "pharmacy_purchase_orders" po
+      WHERE po."organizationId" = t."organizationId" AND po."supplierId" = t."supplierId"
+        AND po."branchId" = $3)
+    OR EXISTS (
+      SELECT 1 FROM "pharmacy_goods_receipts" gr
+      WHERE gr."organizationId" = t."organizationId" AND gr."supplierId" = t."supplierId"
+        AND gr."branchId" = $3))`,
+  pharmacy_manufacturing_batches: `EXISTS (
+      SELECT 1 FROM "pharmacy_inventory_lots" lot
+      WHERE lot."organizationId" = t."organizationId" AND lot."manufacturingBatchId" = t."id"
+        AND lot."branchId" = $3)`,
+  pharmacy_recall_notices: `(EXISTS (
+      SELECT 1 FROM "pharmacy_recall_acknowledgements" ack
+      WHERE ack."organizationId" = t."organizationId" AND ack."recallNoticeId" = t."id"
+        AND ack."branchId" = $3)
+    OR EXISTS (
+      SELECT 1 FROM "pharmacy_recall_quarantine_actions" qa
+      WHERE qa."organizationId" = t."organizationId" AND qa."recallNoticeId" = t."id"
+        AND qa."branchId" = $3)
+    OR EXISTS (
+      SELECT 1 FROM "pharmacy_inventory_lots" lot
+      JOIN "pharmacy_manufacturing_batches" b
+        ON b."organizationId" = lot."organizationId" AND b."id" = lot."manufacturingBatchId"
+      WHERE lot."organizationId" = t."organizationId" AND lot."branchId" = $3
+        AND (b."id" = t."batchId" OR b."medicineId" = t."medicineId")))`,
+};
+
 export async function createInspectionPack(
   db: ScopedDb,
   input: { branchId: string; from: Date; to: Date }
@@ -113,6 +162,7 @@ export async function createInspectionPack(
       sections.push({ name, records: rows.map((row) => row.record) });
       continue;
     }
+    const branchScope = INSPECTION_PACK_BRANCH_SCOPE[table];
     const query =
       name === 'controlled-register'
         ? `SELECT (to_jsonb(t) - 'organizationId' - 'witnessedByUserId')
@@ -127,9 +177,9 @@ export async function createInspectionPack(
             AND movement."organizationId" = t."organizationId" AND movement."branchId" = t."branchId" AND movement.id = t."stockMovementId"
           LEFT JOIN users sender ON sender."organizationId" = t."organizationId" AND sender.id = movement."actorId"
           LEFT JOIN users recorder ON t."lateDispatchAt" IS NOT NULL AND recorder."organizationId" = t."organizationId" AND recorder.id = t."recordedByUserId"
-          WHERE t."${timestamp}" >= $1 AND t."${timestamp}" <= $2 AND (to_jsonb(t)->>'branchId' IS NULL OR to_jsonb(t)->>'branchId' = $3)
+          WHERE t."${timestamp}" >= $1 AND t."${timestamp}" <= $2 AND ${branchScope}
           ORDER BY t."${timestamp}", t."id"`
-        : `SELECT to_jsonb(t) - 'organizationId' AS record FROM "${table}" t WHERE "${timestamp}" >= $1 AND "${timestamp}" <= $2 AND (to_jsonb(t)->>'branchId' IS NULL OR to_jsonb(t)->>'branchId' = $3) ORDER BY "${timestamp}", "id"`;
+        : `SELECT to_jsonb(t) - 'organizationId' AS record FROM "${table}" t WHERE t."${timestamp}" >= $1 AND t."${timestamp}" <= $2 AND ${branchScope} ORDER BY t."${timestamp}", t."id"`;
     const records = await db.$queryRawUnsafe<{ record: JsonRecord }[]>(
       query,
       input.from,
