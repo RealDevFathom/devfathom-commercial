@@ -476,36 +476,46 @@ export const RESERVED_OUTPUT_TOKENS = 8_192;
 export const RESERVED_FILE_TOKENS = 4_096;
 
 /**
- * An upper estimate of one call's tokens, for its reservation. Input: one token per
- * two characters of the serialized prompt and tools (real text runs at three or more
- * characters per token), plus a fixed allowance per file. Output: the call's own
- * limit, else RESERVED_OUTPUT_TOKENS. The reservation is replaced by the billed usage
- * once the call ends.
+ * An upper bound on one call's tokens, for its reservation.
+ *
+ * Input: the UTF-8 bytes of the serialized prompt and tools (byte-level tokenizers
+ * never produce more tokens than bytes, whatever the script), plus a fixed allowance
+ * per file. Output: the call's own limit, else RESERVED_OUTPUT_TOKENS, which the
+ * router then also applies to the provider call (`callOptionsFor`), so the answer can
+ * never cost more output than was reserved. The reservation is replaced by the billed
+ * usage once the call ends.
  */
 export function estimateCallTokens(options: LanguageModelV3CallOptions): {
   inputTokens: number;
   outputTokens: number;
 } {
-  let characters = options.tools ? JSON.stringify(options.tools).length : 0;
+  let bytes = options.tools ? utf8Bytes(JSON.stringify(options.tools)) : 0;
   let files = 0;
   for (const message of options.prompt) {
     if (typeof message.content === 'string') {
-      characters += message.content.length;
+      bytes += utf8Bytes(message.content);
       continue;
     }
     for (const part of message.content) {
       if (part.type === 'file') files += 1;
-      else characters += JSON.stringify(part).length;
+      else bytes += utf8Bytes(JSON.stringify(part));
     }
   }
-  const limit = options.maxOutputTokens;
   return {
-    inputTokens: Math.ceil(characters / 2) + files * RESERVED_FILE_TOKENS,
-    outputTokens:
-      typeof limit === 'number' && Number.isFinite(limit) && limit > 0
-        ? Math.ceil(limit)
-        : RESERVED_OUTPUT_TOKENS,
+    inputTokens: bytes + files * RESERVED_FILE_TOKENS,
+    outputTokens: reservedOutputTokens(options),
   };
+}
+
+const utf8 = new TextEncoder();
+const utf8Bytes = (text: string) => utf8.encode(text).length;
+
+/** The caller's output limit, else RESERVED_OUTPUT_TOKENS. */
+function reservedOutputTokens(options: LanguageModelV3CallOptions): number {
+  const limit = options.maxOutputTokens;
+  return typeof limit === 'number' && Number.isFinite(limit) && limit > 0
+    ? Math.ceil(limit)
+    : RESERVED_OUTPUT_TOKENS;
 }
 
 /**
@@ -523,11 +533,16 @@ async function releaseReservation(provider: Provider, id: string) {
   }
 }
 
-/** OpenAI must not retain prompts or responses; Bedrock never receives personal data. */
+/**
+ * OpenAI must not retain prompts or responses; Bedrock never receives personal data.
+ * Every provider gets the output limit its reservation was priced at.
+ */
 function callOptionsFor(
   provider: Provider,
-  options: LanguageModelV3CallOptions
+  requested: LanguageModelV3CallOptions
 ): LanguageModelV3CallOptions {
+  // The output limit the reservation was priced at, so the call cannot exceed it.
+  const options = { ...requested, maxOutputTokens: reservedOutputTokens(requested) };
   if (provider === 'openai') {
     return {
       ...options,

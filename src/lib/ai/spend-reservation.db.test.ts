@@ -87,9 +87,10 @@ async function seed(db: ScopedDb, costUsd: string, createdAt: Date) {
 async function ledgerTotal(at: Date) {
   const { from, to } = router.karachiMonthBounds(at);
   const rows = await withPlatformDb((db) =>
-    db.$queryRawUnsafe<Array<{ total: string; unsettled: number }>>(
+    db.$queryRawUnsafe<Array<{ total: string; unsettled: number; rows: number }>>(
       `SELECT COALESCE(SUM("costUsd"), 0)::text AS "total",
-              COUNT(*) FILTER (WHERE NOT "settled")::int AS "unsettled"
+              COUNT(*) FILTER (WHERE NOT "settled")::int AS "unsettled",
+              COUNT(*)::int AS "rows"
          FROM "ai_provider_usage"
         WHERE "feature" = $1 AND "createdAt" >= $2 AND "createdAt" < $3`,
       FEATURE,
@@ -218,6 +219,7 @@ describeIfDatabase('AI spend reservations on PostgreSQL', () => {
     await expect(ledgerTotal(CONCURRENT_AT)).resolves.toEqual({
       total: '1.000000000000',
       unsettled: 1,
+      rows: 2,
     });
   });
 
@@ -241,10 +243,12 @@ describeIfDatabase('AI spend reservations on PostgreSQL', () => {
     await expect(ledgerTotal(ROUTER_AT)).resolves.toEqual({
       total: '0.941100000000',
       unsettled: 0,
+      // The seed and the one settled call: the refused call left no row.
+      rows: 2,
     });
   });
 
-  it('releases the reservation when the provider call fails', async () => {
+  it('releases the reservation when the provider call fails, leaving no row', async () => {
     const calls = { count: 0 };
     // A bad request is never retried or failed over.
     const refusal = new APICallError({
@@ -256,9 +260,11 @@ describeIfDatabase('AI spend reservations on PostgreSQL', () => {
     routeThroughMock(RELEASE_AT, 1, mockModel(calls, refusal));
     await expect(ask()).rejects.toThrow();
     expect(calls.count).toBe(1);
+    // No row at all: the spend report counts ledger rows as calls.
     await expect(ledgerTotal(RELEASE_AT)).resolves.toEqual({
-      total: '0.000000000000',
+      total: '0',
       unsettled: 0,
+      rows: 0,
     });
   });
 
@@ -279,6 +285,7 @@ describeIfDatabase('AI spend reservations on PostgreSQL', () => {
     await expect(ledgerTotal(ROUNDING_AT)).resolves.toEqual({
       total: '0.000049382680',
       unsettled: 0,
+      rows: 40,
     });
     const { from, to } = router.karachiMonthBounds(ROUNDING_AT);
     expect(await spend.readProviderSpend('openai', from, to)).toBe(0.00004938268);

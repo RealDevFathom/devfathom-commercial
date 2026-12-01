@@ -14,8 +14,10 @@ import { AIUnavailableError, createAIModel } from './provider';
 import {
   CIRCUIT_LONG_OPEN_MS,
   CIRCUIT_OPEN_MS,
+  RESERVED_OUTPUT_TOKENS,
   __setRouterDependenciesForTests,
   candidateChain,
+  estimateCallTokens,
   karachiMonthBounds,
   readRoutedAvailability,
   resolveRoutingSettings,
@@ -379,6 +381,31 @@ describe('routing policy', () => {
 });
 
 describe('fallback chain', () => {
+  it('caps the provider call at the output tokens it reserved when the caller sets none', async () => {
+    const { log } = setup();
+    await generate();
+    expect(log[0].options.maxOutputTokens).toBe(RESERVED_OUTPUT_TOKENS);
+
+    const own = setup();
+    await generateText({
+      model: createAIModel(ENV, { feature: 'ask-fathom', organizationId: 'org-1' }).model,
+      prompt: 'hello',
+      maxOutputTokens: 300,
+      maxRetries: 0,
+    });
+    expect(own.log[0].options.maxOutputTokens).toBe(300);
+  });
+
+  it('reserves input at no fewer tokens than the prompt has UTF-8 bytes', () => {
+    // Byte-level tokenizers never produce more tokens than bytes, whatever the script.
+    const text = 'دواؤں کی فہرست 薬のリスト';
+    const estimate = estimateCallTokens({
+      prompt: [{ role: 'user', content: [{ type: 'text', text }] }],
+    });
+    expect(estimate.inputTokens).toBeGreaterThanOrEqual(new TextEncoder().encode(text).length);
+    expect(estimate.outputTokens).toBe(RESERVED_OUTPUT_TOKENS);
+  });
+
   it('answers from the first provider and records its priced usage', async () => {
     const { calls, recorded, alerts } = setup();
     const result = await generate();

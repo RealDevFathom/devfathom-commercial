@@ -350,7 +350,14 @@ export async function settleProviderSpend(id: string, usage: SpendSettlement): P
   });
 }
 
-/** Give back a reservation whose call was never billed (it failed or was skipped). */
+/**
+ * Give back a reservation whose call was never billed (it failed or was skipped).
+ * The row is deleted rather than zeroed: the spend report counts ledger rows as
+ * calls, and this one never reached the provider. A settled row is never touched.
+ */
 export async function releaseProviderSpend(id: string): Promise<void> {
-  await settleProviderSpend(id, { inputTokens: 0, outputTokens: 0 });
+  await withPlatformDb((db) =>
+    db.$executeRaw(Prisma.sql`
+      DELETE FROM "ai_provider_usage" WHERE "id" = ${id} AND NOT "settled"`)
+  );
 }
