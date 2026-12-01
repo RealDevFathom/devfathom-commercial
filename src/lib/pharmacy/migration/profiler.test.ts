@@ -364,6 +364,58 @@ describe('pack labels that are strengths, not counts', () => {
   });
 });
 
+describe('strength and volume pack labels raise pack review only when they would become a count', () => {
+  const unitAmbiguous = (result: ProfileResult) =>
+    result.exceptions.filter((e) => e.bucket === 'UNIT_AMBIGUOUS');
+
+  it.each(['500mg', '100ML', '1 L', '30 g', '1x100ml'])(
+    'raises no pack review for %s in a products-only file',
+    (label) => {
+      const result = profileTable(
+        excelCsvProfiler,
+        parseDelimitedText(`Product,Pack\nExample,${label}`),
+        {}
+      );
+      expect(unitAmbiguous(result)).toEqual([]);
+    }
+  );
+
+  it.each(['500mg', '100ML', '1 L'])(
+    'raises no pack review for %s when quantity already counts units',
+    (label) => {
+      const result = profileTable(
+        excelCsvProfiler,
+        parseDelimitedText(`Product,Pack,Qty\nExample,${label},2`),
+        { quantityUnit: 'UNITS' }
+      );
+      expect(result.rows[0]!.quantityCanonical).toBe(BigInt(2));
+      expect(unitAmbiguous(result)).toEqual([]);
+    }
+  );
+
+  it.each(['500mg', '100ML', '1 L'])(
+    'raises pack review for %s when packs would be converted to units',
+    (label) => {
+      const result = profileTable(
+        excelCsvProfiler,
+        parseDelimitedText(`Product,Pack,Qty\nExample,${label},2`),
+        { quantityUnit: 'PACKS' }
+      );
+      expect(result.rows[0]!.quantityCanonical).toBeNull();
+      expect(unitAmbiguous(result).map((e) => e.rowIndex)).toEqual([0]);
+    }
+  );
+
+  it('still raises pack review for a label that names no unit at all', () => {
+    const result = profileTable(
+      excelCsvProfiler,
+      parseDelimitedText('Product,Pack\nExample,bottle'),
+      {}
+    );
+    expect(unitAmbiguous(result).map((e) => e.rowIndex)).toEqual([0]);
+  });
+});
+
 describe('mapped quantity column identity', () => {
   it('records the header of the mapped quantity column', () => {
     const result = profileTable(

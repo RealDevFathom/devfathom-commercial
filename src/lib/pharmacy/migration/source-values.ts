@@ -335,6 +335,16 @@ export function isStrengthPackLabel(raw: string | undefined): boolean {
 }
 
 /**
+ * True when a pack label states a strength ("500mg") or a volume ("100ML", "1 L") rather
+ * than a count. Such a label is a fact about the product, not a review item: it only
+ * becomes UNIT_AMBIGUOUS where an import would multiply a pack quantity by it.
+ */
+export function isMeasuredPackLabel(raw: string | undefined): boolean {
+  if (isStrengthPackLabel(raw)) return true;
+  return !isBlank(raw) && /\d\s*(?:ml|mls|l|ltrs?|litres?|liters?)(?![a-z])/i.test(raw!);
+}
+
+/**
  * Read a pack label into the integer number of canonical units it contains.
  *
  * Handles the two forms these exports use: a multiplied grid ("10x10", "1 x 20")
