@@ -2261,6 +2261,33 @@ describeDatabase('pharmacy cash shifts on migrated PostgreSQL', { timeout: 60_00
     }
   });
 
+  it('DEV-961: missing till proof leaves the cashier able to request a named approval', async () => {
+    const s = await shop('missing_proof', { shifts: true, approvalAuthenticator: true });
+    try {
+      const fixture = await approvalLimitFixture(s);
+      const till = await fixture.enroll('Proof refusal fixture');
+      const session = till.session(s.cashier);
+      for (let refusal = 0; refusal < 5; refusal++) {
+        await expect(
+          fixture.approve(s.cashier, { ...session, deviceProof: '' }, fixture.current)
+        ).rejects.toThrow(/Choose the approver by name/);
+      }
+      const { authorizeCounterApproval } = await import('./counter-line-approval');
+      const scope = s.as(s.cashier);
+      await expect(
+        tenant(scope, (db) =>
+          authorizeCounterApproval(db, scope, 'DISCOUNT', {
+            staffProfileId: fixture.profileId,
+            pin: fixture.current,
+          })
+        )
+      ).resolves.toMatchObject({ approvedByUserId: s.manager });
+    } finally {
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+    }
+  });
+
   it('DEV-961: an exhausted till still admits a named approval from another cashier', async () => {
     const s = await shop('named_at_cap', { shifts: true, approvalAuthenticator: true });
     const { rateLimitStorageKey } = await import('@/lib/rate-limit');

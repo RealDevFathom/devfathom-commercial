@@ -267,7 +267,10 @@ export async function authorizeCounterApproval(
   const deviceId = 'counter' in input ? await verifiedCounterId(db, scope, input.counter) : null;
   // Named approvals also work when a browser sends a stale terminal session. Only
   // a verified session may charge a physical till or identify an unnamed approver.
-  if (!input.staffProfileId && !deviceId) throw counterProofRequired(kind);
+  if (!input.staffProfileId && !deviceId) {
+    await refundRateLimit(requesterKey, LOCKOUT_DURATION_MS, attempt);
+    throw counterProofRequired(kind);
+  }
   const reservations: { key: string; attempt: RateLimitResult }[] = [
     { key: requesterKey, attempt },
   ];
