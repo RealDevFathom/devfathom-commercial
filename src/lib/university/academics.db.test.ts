@@ -121,7 +121,7 @@ suite('academic lifecycle on PostgreSQL', () => {
       await client.query(
         "INSERT INTO university_campuses(organization_id,name,recognition_ref) VALUES('different','Private foreign campus','D')"
       );
-      await client.query("RESET app.current_organization_id");
+      await client.query('RESET app.current_organization_id');
     } finally {
       client.release();
     }
