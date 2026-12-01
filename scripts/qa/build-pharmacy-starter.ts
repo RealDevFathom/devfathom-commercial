@@ -3,7 +3,7 @@
 // Raw V4 Legacy Code must match a nonblank Abuzar CustomICode plus normalized name;
 // the approved overlays are already resolved to internal ICode/sourceId, not blindly source_id.
 // This reviewed V4 release verifies only generic_name. Explicitly approved pack/manufacturer
-// overlays remain supported, with provenance recorded for each supplied nonnull field.
+// overlays remain supported, and a supplied verified field sets the neutral row label to verified.
 import { randomUUID } from 'node:crypto';
 import { open, readFile, rename, rm } from 'node:fs/promises';
 import {

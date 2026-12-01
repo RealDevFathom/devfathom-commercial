@@ -48,7 +48,7 @@ describe('starter reference input boundary', () => {
     expect(result.reconciliation).toEqual({ matched: 1, differentName: 1, absentCode: 1 });
   });
 
-  it('retains explicit verified pack/label overrides with individual provenance and null fallback', () => {
+  it('retains explicit verified pack/label overrides with neutral verified provenance and null fallback', () => {
     const source = {
       ...item,
       name: '  QA product A  ',
@@ -115,7 +115,7 @@ describe('starter reference input boundary', () => {
     expect(() => validateStarterCatalogue([{ ...item, price: 1 }])).toThrow();
   });
 
-  it('refuses duplicate identities, missing required fields and uncontrolled NARCOTICS output', () => {
+  it('refuses duplicate identities, missing required fields and raw class labels in serialized output', () => {
     expect(() => buildStarterCatalogue([item, item], [])).toThrow();
     const overlay = { sourceId: item.sourceId, name: item.name, packSize: 2 };
     expect(() => buildStarterCatalogue([item], [overlay, overlay])).toThrow();
@@ -141,7 +141,7 @@ const csv = (values = row, headers: readonly string[] = STARTER_CSV_HEADERS) =>
   headers.join(',') + '\r\n' + values.map(cell).join(',') + '\r\n';
 
 describe('approved starter CSV boundary', () => {
-  it('preserves text identities, labels, quoting, optional category and opaque provenance', () => {
+  it('preserves text identities, labels, quoting, and neutral provenance, and rejects free-text provenance', () => {
     expect(parseStarterCsv('\uFEFF' + csv())).toEqual([
       {
         sourceId: row[0],
@@ -161,7 +161,7 @@ describe('approved starter CSV boundary', () => {
     expect(() => parseStarterCsv(csv(values))).toThrow();
   });
 
-  it('serializes eleven exact columns with RFC quoting and no coercion of text', () => {
+  it('serializes ten exact columns with RFC quoting and no coercion of text', () => {
     const { rows } = buildStarterCatalogue(
       [
         {
@@ -217,7 +217,7 @@ describe('approved starter CSV boundary', () => {
     }
   });
 
-  it('rejects bad types, uncontrolled narcotics, missing required values and ragged rows', () => {
+  it('rejects bad types, invalid narcotics flags, missing required values and ragged rows', () => {
     for (const [index, value] of [
       [0, ''],
       [2, ' '],
@@ -288,5 +288,18 @@ it('rejects a removed source class label reappearing as a product or manufacture
     expect(() =>
       buildStarterCatalogue([source, { ...item, sourceId: '002', [key]: ' example  SURNAME ' }], [])
     ).toThrow(/excluded class label/);
+  }
+});
+
+it('keeps medicine release abbreviations while rejecting titled personal names', () => {
+  for (const name of ['Synthetic Tablet MR', 'Synthetic DR', 'Synthetic MS']) {
+    const cells = [...row];
+    cells[2] = name;
+    expect(parseStarterCsv(csv(cells))[0]!.name).toBe(name);
+  }
+  for (const value of ['Mr Example', 'Dr. Synthetic', '12 to 25', 'Rs. 23', 'QA Agencies']) {
+    const cells = [...row];
+    cells[2] = value;
+    expect(() => parseStarterCsv(csv(cells))).toThrow();
   }
 });

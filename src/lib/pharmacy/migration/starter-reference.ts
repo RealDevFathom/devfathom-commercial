@@ -78,12 +78,12 @@ export function buildStarterCatalogue(source: unknown, verified: unknown) {
       product.packSize = patch.packSize ?? product.packSize;
       product.verifiedGeneric = patch.verifiedGeneric ?? product.verifiedGeneric;
       product.manufacturerLabel = patch.manufacturerLabel ?? product.manufacturerLabel;
-      const verifiedFields = [
-        patch.packSize != null ? 'pack_units' : null,
-        patch.verifiedGeneric != null ? 'generic_name' : null,
-        patch.manufacturerLabel != null ? 'manufacturer_label' : null,
-      ].filter(Boolean);
-      if (verifiedFields.length) product.fieldSource = 'verified';
+      if (
+        patch.packSize != null ||
+        patch.verifiedGeneric != null ||
+        patch.manufacturerLabel != null
+      )
+        product.fieldSource = 'verified';
     }
   }
   // Raw class labels can identify people or distributors without a recognizable title.
@@ -204,7 +204,7 @@ export function parseStarterCsv(text: string) {
       fieldSource,
     ] = cells as [string, string, string, string, string, string, string, string, string, string];
     const forbidden =
-      /\b(?:abuzar|v4|waseela|supplier[s]?|distribut(?:or[s]?|ion)|enterprises?|traders?|wholesal(?:e|ers?)|price[ -]?band|mr|mrs|miss|ms|dr|proprietor|person|pharmacy|dealers?|agencies|sons)\b|^\s*\d+\s*[-–]\s*\d+\s*$|@|(?:PKR|Rs\.?)\s*\d|\d+\s*[-–]\s*\d+\s*(?:rs|pkr)\b/i;
+      /\b(?:abuzar|v4|waseela|supplier[s]?|distribut(?:or[s]?|ion)|enterprises?|traders?|wholesal(?:e|ers?)|price[ -]?band|proprietor|person|pharmacy|dealers?|agencies|sons)\b|\b(?:mr|mrs|miss|ms|dr)\.?\s+\p{L}|^\s*\d+\s*(?:[-–]|to)\s*\d+\s*$|@|(?:PKR|Rs\.?)\s*\d|\d+\s*[-–]\s*\d+\s*(?:rs|pkr)\b/iu;
     const textCell = /^[\p{L}\p{M}\p{N} .,/'"()&+%:;_°µ®×\-\r\n]{0,300}$/u;
     if (
       cells.some((value) => forbidden.test(value)) ||
