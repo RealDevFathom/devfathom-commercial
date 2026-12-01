@@ -18,7 +18,7 @@ import {
   pointsForRedeemedMoney,
   redemptionFor,
 } from '@/lib/commerce/loyalty-arithmetic';
-import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import {
   expireStrandedRestoration,
@@ -907,12 +907,15 @@ export async function readLoyaltyLiability(db: ScopedDb, organizationId: string)
 /**
  * P35 (R2.4): the liability report from one REPEATABLE READ snapshot. Its balance, expiry and
  * program reads are separate statements; read committed, a sale, sweep or owner save between
- * them gives totals that never existed together. Takes a client that can open a transaction
- * (a request's tenant client), not one already inside a transaction.
+ * them gives totals that never existed together. A request's own transaction cannot provide
+ * the snapshot (the tRPC route opens it read committed, and a nested `$transaction` reuses
+ * it), so the report opens its own tenant transaction. It only reads, so nothing the request
+ * has not committed is missed.
  */
-export function readLoyaltyLiabilitySnapshot(db: ScopedDb, organizationId: string) {
-  return db.$transaction((tx) => readLoyaltyLiability(tx as ScopedDb, organizationId), {
+export function readLoyaltyLiabilitySnapshot(organizationId: string, userId?: string) {
+  return withTenantDb(organizationId, (tx) => readLoyaltyLiability(tx, organizationId), {
     isolationLevel: 'RepeatableRead',
+    ...(userId ? { userId } : {}),
   });
 }
 

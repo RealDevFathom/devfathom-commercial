@@ -10,9 +10,32 @@
  */
 import { randomUUID } from 'node:crypto';
 
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { assertDisposableRlsDatabase } from '../../../tests/disposable-rls-database';
+
+/**
+ * R2.4: lets a test wrap the client of the report's own snapshot transaction (the one opened
+ * at REPEATABLE READ), so it can commit a change between two of the report's reads.
+ */
+const snapshotHook = vi.hoisted(() => ({ wrap: null as null | ((tx: object) => object) }));
+vi.mock('@/lib/tenancy/scoped-db', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/tenancy/scoped-db')>();
+  return {
+    ...actual,
+    withTenantDb: ((organizationId, run, options) =>
+      actual.withTenantDb(
+        organizationId,
+        (tx) =>
+          run(
+            options?.isolationLevel === 'RepeatableRead' && snapshotHook.wrap
+              ? (snapshotHook.wrap(tx) as typeof tx)
+              : tx
+          ),
+        options
+      )) as typeof actual.withTenantDb,
+  };
+});
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 if (databaseUrl) process.env.DATABASE_URL = databaseUrl;
@@ -224,11 +247,18 @@ describeIfDatabase('P35 loyalty manual removal and liability on PostgreSQL', () 
           });
         },
       });
-    const outer = {
-      $transaction: (run: (tx: never) => Promise<unknown>, options?: object) =>
-        withTenantDb(scope.organizationId, (tx) => run(injectAfterBalances(tx) as never), options),
-    };
-    const report = await readLoyaltyLiabilitySnapshot(outer as never, scope.organizationId);
+    snapshotHook.wrap = injectAfterBalances;
+    // As over HTTP: the procedure runs inside the request's read-committed tenant transaction.
+    const { report, isolation } = await withTenantDb(scope.organizationId, async (request) => {
+      const [setting] = await request.$queryRawUnsafe<Array<{ level: string }>>(
+        "SELECT current_setting('transaction_isolation') AS level"
+      );
+      return {
+        report: await readLoyaltyLiabilitySnapshot(scope.organizationId),
+        isolation: setting?.level,
+      };
+    }).finally(() => (snapshotHook.wrap = null));
+    expect(isolation).toBe('read committed');
     expect(injected).toBe(true);
     expect(report).toMatchObject({ points: 100, customers: 1, liabilityMinor: 10_000 });
     expect(report.branches).toEqual([

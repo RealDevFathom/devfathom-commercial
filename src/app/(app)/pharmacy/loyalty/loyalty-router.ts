@@ -364,7 +364,7 @@ export const pharmacyLoyaltyRouter = router({
   liability: adminProcedure.query(async ({ ctx }) => {
     const scope = scopeFor(ctx);
     // P35: one snapshot, so the totals and the per-branch rows agree.
-    return readLoyaltyLiabilitySnapshot(ctx.db, scope.organizationId);
+    return readLoyaltyLiabilitySnapshot(scope.organizationId, ctx.session?.user.id);
   }),
   // DEV-764: points redemptions at one branch, newest first.
   redemptions: adminProcedure
