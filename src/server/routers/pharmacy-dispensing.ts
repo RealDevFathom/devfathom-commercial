@@ -117,6 +117,10 @@ export async function clinicalReviewScope(ctx: TRPCContext, pendingBranches?: st
   return { organizationId, id: { in: reviews.map((review) => review.id) } };
 }
 
+/** DEV-1071: who may overturn a pharmacist's refusal, in plain words. */
+export const REFUSAL_OVERRIDE_NEEDS_SAFETY =
+  'Overriding a pharmacist’s refusal needs the Controlled medicines and safety permission at this branch.';
+
 const RX_SELF_SIGN_CODES: Record<RxSelfSignError['reason'], TRPCError['code']> = {
   NOT_FOUND: 'NOT_FOUND',
   NOT_REQUESTER: 'FORBIDDEN',
@@ -339,6 +343,17 @@ export const pharmacyDispensingRouter = router({
               message:
                 'A refused review requires an override with a reason from a different pharmacist.',
             });
+          // DEV-1071: overturning a refusal releases a medicine a pharmacist judged unsafe, so it
+          // also needs the safety right. The decider is already admitted to the sale's branch
+          // (rxReviewSignerDenial above).
+          if (
+            !(await can(subjectFromSession(ctx.session!.user), 'pharmacy:safety', undefined, {
+              db: ctx.db,
+              source: 'TRPC',
+              ip: ctx.requestMeta.ip,
+            }))
+          )
+            throw new TRPCError({ code: 'FORBIDDEN', message: REFUSAL_OVERRIDE_NEEDS_SAFETY });
           annotateAudit(ctx, {
             metadata: { reviewItemId: input.reviewItemId, overturnedRefusalId: refusal.id },
           });

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // DEV-913 — mutations whose request names no branch now tag the branch of the
 // record they act on. The entry those mutations really write (the real tRPC
@@ -16,6 +16,7 @@ vi.mock('@/lib/abac', async () => ({
 }));
 
 import { Prisma } from '@/generated/prisma/client';
+import { can } from '@/lib/abac';
 import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
 import { router, type TRPCContext } from '../trpc';
 import { auditRouter } from './audit';
@@ -353,5 +354,67 @@ describe('DEV-955 a prescription check is decided only at the decider’s branch
     });
     expect(db.pharmacySubstitutionRecord.create).toHaveBeenCalledTimes(1);
     expect(db.pharmacyPharmacistReviewDecision.create).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('DEV-1071 overturning a refusal needs the safety right', () => {
+  /** A refusal by someone else holds the review; nobody here is barred from overriding it. */
+  function refusedBy(actorUserId: string) {
+    db.pharmacyPharmacistReviewDecision.findFirst.mockResolvedValue({
+      id: 'refusal_1',
+      kind: 'REFUSE',
+      actorUserId,
+      signedAt: null,
+      overrideSignedAt: null,
+      reviewItem: { saleLineId: 'line_south' },
+    } as never);
+  }
+  const holds = (...actions: string[]) =>
+    vi
+      .mocked(can)
+      .mockImplementation((async (_subject: unknown, action: string) =>
+        actions.includes(action)) as never);
+  afterEach(() => vi.mocked(can).mockImplementation(async () => true));
+
+  it('refuses a dispensing pharmacist without pharmacy:safety and writes nothing', async () => {
+    refusedBy('northPharmacist');
+    holds('pharmacy:dispense');
+    await expect(
+      caller('pharmacist').pharmacyDispensing.decideReview({
+        reviewItemId: 'review_south',
+        kind: 'OVERRIDE',
+        reason: 'Dose confirmed with the prescriber.',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message:
+        'Overriding a pharmacist’s refusal needs the Controlled medicines and safety permission at this branch.',
+    });
+    expect(vi.mocked(can)).toHaveBeenCalledWith(
+      expect.anything(),
+      'pharmacy:safety',
+      undefined,
+      expect.anything()
+    );
+    expect(db.pharmacyPharmacistReviewDecision.create).not.toHaveBeenCalled();
+  });
+
+  it('records the reasoned override of a pharmacist holding both rights at the branch', async () => {
+    refusedBy('northPharmacist');
+    holds('pharmacy:dispense', 'pharmacy:safety');
+    await caller('pharmacist').pharmacyDispensing.decideReview({
+      reviewItemId: 'review_south',
+      kind: 'OVERRIDE',
+      reason: 'Dose confirmed with the prescriber.',
+    });
+    expect(db.pharmacyPharmacistReviewDecision.create).toHaveBeenCalledTimes(1);
+    expect(rows.at(-1)).toMatchObject({
+      action: 'pharmacyDispensing.decideReview',
+      outcome: 'SUCCESS',
+      metadata: expect.objectContaining({
+        branchId: 'branch_south',
+        overturnedRefusalId: 'refusal_1',
+      }),
+    });
   });
 });

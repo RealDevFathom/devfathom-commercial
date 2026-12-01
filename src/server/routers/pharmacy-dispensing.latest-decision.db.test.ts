@@ -45,11 +45,14 @@ const ids = {
   seller: `user_d1071_seller_${suffix}`,
   /** Rings up prescription lines at the other branch. */
   sellerElsewhere: `user_d1071_seller_other_${suffix}`,
-  /** Pharmacists assigned to the branch. */
+  /** A pharmacist assigned to the branch, with the dispensing right only. */
   p1: `user_d1071_p1_${suffix}`,
+  /** A pharmacist assigned to the branch who also holds the safety right; refuses lines. */
   p2: `user_d1071_p2_${suffix}`,
-  /** A pharmacist assigned to the branch who files the overrides. */
+  /** A pharmacist assigned to the branch with the safety right, who files the overrides. */
   reviewer: `user_d1071_reviewer_${suffix}`,
+  /** A pharmacist with the safety right, assigned only to the other branch. */
+  safetyElsewhere: `user_d1071_safety_other_${suffix}`,
 };
 const branchOf: Record<string, string> = {
   [ids.sellerElsewhere]: ids.otherBranch,
@@ -66,6 +69,16 @@ const OVERRIDE_REQUIRED = {
 const SELF_SIGN_REFUSED = {
   code: 'FORBIDDEN',
   message: 'A refused prescription review cannot be self-signed.',
+};
+const NEEDS_SAFETY = {
+  code: 'FORBIDDEN',
+  message:
+    'Overriding a pharmacist’s refusal needs the Controlled medicines and safety permission at this branch.',
+};
+const NOT_AT_BRANCH = {
+  code: 'FORBIDDEN',
+  message:
+    'You are not assigned to this branch. Only a pharmacist assigned to this branch can sign or decide its prescription checks.',
 };
 const REASON = 'Dose and indication confirmed with the prescriber.';
 const report = readFileSync('scripts/reports/pharmacy-refused-at-completion.sql', 'utf8');
@@ -394,12 +407,16 @@ beforeAll(async () => {
   );
   const template = (name: string) =>
     PHARMACY_ROLE_TEMPLATES.find((role) => role.key === name)!.capabilities;
-  const people: Array<{ id: string; roleKey: string; branchId: string }> = [
-    { id: ids.seller, roleKey: 'pharmacist-cashier', branchId: ids.branch },
+  // The seller and the refuser also hold the safety right, so only their role in the review
+  // keeps them from overriding it.
+  const safety = ['pharmacy:safety'];
+  const people: Array<{ id: string; roleKey: string; extra?: string[]; branchId: string }> = [
+    { id: ids.seller, roleKey: 'pharmacist-cashier', extra: safety, branchId: ids.branch },
     { id: ids.sellerElsewhere, roleKey: 'pharmacist-cashier', branchId: ids.otherBranch },
     { id: ids.p1, roleKey: 'pharmacist', branchId: ids.branch },
-    { id: ids.p2, roleKey: 'pharmacist', branchId: ids.branch },
-    { id: ids.reviewer, roleKey: 'pharmacist', branchId: ids.branch },
+    { id: ids.p2, roleKey: 'pharmacist', extra: safety, branchId: ids.branch },
+    { id: ids.reviewer, roleKey: 'pharmacist', extra: safety, branchId: ids.branch },
+    { id: ids.safetyElsewhere, roleKey: 'pharmacist', extra: safety, branchId: ids.otherBranch },
   ];
   await tenant(async (tx) => {
     await seedDepartments(tx, [ids.org], ['LEADERSHIP']);
@@ -417,7 +434,7 @@ beforeAll(async () => {
           key: `role_${person.id}`,
           name: person.id,
           permissions: {
-            create: template(person.roleKey).map((capability) => ({
+            create: [...template(person.roleKey), ...(person.extra ?? [])].map((capability) => ({
               capability,
               effect: 'ALLOW',
             })),
@@ -553,7 +570,7 @@ describeIfDatabase('the latest pharmacist decision releases a prescription line 
     await expect(payInCash(bill)).rejects.toMatchObject(SIGN_REQUIRED);
   });
 
-  it('releases only a reasoned override by a pharmacist other than the refuser and the seller, audited', async () => {
+  it('releases only a reasoned override by a safety holder at the branch other than the refuser and the seller, audited', async () => {
     const bill = await ringUp(await newPrescriptionLine());
     const refusal = await decide(ids.p2, bill.reviewItemId, 'REFUSE', 'Dose too high.');
     for (const userId of [ids.p2, ids.seller])
@@ -563,6 +580,15 @@ describeIfDatabase('the latest pharmacist decision releases a prescription line 
     await expect(decide(ids.reviewer, bill.reviewItemId, 'OVERRIDE')).rejects.toMatchObject(
       OVERRIDE_REQUIRED
     );
+    // A dispensing pharmacist without the safety right, and a safety holder who is not admitted
+    // to this branch, may not override it.
+    await expect(decide(ids.p1, bill.reviewItemId, 'OVERRIDE', REASON)).rejects.toMatchObject(
+      NEEDS_SAFETY
+    );
+    await expect(
+      decide(ids.safetyElsewhere, bill.reviewItemId, 'OVERRIDE', REASON)
+    ).rejects.toMatchObject(NOT_AT_BRANCH);
+    expect(await decisions(bill.reviewItemId)).toEqual([{ actorUserId: ids.p2, kind: 'REFUSE' }]);
     // The database holds the same rule for a write that skips the application.
     for (const [actor, reason] of [
       [ids.p2, REASON],
