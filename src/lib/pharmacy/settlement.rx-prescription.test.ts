@@ -266,3 +266,84 @@ describe('DEV-1021: the System Owner pays for a controlled line at any branch of
     expect(db.pharmacyTender.create).not.toHaveBeenCalled();
   });
 });
+
+describe('DEV-1021: every payment, partial included, is admitted before any lease or charge', () => {
+  const OUTSIDE = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
+
+  /** A payer with no assignment row, no clinical-only grant, and not the System Owner. */
+  function unadmittedTender(line: ReturnType<typeof rxLine>, amountMinor: number) {
+    const db = Object.assign(saleDb(line), {
+      pharmacyBranch: { findFirst: vi.fn().mockResolvedValue({ id: scope.branchId }) },
+      pharmacyAccountingPeriod: { findFirst: vi.fn().mockResolvedValue(null) },
+    });
+    db.pharmacyPharmacistReviewDecision.findFirst.mockResolvedValue({ id: 'signed' });
+    db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+    const adapter = {
+      name: 'CERTIFIED_TEST_PROVIDER',
+      certified: true,
+      execute: vi.fn().mockResolvedValue({ approved: true, providerRef: 'provider-1' }),
+    };
+    const input = {
+      saleId: 'sale-1',
+      deviceId: 'device-1',
+      businessDate: new Date('2026-11-03T00:00:00Z'),
+      type: 'CARD' as const,
+      amountMinor,
+      idempotencyKey: `unadmitted-${amountMinor}`,
+      adapter,
+    };
+    db.pharmacyMoneyIdempotencyKey.findUnique.mockResolvedValue({
+      id: 'idem',
+      commandType: 'tender',
+      payloadHash: createHash('sha256').update(JSON.stringify(input)).digest('hex'),
+      resultPayload: null,
+    });
+    return { db, adapter, input };
+  }
+
+  function controlledLine() {
+    const base = rxLine(null);
+    return {
+      ...base,
+      medicine: { ...base.medicine, productName: 'Tramadol 50mg', rx: false, controlled: true },
+    };
+  }
+
+  it.each([
+    ['a partial', 40],
+    ['the completing', 100],
+  ])(
+    'refuses %s payment on a prescription-referenced sale without clinical admission',
+    async (_label, amountMinor) => {
+      const { db, adapter, input } = unadmittedTender(rxLine('rx-line-1'), amountMinor);
+      await expect(
+        applyPharmacyTender(db as never, scope, input, undefined, {
+          prepaidPricingFrozen: true,
+          admission: { supportSession: false },
+        } as never)
+      ).rejects.toMatchObject(OUTSIDE);
+      expect(adapter.execute).not.toHaveBeenCalled();
+      expect(db.pharmacyTender.create).not.toHaveBeenCalled();
+      expect(db.pharmacySale.update).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['a partial', 40],
+    ['the completing', 100],
+  ])(
+    'refuses %s payment on a sale with a controlled line without a full assignment',
+    async (_label, amountMinor) => {
+      const { db, adapter, input } = unadmittedTender(controlledLine(), amountMinor);
+      await expect(
+        applyPharmacyTender(db as never, scope, input, undefined, {
+          prepaidPricingFrozen: true,
+          admission: { supportSession: false },
+        } as never)
+      ).rejects.toMatchObject(OUTSIDE);
+      expect(adapter.execute).not.toHaveBeenCalled();
+      expect(db.pharmacyTender.create).not.toHaveBeenCalled();
+      expect(db.pharmacySale.update).not.toHaveBeenCalled();
+    }
+  );
+});

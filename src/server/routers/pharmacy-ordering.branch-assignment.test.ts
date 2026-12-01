@@ -568,6 +568,15 @@ describe('DEV-845 pharmacyOrdering portal staff procedures: branch assignment', 
       const { caller } = fixture({ role: 'ADMIN', rules: PORTAL_STAFF, assigned: [] });
       await path.run(caller, 'south');
       expect(path.command()).toHaveBeenCalledOnce();
+      expect(annotateAudit).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          targetId: 'south',
+          metadata: expect.objectContaining({
+            reason: 'tenant-admin-orders-access-without-branch-assignment',
+          }),
+        })
+      );
     }
   );
   it.each(portalPaths)('$name admits a staff member assigned to the branch', async (path) => {
