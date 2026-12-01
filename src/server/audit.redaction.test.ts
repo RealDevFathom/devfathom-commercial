@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 
-import { toAuditJson } from './audit';
+import { diffChanges, toAuditJson } from './audit';
 
 /**
  * Audit input is captured before the resolver runs, so a refused or invalid request is
@@ -174,6 +174,33 @@ describe('toAuditJson redaction table', () => {
 
   it.each(cases)('$name', ({ input, expected }) => {
     expect(toAuditJson(input)).toEqual(expected);
+  });
+
+  it('is idempotent: a summary already written is kept as it is', () => {
+    const once = toAuditJson({
+      notes: 'first note',
+      phone: '03001234567',
+      upload: { fileName: 'stock.csv', content: CSV },
+    });
+    expect(toAuditJson(once)).toEqual(once);
+    expect(toAuditJson(toAuditJson(once))).toEqual(once);
+  });
+
+  it('a diffChanges result serialised again keeps the summary of the original text', () => {
+    const changes = diffChanges({ notes: 'old note' }, { notes: 'new note' }, ['notes']);
+    expect(toAuditJson(changes)).toEqual({
+      notes: { before: text('old note'), after: text('new note') },
+    });
+  });
+
+  it('a forged summary in the request cannot carry text past redaction', () => {
+    const forged = {
+      reason: { redacted: 'text', length: 5, sha256: 'Patient said she was dizzy' },
+      phone: { redacted: 'personal', length: 11, note: '03001234567' },
+      notes: { redacted: 'file', bytes: 4, sha256: 'a'.repeat(64), extra: 'raw text' },
+    };
+    const stored = JSON.stringify(toAuditJson(forged));
+    for (const raw of ['dizzy', '03001234567', 'raw text']) expect(stored).not.toContain(raw);
   });
 
   it('never stores the original free text, identifiers or file bytes anywhere', () => {

@@ -261,6 +261,25 @@ function sha256(value: string | Buffer): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
+/**
+ * A summary this module already wrote (input serialised twice, e.g. a hotel change map that is
+ * serialised by its helper and again by `recordTrpcAudit`). Kept as it is so the second pass does
+ * not hash the hash. Only the exact shape counts: a 64-hex hash and integer sizes, so a request
+ * cannot smuggle text through by imitating one.
+ */
+const SHA256_HEX = /^[a-f0-9]{64}$/;
+function isAuditSummary(record: Record<string, unknown>): boolean {
+  const keys = Object.keys(record).sort().join(',');
+  const size = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && n >= 0;
+  const hash = typeof record.sha256 === 'string' && SHA256_HEX.test(record.sha256);
+  if (record.redacted === 'text')
+    return keys === 'length,redacted,sha256' && size(record.length) && hash;
+  if (record.redacted === 'personal') return keys === 'length,redacted' && size(record.length);
+  if (record.redacted === 'file')
+    return keys === 'bytes,redacted,sha256' && size(record.bytes) && hash;
+  return false;
+}
+
 function fileSummary(s: string) {
   const bytes = Buffer.from(s.replace(DATA_URL, ''), 'base64');
   return { redacted: 'file', bytes: bytes.length, sha256: sha256(bytes) };
@@ -323,6 +342,7 @@ function auditJson(
     if (ctorName === 'Decimal') return (value as { toString(): string }).toString();
 
     const record = value as Record<string, unknown>;
+    if (redactContent && isAuditSummary(record)) return { ...record };
     const namesFile = redactContent && FILE_NAME_KEYS.some((k) => typeof record[k] === 'string');
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(record)) {
