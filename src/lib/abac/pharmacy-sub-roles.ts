@@ -1428,9 +1428,9 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
         'DEV-961: the registry of approver rights the shared approval path accepts and the forced authenticator set-up asks about (a comment and the list); grants nothing',
     },
     'src/lib/pharmacy/refund-authorization.ts': {
-      count: 1,
+      count: 2,
       reason:
-        'DEV-961: names the approver right this approval already checks, for the shared approval path (approverRight); grants nothing',
+        'DEV-961: the shared approval path and its setup-status variant name the same approver right already checked by the refund flow; grants nothing',
     },
     'src/server/routers/pharmacy-supplier-compliance.ts': { count: 1, reason: 'comment' },
     'src/lib/pharmacy/accounts/ap-reversal-approvers.ts': {
