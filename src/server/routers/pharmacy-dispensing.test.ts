@@ -25,7 +25,7 @@ vi.mock('@/server/audit', () => ({
 
 import { SUPPORT_SESSION_REFUSED_MESSAGE } from '@/lib/tenancy/support-session-rule';
 import type { TRPCContext } from '../trpc';
-import { pharmacyDispensingRouter } from './pharmacy-dispensing';
+import { clinicalReviewScope, pharmacyDispensingRouter } from './pharmacy-dispensing';
 
 function caller() {
   return pharmacyDispensingRouter.createCaller({
@@ -332,4 +332,29 @@ describe('DEV-1071 a support session never decides a prescription review', () =>
       expect(db.pharmacyPharmacistReviewDecision.create).not.toHaveBeenCalled();
     }
   );
+});
+
+describe('DEV-1071 the dashboard tile counts what is still awaiting review', () => {
+  it('uses the shared pending rule for the branches it reads', async () => {
+    const $queryRaw = vi.fn(async () => [{ id: 'review-1' }]);
+    const ctx = {
+      db: { user: { findUnique: vi.fn(async () => null) }, $queryRaw },
+      entitlements: { organizationId: 'org-a' },
+      session: { user: { id: 'pharmacist-1' } },
+    } as unknown as TRPCContext;
+    await expect(clinicalReviewScope(ctx, ['branch-1'])).resolves.toEqual({
+      organizationId: 'org-a',
+      id: { in: ['review-1'] },
+    });
+    // A tagged template: the branch filter is a nested fragment among the values.
+    const [, ...values] = $queryRaw.mock.calls[0] as unknown as [unknown, ...unknown[]];
+    const pending = values.find((value): value is { sql: string; values: unknown[] } =>
+      Boolean((value as { sql?: string } | null)?.sql?.includes('pharmacy_rx_review_pending'))
+    );
+    // The same definition the owner command centre counts with (src/lib/pharmacy/reports.ts).
+    expect(pending?.sql).toContain(
+      'pharmacy_rx_review_pending(review."organizationId", review.id)'
+    );
+    expect(pending?.values).toContain('branch-1');
+  });
 });

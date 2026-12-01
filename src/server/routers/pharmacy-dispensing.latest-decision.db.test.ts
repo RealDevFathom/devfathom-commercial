@@ -122,6 +122,7 @@ let withTenantDb: typeof import('@/lib/tenancy/scoped-db').withTenantDb;
 let withPlatformDb: typeof import('@/lib/tenancy/scoped-db').withPlatformDb;
 let pharmacySalesRouter: typeof import('./pharmacy-sales').pharmacySalesRouter;
 let pharmacyDispensingRouter: typeof import('./pharmacy-dispensing').pharmacyDispensingRouter;
+let clinicalReviewScope: typeof import('./pharmacy-dispensing').clinicalReviewScope;
 let disconnect: (() => Promise<void>) | null = null;
 let patientId: string;
 let prescriberId: string;
@@ -391,6 +392,7 @@ beforeAll(async () => {
   withPlatformDb = scoped.withPlatformDb;
   pharmacySalesRouter = salesModule.pharmacySalesRouter;
   pharmacyDispensingRouter = dispensingModule.pharmacyDispensingRouter;
+  clinicalReviewScope = dispensingModule.clinicalReviewScope;
   disconnect = () => db.$disconnect();
   const [role] = await withPlatformDb((tx) =>
     tx.$queryRawUnsafe<Array<{ rolsuper: boolean; rolbypassrls: boolean }>>(
@@ -732,6 +734,61 @@ describeIfDatabase(
     });
   }
 );
+
+describeIfDatabase('what counts as awaiting review (DEV-1071)', () => {
+  /** The dashboard tile's set for the branch, and the shared rule the owner report counts. */
+  const pending = (bill: Bill) =>
+    withTenantDb(
+      ids.org,
+      async (db) => {
+        const scope = await clinicalReviewScope({ db, ...context(ids.p1) } as never, [ids.branch]);
+        const [rule] = await db.$queryRaw<Array<{ pending: boolean }>>`
+          SELECT pharmacy_rx_review_pending(${ids.org}, ${bill.reviewItemId}) AS pending`;
+        const onTile = (scope.id as { in: string[] }).in.includes(bill.reviewItemId);
+        expect(onTile).toBe(rule!.pending);
+        return onTile;
+      },
+      { timeout: 60_000, userId: ids.p1 }
+    );
+
+  it('counts an undecided review and an open refusal on a live bill, and nothing else', async () => {
+    const undecided = await ringUp(await newPrescriptionLine());
+    expect(await pending(undecided)).toBe(true);
+
+    // Signed, then refused: waiting for an override while the bill is open.
+    const refused = await ringUp(await newPrescriptionLine());
+    await decide(ids.p1, refused.reviewItemId, 'SIGN');
+    expect(await pending(refused)).toBe(false);
+    await decide(ids.p2, refused.reviewItemId, 'REFUSE', 'Interacts with current medicines.');
+    expect(await pending(refused)).toBe(true);
+    // Overridden: no longer waiting.
+    await decide(ids.reviewer, refused.reviewItemId, 'OVERRIDE', REASON);
+    expect(await pending(refused)).toBe(false);
+
+    // A refusal whose line was removed from the bill no longer waits.
+    const removed = await ringUp(await newPrescriptionLine());
+    await decide(ids.p2, removed.reviewItemId, 'REFUSE', 'Not for this patient.');
+    expect(await pending(removed)).toBe(true);
+    await removeLine(removed);
+    expect(await pending(removed)).toBe(false);
+
+    // A refusal given after the sale completed no longer waits either.
+    const completed = await ringUp(await newPrescriptionLine());
+    await decide(ids.p1, completed.reviewItemId, 'SIGN');
+    await payInCash(completed);
+    await decide(ids.p2, completed.reviewItemId, 'REFUSE', 'Reviewed after the sale.');
+    expect(await pending(completed)).toBe(false);
+
+    // A signed bill held by a refusal of its prescription line on another bill waits.
+    const prescriptionLineId = await newPrescriptionLine();
+    const signed = await ringUp(prescriptionLineId);
+    await decide(ids.p1, signed.reviewItemId, 'SIGN');
+    expect(await pending(signed)).toBe(false);
+    const other = await ringUp(prescriptionLineId);
+    await decide(ids.p2, other.reviewItemId, 'REFUSE', 'Duplicate therapy.');
+    expect(await pending(signed)).toBe(true);
+  });
+});
 
 describeIfOwner('historical decisions and the read-only report (DEV-1071)', () => {
   it('holds a historical review whose signature and refusal share a timestamp', async () => {

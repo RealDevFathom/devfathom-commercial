@@ -24,11 +24,13 @@ import {
 } from '@/lib/pharmacy/rx-review-self-sign';
 import {
   latestGatingDecision,
+  latestGatingOf,
   lockReviewItem,
   readLineReviewRelease,
   readOverrideBarred,
   readPrescriptionLineRefusals,
   reviewRelease,
+  reviewReleaseState,
 } from '@/lib/pharmacy/review-release';
 import { RX_ON_DUTY_DECLARATION } from '@/lib/pharmacy/rx-solo-shift';
 import { readRxSoloShiftPolicy } from '@/lib/pharmacy/rx-solo-shift-policy';
@@ -108,10 +110,7 @@ export async function clinicalReviewScope(ctx: TRPCContext, pendingBranches?: st
       ${
         pendingBranches
           ? Prisma.sql`AND branch.id IN (${Prisma.join(pendingBranches)})
-        AND NOT EXISTS (
-          SELECT 1 FROM pharmacy_rx_latest_gate(review."organizationId", review.id) latest
-          WHERE latest.kind <> 'REFUSE'
-        )`
+        AND pharmacy_rx_review_pending(review."organizationId", review.id)`
           : Prisma.empty
       }
   `;
@@ -208,10 +207,20 @@ export const pharmacyDispensingRouter = router({
         decisions: { orderBy: { createdAt: 'asc' } },
       },
     });
+    // DEV-1071: the pill shows the decision in force: a signed line refused later is refused,
+    // also when the refusal was given on another bill of the same prescription line.
+    const lineRefusals = await readPrescriptionLineRefusals(
+      ctx.db as unknown as ScopedDb,
+      ctx.entitlements?.organizationId,
+      items.map((item) => item.prescriptionLineId)
+    );
     return {
       currentUserId: user.id,
       items: items.map((item) => ({
         ...item,
+        release: reviewReleaseState(
+          reviewRelease(latestGatingOf(item.decisions), lineRefusals.get(item.prescriptionLineId))
+        ),
         line: {
           ...item.line,
           prescription: {

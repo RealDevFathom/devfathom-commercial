@@ -64,3 +64,74 @@ describe('counter prescription calendar validity', () => {
     });
   });
 });
+
+describe('counter prescription line verification (DEV-1071)', () => {
+  const decision = (id: string, kind: string, at: string, signed = false) => ({
+    id,
+    kind,
+    actorUserId: `pharmacist-${id}`,
+    signedAt: kind === 'SIGN' ? new Date(at) : null,
+    overrideSignedAt: kind === 'OVERRIDE' && signed ? new Date(at) : null,
+    createdAt: new Date(at),
+  });
+  async function verifiedWith(items: Array<{ decisions: ReturnType<typeof decision>[] }>) {
+    const db = {
+      pharmacyPatient: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'patient-a',
+          displayName: 'Synthetic patient',
+          cnic: null,
+          phone: null,
+          dateOfBirth: null,
+          address: null,
+          consents: [],
+          prescriptions: [
+            {
+              id: 'rx-a',
+              sourceKind: 'PAPER_IMAGE',
+              custodyState: 'NOT_HELD',
+              validFrom: prescriptionCalendarDate('2026-10-01'),
+              validUntil: prescriptionCalendarDate('2026-12-31'),
+              authorizedRepeats: 1,
+              prescriber: { name: 'Synthetic prescriber' },
+              lines: [
+                {
+                  id: 'rx-line-a',
+                  lineNumber: 1,
+                  medicineId: 'medicine-a',
+                  presentationId: 'presentation-a',
+                  directions: 'Once daily',
+                  authorizedCanonicalUnits: 30,
+                  medicine: { productName: 'Synthetic medicine' },
+                  presentation: { presentation: 'Tablet' },
+                  fills: [],
+                  pharmacistReviewItems: items.map((item) => ({
+                    decisions: [...item.decisions].reverse(),
+                  })),
+                },
+              ],
+            },
+          ],
+        }),
+      },
+      organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
+    } as unknown as ScopedDb;
+    const panel = await readCounterPatientPanel(db, 'org-a', 'patient-a');
+    return panel.prescriptions[0]!.lines[0]!.verified;
+  }
+
+  it('is verified only while the latest decision on the line is a signature', async () => {
+    const signed = decision('a', 'SIGN', '2026-11-01T10:00:00.000Z');
+    const refused = decision('b', 'REFUSE', '2026-11-01T11:00:00.000Z');
+    expect(await verifiedWith([{ decisions: [signed] }])).toBe(true);
+    // Signed on one bill, refused later on another bill of the same prescription line.
+    expect(await verifiedWith([{ decisions: [signed] }, { decisions: [refused] }])).toBe(false);
+    const override = decision('c', 'OVERRIDE', '2026-11-01T12:00:00.000Z', true);
+    expect(await verifiedWith([{ decisions: [signed] }, { decisions: [refused, override] }])).toBe(
+      true
+    );
+    // A clinical note after the refusal does not verify the line.
+    const note = decision('d', 'COUNSEL', '2026-11-01T13:00:00.000Z');
+    expect(await verifiedWith([{ decisions: [refused, note] }])).toBe(false);
+  });
+});

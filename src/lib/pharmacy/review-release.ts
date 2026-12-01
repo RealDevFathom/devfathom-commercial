@@ -1,4 +1,4 @@
-import { Prisma } from '@/generated/prisma/client';
+import { PharmacyReviewDecisionKind, Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 // Clinical notes and historical unsigned overrides do not change release.
@@ -40,7 +40,18 @@ export type LineRefusal = { id: string; actorUserId: string };
  * pharmacist's refusal binds the prescription line on every bill, branch, retry and re-added
  * line until an independent pharmacist's reasoned override clears it.
  */
-export function reviewRelease(decision?: Decision | null, lineRefusal?: LineRefusal | null) {
+type GatingFields = {
+  id: string;
+  kind: string;
+  actorUserId: string;
+  signedAt: Date | null;
+  overrideSignedAt: Date | null;
+};
+
+export function reviewRelease<D extends GatingFields = Decision>(
+  decision?: D | null,
+  lineRefusal?: LineRefusal | null
+) {
   const refusal = decision?.kind === 'REFUSE' ? decision : (lineRefusal ?? null);
   const signed = decision?.kind === 'SIGN' && decision.signedAt != null;
   const overridden = decision?.kind === 'OVERRIDE' && decision.overrideSignedAt != null;
@@ -48,6 +59,38 @@ export function reviewRelease(decision?: Decision | null, lineRefusal?: LineRefu
     signature: !refusal && (signed || overridden) ? decision : null,
     refusal,
   };
+}
+
+// The database enum's order (prisma/schema.prisma), which breaks a timestamp tie.
+const KIND_ORDER: readonly string[] = Object.values(PharmacyReviewDecisionKind);
+
+/** The latest gating decision among a review item's loaded decisions, as `latestGatingDecision`. */
+export function latestGatingOf<D extends GatingFields & { createdAt: Date }>(
+  decisions: ReadonlyArray<D>
+): D | null {
+  const gating = decisions.filter(
+    (decision) =>
+      decision.kind === 'REFUSE' ||
+      (decision.kind === 'SIGN' && decision.signedAt != null) ||
+      (decision.kind === 'OVERRIDE' && decision.overrideSignedAt != null)
+  );
+  gating.sort(
+    (a, b) =>
+      b.createdAt.getTime() - a.createdAt.getTime() ||
+      KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) ||
+      (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+  );
+  return gating[0] ?? null;
+}
+
+/** What the pharmacist queue shows for a review: the decision in force, not any past one. */
+export type ReviewReleaseState = 'signed' | 'refused' | 'in review';
+
+export function reviewReleaseState(release: {
+  signature: unknown;
+  refusal: unknown;
+}): ReviewReleaseState {
+  return release.refusal ? 'refused' : release.signature ? 'signed' : 'in review';
 }
 
 /**
