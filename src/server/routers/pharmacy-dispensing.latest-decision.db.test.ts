@@ -87,12 +87,12 @@ type ScopedDb = import('@/lib/tenancy/scoped-db').ScopedDb;
 type Cart = {
   status: string;
   totals: { netMinor: number };
-  lines: Array<{ id: string; prescriptionSigned?: boolean }>;
+  lines: Array<{ saleLineId: string; prescriptionSigned?: boolean }>;
 };
 type SalesCaller = {
   create: (input: { branchId: string; deviceId: string }) => Promise<{ id: string }>;
   addLine: (input: Record<string, unknown>) => Promise<{ line: { id: string } }>;
-  removeLine: (input: Record<string, unknown>) => Promise<unknown>;
+  transition: (input: Record<string, unknown>) => Promise<unknown>;
   counterCart: (input: { branchId: string; saleId: string }) => Promise<Cart>;
   openDrawer: (input: Record<string, unknown>) => Promise<unknown>;
   tender: (input: Record<string, unknown>) => Promise<{ settled: boolean }>;
@@ -262,14 +262,14 @@ function ringUp(
   });
 }
 
-const removeLine = (bill: Bill) =>
+/** The counter never removes a prescription line from a bill; it voids the unpaid bill. */
+const voidBill = (bill: Bill) =>
   sales(bill.sellerId, (api) =>
-    api.removeLine({
+    api.transition({
       branchId: bill.branchId,
       saleId: bill.saleId,
-      saleLineId: bill.saleLineId,
-      idempotencyKey: key(),
-      deviceId: deviceFor(bill.sellerId),
+      action: 'void',
+      voidReason: { code: 'CUSTOMER_LEFT' },
     })
   );
 
@@ -290,7 +290,7 @@ const payInCash = (bill: Bill) =>
 const signedAtCounter = (bill: Bill) =>
   sales(bill.sellerId, async (api) => {
     const cart = await api.counterCart({ branchId: bill.branchId, saleId: bill.saleId });
-    return cart.lines.find((line) => line.id === bill.saleLineId)?.prescriptionSigned;
+    return cart.lines.find((line) => line.saleLineId === bill.saleLineId)?.prescriptionSigned;
   });
 
 const selfSign = (bill: Bill) =>
@@ -594,12 +594,15 @@ describeIfDatabase('the latest pharmacist decision releases a prescription line 
     // The database holds the same rule for a write that skips the application.
     for (const [actor, reason] of [
       [ids.p2, REASON],
-      [ids.seller, REASON],
       [ids.reviewer, '   '],
     ] as const)
       await expect(rawDecision(bill.reviewItemId, 'OVERRIDE', actor, reason)).rejects.toThrow(
         /different pharmacist and a reason/
       );
+    // The seller's own decision is refused first by the self-approval guard.
+    await expect(rawDecision(bill.reviewItemId, 'OVERRIDE', ids.seller, REASON)).rejects.toThrow(
+      /requesting cashier cannot approve/
+    );
     vi.mocked(recordTrpcAudit).mockClear();
     const override = await decide(ids.reviewer, bill.reviewItemId, 'OVERRIDE', REASON);
     expect(override).toMatchObject({
@@ -671,13 +674,10 @@ describeIfDatabase(
       const status = await dispensing(bill.sellerId, (api) =>
         api.counterSignStatus({ branchId: bill.branchId, saleId: bill.saleId })
       );
-      expect(status.lines).toEqual([
-        expect.objectContaining({
-          reviewItemId: bill.reviewItemId,
-          maySelfSign: false,
-          mayDeclareSolo: false,
-        }),
-      ]);
+      // Every waiting line of the bill (the refused one among them) is closed to the seller.
+      expect(status.lines.map((line) => line.reviewItemId)).toContain(bill.reviewItemId);
+      for (const line of status.lines)
+        expect(line).toMatchObject({ maySelfSign: false, mayDeclareSolo: false });
       // The refuser cannot clear their own refusal on the new item either.
       await expect(decide(refusedBy, bill.reviewItemId, 'OVERRIDE', REASON)).rejects.toMatchObject(
         OVERRIDE_REQUIRED
@@ -688,13 +688,12 @@ describeIfDatabase(
       expect(await decisions(bill.reviewItemId)).toEqual([]);
     }
 
-    it('holds a removed and re-added line, a new bill and a bill at another branch until an override', async () => {
+    it('holds a re-added line, a new bill and a bill at another branch until an override', async () => {
       const prescriptionLineId = await newPrescriptionLine();
       const first = await ringUp(prescriptionLineId);
       await decide(ids.p2, first.reviewItemId, 'REFUSE', 'Contraindicated for this patient.');
 
-      // Remove the refused line and add the same prescription line again on the same bill.
-      await removeLine(first);
+      // Add the same prescription line again on the same bill.
       const readded = await ringUp(prescriptionLineId, { saleId: first.saleId });
       expect(readded.reviewItemId).not.toBe(first.reviewItemId);
       await expectHeld(readded, ids.p2);
@@ -719,6 +718,9 @@ describeIfDatabase(
       expect(await signedAtCounter(newBill)).toBe(true);
       await expect(payInCash(newBill)).resolves.toMatchObject({ settled: true });
       await decide(ids.p1, readded.reviewItemId, 'SIGN');
+      // The refused line on that bill keeps its own refusal until it is overridden too.
+      await expect(payInCash(readded)).rejects.toMatchObject(SIGN_REQUIRED);
+      await decide(ids.reviewer, first.reviewItemId, 'OVERRIDE', REASON);
       await expect(payInCash(readded)).resolves.toMatchObject({ settled: true });
     });
 
@@ -765,12 +767,12 @@ describeIfDatabase('what counts as awaiting review (DEV-1071)', () => {
     await decide(ids.reviewer, refused.reviewItemId, 'OVERRIDE', REASON);
     expect(await pending(refused)).toBe(false);
 
-    // A refusal whose line was removed from the bill no longer waits.
-    const removed = await ringUp(await newPrescriptionLine());
-    await decide(ids.p2, removed.reviewItemId, 'REFUSE', 'Not for this patient.');
-    expect(await pending(removed)).toBe(true);
-    await removeLine(removed);
-    expect(await pending(removed)).toBe(false);
+    // A refusal whose bill was voided no longer waits.
+    const voided = await ringUp(await newPrescriptionLine());
+    await decide(ids.p2, voided.reviewItemId, 'REFUSE', 'Not for this patient.');
+    expect(await pending(voided)).toBe(true);
+    await voidBill(voided);
+    expect(await pending(voided)).toBe(false);
 
     // A refusal given after the sale completed no longer waits either.
     const completed = await ringUp(await newPrescriptionLine());
