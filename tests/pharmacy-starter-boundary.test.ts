@@ -26,7 +26,7 @@ it('reads only the CSV boundary and refuses missing CSV or an obsolete JSON payl
 
 it('preserves synthetic metadata without normalization and rejects invalid UTF-8', async () => {
   const header =
-    'source_id,legacy_code,name,pack_units,active,class_name,category_name,controlled,generic_name,manufacturer_label,field_source';
+    'source_id,legacy_code,name,pack_units,active,narcotics_class,controlled,generic_name,manufacturer_label,field_source';
   const rows = Array.from({ length: 2 }, (_, i) =>
     [
       String(i).padStart(6, '0'),
@@ -34,12 +34,11 @@ it('preserves synthetic metadata without normalization and rejects invalid UTF-8
       ` Synthetic ${i} `,
       '12',
       String(i === 0),
-      i === 0 ? 'NARCOTICS' : '',
-      '',
+      String(i === 0),
       String(i === 0),
       ' Generic ',
-      ' Abuzar ',
-      ' Abuzar; V4:generic_name ',
+      ' QA label ',
+      'verified',
     ].join(',')
   );
   read.mockReturnValue(Buffer.from([header, ...rows].join('\n')));
@@ -50,8 +49,8 @@ it('preserves synthetic metadata without normalization and rejects invalid UTF-8
     legacyCode: 'CUSTOM-0',
     name: ' Synthetic 0 ',
     packSize: 12,
-    manufacturerLabel: ' Abuzar ',
-    fieldSource: ' Abuzar; V4:generic_name ',
+    manufacturerLabel: ' QA label ',
+    fieldSource: 'verified',
   });
   expect(read).toHaveBeenCalledTimes(1);
   vi.resetModules();

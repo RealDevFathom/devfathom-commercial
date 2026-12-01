@@ -94,31 +94,30 @@ it('publishes synthetic approved totals atomically and preserves the artifact on
     // Independent inspection: these synthetic fields contain no quotes, commas or newlines.
     const [header, ...lines] = packaged.trimEnd().split('\r\n');
     expect(header).toBe(
-      'source_id,legacy_code,name,pack_units,active,class_name,category_name,controlled,generic_name,manufacturer_label,field_source'
+      'source_id,legacy_code,name,pack_units,active,narcotics_class,controlled,generic_name,manufacturer_label,field_source'
     );
     const records = lines.map((line) => line.split(',').map((cell) => JSON.parse(cell) as string));
     expect(records).toHaveLength(26054);
-    expect(records.every((row) => row.length === 11)).toBe(true);
+    expect(records.every((row) => row.length === 10)).toBe(true);
     expect(records[0]).toEqual([
       '000000',
       '000',
       ' Synthetic medicine 0 ',
       '1',
       'true',
-      'NARCOTICS',
-      '',
+      'true',
       'true',
       ' Verified generic ',
       '',
-      'Abuzar; V4:generic_name',
+      'verified',
     ]);
     expect(records[1]![1]).toBe('');
-    expect(records[5496]![10]).toBe('Abuzar');
+    expect(records[5496]![9]).toBe('starter');
     expect(records.filter((row) => row[4] === 'true')).toHaveLength(18170);
     expect(records.filter((row) => row[4] === 'false')).toHaveLength(7884);
-    expect(records.filter((row) => row[5] === 'NARCOTICS')).toHaveLength(1476);
-    expect(records.filter((row) => row[7] === 'true')).toHaveLength(1558);
-    expect(records.filter((row) => row[8] !== '')).toHaveLength(5496);
+    expect(records.filter((row) => row[5] === 'true')).toHaveLength(1476);
+    expect(records.filter((row) => row[6] === 'true')).toHaveLength(1558);
+    expect(records.filter((row) => row[7] !== '')).toHaveLength(5496);
     expect(packaged).not.toContain('SYNTHETIC-CONFLICT-DETAIL');
 
     for (const [rows, index, patch, message] of [
@@ -152,7 +151,12 @@ it('publishes synthetic approved totals atomically and preserves the artifact on
 it('includes the approved CSV in standalone server traces', async () => {
   const { default: config } = await import('../next.config');
   expect(config.output).toBe('standalone');
-  expect(config.outputFileTracingIncludes?.['/*']).toContain(
-    'src/lib/pharmacy/migration/starter-products.csv'
+  expect(config.outputFileTracingIncludes).toEqual(
+    Object.fromEntries(
+      ['/api/platform/control', '/api/platform/jobs/process'].map((route) => [
+        route,
+        ['src/lib/pharmacy/migration/starter-products.csv'],
+      ])
+    )
   );
 });

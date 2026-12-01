@@ -4,7 +4,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { packConversions } from '../pack-conversion';
-import { isLegacyControlledClass } from './legacy-class';
 import { catalogueNormalizer } from './staged-creation';
 import shipped from './starter-package';
 import type { StarterProduct } from './starter-reference';
@@ -125,7 +124,7 @@ export async function loadStarterBatch(db: ScopedDb, organizationId: string) {
       organizationId,
       sourceId: row.sourceId,
       medicineId,
-      narcoticsReview: isLegacyControlledClass(row.class),
+      narcoticsReview: row.narcoticsClass,
     });
     const local = existing.medicines.get(medicineId);
     if (local) {

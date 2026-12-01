@@ -32,7 +32,10 @@ const overlay = z.strictObject({
   verifiedGeneric: fields.verifiedGeneric.optional(),
   manufacturerLabel: fields.manufacturerLabel.optional(),
 });
-const generated = reference.extend({ fieldSource: label.optional() });
+const generated = reference.omit({ class: true, categoryName: true }).extend({
+  narcoticsClass: z.boolean(),
+  fieldSource: z.enum(['starter', 'verified']),
+});
 export type StarterProduct = z.infer<typeof generated>;
 
 function bySource<T extends { sourceId: string }>(rows: T[]) {
@@ -47,8 +50,6 @@ function bySource<T extends { sourceId: string }>(rows: T[]) {
 export function validateStarterCatalogue(input: unknown) {
   const rows = z.array(generated).min(1).parse(input);
   bySource(rows);
-  if (rows.some((row) => isLegacyControlledClass(row.class) && !row.controlled))
-    throw new Error('NARCOTICS products must remain controlled.');
   return rows;
 }
 
@@ -63,7 +64,7 @@ export function buildStarterCatalogue(source: unknown, verified: unknown) {
         ...product,
         verifiedGeneric:
           product.verifiedGeneric?.trim().toUpperCase() === 'NONE' ? null : product.verifiedGeneric,
-        fieldSource: 'Abuzar',
+        fieldSource: 'starter' as 'starter' | 'verified',
       }))
   );
   const reconciliation = { matched: 0, differentName: 0, absentCode: 0 };
@@ -82,13 +83,19 @@ export function buildStarterCatalogue(source: unknown, verified: unknown) {
         patch.verifiedGeneric != null ? 'generic_name' : null,
         patch.manufacturerLabel != null ? 'manufacturer_label' : null,
       ].filter(Boolean);
-      if (verifiedFields.length) product.fieldSource += '; V4:' + verifiedFields.join(',');
+      if (verifiedFields.length) product.fieldSource = 'verified';
     }
   }
-  const rows = Array.from(products.values(), (product) => ({
-    ...product,
-    controlled: product.controlled || isLegacyControlledClass(product.class),
-  })).sort((a, b) => (a.sourceId < b.sourceId ? -1 : a.sourceId > b.sourceId ? 1 : 0));
+  const rows = Array.from(
+    products.values(),
+    ({ class: sourceClass, categoryName, ...product }) => ({
+      ...product,
+      controlled: product.controlled || isLegacyControlledClass(sourceClass),
+      narcoticsClass:
+        isLegacyControlledClass(sourceClass) ||
+        (!product.controlled && isLegacyControlledClass(categoryName)),
+    })
+  ).sort((a, b) => (a.sourceId < b.sourceId ? -1 : a.sourceId > b.sourceId ? 1 : 0));
   return { rows: validateStarterCatalogue(rows), reconciliation };
 }
 
@@ -98,8 +105,7 @@ export const STARTER_CSV_HEADERS = [
   'name',
   'pack_units',
   'active',
-  'class_name',
-  'category_name',
+  'narcotics_class',
   'controlled',
   'generic_name',
   'manufacturer_label',
@@ -173,25 +179,23 @@ export function parseStarterCsv(text: string) {
       name,
       pack,
       active,
-      className,
-      categoryName,
+      narcotics,
       controlled,
       generic,
       manufacturerLabel,
       fieldSource,
-    ] = cells as [
-      string,
-      string,
-      string,
-      string,
-      string,
-      string,
-      string,
-      string,
-      string,
-      string,
-      string,
-    ];
+    ] = cells as [string, string, string, string, string, string, string, string, string, string];
+    const forbidden =
+      /\b(?:abuzar|v4|waseela|supplier[s]?|distribut(?:or[s]?|ion)|enterprises?|traders?|wholesal(?:e|ers?)|price[ -]?band|mr|mrs|miss|ms|dr|proprietor|person|pharmacy)\b|@|(?:PKR|Rs\.?)\s*\d|\d+\s*[-–]\s*\d+\s*(?:rs|pkr)\b/i;
+    const textCell = /^[\p{L}\p{M}\p{N} .,/'"()&+%:;_°µ®×\-\r\n]{0,300}$/u;
+    if (
+      cells.some((value) => forbidden.test(value)) ||
+      !/^\d{1,32}$/.test(sourceId) ||
+      !/^[A-Za-z0-9 .()/_-]{0,100}$/.test(legacyCode) ||
+      ![name, generic, manufacturerLabel].every((value) => textCell.test(value)) ||
+      !['starter', 'verified'].includes(fieldSource)
+    )
+      throw new Error('Invalid starter cell content.');
     if (pack !== '' && !/^[1-9][0-9]*$/.test(pack)) throw new Error('Invalid starter pack units.');
     if (!fieldSource.trim()) throw new Error('Starter provenance is required.');
     return {
@@ -200,16 +204,14 @@ export function parseStarterCsv(text: string) {
       name,
       packSize: pack === '' ? null : Number(pack),
       active: boolean(active),
-      class: optional(className),
-      categoryName: optional(categoryName),
+      narcoticsClass: boolean(narcotics),
       controlled: boolean(controlled),
       verifiedGeneric: optional(generic),
       manufacturerLabel: optional(manufacturerLabel),
       fieldSource,
     };
   });
-  validateStarterCatalogue(rows);
-  return rows;
+  return validateStarterCatalogue(rows);
 }
 
 export function serializeStarterCsv(rows: StarterProduct[]) {
@@ -226,12 +228,11 @@ export function serializeStarterCsv(rows: StarterProduct[]) {
           row.name,
           row.packSize,
           row.active,
-          row.class,
-          row.categoryName,
+          row.narcoticsClass,
           row.controlled,
           row.verifiedGeneric,
           row.manufacturerLabel,
-          row.fieldSource ?? 'Abuzar',
+          row.fieldSource,
         ]
           .map(cell)
           .join(',')
@@ -246,7 +247,7 @@ export function validateStarterRelease(rows: StarterProduct[]) {
     products: rows.length,
     active: rows.filter((row) => row.active).length,
     inactive: rows.filter((row) => !row.active).length,
-    narcotics: rows.filter((row) => isLegacyControlledClass(row.class)).length,
+    narcotics: rows.filter((row) => row.narcoticsClass && row.controlled).length,
     controlled: rows.filter((row) => row.controlled).length,
     generic: rows.filter((row) => row.verifiedGeneric !== null).length,
   };

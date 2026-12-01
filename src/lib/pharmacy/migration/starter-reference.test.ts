@@ -8,18 +8,23 @@ import {
   validateStarterRelease,
 } from './starter-reference';
 
+const sourceClass = { class: 'NARCOTICS' };
 const item = {
   sourceId: '001',
   legacyCode: 'LEG-A',
   name: 'QA product A',
   packSize: 12,
-  class: 'NARCOTICS',
+  ...sourceClass,
   verifiedGeneric: null,
   manufacturerLabel: null,
   active: false,
   controlled: false,
 };
 
+function project<T extends { class: string }>(input: T) {
+  const { class: sourceClass, ...fields } = input;
+  return { ...fields, narcoticsClass: sourceClass === 'NARCOTICS' };
+}
 describe('starter reference input boundary', () => {
   it('accepts verified overlays only for the same code and name, preserving inactive and controlled status', () => {
     const other = { ...item, sourceId: '002', name: 'QA product B' };
@@ -33,12 +38,12 @@ describe('starter reference input boundary', () => {
     );
     expect(result.rows).toEqual([
       {
-        ...item,
+        ...project(item),
         controlled: true,
         verifiedGeneric: 'QA generic',
-        fieldSource: 'Abuzar; V4:generic_name',
+        fieldSource: 'verified',
       },
-      { ...other, controlled: true, fieldSource: 'Abuzar' },
+      { ...project(other), controlled: true, fieldSource: 'starter' },
     ]);
     expect(result.reconciliation).toEqual({ matched: 1, differentName: 1, absentCode: 1 });
   });
@@ -63,12 +68,12 @@ describe('starter reference input boundary', () => {
       ]
     );
     expect(rows[0]).toEqual({
-      ...source,
+      ...project(source),
       controlled: true,
       packSize: 24,
       verifiedGeneric: ' Verified generic ',
       manufacturerLabel: ' Verified label ',
-      fieldSource: 'Abuzar; V4:pack_units,generic_name,manufacturer_label',
+      fieldSource: 'verified',
     });
     expect(
       buildStarterCatalogue(
@@ -83,7 +88,7 @@ describe('starter reference input boundary', () => {
           },
         ]
       ).rows[0]
-    ).toEqual({ ...source, controlled: true, fieldSource: 'Abuzar' });
+    ).toEqual({ ...project(source), controlled: true, fieldSource: 'starter' });
   });
 
   it('cleans only the literal old-code marker and blanks the source NONE generic', () => {
@@ -97,9 +102,9 @@ describe('starter reference input boundary', () => {
       []
     );
     expect(rows.map((row) => row.legacyCode)).toEqual([' 00(.)12 ', '(x)', null, null]);
-    expect(rows[0]!.categoryName).toBe(' Category ');
+    expect(rows[0]).not.toHaveProperty('categoryName');
     expect(rows[2]!.verifiedGeneric).toBeNull();
-    expect(rows.every((row) => row.fieldSource === 'Abuzar')).toBe(true);
+    expect(rows.every((row) => row.fieldSource === 'starter')).toBe(true);
   });
 
   it('rejects extra fields in either input and in the generated product', () => {
@@ -125,12 +130,11 @@ const row = [
   '  QA, "product"\r\nnext  ',
   '12',
   'false',
-  'NARCOTICS',
-  '',
+  'true',
   'true',
   ' QA generic ',
-  ' Abuzar label ',
-  ' Abuzar; V4:generic_name ',
+  ' QA label ',
+  'verified',
 ];
 const cell = (value: string) => '"' + value.replaceAll('"', '""') + '"';
 const csv = (values = row, headers: readonly string[] = STARTER_CSV_HEADERS) =>
@@ -145,17 +149,16 @@ describe('approved starter CSV boundary', () => {
         name: row[2],
         packSize: 12,
         active: false,
-        class: 'NARCOTICS',
-        categoryName: null,
+        narcoticsClass: true,
         controlled: true,
-        verifiedGeneric: row[8],
-        manufacturerLabel: row[9],
-        fieldSource: row[10],
+        verifiedGeneric: row[7],
+        manufacturerLabel: row[8],
+        fieldSource: row[9],
       },
     ]);
     const values = [...row];
-    values[10] = 'operator text, without prescribed syntax';
-    expect(parseStarterCsv(csv(values))[0]!.fieldSource).toBe(values[10]);
+    values[9] = 'operator text, without prescribed syntax';
+    expect(() => parseStarterCsv(csv(values))).toThrow();
   });
 
   it('serializes eleven exact columns with RFC quoting and no coercion of text', () => {
@@ -179,26 +182,26 @@ describe('approved starter CSV boundary', () => {
     );
     const serialized = serializeStarterCsv(rows);
     expect(serialized).toBe(
-      'source_id,legacy_code,name,pack_units,active,class_name,category_name,controlled,generic_name,manufacturer_label,field_source\r\n' +
-        '"0009007199254740993","00123","  QA, ""product""\r\nnext  ","12","false","NARCOTICS"," Category ","true"," Verified generic ","","Abuzar; V4:generic_name"\r\n'
+      'source_id,legacy_code,name,pack_units,active,narcotics_class,controlled,generic_name,manufacturer_label,field_source\r\n' +
+        '"0009007199254740993","00123","  QA, ""product""\r\nnext  ","12","false","true","true"," Verified generic ","","verified"\r\n'
     );
     expect(parseStarterCsv(serialized)).toEqual(rows);
     expect(
-      parseStarterCsv(serializeStarterCsv(buildStarterCatalogue([item], []).rows))[0]!.categoryName
-    ).toBeNull();
+      parseStarterCsv(serializeStarterCsv(buildStarterCatalogue([item], []).rows))[0]
+    ).not.toHaveProperty('categoryName');
   });
 
   it('accepts missing optional pack and labels', () => {
     const values = [...row];
-    for (const i of [1, 3, 5, 8, 9]) values[i] = '';
-    values[6] = ' Category as stored ';
+    for (const i of [1, 3, 7, 8]) values[i] = '';
+    values[5] = 'false';
     expect(parseStarterCsv(csv(values))[0]).toMatchObject({
       packSize: null,
       legacyCode: null,
-      class: null,
+      narcoticsClass: false,
       verifiedGeneric: null,
       manufacturerLabel: null,
-      categoryName: values[6],
+      fieldSource: values[9],
     });
   });
 
@@ -225,9 +228,9 @@ describe('approved starter CSV boundary', () => {
       [3, '2147483648'],
       [4, '1'],
       [4, 'TRUE'],
-      [7, 'false'],
-      [7, 'no'],
-      [10, ' '],
+      [5, 'bad'],
+      [6, 'no'],
+      [9, ' '],
     ] as const) {
       const values = [...row];
       values[index] = value;
@@ -255,4 +258,26 @@ describe('approved starter CSV boundary', () => {
   it('refuses incomplete release counts', () => {
     expect(() => validateStarterRelease(parseStarterCsv(csv()))).toThrow(/counts differ/);
   });
+});
+
+it('drops free-text classifications, retaining category-only narcotics for review without escalation', () => {
+  const source = { ...item, class: 'Synthetic Distributor', categoryName: 'NARCOTICS' };
+  const [r] = buildStarterCatalogue([source], []).rows;
+  expect(r).toMatchObject({ narcoticsClass: true, controlled: false, fieldSource: 'starter' });
+  expect(serializeStarterCsv([r!])).not.toContain(source.class);
+  for (const v of [
+    'Synthetic Distributors',
+    'QA Enterprises',
+    'Mr Example',
+    'Price band 10-50',
+    'V4',
+    'Abuzar',
+    'QA@example.test',
+  ]) {
+    for (const index of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+      const cells = [...row];
+      cells[index] = v;
+      expect(() => parseStarterCsv(csv(cells))).toThrow();
+    }
+  }
 });

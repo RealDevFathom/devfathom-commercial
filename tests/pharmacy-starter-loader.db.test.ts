@@ -7,14 +7,13 @@ import { assertDisposableRlsDatabase } from './disposable-rls-database';
 
 vi.mock('@/lib/pharmacy/migration/starter-package', () => ({
   default: Array.from({ length: 251 }, (_, i) => ({
-    categoryName: null,
-    fieldSource: 'Synthetic',
+    fieldSource: 'starter',
     sourceId: String(i).padStart(4, '0'),
     legacyCode: i === 249 || i === 250 ? 'QA-shared-code' : 'QA-' + i,
     name: i === 1 ? 'QA archived medicine' : 'QA catalogue ' + i,
     active: i !== 1,
     controlled: i === 0,
-    class: i === 0 ? 'NARCOTICS' : null,
+    narcoticsClass: i === 0,
     packSize: 12,
     verifiedGeneric: 'QA generic',
     manufacturerLabel: 'QA manufacturer',

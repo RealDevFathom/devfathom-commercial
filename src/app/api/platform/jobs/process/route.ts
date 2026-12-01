@@ -8,7 +8,15 @@ import { processDuePharmacyLoyaltyExpiries } from '@/lib/pharmacy/loyalty-expiry
 import { processDueRefillSubscriptionCycles } from '@/lib/pharmacy/refill-cycle-job';
 import { processDueCardTerminalRecovery } from '@/lib/pharmacy/card-terminal/sweep';
 
-import { processStarterImports } from '@/lib/pharmacy/migration/starter-worker';
+async function processStarterImports() {
+  try {
+    const worker = await import('@/lib/pharmacy/migration/starter-worker');
+    return await worker.processStarterImports();
+  } catch {
+    console.error('Starter catalogue worker unavailable.');
+    return { processed: 0, failed: 1 };
+  }
+}
 
 export const maxDuration = 300;
 
