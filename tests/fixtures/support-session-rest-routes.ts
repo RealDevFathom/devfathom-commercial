@@ -60,13 +60,15 @@ export const REST_REFUSES_SUPPORT: Readonly<Record<string, { why: string; via?: 
     via: 'src/server/routers/pharmacy-offline-bind.ts',
   },
   ...Object.fromEntries(
-    ['approval-proof', 'establish', 'lease', 'quota', 'reject', 'renew', 'replay', 'snapshot'].map((name) => [
-      `pharmacy/counter/${name}`,
-      {
-        why: 'The offline counter transport needs the member’s own session and the device secret.',
-        via: 'src/server/routers/pharmacy-offline.ts',
-      },
-    ])
+    ['approval-proof', 'establish', 'lease', 'quota', 'reject', 'renew', 'replay', 'snapshot'].map(
+      (name) => [
+        `pharmacy/counter/${name}`,
+        {
+          why: 'The offline counter transport needs the member’s own session and the device secret.',
+          via: 'src/server/routers/pharmacy-offline.ts',
+        },
+      ]
+    )
   ),
 };
 
