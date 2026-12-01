@@ -250,10 +250,23 @@ export async function verifyPortalSignIn(
   token: string,
   otp: string
 ): Promise<PortalVerifyResult> {
-  const link = await resolvePortalLink(db, organizationId, token);
+  const resolved = await resolvePortalLink(db, organizationId, token);
+  if (!resolved || !/^\d{6}$/.test(otp)) return { ok: false };
+  // Parallel guesses queue on the link row, so each one sees the count the guess
+  // before it left and no more than the limit are ever checked.
+  const [link] = await db.$queryRaw<
+    Array<{
+      id: string;
+      otpHash: string | null;
+      otpExpiresAt: Date | null;
+      otpFailedAttempts: number;
+    }>
+  >`SELECT id, "otpHash", "otpExpiresAt", "otpFailedAttempts"
+      FROM pharmacy_customer_portal_links
+     WHERE id = ${resolved.id} AND "organizationId" = ${organizationId} AND "revokedAt" IS NULL
+       FOR UPDATE`;
   if (
     !link ||
-    !/^\d{6}$/.test(otp) ||
     !link.otpHash ||
     !link.otpExpiresAt ||
     link.otpExpiresAt <= new Date() ||
@@ -278,8 +291,8 @@ export async function verifyPortalSignIn(
   await db.pharmacyCustomerPortalSession.create({
     data: {
       organizationId,
-      branchId: link.branchId,
-      customerId: link.customerId,
+      branchId: resolved.branchId,
+      customerId: resolved.customerId,
       linkId: link.id,
       tokenHash: hashPortalSecret(sessionToken),
       expiresAt,
@@ -304,6 +317,7 @@ export async function readPortalSession(
       expiresAt: true,
       revokedAt: true,
       customer: { select: { active: true } },
+      branch: { select: { active: true } },
       link: { select: { revokedAt: true } },
     },
   });
@@ -313,7 +327,9 @@ export async function readPortalSession(
     session.revokedAt ||
     session.link.revokedAt ||
     session.expiresAt <= new Date() ||
-    !session.customer.active
+    !session.customer.active ||
+    // A session belongs to one branch: it ends when that branch is deactivated.
+    !session.branch.active
   )
     return null;
   return {
@@ -344,7 +360,7 @@ const requestSelect = {
   refillSale: { select: { receiptNumber: true } },
 } as const;
 
-/** Everything the signed-in customer sees: only their own records. */
+/** Everything the signed-in customer sees: only their own records at the session's branch. */
 export async function readPortalHome(db: ScopedDb, session: PortalSession) {
   const scope = portalScope(session);
   const [snapshot, branch, organization, accounts, templates, requests] = await Promise.all([
@@ -374,7 +390,11 @@ export async function readPortalHome(db: ScopedDb, session: PortalSession) {
       take: 20,
     }),
     db.pharmacyCustomerPortalRequest.findMany({
-      where: { organizationId: session.organizationId, customerId: session.customerId },
+      where: {
+        organizationId: session.organizationId,
+        branchId: session.branchId,
+        customerId: session.customerId,
+      },
       select: requestSelect,
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 20,
@@ -495,6 +515,7 @@ export async function cancelPortalRequest(db: ScopedDb, session: PortalSession, 
     where: {
       id: requestId,
       organizationId: session.organizationId,
+      branchId: session.branchId,
       customerId: session.customerId,
       status: 'PENDING',
     },
