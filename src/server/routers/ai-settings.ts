@@ -70,9 +70,17 @@ function exactUsd(decimalPlaces: number, { allowZero = false }: { allowZero?: bo
 /** A monthly cap may be zero: that blocks the provider without removing it from the order. */
 const monthlyCapUsd = exactUsd(4, { allowZero: true });
 const modelPriceUsd = exactUsd(6);
-const modelName = z.string().trim().min(1).max(200);
-/** A model id is one token: no spaces, tabs or newlines anywhere in it. */
-const modelId = modelName.regex(/^\S+$/, 'A model id cannot contain whitespace.');
+/**
+ * A model id is one token: no spaces, tabs or newlines anywhere in it. The one
+ * validator for both editors (tier models and model prices), so a price can only be
+ * saved under a name the router can actually select.
+ */
+const modelId = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .regex(/^\S+$/, 'A model id cannot contain whitespace.');
 /** Only routed providers are accepted; any other name is rejected. */
 const provider = z.enum(ROUTED_AI_PROVIDERS);
 const tier = z.enum(AI_TIERS);
@@ -451,7 +459,7 @@ export const aiSettingsRouter = router({
       z
         .object({
           provider,
-          model: modelName,
+          model: modelId,
           inputUsdPerMTok: modelPriceUsd,
           outputUsdPerMTok: modelPriceUsd,
           effectiveFrom: z.coerce.date(),

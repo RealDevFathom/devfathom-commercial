@@ -18,6 +18,7 @@ import {
   envMonthlyCapUsd,
   envProviderOrder,
   getDefaultModelId,
+  listPriceFor,
   type TieredAIProviderName,
 } from './model-defaults';
 import {
@@ -37,12 +38,19 @@ import {
 import type { RoutedCallContext } from './routed-model';
 import { loadProviderAPIKey } from './secrets';
 import {
+  computeAIUsageCost,
   readProviderSpend,
   readStoredAISettings,
   recordAIUsage,
   recordProviderUsage,
+  releaseProviderSpend,
+  reserveProviderSpend,
+  settleProviderSpend,
   type AIRoutingMode,
   type ProviderUsageWrite,
+  type SpendReservation,
+  type SpendReservationRequest,
+  type SpendSettlement,
   type StoredAISettings,
 } from './spend';
 import type { AITier } from './tiers';
@@ -148,6 +156,15 @@ export type RouterDependencies = {
     env: Env;
   }) => LanguageModelV3;
   record: (usage: ProviderUsageWrite) => Promise<unknown>;
+  /**
+   * Check the cap and reserve the call's estimated cost in one step, so concurrent
+   * calls cannot pass the cap together. A refusal skips the provider as CAPPED.
+   */
+  reserve: (request: SpendReservationRequest) => Promise<SpendReservation>;
+  /** Replace a reservation with the billed usage. */
+  settle: (id: string, usage: SpendSettlement) => Promise<unknown>;
+  /** Give back a reservation whose call was never billed. */
+  release: (id: string) => Promise<unknown>;
   /** Best-effort cap alert after a recorded attempt. */
   alert?: (provider: Provider, now: Date) => Promise<unknown>;
   /** Best-effort SuperAdmin notification after a 401; the router dedupes per hour first. */
@@ -193,6 +210,9 @@ const defaultDependencies: RouterDependencies = {
   apiKey: (provider, env) => loadProviderAPIKey(provider, env),
   model: (input) => createTieredModel(input) as LanguageModelV3,
   record: recordProviderUsage,
+  reserve: reserveProviderSpend,
+  settle: settleProviderSpend,
+  release: releaseProviderSpend,
   alert: async (provider, now) => (await import('./usage')).maybeCreateAIBudgetAlert(provider, now),
   authAlert: async (provider, now) =>
     (await import('./usage')).maybeCreateAIAuthFailureAlert(provider, now),
@@ -212,17 +232,29 @@ const SETTINGS_CACHE_MS = 30_000;
 const DEEP_STRATEGY_CACHE_MS = 30_000;
 const deepStrategyCache = new Map<string, { expiresAt: number; value: boolean }>();
 
+/**
+ * The saved SuperAdmin settings, cached for 30 s. `null` means nothing has been saved,
+ * and only then does the environment policy apply.
+ *
+ * A failed read is NOT "nothing saved": the saved row may hold a lower cap, a
+ * Disabled switch or a restricted order, and the environment defaults would lift
+ * them. So a failed read refuses paid calls instead, and is not cached: the next call
+ * reads again.
+ */
 async function storedSettingsCached(now: Date): Promise<StoredAISettings | null> {
   if (settingsCache && settingsCache.expiresAt > now.getTime()) return settingsCache.value;
   let value: StoredAISettings | null;
   try {
     value = await dependencies.storedSettings();
   } catch (error) {
-    // Settings are optional overrides: without them the environment policy applies.
-    console.error('[ai-router] could not read SuperAdmin AI settings; using environment defaults', {
+    console.error('[ai-router] could not read SuperAdmin AI settings; refusing paid calls', {
       error: errorName(error),
     });
-    value = null;
+    throw new AIUnavailableError(
+      'SETTINGS_UNAVAILABLE',
+      'AI is unavailable while the platform AI settings cannot be read.',
+      { cause: error }
+    );
   }
   settingsCache = { value, expiresAt: now.getTime() + SETTINGS_CACHE_MS };
   return value;
@@ -366,9 +398,16 @@ type SkipReason =
   | 'CIRCUIT_OPEN'
   /** Bedrock only receives masked prompts, and files or images cannot be masked. */
   | 'MASKING_UNSUPPORTED';
-type Attempt = { provider: Provider; modelId: string; model: LanguageModelV3 };
+type Attempt = {
+  provider: Provider;
+  modelId: string;
+  model: LanguageModelV3;
+  /** The ledger row holding this call's reserved cost, settled or released once. */
+  reservationId: string;
+};
 
 type Planned = {
+  context: RoutedCallContext;
   env: Env;
   now: Date;
   settings: RoutingSettings;
@@ -389,25 +428,99 @@ async function prepareAttempt(
     return { skip: 'MASKING_UNSUPPORTED' };
   }
   if (!circuitWouldAdmit(provider, dependencies.now().getTime())) return { skip: 'CIRCUIT_OPEN' };
+  const apiKey = provider === 'bedrock' ? null : await dependencies.apiKey(provider, env);
+  if (provider !== 'bedrock' && !apiKey) return { skip: 'NOT_CONFIGURED' };
+  const modelId = settings.models[provider][workload.tier];
   const bounds = karachiMonthBounds(now);
-  let spent: number;
+  const estimate = estimateCallTokens(options);
+  let reservation: SpendReservation;
   try {
-    spent = await dependencies.spend(provider, bounds.from, bounds.to);
+    reservation = await dependencies.reserve({
+      provider,
+      tier: workload.tier,
+      model: modelId,
+      feature: planned.context.feature,
+      organizationId: planned.context.organizationId,
+      capUsd: settings.capsUsd[provider],
+      from: bounds.from,
+      to: bounds.to,
+      createdAt: now,
+      estimatedInputTokens: estimate.inputTokens,
+      estimatedOutputTokens: estimate.outputTokens,
+    });
   } catch (error) {
     // A cap that cannot be checked is not enforced by guessing: skip the provider.
-    console.error('[ai-router] could not read provider spend; skipping provider', {
+    console.error('[ai-router] could not reserve provider spend; skipping provider', {
       provider,
       error: errorName(error),
     });
     return { skip: 'SPEND_UNKNOWN' };
   }
-  if (spent >= settings.capsUsd[provider]) return { skip: 'CAPPED' };
-  const apiKey = provider === 'bedrock' ? null : await dependencies.apiKey(provider, env);
-  if (provider !== 'bedrock' && !apiKey) return { skip: 'NOT_CONFIGURED' };
+  if (!reservation.reserved) return { skip: 'CAPPED' };
   // Claimed last, so a skipped provider never holds the half-open probe.
-  if (!circuitAdmits(provider, dependencies.now().getTime())) return { skip: 'CIRCUIT_OPEN' };
-  const modelId = settings.models[provider][workload.tier];
-  return { provider, modelId, model: dependencies.model({ provider, modelId, apiKey, env }) };
+  if (!circuitAdmits(provider, dependencies.now().getTime())) {
+    await releaseReservation(provider, reservation.id);
+    return { skip: 'CIRCUIT_OPEN' };
+  }
+  return {
+    provider,
+    modelId,
+    model: dependencies.model({ provider, modelId, apiKey, env }),
+    reservationId: reservation.id,
+  };
+}
+
+/** Output tokens reserved for a call that sets no limit of its own. */
+export const RESERVED_OUTPUT_TOKENS = 8_192;
+/** Input tokens reserved for each image or file in the prompt. */
+export const RESERVED_FILE_TOKENS = 4_096;
+
+/**
+ * An upper estimate of one call's tokens, for its reservation. Input: one token per
+ * two characters of the serialized prompt and tools (real text runs at three or more
+ * characters per token), plus a fixed allowance per file. Output: the call's own
+ * limit, else RESERVED_OUTPUT_TOKENS. The reservation is replaced by the billed usage
+ * once the call ends.
+ */
+export function estimateCallTokens(options: LanguageModelV3CallOptions): {
+  inputTokens: number;
+  outputTokens: number;
+} {
+  let characters = options.tools ? JSON.stringify(options.tools).length : 0;
+  let files = 0;
+  for (const message of options.prompt) {
+    if (typeof message.content === 'string') {
+      characters += message.content.length;
+      continue;
+    }
+    for (const part of message.content) {
+      if (part.type === 'file') files += 1;
+      else characters += JSON.stringify(part).length;
+    }
+  }
+  const limit = options.maxOutputTokens;
+  return {
+    inputTokens: Math.ceil(characters / 2) + files * RESERVED_FILE_TOKENS,
+    outputTokens:
+      typeof limit === 'number' && Number.isFinite(limit) && limit > 0
+        ? Math.ceil(limit)
+        : RESERVED_OUTPUT_TOKENS,
+  };
+}
+
+/**
+ * Best effort: a reservation that cannot be released stays counted at its estimate,
+ * which only errs toward the cap. Never throws.
+ */
+async function releaseReservation(provider: Provider, id: string) {
+  try {
+    await dependencies.release(id);
+  } catch (error) {
+    console.error('[ai-router] could not release a spend reservation', {
+      provider,
+      error: errorName(error),
+    });
+  }
 }
 
 /** OpenAI must not retain prompts or responses; Bedrock never receives personal data. */
@@ -436,25 +549,13 @@ function tokenCounts(usage: LanguageModelV3Usage | undefined) {
   };
 }
 
-async function recordAttempt(
-  attempt: Attempt,
-  context: RoutedCallContext,
-  tier: AITier,
-  usage: LanguageModelV3Usage | undefined,
-  now: Date
-) {
+/** Settle the attempt's reservation to the billed usage. */
+async function recordAttempt(attempt: Attempt, usage: LanguageModelV3Usage | undefined, now: Date) {
   try {
-    await dependencies.record({
-      provider: attempt.provider,
-      tier,
-      model: attempt.modelId,
-      feature: context.feature,
-      organizationId: context.organizationId,
-      ...tokenCounts(usage),
-      createdAt: now,
-    });
+    await dependencies.settle(attempt.reservationId, tokenCounts(usage));
   } catch (error) {
     // Fail-open: paid output is never discarded because the ledger is unavailable.
+    // The reservation stays counted at its estimate.
     console.error('[ai-router] could not record provider usage', {
       provider: attempt.provider,
       error: errorName(error),
@@ -506,7 +607,14 @@ async function plan(context: RoutedCallContext): Promise<Planned> {
     deepStrategyEnabled,
     env,
   });
-  return { env, now, settings, workload, chain: workloadChain(settings, workload, env) };
+  return {
+    context,
+    env,
+    now,
+    settings,
+    workload,
+    chain: workloadChain(settings, workload, env),
+  };
 }
 
 function callerAborted(context: RoutedCallContext, options: LanguageModelV3CallOptions) {
@@ -610,6 +718,7 @@ async function runChain<T>(
       if (context.turn && !claimModelCall(context.turn)) {
         // The probe (if this was one) never reached the provider.
         recordCircuit(provider, 'release', dependencies.now().getTime());
+        await releaseReservation(provider, attempt.reservationId);
         throw turnLimit(failures.at(-1)?.error);
       }
       const guard = guardAttempt(context, options);
@@ -632,6 +741,7 @@ async function runChain<T>(
         const policy = FAILURE_POLICY[failure.kind];
         if (failure.kind === 'abort') {
           recordCircuit(provider, 'release', now.getTime());
+          await releaseReservation(provider, attempt.reservationId);
           if (timer === 'deadline' && !aborted) throw turnLimit(error);
           throw error;
         }
@@ -641,7 +751,10 @@ async function runChain<T>(
           policy.circuit === 'none' ? 'success' : policy.circuit,
           now.getTime()
         );
-        if (!policy.failover) throw error;
+        if (!policy.failover) {
+          await releaseReservation(provider, attempt.reservationId);
+          throw error;
+        }
         if (policy.alert === 'notify') alertAuthFailure(provider, now);
 
         const delay = retry === 0 ? retryDelayMs(failure, dependencies.random) : null;
@@ -652,11 +765,15 @@ async function runChain<T>(
         if (fits) {
           logFailure(provider, failure, 'retry');
           await dependencies.sleep(delay, options.abortSignal);
-          if (callerAborted(context, options)) throw error;
+          if (callerAborted(context, options)) {
+            await releaseReservation(provider, attempt.reservationId);
+            throw error;
+          }
           continue;
         }
         logFailure(provider, failure, planned.chain.at(-1) === provider ? 'stop' : 'next');
         failures.push({ provider, error });
+        await releaseReservation(provider, attempt.reservationId);
         break;
       } finally {
         guard.clear();
@@ -719,7 +836,7 @@ export async function routedGenerate(
     options,
     (chosen, call, guard) => guard.race(chosen.model.doGenerate(call))
   );
-  await recordAttempt(attempt, context, planned.workload.tier, result.usage, planned.now);
+  await recordAttempt(attempt, result.usage, planned.now);
   const answer: LanguageModelV3GenerateResult = {
     ...result,
     providerMetadata: { ...result.providerMetadata, ...routingMetadata(attempt) },
@@ -741,7 +858,6 @@ export async function routedGenerate(
 function meter(
   stream: ReadableStream<LanguageModelV3StreamPart>,
   attempt: Attempt,
-  context: RoutedCallContext,
   planned: Planned,
   alreadyRecorded = false
 ) {
@@ -750,7 +866,7 @@ function meter(
       async transform(part, controller) {
         if (part.type === 'finish') {
           if (!alreadyRecorded) {
-            await recordAttempt(attempt, context, planned.workload.tier, part.usage, planned.now);
+            await recordAttempt(attempt, part.usage, planned.now);
           }
           controller.enqueue({
             ...part,
@@ -965,7 +1081,7 @@ export async function routedStream(
     planned.workload.escalateToStandard &&
     planned.workload.tier === 'cheap' &&
     attempt.modelId !== planned.settings.models[attempt.provider].standard;
-  if (!mayEscalate) return { ...result, stream: meter(result.stream, attempt, context, planned) };
+  if (!mayEscalate) return { ...result, stream: meter(result.stream, attempt, planned) };
 
   const parts = await bufferStream(result.stream);
   const finish = parts.find((part) => part.type === 'finish');
@@ -976,14 +1092,14 @@ export async function routedStream(
     finish: finish?.finishReason ?? { unified: 'other', raw: undefined },
   };
   if (failed || !finish || !shouldEscalate(planned, attempt, shape)) {
-    return { ...result, stream: meter(replay(parts), attempt, context, planned) };
+    return { ...result, stream: meter(replay(parts), attempt, planned) };
   }
-  await recordAttempt(attempt, context, planned.workload.tier, finish.usage, planned.now);
+  await recordAttempt(attempt, finish.usage, planned.now);
   try {
     return await routedStream(escalationContext(context), options);
   } catch (error) {
     keepCheapAnswer(error, context, options);
-    return { ...result, stream: meter(replay(parts), attempt, context, planned, true) };
+    return { ...result, stream: meter(replay(parts), attempt, planned, true) };
   }
 }
 
@@ -997,7 +1113,13 @@ export async function readRoutedAvailability(
   env: Env = process.env
 ): Promise<{ available: true } | { available: false; reason: AIUnavailableReason }> {
   const now = dependencies.now();
-  const settings = await readRoutingSettings(env, now);
+  let settings: RoutingSettings;
+  try {
+    settings = await readRoutingSettings(env, now);
+  } catch (error) {
+    if (error instanceof AIUnavailableError) return { available: false, reason: error.reason };
+    throw error;
+  }
   if (settings.mode === 'Disabled') return { available: false, reason: 'DISABLED' };
   const bounds = karachiMonthBounds(now);
   let sawCap = false;
@@ -1081,8 +1203,64 @@ export async function routeAI(input: RoutedAIInput) {
   return result;
 }
 
+/**
+ * In-memory reservations over a test's `spend` and `record` doubles, for tests that
+ * replace those two but not the reservation functions: the cap is checked against
+ * `spend` plus the reservations still open, and a settled call is passed to `record`.
+ */
+function reservationsOver(deps: RouterDependencies): RouterDependencies {
+  const open = new Map<string, { request: SpendReservationRequest; estimateUsd: number }>();
+  let next = 0;
+  const pendingUsd = (provider: Provider) =>
+    [...open.values()]
+      .filter((entry) => entry.request.provider === provider)
+      .reduce((sum, entry) => sum + entry.estimateUsd, 0);
+  return {
+    ...deps,
+    reserve: async (request) => {
+      const spentUsd =
+        (await deps.spend(request.provider, request.from, request.to)) +
+        pendingUsd(request.provider);
+      const price = listPriceFor(request.provider, request.model);
+      const estimateUsd = computeAIUsageCost(
+        request.estimatedInputTokens,
+        request.estimatedOutputTokens,
+        price.input,
+        price.output
+      );
+      if (spentUsd >= request.capUsd || spentUsd + estimateUsd > request.capUsd) {
+        return { reserved: false, spentUsd };
+      }
+      const id = `test-reservation-${++next}`;
+      open.set(id, { request, estimateUsd });
+      return { reserved: true, id, estimateUsd, spentUsd };
+    },
+    settle: async (id, usage) => {
+      const entry = open.get(id);
+      if (!entry) return 0;
+      open.delete(id);
+      const { request } = entry;
+      return deps.record({
+        provider: request.provider,
+        tier: request.tier,
+        model: request.model,
+        feature: request.feature,
+        organizationId: request.organizationId,
+        ...usage,
+        createdAt: request.createdAt,
+      });
+    },
+    release: async (id) => open.delete(id),
+  };
+}
+
 export function __setRouterDependenciesForTests(overrides: Partial<RouterDependencies> | null) {
-  dependencies = overrides ? { ...defaultDependencies, ...overrides } : defaultDependencies;
+  const merged = overrides ? { ...defaultDependencies, ...overrides } : defaultDependencies;
+  const replacesLedger = Boolean(overrides && (overrides.spend || overrides.record));
+  const replacesReservations = Boolean(
+    overrides && (overrides.reserve || overrides.settle || overrides.release)
+  );
+  dependencies = replacesLedger && !replacesReservations ? reservationsOver(merged) : merged;
   settingsCache = undefined;
   deepStrategyCache.clear();
   circuits.clear();

@@ -43,7 +43,8 @@ vi.mock('@/lib/tenancy/scoped-db', () => {
       const v = query.values;
       store.usage.push({
         provider: v[1] as string,
-        costUsd: v[8] as number,
+        // The ledger writes the exact cost as decimal text.
+        costUsd: Number(v[8]),
         createdAt: v[9] as Date,
       });
       return 1;

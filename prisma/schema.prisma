@@ -12343,7 +12343,9 @@ model AIProviderUsage {
   organizationId String?
   inputTokens    Int
   outputTokens   Int
-  costUsd        Decimal  @db.Decimal(18, 8)
+  costUsd        Decimal  @db.Decimal(24, 12)
+  /// False while the row is a reservation: the estimated cost of a call in flight.
+  settled        Boolean  @default(true)
   createdAt      DateTime @default(now())
 
   @@index([provider, createdAt])

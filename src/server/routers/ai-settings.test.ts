@@ -492,6 +492,27 @@ describe('AI settings mutations', () => {
     expect(mocks.settingsUpsert).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['empty', ''],
+    ['blank', '   '],
+    ['inner space', 'gpt 5'],
+    ['tab', 'gpt\t5'],
+    ['newline', 'gpt\n5'],
+    ['too long', 'x'.repeat(201)],
+  ])('rejects a %s model id in the price editor too (N1.3)', async (_label, model) => {
+    // A price saved under a name the tier editor can never select would never apply.
+    await expect(
+      caller().upsertModelPrice({
+        provider: 'anthropic',
+        model,
+        inputUsdPerMTok: '1',
+        outputUsdPerMTok: '1',
+        effectiveFrom: new Date(),
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mocks.priceUpsert).not.toHaveBeenCalled();
+  });
+
   it('rejects Azure and unknown tiers for a tier model', async () => {
     await expect(
       caller().setTierModel({ provider: 'azure' as never, tier: 'cheap', model: 'gpt-4o' })
