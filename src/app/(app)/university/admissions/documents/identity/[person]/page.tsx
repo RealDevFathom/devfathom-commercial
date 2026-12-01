@@ -23,7 +23,7 @@ export default async function Page({ params }: { params: Promise<{ person: strin
   });
   if (!info) notFound();
   return (
-    <main className="space-y-5">
+    <div className="space-y-5">
       <PageHeader
         eyebrow="Admissions"
         heading="Identity evidence"
@@ -41,6 +41,6 @@ export default async function Page({ params }: { params: Promise<{ person: strin
       <SectionCard title="Review decision">
         <ReviewForm person={person} admin={info.admin} />
       </SectionCard>
-    </main>
+    </div>
   );
 }

@@ -44,7 +44,7 @@ beforeAll(async () => {
   await pg.exec(`
     CREATE TABLE organizations(id text primary key);
     CREATE TABLE users("organizationId" text,id text,status text,PRIMARY KEY("organizationId",id));
-    CREATE TABLE university_people(organization_id text,id text,PRIMARY KEY(organization_id,id));
+    CREATE TABLE university_people(organization_id text,id text,full_name text DEFAULT 'Student',PRIMARY KEY(organization_id,id));
     CREATE TABLE university_campuses(organization_id text,id text,PRIMARY KEY(organization_id,id));
     CREATE TABLE university_programs(organization_id text,id text,campus_id text,PRIMARY KEY(organization_id,id));
     CREATE TABLE university_intakes(organization_id text,id text,program_id text,PRIMARY KEY(organization_id,id));

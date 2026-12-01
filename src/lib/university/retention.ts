@@ -169,12 +169,9 @@ async function lockSources(ctx: UniversityContext, review: string, kind: Kind) {
 }
 
 // Permanent deletion stays closed until the owner sets the retention and legal-hold rules.
-const universityPurgeEnabled = false;
+const purgeUnavailable =
+  'Permanent deletion is unavailable until the university retention and legal hold rules are approved.';
 async function purge(ctx: UniversityContext, input: Form) {
-  if (!universityPurgeEnabled)
-    throw new Error(
-      'Permanent deletion is unavailable until the university retention and legal hold rules are approved.'
-    );
   const review = id.parse(input.reviewId);
   await lock(ctx);
   const [batch] = await ctx.db.$queryRaw<
@@ -326,6 +323,7 @@ const actions: UniversityAction[] = [
   { key: 'discard', label: 'Discard review', fields: [reviewField], run: discardReview },
   {
     key: 'purge',
+    unavailableReason: purgeUnavailable,
     label: 'Permanently purge approved records',
     confirmation: 'I confirm permanent deletion of the eligible records in this approved review.',
     fields: [reviewField],
@@ -338,6 +336,16 @@ export const retentionOffice: UniversityOffice = {
     'Review integration health, institutional retention decisions, legal holds and approved cleanup batches.',
   moduleKey: 'university-core',
   roles: adminRoles,
-  actions,
+  actions: actions.map((action) => {
+    const reason = action.unavailableReason;
+    return reason
+      ? {
+          ...action,
+          run: async () => {
+            throw new Error(reason);
+          },
+        }
+      : action;
+  }),
   read,
 };

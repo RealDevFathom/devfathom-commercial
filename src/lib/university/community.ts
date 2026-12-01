@@ -188,16 +188,23 @@ function caseKind(ctx: UniversityContext): 'ADVISING' | 'GRIEVANCE' | null {
   if (ctx.roleKey === 'university-advisor') return 'ADVISING';
   return null;
 }
-async function privateCases(ctx: UniversityContext): Promise<Rows> {
+async function privateCases(ctx: UniversityContext, needle = ''): Promise<Rows> {
   const kind = caseKind(ctx);
   if (!kind) return [];
   return ctx.db
-    .$queryRaw<Rows>`SELECT c.kind AS record,c.id,c.person_id,c.message,c.status,c.resolution,c.opened_at
-    FROM university_private_cases c WHERE c.organization_id=${ctx.organizationId} AND c.kind=${kind}
+    .$queryRaw<Rows>`SELECT c.kind AS record,c.id,c.person_id,c.message,c.status,c.resolution,c.opened_at,p.full_name
+    FROM university_private_cases c JOIN university_people p ON (p.organization_id,p.id)=(c.organization_id,c.person_id)
+    WHERE (${needle}='' OR strpos(lower(concat_ws(' ',p.full_name,c.kind,c.opened_at::date)),lower(${needle}))>0) AND c.organization_id=${ctx.organizationId} AND c.kind=${kind}
     AND (c.kind='GRIEVANCE' OR EXISTS(SELECT 1 FROM university_advising_assignments a JOIN university_student_programs s
       ON s.organization_id=a.organization_id AND s.id=a.student_program_id WHERE s.organization_id=c.organization_id
       AND s.person_id=c.person_id AND s.status='ACTIVE' AND a.advisor_id=${ctx.userId} AND a.released_at IS NULL))
     ORDER BY c.opened_at DESC,c.id LIMIT 250`;
+}
+export async function searchPrivateCases(ctx: UniversityContext, query: string) {
+  return (await privateCases(ctx, query)).slice(0, 30).map((row) => ({
+    value: String(row.id),
+    label: [row.full_name, row.record, String(row.opened_at).slice(0, 24)].join(' · '),
+  }));
 }
 async function resolvePrivateCase(ctx: UniversityContext, input: Input) {
   const kind = caseKind(ctx);

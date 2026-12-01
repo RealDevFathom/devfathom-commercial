@@ -1,3 +1,4 @@
+import { plainLabel } from './presentation';
 import { emitUniversityEvent } from './events';
 import { issueStudentCharge, parsePkr } from './finance';
 import {
@@ -16,17 +17,31 @@ const financeRoles = ['university-bursar', 'university-finance-approver'];
 const purchaseRoles = [...campusRoles, 'university-research-officer', ...financeRoles];
 const allRoles = [...new Set([...campusRoles, ...registryRoles, ...purchaseRoles])];
 
+function serviceFieldLabel(key: string) {
+  const labels: Record<string, string> = {
+    personId: 'student',
+    staffUserId: 'staff member',
+    startsOn: 'start date',
+    endsOn: 'end date',
+    dueOn: 'due date',
+    neededOn: 'required date',
+  };
+  return labels[key] ?? plainLabel(key.replace(/Id$/, '')).toLowerCase();
+}
+
 function value(input: Input, key: string, limit = 160): string {
   const text = input[key]?.trim();
   if (!text || text.length > limit)
-    throw new Error(`Enter a valid ${key} (maximum ${limit} characters).`);
+    throw new Error(`Enter a valid ${serviceFieldLabel(key)} (maximum ${limit} characters).`);
   return text;
 }
 function integer(input: Input, key: string, minimum: number, maximum: number): number {
   const text = value(input, key);
   const n = Number(text);
   if (!/^\d+$/.test(text) || !Number.isSafeInteger(n) || n < minimum || n > maximum) {
-    throw new Error(`${key} must be a whole number between ${minimum} and ${maximum}.`);
+    throw new Error(
+      `${serviceFieldLabel(key)} must be a whole number between ${minimum} and ${maximum}.`
+    );
   }
   return n;
 }
@@ -38,7 +53,7 @@ function date(input: Input, key: string): string {
     Number.isNaN(parsed.getTime()) ||
     parsed.toISOString().slice(0, 10) !== text
   ) {
-    throw new Error(`Enter a valid ISO date for ${key}.`);
+    throw new Error(`Enter a valid date for ${serviceFieldLabel(key)}.`);
   }
   return text;
 }
@@ -493,7 +508,7 @@ async function servicesRegister(ctx: UniversityContext): Promise<Row[]> {
         FROM university_service_allocations a JOIN university_service_resources r ON r.organization_id=a.organization_id AND r.id=a.resource_id
         WHERE a.organization_id=${ctx.organizationId}
       UNION ALL SELECT 'Facilities case',id,location||' — '||description,CASE WHEN closed_at IS NOT NULL THEN 'RESOLVED'
-        WHEN assigned_to IS NOT NULL THEN 'ASSIGNED' ELSE 'OPEN' END,campus_id,concat_ws(' · ',priority,assigned_to,resolution) FROM university_facilities_cases WHERE organization_id=${ctx.organizationId}
+        WHEN assigned_to IS NOT NULL THEN 'ASSIGNED' ELSE 'OPEN' END,campus_id,concat_ws(' · ',priority,resolution) FROM university_facilities_cases WHERE organization_id=${ctx.organizationId}
       UNION ALL SELECT 'Library loan',id,title,CASE WHEN returned_at IS NULL THEN 'BORROWED' ELSE 'RETURNED' END,person_id,barcode
         FROM university_library_loans WHERE organization_id=${ctx.organizationId} ORDER BY kind,description,id LIMIT 300`)
     );
@@ -521,7 +536,7 @@ async function servicesRegister(ctx: UniversityContext): Promise<Row[]> {
       ...(await ctx.db.$queryRaw<
         Row[]
       >`SELECT 'Procurement' AS kind,id,reference||' — '||description AS description,status,grant_id AS related,
-      amount_paisa::text||' paisa' AS detail FROM university_procurement_requests
+      (amount_paisa::numeric/100)::numeric(15,2)::text||' PKR' AS detail FROM university_procurement_requests
       WHERE organization_id=${ctx.organizationId} ORDER BY created_at DESC,id LIMIT 100`)
     );
   }

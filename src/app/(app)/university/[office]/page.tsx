@@ -16,15 +16,12 @@ import { universityOffices } from '@/lib/university/offices';
 
 import { OperationForm } from './operation-form';
 
-function display(value: unknown): string {
-  if (value === null || value === undefined) return '—';
-  if (value instanceof Date) return value.toLocaleString('en-PK', { timeZone: 'Asia/Karachi' });
-  if (typeof value === 'object')
-    return JSON.stringify(value, (_key, item) =>
-      typeof item === 'bigint' ? item.toString() : item
-    );
-  return String(value);
-}
+import {
+  displayValue,
+  numericValue,
+  plainLabel,
+  visibleColumn,
+} from '@/lib/university/presentation';
 
 export default async function OfficePage({
   params,
@@ -97,14 +94,24 @@ export default async function OfficePage({
             <div className="grid min-w-0 gap-5">
               {[...groups].map(([title, records]) => {
                 const columns = [...new Set(records.flatMap(Object.keys))].filter(
-                  (column) => !title || column !== discriminator
+                  (column) =>
+                    visibleColumn(column) &&
+                    (!title || column !== discriminator) &&
+                    records.some((row) => displayValue(row[column]) !== '—')
+                );
+                const numbers = new Set(
+                  columns.filter((column) =>
+                    records
+                      .filter((row) => row[column] != null)
+                      .every((row) => numericValue(row[column]))
+                  )
                 );
                 return (
                   <div key={title} className="max-h-[28rem] overflow-auto">
                     <table className="w-full text-left text-sm">
                       {title && (
                         <caption className="mb-2 text-left font-semibold text-text-strong">
-                          {title}
+                          {displayValue(title)}
                         </caption>
                       )}
                       <thead>
@@ -113,9 +120,9 @@ export default async function OfficePage({
                             <th
                               key={key}
                               scope="col"
-                              className="sticky top-0 border-b bg-card px-2 py-2 font-medium"
+                              className={`sticky top-0 border-b bg-card px-2 py-2 font-mono text-xs uppercase ${numbers.has(key) ? 'text-right' : ''}`}
                             >
-                              {key.replaceAll('_', ' ')}
+                              {plainLabel(key)}
                             </th>
                           ))}
                         </tr>
@@ -126,9 +133,9 @@ export default async function OfficePage({
                             {columns.map((key) => (
                               <td
                                 key={key}
-                                className="max-w-md break-words border-b px-2 py-2 align-top"
+                                className={`max-w-md break-words border-b px-2 py-2 align-top ${numericValue(row[key]) ? 'text-right tabular-nums' : ''}`}
                               >
-                                {display(row[key])}
+                                {displayValue(row[key])}
                               </td>
                             ))}
                           </tr>
@@ -146,16 +153,22 @@ export default async function OfficePage({
         {actions.length > 0 && (
           <SectionCard title="Operations">
             <div className="grid gap-3">
-              {actions.map(({ key, label, fields, confirmation }) => (
-                <OperationForm
-                  key={key}
-                  officeKey={officeKey}
-                  actionKey={key}
-                  label={label}
-                  fields={fields}
-                  confirmation={confirmation}
-                />
-              ))}
+              {actions.map(({ key, label, fields, confirmation, unavailableReason }) =>
+                unavailableReason ? (
+                  <p key={key} className="text-sm text-text-muted">
+                    {unavailableReason}
+                  </p>
+                ) : (
+                  <OperationForm
+                    key={key}
+                    officeKey={officeKey}
+                    actionKey={key}
+                    label={label}
+                    fields={fields}
+                    confirmation={confirmation}
+                  />
+                )
+              )}
             </div>
           </SectionCard>
         )}

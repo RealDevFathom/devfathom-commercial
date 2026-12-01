@@ -26,6 +26,7 @@ export interface UniversityAction {
   strictRoles?: boolean;
   institutionWide?: boolean;
   confirmation?: string;
+  unavailableReason?: string;
   run: (ctx: UniversityContext, input: Record<string, string>) => Promise<unknown>;
 }
 

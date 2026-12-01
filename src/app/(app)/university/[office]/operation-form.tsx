@@ -5,6 +5,9 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { SelectField } from '@/components/ui/select-field';
 import type { UniversityField } from '@/lib/university/office-types';
+import { recordSource } from '@/lib/university/record-fields';
+import { fieldLabel, optionLabel } from '@/lib/university/presentation';
+import { RecordPicker } from './record-picker';
 import { performOfficeAction, type OfficeResult } from '../actions';
 
 export function OperationForm({
@@ -21,10 +24,14 @@ export function OperationForm({
   confirmation?: string;
 }) {
   const [values, setValues] = useState<Record<string, string>>({});
+  const [revision, setRevision] = useState(0);
   const [state, submit, pending] = useActionState(
     async (previous: OfficeResult, form: FormData) => {
       const result = await performOfficeAction(officeKey, actionKey, previous, form);
-      if (result.ok) setValues({});
+      if (result.ok) {
+        setValues({});
+        setRevision((v) => v + 1);
+      }
       return result;
     },
     { ok: true, message: '' }
@@ -33,7 +40,11 @@ export function OperationForm({
     event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
   ) {
     const { name, value } = event.currentTarget;
-    setValues((previous) => ({ ...previous, [name]: value }));
+    setValues((previous) => ({
+      ...previous,
+      ...(name === 'scope' ? { target: '' } : {}),
+      [name]: value,
+    }));
   }
   return (
     <details className="rounded-md border border-border-subtle bg-card p-4">
@@ -41,6 +52,14 @@ export function OperationForm({
       <form action={submit} className="mt-4 grid max-w-3xl gap-4">
         {fields.map((field) => {
           const id = `${actionKey}-${field.name}`;
+          if (
+            officeKey === 'retention' &&
+            field.name === 'target' &&
+            (!values.scope || values.scope === 'INSTITUTION')
+          )
+            return null;
+          const source = recordSource(officeKey, actionKey, field.name, values.scope);
+          const label = fieldLabel(field.label);
           const common = {
             id,
             name: field.name,
@@ -52,14 +71,28 @@ export function OperationForm({
           return (
             <div key={field.name} className="grid gap-1">
               <label htmlFor={id} className="text-sm font-medium">
-                {field.label}
+                {label}
               </label>
-              {field.options ? (
+              {source ? (
+                <RecordPicker
+                  key={source + revision}
+                  id={id}
+                  name={field.name}
+                  label={label}
+                  office={officeKey}
+                  action={actionKey}
+                  scope={values.scope}
+                  value={values[field.name] ?? ''}
+                  required={!!field.required}
+                  disabled={pending}
+                  onChange={(value) => setValues((prev) => ({ ...prev, [field.name]: value }))}
+                />
+              ) : field.options ? (
                 <SelectField {...common}>
                   <option value="">Choose an option</option>
                   {field.options.map((option) => (
                     <option key={option} value={option}>
-                      {option}
+                      {optionLabel(option)}
                     </option>
                   ))}
                 </SelectField>
@@ -116,10 +149,15 @@ export function OperationForm({
             Download {state.download.name}
           </Button>
         )}
-        {state.result && (
-          <pre className="overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-sunken p-3 text-sm">
-            {state.result}
-          </pre>
+        {!!state.result?.length && (
+          <dl className="grid gap-2 rounded-md bg-surface-sunken p-3 text-sm">
+            {state.result.map((entry, index) => (
+              <div key={index}>
+                <dt className="font-medium">{entry.label}</dt>
+                <dd className="break-words">{entry.value}</dd>
+              </div>
+            ))}
+          </dl>
         )}
       </form>
     </details>
