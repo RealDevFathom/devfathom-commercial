@@ -1,4 +1,4 @@
-import { plainLabel } from './presentation';
+import { paisaLabel, plainLabel } from './presentation';
 import { emitUniversityEvent } from './events';
 import { issueStudentCharge, parsePkr } from './finance';
 import {
@@ -533,11 +533,13 @@ async function servicesRegister(ctx: UniversityContext): Promise<Row[]> {
   }
   if (officeRoleAllowed(ctx, purchaseRoles)) {
     records.push(
-      ...(await ctx.db.$queryRaw<
-        Row[]
-      >`SELECT 'Procurement' AS kind,id,reference||' — '||description AS description,status,grant_id AS related,
-      (amount_paisa::numeric/100)::numeric(15,2)::text||' PKR' AS detail FROM university_procurement_requests
-      WHERE organization_id=${ctx.organizationId} ORDER BY created_at DESC,id LIMIT 100`)
+      ...(
+        await ctx.db.$queryRaw<
+          Row[]
+        >`SELECT 'Procurement' AS kind,id,reference||' — '||description AS description,status,grant_id AS related,
+      amount_paisa::text AS amount_paisa FROM university_procurement_requests
+      WHERE organization_id=${ctx.organizationId} ORDER BY created_at DESC,id LIMIT 100`
+      ).map(({ amount_paisa, ...row }) => ({ ...row, detail: paisaLabel(amount_paisa) }))
     );
   }
   return records;

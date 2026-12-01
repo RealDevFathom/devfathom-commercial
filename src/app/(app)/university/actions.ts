@@ -13,7 +13,7 @@ import {
 
 import { findRecordOptions } from '@/lib/university/record-options';
 import { recordSource } from '@/lib/university/record-fields';
-import { fieldLabel, displayValue, plainLabel, visibleColumn } from '@/lib/university/presentation';
+import { columnLabel, fieldLabel, fieldValue, visibleColumn } from '@/lib/university/presentation';
 import { universityOffices } from '@/lib/university/offices';
 
 export async function searchOfficeRecords(
@@ -114,7 +114,7 @@ export async function performOfficeAction(
         row && typeof row === 'object'
           ? Object.entries(row)
               .filter(([key]) => visibleColumn(key))
-              .map(([key, entry]) => ({ label: plainLabel(key), value: displayValue(entry) }))
+              .map(([key, entry]) => ({ label: columnLabel(key), value: fieldValue(key, entry) }))
               .filter((entry) => entry.value !== '—')
           : []
       );

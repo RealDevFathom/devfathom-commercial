@@ -130,19 +130,19 @@ async function assignDining(ctx: UniversityContext, input: Input) {
     person = text.parse(input.personId),
     range = dates.parse(input);
   await requireRegisteredStudent(ctx, person);
-  const [row] = await ctx.db.$queryRaw<{ id: string; fee: string }[]>`WITH plan AS (
+  const [row] = await ctx.db.$queryRaw<{ id: string; fee_paisa: string }[]>`WITH plan AS (
      SELECT id,meals,fee_paisa FROM university_dining_plans WHERE organization_id=${ctx.organizationId} AND id=${plan}), membership AS (
      INSERT INTO university_dining_memberships(organization_id,person_id,plan_id,starts_on,ends_on,remaining)
        SELECT ${ctx.organizationId},${person},id,${range.startsOn}::date,${range.endsOn}::date,meals FROM plan
        WHERE ${range.endsOn}::date >= (now() AT TIME ZONE 'Asia/Karachi')::date RETURNING id)
-     SELECT membership.id,plan.fee_paisa::text AS fee FROM membership CROSS JOIN plan`;
+     SELECT membership.id,plan.fee_paisa::text AS fee_paisa FROM membership CROSS JOIN plan`;
   if (!row) throw new Error('Choose an existing plan with a current or future end date.');
-  if (row.fee !== '0')
+  if (row.fee_paisa !== '0')
     await issueStudentCharge(ctx, {
       reference: 'DINING-' + row.id,
       personId: person,
       feeHead: 'OTHER',
-      amountPaisa: Number(row.fee),
+      amountPaisa: Number(row.fee_paisa),
       commencementDate: range.startsOn,
       dueDate: range.startsOn,
     });

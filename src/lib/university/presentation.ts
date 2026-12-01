@@ -1,3 +1,5 @@
+import { moneyLabel } from '@/lib/finance/currency';
+
 const acronyms: Record<string, string> = {
   pkr: 'PKR',
   hec: 'HEC',
@@ -17,6 +19,32 @@ export function plainLabel(key: string) {
     .map((w) => acronyms[w] ?? w)
     .join(' ');
   return words.charAt(0).toUpperCase() + words.slice(1);
+}
+// Money is stored in paisa (or "minor" units) and staff enter it in rupees, so screens
+// show it in PKR too. A bare `pkr` column already holds rupees.
+const paisaKey = /(?:^|_)(?:paisa|minor)$|[a-z](?:Paisa|Minor)$/;
+const rupeeKey = /(?:^|_)(?:pkr|PKR)$|[a-z]Pkr$/;
+function moneyKey(key: string) {
+  return paisaKey.test(key) ? 100 : rupeeKey.test(key) ? 1 : 0;
+}
+function moneyBase(key: string) {
+  return key.replace(/_?(?:paisa|minor|pkr)$/i, '');
+}
+/** Formats a stored paisa amount as PKR with the shared money formatter. */
+export function paisaLabel(paisa: unknown): string {
+  return numericValue(paisa) ? moneyLabel(Number(paisa) / 100, 'PKR') : displayValue(paisa);
+}
+/** Column or result label; money keys lose their storage unit ("fee_paisa" -> "Fee"). */
+export function columnLabel(key: string) {
+  if (!moneyKey(key)) return plainLabel(key);
+  const base = moneyBase(key);
+  return base ? plainLabel(base) : 'Amount';
+}
+/** Cell or result value; money keys are shown in PKR whatever unit they are stored in. */
+export function fieldValue(key: string, value: unknown): string {
+  const divisor = moneyKey(key);
+  if (!divisor || !numericValue(value)) return displayValue(value);
+  return moneyLabel(Number(value) / divisor, 'PKR');
 }
 export function fieldLabel(label: string) {
   return label
@@ -57,7 +85,7 @@ export function displayValue(value: unknown): string {
     return (
       Object.entries(value)
         .filter(([k]) => visibleColumn(k))
-        .map(([k, v]) => plainLabel(k) + ' ' + displayValue(v))
+        .map(([k, v]) => columnLabel(k) + ' ' + fieldValue(k, v))
         .join(' · ') || '—'
     );
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';

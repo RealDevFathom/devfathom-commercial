@@ -17,9 +17,10 @@ import { universityOffices } from '@/lib/university/offices';
 import { OperationForm } from './operation-form';
 
 import {
+  columnLabel,
   displayValue,
+  fieldValue,
   numericValue,
-  plainLabel,
   visibleColumn,
 } from '@/lib/university/presentation';
 
@@ -97,7 +98,7 @@ export default async function OfficePage({
                   (column) =>
                     visibleColumn(column) &&
                     (!title || column !== discriminator) &&
-                    records.some((row) => displayValue(row[column]) !== '—')
+                    records.some((row) => fieldValue(column, row[column]) !== '—')
                 );
                 const numbers = new Set(
                   columns.filter((column) =>
@@ -122,7 +123,7 @@ export default async function OfficePage({
                               scope="col"
                               className={`sticky top-0 border-b bg-card px-2 py-2 font-mono text-xs uppercase ${numbers.has(key) ? 'text-right' : ''}`}
                             >
-                              {plainLabel(key)}
+                              {columnLabel(key)}
                             </th>
                           ))}
                         </tr>
@@ -135,7 +136,7 @@ export default async function OfficePage({
                                 key={key}
                                 className={`max-w-md break-words border-b px-2 py-2 align-top ${numericValue(row[key]) ? 'text-right tabular-nums' : ''}`}
                               >
-                                {displayValue(row[key])}
+                                {fieldValue(key, row[key])}
                               </td>
                             ))}
                           </tr>
