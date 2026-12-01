@@ -9,7 +9,6 @@ import {
   MenuImportError,
   getMenuImportAvailability,
   commitMenuImport,
-  createMenuImport,
   discardMenuImport,
   getMenuImport,
   listMenuImports,
@@ -66,19 +65,6 @@ function mapMenuImportError(err: unknown): never {
   throw err;
 }
 
-/**
- * Base64 is the transport for the upload because tRPC carries JSON. The cap is
- * applied to the DECODED length as well, inside `validateMenuUpload` — this
- * bound only stops an oversized payload before it is decoded.
- */
-const BASE64_UPLOAD = z
-  .string()
-  .min(1)
-  .max(Math.ceil((MAX_UPLOAD_BYTES * 4) / 3) + 1_024, {
-    message: 'The upload exceeds the maximum file size.',
-  })
-  .regex(/^[A-Za-z0-9+/]+={0,2}$/, { message: 'The upload must be base64-encoded.' });
-
 const REVIEW_DECISION = z.enum(['ACCEPTED', 'REJECTED', 'MERGED']);
 
 export const restaurantMenuImportRouter = router({
@@ -119,54 +105,6 @@ export const restaurantMenuImportRouter = router({
     .query(async ({ ctx, input }) => {
       try {
         return await summarizeMenuImport(ctx.db, input.importId);
-      } catch (err) {
-        mapMenuImportError(err);
-      }
-    }),
-
-  /**
-   * Accept an upload and queue its extraction. Returns as soon as the file is
-   * stored: extraction is a background job, so a slow provider never holds the
-   * request open or times out a restaurant's browser.
-   */
-  upload: importProcedure
-    .input(
-      z
-        .object({
-          fileName: z.string().min(1).max(255),
-          /** Base64 of the file. The bytes decide the type, not this field. */
-          content: BASE64_UPLOAD,
-          declaredMimeType: z.string().max(255).nullable().optional(),
-          idempotencyKey: z.string().min(1).max(200).optional(),
-        })
-        .strict()
-    )
-    .mutation(async ({ ctx, input }) => {
-      const organizationId = ctx.session.user.organizationId;
-      if (!organizationId) {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'No organization is in scope.' });
-      }
-      try {
-        const organization = await ctx.db.organization.findUnique({
-          where: { id: organizationId },
-          select: { currency: true },
-        });
-        const result = await createMenuImport(ctx.db, organizationId, {
-          fileName: input.fileName,
-          content: Buffer.from(input.content, 'base64'),
-          declaredMimeType: input.declaredMimeType ?? null,
-          createdById: ctx.session.user.id,
-          defaultCurrency: organization?.currency ?? null,
-          idempotencyKey: input.idempotencyKey,
-        });
-        annotateAudit(ctx, {
-          targetType: 'RestaurantMenuImport',
-          targetId: result.importId,
-          description: result.deduplicated
-            ? 'Resumed an existing menu import for an identical upload'
-            : `Uploaded a menu for import (${result.pageCount} page(s))`,
-        });
-        return result;
       } catch (err) {
         mapMenuImportError(err);
       }

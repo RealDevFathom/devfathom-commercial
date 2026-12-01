@@ -305,7 +305,7 @@ export const SUPPORT_MAY: Readonly<Record<string, string>> = {
     'addStockCountLine addStockTransferLine completeStockTransfer createLowStockRule createStockCount createStockItem createStockLocation createStockTransfer deleteLowStockRule postSaleReversal postStockCount postWastage setStockLocationActive submitStockCount updateLowStockRule',
   restaurantJobs: 'requeueDeadJob',
   restaurantLoyalty: 'adjust configure enrollAccount redeem',
-  restaurantMenuImport: 'commit discard reviewLine upload',
+  restaurantMenuImport: 'commit discard reviewLine',
   restaurantMenus:
     'activatePriceListVersion addAvailabilityWindow addPriceEntry clearItemOverride createItem createMenu createPriceList createPriceListVersion createPublication createSection deleteItem deleteMenu deleteSection publishPublication removeAvailabilityException removeAvailabilityWindow removePriceEntry retirePublication setAvailabilityException setItemOverride setPublicationChannels supersedePriceListVersion updateItem updateMenu updatePriceEntry updateSection',
   restaurantNotifications: 'markAllRead markRead retryWebhook testWebhook updateMatrix',
