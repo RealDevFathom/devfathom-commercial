@@ -165,6 +165,24 @@ describe('exact source cells', () => {
     expect(readMoneyMinor(raw)).toBe(expected);
   });
 
+  // Pakistani exports group by lakh: 1,25,000 is one lakh twenty-five thousand.
+  it.each([
+    ['1,25,000', BigInt(12500000)],
+    ['12,34,567.50', BigInt(123456750)],
+    ['1,23,45,678', BigInt(1234567800)],
+    ['-1,25,000', BigInt(-12500000)],
+    ['Rs 12,34,567', BigInt(123456700)],
+  ] as const)('reads lakh-grouped money %j', (raw, expected) => {
+    expect(readMoneyMinor(raw)).toBe(expected);
+  });
+
+  it.each(['123,45,678', '1,23,456,789', '1,2,34,567', '1,25,00', '12,34,56'])(
+    'refuses money %j that mixes or breaks lakh grouping',
+    (raw) => {
+      expect(readMoneyMinor(raw)).toBeNull();
+    }
+  );
+
   // The quantity parser has the same independent grouping issue.
   it.each(['1,2', '12,50', '1,2345', ',100', '100,'])('refuses quantity grouping %j', (raw) => {
     expect(readQuantity(raw)).toBeNull();
@@ -173,6 +191,7 @@ describe('exact source cells', () => {
   it.each([
     ['1,250', BigInt(1250)],
     ['12,345', BigInt(12345)],
+    ['1,25,000', BigInt(125000)],
   ] as const)('reads correctly grouped quantity %j', (raw, expected) => {
     expect(readQuantity(raw)).toBe(expected);
   });

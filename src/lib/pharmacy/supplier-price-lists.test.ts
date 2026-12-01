@@ -99,9 +99,13 @@ describe('DEV-681 price-list reading', () => {
   it('reads thousands-grouped prices exactly', () => {
     const rows = readPriceListRows({
       headers: ['Product', 'TP', 'MRP'],
-      rows: [['Fixture tablet', '1,250', '1,250.50']],
+      rows: [
+        ['Fixture tablet', '1,250', '1,250.50'],
+        ['Fixture injection', '1,25,000', '12,34,567.50'],
+      ],
     });
     expect(rows[0]).toMatchObject({ listTradePriceMinor: 125000, listMrpMinor: 125050 });
+    expect(rows[1]).toMatchObject({ listTradePriceMinor: 12500000, listMrpMinor: 123456750 });
   });
 });
 
