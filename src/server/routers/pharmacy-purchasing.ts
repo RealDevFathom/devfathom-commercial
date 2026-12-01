@@ -1584,6 +1584,14 @@ const purchasingRouter = router({
                   printedExpiry: z.date().optional(),
                   expiryPrecision: z.enum(['DAY', 'MONTH']),
                   printedMrpMinor: z.number().int().positive().optional(),
+                  confirmedPackMrp: z
+                    .object({
+                      scannedMinor: z.number().int().positive(),
+                      currentMinor: z.number().int().nonnegative().nullable(),
+                      confirmedMinor: z.number().int().positive(),
+                    })
+                    .strict()
+                    .optional(),
                   canonicalUnitsPerPack: z.number().int().positive(),
                   receivedPacks: z.number().int().nonnegative(),
                   bonusPacks: z.number().int().nonnegative().default(0),
@@ -2019,6 +2027,36 @@ const purchasingRouter = router({
                 outcome: supplierGate,
               }
             );
+          }
+          for (const [index, line] of input.lines.entries()) {
+            const evidence = line.confirmedPackMrp;
+            const saved = receipt.lines[index];
+            if (
+              !line.purchaseOrderLineId ||
+              !evidence ||
+              saved?.printedMrpMinor !== evidence.confirmedMinor
+            )
+              continue;
+            const choice =
+              evidence.confirmedMinor === evidence.scannedMinor
+                ? 'SCANNED'
+                : evidence.confirmedMinor === evidence.currentMinor
+                  ? 'CURRENT'
+                  : 'MANUAL';
+            await db.auditLog.create({
+              data: {
+                organizationId: scope.organizationId,
+                actorId: scope.actorId,
+                actorType: 'USER',
+                source: 'TRPC',
+                category: 'pharmacy.receiving',
+                operation: 'OTHER',
+                action: 'pack_label.mrp_confirmed',
+                targetType: 'PharmacyGoodsReceiptLine',
+                targetId: saved.id,
+                metadata: { ...evidence, choice, branchId: scope.branchId, receiptId: receipt.id },
+              },
+            });
           }
           return receipt;
         });

@@ -351,6 +351,7 @@ describeIfDatabase('DEV-752 pack-photo receiving against PostgreSQL', () => {
       ...lot(f, proposal.batch.value, 10, proposal.expiry.candidate.date),
       expiryPrecision: proposal.expiry.candidate.precision,
       printedMrpMinor: proposal.price.amountMinor,
+      confirmedPackMrp: { scannedMinor: 45_000, currentMinor: null, confirmedMinor: 45_000 },
     };
     const drafted = await withTenantDb(ORG_A, (db) =>
       purchasingCaller(db, ORG_A).createGoodsReceipt(receipt(f, 'one-scan', [confirmed]))
@@ -373,6 +374,21 @@ describeIfDatabase('DEV-752 pack-photo receiving against PostgreSQL', () => {
         },
       })
     );
+    const evidence = await withTenantDb(ORG_A, (db) =>
+      db.auditLog.findFirst({
+        where: { action: 'pack_label.mrp_confirmed', targetId: drafted.lines[0]!.id },
+        select: { actorId: true, metadata: true },
+      })
+    );
+    expect(evidence).toMatchObject({
+      actorId: receiverFor(ORG_A),
+      metadata: {
+        choice: 'SCANNED',
+        scannedMinor: 45_000,
+        currentMinor: null,
+        confirmedMinor: 45_000,
+      },
+    });
     expect(posted).toEqual([
       {
         receivedPacks: 10,

@@ -172,6 +172,7 @@ export function PackPhotoReader(props: PackPhotoReaderProps) {
   const [draft, setDraft] = useState<Draft>(() => EMPTY_DRAFT(props.defaultLocationId ?? ''));
   const [shelfTouched, setShelfTouched] = useState(false);
   const [errors, setErrors] = useState<Partial<Record<PackPhotoLotField, string>>>({});
+  const [confirmedMrp, setConfirmedMrp] = useState<number[] | null>(null);
   const [applied, setApplied] = useState<string | null>(null);
   const [notes, setNotes] = useState<string[]>([]);
 
@@ -330,6 +331,14 @@ export function PackPhotoReader(props: PackPhotoReaderProps) {
       setFailure('This line could not be filled. Enter the values in the fields below.');
       return;
     }
+    const scanned = proposal?.price;
+    setConfirmedMrp(
+      scanned?.kind === 'read' &&
+        scanned.confidence >= PACK_LABEL_LOW_CONFIDENCE &&
+        check.lot.printedMrpMinor !== null
+        ? [scanned.amountMinor, proposal?.currentMrpMinor ?? 0, check.lot.printedMrpMinor]
+        : null
+    );
     setNotes(check.notes);
     setApplied(
       `${props.lotLabel}: batch ${check.lot.batchNumber}, expiry ${check.lot.printedExpiry}${
@@ -380,6 +389,13 @@ export function PackPhotoReader(props: PackPhotoReaderProps) {
 
   return (
     <div ref={root} className="mt-3 space-y-2">
+      {confirmedMrp && (
+        <input
+          type="hidden"
+          name={`confirmedPackMrp:${props.fieldKey}`}
+          value={confirmedMrp.join(',')}
+        />
+      )}
       {open
         ? createPortal(
             <form
