@@ -389,7 +389,7 @@ export async function postOpeningSession(
     const sealedPacks = Math.floor(countedUnits / unitsPerPack);
     const looseUnits = countedUnits - sealedPacks * unitsPerPack;
 
-    const ingest = await recallForIncomingBatch(db, scope.organizationId, batch);
+    const ingest = await recallForIncomingBatch(db, scope, batch);
     const lot = await db.pharmacyInventoryLot.create({
       data: {
         organizationId: scope.organizationId,

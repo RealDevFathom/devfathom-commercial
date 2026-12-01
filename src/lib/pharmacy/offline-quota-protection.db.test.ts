@@ -472,6 +472,83 @@ describeIfDatabase('DEV-957 phase 2: safety actions always win over units set as
     await expectReleased(made, 'QUARANTINE');
   });
 
+  it('a receipt that recalls the batch under an open all-batches recall releases the quota, audited', async () => {
+    // DEV-1070: the batch was on sale with a counter quota before this change. An old
+    // one-batch notice root (another batch of the medicine) is open, so the next receipt of
+    // this batch recalls it, and the counter may no longer sell it offline.
+    const made = await fixture('incoming-recall');
+    const [drap, ledger] = await Promise.all([
+      import('@/lib/pharmacy/drap-monitoring'),
+      import('@/lib/pharmacy/stock-ledger'),
+    ]);
+    await inOrg(async (db) => {
+      const scope = scopeOf(made);
+      const lot = await db.pharmacyInventoryLot.findUniqueOrThrow({
+        where: { id: made.lotId },
+        include: { batch: true },
+      });
+      const registration = tag('registration');
+      await db.medicine.update({
+        where: { id: lot.batch.medicineId },
+        data: { drapRegistrationNumber: registration },
+      });
+      const first = await db.pharmacyManufacturingBatch.create({
+        data: {
+          organizationId: ORG,
+          medicineId: lot.batch.medicineId,
+          batchNumber: `A-${tag('first')}`,
+          expiresAt: LATER,
+          expiryPrecision: 'DAY',
+        },
+      });
+      const draft = await drap.ingestDrapNotice(db, scope, 'MANUAL', {
+        kind: 'RECALL',
+        sourceReference: tag('notice'),
+        drapRegistrationNumber: registration,
+        reason: 'Synthetic quality investigation',
+      });
+      const root = await deps.operations.createRecall(db, scope, {
+        batchId: first.id,
+        reference: draft.sourceReference,
+        reason: 'Synthetic quality investigation',
+      });
+      await db.pharmacyDrapIngest.update({
+        where: { id: draft.id },
+        data: {
+          recallNoticeId: root.id,
+          reviewStatus: 'CONFIRMED',
+          reviewedById: ACTOR,
+          reviewedAt: new Date(),
+        },
+      });
+    });
+    expect(await counterView(made)).toMatchObject({ replayQuota: { id: made.quotaId } });
+
+    await inOrg(async (db) => {
+      const lot = await db.pharmacyInventoryLot.findUniqueOrThrow({ where: { id: made.lotId } });
+      await ledger.receiveLot(db, scopeOf(made), {
+        manufacturingBatchId: made.batchId,
+        packLevelId: lot.packLevelId,
+        stockLocationId: made.locationId,
+        unitsPerPack: 1,
+        supplierName: 'Supplier',
+        supplierInvoiceRef: `INV-${tag('second-receipt')}`,
+        unitCostMinor: 10,
+        printedMrpMinor: 100,
+        receivedExpiresAt: LATER,
+        receivedExpiryPrecision: 'DAY',
+        quantityUnits: 5,
+        idempotencyKey: `receipt-${tag('second-receipt')}`,
+        receivedAt: new Date(),
+      });
+    });
+    const batch = await inOrg((db) =>
+      db.pharmacyManufacturingBatch.findUniqueOrThrow({ where: { id: made.batchId } })
+    );
+    expect(batch.state).toBe('RECALLED');
+    await expectReleased(made, 'RECALL');
+  });
+
   it('quarantining 5 units (into the counter’s 10) goes through and releases the quota, audited', async () => {
     const made = await fixture('part-quarantine');
     await inOrg((db) =>

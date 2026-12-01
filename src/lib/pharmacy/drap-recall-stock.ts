@@ -1,6 +1,7 @@
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import type { PharmacyStockMovement } from '@/generated/prisma/client';
+import { releaseCounterQuotasForSafety } from './counter-stock-holds';
 import { isAllBatches } from './drap-recall-lock';
 import type { LedgerScope } from './stock-ledger';
 
@@ -78,12 +79,16 @@ export async function medicineHasOpenAllBatchesRecall(
  * recall confirmed when the medicine had one batch) covers the same later batches: only the
  * root's own batch is left to the notice. Reactivating such a batch needs the safety
  * permission once the notice is closed (`setManufacturingBatchState`).
+ *
+ * A batch already on sale (received before this rule) may have stock on other shelves with
+ * offline counter quotas. Recalling it here revokes them, as an explicit recall does.
  */
 export async function recallForIncomingBatch(
   db: ScopedDb,
-  organizationId: string,
+  scope: { organizationId: string; actorId: string | null },
   batch: { id: string; medicineId: string; state: string }
 ) {
+  const { organizationId } = scope;
   const ingest = await openReceiptRecall(db, organizationId, batch.medicineId);
   const recall = ingest?.recallNotice;
   // A medicine-wide notice names no batch; a one-batch root names only its own.
@@ -92,6 +97,8 @@ export async function recallForIncomingBatch(
       where: { organizationId, id: batch.id },
       data: { state: 'RECALLED', stateReason: recall.reason, stateChangedAt: new Date() },
     });
+    // DEV-957: no counter may keep selling a recalled batch offline; its quotas go now.
+    await releaseCounterQuotasForSafety(db, scope, { batchIds: [batch.id] }, 'RECALL');
   }
   return ingest;
 }
