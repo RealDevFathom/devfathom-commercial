@@ -5,6 +5,7 @@ import {
   type Transaction,
 } from '../../../tests/helpers/university-database';
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
+import type { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { deleteExpiredPortalCredentials } from './credential-cleanup';
 import { retentionOffice } from './retention';
@@ -17,8 +18,13 @@ function scoped(tx: Transaction): ScopedDb {
   return {
     $queryRaw: async (parts: TemplateStringsArray, ...values: unknown[]) =>
       (await tx.query(sql(parts), values)).rows,
-    $executeRaw: async (parts: TemplateStringsArray, ...values: unknown[]) =>
-      (await tx.query(sql(parts), values)).affectedRows,
+    $executeRaw: async (parts: TemplateStringsArray | Prisma.Sql, ...values: unknown[]) => {
+      const result =
+        'text' in parts
+          ? await tx.query(parts.text, parts.values)
+          : await tx.query(sql(parts), values);
+      return result.affectedRows;
+    },
   } as unknown as ScopedDb;
 }
 async function tenant<T>(run: (tx: Transaction) => Promise<T>, org = 'university') {
@@ -193,17 +199,24 @@ describe('Institution-approved retention on disposable PostgreSQL', () => {
         ),
       'other'
     );
+    const hold = await act('hold', { scope: 'INSTITUTION', authority: 'Preserve active evidence' });
+    expect(await tenant((tx) => deleteExpiredPortalCredentials(scoped(tx), 'university'))).toEqual({
+      codes: 0,
+      sessions: 0,
+    });
+    await act('release-hold', { holdId: String(hold.id), reference: 'Existing release record' });
     expect(await tenant((tx) => deleteExpiredPortalCredentials(scoped(tx), 'university'))).toEqual({
       codes: 100,
       sessions: 1,
     });
     expect(await tenant((tx) => deleteExpiredPortalCredentials(scoped(tx), 'university'))).toEqual({
-      codes: 3,
+      codes: 2,
       sessions: 0,
     });
     expect(
-      (await tenant((tx) => tx.query('SELECT id FROM university_portal_challenges'))).rows
-    ).toEqual([{ id: 'recent-otp' }]);
+      (await tenant((tx) => tx.query('SELECT id FROM university_portal_challenges ORDER BY id')))
+        .rows
+    ).toEqual([{ id: 'old-otp' }, { id: 'recent-otp' }]);
     expect(
       (await tenant((tx) => tx.query('SELECT id FROM university_portal_challenges'), 'other')).rows
     ).toEqual([{ id: 'elsewhere' }]);
