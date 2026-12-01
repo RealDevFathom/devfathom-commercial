@@ -2278,9 +2278,29 @@ describeDatabase('pharmacy cash shifts on migrated PostgreSQL', { timeout: 60_00
       await expect(f.approve(s.cashier2, b, f.previous, f.profileId)).resolves.toMatchObject({
         approvedByUserId: s.manager,
       });
+      const cashierKey = rateLimitStorageKey(
+        JSON.stringify(['pharmacy-approval-requester', s.owner.organizationId, s.cashier2])
+      );
+      // Give the second cashier one remaining slot. The full-till refusal must
+      // return exactly that slot without erasing their four earlier failures.
+      expect(
+        await tenant(
+          s.owner,
+          (db) => db.$executeRaw`UPDATE rate_limit_buckets SET count = 4 WHERE key = ${cashierKey}`
+        )
+      ).toBe(1);
       await expect(f.approve(s.cashier2, b, f.current)).rejects.toBeInstanceOf(
         CounterApprovalDenied
       );
+      expect(
+        await tenant(
+          s.owner,
+          (db) =>
+            db.$queryRaw<
+              Array<{ count: number }>
+            >`SELECT count FROM rate_limit_buckets WHERE key = ${cashierKey}`
+        )
+      ).toEqual([{ count: 4 }]);
       // PostgreSQL owns the limiter clock. Expire only this till's window.
       const key = rateLimitStorageKey(
         JSON.stringify(['pharmacy-approval-counter', s.owner.organizationId, till.id])

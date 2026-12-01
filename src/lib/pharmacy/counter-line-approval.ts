@@ -14,12 +14,7 @@ import {
   registerFailedAttempt,
   verifyOperatorCredential,
 } from '@/lib/restaurant/operator-credentials';
-import {
-  rateLimit,
-  refundRateLimit,
-  reserveRateLimit,
-  type RateLimitResult,
-} from '@/lib/rate-limit';
+import { refundRateLimit, reserveRateLimit, type RateLimitResult } from '@/lib/rate-limit';
 import { counterBranchAssignmentDenial } from './counter-capability';
 import { CounterApprovalChoice } from './counter-approval-choice';
 import { timingSafeEqual } from 'node:crypto';
@@ -267,7 +262,7 @@ export async function authorizeCounterApproval(
     scope.organizationId,
     scope.actorId,
   ]);
-  const attempt = await rateLimit(requesterKey, MAX_FAILED_ATTEMPTS, LOCKOUT_DURATION_MS);
+  const attempt = await reserveRateLimit(requesterKey, MAX_FAILED_ATTEMPTS, LOCKOUT_DURATION_MS);
   if (!attempt.ok || !attempt.windowStartedAt) throw await approvalDenied(db, scope, kind);
   const deviceId = 'counter' in input ? await verifiedCounterId(db, scope, input.counter) : null;
   // Named approvals also work when a browser sends a stale terminal session. Only
@@ -278,9 +273,12 @@ export async function authorizeCounterApproval(
   ];
   if (deviceId && !input.staffProfileId) {
     const key = JSON.stringify(['pharmacy-approval-counter', scope.organizationId, deviceId]);
-    const reservation = await rateLimit(key, MAX_FAILED_ATTEMPTS, LOCKOUT_DURATION_MS);
-    if (!reservation.ok || !reservation.windowStartedAt)
+    const reservation = await reserveRateLimit(key, MAX_FAILED_ATTEMPTS, LOCKOUT_DURATION_MS);
+    if (!reservation.ok || !reservation.windowStartedAt) {
+      // A full till refused the comparison. Preserve the cashier's earlier failures.
+      await refundRateLimit(requesterKey, LOCKOUT_DURATION_MS, attempt);
       throw await approvalDenied(db, scope, kind);
+    }
     reservations.push({ key, attempt: reservation });
     const branchKey = JSON.stringify([
       'pharmacy-approval-branch',
