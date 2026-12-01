@@ -1,6 +1,7 @@
 // @vitest-environment node
 /**
- * P26: prepaid cash through a drawer on real PostgreSQL (R3.3, R3.4, R3.5, R3.6).
+ * P26: prepaid cash through a drawer and the customer PIN reset on real PostgreSQL
+ * (R3.3, R3.4, R3.5, R3.6, R3.9).
  *
  * Needs a fully migrated, disposable loopback database:
  * - TEST_DATABASE_URL: a LOGIN NOSUPERUSER NOBYPASSRLS runtime role (every service call runs here);
@@ -15,8 +16,10 @@ import { PrismaClient } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
   PREPAID_CURRENCY_REFUSED,
+  PREPAID_PIN_STALE,
   PREPAID_SETTINGS_STALE,
   publishPrepaidSettings,
+  setPrepaidPin,
 } from './prepaid-tiers';
 import { PREPAID_REFUND_EXCEEDS_DRAWER, recordPrepaidCash } from './prepaid-cash';
 
@@ -231,5 +234,42 @@ suite('P26 prepaid cash through a drawer on PostgreSQL', () => {
     await expect(record(t.smallDrawerId, 'REFUND', 1)).rejects.toThrow(
       PREPAID_REFUND_EXCEEDS_DRAWER
     );
+  });
+
+  it('refuses a delayed older PIN reset: the newer PIN and its lockout counters stay (R3.9)', async () => {
+    const pinState = () =>
+      owner
+        .query(
+          `SELECT "spendPinHash", "pinFailedAttempts", "pinVersion" FROM pharmacy_prepaid_accounts
+           WHERE "organizationId" = $1 AND "customerId" = $2`,
+          [t.organizationId, t.customerId]
+        )
+        .then((result) => result.rows[0]);
+    const reset = (pin: string, expectedPinVersion: number) =>
+      tenant((tx) =>
+        setPrepaidPin(tx, scope, { customerId: t.customerId, pin, expectedPinVersion })
+      );
+    const opened = (await pinState()).pinVersion as number;
+    // Two reset forms are opened on the same PIN. The newer one arrives first.
+    await reset('5555', opened);
+    const newer = await pinState();
+    expect(newer.pinVersion).toBe(opened + 1);
+    // The customer then mistypes their new PIN three times.
+    await owner.query(
+      `UPDATE pharmacy_prepaid_accounts SET "pinFailedAttempts" = 3
+       WHERE "organizationId" = $1 AND "customerId" = $2`,
+      [t.organizationId, t.customerId]
+    );
+    const audits = () =>
+      tenant((tx) =>
+        tx.auditLog.count({
+          where: { organizationId: t.organizationId, action: 'pharmacy.prepaid.pinSet' },
+        })
+      );
+    const auditsBefore = await audits();
+    // The delayed older reset arrives: refused, nothing changes and nothing is audited as set.
+    await expect(reset('6666', opened)).rejects.toThrow(PREPAID_PIN_STALE);
+    expect(await pinState()).toEqual({ ...newer, pinFailedAttempts: 3 });
+    expect(await audits()).toBe(auditsBefore);
   });
 });

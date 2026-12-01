@@ -100,7 +100,11 @@ export default async function PrepaidPage({
       </SectionCard>
       <SectionCard title="Customer prepaid PIN" titleLevel={2}>
         <PrepaidPinForm
-          customers={data.customers.map((c) => ({ id: c.id, displayName: c.displayName }))}
+          customers={data.customers.map((c) => ({
+            id: c.id,
+            displayName: c.displayName,
+            pinVersion: c.prepaidAccount?.pinVersion ?? 0,
+          }))}
           customerId={customerId}
         />
       </SectionCard>

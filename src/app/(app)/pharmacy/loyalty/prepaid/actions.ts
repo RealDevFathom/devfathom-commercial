@@ -17,6 +17,8 @@ export type PrepaidFormState = {
   };
   /** R3.6: the settings version this save created; the form's next save is checked against it. */
   version?: number;
+  /** R3.9: the customer PIN version this reset created. */
+  pin?: { customerId: string; version: number };
 };
 export async function savePrepaid(
   _state: PrepaidFormState,
@@ -115,11 +117,19 @@ export async function setCustomerPrepaidPin(
 ): Promise<PrepaidFormState> {
   try {
     const caller = pharmacyPrepaidRouter.createCaller(await createTRPCContext());
-    await caller.setPin({
-      customerId: String(form.get('customerId')),
+    // R3.9: the PIN version the form was opened on. A missing value is refused, not read as 0.
+    const expectedPinVersion = String(form.get('expectedPinVersion') ?? '');
+    const customerId = String(form.get('customerId'));
+    const reset = await caller.setPin({
+      customerId,
       customerPin: String(form.get('customerPin') ?? ''),
+      expectedPinVersion: /^\d{1,9}$/.test(expectedPinVersion) ? Number(expectedPinVersion) : -1,
     });
-    return { status: 'saved', message: 'The customer’s new prepaid PIN is set.' };
+    return {
+      status: 'saved',
+      message: 'The customer’s new prepaid PIN is set.',
+      pin: { customerId, version: reset.pinVersion },
+    };
   } catch (error) {
     unstable_rethrow(error);
     return {
@@ -127,7 +137,9 @@ export async function setCustomerPrepaidPin(
       message:
         error instanceof TRPCError && error.code === 'FORBIDDEN'
           ? 'Only the owner can set a customer’s prepaid PIN.'
-          : 'PIN not set. Ask the customer to enter 4 to 8 digits.',
+          : error instanceof TRPCError && error.code === 'CONFLICT'
+            ? error.message
+            : 'PIN not set. Ask the customer to enter 4 to 8 digits.',
     };
   }
 }

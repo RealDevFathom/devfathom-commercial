@@ -8,7 +8,7 @@ vi.mock('./actions', () => ({
   setCustomerPrepaidPin: actions.pin,
 }));
 
-import { PREPAID_DRAFT_KEY, PrepaidPaymentForm, TierSettingsForm } from './forms';
+import { PREPAID_DRAFT_KEY, PrepaidPaymentForm, PrepaidPinForm, TierSettingsForm } from './forms';
 
 const props = {
   drawers: [{ branchId: 'branch-a', deviceId: 'counter-a', label: 'Counter A' }],
@@ -96,5 +96,41 @@ describe('R3.6 tier settings version', () => {
     expect(
       (document.querySelector('input[name="expectedVersion"]') as HTMLInputElement).value
     ).toBe('7');
+  });
+});
+
+describe('R3.9 customer PIN reset version', () => {
+  const expected = () =>
+    (document.querySelector('input[name="expectedPinVersion"]') as HTMLInputElement).value;
+  const customers = (a: number, b: number) => [
+    { id: 'customer-a', displayName: 'Synthetic A', pinVersion: a },
+    { id: 'customer-b', displayName: 'Synthetic B', pinVersion: b },
+  ];
+
+  it('sends the selected customer’s PIN version as the form was opened', () => {
+    const view = render(<PrepaidPinForm customers={customers(2, 5)} />);
+    expect(expected()).toBe('2');
+    fireEvent.change(document.querySelector('select[name="customerId"]')!, {
+      target: { value: 'customer-b' },
+    });
+    expect(expected()).toBe('5');
+    // A refresh bringing another reset's newer version does not move this form's draft.
+    view.rerender(<PrepaidPinForm customers={customers(2, 6)} />);
+    expect(expected()).toBe('5');
+  });
+
+  it('moves to the version its own reset created', async () => {
+    actions.pin.mockResolvedValue({
+      status: 'saved',
+      message: 'The customer’s new prepaid PIN is set.',
+      pin: { customerId: 'customer-a', version: 3 },
+    });
+    render(<PrepaidPinForm customers={customers(2, 5)} />);
+    fireEvent.change(screen.getByLabelText('New prepaid PIN (customer types it)'), {
+      target: { value: '7310' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Set prepaid PIN' }));
+    await screen.findByText('The customer’s new prepaid PIN is set.');
+    expect(expected()).toBe('3');
   });
 });

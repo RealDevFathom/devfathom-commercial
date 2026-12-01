@@ -368,14 +368,21 @@ async function lockedPinAccount(db: ScopedDb, organizationId: string, customerId
   return rows[0] ?? null;
 }
 
+export const PREPAID_PIN_STALE =
+  'The PIN was not changed. It was reset again after this form was opened. Reload the page and reset it again if needed.';
 /**
  * Sets or replaces the customer's own spend PIN. Only the bcrypt hash is stored; the PIN
  * itself is never written, logged or audited.
+ *
+ * R3.9: every set bumps `pinVersion`. An owner reset names the version its form was opened on
+ * (`expectedPinVersion`); under the customer lock a reset over a newer PIN is refused, so a
+ * delayed older reset can neither replace the newer PIN nor clear the strikes it has since
+ * collected. The first-payment PIN, set inside the payment, passes no version.
  */
 export async function setPrepaidPin(
   db: ScopedDb,
   scope: { organizationId: string; actorId: string },
-  input: { customerId: string; pin: string }
+  input: { customerId: string; pin: string; expectedPinVersion?: number }
 ) {
   prepaidPin.parse(input.pin);
   await lockPrepaidCustomer(db, scope.organizationId, input.customerId);
@@ -390,16 +397,24 @@ export async function setPrepaidPin(
     },
     create: { organizationId: scope.organizationId, customerId: customer.id },
     update: {},
-    select: { id: true },
+    select: { id: true, pinVersion: true },
   });
-  await db.pharmacyPrepaidAccount.update({
-    where: { id: account.id },
+  if (input.expectedPinVersion !== undefined && account.pinVersion !== input.expectedPinVersion)
+    throw new PrepaidError(PREPAID_PIN_STALE);
+  const updated = await db.pharmacyPrepaidAccount.updateMany({
+    where: {
+      id: account.id,
+      organizationId: scope.organizationId,
+      pinVersion: account.pinVersion,
+    },
     data: {
       spendPinHash: await hashOperatorCredential('PIN', input.pin),
       pinFailedAttempts: 0,
       pinLockedUntil: null,
+      pinVersion: account.pinVersion + 1,
     },
   });
+  if (updated.count !== 1) throw new PrepaidError(PREPAID_PIN_STALE);
   await db.auditLog.create({
     data: {
       organizationId: scope.organizationId,
@@ -413,7 +428,7 @@ export async function setPrepaidPin(
       metadata: { accountId: account.id },
     },
   });
-  return { accountId: account.id };
+  return { accountId: account.id, pinVersion: account.pinVersion + 1 };
 }
 
 export async function prepaidPinIsSet(db: ScopedDb, organizationId: string, customerId: string) {

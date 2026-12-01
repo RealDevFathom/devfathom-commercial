@@ -64,7 +64,11 @@ vi.mock('@/lib/pharmacy/prepaid-tiers', async () => ({
 }));
 import { pharmacyPrepaidRouter } from './prepaid-router';
 import { PREPAID_REFUND_EXCEEDS_DRAWER } from '@/lib/pharmacy/prepaid-cash';
-import { PREPAID_SETTINGS_STALE, PrepaidError } from '@/lib/pharmacy/prepaid-tiers';
+import {
+  PREPAID_PIN_STALE,
+  PREPAID_SETTINGS_STALE,
+  PrepaidError,
+} from '@/lib/pharmacy/prepaid-tiers';
 import type { TRPCContext } from '@/server/trpc';
 const scope = { organizationId: 'org-a', branchId: 'branch-a', actorId: 'owner-a' };
 function caller(role = 'ADMIN', organizationId = 'org-a') {
@@ -184,7 +188,7 @@ describe('prepaid owner controls', () => {
     });
     await expect(employee.move(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(
-      employee.setPin({ customerId: 'customer-a', customerPin: '4821' })
+      employee.setPin({ customerId: 'customer-a', customerPin: '4821', expectedPinVersion: 0 })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(employee.overview({})).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(mocks.save).not.toHaveBeenCalled();
@@ -214,15 +218,27 @@ describe('prepaid owner controls', () => {
     expect(JSON.stringify(mocks.audit.mock.calls)).not.toContain('4821');
   });
   it('lets the owner reset a forgotten customer PIN', async () => {
-    await caller().setPin({ customerId: 'customer-a', customerPin: '7310' });
+    await caller().setPin({ customerId: 'customer-a', customerPin: '7310', expectedPinVersion: 2 });
     expect(mocks.setPin).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ organizationId: 'org-a', actorId: 'owner-a' }),
       {
         customerId: 'customer-a',
         pin: '7310',
+        expectedPinVersion: 2,
       }
     );
+  });
+  it('refuses a PIN reset from a stale form as a conflict, and one that names no version', async () => {
+    mocks.setPin.mockRejectedValue(new PrepaidError(PREPAID_PIN_STALE));
+    await expect(
+      caller().setPin({ customerId: 'customer-a', customerPin: '7310', expectedPinVersion: 1 })
+    ).rejects.toMatchObject({ code: 'CONFLICT', message: PREPAID_PIN_STALE });
+    mocks.setPin.mockClear();
+    await expect(
+      caller().setPin({ customerId: 'customer-a', customerPin: '7310' } as never)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mocks.setPin).not.toHaveBeenCalled();
   });
   it('refuses a session ADMIN who is not the live owner, such as the owner-operator bundle', async () => {
     mocks.liveOwner.mockResolvedValue(false);
@@ -232,7 +248,8 @@ describe('prepaid owner controls', () => {
       () => operator.save({ tiers: [], refundable: true, expectedVersion: 0 }),
       () => operator.move(input),
       () => operator.move({ ...input, kind: 'REFUND', pin: '1234' }),
-      () => operator.setPin({ customerId: 'customer-a', customerPin: '4821' }),
+      () =>
+        operator.setPin({ customerId: 'customer-a', customerPin: '4821', expectedPinVersion: 0 }),
     ])
       await expect(attempt()).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(mocks.liveOwner).toHaveBeenCalledWith(expect.anything(), 'org-a', 'owner-a');

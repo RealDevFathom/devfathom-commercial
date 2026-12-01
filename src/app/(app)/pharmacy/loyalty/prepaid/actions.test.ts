@@ -1,14 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
 
-const mocks = vi.hoisted(() => ({ move: vi.fn(), save: vi.fn(), revalidatePath: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  move: vi.fn(),
+  save: vi.fn(),
+  setPin: vi.fn(),
+  revalidatePath: vi.fn(),
+}));
 vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock('@/server/trpc', () => ({ createTRPCContext: vi.fn().mockResolvedValue({}) }));
 vi.mock('../prepaid-router', () => ({
-  pharmacyPrepaidRouter: { createCaller: () => ({ move: mocks.move, save: mocks.save }) },
+  pharmacyPrepaidRouter: {
+    createCaller: () => ({ move: mocks.move, save: mocks.save, setPin: mocks.setPin }),
+  },
 }));
 
-import { recordPrepaid, savePrepaid } from './actions';
+import { recordPrepaid, savePrepaid, setCustomerPrepaidPin } from './actions';
 
 const idle = { status: 'idle' as const, message: '' };
 const paymentForm = (fields: Record<string, string | undefined>) => {
@@ -108,6 +115,43 @@ describe('R3.6 settings version', () => {
     await expect(savePrepaid(idle, settingsForm('1'))).resolves.toEqual({
       status: 'error',
       message: 'Settings were changed by someone else.',
+    });
+  });
+});
+
+describe('R3.9 customer PIN reset version', () => {
+  const pinForm = (expectedPinVersion: string | undefined) => {
+    const data = new FormData();
+    data.set('customerId', 'customer-a');
+    data.set('customerPin', '7310');
+    if (expectedPinVersion !== undefined) data.set('expectedPinVersion', expectedPinVersion);
+    return data;
+  };
+
+  it('sends the PIN version the form was opened on and returns the one it created', async () => {
+    mocks.setPin.mockResolvedValue({ accountId: 'account-a', pinVersion: 3 });
+    await expect(setCustomerPrepaidPin(idle, pinForm('2'))).resolves.toMatchObject({
+      status: 'saved',
+      pin: { customerId: 'customer-a', version: 3 },
+    });
+    expect(mocks.setPin).toHaveBeenCalledWith({
+      customerId: 'customer-a',
+      customerPin: '7310',
+      expectedPinVersion: 2,
+    });
+  });
+
+  it('never reads a missing PIN version as the first one', async () => {
+    mocks.setPin.mockResolvedValue({ accountId: 'account-a', pinVersion: 1 });
+    await setCustomerPrepaidPin(idle, pinForm(undefined));
+    expect(mocks.setPin).toHaveBeenCalledWith(expect.objectContaining({ expectedPinVersion: -1 }));
+  });
+
+  it('tells the owner plainly that a newer reset won', async () => {
+    mocks.setPin.mockRejectedValue(new TRPCError({ code: 'CONFLICT', message: 'Reset again.' }));
+    await expect(setCustomerPrepaidPin(idle, pinForm('1'))).resolves.toEqual({
+      status: 'error',
+      message: 'Reset again.',
     });
   });
 });

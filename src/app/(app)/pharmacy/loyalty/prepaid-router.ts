@@ -23,6 +23,7 @@ import {
   publishPrepaidSettings,
   prepaidPin,
   PrepaidError,
+  PREPAID_PIN_STALE,
   setPrepaidPin,
 } from '@/lib/pharmacy/prepaid-tiers';
 import { recordPrepaidCash } from '@/lib/pharmacy/prepaid-cash';
@@ -74,7 +75,12 @@ export const prepaidSettingsSaveInput = prepaidTierSettings
   .extend({ expectedVersion: z.number().int().min(0) })
   .strict();
 export const prepaidPinInput = z
-  .object({ customerId: z.string().min(1), customerPin: prepaidPin })
+  .object({
+    customerId: z.string().min(1),
+    customerPin: prepaidPin,
+    /** R3.9: the customer's PIN version the reset form was opened on. */
+    expectedPinVersion: z.number().int().min(0),
+  })
   .strict();
 export const pharmacyPrepaidRouter = router({
   overview: adminProcedure
@@ -103,6 +109,7 @@ export const pharmacyPrepaidRouter = router({
                 refundableMinor: true,
                 tierName: true,
                 spendPinHash: true,
+                pinVersion: true,
               },
             },
           },
@@ -154,6 +161,7 @@ export const pharmacyPrepaidRouter = router({
             refundableMinor: prepaidAccount.refundableMinor,
             tierName: prepaidAccount.tierName,
             pinSet: !!prepaidAccount.spendPinHash,
+            pinVersion: prepaidAccount.pinVersion,
           },
         })),
         branches,
@@ -193,6 +201,7 @@ export const pharmacyPrepaidRouter = router({
           setPrepaidPin(tx as ScopedDb, scope, {
             customerId: input.customerId,
             pin: input.customerPin,
+            expectedPinVersion: input.expectedPinVersion,
           })
         );
         annotateAudit(ctx, {
@@ -205,7 +214,11 @@ export const pharmacyPrepaidRouter = router({
         return result;
       } catch (error) {
         if (error instanceof PrepaidError)
-          throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+          throw new TRPCError({
+            // A reset from a stale form is refused with a plain message; the newer PIN stays.
+            code: error.message === PREPAID_PIN_STALE ? 'CONFLICT' : 'BAD_REQUEST',
+            message: error.message,
+          });
         throw error;
       }
     }),

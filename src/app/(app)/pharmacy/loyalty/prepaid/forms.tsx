@@ -423,19 +423,27 @@ export function PrepaidPinForm({
   customers,
   customerId,
 }: {
-  customers: { id: string; displayName: string }[];
+  customers: { id: string; displayName: string; pinVersion: number }[];
   customerId?: string;
 }) {
   const [state, action, pending] = useActionState(setCustomerPrepaidPin, initial);
+  const [selected, setSelected] = useState(customerId ?? customers[0]?.id ?? '');
+  // R3.9: each customer's PIN version as this form was opened, or as its own last reset left it.
+  // A refresh carrying another reset's newer version does not move it, so a stale reset is refused.
+  const [opened] = useState(() => new Map(customers.map((c) => [c.id, c.pinVersion] as const)));
+  const expectedPinVersion =
+    state.pin?.customerId === selected ? state.pin.version : (opened.get(selected) ?? 0);
   return (
     <form action={action} className="space-y-4">
+      <input type="hidden" name="expectedPinVersion" value={expectedPinVersion} />
       <div className="grid gap-4 sm:grid-cols-2">
         <label className="grid gap-2 text-sm">
           Customer
           <StudioSelect
             name="customerId"
             className={selectClass}
-            defaultValue={customerId}
+            value={selected}
+            onChange={(e) => setSelected(e.target.value)}
             required
             disabled={pending}
           >
