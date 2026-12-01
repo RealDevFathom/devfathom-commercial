@@ -10,6 +10,9 @@
  * Money is canonical INTEGER minor units (`bigint`), never a float.
  */
 
+/** Raised when source text cannot be split into cells exactly (an unclosed quote). */
+export class SourceTextError extends Error {}
+
 /** Delimiters seen in real pharmacy exports, most specific first. */
 const CANDIDATE_DELIMITERS = ['\t', '|', ';', ','] as const;
 
@@ -25,6 +28,8 @@ export type SourceTable = {
  *
  * Quoting follows RFC 4180: a field may be double-quoted, and a doubled quote
  * inside a quoted field is one literal quote. Line endings may be LF or CRLF.
+ * A quoted field still open at the end of the text throws `SourceTextError`:
+ * the rest of the file would otherwise be read as one apparently valid cell.
  *
  * TO CONFIRM IN PHASE 0: real exports may arrive in a non-UTF-8 Windows code
  * page. Decoding bytes to text happens before this function; this lane takes
@@ -146,9 +151,30 @@ function splitRecords(text: string, delimiter: string): string[][] {
     }
   }
 
+  if (inQuotes) {
+    throw new SourceTextError(
+      `Record ${records.length + 1} opens a quoted cell that is never closed. Export the file again.`
+    );
+  }
   record.push(field);
   records.push(record);
   return records;
+}
+
+/**
+ * An optionally signed decimal number whose whole part's commas, if any, are exact thousands
+ * grouping ("1,250", "12,345,678"). Any other comma ("12,50", a decimal comma;
+ * "1,2") is ambiguous and does not match, so the cell is refused rather than
+ * read as a different number.
+ */
+const GROUPED_NUMBER = /^(-?)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?$/;
+
+function readGroupedNumber(
+  value: string
+): { sign: string; whole: string; fraction: string | undefined } | null {
+  const match = GROUPED_NUMBER.exec(value);
+  if (!match) return null;
+  return { sign: match[1]!, whole: match[2]!.replace(/,/g, ''), fraction: match[3] };
 }
 
 /** Cells the incumbent uses to mean "nothing here". */
@@ -166,23 +192,21 @@ export function readText(raw: string | undefined): string | null {
 /**
  * Read a money cell into integer minor units (paisa for PKR).
  *
- * Accepts a leading currency word or symbol, thousands separators, and up to two
+ * Accepts a leading currency word or symbol, comma thousands grouping, and up to two
  * decimal places. Further decimals are accepted only when they are all zero
  * ("250.0000", as a legacy database export writes a price), since dropping them
  * is exact. Returns `null` — never a rounded value — for anything else,
  * including a non-zero third decimal, because rounding an incumbent price
- * silently changes what the pharmacy charges.
+ * silently changes what the pharmacy charges, and a comma that is not exact
+ * thousands grouping ("12,50" is 12.50 in a decimal-comma export, not 1250).
  */
 export function readMoneyMinor(raw: string | undefined, minorUnitDigits = 2): bigint | null {
   if (isBlank(raw)) return null;
-  const cleaned = raw!
-    .trim()
-    .replace(/^(?:rs\.?|pkr|₨)\s*/i, '')
-    .replace(/,/g, '');
-  const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(cleaned);
-  if (!match) return null;
+  const cleaned = raw!.trim().replace(/^(?:rs\.?|pkr|₨)\s*/i, '');
+  const number = readGroupedNumber(cleaned);
+  if (!number) return null;
 
-  const [, sign, whole, written = ''] = match;
+  const { sign, whole, fraction: written = '' } = number;
   if (/[^0]/.test(written.slice(minorUnitDigits))) return null;
   const fraction = written.slice(0, minorUnitDigits);
 
@@ -195,29 +219,40 @@ export function readMoneyMinor(raw: string | undefined, minorUnitDigits = 2): bi
  * Read a stock quantity as a canonical integer count.
  *
  * A fractional quantity is NOT rounded: it means the incumbent counted in a unit
- * this profiler cannot name, which is exactly the UNIT_AMBIGUOUS bucket.
+ * this profiler cannot name, which is exactly the UNIT_AMBIGUOUS bucket. A comma
+ * is read only as exact thousands grouping, as for money.
  */
 export function readQuantity(raw: string | undefined): bigint | null {
   if (isBlank(raw)) return null;
-  const cleaned = raw!.trim().replace(/,/g, '');
-  const match = /^(-?\d+)(?:\.0+)?$/.exec(cleaned);
-  return match ? BigInt(match[1]!) : null;
+  const number = readGroupedNumber(raw!.trim());
+  if (!number || /[^0]/.test(number.fraction ?? '')) return null;
+  return BigInt(number.sign + number.whole);
 }
 
-const MONTH_NAMES: Record<string, number> = {
-  jan: 1,
-  feb: 2,
-  mar: 3,
-  apr: 4,
-  may: 5,
-  jun: 6,
-  jul: 7,
-  aug: 8,
-  sep: 9,
-  oct: 10,
-  nov: 11,
-  dec: 12,
-};
+const FULL_MONTH_NAMES = [
+  'january',
+  'february',
+  'march',
+  'april',
+  'may',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
+] as const;
+
+/** A month word is its full name, its three-letter abbreviation, or "sept"; nothing else. */
+const MONTH_NAMES: ReadonlyMap<string, number> = new Map([
+  ...FULL_MONTH_NAMES.map((name, index) => [name, index + 1] as const),
+  ...FULL_MONTH_NAMES.map((name, index) => [name.slice(0, 3), index + 1] as const),
+  ['sept', 9],
+]);
+
+/** No medicine expiry is written in the first century; a smaller year is junk, not 19yy. */
+const MIN_WRITTEN_YEAR = 100;
 
 /**
  * Read a medicine expiry into the LAST day of the expiry month, as a UTC date.
@@ -245,7 +280,7 @@ export function readExpiryDate(raw: string | undefined): Date | null {
 
   const named = /^([A-Za-z]{3,9})[-\s/](\d{2}|\d{4})$/.exec(value);
   if (named) {
-    const month = MONTH_NAMES[named[1]!.slice(0, 3).toLowerCase()];
+    const month = MONTH_NAMES.get(named[1]!.toLowerCase());
     if (month === undefined) return null;
     return endOfMonth(expandYear(named[2]!), month);
   }
@@ -275,7 +310,7 @@ function expandYear(raw: string): number {
 }
 
 function exactDate(year: number, month: number, day: number): Date | null {
-  if (month < 1 || month > 12 || day < 1) return null;
+  if (year < MIN_WRITTEN_YEAR || month < 1 || month > 12 || day < 1) return null;
   const candidate = new Date(Date.UTC(year, month - 1, day));
   // Reject 31 February rather than letting Date roll it into March.
   if (candidate.getUTCMonth() !== month - 1 || candidate.getUTCDate() !== day) return null;
@@ -283,7 +318,7 @@ function exactDate(year: number, month: number, day: number): Date | null {
 }
 
 function endOfMonth(year: number, month: number): Date | null {
-  if (month < 1 || month > 12) return null;
+  if (year < MIN_WRITTEN_YEAR || month < 1 || month > 12) return null;
   return new Date(Date.UTC(year, month, 0));
 }
 
@@ -301,10 +336,32 @@ export function isStrengthPackLabel(raw: string | undefined): boolean {
  * Read a pack label into the integer number of canonical units it contains.
  *
  * Handles the two forms these exports use: a multiplied grid ("10x10", "1 x 20")
- * and a counted unit ("20 Tabs", "100ML", "10.0000"). Returns `null` when the label names
+ * and a counted unit ("20 Tabs", "10.0000"). Returns `null` when the label names
  * no countable quantity, which raises UNIT_AMBIGUOUS rather than assuming 1 —
- * assuming 1 would silently misstate every opening stock figure for that pack.
+ * assuming 1 would silently misstate every opening stock figure for that pack. A
+ * volume or mass ("100ML", "1 L", "30 g") is one container's contents, not a count
+ * of units, so it is `null` too: 2 packs of "100ML" are not 200 units.
  */
+const MEASURED_UNITS: ReadonlySet<string> = new Set([
+  'ml',
+  'mls',
+  'l',
+  'ltr',
+  'ltrs',
+  'litre',
+  'litres',
+  'liter',
+  'liters',
+  'g',
+  'gm',
+  'gms',
+  'gram',
+  'grams',
+  'kg',
+  'mg',
+  'mcg',
+]);
+
 export function readPackFactor(raw: string | undefined): bigint | null {
   if (isBlank(raw)) return null;
   const value = raw!
@@ -312,16 +369,17 @@ export function readPackFactor(raw: string | undefined): bigint | null {
     .toLowerCase()
     .replace(/['’]s\b/g, '');
 
-  const grid = /^(\d+)\s*[x*]\s*(\d+)(?:\s*[a-z]+)?$/.exec(value);
+  const grid = /^(\d+)\s*[x*]\s*(\d+)\s*([a-z]+)?$/.exec(value);
   if (grid) {
+    if (MEASURED_UNITS.has(grid[3] ?? '')) return null;
     const factor = BigInt(grid[1]!) * BigInt(grid[2]!);
     return factor > BigInt(0) ? factor : null;
   }
 
   // A legacy database export writes a whole count as "10.0000"; any non-zero
   // fraction is still not a countable unit.
-  const counted = /^(\d+)(?:\.0+)?\s*(?:[a-z]+)?$/.exec(value);
-  if (counted) {
+  const counted = /^(\d+)(?:\.0+)?\s*([a-z]+)?$/.exec(value);
+  if (counted && !MEASURED_UNITS.has(counted[2] ?? '')) {
     const factor = BigInt(counted[1]!);
     return factor > BigInt(0) ? factor : null;
   }

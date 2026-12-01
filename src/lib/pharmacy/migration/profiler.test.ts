@@ -302,7 +302,8 @@ describe('Reading a raw cell never rounds, guesses, or substitutes', () => {
 
   it('refuses a pack label that names no countable unit', () => {
     expect(readPackFactor("1x20's")).toBe(BigInt(20));
-    expect(readPackFactor('100ML')).toBe(BigInt(100));
+    // A volume is one container, not a count of units (UNIT_AMBIGUOUS).
+    expect(readPackFactor('100ML')).toBeNull();
     expect(readPackFactor('bottle')).toBeNull();
     expect(readPackFactor('0x10')).toBeNull();
   });
@@ -341,7 +342,7 @@ describe('Quantity column meaning is chosen in the column mapping', () => {
 });
 
 describe('pack labels that are strengths, not counts', () => {
-  it.each(['500mg', '30 g', '5%'])('does not multiply packs by %s', (label) => {
+  it.each(['500mg', '30 g', '5%', '100ML', '1 L'])('does not multiply packs by %s', (label) => {
     const result = profileTable(
       excelCsvProfiler,
       parseDelimitedText(`Product,Pack,Qty\nExample,${label},2`),
@@ -353,7 +354,6 @@ describe('pack labels that are strengths, not counts', () => {
   it.each([
     ['10x10', 200],
     ['20 Tabs', 40],
-    ['100ML', 200],
   ])('still converts countable pack %s', (label, units) => {
     const result = profileTable(
       excelCsvProfiler,
