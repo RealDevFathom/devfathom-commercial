@@ -9,6 +9,7 @@ import { decryptSecret } from '@/lib/secret-crypto';
 import { claimMessageLog, sendClaimedMessage, type MessageLogEntry } from './message-log';
 import { drainWahaDeferred, runDeferredSenderJob } from './waha-deferred';
 import * as eligibility from './waha-deferred-eligibility';
+import { processDueWhatsAppRefillReminders } from './refill-reminders';
 import { processDueWhatsAppKhataReminders } from './khata-reminders';
 import { mintHostedReceiptToken } from '../hosted-receipt';
 import { guardedWahaSend } from './waha-policy';
@@ -145,6 +146,9 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
   beforeAll(async () => {
     vi.stubEnv('DATABASE_URL', url);
     vi.stubEnv('PHARMACY_WHATSAPP_PROVIDER', 'waha');
+    vi.stubEnv('PHARMACY_WAHA_REFILL_EN', 'Your refill is due on {{1}}.');
+    vi.stubEnv('PHARMACY_WHATSAPP_REMINDER_LEAD_DAYS', '3');
+    vi.stubEnv('PHARMACY_WHATSAPP_TEMPLATE_LANGUAGE', 'en');
     vi.stubEnv('PHARMACY_WAHA_KHATA_EN', 'Dear {{1}}, your overdue balance is {{2}}.');
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -678,6 +682,129 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
         ? { status: 'CANCELLED_STALE', error: 'WAHA_RECEIPT_NO_LONGER_VALID' }
         : { status: 'SENT' }
     );
+  });
+
+  it('skips a disconnected refill capture and sends it after a live eligibility recheck', async () => {
+    const queue = await timedQueue();
+    const now = new Date('2026-11-30T08:30:00Z');
+    const dueAt = new Date('2026-12-01T08:30:00Z');
+    const dispensedAt = new Date('2026-11-28T08:30:00Z');
+    const capture = await withFixtureBranch(queue.org, async (db, branchId) => {
+      const { medicine } = await catalogFixture(db, queue.org);
+      const { patientId } = await db.pharmacyCustomer.findUniqueOrThrow({
+        where: { id: queue.customer },
+      });
+      const consent = await db.patientConsent.findFirstOrThrow({ where: { patientId } });
+      const prescriber = await db.pharmacyPrescriber.create({
+        data: {
+          organizationId: queue.org,
+          name: 'Synthetic prescriber',
+          registrationNumber: 'fixture',
+        },
+      });
+      const prescription = await db.prescription.create({
+        data: {
+          organizationId: queue.org,
+          patientId,
+          prescriberId: prescriber.id,
+          sourceKind: 'PAPER_IMAGE',
+          sourceFileRef: 'synthetic',
+          validFrom: dispensedAt,
+          validUntil: dueAt,
+          capturedByUserId: 'fixture',
+        },
+      });
+      const line = await db.prescriptionLine.create({
+        data: {
+          organizationId: queue.org,
+          prescriptionId: prescription.id,
+          lineNumber: 1,
+          medicineId: medicine.id,
+          presentationId: medicine.presentations[0]!.id,
+          authorizedCanonicalUnits: 3,
+          directions: 'one tablet once daily',
+        },
+      });
+      const fill = await db.prescriptionFill.create({
+        data: {
+          organizationId: queue.org,
+          branchId,
+          prescriptionLineId: line.id,
+          fillSequence: 1,
+          quantityCanonicalUnits: 3,
+          dispensedByUserId: 'fixture',
+          dispensedAt,
+          idempotencyKey: randomUUID(),
+        },
+      });
+      return db.pharmacyRefillReminderCapture.create({
+        data: {
+          organizationId: queue.org,
+          branchId,
+          patientId,
+          prescriptionFillId: fill.id,
+          channel: 'WHATSAPP',
+          consentEventId: consent.id,
+          medicineName: medicine.productName,
+          strength: 'synthetic',
+          dosageForm: 'TABLET',
+          directionsEnglish: 'one tablet once daily',
+          directionsUrdu: 'synthetic',
+          quantityDispensed: 3,
+          dosesPerDay: 1,
+          expectedExhaustionAt: dueAt,
+          reminderAt: now,
+          capturedByUserId: 'fixture',
+          idempotencyKey: randomUUID(),
+        },
+      });
+    });
+    const setStatus = (status: 'STOPPED' | 'WORKING') =>
+      withTenantDb(
+        queue.org,
+        (db) =>
+          db.$executeRaw`UPDATE pharmacy_waha_sessions SET status=${status} WHERE "organizationId"=${queue.org}`
+      );
+    const before = attempts;
+    await setStatus('STOPPED');
+    expect(await processDueWhatsAppRefillReminders({ now, limit: 1 })).toMatchObject({
+      configured: true,
+      scanned: 0,
+      sent: 0,
+      failed: 0,
+    });
+    expect(
+      await withTenantDb(queue.org, (db) =>
+        db.pharmacyMessageLog.count({ where: { refillCaptureId: capture.id } })
+      )
+    ).toBe(0);
+    expect(attempts).toBe(before);
+
+    await setStatus('WORKING');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
+    try {
+      expect(await processDueWhatsAppRefillReminders({ now, limit: 1 })).toMatchObject({
+        scanned: 1,
+        held: 1,
+        sent: 0,
+        failed: 0,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    const held = await withTenantDb(queue.org, (db) =>
+      db.pharmacyMessageLog.findFirstOrThrow({ where: { refillCaptureId: capture.id } })
+    );
+    expect(held).toMatchObject({ status: 'DEFERRED', error: 'WAHA_QUIET_HOURS' });
+    expect(attempts).toBe(before);
+    const opensAt = new Date('2026-11-30T09:00:00Z');
+    expect(await drainWahaDeferred(queue.org, ['REFILL_REMINDER'], 1, opensAt)).toMatchObject({
+      sent: 1,
+    });
+    expect((await queue.log(held.id)).status).toBe('SENT');
+    expect(attempts).toBe(before + 1);
+    expect(lastText).toBe('Your refill is due on 2026-12-01.');
   });
 
   it.each([true, false])(
