@@ -163,9 +163,54 @@ describe.runIf(process.env.TEST_DATABASE_URL)('starter load in disposable Postgr
           ).toMatchObject({ reason: 'Ambiguous source identity' });
           expect(await db.pharmacyStarterIdentity.count()).toBe(249);
           expect(await loadStarterBatch(db, b)).toBe(1);
+          const { starterHistory } = await import('@/lib/pharmacy/migration/starter-history');
+          const history = await starterHistory(db, b, 'conflicts', 1);
+          expect(history.run).toMatchObject({
+            processed: 251,
+            added: 250,
+            matched: 0,
+            unplaced: 1,
+          });
+          expect(history.rows).toContainEqual({
+            sourceId: '0000',
+            productName: 'Ambiguous source identity',
+            field: 'placement',
+            existingValue: null,
+            starterValue: null,
+          });
           throw new Error('Rollback verified ambiguity');
         })
       ).rejects.toThrow('Rollback verified ambiguity');
+      await expect(
+        withTenantDb(b, async (db) => {
+          await linkAbuzarMedicine(db, provenance, existing.id, 'abuzar-item:0001', 3);
+          for (const name of ['QA first', 'QA second'])
+            await db.medicine.create({
+              data: {
+                productName: name,
+                productFamily: 'PHARMACEUTICAL',
+                aliases: { create: { type: 'LEGACY_CODE', value: 'QA-4', normalizedValue: 'qa4' } },
+              },
+            });
+          expect(await loadStarterBatch(db, b)).toBe(250);
+          expect(await loadStarterBatch(db, b)).toBe(1);
+          expect(
+            await db.pharmacyStarterPlacementFailure.findMany({
+              select: { sourceId: true, reason: true },
+              orderBy: { sourceId: 'asc' },
+            })
+          ).toEqual([
+            { sourceId: '0000', reason: 'Multiple source identities for one medicine' },
+            { sourceId: '0001', reason: 'Multiple source identities for one medicine' },
+            { sourceId: '0004', reason: 'Ambiguous legacy code' },
+          ]);
+          expect(await db.pharmacyStarterImport.findFirstOrThrow()).toMatchObject({
+            unplaced: 3,
+            processed: 251,
+          });
+          throw new Error('Rollback simulated conflicts');
+        })
+      ).rejects.toThrow('Rollback simulated conflicts');
       for (const id of [a, b]) {
         await expect(
           withTenantDb(id, async (db) => {
