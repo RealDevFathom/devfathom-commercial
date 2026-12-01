@@ -335,6 +335,7 @@ function sensitiveCommand(action: string): boolean {
       PHARMACY_APPROVE_ACTION,
       PHARMACY_APPROVAL_WITHDRAW_ACTION,
     ].includes(action) ||
+    action === 'organization.pharmacy.starter.queue' ||
     action === 'organization.identity' ||
     action.startsWith('organization.identity.') ||
     action.startsWith('organization.hotelproperty.')
@@ -2198,6 +2199,23 @@ async function runCommand(
           platformApproved: false,
           returnedToOnboarding: demote,
         },
+      };
+    }
+    case 'organization.pharmacy.starter.queue': {
+      const input = z.strictObject({ organizationId: id, reason: sensitiveReason }).parse(payload);
+      const organization = await db.organization.findUnique({
+        where: { id: input.organizationId },
+        select: { id: true, vertical: true },
+      });
+      if (organization?.vertical !== 'PHARMACY')
+        throw new PlatformSecurityError('A pharmacy organization is required.', 400);
+      await enqueueStarterImport(db, organization.id);
+      return {
+        targetType: 'Organization',
+        targetId: organization.id,
+        organizationId: organization.id,
+        data: organization,
+        audit: { reason: input.reason },
       };
     }
     case 'organization.create': {

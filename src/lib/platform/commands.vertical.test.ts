@@ -1839,3 +1839,24 @@ describe('organization.user tenant-configured departments', () => {
     expect(mocks.userUpdate).toHaveBeenCalled();
   });
 });
+
+it('restricts existing-pharmacy starter requests to the platform security capability and records the reason', async () => {
+  vi.clearAllMocks();
+  const action = 'organization.pharmacy.starter.queue';
+  const payload = { organizationId: 'org_qa', reason: 'Synthetic pharmacy setup verification' };
+  mocks.orgFindUnique.mockResolvedValue({ id: 'org_qa', vertical: 'PHARMACY' });
+  await run(action, payload);
+  expect(assertPlatformCapability).toHaveBeenCalledWith(actor, 'organizations:security:write');
+  expect(platformDb.$executeRaw).toHaveBeenCalledTimes(1);
+  expect(mocks.auditCreate).toHaveBeenCalledWith({
+    data: expect.objectContaining({
+      action,
+      organizationId: 'org_qa',
+      reason: payload.reason,
+      success: true,
+    }),
+  });
+  mocks.orgFindUnique.mockResolvedValue({ id: 'org_qa', vertical: 'HOTEL' });
+  await expect(run(action, payload)).rejects.toThrow(/pharmacy/i);
+  expect(platformDb.$executeRaw).toHaveBeenCalledTimes(1);
+});

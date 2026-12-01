@@ -20,7 +20,13 @@ export async function POST(request: Request) {
     const actor = await requirePlatformSession(request);
     const command = envelope.parse(await request.json());
     const data = await executePlatformCommand(actor, command.action, command.payload, request);
-    if (['organization.create', 'crm.opportunity.convert'].includes(command.action.trim())) {
+    if (
+      [
+        'organization.create',
+        'crm.opportunity.convert',
+        'organization.pharmacy.starter.queue',
+      ].includes(command.action.trim())
+    ) {
       const pharmacy = z
         .object({ id: z.string(), vertical: z.literal('PHARMACY') })
         .safeParse(data);
