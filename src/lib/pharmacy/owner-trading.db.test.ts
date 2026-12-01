@@ -7,6 +7,8 @@ import {
   readOwnerTrading,
   type TradingSection,
 } from './owner-trading';
+import { pharmacyBusinessDate } from './business-day';
+import { cutPharmacyDailyClose } from './settlement';
 import { aggregateTenderTotals } from './manual-payments';
 import { readKhataAgingMinor, readPharmacyOwnerCommandCentre } from './reports';
 import { allocateForSale, receiveLot } from './stock-ledger';
@@ -185,7 +187,7 @@ describe.skipIf(!url)('owner dashboard and reports on the same completed sale', 
       ]);
     });
   });
-  it('assigns sales, journal margin and refunds on both sides of Karachi midnight', async () => {
+  it('matches the linked report and day close on the stored Karachi business dates across midnight', async () => {
     const branchId = randomUUID();
     const { postJournalEntry } = await import('@/lib/finance/journal');
     await scoped.withTenantDb(org, async (db) => {
@@ -199,13 +201,25 @@ describe.skipIf(!url)('owner dashboard and reports on the same completed sale', 
           provinceCode: 'PB',
         },
       });
-      for (const [timestamp, amount] of [
-        ['2026-10-09T18:59:00Z', 100],
-        ['2026-10-09T19:30:00Z', 250],
+      const clock = { timeZone: 'Asia/Karachi' };
+      const drawer = await db.pharmacyDrawerSession.create({
+        data: {
+          branchId,
+          deviceId: 'synthetic',
+          openedByActorId: 'fixture',
+          openingFloatMinor: 0,
+          openedAt: at,
+          businessDate: pharmacyBusinessDate(clock, at),
+        },
+      });
+      for (const [timestamp, expectedDay, amount] of [
+        ['2026-10-09T18:59:00Z', '2026-10-09', 100],
+        ['2026-10-09T19:30:00Z', '2026-10-10', 250],
       ] as const) {
         const time = new Date(timestamp);
         const saleId = randomUUID();
-        const day = new Date(timestamp.slice(0, 10));
+        const day = pharmacyBusinessDate(clock, time);
+        expect(day).toEqual(new Date(expectedDay));
         await db.$executeRaw`INSERT INTO pharmacy_sales(id,"organizationId","branchId",status,"createdByUserId","businessDate","completedAt","receiptNumber","createdAt","updatedAt") VALUES (${saleId},${org},${branchId},'COMPLETED','synthetic',${day},${time},${amount},${time},${time})`;
         await db.$executeRaw`INSERT INTO pharmacy_sale_lines(id,"organizationId","branchId","saleId","medicineId","presentationId","packLevelId","saleUnit",quantity,"canonicalUnitsPerSaleUnit","canonicalUnits","unitPriceMinor","grossMinor","proRataCeilingMinor","unitCostMinor","discountMinor","discountKind","approvalPolicy","approvedByUserId","idempotencyKey") VALUES (${saleId},${org},${branchId},${saleId},${org},${org},${org},'PACK',2,1,2,500,${amount},500,100,0,'DISCOUNT','synthetic','synthetic',${saleId})`;
         await db.$executeRaw`INSERT INTO pharmacy_tenders(id,"organizationId","branchId","saleId",type,"amountMinor","businessDate","actorId","deviceId","createdAt") VALUES (${saleId},${org},${branchId},${saleId},'CARD',${amount},${day},'synthetic','synthetic',${time})`;
@@ -243,18 +257,34 @@ describe.skipIf(!url)('owner dashboard and reports on the same completed sale', 
             actorId: 'fixture',
           },
         });
+        if (expectedDay === '2026-10-09') {
+          await db.pharmacyRefund.create({
+            data: {
+              branchId,
+              saleId,
+              originalTenderId: saleId,
+              amountMinor: 5,
+              drawerSessionId: drawer.id,
+              businessDate: drawer.businessDate,
+              createdAt: new Date('2026-10-09T19:45:00Z'),
+              reason: 'Previous drawer still open',
+              actorId: 'fixture',
+            },
+          });
+        }
       }
       const scope = dashboardPeriods(
         [{ id: branchId, name: 'Boundary' }],
         'Asia/Karachi',
         new Date('2026-10-10T12:00:00Z')
       );
-      expect(await readDailyTrade(db, org, scope, 2, at)).toMatchObject([
+      const points = await readDailyTrade(db, org, scope, 2, at);
+      expect(points).toMatchObject([
         {
           date: '2026-10-09',
           salesMinor: 100,
           marginMinor: 100,
-          refundsMinor: 10,
+          refundsMinor: 15,
           cashVarianceMinor: null,
         },
         {
@@ -265,6 +295,38 @@ describe.skipIf(!url)('owner dashboard and reports on the same completed sale', 
           cashVarianceMinor: null,
         },
       ]);
+      await db.pharmacyDrawerSession.update({
+        where: { id: drawer.id },
+        data: {
+          status: 'CLOSED',
+          countedCashMinor: 0,
+          closedByActorId: 'fixture',
+          closedAt: new Date('2026-10-09T20:00:00Z'),
+        },
+      });
+      for (const point of points) {
+        const report = await readPharmacyOwnerCommandCentre(db, {
+          branchIds: [branchId],
+          from: point.date,
+          to: point.date,
+          timeZone: clock.timeZone,
+        });
+        const close = await cutPharmacyDailyClose(
+          db,
+          { organizationId: org, branchId, actorId: 'fixture' },
+          {
+            businessDate: new Date(point.date),
+          }
+        );
+        expect([point.salesMinor, point.refundsMinor]).toEqual([
+          report.metrics.salesMinor,
+          report.metrics.refundsMinor,
+        ]);
+        expect([point.salesMinor, point.refundsMinor]).toEqual([
+          close.grossSalesMinor,
+          close.refundTotalMinor,
+        ]);
+      }
     });
   });
   it('reports each admitted branch reorder count and preserves unevaluated branches as unknown', async () => {
