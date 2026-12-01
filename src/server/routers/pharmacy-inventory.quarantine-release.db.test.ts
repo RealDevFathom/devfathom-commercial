@@ -415,9 +415,11 @@ describeIfDatabase('DEV-1052 only safety staff release a safety quarantine', () 
         });
         return (await drap.confirmDrapRecall(db, scope, draft.id)).recallNoticeId!;
       });
+      // DEV-1070: the recalled batch refuses an inventory-only release before any count.
       expect(await refusal(clerk, (api) => api.releaseQuarantinedPart(release(at, 1)))).toEqual({
-        code: 'BAD_REQUEST',
-        message: 'INSUFFICIENT_STOCK',
+        code: 'FORBIDDEN',
+        message:
+          'This stock belongs to a recalled batch. Only someone with the safety permission can release it.',
       });
       const reversal = { recallNoticeId, reason: 'Synthetic clearance' };
       expect(await refusal(clerk, (api) => api.reverseDrapRecall(reversal))).toEqual(NO_PERMISSION);
@@ -1053,7 +1055,7 @@ describeIfDatabase('DEV-1070 a batch received under an open all-batches DRAP rec
       expect(await batchState(batchId)).toBe('ACTIVE');
       expect(audit).toHaveBeenCalledWith(
         expect.objectContaining({
-          path: 'pharmacyInventory.setBatchState',
+          path: 'setBatchState',
           type: 'mutation',
           outcome: 'SUCCESS',
           input: { manufacturingBatchId: batchId, state: 'ACTIVE' },
