@@ -46,7 +46,8 @@ SELECT l."organizationId", l."branchId", l.id AS "saleLineId", s."receiptNumber"
       WHERE (r."organizationId", r."branchId", r."lateSaleLineId") = (l."organizationId", l."branchId", l.id)
    );
 
--- A sale may be opened by one member and completed by another.
+-- A sale may be opened by one member, its line added by another and completed by a third:
+-- each of them is a seller of that line.
 CREATE OR REPLACE FUNCTION pharmacy_is_controlled_sale_seller(org text, branch text, line text, actor text)
 RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER AS $$
   SELECT EXISTS (
@@ -56,7 +57,8 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER AS $$
       AND (s."createdByUserId"=actor OR EXISTS (
         SELECT 1 FROM pharmacy_sale_events e
          WHERE (e."organizationId",e."branchId",e."saleId")=(org,branch,s.id)
-           AND e.kind='COMPLETED' AND e."actorId"=actor))
+           AND e."actorId"=actor
+           AND (e.kind='COMPLETED' OR (e.kind='LINE_ADDED' AND e.payload->>'saleLineId'=l.id))))
   )
 $$;
 

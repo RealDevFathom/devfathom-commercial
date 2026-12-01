@@ -799,6 +799,171 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
     }
   });
 
+  it('refuses the missing-sale review to the member who added the line to a bill another opened and completed', async () => {
+    const owner = 'owner_' + suffix;
+    await tenant(async (db) => {
+      const role = await db.organizationRole.upsert({
+        where: { organizationId_key: { organizationId: ids.org, key: 'owner' } },
+        update: {},
+        create: { key: 'owner', name: 'Synthetic owner', isSystem: true },
+      });
+      await db.user.upsert({
+        where: { id: owner },
+        update: {},
+        create: {
+          id: owner,
+          name: owner,
+          email: owner + '@example.test',
+          department: 'LEADERSHIP',
+          title: 'Owner',
+          organizationRoleId: role.id,
+        },
+      });
+    });
+    const { readPharmacistCheckPolicy, writePharmacistCheckPolicy } =
+      await import('@/lib/pharmacy/pharmacist-check-policy');
+    const { PHARMACIST_CHECK_DISCLAIMER } = await import('@/lib/pharmacy/pharmacist-check');
+    const setPolicy = (enabled: boolean, expectedVersion: number) =>
+      withTenantDb(
+        ids.org,
+        (db) =>
+          writePharmacistCheckPolicy(
+            db,
+            { organizationId: ids.org, actorId: owner },
+            {
+              enabled,
+              expectedVersion,
+              disclaimer: { accepted: true, version: PHARMACIST_CHECK_DISCLAIMER.version },
+            }
+          ),
+        { userId: owner }
+      );
+    const initial = await tenant((db) => readPharmacistCheckPolicy(db, ids.org));
+    const off = await setPolicy(false, initial.version);
+    try {
+      // The cashier opens the bill, the pharmacist rings up the line, the cashier completes it.
+      const sale = await sales(ids.cashier, (api) =>
+        api.create({ branchId: ids.branch, deviceId: deviceFor(ids.cashier) })
+      );
+      const added = await sales(ids.solo, (api) =>
+        api.addLine({
+          branchId: ids.branch,
+          saleId: sale.id,
+          ...rx,
+          saleUnit: 'STRIP',
+          quantity: 1,
+          canonicalUnitsPerSaleUnit: 10,
+          idempotencyKey: key(),
+        })
+      );
+      const bill = await sales(ids.cashier, (api) =>
+        api.counterCart({ branchId: ids.branch, saleId: sale.id })
+      );
+      await expect(
+        payInCash(ids.cashier, { saleId: sale.id, netMinor: bill.totals.netMinor })
+      ).resolves.toMatchObject({ settled: true });
+      const sold = await tenant((db) =>
+        db.pharmacySale.findFirstOrThrow({
+          where: { id: sale.id },
+          select: { status: true, createdByUserId: true },
+        })
+      );
+      expect(sold).toEqual({ status: 'COMPLETED', createdByUserId: ids.cashier });
+      const events = await tenant((db) =>
+        db.pharmacySaleEvent.findMany({
+          where: { saleId: sale.id, kind: { in: ['LINE_ADDED', 'COMPLETED'] } },
+          select: { kind: true, actorId: true, payload: true },
+        })
+      );
+      expect(events.filter((row) => row.kind === 'COMPLETED')).toEqual([
+        expect.objectContaining({ actorId: ids.cashier }),
+      ]);
+      expect(events.filter((row) => row.kind === 'LINE_ADDED')).toEqual([
+        expect.objectContaining({
+          actorId: ids.solo,
+          payload: expect.objectContaining({ saleLineId: added.line.id }),
+        }),
+      ]);
+      await tenant((db) =>
+        db.medicine.update({ where: { id: rx.medicineId }, data: { controlled: true } })
+      );
+      const reviewer = await registerReader('pharmacist', ids.branch);
+      try {
+        const pending = async (userId: string) =>
+          (
+            await safety(userId, (api) => api.controlledRegister({ branchId: ids.branch }))
+          ).missingControlledSales.filter((row) => row.saleLineId === added.line.id);
+        const review = (userId: string, reason: string) =>
+          safety(userId, (api) =>
+            api.reviewMissingControlledSale({
+              branchId: ids.branch,
+              saleLineId: added.line.id,
+              reason,
+            })
+          );
+        // Give the pharmacist who rang up the line full review authority, so the seller rule decides.
+        await tenant((db) =>
+          db.userPermissionOverride.createMany({
+            data: ['pharmacy:safety', 'pharmacy:dispense'].map((capability) => ({
+              userId: ids.solo,
+              capability,
+              effect: 'ALLOW' as const,
+              reason: 'Synthetic line adder review test',
+            })),
+          })
+        );
+        try {
+          expect(await pending(ids.solo)).toEqual([
+            expect.objectContaining({ saleLineId: added.line.id, mayReview: false }),
+          ]);
+          await expect(review(ids.solo, 'Checked receipt')).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+            message: 'Another reviewer must review your sale.',
+          });
+          await expectDirectReviewRefusal(ids.solo, added.line.id, 'missing');
+        } finally {
+          await tenant((db) =>
+            db.userPermissionOverride.deleteMany({
+              where: { userId: ids.solo, reason: 'Synthetic line adder review test' },
+            })
+          );
+        }
+        expect(await pending(reviewer)).toEqual([
+          expect.objectContaining({ saleLineId: added.line.id, mayReview: true }),
+        ]);
+        const reason = 'Receipt checked with the pharmacist who rang it up';
+        await expect(review(reviewer, reason)).resolves.toEqual({ reviewedAt: expect.any(Date) });
+        expect(await pending(reviewer)).toEqual([]);
+        const audits = await tenant((db) =>
+          db.auditLog.findMany({
+            where: {
+              action: 'pharmacySafety.reviewMissingControlledSale',
+              targetId: added.line.id,
+            },
+          })
+        );
+        expect(audits).toEqual([
+          expect.objectContaining({
+            actorId: reviewer,
+            metadata: { branchId: ids.branch, reason },
+          }),
+        ]);
+      } finally {
+        await tenant((db) =>
+          db.pharmacyBranchAssignment.updateMany({
+            where: { userId: reviewer },
+            data: { active: false },
+          })
+        );
+      }
+    } finally {
+      await tenant((db) =>
+        db.medicine.update({ where: { id: rx.medicineId }, data: { controlled: false } })
+      );
+      await setPolicy(initial.enabled, off.policy.version);
+    }
+  });
+
   it('still refuses payment until the line is signed', async () => {
     const sale = await ringUp();
     expect(sale.requestedByUserId).toBe(ids.solo);

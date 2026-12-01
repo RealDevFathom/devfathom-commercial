@@ -311,6 +311,7 @@ export const pharmacySafetyRouter = router({
               'You do not have permission to review missing controlled sales at this branch.',
           });
         const scope = { organizationId, branchId, saleLineId };
+        // The review trigger's own rule: whoever opened the bill, added this line or completed it.
         const [lineActor] = await db.$queryRaw<
           { seller: boolean }[]
         >`SELECT pharmacy_is_controlled_sale_seller(${organizationId},${branchId},id,${ctx.session!.user.id}) AS seller FROM pharmacy_sale_lines WHERE "organizationId"=${organizationId} AND "branchId"=${branchId} AND id=${saleLineId} FOR UPDATE`;
