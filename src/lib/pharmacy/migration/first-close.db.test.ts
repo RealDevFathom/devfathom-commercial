@@ -53,9 +53,9 @@ function seedComparison(
   }: { organizationId: string; branchId: string; id: string },
   {
     businessDate = laterDate,
-    devfathomMinor = 0n,
-    legacyMinor = 0n,
-    thresholdMinor = 0n,
+    devfathomMinor = BigInt(0),
+    legacyMinor = BigInt(0),
+    thresholdMinor = BigInt(0),
     material = false,
     explained = false,
   } = {}
@@ -107,7 +107,7 @@ describeIfDatabase('first close on restricted PostgreSQL', () => {
     const branchId = await withTenantDb(orgB, async (db) => {
       const branch = await seedBranch(db, orgB);
       const window = await seedWindow(db, orgB, branch.id);
-      await seedComparison(db, window, { legacyMinor: 1n, material: true });
+      await seedComparison(db, window, { legacyMinor: BigInt(1), material: true });
       expect(await firstCloseVerdict(db, orgB, branch.id)).toEqual({
         isFinal: false, reason: 'UNEXPLAINED_VARIANCE', unexplainedCount: 1,
       });
@@ -140,9 +140,9 @@ describeIfDatabase('first close on restricted PostgreSQL', () => {
       const branch = await seedBranch(db, orgA);
       const window = await seedWindow(db, orgA, branch.id);
       const comparison = await seedComparison(db, window, {
-        legacyMinor: 101n, thresholdMinor: 100n, material: true, businessDate: earlierDate,
+        legacyMinor: BigInt(101), thresholdMinor: BigInt(100), material: true, businessDate: earlierDate,
       });
-      await seedComparison(db, window, { legacyMinor: 100n, thresholdMinor: 100n });
+      await seedComparison(db, window, { legacyMinor: BigInt(100), thresholdMinor: BigInt(100) });
       expect(await firstCloseVerdict(db, orgA, branch.id)).toEqual({
         isFinal: false, reason: 'UNEXPLAINED_VARIANCE', unexplainedCount: 1,
       });
@@ -164,7 +164,7 @@ describeIfDatabase('first close on restricted PostgreSQL', () => {
         isFinal: true, reason: 'RECONCILED', unexplainedCount: 0,
       });
       await seedClose(db, orgA, branch.id, true);
-      await seedComparison(db, window, { legacyMinor: 1n, material: true });
+      await seedComparison(db, window, { legacyMinor: BigInt(1), material: true });
       expect(await firstCloseVerdict(db, orgA, branch.id)).toEqual({
         isFinal: true, reason: 'ALREADY_FINAL', unexplainedCount: 0,
       });
