@@ -6,6 +6,12 @@
  */
 import 'server-only';
 
+import { TRPCError } from '@trpc/server';
+import {
+  admittedBranchIds,
+  isAdmittedBranch,
+  type BranchActor,
+} from '@/lib/pharmacy/branch-admission';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
   refuseSupportSessionPin,
@@ -13,6 +19,7 @@ import {
   verifyAccessPin,
 } from '@/lib/team/member-sub-role-edit';
 import { guardPharmacyAccessChange } from '@/lib/team/pharmacy-access-guard';
+import type { TRPCContext } from './trpc';
 
 type AccessContext = {
   entitlements: { vertical?: string | null };
@@ -90,4 +97,38 @@ export async function guardMemberEdit<T>(
   } catch (error) {
     rethrowAccessChange(error);
   }
+}
+
+const BRANCH_REFUSAL =
+  'This branch is outside your access. Ask the pharmacy owner to assign you to it.';
+
+/** The session's tenant and person, never a payload's. */
+function branchActor(ctx: TRPCContext): BranchActor {
+  const organizationId = ctx.entitlements?.organizationId;
+  const actorId = ctx.session?.user?.id;
+  if (!organizationId || !actorId || ctx.session?.user?.organizationId !== organizationId)
+    throw new TRPCError({ code: 'FORBIDDEN', message: BRANCH_REFUSAL });
+  return { organizationId, actorId };
+}
+
+/**
+ * P05a: refuses `branchId` unless the session's person is the tenant owner or holds an
+ * active assignment to it (`isAdmittedBranch`). A custom role that grants administration
+ * does not reach other branches. Pass the transaction client as `db` inside one.
+ */
+export async function requireAdmittedBranch(
+  ctx: TRPCContext,
+  branchId: string,
+  db: ScopedDb = ctx.db
+): Promise<void> {
+  if (!(await isAdmittedBranch(db, branchActor(ctx), branchId)))
+    throw new TRPCError({ code: 'FORBIDDEN', message: BRANCH_REFUSAL });
+}
+
+/** Of the tenant's active branches, the ids the session's person is admitted to. */
+export function admittedBranchIdsFor(
+  ctx: TRPCContext,
+  db: ScopedDb = ctx.db
+): Promise<Set<string>> {
+  return admittedBranchIds(db, branchActor(ctx));
 }

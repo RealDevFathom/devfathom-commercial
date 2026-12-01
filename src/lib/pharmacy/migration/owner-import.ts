@@ -9,12 +9,14 @@ import { postOpeningStockEntry } from '../finance-postings';
 import { lockStockRowsFrom } from '../stock-lock-order';
 import { isEffective, type PackLevelNode } from '../pack-conversion';
 import { draftLine, explainVariance, postOpeningSession } from './opening-stock';
-import { IMPORT_FIELDS, type ImportField, type OwnerImportInput } from './owner-import-input';
+import { IMPORT_FIELDS, OWNER_IMPORT_LOCATION_KINDS, type ImportField, type OwnerImportInput } from './owner-import-input';
 import { OwnerImportError, parseOwnerUpload } from './owner-import-upload';
 import { readExpiryDate, readMoneyMinor, readQuantity } from './source-values';
 
 const INT_MAX = 2_147_483_647;
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+export const CONTROLLED_IMPORT_REFUSAL =
+  'Controlled medicines are not imported from this file. Remove this row and enter its opening stock through the controlled register opening entry.';
 
 export function openingImportIdentity(organizationId: string, branchId: string, bytes: Buffer) {
   const sourceHash = createHash('sha256').update(bytes).digest('hex');
@@ -56,9 +58,9 @@ export async function previewOwnerImport(db: ScopedDb, scope: LedgerScope, input
   }
   const branch = await db.pharmacyBranch.findFirst({ where: { organizationId: scope.organizationId, id: scope.branchId, active: true } });
   const location = await db.pharmacyStockLocation.findFirst({
-    where: { organizationId: scope.organizationId, branchId: scope.branchId, id: input.stockLocationId, active: true },
+    where: { organizationId: scope.organizationId, branchId: scope.branchId, id: input.stockLocationId, active: true, kind: { in: [...OWNER_IMPORT_LOCATION_KINDS] } },
   });
-  if (!branch || !location) throw new OwnerImportError('Choose an active branch and one of its stock locations.');
+  if (!branch || !location) throw new OwnerImportError('Choose an active branch and one of its shelf, rack, fridge or safe locations. Stock cannot be imported into quarantine, transit or returns.');
   const prior = await db.pharmacyOpeningSession.findFirst({
     where: { organizationId: scope.organizationId, branchId: scope.branchId, id: identity.sessionId },
   });
@@ -132,6 +134,8 @@ export async function previewOwnerImport(db: ScopedDb, scope: LedgerScope, input
       warnings.push('Cost per tablet/unit is greater than or equal to MRP per tablet/unit. Check that cost uses individual base units, not the selected pack.');
     }
     if (pack?.presentation.medicine.coldChain && !location.coldChain) errors.push('This medicine requires a cold-chain stock location.');
+    // P10 owner decision: the controlled register needs its own witnessed opening entry.
+    if (pack?.presentation.medicine.controlled) errors.push(CONTROLLED_IMPORT_REFUSAL);
     const medicineId = pack?.presentation.medicineId ?? null;
     const expiryKey = JSON.stringify([expiresAt, expiryPrecision]);
     // Rows with no batch number are told apart by their expiry instead.
@@ -155,12 +159,29 @@ export async function previewOwnerImport(db: ScopedDb, scope: LedgerScope, input
     if (batch && (batch.state !== 'ACTIVE' || (expiresAt !== null && (batch.expiresAt === null ||
         batch.expiryPrecision !== expiryPrecision ||
         normalizeExpiryBoundary(batch.expiresAt).getTime() !== normalizeExpiryBoundary(expiresAt).getTime())))) errors.push('Existing batch is blocked or its expiry conflicts with this row.');
+    // P10: a blank expiry cell never makes a batch whose recorded expiry has passed sellable.
+    if (batch?.expiresAt && normalizeExpiryBoundary(batch.expiresAt) <= now) errors.push('This batch is already recorded with an expiry that has passed. Expired stock cannot be imported as sellable.');
     const existingLots = batch && pack ? await db.pharmacyInventoryLot.findMany({
       where: { organizationId: scope.organizationId, branchId: scope.branchId, manufacturingBatchId: batch.id, packLevelId: pack.id },
       select: { balances: { select: { onHandUnits: true } } },
     }) : [];
     const currentUnits = existingLots.reduce((sum, lot) => sum + lot.balances.reduce((units, balance) => units + balance.onHandUnits, 0), 0);
     if (existingLots.length) errors.push('This branch already holds a lot for this medicine/batch/pack. Use inventory counts to reconcile it; it cannot be imported twice.');
+    // P10: a row with no batch number gets a new unrecorded batch on every commit, so the
+    // lot check above never sees an earlier file. Another opening import at this branch
+    // that already holds the same source reference, or the same pack with no batch number
+    // and the same expiry, is the same stock.
+    const unrecordedTaken = !batchNumber && pack && medicineId ? await db.pharmacyInventoryLot.findFirst({
+      where: {
+        organizationId: scope.organizationId, branchId: scope.branchId, supplierName: 'OPENING',
+        OR: [
+          { supplierInvoiceRef: sourceRef },
+          { packLevelId: pack.id, receivedExpiresAt: expiresAt, batch: { medicineId, batchNumber: null } },
+        ],
+      },
+      select: { id: true },
+    }) : null;
+    if (unrecordedTaken) errors.push('An earlier opening import already brought this stock into this branch (same source reference, or the same pack with no batch number and the same expiry). Use inventory counts to reconcile it; it cannot be imported twice.');
     // Opening lots are keyed organization-wide by (OPENING, sourceRef, batch):
     // another branch or an earlier file may already own this reference.
     const referenceTaken = batch && sourceRef ? await db.pharmacyInventoryLot.findFirst({

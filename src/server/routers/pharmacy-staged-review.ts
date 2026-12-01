@@ -19,6 +19,7 @@ import { applyLegacyControlledClass } from '@/lib/pharmacy/migration/legacy-cont
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { adminProcedure, router, type TRPCContext } from '../trpc';
+import { admittedBranchIdsFor, requireAdmittedBranch } from '../pharmacy-access';
 import {
   assertReviewBranch,
   listStagedMedicines,
@@ -93,6 +94,7 @@ export const pharmacyStagedReviewRouter = router({
       .mutation(async ({ ctx, input }) => {
         annotateAudit(ctx, { skipInput: true });
         await assertReviewBranch(ctx.db, organizationId(ctx), input.branchId);
+        await requireAdmittedBranch(ctx, input.branchId);
         const { table } = await readUpload(input);
         const suggested = excelCsvProfiler.resolveColumns(table) ?? {};
         const mapping = Object.fromEntries(
@@ -106,6 +108,7 @@ export const pharmacyStagedReviewRouter = router({
       annotateAudit(ctx, { skipInput: true });
       const org = organizationId(ctx);
       await assertReviewBranch(ctx.db, org, input.branchId);
+      await requireAdmittedBranch(ctx, input.branchId);
       const { table, bytes } = await readUpload(input);
       const indices = Object.values(input.mapping).filter(
         (index): index is number => index !== undefined
@@ -203,18 +206,22 @@ export const pharmacyStagedReviewRouter = router({
       const { controlledMedicineIds, ...summary } = saved;
       return { ...summary, controlledMedicinesFlagged: controlledMedicineIds.length };
     }),
-    stagedBranches: adminProcedure.query(({ ctx }) =>
-      ctx.db.pharmacyBranch.findMany({
-        where: { organizationId: organizationId(ctx), active: true },
+    stagedBranches: adminProcedure.query(async ({ ctx }) => {
+      const org = organizationId(ctx);
+      // P05a: only the branches this person is the owner of or assigned to.
+      const admitted = await admittedBranchIdsFor(ctx);
+      return ctx.db.pharmacyBranch.findMany({
+        where: { organizationId: org, active: true, id: { in: [...admitted] } },
         select: { id: true, name: true },
         orderBy: { name: 'asc' },
-      })
-    ),
+      });
+    }),
     stagedBatches: adminProcedure
       .input(reviewScopeInput.extend({ page: z.number().int().min(1).max(10000).default(1) }))
       .query(async ({ ctx, input }) => {
         const org = organizationId(ctx);
         await assertReviewBranch(ctx.db, org, input.branchId);
+        await requireAdmittedBranch(ctx, input.branchId);
         const where = { organizationId: org, source: { organizationId: org } };
         const total = await ctx.db.pharmacyMigrationBatch.count({ where });
         const batches = await ctx.db.pharmacyMigrationBatch.findMany({

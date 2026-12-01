@@ -42,6 +42,8 @@ function makeDb() {
     },
     user: {
       findUnique: vi.fn().mockResolvedValue({ organizationRole: null, permissionOverrides: [] }),
+      // The tenant owner (an ADMIN with no role yet) reaches every branch.
+      findFirst: vi.fn().mockResolvedValue({ organizationRole: null }),
     },
     pharmacyBranch: {
       findFirst: vi.fn().mockResolvedValue({ id: 'branch_a' }),
