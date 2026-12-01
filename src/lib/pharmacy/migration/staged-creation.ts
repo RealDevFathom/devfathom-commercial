@@ -424,17 +424,25 @@ async function starterMatches(
   planned: { row: StagedRowForCreation; plan: StagedMedicinePlan }[],
   normalized: (value: string) => string
 ) {
-  const ids = planned.map(({ row }) => row.sourceKey.replace(/^abuzar-item:/, ''));
-  const codes = planned.flatMap(({ plan }) =>
-    plan.legacyCode ? [normalized(plan.legacyCode)] : []
-  );
+  const native = await tx.pharmacyMigrationBatch.findFirst({
+    where: { id: batchId, organizationId, source: { kind: 'ABUZAR' } },
+    select: { id: true },
+  });
+  const identity = (row: StagedRowForCreation) =>
+    sourceCell(row.rawPayload, ['icode']) ??
+    (native ? row.sourceKey.replace(/^abuzar-item:/, '') : null);
+  const legacy = (row: StagedRowForCreation, plan: StagedMedicinePlan) =>
+    plan.legacyCode ?? sourceCell(row.rawPayload, ['customicode']);
+  const ids = planned.flatMap(({ row }) => identity(row) ?? []);
+  const codes = planned.flatMap(({ row, plan }) => {
+    const code = legacy(row, plan);
+    return code ? [normalized(code)] : [];
+  });
   const matches = await tx.$queryRaw<(EarlierMedicine & { kind: string })[]>`
  SELECT i."sourceId" AS key,'id' AS kind,i."medicineId",NULL::text AS "packLevelId",m."productName",m.controlled
  FROM pharmacy_starter_identities i
  JOIN pharmacy_medicines m ON m."organizationId"=i."organizationId" AND m.id=i."medicineId"
  WHERE i."organizationId"=${organizationId} AND i."sourceId"=ANY(${ids}::text[])
- AND EXISTS(SELECT 1 FROM pharmacy_migration_batches b JOIN pharmacy_migration_sources s
- ON s.id=b."sourceId" AND s."organizationId"=b."organizationId" WHERE b.id=${batchId} AND b."organizationId"=${organizationId} AND s.kind='ABUZAR')
  UNION ALL
  SELECT a.value,'code',i."medicineId",NULL::text,m."productName",m.controlled
  FROM pharmacy_medicine_aliases a JOIN pharmacy_starter_identities i USING ("organizationId","medicineId")
@@ -449,8 +457,8 @@ async function starterMatches(
     );
   }
   return (row: StagedRowForCreation, plan: StagedMedicinePlan) =>
-    byKey.get('id:' + row.sourceKey.replace(/^abuzar-item:/, '')) ??
-    byKey.get(stagedMatchKey(plan) ?? '');
+    byKey.get('id:' + identity(row)) ??
+    byKey.get('code:' + normalizeMatchText(legacy(row, plan) ?? ''));
 }
 
 /**
@@ -759,8 +767,13 @@ export async function createStagedMedicinesChunk(
   );
   const normalized = await catalogueNormalizer(
     tx,
-    planned.flatMap(({ plan }) =>
-      [plan.genericName, plan.legacyCode, plan.barcode].filter((value) => value !== null)
+    planned.flatMap(({ row, plan }) =>
+      [
+        plan.genericName,
+        plan.legacyCode,
+        sourceCell(row.rawPayload, ['customicode']),
+        plan.barcode,
+      ].filter((value) => value !== null)
     )
   );
   const starterMatch = await starterMatches(

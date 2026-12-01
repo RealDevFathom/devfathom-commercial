@@ -233,6 +233,8 @@ describe.runIf(process.env.TEST_DATABASE_URL)('starter load in disposable Postgr
           await import('@/lib/pharmacy/migration/staged-creation');
         await db.pharmacyMigrationRow.createMany({
           data: [
+            { sourceKey: 'synthetic-file:89', rawPayload: { ICode: '0004' }, rowNumber: 12 },
+            { sourceKey: 'synthetic-file:90', rawPayload: { CustomICode: 'QA-5' }, rowNumber: 13 },
             { sourceKey: 'abuzar-item:0002', rawPayload: {}, rowNumber: 10 },
             {
               sourceKey: 'synthetic-file:88',
@@ -256,10 +258,17 @@ describe.runIf(process.env.TEST_DATABASE_URL)('starter load in disposable Postgr
           await db.pharmacyStagedMedicineLink.count({
             where: {
               outcome: 'MATCHED',
-              sourceKey: { in: ['abuzar-item:0002', 'synthetic-file:88'] },
+              sourceKey: {
+                in: [
+                  'abuzar-item:0002',
+                  'synthetic-file:88',
+                  'synthetic-file:89',
+                  'synthetic-file:90',
+                ],
+              },
             },
           })
-        ).toBe(2);
+        ).toBe(4);
         const pack = existing.presentations[0]!.packLevels[0]!;
         const branch = await db.pharmacyBranch.create({
           data: {
