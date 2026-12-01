@@ -2300,6 +2300,83 @@ describeDatabase('pharmacy cash shifts on migrated PostgreSQL', { timeout: 60_00
     }
   });
 
+  it('DEV-961: the branch caps unidentified failures across tills and sessions while named approval stays available', async () => {
+    const s = await shop('branch_cap', { shifts: true, approvalAuthenticator: true });
+    const { rateLimitStorageKey } = await import('@/lib/rate-limit');
+    const org = s.owner.organizationId;
+    const freshCashier = await addMember(s, org + '_fresh', ['pharmacy:counter']);
+    const cashiers = [
+      s.cashier,
+      s.cashier2,
+      await addMember(s, org + '_third', ['pharmacy:counter']),
+      await addMember(s, org + '_fourth', ['pharmacy:counter']),
+    ];
+    const key = rateLimitStorageKey(
+      JSON.stringify(['pharmacy-approval-branch', org, s.owner.branchId])
+    );
+    const snapshot = () =>
+      tenant(s.owner, async (db) => ({
+        branchFailures: (
+          await db.$queryRaw<
+            Array<{ count: number }>
+          >`SELECT count FROM rate_limit_buckets WHERE key = ${key}`
+        )[0]?.count,
+        auditRows: await db.auditLog.count(),
+        lastUsedStep: (
+          await db.approvalAuthenticator.findFirstOrThrow({ where: { userId: s.manager } })
+        ).lastUsedStep,
+      }));
+    try {
+      const f = await approvalLimitFixture(s);
+      for (const cashier of cashiers) {
+        const till = await f.enroll('Fixture till ' + cashier);
+        const session = till.session(cashier);
+        for (let submission = 0; submission < 5; submission++) {
+          await expect(f.approve(cashier, session, f.wrong)).rejects.toThrow(
+            'A discount needs a manager to approve it with their authenticator code.'
+          );
+        }
+      }
+      const till = await f.enroll('Fresh fixture till');
+      const session = till.session(freshCashier);
+      const before = await snapshot();
+      expect(before.branchFailures).toBe(20);
+      await expect(
+        asMember(
+          s,
+          freshCashier,
+          (caller) =>
+            caller.discardTenderAttempt({
+              attempt: {
+                branchId: s.owner.branchId,
+                saleId: 'fixture-only',
+                deviceId: till.id,
+                businessDate: s.today,
+                type: 'CASH',
+                amountMinor: 1,
+                idempotencyKey: 'branch-limit-fixture',
+              },
+              reason: 'Synthetic branch limit verification',
+              approval: { pin: f.current },
+            }),
+          session
+        )
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message:
+          'Discarding a payment attempt needs a manager or owner to approve it with their authenticator code.',
+      });
+      expect(await snapshot()).toEqual(before);
+      await expect(f.approve(freshCashier, session, f.current, f.profileId)).resolves.toMatchObject(
+        { approvedByUserId: s.manager }
+      );
+      expect((await snapshot()).branchFailures).toBe(20);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+    }
+  });
+
   it('DEV-961: one capped cashier and one exhausted approver do not block another eligible approval', async () => {
     const s = await shop('independent_caps', { shifts: true, approvalAuthenticator: true });
     const { authorizeCounterApproval, CounterApprovalDenied } =

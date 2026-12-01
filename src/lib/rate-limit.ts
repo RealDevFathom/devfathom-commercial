@@ -29,7 +29,7 @@ type Bucket = { count: number; resetAt: number };
 const buckets = new Map<string, Bucket>();
 let calls = 0;
 
-const UPSERT_SQL = `
+const UPSERT_BUCKET = `
 INSERT INTO rate_limit_buckets (key, count, "resetAt")
 VALUES ($1, 1, NOW() + ($2::int * INTERVAL '1 millisecond'))
 ON CONFLICT (key) DO UPDATE SET
@@ -41,10 +41,18 @@ ON CONFLICT (key) DO UPDATE SET
   "resetAt" = CASE
     WHEN rate_limit_buckets."resetAt" <= NOW() THEN EXCLUDED."resetAt"
     ELSE rate_limit_buckets."resetAt"
-  END
-RETURNING count, "resetAt",
+  END`;
+const RETURN_BUCKET = `RETURNING count, "resetAt",
   ("resetAt" - ($2::int * INTERVAL '1 millisecond'))::text AS "exactWindowStart"
 `;
+
+const UPSERT_SQL = `${UPSERT_BUCKET}
+${RETURN_BUCKET}`;
+// A refused reservation must not increment the stored count: an in-flight
+// successful request can still refund its slot in this window.
+const RESERVE_SQL = `${UPSERT_BUCKET}
+WHERE rate_limit_buckets."resetAt" <= NOW() OR rate_limit_buckets.count < $3::int
+${RETURN_BUCKET}`;
 
 const CLEAR_SQL = `DELETE FROM rate_limit_buckets WHERE key = $1`;
 const REFUND_SQL = `
@@ -144,11 +152,12 @@ export const rateLimitQuery: { current: Query | null } = { current: null };
 async function postgresRateLimit(
   key: string,
   limit: number,
-  windowMs: number
+  windowMs: number,
+  sql = UPSERT_SQL
 ): Promise<RateLimitResult> {
   const query = rateLimitQuery.current ?? defaultQuery;
   try {
-    const rows = await query(UPSERT_SQL, [key, windowMs, limit]);
+    const rows = await query(sql, [key, windowMs, limit]);
     const row = rows[0];
     if (!row) return { ok: false, retryAfter: 1, remaining: 0 };
     const resetAt = row.resetAt instanceof Date ? row.resetAt : new Date(row.resetAt);
@@ -206,6 +215,17 @@ export async function rateLimit(
   const stored = rateLimitStorageKey(key);
   if (rateLimitBackend() === 'memory') return memoryRateLimit(stored, limit, windowMs);
   return postgresRateLimit(stored, limit, windowMs);
+}
+
+/** Reserve one refundable slot, leaving a full bucket untouched when denied. */
+export async function reserveRateLimit(
+  key: string,
+  limit: number,
+  windowMs: number
+): Promise<RateLimitResult> {
+  const stored = rateLimitStorageKey(key);
+  if (rateLimitBackend() === 'memory') return memoryRateLimit(stored, limit, windowMs);
+  return postgresRateLimit(stored, limit, windowMs, RESERVE_SQL);
 }
 
 /** Read eligibility without charging an attempt to an unidentified person. */

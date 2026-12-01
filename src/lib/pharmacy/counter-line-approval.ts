@@ -14,7 +14,12 @@ import {
   registerFailedAttempt,
   verifyOperatorCredential,
 } from '@/lib/restaurant/operator-credentials';
-import { rateLimit, refundRateLimit, type RateLimitResult } from '@/lib/rate-limit';
+import {
+  rateLimit,
+  refundRateLimit,
+  reserveRateLimit,
+  type RateLimitResult,
+} from '@/lib/rate-limit';
 import { counterBranchAssignmentDenial } from './counter-capability';
 import { CounterApprovalChoice } from './counter-approval-choice';
 import { timingSafeEqual } from 'node:crypto';
@@ -182,6 +187,8 @@ export function counterProofRequired(kind: CounterApprovalKind) {
   );
 }
 
+const BRANCH_UNATTRIBUTED_FAILURE_LIMIT = 20;
+
 type ActiveUser = Subject & { organizationId: string | null; name?: string };
 
 async function admittedToApprovalBranch(db: ScopedDb, user: Subject, scope: LedgerScope) {
@@ -266,13 +273,32 @@ export async function authorizeCounterApproval(
   // Named approvals also work when a browser sends a stale terminal session. Only
   // a verified session may charge a physical till or identify an unnamed approver.
   if (!input.staffProfileId && !deviceId) throw counterProofRequired(kind);
-  let counterReservation: { key: string; attempt: RateLimitResult } | undefined;
+  const reservations: { key: string; attempt: RateLimitResult }[] = [
+    { key: requesterKey, attempt },
+  ];
   if (deviceId && !input.staffProfileId) {
     const key = JSON.stringify(['pharmacy-approval-counter', scope.organizationId, deviceId]);
     const reservation = await rateLimit(key, MAX_FAILED_ATTEMPTS, LOCKOUT_DURATION_MS);
     if (!reservation.ok || !reservation.windowStartedAt)
       throw await approvalDenied(db, scope, kind);
-    counterReservation = { key, attempt: reservation };
+    reservations.push({ key, attempt: reservation });
+    const branchKey = JSON.stringify([
+      'pharmacy-approval-branch',
+      scope.organizationId,
+      scope.branchId,
+    ]);
+    const branchReservation = await reserveRateLimit(
+      branchKey,
+      BRANCH_UNATTRIBUTED_FAILURE_LIMIT,
+      LOCKOUT_DURATION_MS
+    );
+    if (!branchReservation.ok || !branchReservation.windowStartedAt) {
+      // No code was compared. A full branch must not spend the cashier's named allowance.
+      for (const slot of reservations)
+        await refundRateLimit(slot.key, LOCKOUT_DURATION_MS, slot.attempt);
+      throw await approvalDenied(db, scope, kind);
+    }
+    reservations.push({ key: branchKey, attempt: branchReservation });
   }
   const { withTenantDb } = await import('@/lib/tenancy/scoped-db');
   const approval = await withTenantDb(
@@ -296,9 +322,8 @@ export async function authorizeCounterApproval(
   );
   // Throw only after the credential transaction has committed any failed attempt.
   if (!approval) throw await approvalDenied(db, scope, kind);
-  await refundRateLimit(requesterKey, LOCKOUT_DURATION_MS, attempt);
-  if (counterReservation)
-    await refundRateLimit(counterReservation.key, LOCKOUT_DURATION_MS, counterReservation.attempt);
+  for (const slot of reservations)
+    await refundRateLimit(slot.key, LOCKOUT_DURATION_MS, slot.attempt);
   if (approval instanceof CounterApprovalChoice) throw approval;
   return approval;
 }
