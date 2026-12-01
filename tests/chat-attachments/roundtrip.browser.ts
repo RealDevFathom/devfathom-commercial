@@ -117,6 +117,9 @@ function tenantFixture() {
         _count: { replies: 0 },
       }),
     },
+  };
+  return {
+    ...db,
     async $transaction<T>(run: (tx: typeof db) => Promise<T>): Promise<T> {
       const previous = new Map(attachments);
       try {
@@ -128,7 +131,6 @@ function tenantFixture() {
       }
     },
   };
-  return db;
 }
 
 async function send(page: Page, attachment: SendAttachmentInput) {
@@ -169,9 +171,10 @@ it.each([
         if (url.origin !== 'http://localhost') return route.abort();
         if (url.pathname === '/')
           return route.fulfill({ contentType: 'text/html', body: '<title>Chat fixture</title>' });
+        const body = incoming.postDataBuffer();
         const req = new Request(url, {
           method: incoming.method(),
-          body: incoming.postDataBuffer(),
+          body: body && Uint8Array.from(body),
           headers: { ...incoming.headers(), 'x-test-org': org, 'x-test-user': user },
         });
         let response: Response;
