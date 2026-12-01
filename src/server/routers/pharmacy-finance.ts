@@ -38,8 +38,7 @@ import {
   PHARMACY_FINANCE_MANAGE,
   PHARMACY_FINANCE_READ,
 } from '@/lib/abac/pharmacy-finance-actions';
-import { tagProcedureGate } from '../procedure-gate-tag';
-import { canReadPharmacyLedger, canManagePharmacyAccounts } from '@/lib/pharmacy/finance-access';
+import { canManagePharmacyAccounts } from '@/lib/pharmacy/finance-access';
 import { pharmacyFinanceGate } from '../pharmacy-finance-gate';
 import { assertInOrganization } from '../org-refs';
 import { adminProcedure, router, type TRPCContext } from '../trpc';
@@ -101,16 +100,6 @@ const cashFlowForecastInput = z.object({
   payables: z.array(forecastPayable).max(10_000),
 });
 
-async function ledgerBranchScope(ctx: TRPCContext, branchId: string) {
-  const organizationId = ctx.entitlements.organizationId!;
-  const branch = await ctx.db.pharmacyBranch.findFirst({
-    where: { organizationId, id: branchId, active: true },
-    select: { id: true },
-  });
-  if (!branch)
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
-  return { organizationId, branchId: branch.id };
-}
 const ledgerReportProcedure = adminProcedure
   .input(z.object({ branchId: id }))
   .use(async ({ ctx, input, next }) => {
@@ -141,8 +130,13 @@ const ledgerReportProcedure = adminProcedure
         message: 'Organization is outside your report scope.',
       });
     }
-    const reportScope = await ledgerBranchScope(ctx, input.branchId);
-    return next({ ctx: { ...ctx, reportScope } });
+    const branch = await ctx.db.pharmacyBranch.findFirst({
+      where: { organizationId, id: input.branchId, active: true },
+      select: { id: true },
+    });
+    if (!branch)
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
+    return next({ ctx: { ...ctx, reportScope: { organizationId, branchId: branch.id } } });
   });
 
 type ReportCurrency = {
@@ -239,21 +233,9 @@ export const pharmacyFinanceRouter = router({
       throw error;
     }
   }),
-  financialStatements: adminProcedure
-    .use(
-      tagProcedureGate(
-        async ({ ctx, next }) => {
-          if (!(await canReadPharmacyLedger(ctx)))
-            throw new TRPCError({ code: 'FORBIDDEN', message: 'Finance permission is required.' });
-          return next();
-        },
-        { kind: 'capability', action: PHARMACY_FINANCE_READ }
-      )
-    )
+  financialStatements: ledgerReportProcedure
+    .use(pharmacyFinanceGate(PHARMACY_FINANCE_READ))
     .input(reportPeriod.safeExtend({ page: z.number().int().min(1).max(10000).default(1) }))
-    .use(async ({ ctx, input, next }) =>
-      next({ ctx: { ...ctx, reportScope: await ledgerBranchScope(ctx, input.branchId) } })
-    )
     .query(async ({ ctx, input }) => ({
       ...ledgerMetadata(
         ctx.reportScope,
