@@ -129,20 +129,30 @@ export function tasks(f: PharmacyFixture) {
       await pay(bill.id, subject, device);
     },
     async prescription() {
-      const bill = await sale();
-      const added = await subject.pharmacySales.addLine({
-        ...line(bill.id, f.rx),
-        prescription: { prescriptionLineId: f.rx.prescriptionLineId, patientId: f.patient.id },
-      });
-      assert('line' in added, 'The prescription line must be accepted before it is signed.');
-      const review = await tenant((db) =>
-        db.pharmacyPharmacistReviewItem.findFirstOrThrow({ where: { saleLineId: added.line.id } })
-      );
-      await as('witness').pharmacyDispensing.decideReview({
-        reviewItemId: review.id,
-        kind: 'SIGN',
-      });
-      await pay(bill.id, as('editor'));
+      async function dispenseAndSign(
+        dispenser: typeof subject,
+        signer: typeof subject,
+        signerId: string
+      ) {
+        const bill = await sale();
+        const added = await dispenser.pharmacySales.addLine({
+          ...line(bill.id, f.rx),
+          prescription: { prescriptionLineId: f.rx.prescriptionLineId, patientId: f.patient.id },
+        });
+        assert('line' in added, 'The prescription line must be accepted before it is signed.');
+        const review = await tenant((db) =>
+          db.pharmacyPharmacistReviewItem.findFirstOrThrow({ where: { saleLineId: added.line.id } })
+        );
+        const decision = await signer.pharmacyDispensing.decideReview({
+          reviewItemId: review.id,
+          kind: 'SIGN',
+        });
+        expect(decision.actorUserId).toBe(signerId);
+        await pay(bill.id, as('editor'));
+      }
+      const witness = as('witness');
+      await dispenseAndSign(subject, witness, id('user_witness'));
+      await dispenseAndSign(witness, subject, id('user_subject'));
     },
     async controlled() {
       const bill = await sale();
