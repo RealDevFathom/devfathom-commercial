@@ -11,11 +11,15 @@ CREATE TABLE IF NOT EXISTS pharmacy_starter_imports (
   "editsKept" integer NOT NULL DEFAULT 0 CHECK ("editsKept" >= 0),
   "createdAt" timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "progressedAt" timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  "completedAt" timestamp(3),
-  unplaced integer NOT NULL DEFAULT 0 CHECK (unplaced >= 0),
-  "controlledRaised" integer NOT NULL DEFAULT 0 CHECK ("controlledRaised" >= 0),
-  CHECK (processed = added + matched + unplaced)
+  "completedAt" timestamp(3)
 );
+-- The earlier draft created this table under the original migration timestamp.
+ALTER TABLE pharmacy_starter_imports
+  ADD COLUMN IF NOT EXISTS unplaced integer NOT NULL DEFAULT 0 CHECK (unplaced >= 0),
+  ADD COLUMN IF NOT EXISTS "controlledRaised" integer NOT NULL DEFAULT 0 CHECK ("controlledRaised" >= 0);
+ALTER TABLE pharmacy_starter_imports DROP CONSTRAINT IF EXISTS pharmacy_starter_imports_check;
+ALTER TABLE pharmacy_starter_imports ADD CONSTRAINT pharmacy_starter_imports_check
+  CHECK (processed = added + matched + unplaced);
 CREATE TABLE IF NOT EXISTS pharmacy_starter_identities (
   "organizationId" text NOT NULL REFERENCES pharmacy_starter_imports("organizationId"),
   "sourceId" text NOT NULL,
