@@ -1,3 +1,5 @@
+import { useState } from 'react';
+
 // Synthetic workspace used only by the isolated browser bundle.
 const lines = [
   ['bill-a', 'line-a1'],
@@ -25,10 +27,16 @@ export const trpc = {
       useQuery: () => ({ data: { canRecord: true, canViewPatients: false, lines } }),
     },
     recordSubstitution: {
-      useMutation: () => ({
-        mutateAsync: async (input: unknown) =>
-          window.dispatchEvent(new CustomEvent('synthetic-substitution', { detail: input })),
-      }),
+      useMutation: function useMutation() {
+        const [isSuccess, setSuccess] = useState(false);
+        return {
+          isSuccess,
+          mutate(input: unknown) {
+            window.dispatchEvent(new CustomEvent('synthetic-substitution', { detail: input }));
+            setSuccess(true);
+          },
+        };
+      },
     },
   },
 };

@@ -8,6 +8,8 @@ import { Field, fieldClass } from './field';
 
 export type SubstitutionChoice = { id: string; label: string };
 export type SubstitutionValue = {
+  evidenceReviewItemId: string;
+  acknowledged: true;
   suppliedPresentationId: string;
   equivalenceBasis: string;
   patientCommunication: string;
@@ -15,21 +17,27 @@ export type SubstitutionValue = {
 };
 
 export function SubstitutionForm({
+  reviewItemId,
   prescribed,
   choices,
   pending = false,
   onSubmit,
 }: {
+  reviewItemId: string;
   prescribed: SubstitutionChoice;
   choices: SubstitutionChoice[];
   pending?: boolean;
   onSubmit: (value: SubstitutionValue) => void | Promise<void>;
 }) {
+  const [evidenceReviewItemId] = useState(reviewItemId);
   const [acknowledged, setAcknowledged] = useState(false);
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!acknowledged || pending) return;
     const data = new FormData(event.currentTarget);
     void onSubmit({
+      evidenceReviewItemId,
+      acknowledged,
       suppliedPresentationId: String(data.get('suppliedPresentationId')),
       equivalenceBasis: String(data.get('equivalenceBasis')),
       patientCommunication: String(data.get('patientCommunication')),
@@ -80,6 +88,7 @@ export function SubstitutionForm({
       <label className="flex min-h-11 items-center gap-3 rounded-sm border border-border-subtle px-3 text-sm text-text-strong">
         <input
           type="checkbox"
+          required
           checked={acknowledged}
           onChange={(event) => setAcknowledged(event.target.checked)}
         />

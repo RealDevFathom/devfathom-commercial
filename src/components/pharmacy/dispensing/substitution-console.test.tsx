@@ -8,6 +8,7 @@ function line(patient: { id: string; displayName: string } | null) {
     id: 'review-1',
     prescriptionLineId: 'rx-line',
     saleLineId: 'sale-line',
+    saleId: 'bill-1',
     line: {
       presentationId: 'tab-10',
       medicine: { productName: 'Medicine A', presentations: [] },
@@ -51,7 +52,10 @@ describe('QA-7 substitution screen patient records', () => {
     render(<SubstitutionConsole />);
 
     expect(
-      screen.getByRole('option', { hidden: true, name: 'Medicine A · Tablet 10mg' })
+      screen.getByRole('option', {
+        hidden: true,
+        name: 'Medicine A · Tablet 10mg · Bill bill-1 · Line sale-line',
+      })
     ).toBeInTheDocument();
     expect(
       screen.getByRole('option', { hidden: true, name: 'Select medicine' })
@@ -66,7 +70,10 @@ describe('QA-7 substitution screen patient records', () => {
     render(<SubstitutionConsole />);
 
     expect(
-      screen.getByRole('option', { hidden: true, name: 'Patient One · Medicine A · Tablet 10mg' })
+      screen.getByRole('option', {
+        hidden: true,
+        name: 'Patient One · Medicine A · Tablet 10mg · Bill bill-1 · Line sale-line',
+      })
     ).toBeInTheDocument();
     expect(screen.queryByText(/Patient names are hidden/)).not.toBeInTheDocument();
   });
