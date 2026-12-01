@@ -53,26 +53,35 @@ suite('P26 prepaid cash through a drawer on PostgreSQL', () => {
       },
       { timeout: 30_000 }
     );
-  const record = (
+  /** The customer's PIN version now: what a payment form opened at this moment would carry. */
+  const currentPinVersion = async () => {
+    const { rows } = await owner.query(
+      `SELECT "pinVersion" FROM pharmacy_prepaid_accounts
+       WHERE "organizationId" = $1 AND "customerId" = $2`,
+      [t.organizationId, t.customerId]
+    );
+    return (rows[0]?.pinVersion as number | undefined) ?? 0;
+  };
+  const record = async (
     drawerId: string,
     kind: 'PAYMENT' | 'REFUND',
     amountMinor: number,
-    idempotencyKey = `${kind}-${randomUUID()}`
-  ) =>
-    tenant((tx) =>
+    idempotencyKey = `${kind}-${randomUUID()}`,
+    pin: { customerPin: string; expectedPinVersion: number } | undefined = undefined
+  ) => {
+    const customerPin =
+      kind === 'PAYMENT'
+        ? (pin ?? { customerPin: '4321', expectedPinVersion: await currentPinVersion() })
+        : {};
+    return tenant((tx) =>
       recordPrepaidCash(
         tx,
         scope,
         { id: drawerId },
-        {
-          customerId: t.customerId,
-          kind,
-          amountMinor,
-          idempotencyKey,
-          ...(kind === 'PAYMENT' ? { customerPin: '4321' } : {}),
-        }
+        { customerId: t.customerId, kind, amountMinor, idempotencyKey, ...customerPin }
       )
     );
+  };
   const balance = () =>
     tenant((tx) =>
       tx.pharmacyPrepaidAccount.findFirst({
@@ -299,5 +308,38 @@ suite('P26 prepaid cash through a drawer on PostgreSQL', () => {
     await expect(reset('6666', opened)).rejects.toThrow(PREPAID_PIN_STALE);
     expect(await pinState()).toEqual({ ...newer, pinFailedAttempts: 3 });
     expect(await audits()).toBe(auditsBefore);
+  });
+
+  it('refuses a delayed payment that sets a PIN over a newer reset, and records nothing (R3.9)', async () => {
+    const pinHash = async () =>
+      (
+        await owner.query(
+          `SELECT "spendPinHash", "pinVersion" FROM pharmacy_prepaid_accounts
+           WHERE "organizationId" = $1 AND "customerId" = $2`,
+          [t.organizationId, t.customerId]
+        )
+      ).rows[0];
+    // A payment form (with a new customer PIN) and a reset form are opened on the same PIN.
+    const opened = await currentPinVersion();
+    await tenant((tx) =>
+      setPrepaidPin(tx, scope, {
+        customerId: t.customerId,
+        pin: '7777',
+        expectedPinVersion: opened,
+      })
+    );
+    const afterReset = await pinHash();
+    const balanceBefore = await balance();
+    const movementsBefore = await movements(t.bigDrawerId);
+    // The delayed payment arrives: refused as a whole, so no money is recorded either.
+    await expect(
+      record(t.bigDrawerId, 'PAYMENT', 3000, `delayed-${randomUUID()}`, {
+        customerPin: '8888',
+        expectedPinVersion: opened,
+      })
+    ).rejects.toThrow(PREPAID_PIN_STALE);
+    expect(await pinHash()).toEqual(afterReset);
+    expect(await balance()).toEqual(balanceBefore);
+    expect(await movements(t.bigDrawerId)).toEqual(movementsBefore);
   });
 });

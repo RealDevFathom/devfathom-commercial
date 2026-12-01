@@ -83,8 +83,15 @@ export async function recordPrepaid(
       idempotencyKey: String(form.get('idempotencyKey')),
       kind,
       ...(form.get('pin') ? { pin: String(form.get('pin')) } : {}),
+      // R3.9: a new customer PIN names the PIN version the form was opened on; a missing
+      // version is refused, not read as the first one.
       ...(kind === 'PAYMENT' && form.get('customerPin')
-        ? { customerPin: String(form.get('customerPin')) }
+        ? {
+            customerPin: String(form.get('customerPin')),
+            expectedPinVersion: /^\d{1,9}$/.test(String(form.get('expectedPinVersion') ?? ''))
+              ? Number(form.get('expectedPinVersion'))
+              : -1,
+          }
         : {}),
     });
     revalidatePath('/pharmacy/loyalty/prepaid');

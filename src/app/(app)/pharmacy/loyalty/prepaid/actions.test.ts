@@ -70,9 +70,27 @@ describe('R3.2 prepaid movement kind', () => {
   );
 
   it('records a payment with the customer’s new PIN and a refund without one', async () => {
+    await recordPrepaid(idle, paymentForm({ kind: 'PAYMENT', expectedPinVersion: '2' }));
+    expect(mocks.move).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'PAYMENT',
+        amountMinor: 2500,
+        customerPin: '4821',
+        expectedPinVersion: 2,
+      })
+    );
+    // R3.9: a new PIN without the form's PIN version is never read as the first version.
     await recordPrepaid(idle, paymentForm({ kind: 'PAYMENT' }));
     expect(mocks.move).toHaveBeenLastCalledWith(
-      expect.objectContaining({ kind: 'PAYMENT', amountMinor: 2500, customerPin: '4821' })
+      expect.objectContaining({ expectedPinVersion: -1 })
+    );
+    // No new PIN, no PIN version.
+    await recordPrepaid(
+      idle,
+      paymentForm({ kind: 'PAYMENT', customerPin: undefined, expectedPinVersion: '2' })
+    );
+    expect(mocks.move).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ expectedPinVersion: expect.anything() })
     );
     const refund = await recordPrepaid(idle, paymentForm({ kind: 'REFUND', pin: '1234' }));
     expect(mocks.move).toHaveBeenLastCalledWith(

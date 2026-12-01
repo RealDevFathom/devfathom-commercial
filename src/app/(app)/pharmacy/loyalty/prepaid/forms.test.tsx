@@ -12,7 +12,7 @@ import { PREPAID_DRAFT_KEY, PrepaidPaymentForm, PrepaidPinForm, TierSettingsForm
 
 const props = {
   drawers: [{ branchId: 'branch-a', deviceId: 'counter-a', label: 'Counter A' }],
-  customers: [{ id: 'customer-a', displayName: 'Synthetic customer', pinSet: true }],
+  customers: [{ id: 'customer-a', displayName: 'Synthetic customer', pinSet: true, pinVersion: 4 }],
   branches: [{ id: 'branch-a', name: 'Main' }],
 };
 const reference = () =>
@@ -74,6 +74,23 @@ describe('R3.4 prepaid payment draft reference', () => {
     );
     expect(keys).toEqual(['reference-first', 'reference-first']);
     expect(window.sessionStorage.getItem(PREPAID_DRAFT_KEY)).toBeNull();
+  });
+});
+
+describe('R3.9 payment with a new customer PIN', () => {
+  it('sends the customer’s PIN version as the form was opened, even after a refresh', () => {
+    const view = render(<PrepaidPaymentForm {...props} paymentReference="reference-pin" />);
+    const version = () =>
+      (document.querySelector('input[name="expectedPinVersion"]') as HTMLInputElement).value;
+    expect(version()).toBe('4');
+    view.rerender(
+      <PrepaidPaymentForm
+        {...props}
+        customers={[{ ...props.customers[0]!, pinVersion: 5 }]}
+        paymentReference="reference-pin"
+      />
+    );
+    expect(version()).toBe('4');
   });
 });
 

@@ -93,6 +93,7 @@ export default async function PrepaidPage({
             id: c.id,
             displayName: c.displayName,
             pinSet: !!c.prepaidAccount?.pinSet,
+            pinVersion: c.prepaidAccount?.pinVersion ?? 0,
           }))}
           branches={data.branches}
           customerId={customerId}

@@ -209,13 +209,32 @@ describe('prepaid owner controls', () => {
     await expect(caller().move(input)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mocks.move).not.toHaveBeenCalled();
     expect(mocks.cash).not.toHaveBeenCalled();
-    await caller().move({ ...input, customerPin: '4821' });
+    await caller().move({ ...input, customerPin: '4821', expectedPinVersion: 0 });
     expect(mocks.move).toHaveBeenCalledOnce();
     expect(mocks.setPin).toHaveBeenCalledWith(expect.anything(), scope, {
       customerId: 'customer-a',
       pin: '4821',
+      expectedPinVersion: 0,
     });
     expect(JSON.stringify(mocks.audit.mock.calls)).not.toContain('4821');
+  });
+  it('refuses a new customer PIN on a payment that names no PIN version, before any money work', async () => {
+    await expect(caller().move({ ...input, customerPin: '4821' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await expect(caller().move({ ...input, expectedPinVersion: 0 })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(mocks.move).not.toHaveBeenCalled();
+    expect(mocks.setPin).not.toHaveBeenCalled();
+  });
+  it('refuses a payment whose new PIN is stale, and books no drawer cash or journal', async () => {
+    mocks.setPin.mockRejectedValue(new PrepaidError(PREPAID_PIN_STALE));
+    await expect(
+      caller().move({ ...input, customerPin: '4821', expectedPinVersion: 1 })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: PREPAID_PIN_STALE });
+    expect(mocks.cash).not.toHaveBeenCalled();
+    expect(mocks.post).not.toHaveBeenCalled();
   });
   it('lets the owner reset a forgotten customer PIN', async () => {
     await caller().setPin({ customerId: 'customer-a', customerPin: '7310', expectedPinVersion: 2 });

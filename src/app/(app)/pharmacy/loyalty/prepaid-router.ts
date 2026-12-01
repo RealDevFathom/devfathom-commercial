@@ -68,8 +68,16 @@ export const prepaidMovementInput = z
       .optional(),
     /** PAYMENT only: the spend PIN the customer chooses; required on their first payment. */
     customerPin: prepaidPin.optional(),
+    /** R3.9: with a new customer PIN, the PIN version the payment form was opened on. */
+    expectedPinVersion: z.number().int().min(0).optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (input) => (input.customerPin === undefined) === (input.expectedPinVersion === undefined),
+    {
+      message: 'A new customer PIN names the PIN version the form was opened on.',
+    }
+  );
 /** R3.6: the settings version the owner's form was opened on; 0 when none existed. */
 export const prepaidSettingsSaveInput = prepaidTierSettings
   .extend({ expectedVersion: z.number().int().min(0) })
@@ -253,13 +261,25 @@ export const pharmacyPrepaidRouter = router({
         const drawer = await lockOpenPharmacyDrawer(db, scope, input.deviceId);
         await requireCurrentPharmacyBusinessDate(db, scope, drawer.businessDate);
         assertDrawerOperator(drawer, scope, { kind: 'COUNTER', actorIsManager: true });
-        return recordPrepaidCash(db, scope, drawer, {
+        const movement = {
           customerId: input.customerId,
           kind: input.kind,
           amountMinor: input.amountMinor,
           idempotencyKey: input.idempotencyKey,
-          ...(input.customerPin ? { customerPin: input.customerPin } : {}),
-        });
+        };
+        // The input refinement guarantees a new PIN always comes with its PIN version.
+        return recordPrepaidCash(
+          db,
+          scope,
+          drawer,
+          input.customerPin !== undefined && input.expectedPinVersion !== undefined
+            ? {
+                ...movement,
+                customerPin: input.customerPin,
+                expectedPinVersion: input.expectedPinVersion,
+              }
+            : movement
+        );
       });
       annotateAudit(ctx, {
         category: 'PHARMACY',

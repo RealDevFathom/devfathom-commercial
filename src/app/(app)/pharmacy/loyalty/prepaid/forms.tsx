@@ -206,7 +206,7 @@ export function PrepaidPaymentForm({
 }: {
   paymentReference: string;
   drawers: { branchId: string; deviceId: string; label: string }[];
-  customers: { id: string; displayName: string; pinSet: boolean }[];
+  customers: { id: string; displayName: string; pinSet: boolean; pinVersion: number }[];
   branches: { id: string; name: string }[];
   customerId?: string;
 }) {
@@ -220,6 +220,11 @@ export function PrepaidPaymentForm({
   const [kind, setKind] = useState('PAYMENT');
   const [selectedCustomer, setSelectedCustomer] = useState(customerId ?? customers[0]?.id ?? '');
   const pinRequired = !customers.find((c) => c.id === selectedCustomer)?.pinSet;
+  // R3.9: a new customer PIN names each customer's PIN version as this form was opened. A
+  // refresh carrying a newer reset does not move it, so a stale PIN is refused.
+  const [openedPinVersions] = useState(
+    () => new Map(customers.map((c) => [c.id, c.pinVersion] as const))
+  );
   const [branchId, setBranchId] = useState(branches[0]?.id ?? '');
   const availableDrawers = drawers.filter((d) => d.branchId === branchId);
   const receipt = state.receipt;
@@ -240,6 +245,11 @@ export function PrepaidPaymentForm({
     <div className="space-y-4">
       <form action={action} className="space-y-4 print:hidden">
         <input type="hidden" name="idempotencyKey" value={key} />
+        <input
+          type="hidden"
+          name="expectedPinVersion"
+          value={openedPinVersions.get(selectedCustomer) ?? 0}
+        />
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="grid gap-2 text-sm">
             Customer

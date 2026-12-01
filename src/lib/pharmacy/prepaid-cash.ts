@@ -28,8 +28,11 @@ export async function recordPrepaidCash(
     kind: 'PAYMENT' | 'REFUND';
     amountMinor: number;
     idempotencyKey: string;
-    customerPin?: string;
-  }
+  } & (
+    | { customerPin?: undefined; expectedPinVersion?: undefined }
+    /** R3.9: a new PIN names the PIN version its form was opened on, like an owner reset. */
+    | { customerPin: string; expectedPinVersion: number }
+  )
 ) {
   // The customer chooses their spend PIN when they first pay; nothing spends without it.
   if (
@@ -57,8 +60,13 @@ export async function recordPrepaidCash(
     if (input.amountMinor > foldExpectedCash(cash))
       throw new PrepaidError(PREPAID_REFUND_EXCEEDS_DRAWER);
   }
+  // R3.9: compare-and-set like a reset. A stale PIN refuses the whole payment, money included.
   if (input.kind === 'PAYMENT' && input.customerPin)
-    await setPrepaidPin(db, scope, { customerId: input.customerId, pin: input.customerPin });
+    await setPrepaidPin(db, scope, {
+      customerId: input.customerId,
+      pin: input.customerPin,
+      expectedPinVersion: input.expectedPinVersion,
+    });
   await db.pharmacyDrawerMovement.create({
     data: {
       organizationId: scope.organizationId,
