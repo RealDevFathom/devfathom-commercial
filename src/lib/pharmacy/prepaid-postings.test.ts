@@ -1,26 +1,23 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 const post = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/finance/journal', () => ({ postJournalEntry: post }));
-import { postPrepaidCash, PREPAID_CURRENCY_REFUSED } from './prepaid-tiers';
+import { postPrepaidCash } from './prepaid-tiers';
 import { postTenderEntry, postTenderRefundEntry } from './finance-postings';
 import { classifyBalanceSheet } from './accounts/balance-sheet';
 const scope = { organizationId: 'org-a', branchId: 'branch-a', actorId: 'owner-a' };
 beforeEach(() => vi.clearAllMocks());
 it('books upfront money as cash against a liability and reverses cash refunds', async () => {
-  // R3.5: the journal is in the drawer's (workspace's) currency.
-  const db = { organization: { findUnique: vi.fn(async () => ({ currency: 'PKR' })) } };
   for (const amountMinor of [10000, -3000]) {
-    await postPrepaidCash(db as never, scope, {
+    await postPrepaidCash({} as never, scope, {
       id: 'entry-a',
       kind: amountMinor > 0 ? 'PAYMENT' : 'REFUND',
       amountMinor,
       createdAt: new Date(),
     });
     expect(post).toHaveBeenLastCalledWith(
-      db,
+      {},
       scope,
       expect.objectContaining({
-        currency: 'PKR',
         lines: [
           expect.objectContaining({
             accountCode: 'CASH',
@@ -37,21 +34,31 @@ it('books upfront money as cash against a liability and reverses cash refunds', 
     );
   }
 });
-it.each(['USD', 'EUR', undefined])(
-  'refuses a %s drawer instead of booking it as PKR or splitting the liability',
-  async (currency) => {
-    const db = { organization: { findUnique: vi.fn(async () => ({ currency })) } };
-    await expect(
-      postPrepaidCash(db as never, scope, {
-        id: 'entry-a',
-        kind: 'PAYMENT',
-        amountMinor: 100,
-        createdAt: new Date(),
-      })
-    ).rejects.toThrow(PREPAID_CURRENCY_REFUSED);
-    expect(post).not.toHaveBeenCalled();
-  }
-);
+it('posts prepaid cash in the same currency as the wallet tender that spends it (R3.5)', async () => {
+  // The workspace keeps the schema default (USD); the pharmacy's cash postings do not read it.
+  const db = {
+    organization: { findUnique: vi.fn(async () => ({ currency: 'USD' })) },
+    pharmacyTender: {
+      findFirst: vi.fn(async () => ({
+        id: 'tender-a',
+        branchId: 'branch-a',
+        type: 'WALLET',
+        provider: 'CUSTOMER_PREPAID',
+        amountMinor: 1000,
+      })),
+    },
+  };
+  await postPrepaidCash(db as never, scope, {
+    id: 'entry-a',
+    kind: 'PAYMENT',
+    amountMinor: 1000,
+    createdAt: new Date(),
+  });
+  await postTenderEntry(db as never, scope, { tenderId: 'tender-a', at: new Date() });
+  const [funding, spending] = post.mock.calls.map((call) => call[2]);
+  expect(funding.currency).toBe(spending.currency);
+  expect(db.organization.findUnique).not.toHaveBeenCalled();
+});
 it('spends and restores customer liabilities through the wallet tender, never bank money', async () => {
   const db = {
     pharmacyTender: {

@@ -16,7 +16,6 @@ import { PrismaClient } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { formatUtcInstant } from '@/lib/utc-instant';
 import {
-  PREPAID_CURRENCY_REFUSED,
   PREPAID_PIN_STALE,
   PREPAID_SETTINGS_STALE,
   PrepaidReferenceUsedError,
@@ -99,8 +98,9 @@ suite('P26 prepaid cash through a drawer on PostgreSQL', () => {
     db = new PrismaClient({ adapter: new PrismaPg({ connectionString: runtimeUrl }) });
     await owner.query(`SELECT set_config('app.is_platform_admin', 'true', false)`);
     await owner.query(
-      `INSERT INTO organizations (id, slug, "legalName", "displayName", status, currency, "updatedAt")
-       VALUES ($1, $1, 'Prepaid cash fixture', 'Prepaid cash fixture', 'ACTIVE', 'PKR', now())`,
+      // The workspace keeps the schema's default currency (USD): prepaid cash must still post.
+      `INSERT INTO organizations (id, slug, "legalName", "displayName", status, "updatedAt")
+       VALUES ($1, $1, 'Prepaid cash fixture', 'Prepaid cash fixture', 'ACTIVE', now())`,
       [t.organizationId]
     );
     await owner.query(
@@ -197,32 +197,20 @@ suite('P26 prepaid cash through a drawer on PostgreSQL', () => {
     expect(await movements(t.bigDrawerId)).toEqual([{ kind: 'PAID_IN', amountMinor: 10000 }]);
   });
 
-  it('posts prepaid cash in the drawer’s currency, and refuses a drawer the PKR books cannot hold (R3.5)', async () => {
-    const journals = () =>
-      tenant((tx) =>
-        tx.financeJournalEntry.findMany({
-          where: { organizationId: t.organizationId, sourceKind: 'PHARMACY_PREPAID' },
-          select: { currency: true },
-        })
-      );
-    expect(await journals()).toEqual([{ currency: 'PKR' }]);
-    // A drawer counting US dollars: never booked under the PKR label, never a second-currency
-    // liability that the PKR wallet spend could not release. Nothing is recorded.
-    await owner.query(`UPDATE organizations SET currency = 'USD' WHERE id = $1`, [
+  it('posts prepaid cash in the currency of every other pharmacy cash posting, whatever the workspace default (R3.5)', async () => {
+    const { rows } = await owner.query(`SELECT currency FROM organizations WHERE id = $1`, [
       t.organizationId,
     ]);
-    try {
-      await expect(record(t.bigDrawerId, 'PAYMENT', 2000)).rejects.toThrow(
-        PREPAID_CURRENCY_REFUSED
-      );
-    } finally {
-      await owner.query(`UPDATE organizations SET currency = 'PKR' WHERE id = $1`, [
-        t.organizationId,
-      ]);
-    }
-    expect(await journals()).toEqual([{ currency: 'PKR' }]);
-    expect(await balance()).toMatchObject({ balanceMinor: 10000 });
-    expect(await movements(t.bigDrawerId)).toEqual([{ kind: 'PAID_IN', amountMinor: 10000 }]);
+    expect(rows).toEqual([{ currency: 'USD' }]);
+    // Tenders, refunds and the day close post through postJournalEntry's default; prepaid cash,
+    // and the wallet spend that later releases it, are booked in that same currency.
+    const journals = await tenant((tx) =>
+      tx.financeJournalEntry.findMany({
+        where: { organizationId: t.organizationId, sourceKind: 'PHARMACY_PREPAID' },
+        select: { currency: true },
+      })
+    );
+    expect(journals).toEqual([{ currency: 'PKR' }]);
   });
 
   it('refuses a refund larger than the drawer’s expected cash, and changes nothing (R3.3)', async () => {

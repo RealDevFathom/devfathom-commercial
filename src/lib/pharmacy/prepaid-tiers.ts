@@ -1,6 +1,6 @@
 import 'server-only';
 import { z } from 'zod';
-import { Prisma, type Currency } from '@/generated/prisma/client';
+import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import type { LedgerScope } from './stock-ledger';
 import { postJournalEntry } from '@/lib/finance/journal';
@@ -317,24 +317,12 @@ export async function movePrepaid(
   return { ...entry, replayed: false };
 }
 
-export const PREPAID_CURRENCY_REFUSED =
-  'Prepaid cash was not recorded. This workspace’s drawers count a currency other than PKR, and pharmacy books are kept in PKR. Ask the platform team to correct the workspace currency.';
 /**
- * R3.5: the currency the drawer's cash is counted in is the workspace currency (the day close
- * and receipts print it). Every other pharmacy posting, including the wallet spend and its
- * refund that later release this liability, is kept in PKR, so prepaid cash is booked in the
- * drawer's currency only when that is PKR. Any other drawer currency is refused, never booked
- * under the PKR label and never split into a second-currency liability.
+ * R3.5: prepaid cash is booked in the currency every other pharmacy cash posting uses: tenders,
+ * refunds and the day close all post through postJournalEntry's default and pass no currency,
+ * so the wallet spend that later releases this liability lands in the same currency. It is
+ * never refused or switched because the workspace kept the schema's default currency.
  */
-export async function drawerCurrency(db: ScopedDb, organizationId: string): Promise<Currency> {
-  const organization = await db.organization.findUnique({
-    where: { id: organizationId },
-    select: { currency: true },
-  });
-  if (organization?.currency === 'PKR') return 'PKR';
-  throw new PrepaidError(PREPAID_CURRENCY_REFUSED);
-}
-
 export async function postPrepaidCash(
   db: ScopedDb,
   scope: LedgerScope,
@@ -348,7 +336,6 @@ export async function postPrepaidCash(
     occurredAt: entry.createdAt,
     idempotencyKey: `prepaid:${entry.id}`,
     branchId: scope.branchId,
-    currency: await drawerCurrency(db, scope.organizationId),
     lines: [
       {
         accountCode: 'CASH',
