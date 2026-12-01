@@ -15,7 +15,10 @@ type WorkspaceLine =
   inferRouterOutputs<AppRouter>['pharmacyDispensing']['substitutionWorkspace']['lines'][number];
 
 function lineReference(item: WorkspaceLine) {
-  return `Bill ${item.saleId ?? 'unavailable'} · Line ${item.saleLineId}`;
+  const target = item.billReference
+    ? `${item.billReference} · Line ${item.saleLineNumber}`
+    : `Bill unavailable · Prescription line ${item.line.lineNumber}`;
+  return `${target} · ${item.line.medicine.productName}`;
 }
 
 function RecordSubstitution({
@@ -112,8 +115,7 @@ export function SubstitutionConsole() {
                     {entry.line.prescription.patient
                       ? `${entry.line.prescription.patient.displayName} · `
                       : ''}
-                    {entry.line.medicine.productName} · {entry.line.presentation.presentation} ·{' '}
-                    {lineReference(entry)}
+                    {lineReference(entry)} · {entry.line.presentation.presentation}
                   </option>
                 ))}
               </StudioSelect>

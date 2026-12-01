@@ -10,6 +10,8 @@ const lines = [
   prescriptionLineId: `rx-${saleLineId}`,
   saleLineId,
   saleId,
+  billReference: saleId === 'bill-a' ? 'North · Receipt 417' : 'North · Receipt 418',
+  saleLineNumber: saleLineId === 'line-b2' ? 2 : 1,
   line: {
     presentationId: 'original',
     presentation: { id: 'original', presentation: 'Original tablet' },

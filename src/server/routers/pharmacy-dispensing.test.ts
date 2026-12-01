@@ -31,7 +31,16 @@ function caller() {
     db: {
       user: { findUnique: vi.fn(async () => null) },
       $queryRaw: vi.fn(async () => [{ id: 'review-1' }]),
-      pharmacySaleLine: { findMany: vi.fn(async () => [{ id: 'sale-line', saleId: 'bill-1' }]) },
+      pharmacySale: {
+        findMany: vi.fn(async () => [
+          {
+            id: 'bill-1',
+            receiptNumber: 417,
+            visibilityAnchor: { code: 'North' },
+            lines: [{ id: 'sale-line' }],
+          },
+        ]),
+      },
       pharmacySubstitutionRecord: { create: mocks.create },
       pharmacyPharmacistReviewItem: { findMany: mocks.findMany },
     },

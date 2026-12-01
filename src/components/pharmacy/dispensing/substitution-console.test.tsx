@@ -10,6 +10,10 @@ function line(patient: { id: string; displayName: string } | null, second = fals
     prescriptionLineId: second ? 'rx-line-2' : 'rx-line',
     saleLineId: second ? 'sale-line-2' : 'sale-line',
     saleId: second ? 'bill-2' : 'bill-1',
+    billReference: second
+      ? 'North · Receipt unissued · Opened 2026-12-01 09:00:00.000 UTC'
+      : 'North · Receipt 417',
+    saleLineNumber: second ? 1 : 3,
     line: {
       presentationId: 'tab-10',
       medicine: {
@@ -62,7 +66,7 @@ describe('QA-7 substitution screen patient records', () => {
     expect(
       screen.getByRole('option', {
         hidden: true,
-        name: 'Medicine A · Tablet 10mg · Bill bill-1 · Line sale-line',
+        name: 'North · Receipt 417 · Line 3 · Medicine A · Tablet 10mg',
       })
     ).toBeInTheDocument();
     expect(
@@ -80,7 +84,7 @@ describe('QA-7 substitution screen patient records', () => {
     expect(
       screen.getByRole('option', {
         hidden: true,
-        name: 'Patient One · Medicine A · Tablet 10mg · Bill bill-1 · Line sale-line',
+        name: 'Patient One · North · Receipt 417 · Line 3 · Medicine A · Tablet 10mg',
       })
     ).toBeInTheDocument();
     expect(screen.queryByText(/Patient names are hidden/)).not.toBeInTheDocument();
@@ -112,4 +116,18 @@ it('clears all substitution evidence when the pharmacist switches bill lines', (
   for (const label of fields) expect(screen.getByLabelText(label)).toHaveValue('');
   expect(screen.getByRole('checkbox')).not.toBeChecked();
   expect(screen.getByRole('button', { name: 'Record substitution' })).toBeDisabled();
+});
+
+it('names the form with the receipt, bill line number and medicine without exposing database IDs', () => {
+  h.canRecord = true;
+  const { container } = render(<SubstitutionConsole />);
+  fireEvent.change(selectField('Prescription line'), { target: { value: 'review-1' } });
+  expect(screen.getByRole('form')).toHaveAccessibleName(
+    'North · Receipt 417 · Line 3 · Medicine A'
+  );
+  fireEvent.change(selectField('Prescription line'), { target: { value: 'review-2' } });
+  expect(screen.getByRole('form')).toHaveAccessibleName(
+    'North · Receipt unissued · Opened 2026-12-01 09:00:00.000 UTC · Line 1 · Medicine A'
+  );
+  expect(container.textContent).not.toMatch(/bill-[12]|sale-line|rx-line|review-[12]/);
 });

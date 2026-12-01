@@ -707,25 +707,35 @@ describeIfDatabase('branch-scoped clinical reads (DEV-1010)', () => {
     await tenant(async (db) => {
       // The same prescription at a second branch must not make both sales visible.
       const otherSale = await db.pharmacySale.create({
-        data: { branchId: ids.otherBranch, createdByUserId: ids.elsewhere },
+        data: { branchId: ids.otherBranch, createdByUserId: ids.elsewhere, receiptNumber: 417 },
+      });
+      const lineData = {
+        branchId: ids.otherBranch,
+        saleId: otherSale.id,
+        ...rx,
+        saleUnit: 'STRIP',
+        quantity: 1,
+        canonicalUnitsPerSaleUnit: 10,
+        canonicalUnits: 10,
+        unitPriceMinor: 100,
+        grossMinor: 100,
+        proRataCeilingMinor: 100,
+        unitCostMinor: 50,
+        idempotencyKey: key(),
+        prescriptionLineId,
+        prescriptionPatientId: patientId,
+      } as const;
+      // An earlier bill line without a review still occupies a line on the receipt.
+      await db.pharmacySaleLine.create({
+        data: {
+          ...lineData,
+          prescriptionLineId: null,
+          prescriptionPatientId: null,
+          createdAt: new Date('2026-01-01'),
+        },
       });
       const otherLine = await db.pharmacySaleLine.create({
-        data: {
-          branchId: ids.otherBranch,
-          saleId: otherSale.id,
-          ...rx,
-          saleUnit: 'STRIP',
-          quantity: 1,
-          canonicalUnitsPerSaleUnit: 10,
-          canonicalUnits: 10,
-          unitPriceMinor: 100,
-          grossMinor: 100,
-          proRataCeilingMinor: 100,
-          unitCostMinor: 50,
-          idempotencyKey: key(),
-          prescriptionLineId,
-          prescriptionPatientId: patientId,
-        },
+        data: { ...lineData, idempotencyKey: key() },
       });
       const other = await db.pharmacyPharmacistReviewItem.create({
         data: { prescriptionLineId, saleLineId: otherLine.id, requestedByUserId: ids.elsewhere },
@@ -741,6 +751,14 @@ describeIfDatabase('branch-scoped clinical reads (DEV-1010)', () => {
         const workspace = await api.substitutionWorkspace();
         expect(workspace.lines.find((row) => row.id === expected)?.saleId).toBe(
           userId === ids.here ? first.saleId : otherSale.id
+        );
+        expect(workspace.lines.find((row) => row.id === expected)).toMatchObject(
+          userId === ids.here
+            ? {
+                saleLineNumber: 1,
+                billReference: expect.stringMatching(/^HERE · Receipt unissued · Opened /),
+              }
+            : { saleLineNumber: 2, billReference: 'OTHER · Receipt 417' }
         );
         for (const rows of [queue.items, workspace.lines]) {
           expect(rows.map((row) => row.id)).toContain(expected);

@@ -92,7 +92,9 @@ test('evidence belongs to the selected bill and line', async (t) => {
               assert.equal(writes.length, 1);
             }
             await chooseLine(0);
-            await page.getByRole('form', { name: 'Bill bill-a · Line line-a1' }).waitFor();
+            await page
+              .getByRole('form', { name: 'North · Receipt 417 · Line 1 · Synthetic medicine' })
+              .waitFor();
             await enterEvidence();
             await save.click();
             await page.getByText('Substitution evidence recorded.').waitFor();
@@ -100,7 +102,7 @@ test('evidence belongs to the selected bill and line', async (t) => {
             await chooseLine(1);
             await assertEmpty();
             await page
-              .getByText('Bill bill-b · Line line-b1', { exact: true })
+              .getByText('North · Receipt 418 · Line 1 · Synthetic medicine', { exact: true })
               .filter({ visible: true })
               .first()
               .waitFor();
@@ -108,11 +110,13 @@ test('evidence belongs to the selected bill and line', async (t) => {
             await chooseLine(2);
             await assertEmpty();
             await page
-              .getByText('Bill bill-b · Line line-b2', { exact: true })
+              .getByText('North · Receipt 418 · Line 2 · Synthetic medicine', { exact: true })
               .filter({ visible: true })
               .first()
               .waitFor();
-            await page.getByRole('form', { name: 'Bill bill-b · Line line-b2' }).waitFor();
+            await page
+              .getByRole('form', { name: 'North · Receipt 418 · Line 2 · Synthetic medicine' })
+              .waitFor();
             await enterEvidence('New synthetic conversation');
             await save.click();
             await page.getByText('Substitution evidence recorded.').waitFor();

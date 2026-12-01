@@ -232,14 +232,48 @@ export const pharmacyDispensingRouter = router({
       },
     });
     // Review items reference a sale line by ID, without a Prisma relation.
-    const saleLines = await ctx.db.pharmacySaleLine.findMany({
-      where: { id: { in: items.map((item) => item.saleLineId) } },
-      select: { id: true, saleId: true },
+    const sales = await ctx.db.pharmacySale.findMany({
+      where: { lines: { some: { id: { in: items.map((item) => item.saleLineId) } } } },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        receiptNumber: true,
+        createdAt: true,
+        visibilityAnchor: { select: { code: true } },
+        // Include non-prescription lines when numbering the rows of the bill.
+        lines: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true } },
+      },
     });
-    const bills = new Map(saleLines.map((line) => [line.id, line.saleId]));
+    const references = new Map<
+      string,
+      { saleId: string; billReference: string; saleLineNumber: number }
+    >();
+    const occurrences = new Map<string, number>();
+    for (const sale of sales) {
+      const receipt =
+        sale.receiptNumber === null
+          ? `Receipt unissued · Opened ${sale.createdAt.toISOString().replace('T', ' ').replace('Z', ' UTC')}`
+          : `Receipt ${sale.receiptNumber}`;
+      const label = `${sale.visibilityAnchor.code} · ${receipt}`;
+      // Older receipts may repeat within a branch. Keep identical visible references distinct.
+      const occurrence = (occurrences.get(label) ?? 0) + 1;
+      occurrences.set(label, occurrence);
+      const billReference = occurrence === 1 ? label : `${label} (${occurrence})`;
+      sale.lines.forEach((line, index) =>
+        references.set(line.id, {
+          saleId: sale.id,
+          billReference,
+          saleLineNumber: index + 1,
+        })
+      );
+    }
     const lines = items.map((item) => ({
       ...item,
-      saleId: bills.get(item.saleLineId) ?? null,
+      ...(references.get(item.saleLineId) ?? {
+        saleId: null,
+        billReference: null,
+        saleLineNumber: null,
+      }),
       line: {
         ...item.line,
         prescription: {
