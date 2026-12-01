@@ -14,6 +14,7 @@
  * raises rather than rounding.
  */
 
+import { countableDosageForm } from './countable-dosage-form';
 import { PharmacyMedicineError, priceFromLot, parseDefaultPackSize } from './medicine';
 
 /** The three units a pharmacy counter sells in (POS-03). */
@@ -488,12 +489,12 @@ export function describePackSetup(
   return `1 ${packWord(top.level)} = ${parts.join(' × ')}`;
 }
 
-/** `TABLET` dosage forms count in tablets, capsules in capsules, anything else in units. */
+/**
+ * Tablet forms count in tablets, capsules in capsules, anything else in units. The
+ * stock ledger auto-opens a pack by the same `countableDosageForm` rule.
+ */
 export function counterUnitNoun(dosageForm: string | null | undefined): string {
-  const form = (dosageForm ?? '').toLowerCase();
-  if (form.includes('tablet')) return 'tablet';
-  if (form.includes('capsule')) return 'capsule';
-  return 'unit';
+  return countableDosageForm(dosageForm) ?? 'unit';
 }
 
 export function plural(noun: string, count: number): string {

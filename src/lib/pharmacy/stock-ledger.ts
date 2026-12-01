@@ -21,6 +21,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
 import { counterSetAsidesInForce } from './offline-cash-selling';
+import { countableDosageForm } from './countable-dosage-form';
 
 import {
   arrangementFor,
@@ -48,7 +49,8 @@ export type LedgerScope = {
 
 type CandidateRow = {
   wholePackOnly?: boolean;
-  countable?: boolean;
+  /** The received pack's dosage form; `countableDosageForm` decides whether it may open. */
+  packDosageForm?: string | null;
   inventoryLotId: string;
   stockLocationId: string;
   organizationId: string;
@@ -177,10 +179,10 @@ async function loadCandidates(
     ? Prisma.sql`,
     (SELECT "wholePackOnly" FROM pharmacy_medicines WHERE id = ${medicineId}
       AND "organizationId" = ${scope.organizationId}) AS "wholePackOnly",
-    EXISTS (SELECT FROM pharmacy_pack_levels pl JOIN pharmacy_presentations p
+    (SELECT p."dosageForm" FROM pharmacy_pack_levels pl JOIN pharmacy_presentations p
       ON p.id=pl."presentationId" AND p."organizationId"=pl."organizationId"
       WHERE pl.id=lot."packLevelId" AND pl."organizationId"=lot."organizationId"
-        AND p."medicineId"=batch."medicineId" AND p."dosageForm" ~* '[[:<:]](tablet|tabs?|capsule|caps?|caplet)[[:>:]]') AS countable`
+        AND p."medicineId"=batch."medicineId") AS "packDosageForm"`
     : Prisma.empty;
   const query = Prisma.sql`
     SELECT ${candidateColumns(counterHolds)}${packPolicy}
@@ -946,7 +948,7 @@ async function postSaleMovements(
     if (
       sale &&
       sale.unit !== 'PACK' &&
-      row.countable &&
+      countableDosageForm(row.packDosageForm) &&
       !row.wholePackOnly &&
       row.unitsPerPack > 1
     ) {
