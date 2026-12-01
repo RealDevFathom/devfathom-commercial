@@ -1,6 +1,6 @@
 -- Lead's read-only check. Run in an authorized tenant-scoped session on a
 -- read replica with normal RLS and all relevant branches visible. Keep the
--- counts in the owner's environment. A zero covers only the visible scope.
+-- counts and batch IDs in the owner's environment. A zero covers only the visible scope.
 -- No stock correction is part of this report. Obtain the owner's approval
 -- separately for any proposed intervention.
 BEGIN READ ONLY;
@@ -29,11 +29,11 @@ WITH confirmed AS (
     JOIN pharmacy_stock_movements m
       ON m."organizationId" = l."organizationId" AND m."inventoryLotId" = l.id
     WHERE l."organizationId" = b."organizationId" AND l."manufacturingBatchId" = b.id
-      AND m.kind = 'RECEIPT' AND m."quantityUnits" > 0
+      AND m.kind IN ('RECEIPT','OPENING') AND m."quantityUnits" > 0
   ) receipt
   WHERE c."matchDetails"->'batchesNamed' = 'false'::jsonb
     AND NOT ((c."matchDetails"->'batchIds') ? b.id)
-    AND receipt.first_posted BETWEEN c."createdAt" AND c."reviewedAt"
+    AND receipt.first_posted >= c."createdAt"
     AND b.state = 'ACTIVE' AND (b."expiresAt" IS NULL OR b."expiresAt" > timezone('UTC', now()))
 ), sellable AS (
   SELECT DISTINCT g.ingest_id, g.batch_id
@@ -59,6 +59,7 @@ WITH confirmed AS (
 )
 SELECT count(DISTINCT ingest_id)::int AS affected_open_recalls,
        count(DISTINCT batch_id)::int AS sellable_gap_batches,
+       COALESCE(array_agg(DISTINCT batch_id ORDER BY batch_id), ARRAY[]::text[]) AS sellable_gap_batch_ids,
        (SELECT count(*)::int FROM confirmed
         WHERE NOT ("matchDetails" ? 'batchesNamed')) AS open_recalls_with_unknown_scope
 FROM sellable;

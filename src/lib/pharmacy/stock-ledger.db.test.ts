@@ -3547,6 +3547,21 @@ describeIfDatabase('DEV-1070 all-batches DRAP recall', () => {
     ).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
   }
 
+  const report = async (organizationId: string) => {
+    const session = new Client({ connectionString: TEST_DATABASE_URL });
+    await session.connect();
+    try {
+      await session.query("SELECT set_config('app.current_organization_id', $1, false)", [
+        organizationId,
+      ]);
+      const script = readFileSync('docs/operations/dev-1070-recall-gap.sql', 'utf8');
+      const results = (await session.query(script)) as unknown as Array<{ rows: unknown[] }>;
+      return results.find((result) => result.rows.length)?.rows[0];
+    } finally {
+      await session.end();
+    }
+  };
+
   it('detects a historical one-batch root in read-only mode and protects subsequent receipts', async () => {
     const { f, draft, receive } = await singleBatchDraft();
     const gap = await inOrg(ORG_A, receive);
@@ -3578,20 +3593,6 @@ describeIfDatabase('DEV-1070 all-batches DRAP recall', () => {
       });
       return recall;
     });
-    const report = async (organizationId: string) => {
-      const session = new Client({ connectionString: TEST_DATABASE_URL });
-      await session.connect();
-      try {
-        await session.query("SELECT set_config('app.current_organization_id', $1, false)", [
-          organizationId,
-        ]);
-        const script = readFileSync('docs/operations/dev-1070-recall-gap.sql', 'utf8');
-        const results = (await session.query(script)) as unknown as Array<{ rows: unknown[] }>;
-        return results.find((result) => result.rows.length)?.rows[0];
-      } finally {
-        await session.end();
-      }
-    };
     expect(await report(ORG_A)).toMatchObject({
       affected_open_recalls: 1,
       sellable_gap_batches: 1,
@@ -3627,6 +3628,65 @@ describeIfDatabase('DEV-1070 all-batches DRAP recall', () => {
       sellable_gap_batches: 0,
     });
   });
+
+  it.each(['RECEIPT', 'OPENING'] as const)(
+    'lists the sellable batch C first posted by %s a week after confirmation of A and B',
+    async (kind) => {
+      const f = await scenario(ORG_A, BRANCH_A, 'report-late');
+      const scope = scopeOf(f);
+      const late = await inOrg(ORG_A, async (db) => {
+        const registration = tag('historical');
+        await db.medicine.update({
+          where: { id: f.medicineId },
+          data: { drapRegistrationNumber: registration, saleable: true },
+        });
+        for (const label of ['A', 'B'])
+          await stockLot(db, f, { expiresAt: LATER, units: 10, label });
+        const draft = await deps.drap.ingestDrapNotice(db, scope, 'MANUAL', {
+          kind: 'RECALL',
+          sourceReference: tag('historical'),
+          drapRegistrationNumber: registration,
+          reason: 'Synthetic historical decision',
+        });
+        await deps.drap.confirmDrapRecall(db, scope, draft.id);
+        const confirmed = await db.pharmacyDrapIngest.findUniqueOrThrow({
+          where: { id: draft.id },
+        });
+        const { batch, lot } = await stockLot(db, f, {
+          expiresAt: LATER,
+          units: 10,
+          label: 'C',
+          received: false,
+        });
+        // Reconstruct the posting made by the historical writer, using its immutable posting timestamp.
+        const postedAt = new Date(confirmed.reviewedAt!.getTime() + 7 * 86400000);
+        await db.pharmacyInventoryLot.update({ where: { id: lot.id }, data: { receivedAt: NOW } });
+        await db.pharmacyStockMovement.create({
+          data: {
+            ...scope,
+            inventoryLotId: lot.id,
+            stockLocationId: f.locationId,
+            kind,
+            disposition: 'AVAILABLE',
+            quantityUnits: 10,
+            sealedPackDelta: 1,
+            looseUnitDelta: 0,
+            occurredAt: NOW,
+            createdAt: postedAt,
+            idempotencyKey: tag('historical'),
+          },
+        });
+        return batch;
+      });
+      expect(await report(ORG_A)).toMatchObject({
+        affected_open_recalls: 1,
+        sellable_gap_batch_ids: [late.id],
+      });
+      await inOrg(ORG_A, (db) =>
+        db.medicine.update({ where: { id: f.medicineId }, data: { saleable: false } })
+      );
+    }
+  );
 
   it('previews the current batch set and its units against the immutable draft', async () => {
     const { f, draft, receive } = await singleBatchDraft();
