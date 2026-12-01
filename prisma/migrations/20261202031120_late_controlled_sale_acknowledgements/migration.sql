@@ -52,8 +52,9 @@ BEGIN
   IF NEW."acknowledgedByUserId" IS DISTINCT FROM NULLIF(current_setting('app.current_user_id',true),'')
     OR NOT pharmacy_can_review_controlled_sale(NEW."organizationId",NEW."branchId",NEW."acknowledgedByUserId")
     OR EXISTS (SELECT 1 FROM pharmacy_controlled_register_entries r
-      WHERE (r."organizationId",r."branchId",r."lateSaleLineId",r."recordedByUserId") =
-        (NEW."organizationId",NEW."branchId",NEW."saleLineId",NEW."acknowledgedByUserId"))
+      WHERE (r."organizationId",r."branchId",r."lateSaleLineId") =
+        (NEW."organizationId",NEW."branchId",NEW."saleLineId")
+        AND NEW."acknowledgedByUserId" IN (r."recordedByUserId",r."witnessedByUserId"))
   THEN RAISE EXCEPTION 'Independent controlled sale reviewer required' USING ERRCODE='42501'; END IF;
   IF NOT EXISTS (
     SELECT 1 FROM pharmacy_controlled_register_entries r JOIN audit_logs a

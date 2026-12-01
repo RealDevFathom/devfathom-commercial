@@ -196,6 +196,53 @@ async function registerReader(key: string, branchId: string) {
   });
   return userId;
 }
+async function expectDirectReviewRefusal(
+  userId: string,
+  saleLineId: string,
+  kind: 'missing' | 'late'
+) {
+  const branchId = ids.branch;
+  const reason = 'Synthetic independent review test';
+  await expect(
+    withTenantDb(
+      ids.org,
+      async (db) => {
+        const audit = await db.auditLog.create({
+          data: {
+            actorId: userId,
+            source: 'TRPC',
+            category: 'PHARMACY',
+            operation: 'EXECUTE',
+            outcome: 'SUCCESS',
+            action:
+              kind === 'late'
+                ? 'pharmacySafety.acknowledgeLateSale'
+                : 'pharmacySafety.reviewMissingControlledSale',
+            targetType: 'PharmacySaleLine',
+            targetId: saleLineId,
+            description: reason,
+            metadata: { branchId, reason },
+          },
+        });
+        const scope = { organizationId: ids.org, branchId, saleLineId, auditLogId: audit.id };
+        if (kind === 'late')
+          await db.pharmacyLateSaleAcknowledgement.create({
+            data: { ...scope, acknowledgedByUserId: userId },
+          });
+        else
+          await db.pharmacyMissingControlledSaleReview.create({
+            data: { ...scope, reviewedByUserId: userId, reason },
+          });
+      },
+      { userId }
+    )
+  ).rejects.toThrow(
+    kind === 'late'
+      ? /Independent controlled sale reviewer required|42501/
+      : /Missing sale review requires/
+  );
+}
+
 function safety<T>(
   userId: string,
   run: (api: ReturnType<typeof pharmacySafetyRouter.createCaller>) => Promise<T>
@@ -668,6 +715,36 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
             safety(reviewer, (api) =>
               api.reviewMissingControlledSale({ branchId: ids.branch, saleLineId, reason })
             );
+          // Give the seller independent review authority so the maker check is decisive.
+          await tenant(async (db) => {
+            await db.userPermissionOverride.createMany({
+              data: ['pharmacy:safety', 'pharmacy:dispense'].map((capability) => ({
+                userId: ids.cashier,
+                capability,
+                effect: 'ALLOW' as const,
+                reason: 'Synthetic seller review test',
+              })),
+            });
+          });
+          try {
+            await expect(review(ids.cashier, 'Checked receipt')).rejects.toMatchObject({
+              code: 'FORBIDDEN',
+              message: 'Another reviewer must review your sale.',
+            });
+            expect(
+              (await safety(ids.cashier, (api) => api.controlledRegister({ branchId: ids.branch })))
+                .missingControlledSales
+            ).toEqual([
+              expect.objectContaining({ saleLineId: ordinary.line.id, mayReview: false }),
+            ]);
+            await expectDirectReviewRefusal(ids.cashier, ordinary.line.id, 'missing');
+          } finally {
+            await tenant((db) =>
+              db.userPermissionOverride.deleteMany({
+                where: { userId: ids.cashier, reason: 'Synthetic seller review test' },
+              })
+            );
+          }
           await expect(review(otherReader, 'Checked receipt')).rejects.toMatchObject({
             code: 'FORBIDDEN',
           });
@@ -1124,33 +1201,7 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
       );
     for (const id of [safetyOnly, elsewhere, ids.solo])
       await expect(ack(id)).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    await expect(
-      tenant(async (db) => {
-        const audit = await db.auditLog.create({
-          data: {
-            actorId: ids.solo,
-            source: 'TRPC',
-            category: 'PHARMACY',
-            operation: 'EXECUTE',
-            outcome: 'SUCCESS',
-            action: 'pharmacySafety.acknowledgeLateSale',
-            targetType: 'PharmacySaleLine',
-            targetId: original.id,
-            description: 'Synthetic self-review',
-            metadata: { branchId: ids.branch },
-          },
-        });
-        return db.pharmacyLateSaleAcknowledgement.create({
-          data: {
-            organizationId: ids.org,
-            branchId: ids.branch,
-            saleLineId: original.id,
-            acknowledgedByUserId: ids.solo,
-            auditLogId: audit.id,
-          },
-        });
-      })
-    ).rejects.toThrow(/Independent controlled sale reviewer required|42501/);
+    await expectDirectReviewRefusal(ids.solo, original.id, 'late');
     const before = await safety(pharmacist, (api) =>
       api.controlledRegister({ branchId: ids.branch })
     );
@@ -1270,6 +1321,25 @@ describeIfDatabase('solo pharmacist self-signs a prescription review (DEV-950)',
       const rows = await tenant((db) =>
         db.pharmacyControlledRegisterEntry.findMany({ where: { lateSaleLineId: sale.saleLineId } })
       );
+      await tenant((db) =>
+        db.userPermissionOverride.create({
+          data: {
+            userId: ids.elsewhere,
+            capability: 'pharmacy:safety',
+            effect: 'ALLOW',
+            reason: 'Synthetic witness review test',
+          },
+        })
+      );
+      await expect(
+        safety(ids.elsewhere, (api) =>
+          api.acknowledgeLateSale({ branchId: ids.branch, saleLineId: sale.saleLineId })
+        )
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Another reviewer must acknowledge an entry you recorded or witnessed.',
+      });
+      await expectDirectReviewRefusal(ids.elsewhere, sale.saleLineId, 'late');
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({
         originalSaleAt: receipt.completedAt,

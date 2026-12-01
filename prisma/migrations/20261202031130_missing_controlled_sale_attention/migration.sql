@@ -46,10 +46,25 @@ SELECT l."organizationId", l."branchId", l.id AS "saleLineId", s."receiptNumber"
       WHERE (r."organizationId", r."branchId", r."lateSaleLineId") = (l."organizationId", l."branchId", l.id)
    );
 
+-- A sale may be opened by one member and completed by another.
+CREATE OR REPLACE FUNCTION pharmacy_is_controlled_sale_seller(org text, branch text, line text, actor text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM pharmacy_sale_lines l
+    JOIN pharmacy_sales s ON (s."organizationId",s."branchId",s.id)=(l."organizationId",l."branchId",l."saleId")
+    WHERE (l."organizationId",l."branchId",l.id)=(org,branch,line)
+      AND (s."createdByUserId"=actor OR EXISTS (
+        SELECT 1 FROM pharmacy_sale_events e
+         WHERE (e."organizationId",e."branchId",e."saleId")=(org,branch,s.id)
+           AND e.kind='COMPLETED' AND e."actorId"=actor))
+  )
+$$;
+
 CREATE OR REPLACE FUNCTION pharmacy_check_missing_controlled_sale_review() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF NEW."reviewedByUserId" IS DISTINCT FROM NULLIF(current_setting('app.current_user_id',true),'')
     OR NOT pharmacy_can_review_controlled_sale(NEW."organizationId",NEW."branchId",NEW."reviewedByUserId")
+    OR pharmacy_is_controlled_sale_seller(NEW."organizationId",NEW."branchId",NEW."saleLineId",NEW."reviewedByUserId")
     OR NOT EXISTS (SELECT 1 FROM pharmacy_missing_controlled_sales m
       JOIN audit_logs a ON a."organizationId"=m."organizationId" AND a.id=NEW."auditLogId"
       WHERE (m."organizationId",m."branchId",m."saleLineId")=(NEW."organizationId",NEW."branchId",NEW."saleLineId")

@@ -235,9 +235,12 @@ export const pharmacySafetyRouter = router({
               receiptNumber: number | null;
               completedAt: Date;
               productName: string;
+              mayReview: boolean;
             }[]
           >`
-            SELECT "saleLineId","receiptNumber","completedAt","productName" FROM pharmacy_missing_controlled_sales
+            SELECT "saleLineId","receiptNumber","completedAt","productName",
+              NOT pharmacy_is_controlled_sale_seller("organizationId","branchId","saleLineId",${ctx.session!.user.id}) AS "mayReview"
+            FROM pharmacy_missing_controlled_sales
              WHERE "organizationId"=${organizationId} AND "branchId"=${input.branchId}
              ORDER BY "completedAt","saleLineId"`
         : [];
@@ -261,7 +264,10 @@ export const pharmacySafetyRouter = router({
         pendingLateLines: pendingLateLines.filter(
           (id) =>
             !entries.some(
-              (row) => row.lateSaleLineId === id && row.recordedByUserId === ctx.session!.user.id
+              (row) =>
+                row.lateSaleLineId === id &&
+                (row.recordedByUserId === ctx.session!.user.id ||
+                  row.witnessedByUserId === ctx.session!.user.id)
             )
         ),
         missingControlledSales,
@@ -305,7 +311,14 @@ export const pharmacySafetyRouter = router({
               'You do not have permission to review missing controlled sales at this branch.',
           });
         const scope = { organizationId, branchId, saleLineId };
-        await db.$queryRaw`SELECT id FROM pharmacy_sale_lines WHERE "organizationId"=${organizationId} AND "branchId"=${branchId} AND id=${saleLineId} FOR UPDATE`;
+        const [lineActor] = await db.$queryRaw<
+          { seller: boolean }[]
+        >`SELECT pharmacy_is_controlled_sale_seller(${organizationId},${branchId},id,${ctx.session!.user.id}) AS seller FROM pharmacy_sale_lines WHERE "organizationId"=${organizationId} AND "branchId"=${branchId} AND id=${saleLineId} FOR UPDATE`;
+        if (lineActor?.seller)
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Another reviewer must review your sale.',
+          });
         const previous = await db.pharmacyMissingControlledSaleReview.findFirst({
           where: scope,
           select: { reviewedAt: true },
@@ -368,14 +381,14 @@ export const pharmacySafetyRouter = router({
             organizationId,
             branchId: input.branchId,
             lateSaleLineId: line.id,
-            recordedByUserId: userId,
+            OR: [{ recordedByUserId: userId }, { witnessedByUserId: userId }],
           },
           select: { id: true },
         });
         if (ownEntry)
           throw new TRPCError({
             code: 'FORBIDDEN',
-            message: 'Another reviewer must acknowledge your late entry.',
+            message: 'Another reviewer must acknowledge an entry you recorded or witnessed.',
           });
         const previous = await db.pharmacyLateSaleAcknowledgement.findUnique({
           where: { organizationId_saleLineId: { organizationId, saleLineId: line.id } },

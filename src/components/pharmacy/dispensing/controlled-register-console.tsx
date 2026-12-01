@@ -216,11 +216,13 @@ export function ControlledRegisterConsole() {
                       ? `Sale line ${line.saleLineId}`
                       : `Receipt #${line.receiptNumber}`}{' '}
                     · {formatWorkspaceDateTime(line.completedAt, timeZone)}
-                    <MissingSaleReview
-                      branchId={selected}
-                      saleLineId={line.saleLineId}
-                      onSaved={() => register.refetch()}
-                    />
+                    {line.mayReview && (
+                      <MissingSaleReview
+                        branchId={selected}
+                        saleLineId={line.saleLineId}
+                        onSaved={() => register.refetch()}
+                      />
+                    )}
                   </li>
                 ))}
               </ul>
