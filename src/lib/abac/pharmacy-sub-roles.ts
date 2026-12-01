@@ -121,7 +121,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'settle-card-reviews',
-        text: 'With Manage their branches, settle card-machine payments under review with their authenticator code (or PIN, if the owner turned the authenticator off)',
+        text: 'With Manage their branches, settle card-machine payments under review with their authenticator code (or PIN, if the owner turned the authenticator off). Recording a refund also requires Read finance accounts, Manage finance accounts and accounts administration access.',
         sites: {},
       },
     ],
@@ -246,8 +246,8 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'record-fills-noncontrolled-prescriptions',
-        text: 'Record fills of non-controlled prescriptions and log refill reminders',
-        sites: { 'src/server/routers/pharmacy-prescriptions.ts': 2 },
+        text: 'Log refill reminders for prescription fills',
+        sites: { 'src/server/routers/pharmacy-prescriptions.ts': 1 },
       },
       {
         id: 'search-counter-patients-open',
@@ -501,6 +501,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     actions: ['pharmacy:manage'],
     allows: [
       {
+        id: 'read-branch-licence-evidence',
+        text: 'Read the licence evidence file for a branch they are assigned to',
+        sites: { 'src/lib/uploads/registry.ts': 1 },
+      },
+      {
         id: 'run-cash-drawers-branches',
         text: "Run the cash drawers at their branches: open a till with a float, pay cash in or out, close a drawer with a count and hand a till to another cashier; adjust loyalty points with their authenticator code (or PIN, if the owner turned the authenticator off) within the owner's limit, enrol customers and issue or revoke loyalty cards",
         sites: {
@@ -594,7 +599,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'settle-cardmachine-payments-under',
-        text: 'With Take payment, settle card-machine payments under review with their authenticator code (or PIN, if the owner turned the authenticator off)',
+        text: 'With Take payment, settle card-machine payments under review with their authenticator code (or PIN, if the owner turned the authenticator off). Recording a refund also requires Read finance accounts, Manage finance accounts and accounts administration access.',
         sites: { 'src/lib/pharmacy/card-terminal/review-approvers.ts': 2 },
       },
       {
@@ -730,6 +735,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
         sites: { 'src/server/routers/pharmacy-supplier-links.ts': 1 },
       },
       {
+        id: 'upload-supplier-document',
+        text: "Upload a supplier document at the purchase order's branch with a valid supplier response link",
+        sites: { 'src/app/api/pharmacy/supplier-documents/upload/route.ts': 1 },
+      },
+      {
         id: 'see-highermargin-brand-suggestions',
         text: 'See higher-margin brand suggestions, with cost and margin, for their branches',
         sites: { 'src/server/routers/pharmacy-sales.ts': 1 },
@@ -829,8 +839,8 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'run-stock-branches-locations',
-        text: "Run stock at their branches: locations, temperature logs, batches, stock counts (approving others'), write-offs, releasing quarantine, transfers, supplier claims, shelf labels and expiry markdowns",
-        sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
+        text: "Run stock at their branches: locations, temperature logs, batches, stock counts (approving others'), write-offs, releasing stock that returns, receiving or expiry checks held in quarantine (never a safety hold), transfers, supplier claims, shelf labels and expiry markdowns",
+        sites: { 'src/server/routers/pharmacy-inventory.ts': 2 },
       },
       {
         id: 'workspace-administrator-reach-stock',
@@ -1118,6 +1128,14 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
         id: 'manage-recalls-whole-pharmacy',
         text: 'Manage recalls for the whole pharmacy, see recall contact lists, block or unblock batches and quarantine stock at any branch',
         sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
+      },
+      {
+        id: 'release-safety-quarantine-their-branches',
+        text: 'Release stock that pharmacy safety held in quarantine, at their branches, with a reason',
+        sites: {
+          'src/server/routers/pharmacy-inventory.ts': 1,
+          'src/app/(app)/pharmacy/inventory/page.tsx': 1,
+        },
       },
       {
         id: 'trace-recall-their-branches',

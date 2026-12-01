@@ -80,6 +80,7 @@ export async function proxy(request: Request) {
   if (isPrivateUploadPath(pathname)) return new NextResponse(null, { status: 404 });
   const { requestHeaders, hostWithPort, csp } = proxyRequestHeaders(request);
   const host = hostWithPort.replace(/:\d+$/, '').replace(/\.$/, '');
+  const supplierOrderPage = /^\/supplier\/po\/[^/]+\/?$/.test(pathname);
   const next = () => {
     const response = NextResponse.next({ request: { headers: requestHeaders } });
     // Next uses the proxy's response header in place of the handler's policy.
@@ -91,8 +92,8 @@ export async function proxy(request: Request) {
     if (pathname === '/demo' || pathname.startsWith('/demo/')) {
       response.headers.set('X-Robots-Tag', 'noindex, nofollow');
     }
-    if (pathname === '/receipt' || pathname.startsWith('/receipt/')) {
-      // A receipt link is private: never indexed, cached, or leaked as a referrer.
+    if (supplierOrderPage || pathname === '/receipt' || pathname.startsWith('/receipt/')) {
+      // A bearer link is private: never indexed, cached, or leaked as a referrer.
       response.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
       response.headers.set('Referrer-Policy', 'no-referrer');
       response.headers.set('Cache-Control', 'private, no-store');
@@ -149,6 +150,13 @@ export async function proxy(request: Request) {
     return NextResponse.json({ error: 'Not found.' }, { status: 404 });
   }
 
+  if (supplierOrderPage) {
+    if (isPlatformHost) return new NextResponse(null, { status: 404 });
+    if (request.method !== 'GET' && request.method !== 'HEAD')
+      return new NextResponse(null, { status: 405, headers: { Allow: 'GET, HEAD' } });
+    return next();
+  }
+
   // Framework assets and API routes must bypass host-level page redirects.
   // In particular, redirecting /_next on admin.<base-domain> prevents the
   // platform login page from hydrating and degrades its form to native HTML.
@@ -203,8 +211,10 @@ export async function proxy(request: Request) {
   return next();
 }
 
-// These exact route handlers apply the API header policy themselves and bound
-// the multipart stream. All other paths keep Next's 8 MB proxy clone limit.
+// These upload handlers and the single-segment tRPC route apply the API
+// header policy themselves. They enforce their limits while reading the
+// original stream, without Next first buffering it in proxy.
 export const config = {
-  matcher: '/((?!api/(?:upload|(?:restaurant|pharmacy)/sop/evidence)/?$).*)',
+  matcher:
+    '/((?!api/(?:upload|trpc/[^/]+|pharmacy/(?:supplier-documents/upload|portal/prescription-upload)|(?:restaurant|pharmacy)/sop/evidence)/?$).*)',
 };

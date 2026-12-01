@@ -1,8 +1,10 @@
 import 'server-only';
 
+import { after } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
+import { trustedRequestOrigin } from '@/lib/http-origin';
 import { readBoundedBody } from '@/lib/http/read-bounded-body';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { clientIp, rateLimit } from '@/lib/rate-limit';
@@ -11,6 +13,7 @@ import {
   requestHost,
   resolveOrganizationForRequest,
 } from '@/lib/tenancy/host';
+import { matchesTenantRequestOrigin } from '@/lib/tenancy/tenant-request-origin';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import {
@@ -28,10 +31,12 @@ import {
   verifyPortalSignIn,
   type PortalSession,
 } from './customer-portal';
-import { persistPrescriptionFile } from './prescription-files';
+import { portalSyntheticSender, portalWhatsAppReady, reportPortalFailure } from './portal-delivery';
+import { portalSignInMessages } from './portal-sign-in-messages';
+import { MAX_PRESCRIPTION_FILE_BYTES, persistPrescriptionFile } from './prescription-files';
 import { createWhatsAppProvider, readWhatsAppConfig } from './whatsapp/provider';
 
-const MAX_BODY_BYTES = 7_500_000;
+const MAX_BODY_BYTES = 16 * 1024;
 const TEN_MINUTES = 10 * 60_000;
 
 type Json = Record<string, unknown>;
@@ -40,27 +45,35 @@ const json = (body: Json, status = 200, headers: HeadersInit = {}) =>
 
 export const portalResponse = {
   tooLarge: () => json({ ok: false, message: 'Request body too large.' }, 413),
-  notFound: () => json({ ok: false, message: 'Not found.' }, 404),
+  notFound: () => json({ ok: false, message: portalSignInMessages.invalidLink }, 404),
   invalid: (message = 'This request could not be completed.') => json({ ok: false, message }, 400),
   signedOut: () => json({ ok: false, message: 'Please sign in again.' }, 401),
-  limited: (retryAfter: number) =>
-    json({ ok: false, message: 'Please wait before trying again.' }, 429, {
-      'Retry-After': String(Math.max(1, retryAfter)),
-    }),
+  unexpected: () =>
+    json(
+      {
+        ok: false,
+        message: portalSignInMessages.unexpected,
+        reference: reportPortalFailure('UNEXPECTED'),
+      },
+      500
+    ),
+  limited: (retryAfter: number) => {
+    const minutes = Math.max(1, Math.ceil(retryAfter / 60));
+    return json(
+      {
+        ok: false,
+        message: `Too many tries. Please wait ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`,
+      },
+      429,
+      { 'Retry-After': String(Math.max(1, retryAfter)) }
+    );
+  },
 };
 
 const tokenSchema = z.string().regex(PORTAL_LINK_PATTERN);
 const note = z.string().trim().max(500).optional();
 const requestSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('REFILL'), saleId: z.string().trim().min(1).max(128), note }).strict(),
-  z
-    .object({
-      kind: z.literal('RX_ORDER'),
-      contentType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
-      dataBase64: z.string().min(1),
-      note,
-    })
-    .strict(),
   z
     .object({
       kind: z.literal('KHATA_PAYMENT'),
@@ -73,12 +86,12 @@ const requestSchema = z.discriminatedUnion('kind', [
 ]);
 
 const PORTAL_ERROR_MESSAGES: Record<PharmacyPortalError['reason'], string> = {
-  CUSTOMER_NOT_FOUND: 'This link is no longer active.',
-  PHONE_REQUIRED: 'Ask the pharmacy to add your phone number first.',
-  LINK_INVALID: 'This link is no longer active.',
-  LINK_LOCKED: 'Too many wrong codes. Ask the pharmacy to send you a new link.',
+  CUSTOMER_NOT_FOUND: portalSignInMessages.invalidLink,
+  PHONE_REQUIRED: portalSignInMessages.invalidLink,
+  LINK_INVALID: portalSignInMessages.invalidLink,
+  LINK_LOCKED: portalSignInMessages.invalidLink,
   CODE_INVALID: 'That code is not valid. Request a new code.',
-  SEND_FAILED: 'We could not send a code right now. Try again shortly.',
+  SEND_FAILED: portalSignInMessages.delivery,
   SALE_NOT_FOUND: 'Choose one of your receipts.',
   ACCOUNT_NOT_FOUND: 'Choose one of your khata accounts.',
   RAAST_NOT_CONFIGURED: 'This pharmacy does not accept Raast payments yet.',
@@ -106,7 +119,7 @@ function readCookie(request: Request, name: string): string | null {
 }
 
 function sessionCookie(request: Request, value: string, expires: Date) {
-  const secure = new URL(request.url).protocol === 'https:' ? '; Secure' : '';
+  const secure = trustedRequestOrigin(request).startsWith('https:') ? '; Secure' : '';
   return `${PORTAL_SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Expires=${expires.toUTCString()}${secure}`;
 }
 
@@ -123,14 +136,7 @@ async function gate(keys: Array<[string, number]>): Promise<number | null> {
  * cross-origin browser request, an inaccessible tenant or one without pharmacy.
  */
 export async function portalContext(request: Request) {
-  const origin = request.headers.get('origin');
-  if (origin) {
-    try {
-      if (new URL(origin).host.toLowerCase() !== requestHost(request)) return null;
-    } catch {
-      return null;
-    }
-  }
+  if (!matchesTenantRequestOrigin(request)) return null;
   const organization = await resolveOrganizationForRequest(request);
   if (!organization || !isTenantLifecycleAccessible(organization.status)) return null;
   const organizationId = organization.id;
@@ -139,24 +145,89 @@ export async function portalContext(request: Request) {
     return hasModule(entitlements, 'pharmacy-counter');
   });
   if (!licensed) return null;
+  const tenant = organization;
   const ip = clientIp(request);
 
   const inTenant = <T>(run: (db: ScopedDb) => Promise<T>) => withTenantDb(organizationId, run);
+  const sessionToken = readCookie(request, PORTAL_SESSION_COOKIE);
+  const sessionInTenant = (db: ScopedDb) => readPortalSession(db, organizationId, sessionToken);
   const withSession = async (run: (db: ScopedDb, session: PortalSession) => Promise<Response>) =>
     inTenant(async (db) => {
-      const session = await readPortalSession(
-        db,
-        organizationId,
-        readCookie(request, PORTAL_SESSION_COOKIE)
-      );
+      const session = await sessionInTenant(db);
       return session ? run(db, session) : portalResponse.signedOut();
     });
+
+  async function uploadPrescription(
+    readForm: (customerId: string, organizationId: string) => Promise<FormData | Response | null>
+  ) {
+    try {
+      const session = await inTenant(sessionInTenant);
+      if (!session) return portalResponse.signedOut();
+      const blocked = await gate([[`request-ip:${ip}`, 20]]);
+      if (blocked) return portalResponse.limited(blocked);
+
+      let form: FormData;
+      try {
+        const result = await readForm(`portal-customer:${session.customerId}`, organizationId);
+        if (result instanceof Response) return result;
+        if (!result) return json({ ok: false, message: 'The photo must be 5 MB or smaller.' }, 413);
+        form = result;
+      } catch {
+        return portalResponse.invalid('The photo upload was incomplete. Try again.');
+      }
+
+      const file = form.get('file');
+      if (!(file instanceof File) || file.size === 0)
+        return portalResponse.invalid('Choose a PNG, JPEG or WebP photo.');
+      if (file.size > MAX_PRESCRIPTION_FILE_BYTES)
+        return json({ ok: false, message: 'The photo must be 5 MB or smaller.' }, 413);
+      const imageType = z.enum(['image/png', 'image/jpeg', 'image/webp']).safeParse(file.type);
+      if (!imageType.success) return portalResponse.invalid('Choose a PNG, JPEG or WebP photo.');
+      const parsedNote = note.safeParse(form.get('note') ?? undefined);
+      if (!parsedNote.success) return portalResponse.invalid('Keep the note to 500 characters.');
+      const dataBase64 = Buffer.from(await file.arrayBuffer()).toString('base64');
+
+      // A session revoked during the upload cannot write. Keep the same private
+      // store and bounded image validation as the staff prescription flow.
+      return await withSession(async (db, current) => {
+        if (current.sessionId !== session.sessionId) return portalResponse.signedOut();
+        const customer = await db.pharmacyCustomer.findFirst({
+          where: { id: current.customerId, organizationId },
+          select: { patientId: true },
+        });
+        if (!customer) return portalResponse.signedOut();
+        const file = await persistPrescriptionFile(
+          organizationId,
+          `portal-customer:${current.customerId}`,
+          {
+            patientId: customer.patientId,
+            contentType: imageType.data,
+            dataBase64,
+          }
+        );
+        return json({
+          ok: true,
+          request: await createPortalRequest(db, current, {
+            kind: 'RX_ORDER',
+            prescriptionFileRef: file.sourceFileRef,
+            note: parsedNote.data,
+          }),
+        });
+      });
+    } catch (error) {
+      if (error instanceof PharmacyPortalError)
+        return portalResponse.invalid(PORTAL_ERROR_MESSAGES[error.reason]);
+      if (error instanceof TRPCError && error.code === 'BAD_REQUEST')
+        return portalResponse.invalid(error.message);
+      throw error;
+    }
+  }
 
   async function handle(action: string, body: unknown): Promise<Response> {
     try {
       if (action === 'start') {
         const parsed = z.object({ token: tokenSchema }).strict().safeParse(body);
-        if (!parsed.success) return portalResponse.invalid();
+        if (!parsed.success) return portalResponse.invalid(portalSignInMessages.invalidLink);
         const fingerprint = hashPortalSecret(parsed.data.token).slice(0, 32);
         const blocked = await gate([
           [`ip:${ip}`, 30],
@@ -164,11 +235,28 @@ export async function portalContext(request: Request) {
         ]);
         if (blocked) return portalResponse.limited(blocked);
         const config = readWhatsAppConfig();
-        const send = portalCodeSender(config, createWhatsAppProvider(config), organizationId);
-        const sent = await inTenant((db) =>
-          startPortalSignIn(db, organizationId, parsed.data.token, send)
-        );
-        return json({ ok: true, sentTo: sent.sentTo });
+        const synthetic = portalSyntheticSender(tenant, requestHost(request), config);
+        if (!synthetic && !portalWhatsAppReady(organizationId, config))
+          return portalResponse.invalid(portalSignInMessages.setup);
+        const send =
+          synthetic ?? portalCodeSender(config, createWhatsAppProvider(config), organizationId);
+        // The HTTP response cannot depend on a private lookup, phone or provider latency.
+        after(async () => {
+          try {
+            await inTenant((db) => startPortalSignIn(db, organizationId, parsed.data.token, send));
+          } catch (error) {
+            if (!(error instanceof PharmacyPortalError)) reportPortalFailure('UNEXPECTED');
+            else if (error.deliveryFailure) {
+              const { errorName, providerStatus } = error.deliveryFailure;
+              console.error('pharmacy.portal.delivery', {
+                organizationId,
+                errorName,
+                providerStatus,
+              });
+            } else if (error.reason === 'SEND_FAILED') reportPortalFailure('SEND_FAILED');
+          }
+        });
+        return json({ ok: true }, 202);
       }
       if (action === 'verify') {
         const parsed = z
@@ -182,9 +270,16 @@ export async function portalContext(request: Request) {
           [`verify:${fingerprint}`, 10],
         ]);
         if (blocked) return portalResponse.limited(blocked);
-        const result = await inTenant((db) =>
-          verifyPortalSignIn(db, organizationId, parsed.data.token, parsed.data.otp)
-        );
+        // Missing, inactive and incorrect codes have different database work. Bound
+        // that work and release all unauthenticated results on the same clock.
+        const release = new Promise<void>((resolve) => setTimeout(resolve, 2500));
+        const result = await withTenantDb(
+          organizationId,
+          (db) => verifyPortalSignIn(db, organizationId, parsed.data.token, parsed.data.otp),
+          { maxWait: 500, timeout: 1500 }
+        ).catch(() => null);
+        await release;
+        if (!result) return portalResponse.unexpected();
         if (!result.ok) return portalResponse.invalid(PORTAL_ERROR_MESSAGES.CODE_INVALID);
         return json({ ok: true }, 200, {
           'Set-Cookie': sessionCookie(request, result.sessionToken, result.expiresAt),
@@ -224,34 +319,9 @@ export async function portalContext(request: Request) {
         if (!parsed.success) return portalResponse.invalid();
         const blocked = await gate([[`request-ip:${ip}`, 20]]);
         if (blocked) return portalResponse.limited(blocked);
-        const input = parsed.data;
-        return await withSession(async (db, session) => {
-          if (input.kind !== 'RX_ORDER')
-            return json({ ok: true, request: await createPortalRequest(db, session, input) });
-          const customer = await db.pharmacyCustomer.findFirst({
-            where: { id: session.customerId, organizationId },
-            select: { patientId: true },
-          });
-          if (!customer) return portalResponse.signedOut();
-          // Same bounded image checks and private store as staff prescription uploads.
-          const file = await persistPrescriptionFile(
-            organizationId,
-            `portal-customer:${session.customerId}`,
-            {
-              patientId: customer.patientId,
-              contentType: input.contentType,
-              dataBase64: input.dataBase64,
-            }
-          );
-          return json({
-            ok: true,
-            request: await createPortalRequest(db, session, {
-              kind: 'RX_ORDER',
-              prescriptionFileRef: file.sourceFileRef,
-              note: input.note,
-            }),
-          });
-        });
+        return await withSession(async (db, session) =>
+          json({ ok: true, request: await createPortalRequest(db, session, parsed.data) })
+        );
       }
       return portalResponse.notFound();
     } catch (error) {
@@ -259,9 +329,9 @@ export async function portalContext(request: Request) {
         return portalResponse.invalid(PORTAL_ERROR_MESSAGES[error.reason]);
       if (error instanceof TRPCError && error.code === 'BAD_REQUEST')
         return portalResponse.invalid(error.message);
-      throw error;
+      return portalResponse.unexpected();
     }
   }
 
-  return { organization, handle };
+  return { organization, handle, uploadPrescription };
 }
