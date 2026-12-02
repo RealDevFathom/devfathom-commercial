@@ -262,6 +262,8 @@ beforeAll(async () => {
         legalName: 'WHA-62 Acceptance Test',
         displayName: 'WHA-62 Acceptance',
         status: 'ACTIVE',
+        // The comp, refund, and close-correction flows use manager PIN approvals.
+        requireApprovalAuthenticator: false,
       },
     });
     await seedDepartments(tx, [orgId], ['LEADERSHIP']);
