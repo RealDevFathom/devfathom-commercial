@@ -130,7 +130,7 @@ function setup(node = 'test', selected = 'FIXTURE') {
     if (cache[name]) return cache[name];
     assert.match(
       name,
-      /^@\/lib\/restaurant\/menu-(import(?:-legacy|-fixture-runtime|-uploads)?|extraction)$/
+      /^@\/lib\/restaurant\/menu-(import(?:-legacy|-fixture-runtime|-uploads|-upload-contract)?|extraction)$/
     );
     const file = path.join(__dirname, name.split('/').at(-1) + '.ts');
     const source = fs.readFileSync(file, 'utf8');

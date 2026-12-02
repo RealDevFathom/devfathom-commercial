@@ -19,8 +19,9 @@
 
 import { createHash } from 'node:crypto';
 
-/** Per-file ceiling. A phone photo of a menu is ~2-6 MB; 25 MB is generous. */
-export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+import { MAX_UPLOAD_BYTES, MENU_IMPORT_SIZE_MESSAGE } from './menu-import-upload-contract';
+
+export { MAX_UPLOAD_BYTES } from './menu-import-upload-contract';
 
 /** Per-import ceiling across all files. */
 export const MAX_PAGES_PER_IMPORT = 10;
@@ -131,10 +132,7 @@ export function validateMenuUpload(input: ValidateUploadInput): ValidatedUpload 
     throw new MenuUploadError('The uploaded file is empty.', 'EMPTY');
   }
   if (content.length > MAX_UPLOAD_BYTES) {
-    throw new MenuUploadError(
-      `The file is larger than the ${Math.floor(MAX_UPLOAD_BYTES / (1024 * 1024))} MB limit.`,
-      'TOO_LARGE'
-    );
+    throw new MenuUploadError(MENU_IMPORT_SIZE_MESSAGE, 'TOO_LARGE');
   }
 
   const sniffed = sniffMimeType(content);
