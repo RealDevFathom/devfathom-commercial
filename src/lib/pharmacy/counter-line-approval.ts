@@ -453,6 +453,8 @@ async function verifyApproverPin(
       approverUserId: approver.id,
       authenticatorOnly: typeof method === 'object',
       credentialHash: credential.credentialHash,
+      approvalPinMustChange: credential.approvalPinMustChange,
+      deviceBound: credential.deviceId != null,
       secret: input.pin,
       action: `pharmacy.counterApproval.${kind}`,
       approverRight: COUNTER_APPROVAL_CAPABILITY[kind],
