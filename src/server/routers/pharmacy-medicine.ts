@@ -83,6 +83,7 @@ import {
 import { STAGING_MAX_ROWS } from '@/lib/pharmacy/migration/staging-input';
 import { admittedInventoryBranchIds } from './pharmacy-inventory';
 import { annotateAudit } from '../audit';
+import { requireAdmittedBranch } from '../pharmacy-access';
 import { workspaceTimezone } from '@/lib/timezone';
 import {
   adminProcedure,
@@ -1649,6 +1650,11 @@ export const pharmacyMedicineRouter = router({
               message:
                 'Creating these medicines needs an approved request first. Ask a catalogue reviewer to approve this import.',
             });
+          // P05a: the reorder levels become safety stock at the approved branch, so the
+          // person running the creation must be its owner or assigned to it.
+          const reorderBranchId = approvedReorderBranch(approved.changes);
+          if (reorderBranchId)
+            await requireAdmittedBranch(ctx, reorderBranchId, tx as typeof ctx.db);
           return {
             editId: approved.id,
             ...(await createStagedMedicinesChunk(
@@ -1659,7 +1665,7 @@ export const pharmacyMedicineRouter = router({
                 editorId: approved.editorId,
                 reviewerId: approved.reviewerId,
                 batchId: input.batchId,
-                reorderBranchId: approvedReorderBranch(approved.changes),
+                reorderBranchId,
               }
             )),
           };
