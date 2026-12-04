@@ -1,6 +1,8 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 
 import { PharmacyCounterComputersConsole } from '@/components/pharmacy/counter-computers';
+import { buttonVariants } from '@/components/ui/button';
 import { PageHeader } from '@/components/ui/page-header';
 import { createTRPCContext } from '@/server/trpc';
 
@@ -19,6 +21,17 @@ export default async function PharmacyCounterComputersPage() {
       <PageHeader
         eyebrow="Pharmacy"
         heading="Counter computers"
+        actions={
+          canManage &&
+          !ctx.session?.user?.isSupportSession && (
+            <Link
+              href="/pharmacy/settings/counters/card-machine"
+              className={buttonVariants({ variant: 'outline', size: 'touch' })}
+            >
+              Connect card machine
+            </Link>
+          )
+        }
         description="Enrol the computers that sell at the counter, prepare them to keep working when the internet is down, and revoke one that is lost or replaced."
       />
       <PharmacyCounterComputersConsole

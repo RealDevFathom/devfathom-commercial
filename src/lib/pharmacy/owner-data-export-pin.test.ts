@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
   verify: vi.fn(),
+  setupStatus: vi.fn(),
   withTenantDb: vi.fn(),
   queryRaw: vi.fn(),
   findFirst: vi.fn(),
@@ -13,13 +14,11 @@ const m = vi.hoisted(() => ({
 // checked exactly as before. approval-authenticator.test.ts covers the authenticator path.
 vi.mock('@/lib/approval-authenticator', async () => {
   const { verifyOperatorCredential } = await import('@/lib/restaurant/operator-credentials');
-  return {
-    verifyApprovalSecret: async (
-      _db: unknown,
-      input: { secret: string; credentialHash: string }
-    ) =>
-      (await verifyOperatorCredential('PIN', input.secret, input.credentialHash)) ? 'PIN' : null,
-  };
+  const verifyApprovalSecret = async (
+    _db: unknown,
+    input: { secret: string; credentialHash: string }
+  ) => ((await verifyOperatorCredential('PIN', input.secret, input.credentialHash)) ? 'PIN' : null);
+  return { verifyApprovalSecret, verifyApprovalSecretWithSetupStatus: m.setupStatus };
 });
 vi.mock('@/lib/restaurant/operator-credentials', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/restaurant/operator-credentials')>()),
@@ -48,6 +47,7 @@ beforeEach(() => {
       restaurantOperatorCredential: { findFirst: m.findFirst, update: m.update },
     })
   );
+  m.setupStatus.mockResolvedValue('SETUP_REQUIRED');
   m.queryRaw.mockResolvedValue([]);
   m.update.mockResolvedValue({});
 });
@@ -103,6 +103,16 @@ describe('verifyOwnerExportPin', () => {
     );
     m.verify.mockResolvedValue(true);
     expect(await verifyOwnerExportPin(input, NOW)).toBe('LOCKED');
+    expect(m.verify).not.toHaveBeenCalled();
+    expect(m.update).not.toHaveBeenCalled();
+  });
+
+  it('reports missing enrollment before comparing anything and leaves the strike count alone', async () => {
+    m.findFirst.mockResolvedValue(credential({ failedAttempts: MAX_FAILED_ATTEMPTS - 1 }));
+    expect(await verifyOwnerExportPin({ ...input, reportSetupRequired: true }, NOW)).toBe(
+      'SETUP_REQUIRED'
+    );
+    expect(m.setupStatus).toHaveBeenCalledOnce();
     expect(m.verify).not.toHaveBeenCalled();
     expect(m.update).not.toHaveBeenCalled();
   });
