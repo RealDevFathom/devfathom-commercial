@@ -121,3 +121,27 @@ it('explains the 366-day limit for the picker and shared links', () => {
   expect(screen.getByText('Choose a custom range of 366 days or fewer.')).toBeVisible();
   expect(navigation.replace).not.toHaveBeenCalled();
 });
+
+it.each([
+  ['', { view: 'live', preset: 'today' }],
+  ['view=all-time', { view: 'all-time', preset: 'all' }],
+  ['view=live&preset=month&from=2026-11-01&to=2026-11-29', { view: 'live', preset: 'month' }],
+  [
+    'from=2026-11-01&to=2026-11-29',
+    { view: 'live', preset: 'custom', from: '2026-11-01', to: '2026-11-29' },
+  ],
+] as const)(
+  'keeps the trade query input stable across the URL rewrite of %s',
+  (search, expected) => {
+    navigation.search = search;
+    const page = render(<Filter resolve />);
+    const input = () => JSON.parse(document.querySelector('output')!.textContent!);
+    expect(input()).toEqual(expected);
+    navigation.search = new URL(
+      navigation.replace.mock.calls[0][0],
+      'http://localhost'
+    ).search.slice(1);
+    page.rerender(<Filter resolve />);
+    expect(input()).toEqual(expected);
+  }
+);

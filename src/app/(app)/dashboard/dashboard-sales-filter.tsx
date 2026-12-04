@@ -28,9 +28,9 @@ export function useDashboardSalesPeriod(today: string) {
     keys.flatMap((key) => (search.get(key) ? [[key, search.get(key)!]] : []))
   );
   const parsed = dashboardPeriodInput.safeParse(raw);
-  const input: DashboardPeriodInput = parsed.success
-    ? parsed.data
-    : { view: 'live', preset: 'today' };
+  const period = resolveDashboardPeriod(parsed.success ? parsed.data : {}, today, today);
+  const input: DashboardPeriodInput =
+    period.preset === 'custom' ? period : { view: period.view, preset: period.preset };
   const navigate = (patch: Record<string, string | undefined>, replace = false) => {
     const next = new URLSearchParams(search.toString());
     for (const [key, value] of Object.entries(patch)) {
@@ -41,7 +41,6 @@ export function useDashboardSalesPeriod(today: string) {
     if (replace) router.replace(url, { scroll: false });
     else router.push(url, { scroll: false });
   };
-  const period = resolveDashboardPeriod(input, today, today);
   const linkError = !parsed.success
     ? parsed.error.issues.some((issue) => issue.message === dashboardRangeMessage)
       ? dashboardRangeMessage

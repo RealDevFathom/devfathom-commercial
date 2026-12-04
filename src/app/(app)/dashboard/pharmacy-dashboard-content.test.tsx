@@ -619,8 +619,7 @@ describe('owner chart dashboard', () => {
         name: 'Live',
       })
     ).toHaveAttribute('aria-pressed', 'true');
-    // No preset in the URL: the server resolves Live to the branches' current business day.
-    expect(state.tradeInputs[0]).toEqual({ view: 'live' });
+    expect(state.tradeInputs[0]).toEqual({ view: 'live', preset: 'today' });
     expect(screen.getByRole('link', { name: /^Sales today/ })).toBeVisible();
   });
   it('shows yesterday’s full-day sales comparison only for Live Today', () => {
