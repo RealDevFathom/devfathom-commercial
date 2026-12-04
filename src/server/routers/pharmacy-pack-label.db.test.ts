@@ -226,7 +226,7 @@ function lot(f: Fixture, batchNumber: string, receivedPacks: number, expiry: str
     packLevelId: f.packLevelId,
     batchNumber,
     printedExpiry: new Date(`${expiry}T00:00:00.000Z`),
-    expiryPrecision: 'MONTH' as const,
+    expiryPrecision: 'MONTH' as 'MONTH' | 'DAY',
     printedMrpMinor: 25_000,
     canonicalUnitsPerPack: 10,
     receivedPacks,
@@ -324,7 +324,7 @@ describeIfDatabase('DEV-752 pack-photo receiving against PostgreSQL', () => {
     await owner?.end();
   });
 
-  it('reads a pack photo as a suggestion and writes no receipt or stock', async () => {
+  it('reads one pack without writing stock, then posts ten confirmed packs as one lot', async () => {
     const f = await fixture(ORG_A, BRANCH_A, 'read');
     const counts = (db: ScopedDb) =>
       Promise.all([db.pharmacyGoodsReceipt.count(), db.pharmacyInventoryLot.count()]);
@@ -339,6 +339,65 @@ describeIfDatabase('DEV-752 pack-photo receiving against PostgreSQL', () => {
     );
     expect(proposal).toMatchObject({ status: 'PROPOSED', batch: { value: 'SYN-B2741' } });
     expect(await withTenantDb(ORG_A, counts)).toEqual(before);
+
+    if (
+      !proposal.batch.value ||
+      proposal.expiry.kind !== 'read' ||
+      proposal.price.kind !== 'read'
+    ) {
+      throw new Error('Expected a readable synthetic batch, expiry and price');
+    }
+    const confirmed = {
+      ...lot(f, proposal.batch.value, 10, proposal.expiry.candidate.date),
+      expiryPrecision: proposal.expiry.candidate.precision,
+      printedMrpMinor: proposal.price.amountMinor,
+      confirmedPackMrp: { scannedMinor: 45_000, currentMinor: null, confirmedMinor: 45_000 },
+    };
+    const drafted = await withTenantDb(ORG_A, (db) =>
+      purchasingCaller(db, ORG_A).createGoodsReceipt(receipt(f, 'one-scan', [confirmed]))
+    );
+    assertDrafted(drafted);
+    await withTenantDb(ORG_A, (db) =>
+      purchasingCaller(db, ORG_A).postGoodsReceipt({
+        branchId: f.branchId,
+        goodsReceiptId: drafted.id,
+      })
+    );
+    const posted = await withTenantDb(ORG_A, (db) =>
+      db.pharmacyGoodsReceiptLine.findMany({
+        where: { goodsReceiptId: drafted.id },
+        select: {
+          receivedPacks: true,
+          acceptedCanonicalUnits: true,
+          printedMrpMinor: true,
+          inventoryLotId: true,
+        },
+      })
+    );
+    const evidence = await withTenantDb(ORG_A, (db) =>
+      db.auditLog.findFirst({
+        where: { action: 'pack_label.mrp_confirmed', targetId: drafted.lines[0]!.id },
+        select: { actorId: true, metadata: true },
+      })
+    );
+    expect(evidence).toMatchObject({
+      actorId: receiverFor(ORG_A),
+      metadata: {
+        choice: 'SCANNED',
+        scannedMinor: 45_000,
+        currentMinor: null,
+        confirmedMinor: 45_000,
+      },
+    });
+    expect(posted).toEqual([
+      {
+        receivedPacks: 10,
+        acceptedCanonicalUnits: 100,
+        printedMrpMinor: 45_000,
+        inventoryLotId: expect.any(String),
+      },
+    ]);
+    expect(await withTenantDb(ORG_A, counts)).toEqual(before.map((count) => count + 1));
   });
 
   it('cannot read another tenant’s order line, even with its exact ids', async () => {

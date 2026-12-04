@@ -107,6 +107,7 @@ export function MigrationStagingForm({ branchId, route }: { branchId: string; ro
           : `${count(result.data.rowCount)} rows staged for review with ${count(result.data.exceptionCount)} exceptions. `) +
           `${result.data.controlledFromClass} set as controlled from legacy class NARCOTICS` +
           ` (${result.data.controlledMedicinesFlagged} catalogue ${result.data.controlledMedicinesFlagged === 1 ? 'medicine' : 'medicines'} flagged). ` +
+          (result.data.controlledReviewMessage ? result.data.controlledReviewMessage + '. ' : '') +
           (result.data.controlledSkippedCorrected
             ? `${result.data.controlledSkippedCorrected} skipped: a person had already corrected ${result.data.controlledSkippedCorrected === 1 ? 'that medicine' : 'those medicines'} to not controlled. `
             : '') +

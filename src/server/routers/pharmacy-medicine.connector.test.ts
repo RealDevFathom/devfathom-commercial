@@ -212,6 +212,7 @@ describe('MED-06 connector router boundary', () => {
       [false, false],
     ] as const) {
       const tx = {
+        $executeRaw: vi.fn(),
         $queryRaw: vi.fn().mockResolvedValue([{ found: staged }]),
         pharmacyReferenceConnectorProposal: {
           findFirst: vi.fn().mockResolvedValue(proposal('proposal-m', 'Synthetic Opioid 50mg')),
@@ -232,6 +233,11 @@ describe('MED-06 connector router boundary', () => {
       await caller({
         $transaction: (run: (client: typeof tx) => unknown) => run(tx),
       }).decideReferenceConnectorProposal({ proposalId: 'proposal-m', decision: 'CONFIRM' });
+      expect(tx.$executeRaw).toHaveBeenCalledWith(
+        expect.anything(),
+        'pharmacy-staged-medicine-create:org-a'
+      );
+      expect(tx.$executeRaw).toHaveBeenCalledBefore(tx.medicine.create);
       expect(tx.$queryRaw).toHaveBeenCalledOnce();
       if (expected)
         expect(tx.medicine.update).toHaveBeenCalledWith({
@@ -245,6 +251,7 @@ describe('MED-06 connector router boundary', () => {
   it("does not let a reloaded legacy file undo a person's correction to not controlled (DEV-925)", async () => {
     for (const corrected of [true, false]) {
       const tx = {
+        $executeRaw: vi.fn(),
         // First the correction lookup, then the staged-row lookup of the shared rule.
         $queryRaw: vi
           .fn()
@@ -291,6 +298,7 @@ describe('MED-06 connector router boundary', () => {
       await caller({
         $transaction: (run: (client: typeof tx) => unknown) => run(tx),
       }).decideReferenceConnectorProposal({ proposalId: 'proposal-c', decision: 'CONFIRM' });
+      expect(tx.$executeRaw).toHaveBeenCalledBefore(tx.medicine.findFirst);
       const [strings, ...params] = tx.$queryRaw.mock.calls[0]!;
       expect((strings as string[]).join('?') + JSON.stringify(params)).toContain(
         'pharmacy_catalogue_edits'
@@ -314,6 +322,7 @@ describe('MED-06 connector router boundary', () => {
   it('records confirmed DRAP values as regulator provenance', async () => {
     const created: Array<Record<string, unknown>> = [];
     const tx = {
+      $executeRaw: vi.fn(),
       pharmacyReferenceConnectorProposal: {
         findFirst: vi.fn().mockResolvedValue({
           id: 'proposal-d',
