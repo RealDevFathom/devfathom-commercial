@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect as playwrightExpect, test } from '@playwright/test';
 
 import { chooseSelectField } from '../fixtures/select-field';
 import { FIXTURE } from '../pharmacy-purchasing-fixture';
@@ -11,6 +11,8 @@ import {
 } from './pharmacy-journey-15.fixture';
 
 const receiving = '/pharmacy/purchasing/receiving';
+// Match the purchasing suite's assertion budget for streamed server navigations.
+const expect = playwrightExpect.configure({ timeout: 30_000 });
 
 // Use the standard Chromium projects with PLAYWRIGHT_BASE_URL set to the
 // local PH-PUR tenant host, and run the existing pharmacy-purchasing seed first.
