@@ -18,7 +18,7 @@ import {
   pointsForRedeemedMoney,
   redemptionFor,
 } from '@/lib/commerce/loyalty-arithmetic';
-import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import {
   expireStrandedRestoration,
@@ -772,8 +772,10 @@ export async function adjustLoyaltyPoints(
       throw new PharmacyLoyaltyError('IDEMPOTENCY_CONFLICT');
     return { entry: prior, balanceBefore: null, balanceAfter: null, replayed: true };
   }
-  // One instant, read after the customer lock, both picks the day and dates a manager's entry:
-  // the column default is the transaction start, which can fall in the previous day.
+  // One instant, read after the customer lock, both picks the day and dates a manager's entry,
+  // so the entry always falls in the day its ceiling was checked against. Without it the
+  // client stamps occurredAt (`@default(now())`) when the row is written, a later instant
+  // that can fall after midnight.
   const at = options.now ?? new Date();
   if (options.managerLimit !== undefined) {
     const day = loyaltyAdjustmentDay(at);
@@ -902,6 +904,23 @@ export async function readLoyaltyLiability(db: ScopedDb, organizationId: string)
     liabilityMinor: loyaltyLiabilityMinor(points, pointValueMinor),
     branches,
   };
+}
+
+/**
+ * P35 (R2.4): the liability report from one REPEATABLE READ snapshot. Its balance, expiry and
+ * program reads are separate statements; read committed, a sale, sweep or owner save between
+ * them gives totals that never existed together. A request's own transaction cannot provide
+ * the snapshot (the tRPC route opens it read committed, and a nested `$transaction` reuses
+ * it), so the report opens its own tenant transaction. It only reads, so nothing the request
+ * has not committed is missed.
+ */
+export function readLoyaltyLiabilitySnapshot(organizationId: string, userId?: string) {
+  return withTenantDb(organizationId, (tx) => readLoyaltyLiability(tx, organizationId), {
+    isolationLevel: 'RepeatableRead',
+    // The request transaction's limit, so a large tenant's report is not cut to the default.
+    timeout: 60_000,
+    ...(userId ? { userId } : {}),
+  });
 }
 
 export const LOYALTY_REDEMPTION_PAGE_SIZE = 25;
