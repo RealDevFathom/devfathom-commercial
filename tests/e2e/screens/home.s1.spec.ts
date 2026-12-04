@@ -128,14 +128,19 @@ async function signIn(page: Page, email: string | undefined) {
   await expect(shell).toBeVisible({ timeout: 90_000 });
 }
 
-function observeErrors(page: Page) {
+function observeErrors(page: Page, { allowRedirectAbort = false } = {}) {
   const errors: string[] = [];
   page.on('console', (message) => {
     if (message.type() === 'error') errors.push(`console: ${message.text()}`);
   });
   page.on('pageerror', (error) => errors.push(`uncaught: ${error.message}`));
   page.on('requestfailed', (request) => {
-    errors.push(`${request.method()} ${request.url()}: ${request.failure()?.errorText}`);
+    const failure = request.failure()?.errorText;
+    // A streamed redirect can supersede an in-flight document navigation. The
+    // cashier check judges the resulting screen, but the owner matrix checks all requests.
+    if (allowRedirectAbort && request.isNavigationRequest() && failure === 'net::ERR_ABORTED')
+      return;
+    errors.push(`${request.method()} ${request.url()}: ${failure}`);
   });
   page.on('response', (response) => {
     if (response.status() >= 400) errors.push(`HTTP ${response.status()} ${response.url()}`);
@@ -355,7 +360,7 @@ test('cashier opens onboarding or sees its standard no-access page', async ({ pa
   test.setTimeout(180_000);
   await signIn(login, PHARMACY_E2E.cashierEmail);
   const page = await login.context().newPage();
-  const errors = observeErrors(page);
+  const errors = observeErrors(page, { allowRedirectAbort: true });
   const response = await page.goto(route);
   expect([200, 403]).toContain(response?.status());
   const main = page.getByRole('main');
