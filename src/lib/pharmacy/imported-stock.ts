@@ -8,13 +8,16 @@ import { createTRPCContext } from '@/server/trpc';
 
 export type ImportedStockQuery = { q?: string | string[]; page?: string | string[] };
 const PAGE_SIZE = 50;
-const SOURCE_DECIMAL = '^[[:space:]]*[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)[[:space:]]*$';
+const SOURCE_DECIMAL = '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)$';
+const SOURCE_DECIMAL_PATTERN = new RegExp(SOURCE_DECIMAL);
+// ECMAScript trim() whitespace and line terminators, not PostgreSQL's locale-dependent space class.
+const SOURCE_TRIM_CHARACTERS =
+  '\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004' +
+  '\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
 
 /** Validate the reference, but return its exact text, including decimal precision. */
 export function originalCount(value: unknown): string | null {
-  return typeof value === 'string' && /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(value.trim())
-    ? value
-    : null;
+  return typeof value === 'string' && SOURCE_DECIMAL_PATTERN.test(value.trim()) ? value : null;
 }
 
 type ImportedRow = {
@@ -70,6 +73,7 @@ export async function readImportedStock(query: ImportedStockQuery) {
       AND b.status = 'PROFILED' AND r."targetModelKey" = 'med.product'
   `;
   const matches = Prisma.sql`strpos(lower(coalesce(r."productName", '')), lower(${search})) > 0`;
+  const trimmedQty = Prisma.sql`btrim(r."rawPayload"->>'QTY', ${SOURCE_TRIM_CHARACTERS})`;
   const [totals] = await ctx.db.$queryRaw<
     {
       importedRows: number;
@@ -79,9 +83,9 @@ export async function readImportedStock(query: ImportedStockQuery) {
   >(Prisma.sql`
     SELECT count(*)::int AS "importedRows",
       count(*) FILTER (WHERE jsonb_typeof(r."rawPayload"->'QTY') = 'string'
-        AND r."rawPayload"->>'QTY' ~ ${SOURCE_DECIMAL}
-        AND r."rawPayload"->>'QTY' !~ '^[[:space:]]*-'
-        AND r."rawPayload"->>'QTY' ~ '[1-9]')::int AS "reportedStockRows",
+        AND ${trimmedQty} ~ ${SOURCE_DECIMAL}
+        AND left(${trimmedQty}, 1) <> '-'
+        AND ${trimmedQty} ~ '[1-9]')::int AS "reportedStockRows",
       count(*) FILTER (WHERE ${matches})::int AS "matchingRows"
     ${source}
   `);
