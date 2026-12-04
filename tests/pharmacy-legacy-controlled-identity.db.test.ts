@@ -388,17 +388,36 @@ suite('legacy NARCOTICS identity and controlled flags on PostgreSQL', () => {
     ]).finally(() => {
       stagedDone = true;
     });
-    // Staging waits for the creation step's lock (or, without it, finishes first).
-    for (let tries = 0; tries < 200 && !stagedDone; tries += 1) {
-      const { rows } = await owner.query<{ waiting: number }>(
-        `SELECT count(*)::int AS waiting FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`
+    const hasCreationWaiter = async (organizationId: string) => {
+      const { rows } = await owner.query<{ waiting: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1 FROM pg_locks, (SELECT hashtextextended($1, 0) AS key) creation
+            WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
+              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND classid = ((creation.key >> 32) & 4294967295)::oid
+              AND objid = (creation.key & 4294967295)::oid
+         ) AS waiting`,
+        [`pharmacy-staged-medicine-create:${organizationId}`]
       );
-      if (rows[0]!.waiting > 0) break;
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      return rows[0]!.waiting;
+    };
+    let waiting = false;
+    let otherWaiting = false;
+    try {
+      for (let tries = 0; tries < 200 && !stagedDone; tries += 1) {
+        waiting = await hasCreationWaiter(org);
+        if (waiting) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      // A real waiter exists in this database, but only for our organization.
+      otherWaiting = await hasCreationWaiter(id('other_org'));
+    } finally {
+      release();
     }
-    release();
     const step = await createdStep;
     const staged = await staging;
+    expect(waiting).toBe(true);
+    expect(otherWaiting).toBe(false);
     expect(step.medicineIds).toHaveLength(1);
     const [created] = step.medicineIds;
     expect(staged.controlledFromClass).toBe(1);
