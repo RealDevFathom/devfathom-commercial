@@ -89,6 +89,7 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
   let importer: typeof import('./owner-import');
   let routers: {
     ownerImport: typeof import('@/server/routers/pharmacy-owner-import').pharmacyOwnerImportRouter;
+    medicine: typeof import('@/server/routers/pharmacy-medicine').pharmacyMedicineRouter;
     stagedReview: typeof import('@/server/routers/pharmacy-staged-review').pharmacyStagedReviewRouter;
     router: typeof import('@/server/trpc').router;
     createTenantDb: typeof import('@/lib/tenancy/scoped-db').createTenantDb;
@@ -158,6 +159,7 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
     routers = {
       ownerImport: (await import('@/server/routers/pharmacy-owner-import'))
         .pharmacyOwnerImportRouter,
+      medicine: (await import('@/server/routers/pharmacy-medicine')).pharmacyMedicineRouter,
       stagedReview: (await import('@/server/routers/pharmacy-staged-review'))
         .pharmacyStagedReviewRouter,
       router: (await import('@/server/trpc')).router,
@@ -183,7 +185,7 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
     const proprietor = PHARMACY_ROLE_TEMPLATES.find((role) => role.key === 'owner-operator')!;
     for (const [roleId, capabilities] of [
       [id('role_owner'), proprietor.capabilities],
-      [id('role_delegated'), ['admin:access', 'pharmacy:inventory']],
+      [id('role_delegated'), ['admin:access', 'pharmacy:inventory', 'pharmacy:catalogue-edit']],
     ] as const)
       for (const capability of capabilities)
         await owner.query(
@@ -322,8 +324,9 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
     it.each(['stagedRows', 'stagedDetail'] as const)(
       'refuses %s at an active branch outside the delegated admin assignment',
       async (read) => {
-        const staged = routers.stagedReview.createCaller(context(people.delegatedAdmin, 'ADMIN'))
-          .pharmacyMedicine;
+        const staged = routers.stagedReview.createCaller(
+          context(people.delegatedAdmin, 'ADMIN')
+        ).pharmacyMedicine;
         const input = { branchId: branchB, sourceId: id('source'), batchId: id('batch') };
         const result =
           read === 'stagedRows'
@@ -335,6 +338,67 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
         });
       }
     );
+
+    const upload = {
+      branchId: branchB,
+      fileName: 'synthetic-catalogue.csv',
+      content: Buffer.from(
+        'Product name,Units per pack,Reorder level\nSynthetic Staged Tablet,10,3'
+      ).toString('base64'),
+    };
+    const stage = { ...upload, mapping: { product: 0, pack: 1 } };
+    const branchRefusal = {
+      code: 'FORBIDDEN',
+      message: expect.stringContaining('outside your access'),
+    };
+
+    it.each(['stagingUpload', 'stageBatch'] as const)(
+      'refuses staged write %s at branch B before saving a source',
+      async (write) => {
+        const staged = routers.stagedReview.createCaller(
+          context(people.delegatedAdmin, 'ADMIN')
+        ).pharmacyMedicine;
+        await expect(
+          write === 'stagingUpload' ? staged.stagingUpload(upload) : staged.stageBatch(stage)
+        ).rejects.toMatchObject(branchRefusal);
+        expect(
+          await tenant((tx) =>
+            tx.pharmacyMigrationSource.count({ where: { fileName: upload.fileName } })
+          )
+        ).toBe(0);
+      }
+    );
+
+    it('refuses the creation run approved for branch B before creating any medicine or safety stock', async () => {
+      const staged = routers.stagedReview.createCaller(
+        context(people.owner, 'ADMIN')
+      ).pharmacyMedicine;
+      const { batchId } = await staged.stageBatch({ ...stage, fileName: 'approved-catalogue.csv' });
+      const medicineCaller = (userId: string) =>
+        routers
+          .router({ pharmacyMedicine: routers.medicine })
+          .createCaller(context(userId, 'ADMIN')).pharmacyMedicine;
+      const api = medicineCaller(people.delegatedAdmin);
+      const request = await api.createStagedMedicines({ batchId, branchId: branchB });
+      expect(request).toMatchObject({
+        status: 'PENDING',
+        changes: { json: { reorderBranchId: branchB } },
+      });
+      await medicineCaller(people.owner).decideCatalogueEdit({
+        editId: (request as { id: string }).id,
+        decision: 'APPROVE',
+      });
+      await expect(api.runStagedMedicineCreation({ batchId })).rejects.toMatchObject(branchRefusal);
+      await tenant(async (tx) => {
+        expect(
+          await tx.medicine.count({
+            where: { organizationId: org, productName: 'Synthetic Staged Tablet' },
+          })
+        ).toBe(0);
+        expect(await tx.pharmacyStagedMedicineLink.count({ where: { batchId } })).toBe(0);
+        expect(await tx.pharmacySafetyStock.count({ where: { branchId: branchB } })).toBe(0);
+      });
+    });
 
     it('refuses an unassigned custom administrator at branch B', async () => {
       const delegated = caller(people.unassignedAdmin, 'ADMIN');
