@@ -10,6 +10,8 @@ import {
   seedJourney,
 } from './pharmacy-journey-15.fixture';
 
+test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy seed and local app.');
+
 const receiving = '/pharmacy/purchasing/receiving';
 // Match the purchasing suite's assertion budget for streamed server navigations.
 const expect = playwrightExpect.configure({ timeout: 30_000 });
@@ -41,7 +43,9 @@ test('Journey 15: a stock clerk posts a short delivery and the order remains ope
     // A successful visibility toggle proves the client form has hydrated.
     await expect
       .poll(async () => {
-        await page.getByRole('button', { name: 'Show password' }).click();
+        if ((await password.getAttribute('type')) === 'password') {
+          await page.getByRole('button', { name: 'Show password' }).click();
+        }
         return password.getAttribute('type');
       })
       .toBe('text');
