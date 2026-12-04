@@ -248,6 +248,7 @@ function AskFathomSettingsForm({ organizationId }: { organizationId: string }) {
 }
 
 export function OrganizationAdminContent() {
+  const { data: session } = useSession();
   const utils = trpc.useUtils();
   const overview = trpc.organizationAdmin.overview.useQuery();
   const [revealedScimToken, setRevealedScimToken] = useState<string | null>(null);
@@ -342,6 +343,9 @@ export function OrganizationAdminContent() {
   // Pharmacy staff join through an emailed invite with a pharmacy role template, never an
   // admin-chosen temporary password; base roles use the pharmacy vocabulary.
   const isPharmacy = organization.vertical === 'PHARMACY';
+  const activeAdmins = organization.users.filter(
+    (user) => user.role === 'ADMIN' && user.status === 'ACTIVE'
+  );
   const baseRoleLabels = isPharmacy
     ? inviteCopyForVertical('PHARMACY').baseRoleLabels
     : ({ ADMIN: 'ADMIN', HR: 'HR', EMPLOYEE: 'EMPLOYEE' } satisfies Record<BaseRole, string>);
@@ -673,140 +677,170 @@ export function OrganizationAdminContent() {
           <AddMemberModal onClose={() => setInviteOpen(false)} onInvited={() => void refresh()} />
         )}
         <div className="divide-y divide-border/60">
-          {organization.users.map((user) => (
-            <details key={user.id} className="group">
-              <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-4">
-                <div>
-                  <p className="text-sm font-semibold">{user.name}</p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {user.email} · {user.title}
-                  </p>
-                </div>
-                <Status value={user.status} />
-              </summary>
-              <div className="grid gap-5 rounded-xl bg-muted/35 p-4 lg:grid-cols-2">
-                <form
-                  key={`${user.role}:${user.status}:${user.department}:${user.organizationRoleId ?? ''}:${user.title}`}
-                  className="grid gap-3 sm:grid-cols-2"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const form = event.currentTarget;
-                    const values = new FormData(form);
-                    member.mutate(
-                      {
-                        id: user.id,
-                        role: formValue(values, 'role') as 'ADMIN' | 'HR' | 'EMPLOYEE',
-                        status: formValue(values, 'status') as
-                          'ACTIVE' | 'INACTIVE' | 'ON_LEAVE' | 'INVITED',
-                        organizationRoleId: formValue(values, 'organizationRoleId') || null,
-                        title: formValue(values, 'title'),
-                        ...pinOf(values, isPharmacy),
-                        department: formValue(values, 'department') as
-                          | 'LEADERSHIP'
-                          | 'ENGINEERING'
-                          | 'PRODUCT'
-                          | 'QUALITY'
-                          | 'MARKETING'
-                          | 'DESIGN',
-                      },
-                      {
-                        // Access fields are intentionally uncontrolled so native form reset
-                        // semantics remain available. A refused update must put them back to
-                        // the last server-confirmed values instead of displaying an unsaved
-                        // Goods-in (or other role) grant as if it succeeded.
-                        onError: () => form.reset(),
-                      }
-                    );
-                  }}
-                >
-                  {[
-                    ['role', 'System role', ['ADMIN', 'HR', 'EMPLOYEE'], user.role],
-                    [
-                      'status',
-                      'Status',
-                      ['ACTIVE', 'INACTIVE', 'ON_LEAVE', 'INVITED'],
-                      user.status,
-                    ],
-                  ].map(([name, label, options, value]) => (
-                    <label key={String(name)}>
-                      <span className={labelClass}>{String(label)}</span>
-                      <StudioSelect
-                        className={inputClass}
-                        name={String(name)}
-                        defaultValue={String(value)}
-                      >
-                        {(options as string[]).map((option) => (
-                          <option key={option} value={option}>
-                            {name === 'role' ? baseRoleLabels[option as BaseRole] : option}
-                          </option>
+          {organization.users.map((user) => {
+            const isSelf = user.id === session?.user.id;
+            const detailsOnly = isSelf && isPharmacy;
+            const isSoleAdmin =
+              isSelf && activeAdmins.length === 1 && activeAdmins[0]?.id === user.id;
+            return (
+              <details key={user.id} className="group">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-4">
+                  <div>
+                    <p className="text-sm font-semibold">{user.name}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {user.email} · {user.title}
+                    </p>
+                  </div>
+                  <Status value={user.status} />
+                </summary>
+                {session?.user.id && (
+                  <div className="grid gap-5 rounded-xl bg-muted/35 p-4 lg:grid-cols-2">
+                    <form
+                      key={`${user.role}:${user.status}:${user.department}:${user.organizationRoleId ?? ''}:${user.title}`}
+                      className="grid gap-3 sm:grid-cols-2"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const form = event.currentTarget;
+                        const values = new FormData(form);
+                        member.mutate(
+                          {
+                            id: user.id,
+                            role: detailsOnly
+                              ? user.role
+                              : (formValue(values, 'role') as 'ADMIN' | 'HR' | 'EMPLOYEE'),
+                            status: detailsOnly
+                              ? user.status
+                              : (formValue(values, 'status') as
+                                  'ACTIVE' | 'INACTIVE' | 'ON_LEAVE' | 'INVITED'),
+                            organizationRoleId: detailsOnly
+                              ? user.organizationRoleId
+                              : formValue(values, 'organizationRoleId') || null,
+                            title: formValue(values, 'title'),
+                            ...pinOf(values, isPharmacy),
+                            department: formValue(values, 'department') as
+                              | 'LEADERSHIP'
+                              | 'ENGINEERING'
+                              | 'PRODUCT'
+                              | 'QUALITY'
+                              | 'MARKETING'
+                              | 'DESIGN',
+                          },
+                          {
+                            // Access fields are intentionally uncontrolled so native form reset
+                            // semantics remain available. A refused update must put them back to
+                            // the last server-confirmed values instead of displaying an unsaved
+                            // Goods-in (or other role) grant as if it succeeded.
+                            onError: () => form.reset(),
+                          }
+                        );
+                      }}
+                    >
+                      {!detailsOnly &&
+                        [
+                          [
+                            'role',
+                            'System role',
+                            isSoleAdmin ? ['ADMIN'] : ['ADMIN', 'HR', 'EMPLOYEE'],
+                            user.role,
+                          ],
+                          [
+                            'status',
+                            'Status',
+                            isSoleAdmin
+                              ? ['ACTIVE']
+                              : isSelf
+                                ? ['ACTIVE', 'ON_LEAVE', 'INVITED']
+                                : ['ACTIVE', 'INACTIVE', 'ON_LEAVE', 'INVITED'],
+                            user.status,
+                          ],
+                        ].map(([name, label, options, value]) => (
+                          <label key={String(name)}>
+                            <span className={labelClass}>{String(label)}</span>
+                            <StudioSelect
+                              className={inputClass}
+                              name={String(name)}
+                              defaultValue={String(value)}
+                            >
+                              {(options as string[]).map((option) => (
+                                <option key={option} value={option}>
+                                  {name === 'role' ? baseRoleLabels[option as BaseRole] : option}
+                                </option>
+                              ))}
+                            </StudioSelect>
+                          </label>
                         ))}
-                      </StudioSelect>
-                    </label>
-                  ))}
-                  <label>
-                    <span className={labelClass}>Department</span>
-                    {/* The organization's own departments, not a hardcoded agency
+                      <label>
+                        <span className={labelClass}>Department</span>
+                        {/* The organization's own departments, not a hardcoded agency
                         list: a pharmacy files staff under Counter, Dispensary, and
                         the rest its vertical defines. */}
-                    <StudioSelect
-                      className={inputClass}
-                      name="department"
-                      defaultValue={user.department}
-                    >
-                      {organization.departments.map((department) => (
-                        <option key={department.key} value={department.key}>
-                          {department.name}
-                        </option>
-                      ))}
-                    </StudioSelect>
-                  </label>
-                  <label>
-                    <span className={labelClass}>Custom role</span>
-                    <StudioSelect
-                      className={inputClass}
-                      name="organizationRoleId"
-                      defaultValue={user.organizationRoleId ?? ''}
-                    >
-                      <option value="">No custom role</option>
-                      {organization.roles.map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {item.name}
-                        </option>
-                      ))}
-                    </StudioSelect>
-                  </label>
-                  <label className="sm:col-span-2">
-                    <span className={labelClass}>Title</span>
-                    <Input name="title" defaultValue={user.title} required />
-                  </label>
-                  {isPharmacy ? <AccessPinField className="sm:col-span-2" /> : null}
-                  <SubmitButton pending={member.isPending}>Update access</SubmitButton>
-                </form>
-                <form
-                  className="space-y-3"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const values = new FormData(event.currentTarget);
-                    password.mutate({
-                      id: user.id,
-                      password: formValue(values, 'password'),
-                    });
-                    event.currentTarget.reset();
-                  }}
-                >
-                  <label>
-                    <span className={labelClass}>Temporary password</span>
-                    <Input name="password" type="password" minLength={12} required />
-                  </label>
-                  <p className="text-[11px] text-muted-foreground">
-                    12–256 characters, with a lowercase letter, an uppercase letter and a digit. All
-                    existing sessions are revoked.
-                  </p>
-                  <SubmitButton pending={password.isPending}>Reset password</SubmitButton>
-                </form>
-              </div>
-            </details>
-          ))}
+                        <StudioSelect
+                          className={inputClass}
+                          name="department"
+                          defaultValue={user.department}
+                        >
+                          {organization.departments.map((department) => (
+                            <option key={department.key} value={department.key}>
+                              {department.name}
+                            </option>
+                          ))}
+                        </StudioSelect>
+                      </label>
+                      {!detailsOnly && (
+                        <label>
+                          <span className={labelClass}>Custom role</span>
+                          <StudioSelect
+                            className={inputClass}
+                            name="organizationRoleId"
+                            defaultValue={user.organizationRoleId ?? ''}
+                          >
+                            <option value="">No custom role</option>
+                            {organization.roles.map((item) => (
+                              <option key={item.id} value={item.id}>
+                                {item.name}
+                              </option>
+                            ))}
+                          </StudioSelect>
+                        </label>
+                      )}
+                      <label className="sm:col-span-2">
+                        <span className={labelClass}>Title</span>
+                        <Input name="title" defaultValue={user.title} required />
+                      </label>
+                      {isPharmacy && !isSelf ? <AccessPinField className="sm:col-span-2" /> : null}
+                      <SubmitButton pending={member.isPending}>
+                        {detailsOnly ? 'Update details' : 'Update access'}
+                      </SubmitButton>
+                    </form>
+                    {!isSelf && (
+                      <form
+                        className="space-y-3"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          const values = new FormData(event.currentTarget);
+                          password.mutate({
+                            id: user.id,
+                            password: formValue(values, 'password'),
+                          });
+                          event.currentTarget.reset();
+                        }}
+                      >
+                        <label>
+                          <span className={labelClass}>Temporary password</span>
+                          <Input name="password" type="password" minLength={12} required />
+                        </label>
+                        <p className="text-[11px] text-muted-foreground">
+                          12–256 characters, with a lowercase letter, an uppercase letter and a
+                          digit. All existing sessions are revoked.
+                        </p>
+                        <SubmitButton pending={password.isPending}>Reset password</SubmitButton>
+                      </form>
+                    )}
+                  </div>
+                )}
+              </details>
+            );
+          })}
         </div>
       </Card>
 
