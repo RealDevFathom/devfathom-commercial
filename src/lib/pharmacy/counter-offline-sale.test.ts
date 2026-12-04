@@ -150,6 +150,26 @@ describe('DEV-957 phase 2: the price the counter signs is the price the server c
       for (const perUnit of units)
         for (const rounding of [1, 5, 10, 50])
           for (const quantity of [1, 2, 3, 7, 13, 1000]) {
+            if (perUnit < pack && mrp * perUnit < pack * rounding) {
+              expect(() =>
+                priceFromLot({
+                  printedMrpMinor: mrp,
+                  canonicalUnitsInPack: pack,
+                  canonicalUnitsPerSaleUnit: perUnit,
+                  roundingIncrementMinor: rounding,
+                })
+              ).toThrow(/zero/);
+              expect(() =>
+                offlineLinePrice({
+                  printedMrpMinor: mrp,
+                  unitsPerPack: pack,
+                  canonicalUnitsPerSaleUnit: perUnit,
+                  roundingIncrementMinor: rounding,
+                  quantity,
+                })
+              ).toThrow(/zero/);
+              continue;
+            }
             const server = priceFromLot({
               printedMrpMinor: mrp,
               canonicalUnitsInPack: pack,

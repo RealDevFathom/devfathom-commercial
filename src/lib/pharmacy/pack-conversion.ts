@@ -9,10 +9,16 @@
  * what the batch is, so a mistyped multiplier is a costing error that survives
  * into the ledger.
  *
- * `unitsPerParent` counts how many of the next level down fit inside one pack at
- * this level, so a leaf level's value is already canonical base units per pack
- * and every level above it multiplies down the chain.
+ * Complete sale hierarchies store the factor on the child. Older receiving
+ * hierarchies can end at a named pack instead of a canonical UNIT.
  */
+
+import {
+  packLevelCanonicalUnits,
+  saleUnitOptions,
+  type PackLevelNode as SalePackLevel,
+} from './counter-pricing';
+import { PharmacyMedicineError, canonicalUnits } from './medicine';
 
 export type PackLevelNode = {
   id: string;
@@ -36,6 +42,25 @@ export type PackConversion = {
   /** Outermost to innermost, so a caller can print "1 CARTON = 5 BOX = 50 units". */
   chain: readonly PackConversionStep[];
 };
+
+/** Use the counter's conversion for standalone packs and complete sale hierarchies. */
+export function salePackUnits(
+  levels: readonly SalePackLevel[],
+  id: string,
+  at = new Date()
+): number {
+  const counts = packLevelCanonicalUnits({ packLevels: levels, packLevelId: id, at });
+  if (counts.length !== 1) throw new PharmacyMedicineError('INVALID_CONVERSION');
+  const units = counts[0]!;
+  const options = saleUnitOptions({ packLevels: levels, rootPackLevelId: id, unitsPerPack: units });
+  const root = levels.find((level) => level.id === id)!;
+  const standalone =
+    root.parentPackLevelId === null && options.every((option) => option.packLevelId === id);
+  if (!standalone && options.at(-1)?.levelLabel !== 'UNIT') {
+    throw new PharmacyMedicineError('INVALID_CONVERSION');
+  }
+  return units;
+}
 
 /** A pack level is usable only while its version is the effective one. */
 export function isEffective(level: PackLevelNode, at: Date): boolean {
@@ -73,7 +98,7 @@ export function packConversions(
   return effective.map((level) => {
     const chain: PackConversionStep[] = [];
     const seen = new Set<string>();
-    let canonicalUnitsPerPack = 1;
+    let branched = false;
     let cursor: PackLevelNode | undefined = level;
     while (cursor && !seen.has(cursor.id)) {
       seen.add(cursor.id);
@@ -82,8 +107,25 @@ export function packConversions(
         level: cursor.level,
         unitsPerParent: cursor.unitsPerParent,
       });
-      canonicalUnitsPerPack *= cursor.unitsPerParent;
-      cursor = children.get(cursor.id)?.[0];
+      const next: PackLevelNode[] = children.get(cursor.id) ?? [];
+      if (next.length > 1) branched = true;
+      cursor = next[0];
+    }
+    // Preserve the historical receiving result for pack-only hierarchies
+    // until the discrepancy with the counter has been adjudicated.
+    const explicitUnits = chain.at(-1)?.level === 'UNIT';
+    const standalone = level.parentPackLevelId === null && chain.length === 1;
+    const usesSaleConversion = !cursor && !branched && (explicitUnits || standalone);
+    const canonicalUnitsPerPack = usesSaleConversion
+      ? salePackUnits(effective, level.id, at)
+      : canonicalUnits(
+          1,
+          chain.map((step) => step.unitsPerParent)
+        );
+    if (usesSaleConversion && explicitUnits && chain.length > 1) {
+      // Display steps carry the multiplier to the NEXT label.
+      for (let i = 0; i < chain.length; i++)
+        chain[i]!.unitsPerParent = chain[i + 1]?.unitsPerParent ?? 1;
     }
     return {
       packLevelId: level.id,
