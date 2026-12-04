@@ -1,15 +1,17 @@
-import { ReadinessChecklistSkeleton } from '@/components/onboarding/readiness-checklist';
 import { PageHeader } from '@/components/ui/page-header';
+import { SectionCard } from '@/components/ui/section-card';
+import { Skeleton } from '@/components/ui/skeleton';
 
-export default function PharmacyOnboardingLoading() {
+export default function PharmacyLoading() {
   return (
-    <div className="min-w-0 space-y-6">
-      <PageHeader
-        eyebrow="Pharmacy"
-        heading="Onboarding"
-        description="The twelve steps between a new pharmacy workspace and its first legal sale."
-      />
-      <ReadinessChecklistSkeleton rowCount={12} />
+    <div role="status" className="min-w-0">
+      <PageHeader heading="Loading..." />
+      <SectionCard aria-hidden="true" className="space-y-4">
+        <Skeleton className="h-5 w-32 motion-reduce:animate-none" />
+        <Skeleton className="h-10 w-full motion-reduce:animate-none" />
+        <Skeleton className="h-10 w-full motion-reduce:animate-none" />
+        <Skeleton className="h-10 w-full motion-reduce:animate-none" />
+      </SectionCard>
     </div>
   );
 }

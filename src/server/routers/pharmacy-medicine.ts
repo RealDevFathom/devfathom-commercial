@@ -68,6 +68,7 @@ import { ACTIVE_STATUSES, can, subjectFromSession, type Action } from '@/lib/aba
 import {
   applyLegacyControlledToMedicine,
   hasControlledCorrection,
+  lockStagedMedicineCreation,
 } from '@/lib/pharmacy/migration/legacy-controlled';
 import {
   createStagedMedicinesChunk,
@@ -83,6 +84,7 @@ import {
 import { STAGING_MAX_ROWS } from '@/lib/pharmacy/migration/staging-input';
 import { admittedInventoryBranchIds } from './pharmacy-inventory';
 import { annotateAudit } from '../audit';
+import { requireAdmittedBranch } from '../pharmacy-access';
 import { workspaceTimezone } from '@/lib/timezone';
 import {
   adminProcedure,
@@ -1111,6 +1113,8 @@ export const pharmacyMedicineRouter = router({
         const payload = connectorProposalPayload.parse(proposal.payload);
         const values = payload.values;
         const source = REFERENCE_CONNECTORS[payload.source.connectorId];
+        // Serialize the catalogue read and write with legacy staging and bulk creation.
+        await lockStagedMedicineCreation(tx, scope.organizationId);
         let medicine = proposal.targetMedicineId
           ? await tx.medicine.findFirst({ where: { id: proposal.targetMedicineId } })
           : null;
@@ -1224,6 +1228,10 @@ export const pharmacyMedicineRouter = router({
               ctx.entitlements.organizationId,
               medicine.id
             ));
+          // Omit false from the write even if this snapshot is still uncontrolled.
+          const proposedControlled = proposedBoolean(values.controlled);
+          const importStatesFalse = source.sourceType === 'IMPORT' && proposedControlled === false;
+          if (importStatesFalse && medicine.controlled) notApplied.add('controlled');
           medicine = await tx.medicine.update({
             where: { id: medicine.id },
             data: {
@@ -1233,17 +1241,10 @@ export const pharmacyMedicineRouter = router({
               drapRegistrationNumber: values.drapRegistrationNumber,
               rx: proposedBoolean(values.rx),
               restricted: proposedBoolean(values.restricted),
-              controlled: keptCorrection ? undefined : proposedBoolean(values.controlled),
+              controlled: keptCorrection || importStatesFalse ? undefined : proposedControlled,
             },
           });
         }
-
-        // DEV-854: a staged NARCOTICS-class legacy row makes this medicine controlled, no hold.
-        await applyLegacyControlledToMedicine(
-          tx as typeof ctx.db,
-          ctx.entitlements.organizationId,
-          medicine
-        );
 
         const assertions = [];
         for (const [field, value] of Object.entries(values)) {
@@ -1275,6 +1276,13 @@ export const pharmacyMedicineRouter = router({
             })
           );
         }
+        // The new strength assertion is part of the identity used to resolve staged rows.
+        await applyLegacyControlledToMedicine(
+          tx as typeof ctx.db,
+          ctx.entitlements.organizationId,
+          medicine
+        );
+
         await tx.medicineReviewDecision.create({
           data: {
             duplicateKey: `connector:${proposal.id}`,
@@ -1649,6 +1657,11 @@ export const pharmacyMedicineRouter = router({
               message:
                 'Creating these medicines needs an approved request first. Ask a catalogue reviewer to approve this import.',
             });
+          // P05a: the reorder levels become safety stock at the approved branch, so the
+          // person running the creation must be its owner or assigned to it.
+          const reorderBranchId = approvedReorderBranch(approved.changes);
+          if (reorderBranchId)
+            await requireAdmittedBranch(ctx, reorderBranchId, tx as typeof ctx.db);
           return {
             editId: approved.id,
             ...(await createStagedMedicinesChunk(
@@ -1659,7 +1672,7 @@ export const pharmacyMedicineRouter = router({
                 editorId: approved.editorId,
                 reviewerId: approved.reviewerId,
                 batchId: input.batchId,
-                reorderBranchId: approvedReorderBranch(approved.changes),
+                reorderBranchId,
               }
             )),
           };
