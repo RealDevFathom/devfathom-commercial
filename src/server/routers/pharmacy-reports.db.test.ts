@@ -428,3 +428,49 @@ suite('PV security persistence and compatibility', () => {
     });
   });
 });
+
+suite('dashboard daily trade access', () => {
+  it('checks money permission, branch assignment, tenant scope and the thirty-day bound', async () => {
+    await fixture(async ({ api, db, org, branch }) => {
+      const role = await db.organizationRole.create({
+        data: {
+          key: 'dashboard-reader',
+          name: 'Dashboard reader',
+          permissions: { create: [{ capability: 'reports:operational', effect: 'ALLOW' }] },
+        },
+      });
+      const reader = await db.user.create({
+        data: {
+          name: 'Reader',
+          email: org + '@example.test',
+          department: 'LEADERSHIP',
+          title: 'Reader',
+          organizationRoleId: role.id,
+        },
+      });
+      await db.pharmacyBranchAssignment.create({ data: { branchId: branch, userId: reader.id } });
+      const read = (days: number, branchId: string) =>
+        api(reader.id, 'EMPLOYEE').dailyTrade({ days, branchId });
+      await expect(read(1, branch)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await db.organizationRole.update({
+        where: { id: role.id },
+        data: { permissions: { create: { capability: 'reports:financial', effect: 'ALLOW' } } },
+      });
+      const sibling = await db.pharmacyBranch.create({
+        data: {
+          code: 'OTHER',
+          name: 'Other',
+          addressLine: 'Test',
+          city: 'Test',
+          provinceCode: 'PB',
+        },
+      });
+      await expect(read(1, sibling.id)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await fixture(async ({ branch: foreign }) => {
+        await expect(read(1, foreign)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      });
+      await expect(read(31, branch)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(read(30, branch)).resolves.toHaveLength(1);
+    });
+  });
+});

@@ -39,3 +39,16 @@ export const LOGIN_SELECT_RATE_WINDOW_MS = 5 * 60_000;
 export function loginSelectRateLimitKey(ip: string | null | undefined): string {
   return `login:select:${ip ?? 'unknown'}`;
 }
+
+/** Tenant sign-in and account-security reauthentication share these failure budgets. */
+export const TENANT_LOGIN_WINDOW_MS = 5 * 60_000;
+export const TENANT_LOGIN_IP_LIMIT = 30;
+export const TENANT_LOGIN_ACCOUNT_LIMIT = 10;
+
+export function tenantLoginIpKey(ip: string | null): string {
+  return `login:ip:${ip ?? 'unknown'}`;
+}
+
+export function tenantLoginAccountKey(organizationId: string | undefined, email: string): string {
+  return `login:acct:${organizationId ?? 'unknown-host'}:${email}`;
+}
