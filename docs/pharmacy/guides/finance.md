@@ -64,29 +64,29 @@ The owner or a shop administrator with finance access can open this page. Some a
 
 ## What the messages mean
 
-| What you see | What to do |
-| --- | --- |
-| **Transaction posted and journal balanced.** | The entry was saved. Check the reference and amount in **Recent transactions**. |
-| **Reversal posted. The original entry remains in the audit trail.** | The original is still visible. Check that it says **Reversed**. |
-| **Bank statement line added for matching.** | The line was saved but has not been matched. Choose it under **Unmatched bank line**. |
-| **Bank line matched to the selected transaction.** | The link was saved. Do not enter the same statement line again. |
-| **POS tenders grouped into a settlement batch.** | The selected till receipts were grouped. This does not mean the bank has paid. |
-| **Statement matched to POS settlement receipts.** | The bank or wallet line was linked to the group of till receipts. Check the matched amount beside the group. |
-| **Period closed. Posting into that range is now blocked.** | Check the dates. If a correction is needed, ask the owner before reopening. |
-| **Period reopened with approval evidence.** | The range is open again and the reason was saved. Make only the agreed correction. |
-| **Approved tax profile version published.** | Check the saved version and start date against the accountant's approval. |
-| **Permission required**, **Finance access required** or **View-only finance access** | Ask the owner. Do not use someone else's sign-in. If only the reports are blocked, ask the owner to check report access too. |
-| **Create an active branch first** | Ask the owner to finish setting up a branch. |
-| **Finance could not load** | Select **Try again** if shown. Otherwise reload the page. Tell the owner if it still fails. |
-| **The finance action could not be completed. Review the fields and try again.** | Check the branch, required fields, dates and amounts. A date may be closed, or a bank line may already be fully matched. Check the records before retrying. |
-| A message asks for a valid amount | Use digits and no more than two decimal places. Use a positive amount for posting or matching. Use a minus sign only for money out on a statement line. |
+| What you see                                                                                  | What to do                                                                                                                                                                                            |
+| --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Transaction posted and journal balanced.**                                                  | The entry was saved. Check the reference and amount in **Recent transactions**.                                                                                                                       |
+| **Reversal posted. The original entry remains in the audit trail.**                           | The original is still visible. Check that it says **Reversed**.                                                                                                                                       |
+| **Bank statement line added for matching.**                                                   | The line was saved but has not been matched. Choose it under **Unmatched bank line**.                                                                                                                 |
+| **Bank line matched to the selected transaction.**                                            | The link was saved. Do not enter the same statement line again.                                                                                                                                       |
+| **POS tenders grouped into a settlement batch.**                                              | The selected till receipts were grouped. This does not mean the bank has paid.                                                                                                                        |
+| **Statement matched to POS settlement receipts.**                                             | The bank or wallet line was linked to the group of till receipts. Check the matched amount beside the group.                                                                                          |
+| **Period closed. Posting into that range is now blocked.**                                    | Check the dates. If a correction is needed, ask the owner before reopening.                                                                                                                           |
+| **Period reopened with approval evidence.**                                                   | The range is open again and the reason was saved. Make only the agreed correction.                                                                                                                    |
+| **Approved tax profile version published.**                                                   | Check the saved version and start date against the accountant's approval.                                                                                                                             |
+| **Permission required**, **Finance access required** or **View-only finance access**          | Ask the owner. Do not use someone else's sign-in. If only the reports are blocked, ask the owner to check report access too.                                                                          |
+| **Create an active branch first**                                                             | Ask the owner to finish setting up a branch.                                                                                                                                                          |
+| **Finance could not load**                                                                    | Select **Try again** if shown. Otherwise reload the page. Tell the owner if it still fails.                                                                                                           |
+| **The finance action could not be completed. Review the fields and try again.**               | Check the branch, required fields, dates and amounts. A date may be closed, or a bank line may already be fully matched. Check the records before retrying.                                           |
+| A message asks for a valid amount                                                             | Use digits and no more than two decimal places. Use a positive amount for posting or matching. Use a minus sign only for money out on a statement line.                                               |
 | **Statements could not be read**, **Ledger report unavailable** or **Comparison unavailable** | Check the dates and use a range of 1 to 92 days. Select **Apply ledger filters** to reload the statements and the other reports above the branch picker. For the comparison, use **Compare periods**. |
-| A report says **Unknown**, **Not recorded**, or that no entries match | The report lacks records for that view. Check the branch and dates. Do not treat missing figures as zero. |
-| **No unsettled electronic POS tenders.** | There are no eligible till receipts to group in that branch right now. Check the branch before looking elsewhere. |
-| **No transactions yet.** | No recent money entries are listed for this branch. Check the branch before adding one. |
-| **Add a statement line and post a transaction before matching.** | You need both records before the match controls appear. If either is missing, check the branch and add only what has not already been recorded. |
-| **No closed periods yet.** | No date ranges have been closed for this branch. Leave them open unless the owner asks you to close one. |
-| **No tax profile is active.** | Ask the owner and accountant to check the approved settings before taxable sales. |
+| A report says **Unknown**, **Not recorded**, or that no entries match                         | The report lacks records for that view. Check the branch and dates. Do not treat missing figures as zero.                                                                                             |
+| **No unsettled electronic POS tenders.**                                                      | There are no eligible till receipts to group in that branch right now. Check the branch before looking elsewhere.                                                                                     |
+| **No transactions yet.**                                                                      | No recent money entries are listed for this branch. Check the branch before adding one.                                                                                                               |
+| **Add a statement line and post a transaction before matching.**                              | You need both records before the match controls appear. If either is missing, check the branch and add only what has not already been recorded.                                                       |
+| **No closed periods yet.**                                                                    | No date ranges have been closed for this branch. Leave them open unless the owner asks you to close one.                                                                                              |
+| **No tax profile is active.**                                                                 | Ask the owner and accountant to check the approved settings before taxable sales.                                                                                                                     |
 
 ## What to do when something goes wrong
 
