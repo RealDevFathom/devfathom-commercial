@@ -9,7 +9,7 @@ import {
 } from './pharmacy-journey-9-fixture';
 
 // Run on the seeded local pharmacy app and its loopback upload fixture:
-// bunx playwright test --project chromium-desktop tests/e2e/journeys/pharmacy-journey-9.spec.ts
+// bunx playwright test tests/e2e/journeys/pharmacy-journey-9.spec.ts --project=chromium-desktop --workers=1
 const rx = pharmacy.medicines.rx;
 const soldUnits = 2;
 const prescribedUnits = 6;
@@ -50,6 +50,8 @@ async function signIn(page: Page, email: string, destination: string) {
 async function capturePrescription(page: Page, patientName: string, directions: string) {
   await expect(page.getByRole('heading', { name: 'Prescriptions', exact: true })).toBeVisible();
   const form = page.getByRole('form', { name: 'Capture prescription' });
+  // The page heading also renders while the protected workspace query is loading.
+  await expect(form).toBeVisible({ timeout: 45_000 });
   const save = form.getByRole('button', { name: 'Capture prescription', exact: true });
   await expect(save).toBeDisabled();
   await expect(form.getByText('Before you can capture this prescription:')).toBeVisible();
