@@ -55,6 +55,8 @@ async function openDrawerAndSell(page: Page, isMobile: boolean) {
   const payment = page.getByRole('dialog', { name: `Take payment · ${cashPerSale}` });
   await expect(payment.getByLabel('Cash received')).toHaveValue(cashPerSale);
   await payment.getByRole('button', { name: 'Take payment', exact: true }).click();
+  // Settlement and its read-back finish before the payment dialog closes.
+  await expect(payment).toBeHidden({ timeout: 30_000 });
   const receipt = page.getByRole('region', { name: receiptName });
   await expect(receipt).toBeVisible();
   await expect(receipt).toContainText(otc.name);
