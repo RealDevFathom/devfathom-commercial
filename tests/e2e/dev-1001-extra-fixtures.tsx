@@ -147,6 +147,7 @@ export const extraScreens: Record<string, ReactNode> = {
       <PageHeader eyebrow="PHARMACY DISPENSING" heading="Substitution evidence" />
       <SectionCard title="Record the supplied presentation" titleLevel={2}>
         <SubstitutionForm
+          reviewItemId="fixture-review"
           prescribed={{ id: 'fixture-original', label: 'Example prescribed tablets 500 mg' }}
           choices={[
             { id: 'fixture-supplied-a', label: 'Example supplied tablets 500 mg · pack of 20' },
@@ -162,6 +163,7 @@ export const extraScreens: Record<string, ReactNode> = {
       <PageHeader eyebrow="PHARMACY INVENTORY" heading="Receive stock transfer" />
       <SectionCard title="Receive TR-00000001" titleLevel={2}>
         <TransferReceiveForm
+          approvalKind="CODE"
           transfer={transfer}
           branchId="fixture-branch-main"
           witnesses={[
@@ -232,6 +234,7 @@ export const extraScreens: Record<string, ReactNode> = {
         boardHref="#board"
         printHref="#print"
         returnsHref="#returns"
+        canQuarantine
         action={async () => {}}
       />
     </>

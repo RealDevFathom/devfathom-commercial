@@ -31,6 +31,7 @@ import { PackLabelOcrError, normalizePackLabelExtraction } from '@/lib/pharmacy/
 import { packLabelAdapterSeam, pharmacyPackLabelRouter } from './pharmacy-pack-label';
 
 // Production path, so the module-licence guard maps `pharmacyPackLabel` to procurement.
+const productionResolve = packLabelAdapterSeam.resolve;
 const testRouter = router({ pharmacyPackLabel: pharmacyPackLabelRouter });
 
 function context(userId = 'user-a', organizationId = 'org-a') {
@@ -166,11 +167,18 @@ describe('pharmacyPackLabel.read', () => {
   });
 
   it('explains manual entry when no reader is configured', async () => {
-    packLabelAdapterSeam.resolve = () => null;
-    await expect(caller().read(input())).rejects.toMatchObject({
-      code: 'PRECONDITION_FAILED',
-      message: expect.stringMatching(/by hand/),
-    });
+    vi.stubEnv('PHARMACY_PACK_OCR_ADAPTER', undefined);
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://staging.devfathom.com');
+    packLabelAdapterSeam.resolve = productionResolve;
+    try {
+      await expect(caller().read(input())).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: expect.stringMatching(/by hand/),
+      });
+      expect(mocks.rateLimit).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('rate-limits per tenant and actor before calling the reader', async () => {

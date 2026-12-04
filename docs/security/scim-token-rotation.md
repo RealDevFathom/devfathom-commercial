@@ -1,11 +1,10 @@
 # SCIM credential rotation after the audit redactor leak (issue #10)
 
-**Status:** operational runbook. A human executes it. Nothing in this repository
-executes any step here, and the code change in this branch rotates nothing.
+A human incident owner coordinates each deployment and decides when to proceed.
 
 ## Why
 
-Until this branch, `organization.scim.token` wrote its result — including the
+Before the issue #10 fix, `organization.scim.token` wrote its result — including the
 plaintext bearer token — into `platform_audit_logs.after`. Any SCIM credential
 issued while that code was deployed must be treated as disclosed at rest: the
 audit table is retained, exported, and backed up on the assumption that it is
@@ -18,31 +17,33 @@ enforces `expiresAt` when it is set — so time does not close this for you.
 
 ## Before you start
 
-1. Run the inventory against the deployment you are rotating. It is read-only
-   and prints no credential material:
-
-   ```
-   INVENTORY_DATABASE_URL=postgresql://... \
-     bunx tsx --tsconfig scripts/tsconfig.json scripts/audit-secret-inventory.ts
-   ```
-
-2. Keep its output local. The organization identifiers it prints must not be
-   pasted into an issue, a pull request, a commit message, or a chat channel.
-
-3. If it reports **0** audit rows with a credential-shaped key and **0** active
-   SCIM credentials, stop: there is nothing to rotate. Record that result.
+1. Inventory every live deployment separately. On the operator machine, set
+   `INVENTORY_DATABASE_URL` to its dedicated read-only connection and make its
+   settings encryption key available through the normal secret manager. Run
+   `bunx tsx --tsconfig scripts/tsconfig.json scripts/audit-secret-inventory.ts`.
+2. Keep the detailed output on that machine. Match historical SCIM issuance
+   audit records to their credential targets and the active credential list.
+   A replacement can legitimately appear in the active list. Classify any
+   ambiguous match locally before calling the environment clean.
+3. Count separately the active credentials linked to disclosures and the settings
+   with ciphertext replaced by the redaction marker. Investigate other decryption
+   failures separately, including a missing or incorrect environment key.
+4. Record only the deployment label, date and aggregate counts. Report a
+   potentially identifying nonzero count as “fewer than five”. Keep identifiers,
+   secrets, connection strings, screenshots and raw inventory out of incident
+   comments and linked artifacts.
 
 ## Who
 
-| Role                                      | Does                                                                                |
-| ----------------------------------------- | ----------------------------------------------------------------------------------- |
-| Platform operator (`organizations:write`) | Issues and revokes credentials in the console                                       |
-| Tenant IdP administrator                  | Installs the new bearer token in Okta / Entra / the tenant's provisioning connector |
-| Incident owner                            | Sequences the tenants, confirms completion, closes the record                       |
+| Role                                               | Does                                                                                |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Platform operator (`organizations:security:write`) | Issues and revokes credentials in the console                                       |
+| Tenant IdP administrator                           | Installs the new bearer token in Okta / Entra / the tenant's provisioning connector |
+| Incident owner                                     | Sequences the tenants, confirms completion, closes the record                       |
 
-The platform operator cannot finish alone: a revoked token stops that tenant's
-provisioning until its administrator installs the replacement. Contact each
-tenant administrator **before** revoking anything.
+Before issuing a replacement, agree on a window with the tenant administrator
+and record the coordination date. Confirm who can change the connector and
+who has tenant administrator access to schedule the cutoff.
 
 ## Order
 
@@ -55,21 +56,27 @@ before the replacement is installed and proven.
 2. **Hand off** the new token to the tenant IdP administrator over your normal
    secret-sharing channel. Not email, not a ticket comment.
 3. **Install and verify.** The administrator swaps the token in the provisioning
-   connector and runs one provisioning test. Confirm the SCIM events feed for
-   that organization shows a successful operation against the new credential.
-4. **Revoke** the old credential in the console. Revocation is immediate:
-   `src/lib/scim.ts` rejects a revoked token on the next request.
-5. **Confirm** by re-running the inventory: the old credential id is gone from
-   the active list.
-
-## What breaks during the window
-
-- Between step 4 and a working step 3, that tenant's SCIM provisioning fails
-  with `401`. Joiner/leaver automation stops; existing sessions and logins are
-  unaffected — SCIM only provisions accounts.
-- Nothing else on the platform is affected. Rotation is per organization, so a
-  tenant that has not been reached yet keeps working on its old credential.
-- Plan each tenant's window outside its HR sync schedule if it runs one.
+   connector and runs one provisioning test. Confirm success in the connector,
+   check the replacement record's last-use time, and corroborate the operation
+   in the organization's SCIM events feed.
+4. **Set the agreed cutoff.** After the tenant administrator confirms the
+   successful provisioning run, their authenticated tenant admin tRPC client
+   can call `organizationAdmin.scheduleScimRetirement`. Supply the old
+   credential's record ID as `id`, the new record ID as `replacementId`, the
+   agreed instant as the Date `overlapEndsAt`, and `replacementVerified: true`.
+   The credential records are available through `organizationAdmin.overview`.
+   Supply record IDs only. Keep the bearer values in the provisioning connector
+   and secret-sharing channel. A support session is refused and audited.
+5. **Verify the overlap.** Check the returned old credential expiry against the
+   agreed cutoff. The server requires an expiring replacement already used for
+   SCIM authentication and valid beyond the cutoff. The administrator's
+   confirmation supplies the evidence that the integration actually worked.
+   If verification fails, resolve the integration problem before scheduling.
+6. **Confirm retirement.** The old bearer stops authenticating at the cutoff,
+   including when its original record had no expiry. The replacement continues
+   under its own expiry. Check the next provisioning run and repeat the read-only
+   inventory. Where immediate retirement was agreed after verification, use
+   the existing console revoke action at that time.
 
 ## The audit rows themselves
 
@@ -84,22 +91,24 @@ rotation.
 
 The same defect wrote `{ "encrypted": "[REDACTED]" }` over sensitive settings.
 Those values are **not recoverable** — the ciphertext was destroyed before it
-reached the database, and no copy exists. For each key the inventory lists under
-"sensitive settings that do not decrypt", the owner of that integration must
+reached the database, and no copy exists. For each confirmed destroyed setting, the owner of that integration must
 re-enter the secret through **Platform settings → Configuration registry**, which
-now stores real ciphertext. Verify by confirming the setting no longer appears
-in the inventory output.
+stores newly encrypted values. Leave the setting marked sensitive and enter the
+original value from its owner. An empty object or redaction placeholder cannot
+repair it. Verify through the integration's normal read path and confirm the
+setting no longer appears in the read-only inventory. Record the counts
+re-entered and verified separately.
 
 ## Completion
 
-The rotation is complete when, for the target deployment:
+For each deployment, rerun the read-only inventory after the last cutoff.
+Confirm zero active credentials linked to the disclosure and zero outstanding
+destroyed settings. Reconcile any unexplained findings before recording a
+clean result. Historical audit evidence stays in place.
 
-- the inventory reports every previously-listed credential id as no longer
-  active, and
-- the inventory reports 0 sensitive settings that do not decrypt, and
-- each tenant administrator has confirmed one successful provisioning run on the
-  new credential.
-
-Record the date, the operator, and the tenant count in your incident log. Do not
-record credential ids or organization ids there unless that log is itself
-access-controlled.
+Record the inventory and final-read dates, aggregate findings, coordination
+date, confirmation that installation and proof preceded retirement, the
+replacement expiry policy, and aggregate rotation and re-entry results. The
+incident owner records any incomplete step and its reason. Once all deployments
+are clean, destroy the local inventory output. Close the human incident record
+with the incident date, operator, and aggregate affected-tenant count.
