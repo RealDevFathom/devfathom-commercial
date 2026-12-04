@@ -28,6 +28,7 @@ const line = {
   stale: false,
 };
 const mocks = vi.hoisted(() => ({
+  required: false,
   options: {
     data: { suppliers: [{ id: 'sup', name: 'Distributor' }] },
     isPending: false,
@@ -57,6 +58,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    approvalAuthenticator: { mode: { useQuery: () => ({ data: { required: mocks.required } }) } },
     useUtils: () => ({
       pharmacySupplierPriceLists: {
         list: { invalidate: mocks.invalidate },
@@ -76,6 +78,7 @@ import { pkr, SupplierPriceListsConsole } from './supplier-price-lists';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.required = false;
   mocks.review.data = {
     id: 'list-1',
     supplierName: 'Distributor',
@@ -160,6 +163,27 @@ describe('supplier price lists console', () => {
         lineIds: ['line-1'],
         decision: 'APPROVE',
         pin: '1234',
+      })
+    );
+  });
+
+  it('asks the solo price-list approver for exactly six digits in authenticator mode', async () => {
+    mocks.required = true;
+    render(<SupplierPriceListsConsole canApprove actorId="manager" soloOwner />);
+    fireEvent.click(screen.getByRole('button', { name: 'Review' }));
+    const code = screen.getByLabelText(/Your authenticator code/);
+    const approve = screen.getByRole('button', { name: 'Approve shelf price for row 2' });
+    expect(code).toHaveAttribute('maxlength', '6');
+    fireEvent.change(code, { target: { value: '4321' } });
+    expect(approve).toBeDisabled();
+    fireEvent.change(code, { target: { value: '012345' } });
+    expect(approve).toBeEnabled();
+    fireEvent.click(approve);
+    await waitFor(() =>
+      expect(mocks.decide.mutateAsync).toHaveBeenCalledWith({
+        lineIds: ['line-1'],
+        decision: 'APPROVE',
+        pin: '012345',
       })
     );
   });
