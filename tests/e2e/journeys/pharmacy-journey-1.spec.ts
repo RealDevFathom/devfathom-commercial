@@ -13,6 +13,8 @@ import {
   thirdMedicine,
 } from './pharmacy-journey-1.fixture';
 
+test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy seed and local app.');
+
 // Use the existing pharmacy E2E seed on a fresh loopback DB and serve the app locally with
 // the same DATABASE_URL. Run this file with the root Playwright config, --project=chromium-desktop
 // and --workers=1 (both sizes are specified here). Do not share the DB with the counter lane.
