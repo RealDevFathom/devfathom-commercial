@@ -62,31 +62,31 @@ Open **Stock**, then **Medicine catalog**. The page is headed **Medicine catalog
 
 ## What the messages mean
 
-| If you see | What to do |
-| --- | --- |
-| **No active branches** | Ask the owner to check the shop's branch setup. |
-| **No batches on this page** | Check your branch and file. If no file has been sent for review yet, use **Stage a source file**. |
-| **Rows ready for column mapping** | Check where the headings point. If you supplied a quantity, tell the screen whether it counts packs or units. |
-| **Rows staged for review** or **This file was already staged** | Open the saved file and check the rows. You do not need to send the same file again. |
-| **No candidates match** or **No matching catalogue items** | Check the spelling and try a shorter name. When checking a file, clear the search, choose **All candidates** or open a different file. |
-| **Not supplied**, **Not recorded**, or a missing batch, expiry date or price | The old file did not give the screen a usable value. Check the pack or the original paperwork. Do not guess. |
-| **Not reviewed yet** on a file row | Check **Catalogue medicine** in the row details to see if it was created. The old file row keeps this label even after approval and creation. |
-| **Name collision — keep separate** | Two items look alike in the file. Check both packs before asking anyone to change the names. |
-| **Waiting for approval** or **Pending review** | Ask the reviewer to check the request. Do not send a second copy. |
-| **No catalogue edits are awaiting review** | There is nothing waiting in this list. If you expected a request, check that it was sent and reopen the page. |
-| **You submitted this edit, so another reviewer must approve it** | Ask the person named on the screen. Do not use someone else's sign-in, PIN or code. |
-| **Approved — ready to create** | Click **Create medicines** when ready. |
-| **Request rejected** or **Edit rejected.** | Ask the reviewer what needs fixing. Check the file or name before making another request. |
-| **Edit approved.** | A name change is approved. For a file, you still need **Create medicines**. |
-| **Out of date** | The medicine changed while the request was waiting. Reject the old request and send a fresh one after checking the current details. |
-| **All medicines created** | The medicine entries were made or matched. Check any notes about earlier matches, missing barcodes or other details left out. No stock was added. |
-| **Finished: … rows not created** | Open the row links or use **Could not be created**. Correct those rows in the file and send it again. Matches already made are not added twice. |
-| **No DRAP reference data has been uploaded**, **DRAP reference search is unavailable** or **No DRAP reference row matches** | Check the spelling. You can fill the draft by hand if you have the correct facts. Ask the pharmacist if you are not sure. |
-| **Already in catalogue** | Do not add another copy. Check the existing entry. |
-| **Unsaved draft** | Check the filled details and use **Confirm and save draft**. If the row was wrong, use **Clear auto-fill**. |
-| **… is required.** or **Choose yes or no.** | Fill the marked field or choose an answer. Do not guess at the prescription or controlled drug answers. |
-| **… was saved as a draft** | Nothing is ready to sell. Ask for the draft to be checked and published. |
-| **In review**, **Reviewed**, or **Saleable** in the reference list | The draft is waiting to be checked, waiting to be published, or marked ready for sale. The label does not mean the shop has stock. |
+| If you see                                                                                                                  | What to do                                                                                                                                        |
+| --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **No active branches**                                                                                                      | Ask the owner to check the shop's branch setup.                                                                                                   |
+| **No batches on this page**                                                                                                 | Check your branch and file. If no file has been sent for review yet, use **Stage a source file**.                                                 |
+| **Rows ready for column mapping**                                                                                           | Check where the headings point. If you supplied a quantity, tell the screen whether it counts packs or units.                                     |
+| **Rows staged for review** or **This file was already staged**                                                              | Open the saved file and check the rows. You do not need to send the same file again.                                                              |
+| **No candidates match** or **No matching catalogue items**                                                                  | Check the spelling and try a shorter name. When checking a file, clear the search, choose **All candidates** or open a different file.            |
+| **Not supplied**, **Not recorded**, or a missing batch, expiry date or price                                                | The old file did not give the screen a usable value. Check the pack or the original paperwork. Do not guess.                                      |
+| **Not reviewed yet** on a file row                                                                                          | Check **Catalogue medicine** in the row details to see if it was created. The old file row keeps this label even after approval and creation.     |
+| **Name collision — keep separate**                                                                                          | Two items look alike in the file. Check both packs before asking anyone to change the names.                                                      |
+| **Waiting for approval** or **Pending review**                                                                              | Ask the reviewer to check the request. Do not send a second copy.                                                                                 |
+| **No catalogue edits are awaiting review**                                                                                  | There is nothing waiting in this list. If you expected a request, check that it was sent and reopen the page.                                     |
+| **You submitted this edit, so another reviewer must approve it**                                                            | Ask the person named on the screen. Do not use someone else's sign-in, PIN or code.                                                               |
+| **Approved — ready to create**                                                                                              | Click **Create medicines** when ready.                                                                                                            |
+| **Request rejected** or **Edit rejected.**                                                                                  | Ask the reviewer what needs fixing. Check the file or name before making another request.                                                         |
+| **Edit approved.**                                                                                                          | A name change is approved. For a file, you still need **Create medicines**.                                                                       |
+| **Out of date**                                                                                                             | The medicine changed while the request was waiting. Reject the old request and send a fresh one after checking the current details.               |
+| **All medicines created**                                                                                                   | The medicine entries were made or matched. Check any notes about earlier matches, missing barcodes or other details left out. No stock was added. |
+| **Finished: … rows not created**                                                                                            | Open the row links or use **Could not be created**. Correct those rows in the file and send it again. Matches already made are not added twice.   |
+| **No DRAP reference data has been uploaded**, **DRAP reference search is unavailable** or **No DRAP reference row matches** | Check the spelling. You can fill the draft by hand if you have the correct facts. Ask the pharmacist if you are not sure.                         |
+| **Already in catalogue**                                                                                                    | Do not add another copy. Check the existing entry.                                                                                                |
+| **Unsaved draft**                                                                                                           | Check the filled details and use **Confirm and save draft**. If the row was wrong, use **Clear auto-fill**.                                       |
+| **… is required.** or **Choose yes or no.**                                                                                 | Fill the marked field or choose an answer. Do not guess at the prescription or controlled drug answers.                                           |
+| **… was saved as a draft**                                                                                                  | Nothing is ready to sell. Ask for the draft to be checked and published.                                                                          |
+| **In review**, **Reviewed**, or **Saleable** in the reference list                                                          | The draft is waiting to be checked, waiting to be published, or marked ready for sale. The label does not mean the shop has stock.                |
 
 ## What to do when something goes wrong
 
