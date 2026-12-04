@@ -11,8 +11,9 @@ import {
   type PharmacyPaymentAdapter,
 } from '../settlement';
 import type { LedgerScope } from '../stock-ledger';
+import { LATE_APPROVAL_WARNING } from './counter-view';
 import { redactForLog } from './cardholder-data';
-import { claimTerminalSlip, recordTerminalRefundRoot } from './provider-refunds';
+import { recordTerminalRefundRoot } from './provider-refunds';
 import { OPEN_ATTEMPT_STATUSES } from './open-attempts';
 
 export { OPEN_ATTEMPT_STATUSES } from './open-attempts';
@@ -34,8 +35,6 @@ export type CardTerminalAttemptStatus = PharmacyCardTerminalAttemptStatus;
  * currency of their own (the journal defaults to PKR), so a charge in any other currency would
  * clear a PKR sale with no conversion. The migration's currency check holds the same value.
  */
-export const LATE_APPROVAL_WARNING = 'Late approval: customer may have been charged twice';
-
 export const PHARMACY_TERMINAL_CURRENCY = 'PKR';
 
 export type CardTerminalAttemptDraft = {
@@ -433,15 +432,6 @@ export function prismaCardTerminalAttemptStore(
           (current.status === 'MANUAL_REVIEW' || current.status === 'LATE_APPROVAL_REVIEW') &&
           patch.resolvedById
         ) {
-          // P29 (DEV-1072): a charge resolved from its slip claims that slip before its refund
-          // liability is booked. A slip another attempt holds (a refund-owed correction, or an
-          // earlier review) is refused and the whole change rolls back.
-          if (
-            next.status === 'REVERSED' &&
-            next.resolutionRef &&
-            !(await claimTerminalSlip(db, next, next.resolutionRef))
-          )
-            throw new CardTerminalError('SLIP_REFERENCE_IN_USE');
           await recordTerminalRefundRoot(db, scope, next, {
             terminalConfirmed: current.providerRef !== null,
             verifiedAmountMinor:

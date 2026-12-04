@@ -6,7 +6,7 @@ import { RESERVED_PROVIDER_NAMES } from './contract';
 /**
  * DEV-743: the attempt states that hold a sale. While an attempt is in one of these, no second
  * terminal charge or other tender may start on the sale, and its business day cannot be closed.
- * The migrations' partial unique index, tender guard and day-close guard hold the same list.
+ * Late review holds further charges and day close but can coexist with an already active attempt.
  */
 export const OPEN_ATTEMPT_STATUSES: readonly PharmacyCardTerminalAttemptStatus[] = Object.freeze([
   'CREATED',

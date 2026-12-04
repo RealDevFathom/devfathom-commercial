@@ -97,17 +97,17 @@ describe.skipIf(!owner || !runtime)('P29 card terminal refund integrity', () => 
   });
 
   /** A cashier's terminal attempt waiting for review, with no terminal reference: outcome unknown. */
-  async function attemptInReview(label: string, amountMinor = 1601) {
+  async function attemptInReview(label: string, amountMinor = 1601, branch = branchId) {
     const id = `p29-${label}-${suffix}`;
     await run(async (db) => {
       await db.pharmacySale.create({
-        data: { id, organizationId, branchId, createdByUserId: 'cashier' },
+        data: { id, organizationId, branchId: branch, createdByUserId: 'cashier' },
       });
       await db.pharmacyCardTerminalAttempt.create({
         data: {
           id,
           organizationId,
-          branchId,
+          branchId: branch,
           saleId: id,
           actorId: 'cashier',
           deviceId: 'device',
@@ -277,6 +277,71 @@ describe.skipIf(!owner || !runtime)('P29 card terminal refund integrity', () => 
     expect(
       await run((db) => db.pharmacyTerminalSlipClaim.count({ where: { slipRef: slip } }))
     ).toBe(3);
+  });
+
+  it('reclaims a corrected manual reference at a different branch without reading its claim history', async () => {
+    const otherBranch = 'other-' + suffix;
+    await run((db) =>
+      db.pharmacyBranch.create({
+        data: {
+          id: otherBranch,
+          organizationId,
+          code: 'OTHER',
+          name: 'Other test branch',
+          addressLine: 'Test',
+          city: 'Lahore',
+          provinceCode: 'PB',
+        },
+      })
+    );
+    const old = await attemptInReview('incorrect-manual');
+    const actual = await attemptInReview('other-manual', 1601, otherBranch);
+    const slipRef = 'SLIP-transfer-' + suffix;
+    await resolve(old, 'REVERSED', slipRef);
+    await run((db) =>
+      modules.refunds.changeProviderRefund(
+        db,
+        { ...scope, actorId: peer },
+        {
+          kind: 'DECLINED',
+          previousId: 'review:' + old,
+          commandKey: 'release-manual-' + suffix,
+          reason: 'Statement belongs to another branch',
+          slipRef: 'correction-' + suffix,
+        },
+        { pinVerified: true }
+      )
+    );
+    const store = modules.store.prismaCardTerminalAttemptStore((work) =>
+      run(async (db) => {
+        await db.$queryRaw`SELECT set_config('app.current_branch_id', ${otherBranch}, true)`;
+        expect(await db.pharmacyTerminalSlipClaim.count({ where: { branchId, slipRef } })).toBe(0);
+        return work(db);
+      })
+    );
+    await modules.service.resolveCardTerminalReview(
+      { store },
+      { ...scope, branchId: otherBranch },
+      {
+        attemptKey: actual,
+        outcome: 'REVERSED',
+        reason: 'Verified correct branch on slip',
+        slipRef,
+      },
+      { pinVerified: true }
+    );
+    const chain = await run((db) =>
+      db.pharmacyTerminalSlipClaim.findMany({
+        where: { slipRef },
+        orderBy: { position: 'asc' },
+        select: { attemptId: true, position: true },
+      })
+    );
+    expect(chain).toEqual([
+      { attemptId: old, position: 0 },
+      { attemptId: old, position: 1 },
+      { attemptId: actual, position: 2 },
+    ]);
   });
 
   it('settles a liability once per provider settlement reference, whatever command key a retry carries', async () => {

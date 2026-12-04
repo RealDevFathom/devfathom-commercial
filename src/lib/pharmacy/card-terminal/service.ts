@@ -15,13 +15,13 @@ import {
 } from './contract';
 import {
   CardTerminalError,
-  LATE_APPROVAL_WARNING,
   PHARMACY_TERMINAL_CURRENCY,
   type CardTerminalAttempt,
   type CardTerminalAttemptPatch,
   type CardTerminalAttemptStore,
   type CardTerminalAuditDetail,
 } from './store';
+import { LATE_APPROVAL_WARNING } from './counter-view';
 import { CARD_TERMINAL_TIMEOUT_MS } from './timing';
 
 /**

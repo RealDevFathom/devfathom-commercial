@@ -13,7 +13,7 @@ import { counterPaymentErrorMessage } from '@/lib/pharmacy/counter-messages';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { trpc } from '@/lib/trpc';
 
-import { CounterCardTerminalReview } from './counter-card-terminal-review';
+import { CounterCardTerminalReview, PendingTerminalReviews } from './counter-card-terminal-review';
 
 /**
  * DEV-743: an integrated card-terminal payment at the counter, driven by the one durable
@@ -224,27 +224,14 @@ function CardTerminalPanelForSale({
           {error}
         </p>
       ) : null}
-      {lateReviews.map((review) => (
-        <div key={review.attemptKey} role="alert">
-          {review.reviewAccess.mayResolve ? (
-            <CounterCardTerminalReview
-              branchId={branchId}
-              view={review}
-              mayPostRefund={review.reviewAccess.mayPostRefund}
-              selfResolve={review.reviewAccess.selfResolve}
-              onResolved={async () => {
-                setResult(null);
-                await latest.refetch();
-              }}
-            />
-          ) : (
-            <p>
-              {review.reviewReason}. Ask {review.reviewAccess.askName ?? 'a manager or owner'} to
-              review this payment.
-            </p>
-          )}
-        </div>
-      ))}
+      <PendingTerminalReviews
+        branchId={branchId}
+        reviews={lateReviews}
+        onResolved={async () => {
+          setResult(null);
+          await latest.refetch();
+        }}
+      />
       {view &&
       phase === 'MANUAL_REVIEW' &&
       !lateReviews.some((review) => review.attemptKey === view.attemptKey) ? (

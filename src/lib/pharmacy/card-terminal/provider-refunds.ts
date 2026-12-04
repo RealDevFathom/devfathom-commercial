@@ -8,6 +8,7 @@ import { postJournalEntry, reverseJournalEntry } from '@/lib/finance/journal';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { actorIsPharmacyOwner } from '../procurement-access';
 import type { LedgerScope } from '../stock-ledger';
+import { needsStatementAmount } from './counter-view';
 import { assertNoCardholderData } from './cardholder-data';
 import { otherCardTerminalReviewers } from './review-approvers';
 import type { CardTerminalAttempt } from './store';
@@ -165,10 +166,7 @@ export async function recordTerminalRefundRoot(
       message: 'No completed review or settled tender for this refund.',
     });
   checkEvidence(reason, slipRef);
-  const unknownAmount =
-    (attempt.reviewReason === 'Terminal approved a different amount' ||
-      attempt.reviewReason === 'Late approval: customer may have been charged twice') &&
-    !attempt.approvedAmountMinor;
+  const unknownAmount = needsStatementAmount(attempt);
   if (
     options.verifiedAmountMinor !== undefined &&
     attempt.approvedAmountMinor != null &&
@@ -193,6 +191,12 @@ export async function recordTerminalRefundRoot(
       code: 'PRECONDITION_FAILED',
       message: 'Verify the amount charged from the provider statement.',
     });
+  if (charged && !(await claimTerminalSlip(db, attempt, slipRef))) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'Another terminal charge already uses this slip reference.',
+    });
+  }
   const actorId = refund ? scope.actorId : attempt.resolvedById!;
   const event: Event = {
     id: refund ? 'refund:' + refund.id : 'review:' + attempt.id,
@@ -445,23 +449,6 @@ export async function changeProviderRefund(
       message: 'This correction conflicts with the recorded charge or settlement.',
     });
   if (input.kind === 'OWED') {
-    // The original attempt remains immutable. A corrected slip must not claim a charge
-    // already identified on another attempt in this organization.
-    await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${scope.organizationId + ':terminal-slip:' + input.slipRef},0))::text`;
-    if (
-      await db.pharmacyCardTerminalAttempt.findFirst({
-        where: {
-          organizationId: scope.organizationId,
-          provider: attempt.provider,
-          providerRef: input.slipRef,
-          id: { not: attempt.id },
-        },
-      })
-    )
-      throw new TRPCError({
-        code: 'CONFLICT',
-        message: 'Another terminal charge already uses this slip reference.',
-      });
     if (!(await claimTerminalSlip(db, attempt, input.slipRef)))
       throw new TRPCError({
         code: 'CONFLICT',

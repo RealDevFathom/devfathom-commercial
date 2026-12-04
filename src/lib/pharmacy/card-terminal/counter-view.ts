@@ -86,6 +86,22 @@ const CHECKABLE: readonly PharmacyCardTerminalAttemptStatus[] = [
   'APPROVED',
 ];
 
+export const LATE_APPROVAL_WARNING = 'Late approval: customer may have been charged twice';
+export const CLAIMED_APPROVAL_WARNING =
+  'Terminal approval reference is already claimed by another payment';
+
+export function needsStatementAmount(attempt: {
+  approvedAmountMinor?: number | null;
+  reviewReason: string | null;
+}) {
+  return (
+    attempt.approvedAmountMinor === null &&
+    (attempt.reviewReason === 'Terminal approved a different amount' ||
+      attempt.reviewReason === LATE_APPROVAL_WARNING ||
+      attempt.reviewReason === CLAIMED_APPROVAL_WARNING)
+  );
+}
+
 export function cardTerminalCounterView(attempt: {
   attemptKey: string;
   status: PharmacyCardTerminalAttemptStatus;
@@ -112,10 +128,6 @@ export function cardTerminalCounterView(attempt: {
     declineCode: attempt.declineCode,
     reviewReason: PHASES[attempt.status] === 'MANUAL_REVIEW' ? attempt.reviewReason : null,
     chargeReported: attempt.providerRef !== null,
-    ...((attempt.status === 'LATE_APPROVAL_REVIEW' ||
-      attempt.reviewReason === 'Terminal approved a different amount') &&
-    attempt.approvedAmountMinor === null
-      ? { needsVerifiedAmount: true }
-      : {}),
+    ...(needsStatementAmount(attempt) ? { needsVerifiedAmount: true } : {}),
   };
 }

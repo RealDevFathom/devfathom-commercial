@@ -250,13 +250,18 @@ const noop = () => undefined;
 /** The card-terminal procedures as the cashier calls them, on one request's transaction. */
 function counterCaller(
   db: ScopedDb,
-  user: { id: string; role: 'ADMIN' | 'EMPLOYEE' } = { id: actorId, role: 'ADMIN' }
+  user: { id: string; role: 'ADMIN' | 'EMPLOYEE' } = { id: actorId, role: 'ADMIN' },
+  finance = false
 ) {
   return terminalRouter.pharmacyCardTerminalRouter.createCaller({
     db,
     entitlements: {
       organizationId,
-      enabledModules: ['pharmacy-core', 'pharmacy-counter'],
+      enabledModules: [
+        'pharmacy-core',
+        'pharmacy-counter',
+        ...(finance ? ['pharmacy-finance'] : []),
+      ],
       modules: [],
       limits: {},
       seatLimit: 10,
@@ -852,6 +857,82 @@ describeDatabase('DEV-743 card-terminal counter flow on PostgreSQL', () => {
     expect(await tenant((db) => db.pharmacyRefund.count({ where: { saleId } }))).toBe(0);
   });
 
+  it('claims an ordinary approval and keeps another branch’s matching answer in review', async () => {
+    const otherBranch = 'ct_dup_' + run;
+    await setupBranch(otherBranch);
+    const providerRef = 'RRN-cross-' + run;
+    const charge = async (branchId: string) => {
+      const terminal = gatedTerminal();
+      terminal.chargeAnswers.push({ kind: 'APPROVED', providerRef, amountMinor: 850 });
+      const saleId = await openSale(branchId);
+      const { adapter } = terminal;
+      const store = storeModule.prismaCardTerminalAttemptStore((work) =>
+        withTenantDb(
+          organizationId,
+          async (db) => {
+            await db.$queryRaw`SELECT set_config('app.current_branch_id', ${branchId}, true)`;
+            return work(db);
+          },
+          { userId: actorId }
+        )
+      );
+      return service.chargeCardTerminal({ store, adapter, admission }, scopeOf(branchId), {
+        ...chargeInput(saleId),
+        amountMinor: 850,
+      });
+    };
+    const paid = await charge(branchMain);
+    expect(paid.status).toBe('SETTLED');
+    expect(
+      await tenant((db) =>
+        db.pharmacyTerminalSlipClaim.count({ where: { attemptId: paid.id, slipRef: providerRef } })
+      )
+    ).toBe(1);
+    await tenant((db) =>
+      settlement.refundPharmacyTender(
+        db,
+        scope(),
+        {
+          originalTenderId: paid.tenderId!,
+          deviceId: 'counter-device-1',
+          businessDate,
+          amountMinor: 100,
+          reason: 'Refund a partial card payment',
+          idempotencyKey: 'refund-' + randomUUID(),
+        },
+        { recordProviderRefundOwed: true }
+      )
+    );
+    expect(
+      await tenant((db) =>
+        db.pharmacyTerminalRefundEvent.count({
+          where: { attemptId: paid.id, slipRef: providerRef, kind: 'OWED' },
+        })
+      )
+    ).toBe(1);
+    const disputed = await charge(otherBranch);
+    expect(disputed).toMatchObject({
+      status: 'MANUAL_REVIEW',
+      providerRef,
+      approvedAmountMinor: 850,
+      tenderId: null,
+    });
+    expect(await tendersFor(disputed.saleId)).toEqual([]);
+    expect(await auditFor(disputed.id)).toContainEqual(
+      expect.objectContaining({
+        metadata: expect.objectContaining({ providerRef, approvedAmountMinor: 850 }),
+      })
+    );
+    expect(
+      await tenant((db) =>
+        db.pharmacyTerminalSlipClaim.findMany({
+          where: { slipRef: providerRef },
+          select: { attemptId: true },
+        })
+      )
+    ).toEqual([{ attemptId: paid.id }]);
+  });
+
   it('audits the sweep’s outcomes as the system, for the attempt’s cashier', async () => {
     const saleId = await openSale(branchMain);
     const terminal = gatedTerminal();
@@ -1111,7 +1192,7 @@ describeDatabase('DEV-743 card-terminal counter flow on PostgreSQL', () => {
         sentAt: new Date(Date.now() - 600000),
       });
       await deps.store.transition(scope(), sent!, { status: 'UNKNOWN', statusChecks: 9 });
-      let release = noop;
+      let release: () => void = noop;
       const delayed = new Promise<void>((resolve) => {
         release = resolve;
       });
@@ -1137,6 +1218,13 @@ describeDatabase('DEV-743 card-terminal counter flow on PostgreSQL', () => {
       await late;
       const screen = () =>
         tenant((db) => counterCaller(db).attempt({ branchId: branchMain, saleId }));
+      const branchReviews = () =>
+        request((db) =>
+          counterCaller(db, undefined, true).providerRefunds({ branchId: branchMain })
+        );
+      expect((await branchReviews()).pendingApprovals.map((row) => row.attemptKey)).toContain(
+        input.attemptKey
+      );
       const reason = 'Late approval: customer may have been charged twice';
       expect(await screen()).toMatchObject({
         lateReviews: [
@@ -1180,6 +1268,9 @@ describeDatabase('DEV-743 card-terminal counter flow on PostgreSQL', () => {
         })
       );
       expect(await screen()).toMatchObject({ lateReviews: [] });
+      expect((await branchReviews()).pendingApprovals.map((row) => row.attemptKey)).not.toContain(
+        input.attemptKey
+      );
     }
   );
 

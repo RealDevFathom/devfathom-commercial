@@ -7,7 +7,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import type { CardTerminalCounterView } from '@/lib/pharmacy/card-terminal/counter-view';
+import type {
+  CardTerminalCounterView,
+  CardTerminalReviewAccess,
+} from '@/lib/pharmacy/card-terminal/counter-view';
+import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { counterErrorMessage } from '@/lib/pharmacy/counter-messages';
 import { trpc } from '@/lib/trpc';
 
@@ -237,4 +241,39 @@ export function CounterCardTerminalReview({
       </Button>
     </form>
   );
+}
+
+export function PendingTerminalReviews({
+  branchId,
+  reviews,
+  onResolved,
+}: {
+  branchId: string;
+  reviews: (CardTerminalCounterView & {
+    approvedAmountMinor: number | null;
+    reviewAccess: CardTerminalReviewAccess;
+  })[];
+  onResolved: () => Promise<void>;
+}) {
+  return reviews.map((review) => (
+    <div key={review.attemptKey} className="space-y-2">
+      {review.approvedAmountMinor != null && (
+        <p>Terminal approved PKR {formatMinor(review.approvedAmountMinor)}</p>
+      )}
+      {review.reviewAccess.mayResolve ? (
+        <CounterCardTerminalReview
+          branchId={branchId}
+          view={review}
+          mayPostRefund={review.reviewAccess.mayPostRefund}
+          selfResolve={review.reviewAccess.selfResolve}
+          onResolved={onResolved}
+        />
+      ) : (
+        <p role="alert">
+          {review.reviewReason}. Ask {review.reviewAccess.askName ?? 'a manager or owner'} to review
+          this payment.
+        </p>
+      )}
+    </div>
+  ));
 }

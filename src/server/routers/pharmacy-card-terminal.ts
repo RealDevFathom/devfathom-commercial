@@ -23,6 +23,7 @@ import {
 } from '@/lib/pharmacy/card-terminal/contract';
 import {
   cardTerminalCounterView,
+  CLAIMED_APPROVAL_WARNING,
   type CardTerminalReviewAccess,
 } from '@/lib/pharmacy/card-terminal/counter-view';
 import {
@@ -209,6 +210,32 @@ async function requireRefundAccountsAccess(ctx: TRPCContext, branch: string) {
   return requireReviewer(ctx, branch);
 }
 
+async function pendingApprovalReviews(
+  ctx: Parameters<typeof reviewAccessFor>[0],
+  scope: LedgerScope,
+  saleId?: string
+) {
+  const attempts = await ctx.db.pharmacyCardTerminalAttempt.findMany({
+    where: {
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      saleId,
+      OR: [
+        { status: 'LATE_APPROVAL_REVIEW' },
+        { status: 'MANUAL_REVIEW', reviewReason: CLAIMED_APPROVAL_WARNING },
+      ],
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  });
+  return Promise.all(
+    attempts.map(async (attempt) => ({
+      ...cardTerminalCounterView(attempt),
+      approvedAmountMinor: attempt.approvedAmountMinor,
+      reviewAccess: await reviewAccessFor(ctx, scope, attempt),
+    }))
+  );
+}
+
 export const pharmacyCardTerminalRouter = router({
   providerRefunds: protectedProcedure
     .input(z.object({ branchId }).strict())
@@ -234,6 +261,7 @@ export const pharmacyCardTerminalRouter = router({
       const db = ctx.db as ScopedDb;
       const peers = await otherRefundCorrectionApprovers(db, scope);
       return {
+        pendingApprovals: await pendingApprovalReviews(ctx, scope),
         booked: records.filter((row) => row.remainingMinor > 0),
         records,
         historical,
@@ -488,21 +516,7 @@ export const pharmacyCardTerminalRouter = router({
       const scope = await requireCounterReceiptAccess(ctx, input.branchId, true);
       const latest = await storeFor(scope).latestForSale(scope, input.saleId);
       if (!latest) return null;
-      const outstanding = await ctx.db.pharmacyCardTerminalAttempt.findMany({
-        where: {
-          organizationId: scope.organizationId,
-          branchId: scope.branchId,
-          saleId: input.saleId,
-          status: 'LATE_APPROVAL_REVIEW',
-        },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      });
-      const lateReviews = await Promise.all(
-        outstanding.map(async (attempt) => ({
-          ...cardTerminalCounterView(attempt),
-          reviewAccess: await reviewAccessFor(ctx, scope, attempt),
-        }))
-      );
+      const lateReviews = await pendingApprovalReviews(ctx, scope, input.saleId);
       return {
         lateReviews,
         ...cardTerminalCounterView(latest),
