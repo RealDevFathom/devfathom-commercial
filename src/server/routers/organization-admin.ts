@@ -1134,6 +1134,83 @@ export const organizationAdminRouter = router({
       return { ...saved, token };
     }),
 
+  scheduleScimRetirement: adminProcedure
+    .meta(refuseSupportSession)
+    .input(
+      z.strictObject({
+        id: z.string().min(1),
+        replacementId: z.string().min(1),
+        overlapEndsAt: z.date(),
+        replacementVerified: z.literal(true),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const tenantId = organizationId(ctx);
+      if (!ctx.entitlements.enabledModules.includes('identity')) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'The identity module is not licensed.' });
+      }
+      if (input.id === input.replacementId) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Choose a different replacement credential.',
+        });
+      }
+      // Serialize competing cutovers and revocations. Both credentials belong to this
+      // tenant, and every caller takes their row locks in the same order.
+      const rows = await ctx.db.$queryRaw<
+        Array<{
+          id: string;
+          expiresAt: Date | null;
+          lastUsedAt: Date | null;
+          revokedAt: Date | null;
+        }>
+      >`SELECT id, "expiresAt", "lastUsedAt", "revokedAt" FROM organization_scim_tokens
+          WHERE "organizationId" = ${tenantId} AND id IN (${input.id}, ${input.replacementId})
+          ORDER BY id FOR UPDATE`;
+      const old = rows.find((row) => row.id === input.id);
+      const replacement = rows.find((row) => row.id === input.replacementId);
+      if (!old || !replacement) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'SCIM credential not found.' });
+      }
+      if (
+        old.revokedAt ||
+        input.overlapEndsAt <= new Date() ||
+        (old.expiresAt && old.expiresAt < input.overlapEndsAt)
+      ) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'Choose a future cutoff within the current credential lifetime.',
+        });
+      }
+      if (
+        !replacement.lastUsedAt ||
+        replacement.revokedAt ||
+        !replacement.expiresAt ||
+        replacement.expiresAt <= input.overlapEndsAt
+      ) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'Verify an expiring replacement that stays active beyond the cutoff.',
+        });
+      }
+      const saved = await ctx.db.organizationScimToken.update({
+        where: { id: old.id },
+        data: { expiresAt: input.overlapEndsAt },
+        select: SCIM_TOKEN_FIELDS,
+      });
+      annotateAudit(ctx, {
+        operation: 'UPDATE',
+        targetType: 'OrganizationScimToken',
+        targetId: old.id,
+        description: 'Scheduled SCIM credential retirement after verifying the replacement',
+        metadata: {
+          replacementId: replacement.id,
+          overlapEndsAt: input.overlapEndsAt.toISOString(),
+        },
+      });
+      return saved;
+    }),
+
   revokeScimToken: adminProcedure
     .meta(refuseSupportSession)
     .input(z.object({ id: z.string() }))

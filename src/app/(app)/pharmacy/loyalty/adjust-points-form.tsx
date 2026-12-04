@@ -5,6 +5,8 @@ import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { useActionState, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useOwnApprovalInput } from '@/components/pharmacy/own-approval-copy';
+import { LOYALTY_ADJUST_PIN_BLOCKED } from './adjust-points-messages';
 import { adjustPoints, type AdjustPointsFormState } from './adjust-points-actions';
 
 const initial: AdjustPointsFormState = { status: 'idle', message: '' };
@@ -21,6 +23,8 @@ export function AdjustPointsForm({
   branchId: string;
   customerId: string;
 }) {
+  const approval = useOwnApprovalInput();
+  const secret = approval.secret === 'staff PIN' ? 'PIN' : approval.secret;
   // One key per intended adjustment: a double submit records it once; a saved one gets a new key.
   const [idempotencyKey, setIdempotencyKey] = useState(newKey);
   const [state, action, pending] = useActionState(
@@ -72,14 +76,15 @@ export function AdjustPointsForm({
           />
         </label>
         <label className="grid w-full gap-2 text-sm sm:w-40">
-          Your manager PIN
+          Your manager {secret}
           <Input
             name="managerPin"
             type="password"
             inputMode="numeric"
             autoComplete="off"
-            pattern="[0-9]{4,8}"
-            maxLength={8}
+            pattern={approval.pattern}
+            maxLength={approval.maxLength}
+            title={approval.description}
             aria-describedby="adjust-points-pin-help"
             aria-invalid={invalid || undefined}
             className="min-h-11"
@@ -90,14 +95,18 @@ export function AdjustPointsForm({
         </Button>
       </div>
       <p id="adjust-points-pin-help" className="text-sm text-text-muted">
-        Managers re-enter their own PIN for every adjustment. Owners can leave it blank.
+        Managers re-enter their own {secret} for every adjustment. Owners can leave it blank.
       </p>
       <p
         id="adjust-points-status"
         aria-live="polite"
         className={`text-sm ${invalid ? 'text-destructive' : 'text-text-muted'}`}
       >
-        {state.message ||
+        {(secret !== 'PIN' && state.message === LOYALTY_ADJUST_PIN_BLOCKED
+          ? 'Adjustment not recorded. Enter your manager authenticator code.'
+          : secret !== 'PIN' && state.message === 'Enter your 4 to 8 digit PIN.'
+            ? approval.description
+            : state.message) ||
           'Owners, and managers up to the limit the owner sets for each customer per day. Each adjustment is kept in the ledger and the audit log with your name and reason; a removal cannot take more than the points that can still be spent.'}
       </p>
     </form>
