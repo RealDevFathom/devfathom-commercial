@@ -57,7 +57,7 @@ const ROUTE = `${PURCHASING_ROUTE}/reorder`;
 const ORDERS_ROUTE = `${PURCHASING_ROUTE}/orders`;
 const HEADING = 'Reorder';
 const DESCRIPTION =
-  'Suggested orders worked out from recorded sales, stock and distributor lead times, one draft per distributor. Nothing is ordered or sent until you confirm it.';
+  'Review branch reorder levels and sales-based suggestions, grouped by distributor. Nothing is ordered or sent until you confirm it.';
 
 const LEAD_TIME_LABEL = {
   LAST_ORDER_TERMS: 'Last order terms',
@@ -283,10 +283,11 @@ export default async function PharmacyReorderPage({
           </button>
         </form>
         <p className="mt-3 max-w-3xl text-sm text-text-muted">
-          For each medicine sold here: units needed = units sold ÷ {windowDays} days × (distributor
-          lead time + {coverDays} days), less available stock and units already on order, rounded up
-          to whole packs. Purchase prices are the distributor&rsquo;s last approved order; selling
-          prices are never changed.
+          Medicines at or below their branch reorder level appear even without recent sales. The
+          suggested quantity is the level minus available stock, rounded up to whole packs. For
+          medicines without a level, the suggestion covers the distributor&rsquo;s lead time plus{' '}
+          {coverDays} days at the last {windowDays} days&rsquo; sales rate, after subtracting stock
+          and units on order. Prices come from the distributor&rsquo;s last approved order.
         </p>
       </SectionCard>
 
@@ -296,15 +297,15 @@ export default async function PharmacyReorderPage({
         <Stat
           label="No distributor on record"
           value={plan.unassigned.length}
-          sub="Short, but not drafted"
+          sub="Review distributor terms"
         />
       </div>
 
-      {plan.drafts.length === 0 ? (
+      {plan.drafts.length === 0 && plan.unassigned.length === 0 ? (
         <SectionCard title="Nothing to reorder" titleLevel={2}>
           <EmptyState
             title="No medicine is running short"
-            detail={`Stock and open orders cover the last ${windowDays} days of sales for ${coverDays} days beyond each distributor's lead time.${plan.unassigned.length ? ' Medicines with no distributor on record are listed below.' : ''}`}
+            detail="No medicine meets its reorder trigger for this branch under the current settings."
             steps={[{ label: 'Open requisitions & orders', href: ORDERS_ROUTE }]}
           />
         </SectionCard>
@@ -445,12 +446,12 @@ export default async function PharmacyReorderPage({
       {plan.unassigned.length > 0 ? (
         <SectionCard
           eyebrow="Needs a distributor"
-          title="Short, with no distributor on record"
+          title="Reorder suggestions needing a distributor"
           titleLevel={2}
         >
           <p className="text-sm text-text-muted">
-            These medicines are running short, but no approved order from an active distributor
-            records their pack and price. Draft an ad-hoc order for them once.
+            Choose a distributor for these medicines. An approved order from an active distributor
+            supplies the pack size and price for future drafts.
           </p>
           <ul className="mt-4 space-y-2">
             {plan.unassigned.map((row) => (
@@ -461,7 +462,8 @@ export default async function PharmacyReorderPage({
                 <span className="min-w-0">
                   <span className="block font-medium text-text-strong">{row.medicineName}</span>
                   <span className="block text-xs text-text-muted">
-                    Short {row.shortfallUnits} units
+                    {row.stockReason && `${row.stockReason} · `}
+                    {row.shortfallUnits} units to replenish
                   </span>
                 </span>
                 <StatusPill
