@@ -24,7 +24,7 @@ import {
 } from '@/lib/restaurant/credential-lifecycle';
 import { z } from 'zod';
 import { can, subjectFromSession } from '@/lib/abac';
-import { actorIsPharmacyOwner, procurementBranchIds } from '@/lib/pharmacy/procurement-access';
+import { actorIsPharmacyOwner } from '@/lib/pharmacy/procurement-access';
 import { hasModule } from '@/lib/entitlements';
 import {
   decideReceiptDebitNote,
@@ -148,6 +148,7 @@ import {
   assertProcurementBranch,
   isSoloOwner,
   procurementActor,
+  purchasingOrderScope,
   reachableProcurementBranchIds,
 } from '../pharmacy-procurement-scope';
 
@@ -410,35 +411,6 @@ function tenantScope(ctx: TRPCContext): { organizationId: string } {
     throw new TRPCError({ code: 'UNAUTHORIZED', message: 'No tenant actor on this request.' });
   }
   return { organizationId };
-}
-
-async function purchasingOrderScope(ctx: TRPCContext) {
-  const { organizationId } = tenantScope(ctx);
-  const userId = ctx.session!.user.id;
-  const assigned = await procurementBranchIds(ctx.db, organizationId, userId);
-  const central = await ctx.db.pharmacyCentralPurchasingAccess.findMany({
-    where: { organizationId, userId },
-    select: { branchId: true },
-  });
-  const includeUnscoped =
-    central.some((grant) => grant.branchId === null) ||
-    (await actorIsPharmacyOwner(ctx.db, organizationId, userId));
-  const allowed = new Set([
-    ...assigned,
-    ...central.flatMap((grant) => (grant.branchId ? [grant.branchId] : [])),
-  ]);
-  const branches = await ctx.db.pharmacyBranch.findMany({
-    where: { organizationId, active: true },
-    select: { id: true },
-  });
-  const branchIds = branches
-    .filter((branch) => includeUnscoped || allowed.has(branch.id))
-    .map((branch) => branch.id);
-  return {
-    organizationId,
-    branchIds,
-    includeUnscoped,
-  };
 }
 
 /**
@@ -1612,6 +1584,14 @@ const purchasingRouter = router({
                   printedExpiry: z.date().optional(),
                   expiryPrecision: z.enum(['DAY', 'MONTH']),
                   printedMrpMinor: z.number().int().positive().optional(),
+                  confirmedPackMrp: z
+                    .object({
+                      scannedMinor: z.number().int().positive(),
+                      currentMinor: z.number().int().nonnegative().nullable(),
+                      confirmedMinor: z.number().int().positive(),
+                    })
+                    .strict()
+                    .optional(),
                   canonicalUnitsPerPack: z.number().int().positive(),
                   receivedPacks: z.number().int().nonnegative(),
                   bonusPacks: z.number().int().nonnegative().default(0),
@@ -2047,6 +2027,36 @@ const purchasingRouter = router({
                 outcome: supplierGate,
               }
             );
+          }
+          for (const [index, line] of input.lines.entries()) {
+            const evidence = line.confirmedPackMrp;
+            const saved = receipt.lines[index];
+            if (
+              !line.purchaseOrderLineId ||
+              !evidence ||
+              saved?.printedMrpMinor !== evidence.confirmedMinor
+            )
+              continue;
+            const choice =
+              evidence.confirmedMinor === evidence.scannedMinor
+                ? 'SCANNED'
+                : evidence.confirmedMinor === evidence.currentMinor
+                  ? 'CURRENT'
+                  : 'MANUAL';
+            await db.auditLog.create({
+              data: {
+                organizationId: scope.organizationId,
+                actorId: scope.actorId,
+                actorType: 'USER',
+                source: 'TRPC',
+                category: 'pharmacy.receiving',
+                operation: 'OTHER',
+                action: 'pack_label.mrp_confirmed',
+                targetType: 'PharmacyGoodsReceiptLine',
+                targetId: saved.id,
+                metadata: { ...evidence, choice, branchId: scope.branchId, receiptId: receipt.id },
+              },
+            });
           }
           return receipt;
         });

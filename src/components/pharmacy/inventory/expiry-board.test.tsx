@@ -63,6 +63,7 @@ const props: ExpiryBoardProps = {
   boardHref: '/board',
   printHref: '/print',
   returnsHref: '/returns?branch=branch_1',
+  canQuarantine: true,
   action: vi.fn(),
 };
 
@@ -403,5 +404,23 @@ describe('DEV-627: viewer without reports:financial', () => {
     expect(screen.getByRole('region', { name: 'Branch distributor' })).toHaveTextContent(
       '1 stock position · value at risk PKR 250.00'
     );
+  });
+});
+
+describe('P09: the quarantine action follows what the server admits', () => {
+  it('offers the quarantine form to a viewer the server admits', () => {
+    render(<ExpiryBoard {...props} />);
+    expect(screen.getByRole('button', { name: 'Quarantine units' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Quarantine units')).toHaveValue(10);
+  });
+
+  it('explains instead of offering a form the server would refuse', () => {
+    render(<ExpiryBoard {...props} canQuarantine={false} />);
+    expect(screen.queryByRole('button', { name: 'Quarantine units' })).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Quarantining stock needs Manage stock or Controlled medicines and safety — ask an owner.'
+      )
+    ).toBeInTheDocument();
   });
 });
