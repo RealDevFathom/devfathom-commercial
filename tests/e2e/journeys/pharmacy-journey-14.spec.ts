@@ -9,6 +9,8 @@ import {
   localJourneyOrigin,
 } from './pharmacy-journey-14.fixture';
 
+test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy seed and local app.');
+
 const expect = playwrightExpect.configure({ timeout: 15_000 });
 const { otc } = PHARMACY_E2E.medicines;
 const cashPerSale = PHARMACY_E2E_EXPECTED.otcStripPrice;
