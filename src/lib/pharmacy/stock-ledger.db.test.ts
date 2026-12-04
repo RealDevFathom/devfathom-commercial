@@ -1682,6 +1682,18 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
         first === 'medicine' ? ['RECALLED', 'ACTIVE'] : ['RECALLED', 'RECALLED']
       );
       await inOrg(ORG_A, (db) => deps.operations.closeRecall(db, scopeOf(fixture), notices[1].id));
+      // DEV-1070: the closed medicine recall covered batch A, so the end of the batch recall
+      // does not put it back on sale. A safety user reactivates it.
+      expect(await states()).toEqual(
+        first === 'medicine' ? ['RECALLED', 'ACTIVE'] : ['ACTIVE', 'ACTIVE']
+      );
+      if (first === 'medicine')
+        await inOrg(ORG_A, (db) =>
+          deps.operations.setManufacturingBatchState(db, ORG_A, {
+            manufacturingBatchId: a.batch.id,
+            state: 'ACTIVE',
+          })
+        );
       expect(await states()).toEqual(['ACTIVE', 'ACTIVE']);
     }
   );
@@ -3119,6 +3131,36 @@ async function closeAcknowledgedRecall(db: ScopedDb, fixture: RecallFixture, not
   return deps.operations.closeRecall(db, scopeOf(fixture), noticeId);
 }
 
+/**
+ * DEV-1070: what the end of the last recall leaves when a medicine-wide recall that covered
+ * both batches closed before it. Nothing goes back on sale by itself; a safety user
+ * reactivates each batch.
+ */
+async function expectSafetyReactivation(
+  fixture: RecallFixture,
+  earlierMedicineRecall: boolean,
+  lastScope: 'batch' | 'medicine'
+) {
+  expect(await recallStates(fixture)).toEqual(
+    earlierMedicineRecall
+      ? ['RECALLED', lastScope === 'medicine' ? 'RECALLED' : 'ACTIVE']
+      : ['ACTIVE', 'ACTIVE']
+  );
+  await inOrg(ORG_A, async (db) => {
+    for (const { batch } of [fixture.first, fixture.second]) {
+      const { state } = await db.pharmacyManufacturingBatch.findFirstOrThrow({
+        where: { id: batch.id },
+      });
+      if (state === 'RECALLED')
+        await deps.operations.setManufacturingBatchState(db, ORG_A, {
+          manufacturingBatchId: batch.id,
+          state: 'ACTIVE',
+        });
+    }
+  });
+  expect(await recallStates(fixture)).toEqual(['ACTIVE', 'ACTIVE']);
+}
+
 async function recallStates(fixture: RecallFixture) {
   return inOrg(ORG_A, async (db) => {
     const first = await db.pharmacyManufacturingBatch.findFirstOrThrow({
@@ -3226,7 +3268,7 @@ describeIfDatabase('PH-INV recall authority across manual and DRAP workflows', (
         'RECALLED'
       );
       await inOrg(ORG_A, (db) => closeAcknowledgedRecall(db, fixture, remaining!.id));
-      expect(await recallStates(fixture)).toEqual(['ACTIVE', 'ACTIVE']);
+      await expectSafetyReactivation(fixture, closingScope === 'medicine', remainingScope);
     }
   );
 
@@ -3277,7 +3319,7 @@ describeIfDatabase('PH-INV recall authority across manual and DRAP workflows', (
       expect(restored.reversals).toBe(2);
       expect(restored.remaining.status).toBe('OPEN');
       await inOrg(ORG_A, (db) => closeAcknowledgedRecall(db, fixture, remaining.id));
-      expect(await recallStates(fixture)).toEqual(['ACTIVE', 'ACTIVE']);
+      await expectSafetyReactivation(fixture, drapScope === 'medicine', remainingScope);
     }
   );
 
@@ -3496,5 +3538,312 @@ describeIfDatabase('DEV-608 — stranded same-branch transfer repair (docs/opera
       await client.query('ROLLBACK');
       await client.end();
     }
+  });
+});
+
+describeIfDatabase('DEV-1070 all-batches DRAP recall', () => {
+  async function singleBatchDraft() {
+    const f = await scenario(ORG_A, BRANCH_A, 'all-batches');
+    const scope = scopeOf(f);
+    const receive = (db: ScopedDb) =>
+      stockLot(db, f, { expiresAt: LATER, units: 10, label: 'all-batches' });
+    const draft = await inOrg(ORG_A, async (db) => {
+      const registration = tag('all-batches');
+      await db.medicine.update({
+        where: { id: f.medicineId },
+        data: { drapRegistrationNumber: registration, saleable: true, otc: true },
+      });
+      await receive(db);
+      return deps.drap.ingestDrapNotice(db, scope, 'MANUAL', {
+        kind: 'RECALL',
+        sourceReference: tag('recall'),
+        drapRegistrationNumber: registration,
+        reason: 'Synthetic quality investigation',
+      });
+    });
+    return {
+      f,
+      draft,
+      receive,
+      confirm: (db: ScopedDb) => deps.drap.confirmDrapRecall(db, scope, draft.id),
+    };
+  }
+
+  async function assertQuarantined(f: Scenario) {
+    const stock = await inOrg(ORG_A, (db) =>
+      db.pharmacyStockBalance.findMany({
+        where: { lot: { batch: { medicineId: f.medicineId } }, onHandUnits: { gt: 0 } },
+        select: { disposition: true, onHandUnits: true },
+      })
+    );
+    expect(stock).toEqual(Array(2).fill({ disposition: 'QUARANTINE', onHandUnits: 10 }));
+    await expect(
+      inOrg(ORG_A, (db) =>
+        deps.ledger.allocateForSale(db, scopeOf(f), {
+          medicineId: f.medicineId,
+          requiredUnits: 1,
+          at: NOW,
+          idempotencyKeyPrefix: tag('sale'),
+        })
+      )
+    ).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
+  }
+
+  const report = async (organizationId: string) => {
+    const session = new Client({ connectionString: TEST_DATABASE_URL });
+    await session.connect();
+    try {
+      await session.query("SELECT set_config('app.current_organization_id', $1, false)", [
+        organizationId,
+      ]);
+      const script = readFileSync('docs/operations/dev-1070-recall-gap.sql', 'utf8');
+      const results = (await session.query(script)) as unknown as Array<{ rows: unknown[] }>;
+      return results.find((result) => result.rows.length)?.rows[0];
+    } finally {
+      await session.end();
+    }
+  };
+
+  it.each([false, true])(
+    'detects a historical one-batch root in read-only mode and protects subsequent receipts (legacy=%s)',
+    async (legacyDraft) => {
+      const { f, draft, receive } = await singleBatchDraft();
+      const gap = await inOrg(ORG_A, receive);
+      // Reconstruct the old decision on synthetic stock: the notice owns only the draft's batch.
+      const first = await inOrg(ORG_A, (db) =>
+        db.pharmacyManufacturingBatch.findFirstOrThrow({
+          where: { medicineId: f.medicineId, id: { not: gap.batch.id } },
+        })
+      );
+      const legacy = await inOrg(ORG_A, async (db) => {
+        const recall = await deps.operations.createRecall(db, scopeOf(f), {
+          batchId: first.id,
+          reference: draft.sourceReference,
+          reason: 'Synthetic historical decision',
+        });
+        await db.pharmacyDrapIngest.update({
+          where: { id: draft.id },
+          data: {
+            recallNoticeId: recall.id,
+            reviewStatus: 'CONFIRMED',
+            reviewedById: ACTOR,
+            reviewedAt: new Date(),
+          },
+        });
+        if (legacyDraft)
+          await db.$executeRaw`UPDATE pharmacy_drap_ingests SET "matchDetails" = "matchDetails" - 'batchesNamed' WHERE id = ${draft.id}`;
+        // The missed batch has an unknown expiry, which the sale allocator accepts.
+        await db.pharmacyManufacturingBatch.update({
+          where: { id: gap.batch.id },
+          data: { expiresAt: null },
+        });
+        return recall;
+      });
+      expect(await report(ORG_A)).toMatchObject({
+        affected_open_recalls: 1,
+        sellable_gap_batches: 1,
+      });
+      expect(await report(ORG_B)).toMatchObject({
+        affected_open_recalls: 0,
+        sellable_gap_batches: 0,
+      });
+      const later = await inOrg(ORG_A, receive);
+      const held = await inOrg(ORG_A, (db) =>
+        db.pharmacyRecallQuarantineAction.findFirst({
+          where: { recallNoticeId: legacy.id, inventoryLotId: later.lot.id },
+        })
+      );
+      expect(held).toMatchObject({ quantityUnits: 10 });
+      expect(await report(ORG_A)).toMatchObject({
+        affected_open_recalls: 1,
+        sellable_gap_batches: 1,
+      });
+      // The detection and the new receipt left the historic balance for the owner's decision.
+      expect(
+        await inOrg(ORG_A, (db) =>
+          db.pharmacyStockBalance.findFirst({
+            where: { inventoryLotId: gap.lot.id, disposition: 'AVAILABLE' },
+          })
+        )
+      ).toMatchObject({ onHandUnits: 10 });
+      await inOrg(ORG_A, (db) =>
+        db.medicine.update({ where: { id: f.medicineId }, data: { saleable: false } })
+      );
+      expect(await report(ORG_A)).toMatchObject({
+        affected_open_recalls: 0,
+        sellable_gap_batches: 0,
+      });
+    }
+  );
+
+  it.each([
+    ['RECEIPT', false],
+    ['OPENING', false],
+    ['OPENING', true],
+  ] as const)(
+    'lists the sellable batch C first posted by %s a week after confirmation of A and B (legacy=%s)',
+    async (kind, legacy) => {
+      const f = await scenario(ORG_A, BRANCH_A, 'report-late');
+      const scope = scopeOf(f);
+      const late = await inOrg(ORG_A, async (db) => {
+        const registration = tag('historical');
+        await db.medicine.update({
+          where: { id: f.medicineId },
+          data: { drapRegistrationNumber: registration, saleable: true },
+        });
+        for (const label of ['A', 'B'])
+          await stockLot(db, f, { expiresAt: LATER, units: 10, label });
+        const draft = await deps.drap.ingestDrapNotice(db, scope, 'MANUAL', {
+          kind: 'RECALL',
+          sourceReference: tag('historical'),
+          drapRegistrationNumber: registration,
+          reason: 'Synthetic historical decision',
+        });
+        await deps.drap.confirmDrapRecall(db, scope, draft.id);
+        if (legacy)
+          await db.$executeRaw`UPDATE pharmacy_drap_ingests SET "matchDetails" = "matchDetails" - 'batchesNamed' WHERE id = ${draft.id}`;
+        const confirmed = await db.pharmacyDrapIngest.findUniqueOrThrow({
+          where: { id: draft.id },
+        });
+        const { batch, lot } = await stockLot(db, f, {
+          expiresAt: LATER,
+          units: 10,
+          label: 'C',
+          received: false,
+        });
+        // Reconstruct the posting made by the historical writer, using its immutable posting timestamp.
+        const postedAt = new Date(confirmed.reviewedAt!.getTime() + 7 * 86400000);
+        await db.pharmacyInventoryLot.update({ where: { id: lot.id }, data: { receivedAt: NOW } });
+        await db.pharmacyStockMovement.create({
+          data: {
+            ...scope,
+            inventoryLotId: lot.id,
+            stockLocationId: f.locationId,
+            kind,
+            disposition: 'AVAILABLE',
+            quantityUnits: 10,
+            sealedPackDelta: 1,
+            looseUnitDelta: 0,
+            occurredAt: NOW,
+            createdAt: postedAt,
+            idempotencyKey: tag('historical'),
+          },
+        });
+        return batch;
+      });
+      expect(await report(ORG_A)).toMatchObject({
+        affected_open_recalls: 1,
+        sellable_gap_batch_ids: [late.id],
+      });
+      await inOrg(ORG_A, (db) =>
+        db.medicine.update({ where: { id: f.medicineId }, data: { saleable: false } })
+      );
+    }
+  );
+
+  it('previews the current batch set and its units against the immutable draft', async () => {
+    const { f, draft, receive } = await singleBatchDraft();
+    const preview = async () =>
+      (await inOrg(ORG_A, (db) => deps.drap.drapRecallReviewQueue(db, scopeOf(f)))).pending.find(
+        (row) => row.id === draft.id
+      );
+    expect(await preview()).toMatchObject({ recallScope: 'MEDICINE', batchesChanged: false });
+    const late = await inOrg(ORG_A, receive);
+    const current = await preview();
+    expect(current?.batchesChanged).toBe(true);
+    expect(current?.batches).toHaveLength(2);
+    expect(current?.batches).toContainEqual({
+      id: late.batch.id,
+      batchNumber: late.batch.batchNumber,
+      availableUnits: 10,
+    });
+  });
+
+  it('confirms a legacy unnamed draft against current stock and holds later receipts', async () => {
+    const { f, draft, receive, confirm } = await singleBatchDraft();
+    await inOrg(
+      ORG_A,
+      (db) =>
+        db.$executeRaw`UPDATE pharmacy_drap_ingests SET "matchDetails" = "matchDetails" - 'batchesNamed' WHERE id = ${draft.id}`
+    );
+    await inOrg(ORG_A, receive);
+    const preview = await inOrg(ORG_A, (db) => deps.drap.drapRecallReviewQueue(db, scopeOf(f)));
+    expect(preview.pending.find((row) => row.id === draft.id)).toMatchObject({
+      batchesChanged: true,
+      recallScope: 'MEDICINE',
+    });
+    await inOrg(ORG_A, confirm);
+    await assertQuarantined(f);
+    const late = await inOrg(ORG_A, receive);
+    expect(
+      await inOrg(ORG_A, (db) =>
+        db.pharmacyRecallQuarantineAction.count({
+          where: { ingestId: draft.id, inventoryLotId: late.lot.id },
+        })
+      )
+    ).toBe(1);
+  });
+
+  it('quarantines a batch received between draft and confirmation', async () => {
+    const { f, receive, confirm } = await singleBatchDraft();
+    await inOrg(ORG_A, receive);
+    await inOrg(ORG_A, confirm);
+    await assertQuarantined(f);
+  });
+
+  it('quarantines a batch received during an open recall and records its reversible hold', async () => {
+    const { f, receive, confirm } = await singleBatchDraft();
+    const confirmed = await inOrg(ORG_A, confirm);
+    const received = await inOrg(ORG_A, receive);
+    await assertQuarantined(f);
+    const action = await inOrg(ORG_A, (db) =>
+      db.pharmacyRecallQuarantineAction.findFirst({
+        where: { inventoryLotId: received.lot.id, recallNoticeId: confirmed.recallNoticeId! },
+      })
+    );
+    expect(action).toMatchObject({ quantityUnits: 10, reversedAt: null });
+    await inOrg(ORG_A, (db) =>
+      deps.drap.reverseRecallQuarantine(
+        db,
+        scopeOf(f),
+        confirmed.recallNoticeId!,
+        'Synthetic clearance'
+      )
+    );
+    const sale = await inOrg(ORG_A, (db) =>
+      deps.ledger.allocateForSale(db, scopeOf(f), {
+        medicineId: f.medicineId,
+        requiredUnits: 20,
+        at: NOW,
+        idempotencyKeyPrefix: tag('released'),
+      })
+    );
+    expect(sale.allocations).toHaveLength(2);
+  });
+
+  it.each(['receipt', 'confirmation'] as const)(
+    'serializes a racing %s before the other transaction',
+    async (first) => {
+      const { f, receive, confirm } = await singleBatchDraft();
+      await expectRecallLockWait(
+        first === 'receipt' ? receive : confirm,
+        first === 'receipt' ? confirm : receive
+      );
+      await assertQuarantined(f);
+    }
+  );
+
+  it('commits one confirmation and one set of holds for simultaneous confirmations', async () => {
+    const { f, draft, receive, confirm } = await singleBatchDraft();
+    await inOrg(ORG_A, receive);
+    await expectRecallLockWait(confirm, (db) =>
+      expect(confirm(db)).rejects.toMatchObject({ reason: 'INVALID_STATE' })
+    );
+    expect(
+      await inOrg(ORG_A, (db) =>
+        db.pharmacyRecallQuarantineAction.count({ where: { ingestId: draft.id } })
+      )
+    ).toBe(2);
+    await assertQuarantined(f);
   });
 });

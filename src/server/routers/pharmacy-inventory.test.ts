@@ -117,6 +117,7 @@ function makeDb() {
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     }),
     pharmacyRecallNotice: model(),
+    pharmacyDrapIngest: model(),
     pharmacyInventoryLot: model(),
     pharmacySupplier: model(),
     pharmacySupplierClaim: model(),
@@ -1476,29 +1477,77 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
     }
   );
 
-  it('does not let a safety user reactivate a batch covered by an open recall', async () => {
+  it.each([
+    ['a recall of the batch', [1]],
+    ['a medicine-wide recall', [0, 1]],
+  ] as const)(
+    'does not let a safety user reactivate a batch covered by %s',
+    async (_label, counts) => {
+      grant([allow('pharmacy:safety')]);
+      db.pharmacyManufacturingBatch.findFirst.mockResolvedValue({
+        id: 'batch_1',
+        medicineId: 'medicine_1',
+        state: 'RECALLED',
+      });
+      for (const count of counts) db.pharmacyRecallNotice.count.mockResolvedValueOnce(count);
+
+      await expect(
+        caller().setBatchState({ manufacturingBatchId: 'batch_1', state: 'ACTIVE' })
+      ).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: 'Close the open recall before reactivating this batch.',
+      });
+
+      expect(db.pharmacyRecallNotice.count).toHaveBeenNthCalledWith(1, {
+        where: { organizationId: 'org_a', status: 'OPEN', batchId: 'batch_1' },
+      });
+      if (counts.length > 1)
+        expect(db.pharmacyRecallNotice.count).toHaveBeenNthCalledWith(2, {
+          where: { organizationId: 'org_a', status: 'OPEN', medicineId: 'medicine_1' },
+        });
+      expect(db.pharmacyManufacturingBatch.update).not.toHaveBeenCalled();
+    }
+  );
+
+  it('DEV-1070: keeps a batch received under an open one-batch DRAP notice root recalled', async () => {
     grant([allow('pharmacy:safety')]);
     db.pharmacyManufacturingBatch.findFirst.mockResolvedValue({
-      id: 'batch_1',
+      id: 'batch_c',
       medicineId: 'medicine_1',
       state: 'RECALLED',
     });
-    db.pharmacyRecallNotice.count.mockResolvedValue(1);
+    db.pharmacyRecallNotice.count.mockResolvedValue(0);
+    db.pharmacyDrapIngest.findMany.mockResolvedValue([
+      {
+        id: 'ingest_1',
+        matchDetails: { medicineId: 'medicine_1', batchesNamed: false },
+        recallPayload: { kind: 'RECALL' },
+        recallNotice: {
+          id: 'notice_1',
+          batchId: 'batch_a',
+          medicineId: null,
+          reference: 'DRAP-1',
+          reason: 'Synthetic quality investigation',
+        },
+      },
+    ]);
 
     await expect(
-      caller().setBatchState({ manufacturingBatchId: 'batch_1', state: 'ACTIVE' })
+      caller().setBatchState({ manufacturingBatchId: 'batch_c', state: 'ACTIVE' })
     ).rejects.toMatchObject({
       code: 'CONFLICT',
       message: 'Close the open recall before reactivating this batch.',
     });
 
-    expect(db.pharmacyRecallNotice.count).toHaveBeenCalledWith({
-      where: {
-        organizationId: 'org_a',
-        status: 'OPEN',
-        OR: [{ batchId: 'batch_1' }, { medicineId: 'medicine_1' }],
-      },
-    });
+    expect(db.pharmacyDrapIngest.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          organizationId: 'org_a',
+          matchDetails: { path: ['medicineId'], equals: 'medicine_1' },
+          recallNotice: { organizationId: 'org_a', status: 'OPEN' },
+        }),
+      })
+    );
     expect(db.pharmacyManufacturingBatch.update).not.toHaveBeenCalled();
   });
 
@@ -2802,6 +2851,40 @@ describe('manual quarantine resolution authorization', () => {
       code: 'FORBIDDEN',
     });
     expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
+  });
+
+  it('DEV-1070: refuses an inventory-only actor releasing held units of a recalled batch', async () => {
+    heldBy({ INVENTORY: 20 });
+    db.pharmacyInventoryLot.findFirst.mockResolvedValue({
+      id: 'lot_1',
+      unitsPerPack: 10,
+      manufacturingBatchId: 'batch_c',
+    });
+    db.pharmacyManufacturingBatch.findFirst.mockResolvedValue({ id: 'batch_c' });
+    await expect(caller().releaseQuarantinedPart(input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message:
+        'This stock belongs to a recalled batch. Only someone with the safety permission can release it.',
+    });
+    expect(db.pharmacyManufacturingBatch.findFirst).toHaveBeenCalledWith({
+      where: { organizationId: 'org_a', id: 'batch_c', state: 'RECALLED' },
+      select: { id: true },
+    });
+    expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
+    expect(db.pharmacyQuarantineHoldEntry.create).not.toHaveBeenCalled();
+  });
+
+  it('DEV-1070: lets someone with the safety permission release held units of a recalled batch', async () => {
+    grant([allow('pharmacy:inventory'), allow('pharmacy:safety')]);
+    heldBy({ INVENTORY: 20 });
+    db.pharmacyInventoryLot.findFirst.mockResolvedValue({
+      id: 'lot_1',
+      unitsPerPack: 10,
+      manufacturingBatchId: 'batch_c',
+    });
+    db.pharmacyManufacturingBatch.findFirst.mockResolvedValue({ id: 'batch_c' });
+    await caller().releaseQuarantinedPart(input);
+    expect(db.pharmacyStockMovement.create).toHaveBeenCalledTimes(2);
   });
 
   it('lets an inventory-only actor release an inventory hold with session attribution', async () => {

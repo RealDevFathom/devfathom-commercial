@@ -15,9 +15,15 @@ import {
   releaseCounterQuotasForSafety,
   type CounterQuotaSafetyCause,
 } from './counter-stock-holds';
+import { lockClosingDrapRecall, lockConfirmingDrapRecall } from './drap-recall-lock';
+import {
+  batchesKeptByOtherAllBatchesRecalls,
+  medicineHasOpenAllBatchesRecall,
+} from './drap-recall-stock';
 import { arrangementFor, PharmacyInventoryError } from './inventory';
 import {
   planQuarantineRelease,
+  QUARANTINE_RECALLED_RELEASE_REFUSED,
   reconcileQuarantineHolds,
   recordQuarantineHold,
   recordQuarantineRelease,
@@ -42,7 +48,8 @@ export async function releaseRecallBatches(
   notice: { id: string; batchId: string | null; medicineId: string | null }
 ) {
   // DEV-825: batch class first, in key order, through the shared helper.
-  await lockRecallBatches(db, organizationId, notice);
+  const batches = await lockRecallBatches(db, organizationId, notice);
+  const kept = await batchesKeptByOtherAllBatchesRecalls(db, organizationId, batches, notice.id);
   // Decide per batch: a medicine recall can overlap batch recalls for only some
   // of its batches, and a batch recall can overlap a medicine-wide recall.
   await db.$executeRaw(Prisma.sql`
@@ -51,11 +58,12 @@ export async function releaseRecallBatches(
         "updatedAt" = clock_timestamp()
     WHERE batch."organizationId" = ${organizationId}
       AND ${notice.batchId ? Prisma.sql`batch.id = ${notice.batchId}` : Prisma.sql`batch."medicineId" = ${notice.medicineId}`}
+      AND NOT (batch.id = ANY(${[...kept]}::text[]))
       AND NOT EXISTS (
         SELECT 1 FROM "pharmacy_recall_notices" AS recall
         WHERE recall."organizationId" = batch."organizationId"
           AND recall.status = 'OPEN' AND recall.id <> ${notice.id}
-          AND (recall."batchId" = batch.id OR recall."medicineId" = batch."medicineId")
+          AND recall."batchId" = batch.id
       )
   `);
 }
@@ -86,14 +94,16 @@ export async function setManufacturingBatchState(
   if (!batch) throw new PharmacyInventoryError('NOT_FOUND');
 
   if (input.state === 'ACTIVE') {
-    const openRecalls = await db.pharmacyRecallNotice.count({
-      where: {
-        organizationId,
-        status: 'OPEN',
-        OR: [{ batchId: batch.id }, { medicineId: batch.medicineId }],
-      },
+    const batchRecalls = await db.pharmacyRecallNotice.count({
+      where: { organizationId, status: 'OPEN', batchId: batch.id },
     });
-    if (openRecalls) throw new OpenRecallConflictError();
+    // DEV-1070: an open all-batches recall, including an old one-batch notice root,
+    // recalled every batch of its medicine that received stock while it was open.
+    if (
+      batchRecalls ||
+      (await medicineHasOpenAllBatchesRecall(db, organizationId, batch.medicineId))
+    )
+      throw new OpenRecallConflictError();
   }
 
   const updated = await db.pharmacyManufacturingBatch.update({
@@ -455,6 +465,9 @@ export async function createCount(
   });
 }
 
+export const COUNT_RECALLED_GAIN_REFUSED =
+  'This count adds units to a recalled batch. Count it again without that batch: pharmacy safety handles recalled stock.';
+
 export async function approveCount(
   db: ScopedDb,
   scope: LedgerScope,
@@ -518,6 +531,22 @@ export async function approveCount(
         disposition: 'AVAILABLE',
       }))
   );
+  // DEV-1070: a count never adds units to a recalled batch. Its stock is held by the recall
+  // or by a hold only pharmacy safety releases, so units found on the shelf are not new stock.
+  const gains = count.lines.filter((line) => (line.varianceUnits ?? 0) > 0);
+  if (
+    gains.length &&
+    (await db.pharmacyInventoryLot.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        id: { in: gains.map((line) => line.inventoryLotId) },
+        batch: { state: 'RECALLED' },
+      },
+      select: { id: true },
+    }))
+  )
+    throw new PharmacyInventoryError('BLOCKED_STOCK', COUNT_RECALLED_GAIN_REFUSED);
   for (const [index, line] of count.lines.entries()) {
     const variance = line.varianceUnits ?? 0;
     if (!variance) continue;
@@ -901,6 +930,22 @@ export async function releaseQuarantinedPart(
       throw new PharmacyInventoryError('IDEMPOTENCY_CONFLICT');
     return { removed, released };
   }
+  // DEV-1070: whoever held them, the held units of a recalled batch are pharmacy safety's.
+  if (
+    !input.rights.safety &&
+    (await db.pharmacyManufacturingBatch.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        id: lot.manufacturingBatchId,
+        state: 'RECALLED',
+      },
+      select: { id: true },
+    }))
+  )
+    throw new PharmacyInventoryError(
+      'QUARANTINE_RELEASE_REFUSED',
+      QUARANTINE_RECALLED_RELEASE_REFUSED
+    );
   const a = await removalArrangement(
     db,
     scope,
@@ -1291,6 +1336,9 @@ export async function createRecall(
   if ((input.batchId ? 1 : 0) + (input.medicineId ? 1 : 0) !== 1)
     throw new PharmacyInventoryError('INVALID_STATE');
   await lockRecallAuthority(db, scope.organizationId);
+  // DEV-1070: a medicine-wide recall waits for receipts of the medicine in flight, and later
+  // receipts wait for it, so every batch received while it is open is recalled.
+  if (input.medicineId) await lockConfirmingDrapRecall(db, scope.organizationId, input.medicineId);
   const lockedBatches = await lockRecallBatches(db, scope.organizationId, input);
   if (!lockedBatches.length) throw new PharmacyInventoryError('NOT_FOUND');
   const where = input.batchId ? { id: input.batchId } : { medicineId: input.medicineId! };
@@ -1335,8 +1383,8 @@ export async function lockRecallBatches(
   await lockStockRowsFrom(db, organizationId, Prisma.sql`SELECT id AS "batchId" ${batches}`, {
     batch: 'update',
   });
-  return db.$queryRaw<Array<{ id: string; medicineId: string }>>(Prisma.sql`
-    SELECT id, "medicineId" ${batches}
+  return db.$queryRaw<Array<{ id: string; medicineId: string; createdAt: Date }>>(Prisma.sql`
+    SELECT id, "medicineId", "createdAt" ${batches}
     ORDER BY id COLLATE "C"
   `);
 }
@@ -1426,6 +1474,7 @@ export async function closeRecall(
   );
   if (!binding || binding.branchId !== null) throw new PharmacyInventoryError('INVALID_STATE');
   await lockRecallAuthority(db, scope.organizationId);
+  await lockClosingDrapRecall(db, scope.organizationId, noticeId);
   const [lockedNotice] = await db.$queryRaw<Array<{ id: string }>>(Prisma.sql`
     SELECT id
     FROM "pharmacy_recall_notices"
@@ -1470,25 +1519,29 @@ export async function closeRecall(
     });
     if (affectedLot) throw new PharmacyInventoryError('INVALID_STATE');
   }
-  const batchIds = lockedBatches.map(({ id }) => id);
-  const medicineIds = [...new Set(lockedBatches.map(({ medicineId }) => medicineId))];
   const remaining = await db.pharmacyRecallNotice.findMany({
     where: {
       organizationId: scope.organizationId,
       status: 'OPEN',
       id: { not: notice.id },
-      OR: [{ batchId: { in: batchIds } }, { medicineId: { in: medicineIds } }],
+      batchId: { in: lockedBatches.map(({ id }) => id) },
     },
-    select: { batchId: true, medicineId: true },
+    select: { batchId: true },
   });
+  // DEV-1070: medicine-wide and all-batches recalls, including an old one-batch root, that
+  // are open or covered the batch before closing.
+  const kept = await batchesKeptByOtherAllBatchesRecalls(
+    db,
+    scope.organizationId,
+    lockedBatches,
+    notice.id
+  );
   // Release only locked batches with no other open recall. A medicine-wide
   // update could overwrite a newly inserted batch's independent recall, and
   // one overlapping notice must not keep every other batch blocked.
   const releasableIds = lockedBatches
-    .filter((batch) =>
-      remaining.every(
-        (other) => other.batchId !== batch.id && other.medicineId !== batch.medicineId
-      )
+    .filter(
+      (batch) => !kept.has(batch.id) && remaining.every((other) => other.batchId !== batch.id)
     )
     .map(({ id }) => id);
   if (releasableIds.length)

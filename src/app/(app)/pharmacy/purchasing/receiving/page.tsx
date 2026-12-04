@@ -491,6 +491,11 @@ export default async function PharmacyReceivingPage({
         return next;
       }
       revalidatePath(ROUTE);
+      const recalls = [
+        ...new Set(
+          result.lines?.flatMap((line) => (line.recallReference ? [line.recallReference] : []))
+        ),
+      ];
       const raised = result.exceptions?.length ?? 0;
       const draftNote = result.debitNoteDraft
         ? ` A draft debit note for ${money(result.debitNoteDraft.totalMinor)} is waiting for confirmation.`
@@ -500,8 +505,13 @@ export default async function PharmacyReceivingPage({
         {
           message:
             (raised === 0
-              ? 'Receipt posted. The accepted units are in stock and saleable.'
+              ? recalls.length
+                ? 'Receipt posted.'
+                : 'Receipt posted. The accepted units are in stock and saleable.'
               : `Receipt posted with ${raised} match exception${raised === 1 ? '' : 's'}. They stay open until somebody resolves them.`) +
+            (recalls.length
+              ? ` Stock covered by an open DRAP recall was quarantined (${recalls.join(', ')}).`
+              : '') +
             draftNote,
           kind: 'success',
         },

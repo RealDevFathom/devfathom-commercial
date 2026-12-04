@@ -11,6 +11,7 @@ import {
   quarantinePart,
   releaseRecallBatches,
 } from './inventory-operations';
+import { isAllBatches, lockConfirmingDrapRecall, lockClosingDrapRecall } from './drap-recall-lock';
 import { confirmPriceChanges } from './pricing';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
 
@@ -292,7 +293,7 @@ export async function ingestDrapNotice(
     medicineId,
     batchIds: batches.map(({ id }) => id),
     batches,
-    recallScope: batches.length === 1 ? 'BATCH' : 'MEDICINE',
+    recallScope: notice.batchNumbers?.length && batches.length === 1 ? 'BATCH' : 'MEDICINE',
     batchesNamed: !!notice.batchNumbers?.length,
   });
 }
@@ -304,7 +305,10 @@ function recallDraft(notice: DrapRecallNotice) {
   };
 }
 
-function matchedBatchIds(matchDetails: unknown): {
+function matchedBatchIds(
+  matchDetails: unknown,
+  recallPayload: unknown
+): {
   medicineId: string;
   batchIds: string[];
   batchesNamed: boolean;
@@ -324,8 +328,7 @@ function matchedBatchIds(matchDetails: unknown): {
   return {
     medicineId: details.medicineId,
     batchIds: details.batchIds as string[],
-    // Absent on drafts filed before this flag: treat them as naming batches, the narrower reading.
-    batchesNamed: details.batchesNamed !== false,
+    batchesNamed: !isAllBatches(details.batchesNamed, recallPayload),
   };
 }
 
@@ -353,7 +356,10 @@ export async function confirmDrapRecall(
   await lockRecallAuthority(db, scope.organizationId);
   const ingest = await pendingRecallDraft(db, scope.organizationId, ingestId);
   if (ingest.matchStatus !== 'MATCHED') throw new PharmacyInventoryError('INVALID_STATE');
-  const { medicineId, batchIds, batchesNamed } = matchedBatchIds(ingest.matchDetails);
+  const { medicineId, batchIds, batchesNamed } = matchedBatchIds(
+    ingest.matchDetails,
+    ingest.recallPayload
+  );
   const payload = (ingest.recallPayload ?? {}) as { reason?: unknown };
   const reason =
     typeof payload.reason === 'string' && payload.reason.trim()
@@ -363,13 +369,14 @@ export async function confirmDrapRecall(
   // every batch, including stock received after the alert. An alert that names
   // batches is medicine-scope only while those are still all the batches: if
   // another batch has arrived, confirming would broaden it, so it is refused.
-  const medicineScope = batchIds.length > 1;
+  if (!batchesNamed) await lockConfirmingDrapRecall(db, scope.organizationId, medicineId);
+  const medicineScope = !batchesNamed || batchIds.length > 1;
   const current = await db.pharmacyManufacturingBatch.findMany({
     where: { organizationId: scope.organizationId, medicineId },
     select: { id: true },
   });
   const currentIds = new Set(current.map(({ id }) => id));
-  if (!batchIds.every((id) => currentIds.has(id)))
+  if (batchesNamed && !batchIds.every((id) => currentIds.has(id)))
     throw new PharmacyInventoryError('INVALID_STATE');
   if (medicineScope && batchesNamed && current.length !== batchIds.length)
     throw new PharmacyInventoryError('INVALID_STATE');
@@ -389,6 +396,14 @@ export async function confirmDrapRecall(
   const claimed = await db.pharmacyDrapIngest.updateMany({
     where: { organizationId: scope.organizationId, id: ingest.id, reviewStatus: 'PENDING_REVIEW' },
     data: {
+      ...(!batchesNamed && (ingest.matchDetails as Prisma.JsonObject).batchesNamed === undefined
+        ? {
+            matchDetails: {
+              ...(ingest.matchDetails as Prisma.InputJsonObject),
+              batchesNamed: false,
+            },
+          }
+        : {}),
       recallNoticeId: recall.id,
       reviewStatus: 'CONFIRMED',
       reviewedById: scope.actorId,
@@ -520,18 +535,40 @@ export async function drapRecallReviewQueue(db: ScopedDb, scope: ActorScope) {
   ]);
   const medicineIds = new Set<string>();
   const batchIds = new Set<string>();
+  const allBatchMedicines = new Set<string>();
   for (const row of pending) {
     const details = (row.matchDetails ?? {}) as {
       medicineId?: unknown;
       batchIds?: unknown;
+      batchesNamed?: unknown;
       candidateMedicineIds?: unknown;
     };
     if (typeof details.medicineId === 'string') medicineIds.add(details.medicineId);
+    if (
+      row.matchStatus === 'MATCHED' &&
+      isAllBatches(details.batchesNamed, row.recallPayload) &&
+      typeof details.medicineId === 'string'
+    )
+      allBatchMedicines.add(details.medicineId);
     if (Array.isArray(details.candidateMedicineIds))
       for (const id of details.candidateMedicineIds)
         if (typeof id === 'string') medicineIds.add(id);
     if (row.matchStatus === 'MATCHED' && Array.isArray(details.batchIds))
       for (const id of details.batchIds) if (typeof id === 'string') batchIds.add(id);
+  }
+  const currentBatches = allBatchMedicines.size
+    ? await db.pharmacyManufacturingBatch.findMany({
+        where: { organizationId: scope.organizationId, medicineId: { in: [...allBatchMedicines] } },
+        select: { id: true, medicineId: true, batchNumber: true },
+        orderBy: [{ batchNumber: 'asc' }, { id: 'asc' }],
+      })
+    : [];
+  const byMedicine = new Map<string, typeof currentBatches>();
+  for (const batch of currentBatches) {
+    batchIds.add(batch.id);
+    const list = byMedicine.get(batch.medicineId) ?? [];
+    list.push(batch);
+    byMedicine.set(batch.medicineId, list);
   }
   const [medicines, stock] = await Promise.all([
     medicineIds.size
@@ -553,11 +590,20 @@ export async function drapRecallReviewQueue(db: ScopedDb, scope: ActorScope) {
     const details = (row.matchDetails ?? {}) as {
       medicineId?: string;
       batchIds?: string[];
+      batchesNamed?: boolean;
       batches?: Array<{ id: string; batchNumber: string }>;
       candidateMedicineIds?: string[];
       candidateBatches?: Array<{ id: string; batchNumber: string }>;
     };
-    const matchedBatches = row.matchStatus === 'MATCHED' ? (details.batches ?? []) : [];
+    const allBatches =
+      row.matchStatus === 'MATCHED' && isAllBatches(details.batchesNamed, row.recallPayload);
+    const preview = allBatches && row.reviewStatus === 'PENDING_REVIEW';
+    const matchedBatches = preview
+      ? (byMedicine.get(details.medicineId!) ?? [])
+      : row.matchStatus === 'MATCHED'
+        ? (details.batches ?? [])
+        : [];
+    const draftIds = new Set(details.batchIds ?? []);
     return {
       id: row.id,
       sourceReference: row.sourceReference,
@@ -583,13 +629,23 @@ export async function drapRecallReviewQueue(db: ScopedDb, scope: ActorScope) {
       candidateMedicines: (details.candidateMedicineIds ?? []).flatMap((id) =>
         medicineById.has(id) ? [medicineById.get(id)!] : []
       ),
+      allBatches,
+      batchesChanged:
+        preview &&
+        (matchedBatches.length !== draftIds.size ||
+          matchedBatches.some(({ id }) => !draftIds.has(id))),
       batches: matchedBatches.map((batch) => ({
-        ...batch,
+        id: batch.id,
+        batchNumber: batch.batchNumber,
         availableUnits: unitsByBatch.get(batch.id) ?? 0,
       })),
       candidateBatches: details.candidateBatches ?? [],
       recallScope:
-        row.matchStatus === 'MATCHED' ? (matchedBatches.length === 1 ? 'BATCH' : 'MEDICINE') : null,
+        row.matchStatus === 'MATCHED'
+          ? !allBatches && matchedBatches.length === 1
+            ? 'BATCH'
+            : 'MEDICINE'
+          : null,
     };
   };
   return { pending: pending.map(view), decided: decided.map(view) };
@@ -622,6 +678,7 @@ export async function reverseRecallQuarantine(
 ) {
   if (!reason.trim()) throw new PharmacyInventoryError('INVALID_STATE');
   await lockRecallAuthority(db, scope.organizationId);
+  await lockClosingDrapRecall(db, scope.organizationId, recallNoticeId);
   const actions = await db.pharmacyRecallQuarantineAction.findMany({
     where: { organizationId: scope.organizationId, recallNoticeId, reversedAt: null },
   });

@@ -222,7 +222,9 @@ function domainError(error: unknown): never {
             ? 'FORBIDDEN'
             : 'BAD_REQUEST',
       message:
-        error.reason === 'REVERSAL_STOCK_MOVED' || error.reason === 'REVERSAL_PACKS_OPENED'
+        error.reason === 'REVERSAL_RECALL_HOLD' ||
+        error.reason === 'REVERSAL_STOCK_MOVED' ||
+        error.reason === 'REVERSAL_PACKS_OPENED'
           ? receiptReversalRefusals[error.reason]
           : error.reason,
       cause: error,

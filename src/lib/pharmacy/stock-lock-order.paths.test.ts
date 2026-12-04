@@ -500,7 +500,9 @@ describe('recall quarantine reversal takes stock locks in the global order', () 
       pharmacyRecallNotice: {
         findFirstOrThrow: vi.fn(async () => ({ id: 'recall', batchId: 'batch', medicineId: null })),
         update: vi.fn(async () => ({})),
+        count: vi.fn(async () => 0),
       },
+      pharmacyDrapIngest: { findMany: vi.fn(async () => []) },
       pharmacyStockMovement: {
         findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
           Object.values(movements)
