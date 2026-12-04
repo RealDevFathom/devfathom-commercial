@@ -16,6 +16,7 @@ import {
   unassignCustomerTag,
 } from '@/lib/restaurant/customers';
 import { anonymizeCustomer, exportCustomerData } from '@/lib/restaurant/customer-privacy';
+import { resolveRestaurantReadBranchIds } from '@/server/restaurant-actor';
 import { annotateAudit } from '../audit';
 import { capabilityProcedure, publicProcedure, router } from '../trpc';
 
@@ -109,7 +110,10 @@ export const restaurantCustomersRouter = router({
     )
     .query(async ({ ctx, input }) => {
       try {
-        return await listCustomers(ctx.db, input);
+        return await listCustomers(ctx.db, {
+          ...input,
+          branchIds: await resolveRestaurantReadBranchIds(ctx),
+        });
       } catch (error) {
         mapCustomerError(error);
       }
@@ -119,17 +123,49 @@ export const restaurantCustomersRouter = router({
     .input(z.object({ customerId: id }).strict())
     .query(async ({ ctx, input }) => {
       try {
-        return await getCustomer(ctx.db, input.customerId);
+        return await getCustomer(
+          ctx.db,
+          input.customerId,
+          await resolveRestaurantReadBranchIds(ctx)
+        );
       } catch (error) {
         mapCustomerError(error);
       }
     }),
 
   create: manageProcedure
-    .input(z.object({ ...profile, identifiers: z.array(identifier).max(20).optional() }).strict())
+    .input(
+      z
+        .object({
+          ...profile,
+          branchId: id.optional(),
+          identifiers: z.array(identifier).max(20).optional(),
+        })
+        .strict()
+    )
     .mutation(async ({ ctx, input }) => {
       try {
-        return await createCustomer(ctx.db, input);
+        const branchIds = await resolveRestaurantReadBranchIds(ctx);
+        let branchId = input.branchId ?? (branchIds.length === 1 ? branchIds[0] : undefined);
+        if (!branchId) {
+          const staff = await ctx.db.restaurantStaffProfile.findFirst({
+            where: {
+              userId: ctx.session.user.id,
+              status: 'ACTIVE',
+              primaryBranchId: { in: branchIds },
+            },
+            select: { primaryBranchId: true },
+          });
+          branchId = staff?.primaryBranchId ?? undefined;
+        }
+        if (!branchId)
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Choose a restaurant branch for this customer.',
+          });
+        if (!branchIds.includes(branchId))
+          throw new CustomerError('Branch does not exist.', 'NOT_FOUND');
+        return await createCustomer(ctx.db, { ...input, branchId });
       } catch (error) {
         mapCustomerError(error);
       }
@@ -147,7 +183,7 @@ export const restaurantCustomersRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       try {
-        return await correctCustomer(ctx.db, input);
+        return await correctCustomer(ctx.db, input, await resolveRestaurantReadBranchIds(ctx));
       } catch (error) {
         mapCustomerError(error);
       }
@@ -157,7 +193,10 @@ export const restaurantCustomersRouter = router({
     .input(z.object({ customerId: id, orderId: id }).strict())
     .mutation(async ({ ctx, input }) => {
       try {
-        return await attachCustomerToOrder(ctx.db, input);
+        return await attachCustomerToOrder(ctx.db, {
+          ...input,
+          branchIds: await resolveRestaurantReadBranchIds(ctx),
+        });
       } catch (error) {
         mapCustomerError(error);
       }
@@ -177,7 +216,11 @@ export const restaurantCustomersRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       try {
-        return await appendCustomerInteraction(ctx.db, input);
+        return await appendCustomerInteraction(
+          ctx.db,
+          input,
+          await resolveRestaurantReadBranchIds(ctx)
+        );
       } catch (error) {
         mapCustomerError(error);
       }
@@ -198,10 +241,14 @@ export const restaurantCustomersRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       try {
-        return await appendCustomerConsent(ctx.db, {
-          ...input,
-          actorId: ctx.session.user.id,
-        });
+        return await appendCustomerConsent(
+          ctx.db,
+          {
+            ...input,
+            actorId: ctx.session.user.id,
+          },
+          await resolveRestaurantReadBranchIds(ctx)
+        );
       } catch (error) {
         mapCustomerError(error);
       }
@@ -234,7 +281,7 @@ export const restaurantCustomersRouter = router({
 
   assignTag: manageProcedure.input(pair).mutation(async ({ ctx, input }) => {
     try {
-      return await assignCustomerTag(ctx.db, input);
+      return await assignCustomerTag(ctx.db, input, await resolveRestaurantReadBranchIds(ctx));
     } catch (error) {
       mapCustomerError(error);
     }
@@ -242,7 +289,7 @@ export const restaurantCustomersRouter = router({
 
   unassignTag: manageProcedure.input(pair).mutation(async ({ ctx, input }) => {
     try {
-      return await unassignCustomerTag(ctx.db, input);
+      return await unassignCustomerTag(ctx.db, input, await resolveRestaurantReadBranchIds(ctx));
     } catch (error) {
       mapCustomerError(error);
     }
@@ -258,7 +305,11 @@ export const restaurantCustomersRouter = router({
         skipInput: true,
       });
       try {
-        return await exportCustomerData(ctx.db, input.customerId);
+        return await exportCustomerData(
+          ctx.db,
+          input.customerId,
+          await resolveRestaurantReadBranchIds(ctx)
+        );
       } catch (error) {
         mapCustomerError(error);
       }

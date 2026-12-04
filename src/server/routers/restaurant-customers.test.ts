@@ -19,6 +19,9 @@ const mocks = vi.hoisted(() => ({
   anonymizeCustomer: vi.fn(),
 }));
 
+vi.mock('@/server/restaurant-actor', () => ({
+  resolveRestaurantReadBranchIds: vi.fn(async () => ['branch_1']),
+}));
 vi.mock('server-only', () => ({}));
 vi.mock('@/lib/tenancy/scoped-db', () => ({ createTenantDb: vi.fn(() => ({})) }));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: vi.fn() }));
@@ -165,22 +168,31 @@ describe('capabilities and delegation', () => {
     expect(mocks.attachCustomerToOrder).toHaveBeenCalledWith(db, {
       customerId: 'customer_1',
       orderId: 'order_1',
+      branchIds: ['branch_1'],
     });
-    expect(mocks.appendCustomerInteraction).toHaveBeenCalledWith(db, {
-      customerId: 'customer_1',
-      branchId: 'branch_1',
-      type: 'NOTE',
-      idempotencyKey: 'interaction_1',
-    });
-    expect(mocks.appendCustomerConsent).toHaveBeenCalledWith(db, {
-      customerId: 'customer_1',
-      channel: 'EMAIL',
-      granted: true,
-      source: 'checkout',
-      actorId: 'user_1',
-      policyVersion: 'v1',
-      idempotencyKey: 'consent_1',
-    });
+    expect(mocks.appendCustomerInteraction).toHaveBeenCalledWith(
+      db,
+      {
+        customerId: 'customer_1',
+        branchId: 'branch_1',
+        type: 'NOTE',
+        idempotencyKey: 'interaction_1',
+      },
+      ['branch_1']
+    );
+    expect(mocks.appendCustomerConsent).toHaveBeenCalledWith(
+      db,
+      {
+        customerId: 'customer_1',
+        channel: 'EMAIL',
+        granted: true,
+        source: 'checkout',
+        actorId: 'user_1',
+        policyVersion: 'v1',
+        idempotencyKey: 'consent_1',
+      },
+      ['branch_1']
+    );
     expect(mocks.anonymizeCustomer).toHaveBeenCalledWith(db, { customerId: 'customer_1' });
   });
 
@@ -356,6 +368,7 @@ it('trims and normalizes email before domain delegation and preserves Dates', as
     identifiers: [{ kind: 'EMAIL', value: '  Person@Example.COM  ', verifiedAt }],
   });
   expect(mocks.createCustomer).toHaveBeenCalledWith(db, {
+    branchId: 'branch_1',
     identifiers: [{ kind: 'EMAIL', value: 'person@example.com', verifiedAt }],
   });
 
@@ -365,10 +378,14 @@ it('trims and normalizes email before domain delegation and preserves Dates', as
       { id: 'identifier_1', kind: 'EMAIL', value: 'Corrected@Example.COM', verifiedAt },
     ],
   });
-  expect(mocks.correctCustomer).toHaveBeenCalledWith(db, {
-    customerId: 'customer_1',
-    identifiers: [
-      { id: 'identifier_1', kind: 'EMAIL', value: 'corrected@example.com', verifiedAt },
-    ],
-  });
+  expect(mocks.correctCustomer).toHaveBeenCalledWith(
+    db,
+    {
+      customerId: 'customer_1',
+      identifiers: [
+        { id: 'identifier_1', kind: 'EMAIL', value: 'corrected@example.com', verifiedAt },
+      ],
+    },
+    ['branch_1']
+  );
 });

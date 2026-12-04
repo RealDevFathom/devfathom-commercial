@@ -241,13 +241,21 @@ export async function lockCustomer(db: ScopedDb, customerId: string) {
   return customer;
 }
 
-async function requireActiveCustomer(db: ScopedDb, customerId: string) {
+async function requireActiveCustomer(db: ScopedDb, customerId: string, branchIds?: string[]) {
   const customer = await lockCustomer(db, customerId);
+  if (branchIds) {
+    const visible = await db.restaurantCustomer.findUnique({
+      where: { id: customerId, ...customerBranchFilter(branchIds) },
+      select: { id: true },
+    });
+    if (!visible) throw new CustomerError('Customer does not exist.', 'NOT_FOUND');
+  }
   if (customer.anonymizedAt) throw new CustomerError('Customer is anonymized.', 'ANONYMIZED');
   return customer;
 }
 
 export type CreateCustomerInput = CustomerProfileInput & {
+  branchId?: string;
   identifiers?: CustomerIdentifierInput[];
 };
 
@@ -271,7 +279,17 @@ export async function createCustomer(db: ScopedDb, input: CreateCustomerInput) {
           data: identifiers.map((identifier) => ({ ...identifier, customerId: customer.id })),
         });
       }
-      return getCustomer(tx, customer.id);
+      if (input.branchId) {
+        await tx.customerInteraction.create({
+          data: {
+            branchId: input.branchId,
+            customerId: customer.id,
+            type: 'PROFILE_CREATED',
+            idempotencyKey: 'profile-created:' + customer.id,
+          },
+        });
+      }
+      return getCustomer(tx, customer.id, input.branchId ? [input.branchId] : undefined);
     });
   } catch (error) {
     if (isUniqueError(error)) {
@@ -287,14 +305,18 @@ export type CorrectCustomerInput = CustomerProfileInput & {
   identifiers?: CustomerIdentifierCorrection[];
 };
 
-export async function correctCustomer(db: ScopedDb, input: CorrectCustomerInput) {
+export async function correctCustomer(
+  db: ScopedDb,
+  input: CorrectCustomerInput,
+  branchIds?: string[]
+) {
   const identifiers = (input.identifiers ?? []).map((identifier) => ({
     ...identifier,
     normalizedValue: normalizeCustomerIdentifier(identifier),
   }));
   try {
     return await runInTransaction(db, async (tx) => {
-      await requireActiveCustomer(tx, input.customerId);
+      await requireActiveCustomer(tx, input.customerId, branchIds);
       await tx.restaurantCustomer.update({
         where: { id: input.customerId },
         data: profileData(input),
@@ -325,7 +347,7 @@ export async function correctCustomer(db: ScopedDb, input: CorrectCustomerInput)
           });
         }
       }
-      return getCustomer(tx, input.customerId);
+      return getCustomer(tx, input.customerId, branchIds);
     });
   } catch (error) {
     if (isUniqueError(error)) {
@@ -335,16 +357,50 @@ export async function correctCustomer(db: ScopedDb, input: CorrectCustomerInput)
   }
 }
 
-export async function getCustomer(db: ScopedDb, customerId: string) {
+// A customer has no branch column. Its orders, visits and catering bookings establish
+// the branches where it belongs in the directory.
+export function customerBranchFilter(branchIds?: string[]) {
+  const branchId = branchIds ? { in: branchIds } : undefined;
+  return {
+    OR: [
+      { orders: { some: { branchId } } },
+      { interactions: { some: { branchId } } },
+      { cateringOrders: { some: { branchId } } },
+    ],
+  } satisfies Prisma.RestaurantCustomerWhereInput;
+}
+
+export function loyaltyBranchFilter(branchIds: string[]): Prisma.LoyaltyPointsEntryWhereInput {
+  const branchId = { in: branchIds };
+  return { OR: [{ bill: { branchId } }, { refund: { bill: { branchId } } }] };
+}
+
+export async function getCustomer(db: ScopedDb, customerId: string, branchIds?: string[]) {
   const customer = await db.restaurantCustomer.findUnique({
-    where: { id: customerId },
-    select: CUSTOMER_SELECT,
+    where: { id: customerId, ...(branchIds && customerBranchFilter(branchIds)) },
+    select: branchIds
+      ? {
+          ...CUSTOMER_SELECT,
+          orders: { ...CUSTOMER_SELECT.orders, where: { branchId: { in: branchIds } } },
+          interactions: { ...CUSTOMER_SELECT.interactions, where: { branchId: { in: branchIds } } },
+          loyaltyAccount: {
+            select: {
+              ...CUSTOMER_SELECT.loyaltyAccount.select,
+              pointsEntries: {
+                ...CUSTOMER_SELECT.loyaltyAccount.select.pointsEntries,
+                where: loyaltyBranchFilter(branchIds),
+              },
+            },
+          },
+        }
+      : CUSTOMER_SELECT,
   });
   if (!customer) throw new CustomerError('Customer does not exist.', 'NOT_FOUND');
   return projectCustomer(customer);
 }
 
 export type ListCustomersInput = {
+  branchIds?: string[];
   query?: string;
   tagId?: string;
   tagIds?: string[];
@@ -356,9 +412,17 @@ export async function listCustomers(db: ScopedDb, input: ListCustomersInput = {}
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
   const query = input.query?.trim();
   const tagIds = [...new Set([...(input.tagIds ?? []), ...(input.tagId ? [input.tagId] : [])])];
+  if (input.branchIds && input.cursor) {
+    const cursor = await db.restaurantCustomer.findUnique({
+      where: { id: input.cursor, anonymizedAt: null, ...customerBranchFilter(input.branchIds) },
+      select: { id: true },
+    });
+    if (!cursor) throw new CustomerError('Customer does not exist.', 'NOT_FOUND');
+  }
   const rows = await db.restaurantCustomer.findMany({
     where: {
       anonymizedAt: null,
+      ...(input.branchIds && { AND: customerBranchFilter(input.branchIds) }),
       ...(query
         ? {
             OR: [
@@ -374,7 +438,13 @@ export async function listCustomers(db: ScopedDb, input: ListCustomersInput = {}
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: limit + 1,
     ...(input.cursor ? { cursor: { id: input.cursor }, skip: 1 } : {}),
-    select: CUSTOMER_LIST_SELECT,
+    select: {
+      ...CUSTOMER_LIST_SELECT,
+      interactions: {
+        ...CUSTOMER_LIST_SELECT.interactions,
+        ...(input.branchIds && { where: { branchId: { in: input.branchIds } } }),
+      },
+    },
   });
   const hasMore = rows.length > limit;
   const page = hasMore ? rows.slice(0, limit) : rows;
@@ -384,33 +454,58 @@ export async function listCustomers(db: ScopedDb, input: ListCustomersInput = {}
   };
 }
 
+async function requireCustomerForVisit(tx: ScopedDb, customerId: string, branchId: string) {
+  const customer = await lockCustomer(tx, customerId);
+  // Customers with no branch history can make their first visit. Locking the
+  // customer serializes concurrent first attachments before checking its history.
+  const belongsElsewhere = await tx.restaurantCustomer.findFirst({
+    where: {
+      id: customerId,
+      AND: [customerBranchFilter(), { NOT: customerBranchFilter([branchId]) }],
+    },
+    select: { id: true },
+  });
+  if (belongsElsewhere) throw new CustomerError('Customer does not exist.', 'NOT_FOUND');
+  if (customer.anonymizedAt) throw new CustomerError('Customer is anonymized.', 'ANONYMIZED');
+}
+
 export async function attachCustomerToOrder(
   db: ScopedDb,
-  input: { customerId: string; orderId: string }
+  input: { customerId: string; orderId: string; branchIds?: string[] }
 ) {
   return runInTransaction(db, async (tx) => {
-    await requireActiveCustomer(tx, input.customerId);
+    const orderWhere = {
+      id: input.orderId,
+      ...(input.branchIds && { branchId: { in: input.branchIds } }),
+    };
+    const order = await tx.restaurantOrder.findFirst({
+      where: orderWhere,
+      select: { branchId: true },
+    });
+    if (!order) throw new CustomerError('Order does not exist.', 'NOT_FOUND');
+    await requireCustomerForVisit(tx, input.customerId, order.branchId);
     const attached = await tx.restaurantOrder.updateMany({
       where: {
         id: input.orderId,
+        branchId: order.branchId,
         status: 'OPEN',
         OR: [{ customerId: null }, { customerId: input.customerId }],
       },
       data: { customerId: input.customerId },
     });
     if (attached.count === 0) {
-      const order = await tx.restaurantOrder.findUnique({
-        where: { id: input.orderId },
-        select: { customerId: true, status: true },
+      const current = await tx.restaurantOrder.findUnique({
+        where: { id: input.orderId, branchId: order.branchId },
+        select: { status: true },
       });
-      if (!order) throw new CustomerError('Order does not exist.', 'NOT_FOUND');
-      if (order.status !== 'OPEN') {
+      if (!current) throw new CustomerError('Order does not exist.', 'NOT_FOUND');
+      if (current.status !== 'OPEN') {
         throw new CustomerError('Customer can only be attached to an OPEN order.', 'INVALID_STATE');
       }
       throw new CustomerError('Order already belongs to another customer.', 'INVALID_STATE');
     }
     return tx.restaurantOrder.findUniqueOrThrow({
-      where: { id: input.orderId },
+      where: { id: input.orderId, branchId: order.branchId },
       select: { id: true, branchId: true, customerId: true, status: true },
     });
   });
@@ -467,16 +562,24 @@ function interactionReplayMatches(
 
 export async function appendCustomerInteraction(
   db: ScopedDb,
-  input: AppendCustomerInteractionInput
+  input: AppendCustomerInteractionInput,
+  branchIds?: string[]
 ) {
   return runInTransaction(db, async (tx) => {
-    await requireActiveCustomer(tx, input.customerId);
+    if (branchIds && !branchIds.includes(input.branchId)) {
+      throw new CustomerError('Order does not exist.', 'NOT_FOUND');
+    }
+    if (branchIds) await requireCustomerForVisit(tx, input.customerId, input.branchId);
+    else await requireActiveCustomer(tx, input.customerId);
     const idempotencyKey = required(input.idempotencyKey, 'Idempotency key');
     const type = required(input.type, 'Interaction type');
     const existing = await tx.customerInteraction.findFirst({
       where: { idempotencyKey },
     });
     if (existing) {
+      if (branchIds && !branchIds.includes(existing.branchId)) {
+        throw new CustomerError('Order does not exist.', 'NOT_FOUND');
+      }
       if (!interactionReplayMatches(existing, input, type)) {
         throw new CustomerError('Idempotency key belongs to another interaction.', 'INVALID_STATE');
       }
@@ -489,16 +592,10 @@ export async function appendCustomerInteraction(
     if (!branch) throw new CustomerError('Branch does not exist.', 'NOT_FOUND');
     if (input.orderId) {
       const order = await tx.restaurantOrder.findUnique({
-        where: { id: input.orderId },
-        select: { branchId: true, customerId: true },
+        where: { id: input.orderId, branchId: input.branchId, customerId: input.customerId },
+        select: { id: true },
       });
       if (!order) throw new CustomerError('Order does not exist.', 'NOT_FOUND');
-      if (order.branchId !== input.branchId || order.customerId !== input.customerId) {
-        throw new CustomerError(
-          'Interaction branch, order, and customer do not match.',
-          'INVALID_STATE'
-        );
-      }
     }
     const data: CustomerInteractionInsert = {
       customerId: input.customerId,
@@ -512,6 +609,9 @@ export async function appendCustomerInteraction(
     // `skipDuplicates` hides the race where a concurrent transaction claimed the
     // key first, so the re-read is validated with the same material comparison.
     const appended = await tx.customerInteraction.findFirst({ where: { idempotencyKey } });
+    if (appended && branchIds && !branchIds.includes(appended.branchId)) {
+      throw new CustomerError('Order does not exist.', 'NOT_FOUND');
+    }
     if (!appended || !interactionReplayMatches(appended, input, type)) {
       throw new CustomerError('Idempotency key belongs to another interaction.', 'INVALID_STATE');
     }
@@ -565,9 +665,13 @@ function consentReplayMatches(
   );
 }
 
-export async function appendCustomerConsent(db: ScopedDb, input: AppendCustomerConsentInput) {
+export async function appendCustomerConsent(
+  db: ScopedDb,
+  input: AppendCustomerConsentInput,
+  branchIds?: string[]
+) {
   return runInTransaction(db, async (tx) => {
-    await requireActiveCustomer(tx, input.customerId);
+    await requireActiveCustomer(tx, input.customerId, branchIds);
     if (!CONSENT_CHANNELS.includes(input.channel)) {
       throw new CustomerError('Consent channel is invalid.', 'INVALID_STATE');
     }
@@ -632,10 +736,11 @@ export async function listCustomerTags(db: ScopedDb) {
 
 export async function assignCustomerTag(
   db: ScopedDb,
-  input: { customerId: string; tagId: string }
+  input: { customerId: string; tagId: string },
+  branchIds?: string[]
 ) {
   return runInTransaction(db, async (tx) => {
-    await requireActiveCustomer(tx, input.customerId);
+    await requireActiveCustomer(tx, input.customerId, branchIds);
     const tag = await tx.customerTag.findUnique({
       where: { id: input.tagId },
       select: { id: true },
@@ -651,10 +756,11 @@ export async function assignCustomerTag(
 
 export async function unassignCustomerTag(
   db: ScopedDb,
-  input: { customerId: string; tagId: string }
+  input: { customerId: string; tagId: string },
+  branchIds?: string[]
 ) {
   return runInTransaction(db, async (tx) => {
-    await requireActiveCustomer(tx, input.customerId);
+    await requireActiveCustomer(tx, input.customerId, branchIds);
     const result = await tx.customerTagAssignment.deleteMany({ where: input });
     return { removed: result.count > 0 };
   });
