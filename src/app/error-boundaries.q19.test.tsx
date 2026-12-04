@@ -22,7 +22,7 @@ describe.each([
     expect(screen.queryByText(/^Reference:/)).not.toBeInTheDocument();
   });
 
-  it('shows the support reference and lets staff retry', () => {
+  it('shows the support reference and falls back to reset when retry is absent', () => {
     const error = Object.assign(new Error('Synthetic rendering failure details'), {
       digest: '1234567890',
     });
@@ -35,5 +35,20 @@ describe.each([
     expect(reset).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(reset).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-fetches with retry when available', () => {
+    const retry = vi.fn();
+    const reset = vi.fn();
+    render(<ErrorBoundary error={new Error('Synthetic failure')} retry={retry} reset={reset} />);
+    expect(retry).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(reset).not.toHaveBeenCalled();
+  });
+
+  it.each(['', '   ', 123, { id: 'synthetic' }])('hides an invalid digest %j', (digest) => {
+    render(<ErrorBoundary error={{ digest }} reset={vi.fn()} />);
+    expect(screen.queryByText(/^Reference:/)).not.toBeInTheDocument();
   });
 });
