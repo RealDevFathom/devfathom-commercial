@@ -8,7 +8,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
  * payload is admitted only when it is an active branch of the tenant AND either
  *
  * - the person is the tenant's owner: an ACTIVE tenant ADMIN whose role is the built-in
- *   Owner or Administrator role, or who has no role yet (the account that set the
+ *   Owner / Operator, Owner or Administrator role, or who has no role yet (the account that set the
  *   pharmacy up), or
  * - the person holds an active assignment to that branch.
  *
@@ -16,9 +16,11 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
  */
 export type BranchActor = { organizationId: string; actorId: string };
 
-const OWNER_ROLE_KEYS = new Set(['owner', 'admin']);
-
-export async function isBranchOwner(db: ScopedDb, actor: BranchActor): Promise<boolean> {
+/** Inventory also admits other verified administrators, subject to its inventory capability. */
+export async function pharmacyBranchAdminKind(
+  db: ScopedDb,
+  actor: BranchActor
+): Promise<'system-owner' | 'legacy-owner' | 'other-admin' | null> {
   const user = await db.user.findFirst({
     where: {
       id: actor.actorId,
@@ -28,9 +30,17 @@ export async function isBranchOwner(db: ScopedDb, actor: BranchActor): Promise<b
     },
     select: { organizationRole: { select: { key: true, isSystem: true } } },
   });
-  if (!user) return false;
+  if (!user) return null;
   const role = user.organizationRole;
-  return role === null || (role.isSystem && OWNER_ROLE_KEYS.has(role.key));
+  if (role?.isSystem && role.key === 'owner-operator') return 'system-owner';
+  if (role === null || (role?.isSystem && (role.key === 'owner' || role.key === 'admin')))
+    return 'legacy-owner';
+  return 'other-admin';
+}
+
+export async function isBranchOwner(db: ScopedDb, actor: BranchActor): Promise<boolean> {
+  const kind = await pharmacyBranchAdminKind(db, actor);
+  return kind === 'system-owner' || kind === 'legacy-owner';
 }
 
 /** Of the tenant's active branches, the ids `actor` is admitted to (see above). */

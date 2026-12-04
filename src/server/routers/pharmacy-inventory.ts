@@ -13,6 +13,7 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
 import { Prisma } from '@/generated/prisma/client';
+import { pharmacyBranchAdminKind } from '@/lib/pharmacy/branch-admission';
 import { arrangementFor, PharmacyInventoryError } from '@/lib/pharmacy/inventory';
 import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import {
@@ -275,11 +276,8 @@ async function isActiveTenantAdmin(
   userId: string
 ): Promise<boolean> {
   if (ctx.session?.user?.role !== 'ADMIN') return false;
-  const admin = await ctx.db.user.findFirst({
-    where: { id: userId, organizationId, role: 'ADMIN', status: 'ACTIVE' },
-    select: { id: true },
-  });
-  return admin !== null;
+  // Inventory admits every verified admin kind, including delegated administrators.
+  return (await pharmacyBranchAdminKind(ctx.db, { organizationId, actorId: userId })) !== null;
 }
 
 /**

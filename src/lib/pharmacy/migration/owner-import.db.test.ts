@@ -14,6 +14,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PrismaClient } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
 import type { TRPCContext } from '@/server/trpc';
 import type { OwnerImportInput } from './owner-import-input';
 
@@ -36,6 +37,7 @@ const people = {
   delegatedEmployee: id('delegated_employee'),
   /** The same custom role on an ADMIN account, assigned to branch A only. */
   delegatedAdmin: id('delegated_admin'),
+  unassignedAdmin: id('unassigned_admin'),
 };
 const branchA = id('branch_a');
 const branchB = id('branch_b');
@@ -175,18 +177,25 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
     );
     await owner.query(
       `INSERT INTO organization_roles (id, "organizationId", key, name, "isSystem", "updatedAt")
-       VALUES ($1, $3, 'owner', 'Owner', true, now()), ($2, $3, 'store-admin', 'Store admin', false, now())`,
+       VALUES ($1, $3, 'owner-operator', 'Owner / Operator', true, now()), ($2, $3, 'store-admin', 'Store admin', false, now())`,
       [id('role_owner'), id('role_delegated'), org]
     );
-    await owner.query(
-      `INSERT INTO organization_role_permissions (id, "organizationId", "organizationRoleId", capability, effect)
-       VALUES ($1, $3, $4, '*', 'ALLOW'), ($2, $3, $5, 'admin:access', 'ALLOW')`,
-      [id('perm_owner'), id('perm_delegated'), org, id('role_owner'), id('role_delegated')]
-    );
+    const proprietor = PHARMACY_ROLE_TEMPLATES.find((role) => role.key === 'owner-operator')!;
+    for (const [roleId, capabilities] of [
+      [id('role_owner'), proprietor.capabilities],
+      [id('role_delegated'), ['admin:access', 'pharmacy:inventory']],
+    ] as const)
+      for (const capability of capabilities)
+        await owner.query(
+          `INSERT INTO organization_role_permissions (id, "organizationId", "organizationRoleId", capability, effect)
+           VALUES ($1, $2, $3, $4, 'ALLOW')`,
+          [randomUUID(), org, roleId, capability]
+        );
     const users: Array<[string, string, string]> = [
       [people.owner, id('role_owner'), 'ADMIN'],
       [people.delegatedEmployee, id('role_delegated'), 'EMPLOYEE'],
       [people.delegatedAdmin, id('role_delegated'), 'ADMIN'],
+      [people.unassignedAdmin, id('role_delegated'), 'ADMIN'],
     ];
     for (const [userId, roleId, role] of users)
       await owner.query(
@@ -310,7 +319,16 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
       }
     );
 
-    it('admits the owner at every branch without an assignment', async () => {
+    it('refuses an unassigned custom administrator at branch B', async () => {
+      const delegated = caller(people.unassignedAdmin, 'ADMIN');
+      expect((await delegated.options()).branches).toEqual([]);
+      await expect(delegated.preview(file([row], branchB, location.storeB))).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: expect.stringContaining('outside your access'),
+      });
+    });
+
+    it('admits the system owner-operator at every branch without an assignment', async () => {
       expect((await stagedBranches(people.owner, 'ADMIN')).sort()).toEqual(
         [branchA, branchB].sort()
       );
