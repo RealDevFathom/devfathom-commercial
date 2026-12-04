@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { BusinessOverview } from '@/components/dashboard/business-overview';
+import { approvalReturnExclusions, dashboardApprovalCount } from '@/lib/pharmacy/dashboard';
 import type { WatchRow } from '@/lib/pharmacy/owner-watch';
 import { useState } from 'react';
 import { trpc } from '@/lib/trpc';
@@ -153,10 +154,10 @@ function PositionPanels({ branchId, financial }: Pick<Props, 'branchId' | 'finan
               <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium focus-visible:outline-ring">
                 <span>Approvals waiting</span>
                 <span className="float-right font-mono tabular-nums">
-                  {queues.reduce((sum, q) => sum + (q.value ?? 0), 0)}
+                  {dashboardApprovalCount(queues)}
                 </span>
                 <small className="block font-normal text-text-muted">
-                  Not included: returns waiting to be checked and unidentified returns.
+                  {approvalReturnExclusions}
                 </small>
               </summary>
               <ul className="divide-y divide-border-subtle pl-3">

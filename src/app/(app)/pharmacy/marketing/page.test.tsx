@@ -13,7 +13,12 @@ const mocks = vi.hoisted(() => ({
   vouchers: vi.fn(),
   voucherApprovers: vi.fn(),
 }));
-vi.mock('@/server/trpc', () => ({ createTRPCContext: async () => ({}) }));
+vi.mock('@/server/trpc', () => ({
+  createTRPCContext: async () => ({
+    entitlements: { organizationId: 'org' },
+    db: { organization: { findFirst: async () => ({ requireApprovalAuthenticator: true }) } },
+  }),
+}));
 vi.mock('@/server/routers/pharmacy-marketing', () => ({
   pharmacyMarketingRouter: { createCaller: () => mocks },
 }));
