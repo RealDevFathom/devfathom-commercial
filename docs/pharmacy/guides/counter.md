@@ -63,19 +63,19 @@ Sign in with your own shop account. Ask the owner to give you access to the bran
 
 ## What the messages mean
 
-| What you see | What to do |
-| --- | --- |
-| **Drawer closed** | Open the drawer first. Type **0** only if it is empty. Ask a manager or owner to enter any starting cash. |
-| **No open bill** | There is no bill on the screen. Add an item to start one, or use **Open bills** to find an unpaid one. |
-| **1 held** | A bill was put aside on this counter. Use **Resume** to bring it back. Its stock is still set aside. |
-| **Still searching… Scanning the barcode is faster.** | Wait for a result or scan the barcode. Do not add an item until you can check the match. |
-| **Nothing in this catalog matches …** | Check the name or scan again. If you still cannot find it, use **Capture as unfulfilled demand** and then **Save request** to record what the customer asked for. This does not make a sale. |
-| **Not enough stock for this quantity** | Check the pack, strip, or unit you picked and count what is on the shelf. Reduce the quantity or tell the manager about the shortage. |
-| **Prescription only**, **Only a pharmacist can sell …**, or a safety block | Stop. Call the pharmacist. Do not take payment or hand over the blocked item. |
-| **Paid · receipt …** | The payment was recorded. Use **Preview receipt** if you need to see it again. Do not charge the customer again. |
-| **Payment is still unconfirmed** | Do not take more money. Use **Check payment outcome** if it is offered. If you still cannot tell whether the payment went through, ask a manager. |
-| **Offline** or **Sign-in not checked** | The counter cannot check with the shop system. A price check is not a sale. If the screen says **Offline cash selling is off**, wait for the connection before making a sale. |
-| **Day closed** | Stop. Ask the owner or a manager. You cannot start a new bill, take payment, or change the drawer while the day is closed. |
+| What you see                                                               | What to do                                                                                                                                                                                   |
+| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Drawer closed**                                                          | Open the drawer first. Type **0** only if it is empty. Ask a manager or owner to enter any starting cash.                                                                                    |
+| **No open bill**                                                           | There is no bill on the screen. Add an item to start one, or use **Open bills** to find an unpaid one.                                                                                       |
+| **1 held**                                                                 | A bill was put aside on this counter. Use **Resume** to bring it back. Its stock is still set aside.                                                                                         |
+| **Still searching… Scanning the barcode is faster.**                       | Wait for a result or scan the barcode. Do not add an item until you can check the match.                                                                                                     |
+| **Nothing in this catalog matches …**                                      | Check the name or scan again. If you still cannot find it, use **Capture as unfulfilled demand** and then **Save request** to record what the customer asked for. This does not make a sale. |
+| **Not enough stock for this quantity**                                     | Check the pack, strip, or unit you picked and count what is on the shelf. Reduce the quantity or tell the manager about the shortage.                                                        |
+| **Prescription only**, **Only a pharmacist can sell …**, or a safety block | Stop. Call the pharmacist. Do not take payment or hand over the blocked item.                                                                                                                |
+| **Paid · receipt …**                                                       | The payment was recorded. Use **Preview receipt** if you need to see it again. Do not charge the customer again.                                                                             |
+| **Payment is still unconfirmed**                                           | Do not take more money. Use **Check payment outcome** if it is offered. If you still cannot tell whether the payment went through, ask a manager.                                            |
+| **Offline** or **Sign-in not checked**                                     | The counter cannot check with the shop system. A price check is not a sale. If the screen says **Offline cash selling is off**, wait for the connection before making a sale.                |
+| **Day closed**                                                             | Stop. Ask the owner or a manager. You cannot start a new bill, take payment, or change the drawer while the day is closed.                                                                   |
 
 ## What to do when something goes wrong
 
