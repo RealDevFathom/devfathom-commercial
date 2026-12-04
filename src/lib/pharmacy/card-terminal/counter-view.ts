@@ -1,5 +1,7 @@
 import type { PharmacyCardTerminalAttemptStatus } from '@/generated/prisma/enums';
 
+import { maskCardDigitRuns } from './cardholder-data';
+
 /**
  * DEV-743: what the counter shows for a card-terminal payment attempt. Client-safe: it carries
  * the attempt's state and truncated card evidence only, never the provider reference, the
@@ -103,10 +105,13 @@ export function cardTerminalCounterView(attempt: {
     open: OPEN.includes(attempt.status),
     canCheckStatus: CHECKABLE.includes(attempt.status),
     statusChecks: attempt.statusChecks,
-    cardBrand: attempt.cardBrand,
-    cardLast4: attempt.cardLast4,
-    declineCode: attempt.declineCode,
-    reviewReason: attempt.status === 'MANUAL_REVIEW' ? attempt.reviewReason : null,
+    cardBrand: attempt.cardBrand === null ? null : maskCardDigitRuns(attempt.cardBrand),
+    cardLast4: maskCardDigitRuns(attempt.cardLast4, true),
+    declineCode: attempt.declineCode === null ? null : maskCardDigitRuns(attempt.declineCode),
+    reviewReason:
+      attempt.status === 'MANUAL_REVIEW' && attempt.reviewReason !== null
+        ? maskCardDigitRuns(attempt.reviewReason)
+        : null,
     chargeReported: attempt.providerRef !== null,
   };
 }
