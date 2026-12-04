@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { expect as playwrightExpect, test, type Page } from '@playwright/test';
 
 import { PHARMACY_E2E, PHARMACY_E2E_EXPECTED } from '../pharmacy-counter-fixture';
@@ -136,6 +138,8 @@ test('manager closes, reopens with their PIN, trades and locks the same day agai
       await expect(page).toHaveURL(`${origin}${dayClose}`, { timeout: 60_000 });
       await expect(page.getByRole('heading', { name: 'Day close', level: 1 })).toBeVisible();
       const branch = page.getByRole('combobox', { name: 'Branch', exact: true });
+      // The heading renders before access and branch data arrive from the API.
+      await expect(branch).toBeVisible({ timeout: 60_000 });
       await expect(branch).toHaveValue(site.id);
       await expect(branch.getByRole('option')).toHaveText([site.name]);
       await expect(page.getByText('Open day', { exact: true })).toBeVisible();
@@ -183,7 +187,7 @@ test('manager closes, reopens with their PIN, trades and locks the same day agai
       await pin.fill('406215');
       await reopen.getByRole('button', { name: 'Reopen day for trading' }).click();
       await expect(reopen.getByRole('alert')).toHaveText(
-        'Day not reopened. Enter your owner or manager PIN.'
+        'Day not reopened. Enter your owner or manager staff PIN.'
       );
       await expect(pin).toHaveValue('');
       await expect(page.getByRole('status').filter({ hasText: closeMessage })).toBeVisible();
@@ -291,7 +295,14 @@ test('manager closes, reopens with their PIN, trades and locks the same day agai
             policy: 'PHARMACY_DAY_REOPEN_MANAGER_PIN',
             pinVerified: true,
           }),
-          input: expect.objectContaining({ reason: reopenReason, ownerPin: '[REDACTED]' }),
+          input: expect.objectContaining({
+            reason: {
+              redacted: 'text',
+              length: reopenReason.length,
+              sha256: createHash('sha256').update(reopenReason).digest('hex'),
+            },
+            ownerPin: '[REDACTED]',
+          }),
         }),
       ]);
       expect(audits.filter((row) => row.errorCode === 'DAY_REOPEN_PIN_REFUSED')).toEqual([
