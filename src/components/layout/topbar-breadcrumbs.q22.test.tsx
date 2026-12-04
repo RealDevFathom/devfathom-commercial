@@ -8,15 +8,18 @@ vi.mock('next/navigation', () => ({
   usePathname: () => navigation.pathname,
 }));
 
+const projectId = 'e13a5e84-16fd-45ca-b752-65a940ef4820';
 const id = '6cfbf6c1-27c8-4f36-9d2a-59e839e6cebb';
 vi.mock('@/lib/breadcrumb-store', () => ({
   useBreadcrumbStore: (select: (state: { labels: Record<string, string> }) => unknown) =>
-    select({ labels: { [id]: id } }),
+    select({ labels: { [id]: id, [projectId]: 'Sample Project' } }),
 }));
 
 afterEach(cleanup);
 
 it.each([
+  [`/projects/${projectId}`, ['Projects', 'Sample Project']],
+  ['/pharmacy/reports/2026', ['Pharmacy', 'Reports & Insights', '2026']],
   ['/pharmacy', ['Onboarding']],
   ['/pharmacy/counter/close', ['Pharmacy', 'Counter', 'Day close']],
   ['/pharmacy/settings/cameras', ['Pharmacy', 'Settings', 'Cameras']],

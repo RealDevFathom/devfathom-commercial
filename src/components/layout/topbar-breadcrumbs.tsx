@@ -57,6 +57,10 @@ const pharmacyMenuLabels = new Map(
 const idSegment =
   /^(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{24,32}|c[a-z0-9]{24}|[0-9a-hjkmnp-tv-z]{26})$/i;
 
+function looksLikeId(value: string) {
+  return !/^\d{4}$/.test(value) && idSegment.test(value);
+}
+
 function formatSegment(segment: string) {
   return segment
     .split('-')
@@ -94,16 +98,20 @@ export function TopbarBreadcrumbs() {
 
   const breadcrumbs = segments.map((segment, index) => {
     const href = `/${segments.slice(0, index + 1).join('/')}`;
+    const registeredLabel = Object.hasOwn(breadcrumbLabels, segment)
+      ? breadcrumbLabels[segment]?.trim()
+      : undefined;
+    // On a deeper page, Pharmacy is the workspace, not the Onboarding destination.
+    const menuLabel =
+      href === '/pharmacy' && index !== segments.length - 1
+        ? 'Pharmacy'
+        : pharmacyMenuLabels.get(href);
     return {
-      label: idSegment.test(segment)
-        ? 'Details'
-        : // On a deeper page, Pharmacy is the workspace, not the Onboarding destination.
-          (href === '/pharmacy' && index !== segments.length - 1
-            ? 'Pharmacy'
-            : pharmacyMenuLabels.get(href)) ||
-          routeLabels[href] ||
-          breadcrumbLabels[segment] ||
-          formatSegment(segment),
+      label:
+        (registeredLabel && !looksLikeId(registeredLabel) && registeredLabel) ||
+        (looksLikeId(segment)
+          ? 'Details'
+          : menuLabel || routeLabels[href] || formatSegment(segment)),
       href,
       linkable: isLinkableBreadcrumb(href),
     };
