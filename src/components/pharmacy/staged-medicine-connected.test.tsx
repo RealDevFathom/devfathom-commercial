@@ -48,7 +48,11 @@ function makeDb() {
     $transaction: async (run: (tx: unknown) => unknown) => run(db),
     // The staging advisory lock; one in-memory tenant has nothing to serialize.
     $executeRaw: async () => 0,
-    user: { findUnique: async () => ({ organizationRole: null, permissionOverrides: [] }) },
+    user: {
+      findUnique: async () => ({ organizationRole: null, permissionOverrides: [] }),
+      // The stand-in tenant owner (an ADMIN with no role yet) reaches every branch.
+      findFirst: async () => ({ organizationRole: null }),
+    },
     pharmacyBranch: {
       findFirst: async () => ({ id: 'branch_a' }),
       findMany: async () => [{ id: 'branch_a', name: 'Branch A' }],

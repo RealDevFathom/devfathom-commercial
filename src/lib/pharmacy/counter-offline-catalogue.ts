@@ -166,9 +166,9 @@ function pricedLots(payload: unknown): PricedLot[] {
 function usable(snapshot: StoredCounterSnapshot | undefined, nowMs: number): boolean {
   return Boolean(
     snapshot &&
-      snapshot.verified &&
-      Date.parse(snapshot.envelope.issuedAt) <= nowMs &&
-      Date.parse(snapshot.envelope.expiresAt) > nowMs
+    snapshot.verified &&
+    Date.parse(snapshot.envelope.issuedAt) <= nowMs &&
+    Date.parse(snapshot.envelope.expiresAt) > nowMs
   );
 }
 
@@ -291,6 +291,7 @@ export function searchOfflineCatalogue<Row extends OfflineCatalogueRow>(
   query: string,
   limit = 20
 ): Row[] {
+  if (!Number.isInteger(limit) || limit < 0) return [];
   const needle = query.trim().toLocaleLowerCase();
   if (needle.length < 2) return [];
   return rows
