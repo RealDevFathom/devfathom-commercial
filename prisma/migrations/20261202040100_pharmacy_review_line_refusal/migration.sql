@@ -55,7 +55,7 @@ LANGUAGE sql STABLE SECURITY INVOKER AS $$
      WHERE d.kind = 'REFUSE' AND d."createdAt" > since.at
   ), bills AS (
     SELECT item."requestedByUserId", line.id AS sale_line_id, sale.id AS sale_id,
-           sale."createdByUserId"
+           sale."branchId" AS branch_id, sale."createdByUserId"
       FROM pharmacy_pharmacist_review_items item
       JOIN pharmacy_sale_lines line
         ON line."organizationId" = item."organizationId" AND line.id = item."saleLineId"
@@ -75,10 +75,13 @@ LANGUAGE sql STABLE SECURITY INVOKER AS $$
   UNION
   SELECT bills."createdByUserId" FROM bills
   UNION
+  -- A sale event carries its sale's branch (foreign key), so the branch narrows the lookup to
+  -- the bill's own events without changing the result.
   SELECT event."actorId"
     FROM bills
     JOIN pharmacy_sale_events event
-      ON event."organizationId" = org_id AND event."saleId" = bills.sale_id
+      ON event."organizationId" = org_id AND event."branchId" = bills.branch_id
+     AND event."saleId" = bills.sale_id
    WHERE event.kind IN ('CREATED', 'COMPLETED')
       OR (event.kind = 'LINE_ADDED' AND event.payload->>'saleLineId' = bills.sale_line_id)
 $$;
