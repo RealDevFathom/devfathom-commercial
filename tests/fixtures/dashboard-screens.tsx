@@ -42,11 +42,11 @@ const total = (points: Point[]): Point => ({
   date: points.at(-1)?.date ?? '',
   salesMinor: points.reduce((s, p) => s + p.salesMinor, 0),
   refundsMinor: points.reduce((s, p) => s + p.refundsMinor, 0),
-  marginMinor: points.every((p) => p.marginMinor != null)
-    ? points.reduce((s, p) => s + p.marginMinor!, 0)
+  marginMinor: !points.some((p) => p.salesMinor !== 0 && p.marginMinor == null)
+    ? points.reduce((s, p) => s + (p.marginMinor ?? 0), 0)
     : null,
-  cashVarianceMinor: points.every((p) => p.cashVarianceMinor != null)
-    ? points.reduce((s, p) => s + p.cashVarianceMinor!, 0)
+  cashVarianceMinor: points.some((p) => p.cashVarianceMinor != null)
+    ? points.reduce((s, p) => s + (p.cashVarianceMinor ?? 0), 0)
     : null,
   closedBranches: points.reduce((s, p) => s + p.closedBranches, 0),
   shortBranches: [],
@@ -100,6 +100,7 @@ function dashboardTrade(raw: unknown) {
     today,
     points: [...buckets].map(([date, v]) => ({ ...total(v), date })),
     chartUnit: unit,
+    closedDays: days.filter((day) => day.date >= period.from && day.closedBranches > 0).length,
     total: total(rows.map((r) => total(r.points.filter((p) => p.date >= period.from)))),
     rows: rows.map((r) => ({
       branchId: r.branch.id,

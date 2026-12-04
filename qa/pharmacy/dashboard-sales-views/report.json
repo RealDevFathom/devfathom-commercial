@@ -4,8 +4,8 @@
     "width": 375,
     "pageOverflowX": false,
     "view": "Live",
-    "period": "1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=live&preset=today&theme=light&from=2026-12-01&to=2026-12-01",
+    "period": "5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=today&theme=light&from=2026-12-05&to=2026-12-05",
     "errors": []
   },
   {
@@ -13,8 +13,8 @@
     "width": 375,
     "pageOverflowX": false,
     "view": "All-time sales",
-    "period": "1 Mar 2024 – 1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=all-time&preset=all&theme=light&from=2024-03-01&to=2026-12-01",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=light&from=2024-03-01&to=2026-12-05",
     "errors": []
   },
   {
@@ -22,8 +22,8 @@
     "width": 375,
     "pageOverflowX": false,
     "view": "Live",
-    "period": "1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=live&preset=today&theme=dark&from=2026-12-01&to=2026-12-01",
+    "period": "5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=today&theme=dark&from=2026-12-05&to=2026-12-05",
     "errors": []
   },
   {
@@ -31,8 +31,8 @@
     "width": 375,
     "pageOverflowX": false,
     "view": "All-time sales",
-    "period": "1 Mar 2024 – 1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=all-time&preset=all&theme=dark&from=2024-03-01&to=2026-12-01",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=dark&from=2024-03-01&to=2026-12-05",
     "errors": []
   },
   {
@@ -40,8 +40,8 @@
     "width": 768,
     "pageOverflowX": false,
     "view": "Live",
-    "period": "1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=live&preset=today&theme=light&from=2026-12-01&to=2026-12-01",
+    "period": "5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=today&theme=light&from=2026-12-05&to=2026-12-05",
     "errors": []
   },
   {
@@ -49,8 +49,8 @@
     "width": 768,
     "pageOverflowX": false,
     "view": "All-time sales",
-    "period": "1 Mar 2024 – 1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=all-time&preset=all&theme=light&from=2024-03-01&to=2026-12-01",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=light&from=2024-03-01&to=2026-12-05",
     "errors": []
   },
   {
@@ -58,8 +58,8 @@
     "width": 768,
     "pageOverflowX": false,
     "view": "Live",
-    "period": "1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=live&preset=today&theme=dark&from=2026-12-01&to=2026-12-01",
+    "period": "5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=today&theme=dark&from=2026-12-05&to=2026-12-05",
     "errors": []
   },
   {
@@ -67,8 +67,8 @@
     "width": 768,
     "pageOverflowX": false,
     "view": "All-time sales",
-    "period": "1 Mar 2024 – 1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=all-time&preset=all&theme=dark&from=2024-03-01&to=2026-12-01",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=dark&from=2024-03-01&to=2026-12-05",
     "errors": []
   },
   {
@@ -76,8 +76,8 @@
     "width": 1024,
     "pageOverflowX": false,
     "view": "Live",
-    "period": "1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=live&preset=today&theme=light&from=2026-12-01&to=2026-12-01",
+    "period": "5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=today&theme=light&from=2026-12-05&to=2026-12-05",
     "errors": []
   },
   {
@@ -85,8 +85,8 @@
     "width": 1024,
     "pageOverflowX": false,
     "view": "All-time sales",
-    "period": "1 Mar 2024 – 1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=all-time&preset=all&theme=light&from=2024-03-01&to=2026-12-01",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=light&from=2024-03-01&to=2026-12-05",
     "errors": []
   },
   {
@@ -94,8 +94,8 @@
     "width": 1024,
     "pageOverflowX": false,
     "view": "Live",
-    "period": "1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=live&preset=today&theme=dark&from=2026-12-01&to=2026-12-01",
+    "period": "5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=today&theme=dark&from=2026-12-05&to=2026-12-05",
     "errors": []
   },
   {
@@ -103,8 +103,8 @@
     "width": 1024,
     "pageOverflowX": false,
     "view": "All-time sales",
-    "period": "1 Mar 2024 – 1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=all-time&preset=all&theme=dark&from=2024-03-01&to=2026-12-01",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=dark&from=2024-03-01&to=2026-12-05",
     "errors": []
   },
   {
@@ -112,8 +112,8 @@
     "width": 1440,
     "pageOverflowX": false,
     "view": "Live",
-    "period": "1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=live&preset=today&theme=light&from=2026-12-01&to=2026-12-01",
+    "period": "5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=today&theme=light&from=2026-12-05&to=2026-12-05",
     "errors": []
   },
   {
@@ -121,8 +121,8 @@
     "width": 1440,
     "pageOverflowX": false,
     "view": "All-time sales",
-    "period": "1 Mar 2024 – 1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=all-time&preset=all&theme=light&from=2024-03-01&to=2026-12-01",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=light&from=2024-03-01&to=2026-12-05",
     "errors": []
   },
   {
@@ -130,8 +130,8 @@
     "width": 1440,
     "pageOverflowX": false,
     "view": "Live",
-    "period": "1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=live&preset=today&theme=dark&from=2026-12-01&to=2026-12-01",
+    "period": "5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=today&theme=dark&from=2026-12-05&to=2026-12-05",
     "errors": []
   },
   {
@@ -139,8 +139,8 @@
     "width": 1440,
     "pageOverflowX": false,
     "view": "All-time sales",
-    "period": "1 Mar 2024 – 1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=all-time&preset=all&theme=dark&from=2024-03-01&to=2026-12-01",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=dark&from=2024-03-01&to=2026-12-05",
     "errors": []
   },
   {
@@ -175,8 +175,8 @@
     "width": 768,
     "pageOverflowX": false,
     "view": "All-time sales",
-    "period": "1 Mar 2024 – 1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=all-time&preset=all&theme=light&from=2024-03-01&to=2026-12-01",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=light&from=2024-03-01&to=2026-12-05",
     "errors": []
   },
   {
@@ -193,8 +193,8 @@
     "width": 1440,
     "pageOverflowX": false,
     "view": "Live",
-    "period": "1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=live&preset=today&theme=light&from=2026-12-01&to=2026-12-01",
+    "period": "5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=today&theme=light&from=2026-12-05&to=2026-12-05",
     "errors": []
   },
   {
@@ -202,8 +202,8 @@
     "width": 1440,
     "pageOverflowX": false,
     "view": "All-time sales",
-    "period": "1 Mar 2024 – 1 Dec 2026 · each day ends at the branch's day-end time",
-    "search": "?view=all-time&preset=all&theme=dark&from=2024-03-01&to=2026-12-01",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=dark&from=2024-03-01&to=2026-12-05",
     "errors": []
   }
 ]
