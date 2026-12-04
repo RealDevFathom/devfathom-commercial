@@ -76,6 +76,9 @@ export function readPlatformApprovalChecks(value: unknown): PlatformApprovalChec
   return value.flatMap((item) => {
     if (!item || typeof item !== 'object') return [];
     const { key, label } = item as { key?: unknown; label?: unknown };
-    return typeof key === 'string' && typeof label === 'string' ? [{ key, label }] : [];
+    if (typeof key !== 'string' || !key.trim() || typeof label !== 'string' || !label.trim()) {
+      return [];
+    }
+    return [{ key, label }];
   });
 }

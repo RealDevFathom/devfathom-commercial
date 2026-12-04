@@ -26,6 +26,7 @@ const BLOCKED_MUTATIONS = new Set([
   'organizationAdmin.resetMemberPassword',
   'organizationAdmin.retryDomain',
   'organizationAdmin.revokeScimToken',
+  'organizationAdmin.scheduleScimRetirement',
   'organizationAdmin.updateEmail',
   'organizationAdmin.updateMember',
   'organizationAdmin.upsertRole',

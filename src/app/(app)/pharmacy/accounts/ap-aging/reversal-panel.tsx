@@ -11,7 +11,7 @@ import {
 } from '@/lib/pharmacy/accounts/ap-invoices-schema';
 import { formatWorkspaceDateTime } from '@/lib/timezone';
 import type { pharmacyApInvoicesRouter } from '@/server/routers/pharmacy-ap-invoices';
-import { ReversalNoticeArea, ReverseApEntryForm } from './ap-entry-forms';
+import { ReversalCredentialName, ReversalNoticeArea, ReverseApEntryForm } from './ap-entry-forms';
 import { minor } from './payables-panels';
 import {
   reversalCursorParam,
@@ -213,7 +213,8 @@ export function ReversalPanel({
         A reversal never edits or deletes the original: it posts a mirror entry dated now and keeps
         both on record. A reversed payment makes the invoice owe that amount again. An invoice can
         be reversed only after every payment and approved credit set-off against it is reversed. It
-        needs a manager or owner PIN and a reason, and a closed accounting period refuses it.
+        needs a manager or owner <ReversalCredentialName /> and a reason, and a closed accounting
+        period refuses it.
       </p>
       {access.mayReverse ? (
         <ReversalSearchForm context={context} search={search} zone={zone} />
