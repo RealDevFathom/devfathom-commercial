@@ -125,8 +125,7 @@ describe('buildShiftHandover', () => {
     );
   });
 
-  // Known bug: formatCloseMoney divides by 100 before rounding and can lose a cent.
-  it.fails('preserves every cent in safe integer amounts near the upper boundary', () => {
+  it('preserves every cent in safe integer amounts near the upper boundary', () => {
     const expectedMinor = Number.MAX_SAFE_INTEGER - 1;
     const note = buildShiftHandover(
       { ...emptyDrawer, expectedMinor, varianceMinor: -expectedMinor },
@@ -137,5 +136,15 @@ describe('buildShiftHandover', () => {
     expect(note.split('\n')).toContain(
       'Drawer cash: USD 0.00 counted; USD 90071992547409.90 expected; signed variance -USD 90071992547409.90.'
     );
+  });
+
+  it.each([
+    ['countedMinor', Number.MAX_SAFE_INTEGER + 1],
+    ['expectedMinor', Number.MIN_SAFE_INTEGER - 1],
+    ['varianceMinor', 0.5],
+  ] as const)('refuses an unsafe amount in %s', (field, value) => {
+    expect(() =>
+      buildShiftHandover({ ...emptyDrawer, [field]: value }, '2026-01-01', 'PKR', [])
+    ).toThrow(/safe integer/i);
   });
 });
