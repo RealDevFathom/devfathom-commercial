@@ -169,7 +169,12 @@ export async function verifyRefundPin(
   const data = verified ? clearLockout() : registerFailedAttempt(attempts, now);
   if (credential)
     await db.restaurantOperatorCredential.update({ where: { id: credential.id }, data });
-  else await db.approvalAuthenticator.update({ where: { id: attempts.id }, data });
+  else
+    await db.approvalAuthenticator.update({
+      where: { id: attempts.id },
+      data,
+      select: { id: true },
+    });
   if (!verified) return { blocked: REFUND_PIN_BLOCKED };
   return { verified: true };
 }

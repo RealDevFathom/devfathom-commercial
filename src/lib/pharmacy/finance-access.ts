@@ -109,3 +109,21 @@ export function financeBranchWhere(
       : { branchAssignments: { some: { organizationId, userId: user.id, active: true } } }),
   };
 }
+
+export async function canReadPharmacyLedger(ctx: TRPCContext) {
+  const user = ctx.session?.user;
+  if (
+    !user ||
+    user.role !== 'ADMIN' ||
+    !ctx.organization?.id ||
+    ctx.organization.id !== ctx.entitlements.organizationId ||
+    user.organizationId !== ctx.organization.id ||
+    !hasModule(ctx.entitlements, 'pharmacy-reports')
+  )
+    return false;
+  const options = { db: ctx.db, source: 'TRPC' as const, ip: ctx.requestMeta.ip };
+  for (const action of ['admin:access', 'reports:operational', 'reports:financial'] as const) {
+    if (!(await can(subjectFromSession(user), action, undefined, options))) return false;
+  }
+  return canAccessPharmacyFinance(user, options);
+}

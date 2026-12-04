@@ -6,8 +6,8 @@ import {
   readSupplierPosition,
 } from '@/lib/pharmacy/owner-watch';
 import { isLiveOrganizationOwner } from '@/lib/pharmacy/owner-data-export';
-import { canAccessPharmacyFinance } from '@/lib/pharmacy/finance-access';
-import { dashboardPeriods, readOwnerTrading } from '@/lib/pharmacy/owner-trading';
+import { canReadPharmacyLedger, canAccessPharmacyFinance } from '@/lib/pharmacy/finance-access';
+import { dashboardPeriods, readDailyTrade, readOwnerTrading } from '@/lib/pharmacy/owner-trading';
 import { readRepeatPurchasing, validateRepeatFilters } from '@/lib/pharmacy/repeat-purchasing';
 import {
   readPharmacyMarketingReport,
@@ -143,14 +143,14 @@ async function dashboardScope(ctx: TRPCContext, reportBranches: 'ALL' | string[]
   const owner = await isLiveOrganizationOwner(ctx.db, available.organizationId, user.id);
   if (
     owner ||
-    ((await can(subjectFromSession(user), 'admin:access', undefined, {
-      db: ctx.db,
-      source: 'TRPC',
-      ip: ctx.requestMeta.ip,
-    })) &&
-      (await financeBoundReportBranches(ctx, 'ALL')) === 'ALL')
+    (user.role === 'ADMIN' &&
+      (await can(subjectFromSession(user), 'admin:access', undefined, {
+        db: ctx.db,
+        source: 'TRPC',
+        ip: ctx.requestMeta.ip,
+      })))
   )
-    return { ...available, owner, wholeBusiness: true, unassigned: false };
+    return { ...available, owner, administrator: true, wholeBusiness: true, unassigned: false };
   const assigned = new Set(
     await assignedRegisterBranchIds(ctx.db, available.organizationId, user.id)
   );
@@ -1030,7 +1030,12 @@ export const pharmacyReportsRouter = router({
   branchComparison: reports
     .input(
       z
-        .object({ from: z.iso.date(), to: z.iso.date() })
+        .object({
+          from: z.iso.date(),
+          to: z.iso.date(),
+          dashboard: z.literal(true).optional(),
+          branchIds: z.array(z.string().min(1).max(128)).min(1).optional(),
+        })
         .strict()
         .refine((input) => input.from <= input.to, {
           message: 'The report start date must not be after the end date.',
@@ -1046,14 +1051,25 @@ export const pharmacyReportsRouter = router({
     )
     .query(async ({ ctx, input }) => {
       await requireFinancialReports(ctx);
-      const available = await reportScope(ctx, await financialReaderBranches(ctx));
-      if (ctx.session.user.role !== 'ADMIN' && !available.branches.length)
+      if (input.dashboard && ctx.session.user.role !== 'ADMIN')
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
+      const available = input.dashboard
+        ? await dashboardScope(ctx, await pharmacyReportAccess(ctx))
+        : await reportScope(ctx, await financialReaderBranches(ctx));
+      const branches = input.branchIds
+        ? available.branches.filter((branch) => input.branchIds!.includes(branch.id))
+        : available.branches;
+      if (
+        (ctx.session.user.role !== 'ADMIN' && !branches.length) ||
+        (input.branchIds && branches.length !== new Set(input.branchIds).size)
+      )
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
       // The RSC tenant facade otherwise gives each statement its own transaction, losing
       // the transaction-local branch context before the khata ledger is read.
       return ctx.db.$transaction((tx) =>
         readPharmacyBranchComparison(tx as typeof ctx.db, {
-          branches: available.branches,
+          ...(input.dashboard ? { dashboardAt: new Date() } : {}),
+          branches,
           from: input.from,
           to: input.to,
           timeZone: ctx.organization?.timezone,
@@ -1267,6 +1283,36 @@ export const pharmacyReportsRouter = router({
         },
       ];
     }),
+  dailyTrade: branchReports
+    .input(
+      z
+        .object({
+          days: z.number().int().min(1).max(30),
+          branchId: z.string().min(1).max(128).optional(),
+        })
+        .strict()
+    )
+    .query(async ({ ctx, input }) => {
+      await requireFinancialReports(ctx);
+      const available = await dashboardScope(ctx, ctx.reportBranches);
+      const branches = available.branches.filter((b) => !input.branchId || b.id === input.branchId);
+      if (!branches.length)
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Branch is outside your dashboard scope.',
+        });
+      const org = await ctx.db.organization.findUniqueOrThrow({
+        where: { id: available.organizationId },
+        select: { createdAt: true },
+      });
+      return readDailyTrade(
+        ctx.db,
+        available.organizationId,
+        dashboardPeriods(branches, ctx.organization?.timezone),
+        input.days,
+        org.createdAt
+      );
+    }),
   ownerTrading: branchReports
     .input(
       z
@@ -1335,24 +1381,31 @@ export const pharmacyReportsRouter = router({
           message: 'One or more branches are outside your report scope.',
         });
       try {
-        // Khata's branch context is transaction-local; keep it and all report reads together.
-        const result = await ctx.db.$transaction((tx) =>
-          readPharmacyOwnerCommandCentre(
-            tx,
-            {
-              ...input,
-              branchIds,
-              timeZone: ctx.organization?.timezone,
-              ...reportDayEnds(available, branchIds),
-            },
-            ...(input.dashboard ? ([new Date()] as const) : [])
-          )
-        );
         const financial = await can(
           subjectFromSession(ctx.session!.user),
           'reports:financial',
           undefined,
           { db: ctx.db }
+        );
+        const ledger =
+          input.dashboard &&
+          financial &&
+          ctx.organization?.currency &&
+          hasModule(ctx.entitlements, 'pharmacy-finance') &&
+          (await canReadPharmacyLedger(ctx))
+            ? { organizationId: available.organizationId, currency: ctx.organization.currency }
+            : undefined;
+        // Khata's branch context is transaction-local; keep it and all report reads together.
+        const bounds = {
+          ...input,
+          branchIds,
+          timeZone: ctx.organization?.timezone,
+          ...reportDayEnds(available, branchIds),
+        };
+        const result = await ctx.db.$transaction((tx) =>
+          input.dashboard
+            ? readPharmacyOwnerCommandCentre(tx, bounds, new Date(), ledger)
+            : readPharmacyOwnerCommandCentre(tx, bounds)
         );
         const metrics = financial
           ? result.metrics
@@ -1388,6 +1441,19 @@ export const pharmacyReportsRouter = router({
                 : { ...metrics, safetyQueue: null },
         };
       } catch (error) {
+        if (input.dashboard) {
+          // Driver messages and metadata may contain SQL arguments. Log only the error type and code.
+          const code = error instanceof Error && 'code' in error ? error.code : undefined;
+          console.error('[pharmacyReports.commandCentre] dashboard read failed', {
+            error: error instanceof Error ? error.constructor.name : 'UnknownError',
+            code:
+              typeof code === 'string' && /^(?:P\d{4}|[0-9A-Z]{5})$/.test(code) ? code : undefined,
+          });
+          throw new TRPCError({
+            code: 'INTERNAL_SERVER_ERROR',
+            message: 'Dashboard figures could not be loaded.',
+          });
+        }
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: error instanceof Error ? error.message : 'Invalid report filters.',

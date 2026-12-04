@@ -219,6 +219,12 @@ const readOnlyEmployee: Candidate = {
   key: 'finance_read_only',
   deny: 'finance:manage',
 };
+const comparisonEmployee: Candidate = { ...financeEmployee, key: 'comparison_employee' };
+const comparisonWithoutMoney: Candidate = {
+  ...comparisonEmployee,
+  key: 'comparison_without_money',
+  deny: 'reports:financial',
+};
 const employeeJobBranch = id('employee_jobs_branch');
 const financePayer: Candidate = { ...financeEmployee, key: 'finance_payer' };
 const employeeJobPayer = {
@@ -424,6 +430,8 @@ beforeAll(async () => {
       financeEmployee,
       employeeJobMaker,
       readOnlyEmployee,
+      comparisonEmployee,
+      comparisonWithoutMoney,
       financePayer,
       employeeJobPayer,
       ...excludedEmployees,
@@ -497,6 +505,11 @@ beforeAll(async () => {
           [`${user}_assignment`, org, person.assignedTo, user]
         );
       }
+      if (person === comparisonEmployee)
+        await client.query(
+          `INSERT INTO pharmacy_branch_assignments (id,"organizationId","branchId","userId",active,"updatedAt") VALUES ($1,$2,$3,$4,true,now())`,
+          [id('comparison-second'), org, employeeJobBranch, user]
+        );
     }
   } finally {
     await client.end();
@@ -1931,6 +1944,32 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
             .status
         ).toBe('POSTED');
       }
+    );
+  });
+  it('compares assigned branches for Finance and reserves the whole-business view for the owner', async () => {
+    const { pharmacyReportsRouter } = await import('@/server/routers/pharmacy-reports');
+    const reports = (person: Candidate) => {
+      const ctx = contextFor(person);
+      ctx.entitlements.enabledModules = PHARMACY_MODULES.map((module) => module.key);
+      return pharmacyReportsRouter.createCaller(ctx);
+    };
+    const range = { from: day(-1), to: day(-1) };
+    const assigned = [branchId, employeeJobBranch].sort();
+    const employee = reports(comparisonEmployee);
+    const result = await employee.branchComparison({ ...range, branchIds: assigned });
+    expect(result.rows.map((row) => row.branchId).sort()).toEqual(assigned);
+    for (const input of [
+      { ...range, branchIds: [otherBranchId] },
+      { ...range, dashboard: true as const },
+    ])
+      await expect(employee.branchComparison(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(reports(comparisonWithoutMoney).branchComparison(range)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    const owner = candidates.find((candidate) => candidate.key === 'owner_counter')!;
+    const all = await reports(owner).branchComparison({ ...range, dashboard: true });
+    expect(all.rows.map((row) => row.branchId)).toEqual(
+      expect.arrayContaining([...assigned, otherBranchId])
     );
   });
   it('reserves all five AP approval and reversal commands and refuses payment to a read-only employee', async () => {
