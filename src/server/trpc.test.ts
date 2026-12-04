@@ -52,6 +52,7 @@ vi.mock('@/lib/abac', async () => {
 
 import {
   adminProcedure,
+  anyCapabilityProcedure,
   capabilityProcedure,
   contextualCapabilityProcedure,
   createTRPCContext,
@@ -502,5 +503,46 @@ describe('camera renewal audit redaction before resolver suppression (F3-R1)', (
     });
     expect(JSON.stringify(out)).not.toContain('synthetic-secret');
     expect(JSON.stringify(out)).not.toContain('10.0.0.5');
+  });
+});
+
+describe('P09 anyCapabilityProcedure admits either action, and refuses only when none allows', () => {
+  const either = router({
+    write: anyCapabilityProcedure(['pharmacy:inventory', 'pharmacy:safety'])
+      .input(z.object({}).optional())
+      .mutation(() => 'ok'),
+  });
+  const caller = () =>
+    either.createCaller(
+      contextFor({ id: 'user_3', role: 'EMPLOYEE', department: 'LEADERSHIP', status: 'ACTIVE' })
+    );
+  const asked: unknown[] = [];
+  const allowOnly = (allowed: string | null) =>
+    mocks.can.mockImplementation(async (...args: unknown[]) => {
+      asked.push(args[1]);
+      return args[1] === allowed;
+    });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    asked.length = 0;
+    mocks.hasModule.mockReturnValue(true);
+  });
+
+  it.each(['pharmacy:inventory', 'pharmacy:safety'])(
+    'admits a caller holding only %s',
+    async (action) => {
+      allowOnly(action);
+      await expect(caller().write({})).resolves.toBe('ok');
+    }
+  );
+
+  it('refuses a caller holding neither, after asking about both', async () => {
+    allowOnly(null);
+    await expect(caller().write({})).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'You do not have permission for this action.',
+    });
+    expect(asked).toEqual(['pharmacy:inventory', 'pharmacy:safety']);
   });
 });
