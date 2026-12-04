@@ -100,9 +100,9 @@ ORDER BY a."createdAt", a."id"`;
  * row `t`. Branch-owned rows match on their own branch. Organization records
  * count only through this branch's business: a purchase order without a branch
  * when this branch received goods against it, a supplier's licence when this
- * branch ordered from or received from that supplier, a batch this branch holds
- * stock of, and a recall this branch acknowledged, quarantined stock for, or
- * holds stock of the recalled batch or medicine.
+ * branch ordered from, received from, or holds stock from that supplier, a batch
+ * this branch holds a lot of, and a recall this branch acknowledged, quarantined
+ * stock for, or holds a lot of the recalled batch or medicine.
  */
 export const INSPECTION_PACK_BRANCH_SCOPE: Record<
   Exclude<(typeof INSPECTION_PACK_SECTIONS)[number][1], 'audit_logs'>,
@@ -116,6 +116,9 @@ export const INSPECTION_PACK_BRANCH_SCOPE: Record<
       SELECT 1 FROM "pharmacy_goods_receipts" gr
       WHERE gr."organizationId" = t."organizationId" AND gr."purchaseOrderId" = t."id"
         AND gr."branchId" = $3)))`,
+  // Transferred lots retain the source supplier's name. Imported lots can also
+  // name a supplier without a purchase order or receipt. Match the tenant's
+  // unique supplier name exactly and never treat the OPENING placeholder as one.
   pharmacy_supplier_licences: `(EXISTS (
       SELECT 1 FROM "pharmacy_purchase_orders" po
       WHERE po."organizationId" = t."organizationId" AND po."supplierId" = t."supplierId"
@@ -123,7 +126,18 @@ export const INSPECTION_PACK_BRANCH_SCOPE: Record<
     OR EXISTS (
       SELECT 1 FROM "pharmacy_goods_receipts" gr
       WHERE gr."organizationId" = t."organizationId" AND gr."supplierId" = t."supplierId"
-        AND gr."branchId" = $3))`,
+        AND gr."branchId" = $3)
+    OR EXISTS (
+      SELECT 1 FROM "pharmacy_suppliers" supplier
+      JOIN "pharmacy_inventory_lots" lot
+        ON lot."organizationId" = supplier."organizationId" AND lot."supplierName" = supplier."name"
+      JOIN "pharmacy_stock_balances" balance
+        ON balance."organizationId" = lot."organizationId" AND balance."branchId" = lot."branchId"
+        AND balance."inventoryLotId" = lot."id"
+      WHERE supplier."organizationId" = t."organizationId" AND supplier."id" = t."supplierId"
+        AND lot."branchId" = $3 AND lot."supplierName" <> 'OPENING'
+        AND balance."onHandUnits" > 0
+        AND balance."disposition" IN ('AVAILABLE', 'QUARANTINE', 'DAMAGED')))`,
   pharmacy_manufacturing_batches: `EXISTS (
       SELECT 1 FROM "pharmacy_inventory_lots" lot
       WHERE lot."organizationId" = t."organizationId" AND lot."manufacturingBatchId" = t."id"
