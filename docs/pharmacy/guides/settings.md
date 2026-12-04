@@ -63,20 +63,20 @@ If a menu item is missing, ask the owner. Do not use someone else's account.
 
 ## What the messages mean
 
-| If you see this | What to do |
-| --- | --- |
-| **Assignment saved.** or **Assignment removed.** | Check the staff list and branch. |
-| **Saved for** followed by the branch name, or **Saved** by the printer choice | The change was saved. Check that you changed the right branch. |
-| **Unsaved change** | Your paper choice is not saved. Click **Save printer settings** to keep it. |
-| **Print dialog opened.** | Check the print window and the paper yourself. The app cannot tell if you printed or cancelled. |
-| **Enrolled** | Check the counter name and branch. This does not mean it can take sales without internet. |
-| **OFF** under **Offline cash selling** | Do not try to take a cash sale without internet. A prepared counter can still check prices. |
-| **Not set**, **Reset**, or **Locked** on **Your PIN** | Use **Save PIN** if it is not set or was reset. If it is locked after wrong tries, wait or use **Change PIN** with your password. |
-| **The two PINs do not match.** | Type the same digits in both boxes. If the PIN is too easy to guess, choose a different one. |
-| **Your PIN is set.** or **Your PIN is changed.** | Use that PIN the next time an approval asks for your own PIN. |
-| **No active pharmacy branch is available.** or **No active pharmacy member is available to assign.** | Ask the owner to check that the branch or staff member is active. |
-| **This page is not available to you** | Ask the owner or a workspace administrator to make the change. |
-| **Page not found** | Use **Settings** in the top bar and choose the item you need. |
+| If you see this                                                                                      | What to do                                                                                                                        |
+| ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| **Assignment saved.** or **Assignment removed.**                                                     | Check the staff list and branch.                                                                                                  |
+| **Saved for** followed by the branch name, or **Saved** by the printer choice                        | The change was saved. Check that you changed the right branch.                                                                    |
+| **Unsaved change**                                                                                   | Your paper choice is not saved. Click **Save printer settings** to keep it.                                                       |
+| **Print dialog opened.**                                                                             | Check the print window and the paper yourself. The app cannot tell if you printed or cancelled.                                   |
+| **Enrolled**                                                                                         | Check the counter name and branch. This does not mean it can take sales without internet.                                         |
+| **OFF** under **Offline cash selling**                                                               | Do not try to take a cash sale without internet. A prepared counter can still check prices.                                       |
+| **Not set**, **Reset**, or **Locked** on **Your PIN**                                                | Use **Save PIN** if it is not set or was reset. If it is locked after wrong tries, wait or use **Change PIN** with your password. |
+| **The two PINs do not match.**                                                                       | Type the same digits in both boxes. If the PIN is too easy to guess, choose a different one.                                      |
+| **Your PIN is set.** or **Your PIN is changed.**                                                     | Use that PIN the next time an approval asks for your own PIN.                                                                     |
+| **No active pharmacy branch is available.** or **No active pharmacy member is available to assign.** | Ask the owner to check that the branch or staff member is active.                                                                 |
+| **This page is not available to you**                                                                | Ask the owner or a workspace administrator to make the change.                                                                    |
+| **Page not found**                                                                                   | Use **Settings** in the top bar and choose the item you need.                                                                     |
 
 ## What to do when something goes wrong
 
