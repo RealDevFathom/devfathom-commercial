@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   persist: vi.fn(),
   submit: vi.fn(),
   limit: vi.fn(),
+  licensed: vi.fn(),
 }));
 vi.mock('@/lib/tenancy/host', () => ({
   requestHost: () => 'tenant.example.test',
@@ -20,7 +21,7 @@ vi.mock('@/lib/tenancy/scoped-db', () => ({
 }));
 vi.mock('@/lib/entitlements', () => ({
   resolveOrganizationEntitlements: async () => ({}),
-  hasModule: () => true,
+  hasModule: mocks.licensed,
 }));
 vi.mock('@/lib/rate-limit', () => ({
   clientIp: () => 'fixture',
@@ -56,6 +57,7 @@ const session = {
 };
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.licensed.mockReturnValue(true);
   mocks.session.mockResolvedValue(session);
   mocks.limit.mockResolvedValue({ ok: true });
   mocks.persist.mockResolvedValue({ sourceFileRef: '/fixture' });
@@ -93,14 +95,40 @@ it('rejects a photo over the upload limit', async () => {
   expect(mocks.persist).not.toHaveBeenCalled();
 });
 
-it('refuses a signed-out customer before opening the upload', async () => {
-  mocks.session.mockResolvedValueOnce(null);
-  const incoming = request(8);
-  expect((await POST(incoming)).status).toBe(401);
-  expect(incoming.bodyUsed).toBe(false);
-  expect(mocks.limit).not.toHaveBeenCalled();
-  expect(mocks.persist).not.toHaveBeenCalled();
-});
+it.each([true, false])(
+  'returns the same signed-out response after rate limiting (licensed: %s)',
+  async (licensed) => {
+    mocks.licensed.mockReturnValue(licensed);
+    mocks.session.mockResolvedValue(null);
+    const incoming = request(8);
+    const response = await POST(incoming);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ ok: false, message: 'Please sign in again.' });
+    expect(incoming.bodyUsed).toBe(false);
+    expect(mocks.limit).toHaveBeenCalledExactlyOnceWith(
+      'pharmacy-portal:request-ip:fixture',
+      20,
+      600_000
+    );
+    expect(mocks.persist).not.toHaveBeenCalled();
+  }
+);
+
+it.each([true, false])(
+  'returns a rate limit before tenant or session lookup (licensed: %s)',
+  async (licensed) => {
+    mocks.licensed.mockReturnValue(licensed);
+    mocks.session.mockResolvedValue(null);
+    mocks.limit.mockResolvedValue({ ok: false, retryAfter: 30 });
+    const incoming = request(8);
+    const response = await POST(incoming);
+    expect(response.status).toBe(429);
+    expect(response.headers.get('Retry-After')).toBe('30');
+    expect(incoming.bodyUsed).toBe(false);
+    expect(mocks.licensed).not.toHaveBeenCalled();
+    expect(mocks.session).not.toHaveBeenCalled();
+  }
+);
 
 it('does not store a photo if the portal session was revoked while uploading', async () => {
   mocks.session.mockResolvedValueOnce(session).mockResolvedValueOnce(null);
