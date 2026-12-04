@@ -53,6 +53,7 @@ const STAFF = `user_p37_staff_${suffix}`;
 const RUNNER = `user_p37_runner_${suffix}`;
 const MANAGER = `user_p37_manager_${suffix}`;
 const DENIED = `user_p37_denied_${suffix}`;
+const OTHER_BUSINESS_DESK = `user_p37_other_business_desk_${suffix}`;
 const DST_OWNER = `user_p37_dst_${suffix}`;
 const PIN = '480731';
 const DEVICE = `counter_p37_${suffix}`;
@@ -130,11 +131,19 @@ const transition = (
     deps.ordering.transitionCustomerOrder(db, scopeOf(STAFF), { orderId, action, ...extra })
   );
 
-function caller(db: ScopedDb, userId: string) {
+function caller(
+  db: ScopedDb,
+  userId: string,
+  options: {
+    organizationId?: string;
+    support?: 'context' | 'session';
+  } = {}
+) {
+  const organizationId = options.organizationId ?? ORG;
   return deps.router.createCaller({
     db,
     entitlements: {
-      organizationId: ORG,
+      organizationId,
       enabledModules: ['pharmacy-core', 'pharmacy-counter', 'pharmacy-crm'],
       modules: [],
       limits: {},
@@ -148,11 +157,29 @@ function caller(db: ScopedDb, userId: string) {
         role: 'EMPLOYEE',
         department: 'PHARMACY',
         status: 'ACTIVE',
-        organizationId: ORG,
+        ...(options.support === 'session'
+          ? {
+              isSupportSession: true,
+              supportSessionId: 'synthetic-support',
+              platformUserId: 'synthetic-operator',
+            }
+          : {}),
+        organizationId,
       },
     },
-    organization: { id: ORG, vertical: 'PHARMACY' },
-    support: null,
+    organization: { id: organizationId, vertical: 'PHARMACY' },
+    support:
+      options.support === 'context'
+        ? {
+            supportSessionId: 'synthetic-support',
+            platformUserId: 'synthetic-operator',
+            organizationId,
+            tenantUserId: userId,
+            tenantUserRole: 'EMPLOYEE',
+            expiresAt: new Date(Date.now() + 60_000),
+            reason: 'Synthetic order desk support session',
+          }
+        : null,
     requestMeta: { ip: null, userAgent: null },
     audit: { detail: {} },
   } as never);
@@ -499,6 +526,33 @@ beforeAll(async () => {
           provinceCode: 'PB',
         },
       });
+      const deskRole = await db.organizationRole.create({
+        data: {
+          name: 'Order desk',
+          key: 'order-desk',
+          permissions: { create: { capability: 'pharmacy:orders', effect: 'ALLOW' } },
+        },
+      });
+      await db.user.create({
+        data: {
+          id: OTHER_BUSINESS_DESK,
+          organizationId: DST_ORG,
+          name: 'Other business order desk',
+          email: `${OTHER_BUSINESS_DESK}@example.invalid`,
+          department: 'PHARMACY',
+          title: 'Order desk',
+          status: 'ACTIVE',
+          organizationRoleId: deskRole.id,
+        },
+      });
+      await db.pharmacyBranchAssignment.create({
+        data: {
+          organizationId: DST_ORG,
+          branchId: DST_BRANCH,
+          userId: OTHER_BUSINESS_DESK,
+          active: true,
+        },
+      });
       const patient = await db.pharmacyPatient.create({
         data: { organizationId: DST_ORG, displayName: 'DST customer' },
       });
@@ -833,6 +887,144 @@ describeIfDatabase('P37 customer orders and refills — PostgreSQL, runtime role
     });
   });
 
+  it.each(['context', 'session'] as const)(
+    'refuses Not collected for a support %s before order lookup',
+    async (support) => {
+      await expect(
+        inOrg(STAFF, (db) =>
+          caller(db, STAFF, { support }).transition({
+            branchId: BRANCH,
+            orderId: 'synthetic-absent-order',
+            action: 'notCollected',
+            reason: 'Collection period ended',
+          })
+        )
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'A support session cannot close an uncollected order.',
+      });
+    }
+  );
+
+  it('F5 closes a ready collection once and releases its held units only for an assigned staff member', async () => {
+    const key = `not-collected-${suffix}`;
+    const available = () =>
+      inOrg(STAFF, async (db) => {
+        const catalogue = await deps.ordering.listStorefrontCatalog(db, scopeOf(STAFF));
+        return catalogue.find((row) => row.packLevelId === item.packLevelId)!.availablePacks;
+      });
+    const before = await available();
+    const order = await place(orderInput(key, 2));
+    const id = order!.id;
+    for (const action of ['accept', 'pack', 'ready'] as const) await transition(id, action);
+    const close = (user: string) =>
+      inOrg(user, (db) =>
+        caller(db, user).transition({
+          branchId: BRANCH,
+          orderId: id,
+          action: 'notCollected',
+          reason: 'Collection period ended',
+        })
+      );
+    const snapshot = () =>
+      inOrg(STAFF, async (db) => {
+        await bindBranch(db);
+        return db.pharmacyRestockReservation.findMany({
+          where: { interest: { orderLine: { orderId: id } } },
+          select: { status: true, reservedUnits: true, settledAt: true },
+          orderBy: { id: 'asc' },
+        });
+      });
+    expect(await snapshot()).toEqual([{ status: 'RESERVED', reservedUnits: 20, settledAt: null }]);
+    expect(await available()).toBe(before - 2);
+    for (const outsider of [OTHER_RUNNER, NO_ORDERS, UNASSIGNED_ADMIN, SYSTEM_OWNER])
+      await expect(close(outsider)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    const [first, replay] = await Promise.all([close(STAFF), close(STAFF)]);
+    for (const result of [first, replay]) {
+      expect(result?.status).toBe('CANCELLED');
+      expect(result?.events.filter((row) => row.kind === 'CANCELLED')).toMatchObject([
+        {
+          actorUserId: STAFF,
+          detail: { action: 'NOT_COLLECTED', reason: 'Collection period ended' },
+        },
+      ]);
+    }
+    const after = await snapshot();
+    expect(after).toEqual([{ status: 'RELEASED', reservedUnits: 20, settledAt: expect.any(Date) }]);
+    await close(STAFF);
+    expect(await snapshot()).toEqual(after);
+    expect(await available()).toBe(before);
+  });
+
+  it('keeps the order, audit trail, reservations and sellable stock intact on refused collection closures', async () => {
+    const order = await place(orderInput(`closure-scope-${suffix}`));
+    const orderId = order!.id;
+    for (const action of ['accept', 'pack', 'ready'] as const) await transition(orderId, action);
+    const input = {
+      branchId: BRANCH,
+      orderId,
+      action: 'notCollected' as const,
+      reason: 'Pickup window ended',
+    };
+    const snapshot = () =>
+      inOrg(STAFF, async (db) => {
+        await bindBranch(db);
+        const state = await db.pharmacyCustomerOrder.findFirstOrThrow({
+          where: { id: orderId },
+          select: {
+            status: true,
+            cancelledAt: true,
+            counterSaleId: true,
+            events: { orderBy: { id: 'asc' } },
+          },
+        });
+        const holds = await db.pharmacyRestockReservation.findMany({
+          where: { interest: { orderLine: { orderId } } },
+          orderBy: { id: 'asc' },
+        });
+        const catalog = await deps.ordering.listStorefrontCatalog(db, scopeOf(STAFF));
+        return {
+          state,
+          holds,
+          available: catalog.find((row) => row.packLevelId === item.packLevelId)?.availablePacks,
+        };
+      });
+    const before = await snapshot();
+    expect(before.state).toMatchObject({
+      status: 'READY_FOR_COLLECTION',
+      cancelledAt: null,
+      counterSaleId: null,
+    });
+    expect(before.holds).toEqual([
+      expect.objectContaining({ status: 'RESERVED', reservedUnits: 10 }),
+    ]);
+    await expect(
+      inOrg(OTHER_RUNNER, (db) => caller(db, OTHER_RUNNER).transition(input))
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(await snapshot()).toEqual(before);
+    await expect(
+      deps.scoped.withTenantDb(
+        DST_ORG,
+        (db) =>
+          caller(db, OTHER_BUSINESS_DESK, { organizationId: DST_ORG }).transition({
+            ...input,
+            branchId: DST_BRANCH,
+          }),
+        { userId: OTHER_BUSINESS_DESK }
+      )
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'ORDER_NOT_FOUND' });
+    expect(await snapshot()).toEqual(before);
+    for (const support of ['context', 'session'] as const) {
+      await expect(
+        inOrg(STAFF, (db) => caller(db, STAFF, { support }).transition(input))
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'A support session cannot close an uncollected order.',
+      });
+      expect(await snapshot()).toEqual(before);
+    }
+  });
+
   it('F5 lists eligible runners for the selected branch and omits staff without its assignment or permission', async () => {
     const rows = await inOrg(STAFF, (db) => caller(db, STAFF).runners({ branchId: BRANCH }));
     expect(rows.map((row) => row.id)).toContain(SYSTEM_OWNER);
@@ -856,7 +1048,7 @@ describeIfDatabase('P37 customer orders and refills — PostgreSQL, runtime role
     ).resolves.toMatchObject({ runnerUserId: SYSTEM_OWNER, status: 'OUT_FOR_DELIVERY' });
   });
 
-  describe('failed-delivery refund', () => {
+  describe('order refunds', () => {
     /** A COD order: out with the runner, half collected and remitted, then refused. */
     async function refusedCodOrder(name: string) {
       const order = await place({
@@ -927,6 +1119,178 @@ describeIfDatabase('P37 customer orders and refills — PostgreSQL, runtime role
         })
       );
     }, 60_000);
+
+    it('F5 refunds an advance payment on the linked collection bill before voiding it, once', async () => {
+      const order = await place(orderInput(`advance-${suffix}`));
+      const id = order!.id;
+      for (const action of ['accept', 'pack', 'ready'] as const) await transition(id, action);
+      const sale = await inOrg(STAFF, (db) =>
+        deps.ordering.startCustomerOrderCheckout(db, scopeOf(STAFF), id)
+      );
+      await inOrg(STAFF, async (db) => {
+        await bindBranch(db);
+        const businessDate = await deps.clock.currentPharmacyBusinessDate(db, scopeOf(STAFF));
+        await deps.settlement.applyPharmacyTender(db, scopeOf(STAFF), {
+          saleId: sale.saleId,
+          deviceId: DEVICE,
+          businessDate,
+          type: 'CASH',
+          amountMinor: 1000,
+          cashReceivedMinor: 1000,
+          idempotencyKey: `advance-${id}`,
+        });
+      });
+      const close = (user: string) =>
+        inOrg(user, (db) =>
+          caller(db, user).transition({
+            branchId: BRANCH,
+            orderId: id,
+            action: 'notCollected',
+            reason: 'Pickup missed',
+            managerPin: PIN,
+            deviceId: DEVICE,
+          })
+        );
+      await expect(close(DENIED)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(await refunds(id)).toBe(0);
+      await close(MANAGER);
+      await close(MANAGER);
+      expect(await refunds(id)).toBe(1);
+      await inOrg(STAFF, async (db) => {
+        await bindBranch(db);
+        expect(
+          await db.pharmacySale.findFirstOrThrow({ where: { id: sale.saleId } })
+        ).toMatchObject({ status: 'VOID' });
+        expect(
+          await db.pharmacyRefund.findFirstOrThrow({ where: { saleId: sale.saleId } })
+        ).toMatchObject({ amountMinor: 1000 });
+      });
+    });
+    it('keeps an outstanding bank transfer on the existing counter reconciliation path', async () => {
+      const order = await place(orderInput(`bank-collection-${suffix}`));
+      const orderId = order!.id;
+      for (const action of ['accept', 'pack', 'ready'] as const) await transition(orderId, action);
+      const scope = scopeOf(STAFF);
+      const { saleId } = await inOrg(STAFF, (db) =>
+        deps.ordering.startCustomerOrderCheckout(db, scope, orderId)
+      );
+      await inOrg(STAFF, async (db) => {
+        await bindBranch(db);
+        await deps.settlement.applyPharmacyTender(db, scope, {
+          saleId,
+          deviceId: DEVICE,
+          businessDate: await deps.clock.currentPharmacyBusinessDate(db, scope),
+          type: 'BANK_TRANSFER',
+          providerRef: 'SYNTHETIC-BANK-REF',
+          amountMinor: 1000,
+          idempotencyKey: `bank-transfer-${orderId}`,
+        });
+      });
+      await expect(
+        inOrg(MANAGER, (db) =>
+          caller(db, MANAGER).transition({
+            branchId: BRANCH,
+            orderId,
+            action: 'notCollected',
+            reason: 'Missed collection',
+            managerPin: PIN,
+          })
+        )
+      ).rejects.toThrow('PAYMENT_RECONCILIATION_REQUIRED');
+      expect(await refunds(orderId)).toBe(0);
+      await inOrg(STAFF, async (db) => {
+        await bindBranch(db);
+        expect(await db.pharmacySale.findFirstOrThrow({ where: { id: saleId } })).toMatchObject({
+          status: 'OPEN',
+        });
+        expect(
+          await db.pharmacyCustomerOrder.findFirstOrThrow({ where: { id: orderId } })
+        ).toMatchObject({ status: 'READY_FOR_COLLECTION' });
+      });
+    });
+
+    it('restores a settled prepaid collection to its wallet and verified sellable lot once', async () => {
+      const wallet = await import('./prepaid-tiers');
+      const order = await place(orderInput(`wallet-${suffix}`));
+      const id = order!.id;
+      for (const action of ['accept', 'pack', 'ready'] as const) await transition(id, action);
+      const scope = scopeOf(STAFF);
+      const cash = order!.lines.reduce((sum, line) => sum + line.lineTotalMinor, 0);
+      const { saleId } = await inOrg(STAFF, (db) =>
+        deps.ordering.startCustomerOrderCheckout(db, scope, id)
+      );
+      const lot = await inOrg(STAFF, async (db) => {
+        await bindBranch(db);
+        await wallet.publishPrepaidSettings(db, scope, { refundable: true, tiers: [] });
+        await wallet.movePrepaid(db, scope, {
+          customerId,
+          kind: 'PAYMENT',
+          amountMinor: cash,
+          idempotencyKey: `deposit-${id}`,
+        });
+        await wallet.setPrepaidPin(db, scope, { customerId, pin: PIN });
+        const businessDate = await deps.clock.currentPharmacyBusinessDate(db, scope);
+        const payment = await deps.settlement.applyPharmacyTender(
+          db,
+          scope,
+          {
+            saleId,
+            deviceId: DEVICE,
+            businessDate,
+            type: 'WALLET',
+            amountMinor: cash,
+            idempotencyKey: `pay-${id}`,
+          },
+          undefined,
+          { prepaidPin: PIN }
+        );
+        expect(payment).toMatchObject({ settled: true });
+        expect(await wallet.readPrepaidAccount(db, ORG, customerId)).toMatchObject({
+          balanceMinor: 0,
+        });
+        return db.pharmacyInventoryLot.findFirstOrThrow({
+          where: { packLevelId: item.packLevelId, branchId: BRANCH },
+        });
+      });
+      const close = (verifiedLotIds: string[]) =>
+        inOrg(MANAGER, (db) =>
+          caller(db, MANAGER).transition({
+            branchId: BRANCH,
+            orderId: id,
+            action: 'notCollected',
+            managerPin: PIN,
+            reason: 'Customer missed pickup',
+            verifiedLotIds,
+          })
+        );
+      await expect(close([])).rejects.toThrow('COLLECTION_LOTS_REQUIRED');
+      await close([lot.id]);
+      await close([lot.id]);
+      await inOrg(STAFF, async (db) => {
+        await bindBranch(db);
+        expect(await wallet.readPrepaidAccount(db, ORG, customerId)).toMatchObject({
+          balanceMinor: cash,
+        });
+        expect(
+          await db.pharmacyRefund.findMany({
+            where: { saleId },
+            select: { amountMinor: true, drawerSessionId: true },
+          })
+        ).toEqual([{ amountMinor: cash, drawerSessionId: null }]);
+        const returns = await db.pharmacySaleReturnLine.findMany({
+          where: { saleLine: { saleId } },
+          select: { canonicalUnits: true, inventoryLotId: true, stockMovementId: true },
+        });
+        expect(returns).toEqual([
+          { canonicalUnits: 10, inventoryLotId: lot.id, stockMovementId: expect.any(String) },
+        ]);
+        expect(
+          await db.pharmacyStockMovement.findUniqueOrThrow({
+            where: { id: returns[0]!.stockMovementId },
+          })
+        ).toMatchObject({ disposition: 'AVAILABLE', quantityUnits: 10 });
+      });
+    });
 
     it('refuses a manager whose counter permission is denied, refunding nothing', async () => {
       const orderId = await refusedCodOrder('denied');

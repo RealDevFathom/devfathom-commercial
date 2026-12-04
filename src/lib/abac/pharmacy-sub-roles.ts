@@ -139,7 +139,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     allows: [
       {
         id: 'work-customer-order-queue',
-        text: 'Work the customer order queue at their branches: accept, pack, dispatch, cancel and complete orders, assign delivery runners, record delivery cash, and send customers a sign-in link',
+        text: 'Work the customer order queue at their branches: accept, pack, dispatch, cancel and complete orders, close uncollected orders at an assigned branch, assign eligible delivery runners, record delivery cash, and send customers a sign-in link',
         sites: {
           'src/server/routers/pharmacy-ordering.ts': 2,
           'src/lib/pharmacy/customer-ordering.ts': 1,

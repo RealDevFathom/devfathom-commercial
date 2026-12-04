@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   customerOrderingErrorMessage,
@@ -19,13 +19,21 @@ describe('customer-ordering console messages', () => {
   });
 });
 
-const mocks = vi.hoisted(() => ({ place: vi.fn(), invalidate: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  place: vi.fn(),
+  invalidate: vi.fn(),
+  queue: vi.fn(),
+  transition: vi.fn(),
+}));
 vi.mock('@/lib/trpc', () => {
   const empty = { useQuery: () => ({ data: [] }) };
   const mutation = { useMutation: () => ({ mutateAsync: vi.fn() }) };
   return {
     trpc: {
+      pharmacySales: { refundAccess: empty },
+      approvalAuthenticator: { mode: { useQuery: () => ({ data: { required: false } }) } },
       pharmacyOrdering: {
+        deliveryCommand: mutation,
         branches: {
           useQuery: () => ({
             data: { branches: [{ id: 'main', name: 'Main' }], customer: { id: 'customer' } },
@@ -48,12 +56,12 @@ vi.mock('@/lib/trpc', () => {
           }),
         },
         mine: empty,
-        staffQueue: empty,
+        staffQueue: { useQuery: () => mocks.queue() ?? { data: [] } },
         customers: empty,
         runners: empty,
         place: { useMutation: () => ({ mutateAsync: mocks.place }) },
         cancelMine: mutation,
-        transition: mutation,
+        transition: { useMutation: () => ({ mutateAsync: mocks.transition }) },
         startCheckout: mutation,
         complete: mutation,
       },
@@ -99,5 +107,52 @@ describe('order placement key after a conflict', () => {
     const [first, second] = mocks.place.mock.calls.map(([input]) => input);
     expect(second.lines[0].quantity).toBe(2);
     expect(second.idempotencyKey).not.toBe(first.idempotencyKey);
+  });
+});
+
+describe('ready collection orders', () => {
+  afterEach(() => mocks.queue.mockReset());
+  it('asks for a reason and submits Not collected without delivery actions', async () => {
+    mocks.queue.mockReturnValue({
+      isSuccess: true,
+      data: [
+        {
+          id: 'collection-id',
+          branchId: 'main',
+          branch: { name: 'Main' },
+          customer: { displayName: 'Synthetic customer' },
+          fulfillment: 'COLLECT',
+          status: 'READY_FOR_COLLECTION',
+          lines: [],
+          events: [],
+          deliveryEvidence: [],
+          counterSaleId: null,
+        },
+      ],
+    });
+    render(<PharmacyCustomerOrderingConsole />);
+    expect(screen.queryByText('Delivery custody and reconciliation')).toBeNull();
+    const close = screen.getByRole('button', { name: 'Not collected' });
+    expect(close).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Reason for non-collection'), {
+      target: { value: 'Pickup window ended' },
+    });
+    fireEvent.click(close);
+    await waitFor(() =>
+      expect(mocks.transition).toHaveBeenCalledWith({
+        branchId: 'main',
+        orderId: 'collection-id',
+        action: 'notCollected',
+        reason: 'Pickup window ended',
+      })
+    );
+  });
+  it('explains a stale runner or an action for another fulfilment method', () => {
+    expect(customerOrderingErrorMessage({ message: 'RUNNER_REQUIRED' })).toBe(
+      'This person cannot deliver for this branch'
+    );
+    expect(customerOrderingErrorMessage({ message: 'INVALID_FULFILLMENT' })).toMatch(
+      /collection|delivery/i
+    );
   });
 });

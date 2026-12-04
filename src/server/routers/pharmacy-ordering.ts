@@ -67,7 +67,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { assertInOrganization } from '../org-refs';
 import { capabilityProcedure, protectedProcedure, router, type TRPCContext } from '../trpc';
-import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
+import { isSupportSessionActor, refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 
 const branchId = z.string().trim().min(1).max(128);
 const staffProcedure = capabilityProcedure('pharmacy:orders');
@@ -251,6 +251,40 @@ function fail(error: unknown): never {
   throw error;
 }
 
+async function authorizeOrderRefund(
+  ctx: TRPCContext,
+  scope: LedgerScope,
+  managerPin: string | undefined,
+  action: string
+) {
+  const actor = ctx.session?.user;
+  if (
+    !actor ||
+    !(await actorMayRefund(ctx.db, actor)) ||
+    !(await actorManagesBranchDrawers(ctx.db, actor, scope.organizationId, scope.branchId, {
+      source: 'TRPC',
+    }))
+  )
+    throw new TRPCError({ code: 'FORBIDDEN', message: REFUND_FORBIDDEN });
+  // An independent transaction, so a refused PIN commits its lockout strike.
+  const pin = managerPin
+    ? await authenticateRefundPin({
+        organizationId: scope.organizationId,
+        actorId: scope.actorId,
+        pin: managerPin,
+        action,
+      })
+    : { blocked: REFUND_PIN_BLOCKED };
+  annotateAudit(ctx, {
+    metadata: refundApprovalAudit({
+      initiatedById: scope.actorId,
+      approverId: scope.actorId,
+      pin,
+    }),
+  });
+  if ('blocked' in pin) throw new TRPCError({ code: 'FORBIDDEN', message: pin.blocked });
+}
+
 const subscriptionId = z.string().min(1).max(128);
 const cycleId = z.string().min(1).max(128);
 
@@ -284,36 +318,8 @@ export const pharmacyOrderingRouter = router({
           // needs a manager or owner PIN.
           // P37: the refund is paid from any open till of the branch, so the actor must also
           // pass the counter's drawer decision (explicit counter DENY wins, branch assignment).
-          authorizeRefund: async () => {
-            if (
-              !(await actorMayRefund(ctx.db, ctx.session.user)) ||
-              !(await actorManagesBranchDrawers(
-                ctx.db,
-                ctx.session.user,
-                scope.organizationId,
-                scope.branchId,
-                { source: 'TRPC' }
-              ))
-            )
-              throw new TRPCError({ code: 'FORBIDDEN', message: REFUND_FORBIDDEN });
-            // An independent transaction, so a refused PIN commits its lockout strike.
-            const pin = input.managerPin
-              ? await authenticateRefundPin({
-                  organizationId: scope.organizationId,
-                  actorId: scope.actorId,
-                  pin: input.managerPin,
-                  action: 'pharmacyOrdering.deliveryCommand',
-                })
-              : { blocked: REFUND_PIN_BLOCKED };
-            annotateAudit(ctx, {
-              metadata: refundApprovalAudit({
-                initiatedById: scope.actorId,
-                approverId: scope.actorId,
-                pin,
-              }),
-            });
-            if ('blocked' in pin) throw new TRPCError({ code: 'FORBIDDEN', message: pin.blocked });
-          },
+          authorizeRefund: () =>
+            authorizeOrderRefund(ctx, scope, input.managerPin, 'pharmacyOrdering.deliveryCommand'),
         });
       });
     } catch (error) {
@@ -451,7 +457,19 @@ export const pharmacyOrderingRouter = router({
         .object({
           branchId,
           orderId: z.string().min(1),
-          action: z.enum(['accept', 'pack', 'ready', 'dispatch', 'cancel', 'expire']),
+          action: z.enum([
+            'accept',
+            'pack',
+            'ready',
+            'dispatch',
+            'cancel',
+            'expire',
+            'notCollected',
+          ]),
+          reason: z.string().trim().min(1).max(160).optional(),
+          verifiedLotIds: z.array(z.string().trim().min(1).max(128)).max(500).optional(),
+          deviceId: z.string().trim().min(1).max(128).optional(),
+          managerPin: z.string().trim().min(1).max(128).optional(),
           runnerUserId: z.string().min(1).optional(),
           deliveryDistanceMeters: z
             .number()
@@ -463,10 +481,20 @@ export const pharmacyOrderingRouter = router({
         .strict()
     )
     .mutation(async ({ ctx, input }) => {
+      if (input.action === 'notCollected' && isSupportSessionActor(ctx)) {
+        annotateAudit(ctx, { skipInput: true, metadata: { supportSessionRefused: true } });
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'A support session cannot close an uncollected order.',
+        });
+      }
       try {
-        return await ctx.db.$transaction(async (tx) =>
-          transitionCustomerOrder(txDb(tx), await staffScopeFor(ctx, input.branchId), input)
-        );
+        return await ctx.db.$transaction(async (tx) => {
+          const scope = await staffScopeFor(ctx, input.branchId);
+          return transitionCustomerOrder(txDb(tx), scope, input, () =>
+            authorizeOrderRefund(ctx, scope, input.managerPin, 'pharmacyOrdering.transition')
+          );
+        });
       } catch (error) {
         fail(error);
       }

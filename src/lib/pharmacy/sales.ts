@@ -1622,18 +1622,21 @@ export async function changeSaleLine(
 /**
  * DEV-821: who is changing a bill's status, decided by the caller. Required on every
  * call, so no caller can void without stating it. A counter user may void only a
- * bill they created unless they are a manager or owner. A failed delivery that the
- * delivery path has already authorized voids its own order sale.
+ * bill they created unless they are a manager or owner. A failed delivery or uncollected
+ * order may void its own linked sale after the order workflow authorizes the action.
  */
 export type SaleTransitionAuthority =
-  { kind: 'COUNTER'; actorIsManager: boolean } | { kind: 'FAILED_DELIVERY_RETURN' };
+  | { kind: 'COUNTER'; actorIsManager: boolean }
+  | { kind: 'FAILED_DELIVERY_RETURN' }
+  | { kind: 'UNCOLLECTED_ORDER' };
 
 function mayVoidSale(
   authority: SaleTransitionAuthority | undefined,
   sale: { createdByUserId: string },
   scope: LedgerScope
 ) {
-  if (authority?.kind === 'FAILED_DELIVERY_RETURN') return true;
+  if (authority?.kind === 'FAILED_DELIVERY_RETURN' || authority?.kind === 'UNCOLLECTED_ORDER')
+    return true;
   if (authority?.kind !== 'COUNTER') return false;
   return authority.actorIsManager || sale.createdByUserId === scope.actorId;
 }
