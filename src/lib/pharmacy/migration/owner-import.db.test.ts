@@ -439,6 +439,50 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
       ).rejects.toThrow('cannot be imported into quarantine');
     });
 
+    it.each(['STORE', 'RACK_BIN', 'FRIDGE', 'SAFE', 'QUARANTINE', 'TRANSIT', 'RETURNS'] as const)(
+      'checks a %s location when drafting an opening line directly',
+      async (kind) => {
+        const { createOpeningSession, draftLine } = await import('./opening-stock');
+        await tenant(async (tx) => {
+          const locationId = id('draft_' + kind);
+          await tx.pharmacyStockLocation.create({
+            data: {
+              id: locationId,
+              organizationId: org,
+              branchId: branchA,
+              code: locationId,
+              name: kind,
+              kind,
+            },
+          });
+          const session = await createOpeningSession(tx, scope(), { openingAt: new Date() });
+          const draft = draftLine(tx, scope(), {
+            sessionId: session.id,
+            stockLocationId: locationId,
+            sourceRef: id('draft'),
+            manufacturingBatchId: null,
+            batchNumber: null,
+            expiryDate: null,
+            expiryPrecision: null,
+            printedMrpMinor: 2500,
+            unitCostMinor: 125,
+            packLevelId: pack.plain,
+            unitsPerPack: 10,
+            expectedUnits: 10,
+            countedUnits: 10,
+          });
+          if (['QUARANTINE', 'TRANSIT', 'RETURNS'].includes(kind)) {
+            await expect(draft).rejects.toMatchObject({ reason: 'LOCATION_NOT_SELLABLE' });
+            expect(
+              await tx.pharmacyOpeningStockLine.count({ where: { sessionId: session.id } })
+            ).toBe(0);
+          } else {
+            await expect(draft).resolves.toMatchObject({ line: { stockLocationId: locationId } });
+          }
+        });
+      }
+    );
+
     it('refuses a controlled medicine and explains the witnessed support process', async () => {
       const errors = await errorsOf(
         file([`CD-1,${pack.controlled},CD-LOT,2099-06,25.00,1.25,10,10`])

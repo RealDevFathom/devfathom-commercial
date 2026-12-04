@@ -240,13 +240,11 @@ export const pharmacyStagedReviewRouter = router({
         });
         return { batches, total };
       }),
-    stagedRows: adminProcedure
-      .input(reviewListInput)
-      .query(async ({ ctx, input }) => {
-        const org = organizationId(ctx);
-        await requireAdmittedBranch(ctx, input.branchId);
-        return listStagedMedicines(ctx.db, org, input);
-      }),
+    stagedRows: adminProcedure.input(reviewListInput).query(async ({ ctx, input }) => {
+      const org = organizationId(ctx);
+      await requireAdmittedBranch(ctx, input.branchId);
+      return listStagedMedicines(ctx.db, org, input);
+    }),
     stagedDetail: adminProcedure
       .input(reviewBatchInput.extend({ rowId: z.string().min(1).max(128) }).strict())
       .query(async ({ ctx, input }) => {
