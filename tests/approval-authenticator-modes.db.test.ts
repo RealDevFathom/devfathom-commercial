@@ -18,6 +18,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { NO_PIN_SET_MESSAGE } from '@/lib/pharmacy/own-pin-policy';
 import { expectNoPersistedPin } from '@/lib/test-support/persisted-pin';
 
 const databaseUrl = process.env.TEST_DATABASE_URL ?? '';
@@ -42,6 +43,7 @@ const suffix = randomBytes(5).toString('hex');
 const ORG = `org_d961_modes_${suffix}`;
 const MANAGER = `user_d961_manager_${suffix}`;
 const CASHIER = `user_d961_cashier_${suffix}`;
+const OWNER = `user_d1059_owner_${suffix}`;
 const MANAGER_PIN = '4821';
 const CASHIER_PIN = '7310';
 
@@ -171,11 +173,13 @@ describeIfDatabase('DEV-961 approvals in each mode of the authenticator setting'
       for (const [id, grants, pin] of [
         [MANAGER, ['pharmacy:manage', 'pharmacy:sell'], MANAGER_PIN],
         [CASHIER, ['pharmacy:sell'], CASHIER_PIN],
+        [OWNER, ['pharmacy:manage'], MANAGER_PIN],
       ] as const) {
         await tx.organizationRole.create({
           data: {
             id: `role_${id}`,
-            key: `role_${id}`,
+            key: id === OWNER ? 'owner' : `role_${id}`,
+            isSystem: id === OWNER,
             name: id,
             permissions: {
               create: grants.map((capability) => ({ capability, effect: 'ALLOW' as const })),
@@ -189,7 +193,7 @@ describeIfDatabase('DEV-961 approvals in each mode of the authenticator setting'
             email: `${id}@example.test`,
             department: 'LEADERSHIP',
             title: 'Pharmacy staff',
-            role: 'EMPLOYEE',
+            role: id === OWNER ? 'ADMIN' : 'EMPLOYEE',
             status: 'ACTIVE',
             organizationRoleId: `role_${id}`,
           },
@@ -309,6 +313,119 @@ describeIfDatabase('DEV-961 approvals in each mode of the authenticator setting'
       await expect(manager(required ? codeAt(secret, after) : MANAGER_PIN, after)).resolves.toEqual(
         { verified: true }
       );
+    }
+  );
+
+  it('DEV-1059: an unenrolled manager is refused without a strike, then can reopen with a fresh code', async () => {
+    const { authenticateDayReopenPin } = await import('@/lib/pharmacy/day-reopen-authorization');
+    await setRequired(true);
+    await unlock(MANAGER);
+    await tenant((db) => db.approvalAuthenticator.deleteMany({ where: { userId: MANAGER } }));
+
+    const input = { organizationId: ORG, actorId: MANAGER };
+    const now = nextStep();
+    await expect(
+      authenticateDayReopenPin({ ...input, pin: codeAt(secret, now) }, now)
+    ).resolves.toEqual({
+      blocked: 'Set up your approval code first',
+    });
+    expect(await credential(MANAGER)).toMatchObject({ failedAttempts: 0, lockedUntil: null });
+
+    await enrol(MANAGER);
+    const enrolledAt = nextStep();
+    await expect(
+      authenticateDayReopenPin({ ...input, pin: codeAt(secret, enrolledAt) }, enrolledAt)
+    ).resolves.toEqual({ verified: true });
+    await setRequired(false);
+    await expect(
+      authenticateDayReopenPin({ ...input, pin: MANAGER_PIN }, nextStep())
+    ).resolves.toEqual({ verified: true });
+  });
+
+  const signedInCases = [false, true].flatMap((required) =>
+    [false, true].flatMap((hasPin) =>
+      [false, true].map((enabled) => ({ required, hasPin, enabled }))
+    )
+  );
+  it.each(signedInCases)(
+    'DEV-1059: signed-in reopen prerequisites (codes $required, PIN $hasPin, enrollment $enabled)',
+    async ({ required, hasPin, enabled }) => {
+      const { authenticateDayReopenPin } = await import('@/lib/pharmacy/day-reopen-authorization');
+      await setRequired(required);
+      await unlock(MANAGER);
+      const before = await credential(MANAGER);
+      await enrol(MANAGER);
+      if (!enabled)
+        await tenant((db) =>
+          db.approvalAuthenticator.updateMany({
+            where: { userId: MANAGER },
+            data: { enabledAt: null },
+          })
+        );
+      const setRevoked = (revokedAt: Date | null) =>
+        tenant((db) =>
+          db.restaurantOperatorCredential.update({ where: { id: before.id }, data: { revokedAt } })
+        );
+      try {
+        if (!hasPin) await setRevoked(nextStep());
+        const now = nextStep();
+        const pin = required ? codeAt(secret, now) : MANAGER_PIN;
+        await expect(
+          authenticateDayReopenPin({ organizationId: ORG, actorId: MANAGER, pin }, now)
+        ).resolves.toEqual(
+          !hasPin
+            ? { blocked: NO_PIN_SET_MESSAGE }
+            : required && !enabled
+              ? { blocked: 'Set up your approval code first' }
+              : { verified: true }
+        );
+        const state = await tenant((db) =>
+          db.restaurantOperatorCredential.findUniqueOrThrow({ where: { id: before.id } })
+        );
+        expect(state.failedAttempts).toBe(0);
+        expect(state.lockedUntil).toBeNull();
+        const enrollment = await tenant((db) =>
+          db.approvalAuthenticator.findFirstOrThrow({ where: { userId: MANAGER } })
+        );
+        expect(enrollment.lastUsedStep !== null).toBe(required && hasPin && enabled);
+      } finally {
+        if (!hasPin) await setRevoked(null);
+        await enrol(MANAGER);
+      }
+    }
+  );
+
+  it.each([
+    'pharmacy.ownerDataExport',
+    'pharmacy.rxSoloShiftPolicy',
+    'pharmacy.pharmacistCheckPolicy',
+  ])(
+    'DEV-1059: leaves a pending enrollment’s lockout counters unchanged for %s',
+    async (action) => {
+      const { verifyOwnerExportPin } = await import('@/lib/pharmacy/owner-data-export-pin');
+      await setRequired(true);
+      const original = await credential(OWNER);
+      await tenant(
+        (db) =>
+          db.restaurantOperatorCredential.update({
+            where: { id: original.id },
+            data: { failedAttempts: 4, lockedUntil: null },
+          }),
+        OWNER
+      );
+      await expect(
+        verifyOwnerExportPin(
+          {
+            organizationId: ORG,
+            userId: OWNER,
+            pin: '000000',
+            action,
+            reportSetupRequired: true,
+          },
+          nextStep()
+        )
+      ).resolves.toBe('SETUP_REQUIRED');
+      expect(await credential(OWNER)).toMatchObject({ failedAttempts: 4, lockedUntil: null });
     }
   );
 

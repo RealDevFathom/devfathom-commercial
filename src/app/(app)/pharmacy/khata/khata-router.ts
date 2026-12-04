@@ -3,7 +3,11 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
 import { hasModule } from '@/lib/entitlements';
-import { listKhataLedger, type FamilyKhataScope } from '@/lib/pharmacy/family-khata';
+import {
+  listKhataLedger,
+  readKhataBranchTotals,
+  type FamilyKhataScope,
+} from '@/lib/pharmacy/family-khata';
 import { processDueWhatsAppKhataReminders } from '@/lib/pharmacy/whatsapp/khata-reminders';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { annotateAudit } from '@/server/audit';
@@ -65,7 +69,11 @@ export const pharmacyKhataRouter = router({
   }),
   ledger: adminProcedure.input(branchInput.strict()).query(async ({ ctx, input }) => {
     const scope = await branchScope(ctx, input.branchId);
-    return inBranch(ctx, scope, (db) => listKhataLedger(db, scope));
+    // P34: the list is one page of accounts; the branch totals cover every account.
+    return inBranch(ctx, scope, async (db) => {
+      const ledger = await listKhataLedger(db, scope);
+      return { ...ledger, totals: await readKhataBranchTotals(db, scope) };
+    });
   }),
   sendReminder: adminProcedure.input(accountInput.strict()).mutation(async ({ ctx, input }) => {
     const scope = await branchScope(ctx, input.branchId);

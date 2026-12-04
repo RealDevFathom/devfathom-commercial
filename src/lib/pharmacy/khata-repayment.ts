@@ -57,6 +57,23 @@ export type KhataRepaymentSlip = {
 };
 
 const MEMO_PREFIX = 'Khata payment · ';
+/** How far back a repeated transfer notice is treated as the same payment (P34). */
+const DUPLICATE_REFERENCE_WINDOW_MS = 30 * 86_400_000;
+
+/**
+ * Two payer references name the same transfer when they match ignoring case and spaces,
+ * or, for digit-only references, when one ends with the other (the last 4-6 digits of a
+ * Raast ID against a longer copy of the same ID).
+ */
+export function sameTransferReference(a: string, b: string): boolean {
+  const left = a.replace(/\s+/g, '').toUpperCase();
+  const right = b.replace(/\s+/g, '').toUpperCase();
+  if (!left || !right) return false;
+  if (left === right) return true;
+  return (
+    /^\d+$/.test(left) && /^\d+$/.test(right) && (left.endsWith(right) || right.endsWith(left))
+  );
+}
 
 function repaymentIdentity(scope: FamilyKhataScope, idempotencyKey: string) {
   const digest = createHash('sha256')
@@ -199,6 +216,30 @@ export async function recordKhataRepayment(
 
   // A recorded payment still replays above; only new money needs an active account.
   if (!account.active) throw new FamilyKhataError('ACCOUNT_NOT_FOUND');
+
+  if (input.tender !== 'CASH' && payerReference) {
+    // P34 (R19.2): a second notice for the same transfer (a re-submitted portal request,
+    // a counter re-entry under a new key) must not settle khata again. The portal and the
+    // counter carry only a short reference (the portal: the last 4-6 digits of the Raast
+    // ID), which is not unique across a branch's history, so the duplicate test is narrow:
+    // the same account, the same amount, a matching reference, within the recent window.
+    // The account row lock above serializes competing notices for one account.
+    const recent = await db.pharmacyBookkeepingTransaction.findMany({
+      where: {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        kind: 'CUSTOMER_RECEIPT',
+        idempotencyKey: { startsWith: KHATA_REPAYMENT_KEY_PREFIX },
+        amountMinor: input.amountMinor,
+        occurredAt: { gte: new Date(Date.now() - DUPLICATE_REFERENCE_WINDOW_MS) },
+        bankReference: { not: null },
+        allocations: { some: { sourceKind: 'CUSTOMER_KHATA', sourceId: account.id } },
+      },
+      select: { bankReference: true },
+    });
+    if (recent.some((row) => sameTransferReference(row.bankReference!, payerReference)))
+      throw new FamilyKhataError('REFERENCE_ALREADY_RECORDED');
+  }
 
   if (input.tender === 'CASH') {
     // DEV-821: the shared cash-drawer resolver: this device's open drawer for the
