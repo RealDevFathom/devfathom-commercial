@@ -467,6 +467,7 @@ describe('supplier-credit Reports preparation', () => {
           findFirst: assignmentRead,
           findMany: vi.fn().mockResolvedValue([{ branchId: scope.branchId }]),
         },
+        organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'UTC' }) },
         pharmacyPurchaseReturn: { findMany: returnsRead },
         pharmacySupplierCredit: { findMany: creditsRead },
       },
