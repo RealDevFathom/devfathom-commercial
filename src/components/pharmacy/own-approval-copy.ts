@@ -1,6 +1,7 @@
 'use client';
 
 import { trpc } from '@/lib/trpc';
+import { OWN_APPROVAL_INPUT } from '@/lib/approval-secret-input';
 import {
   approvalSecretKind,
   type ApprovalSecretKind,
@@ -15,6 +16,10 @@ import {
 export function useApprovalSecretKind(): ApprovalSecretKind {
   const mode = trpc.approvalAuthenticator.mode.useQuery(undefined, { staleTime: 60_000 });
   return approvalSecretKind(mode?.data?.required);
+}
+
+export function useOwnApprovalInput() {
+  return OWN_APPROVAL_INPUT[useApprovalSecretKind()];
 }
 
 /** The owner's field on a weighty access change. */
