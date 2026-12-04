@@ -45,17 +45,33 @@ function activationStatus(overview: Overview) {
 
   switch (approval.state) {
     case 'APPROVED':
-      return { label: 'Ready to sell', tone: 'success', reason: null } as const;
+      return {
+        state: approval.state,
+        label: 'Ready to sell',
+        tone: 'success',
+        reason: null,
+      } as const;
     case 'AWAITING_APPROVAL':
       return {
+        state: approval.state,
         label: 'Pending approval',
         tone: 'warning',
         reason: PHARMACY_AWAITING_APPROVAL_MESSAGE,
       } as const;
     case 'ONBOARDING_OPEN':
-      return { label: 'Blocked', tone: 'warning', reason: overview.activationSummary } as const;
+      return {
+        state: approval.state,
+        label: 'Blocked',
+        tone: 'warning',
+        reason: overview.activationSummary,
+      } as const;
     case 'NOT_ACTIVE':
-      return { label: 'Not active', tone: 'warning', reason: null } as const;
+      return {
+        state: approval.state,
+        label: 'Not active',
+        tone: 'warning',
+        reason: `This pharmacy cannot sell because its status is ${overview.organization.status.toLowerCase()}.`,
+      } as const;
   }
 }
 
@@ -210,6 +226,31 @@ export function PharmacyOnboardingConsole({ initial }: { initial: Overview }) {
         actions={<StatusPill status={activation.label} tone={activation.tone} />}
       >
         {activation.reason && <p className="text-sm text-text-body">{activation.reason}</p>}
+        {activation.state === 'ONBOARDING_OPEN' && overview.blocking.length > 0 ? (
+          <ul className="mt-4 space-y-2">
+            {overview.blocking.map((item) => (
+              <li className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm" key={item.key}>
+                <span className="font-mono text-xs text-text-faint">Step {item.step}</span>
+                <span className="font-medium text-text-strong">{item.label}</span>
+                {item.href && item.linkLabel ? (
+                  <Link
+                    className="text-primary underline underline-offset-4 hover:text-accent-brand"
+                    href={item.href}
+                  >
+                    {item.linkLabel}
+                  </Link>
+                ) : (
+                  <a
+                    className="text-primary underline underline-offset-4 hover:text-accent-brand"
+                    href={`#readiness-step-${item.step}`}
+                  >
+                    Go to this step
+                  </a>
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : null}
       </SectionCard>
 
       {notice ? (

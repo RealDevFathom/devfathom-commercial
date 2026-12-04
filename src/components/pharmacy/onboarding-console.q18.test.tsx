@@ -80,6 +80,9 @@ it('does not imply approval for a suspended pharmacy with a complete checklist',
     />
   );
   expect(screen.getByText('Not active')).toBeVisible();
+  expect(
+    screen.getByText('This pharmacy cannot sell because its status is suspended.')
+  ).toBeVisible();
   expect(screen.queryByText(checklistReady)).not.toBeInTheDocument();
   expect(screen.queryByText('Ready to sell')).not.toBeInTheDocument();
 });
