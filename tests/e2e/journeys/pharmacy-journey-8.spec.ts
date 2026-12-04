@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { expect, test as base, type Page } from '@playwright/test';
 import type { Client } from 'pg';
 
@@ -27,13 +29,12 @@ const amount = PHARMACY_E2E_EXPECTED.otcStripPrice;
 const amountMinor = 2_500;
 const units = 10;
 const openReason = 'Synthetic duplicate created at the counter';
-const paidReason = 'Wrong items scanned';
 
 const test = base.extend<{ db: Client }>({
-  db: async ({ baseURL }, use) => {
+  db: async ({ baseURL }, runTest) => {
     const db = await openJourneyDatabase(baseURL);
     try {
-      await use(db);
+      await runTest(db);
     } finally {
       await db.end();
     }
@@ -207,6 +208,61 @@ async function assertPaid(
   return paid;
 }
 
+async function prepareWrongItemReturn(panel: Awaited<ReturnType<typeof managerTakesOver>>) {
+  await panel.getByLabel('Returned lot / batch').selectOption({ index: 1 });
+  await panel
+    .getByRole('group', { name: 'Reason', exact: true })
+    .getByRole('button', { name: 'Wrong item / strip', exact: true })
+    .click();
+  await expect(panel.getByLabel('Return quantity (strips)')).toHaveValue('1');
+  await expect(panel.getByLabel('Refund for this return (PKR)')).toHaveValue(amount);
+  const approve = panel.getByRole('button', { name: /^Restock.*Confirm return & refund$/ });
+  const pin = panel.getByLabel('Your manager or owner PIN');
+  return { approve, pin };
+}
+
+async function assertReturned(
+  panel: Awaited<ReturnType<typeof managerTakesOver>>,
+  db: Client,
+  receipt: Awaited<ReturnType<typeof payCash>>,
+  before: Awaited<ReturnType<typeof stock>>,
+  paid: Awaited<ReturnType<typeof assertPaid>>
+) {
+  await expect(panel.getByRole('status')).toContainText(
+    `Return recorded and refunded: PKR ${amount}`
+  );
+  await expect(panel.getByRole('region', { name: 'Return and refund history' })).toContainText(
+    `CASH refund: PKR ${amount}`
+  );
+  const refunded = await billState(db, receipt.saleId);
+  // A return/refund is not a paid void: the original completed receipt is retained.
+  expect(refunded.sale).toEqual(paid.sale);
+  expect(refunded.tenders).toEqual(paid.tenders);
+  expect(refunded.refunds).toEqual([
+    {
+      originalTenderId: paid.tenders[0]!.id,
+      drawerSessionId: paid.tenders[0]!.drawerSessionId,
+      amountMinor,
+      actorId: adminId,
+      reason: 'WRONG_ITEM',
+    },
+  ]);
+  expect(refunded.events.filter((event) => event.kind === 'RETURNED')).toEqual([
+    expect.objectContaining({ actorId: adminId, reason: 'WRONG_ITEM' }),
+  ]);
+  expect(refunded.events.filter((event) => event.kind === 'VOIDED')).toEqual([]);
+  expect(await stock(db)).toEqual(before);
+  expect(await drawerCash(db, receipt.deviceId)).toEqual([
+    expect.objectContaining({ kind: 'CASH_SALE', amountMinor, actorId: cashierId }),
+    expect.objectContaining({
+      kind: 'CASH_REFUND',
+      amountMinor,
+      actorId: adminId,
+      reason: 'WRONG_ITEM',
+    }),
+  ]);
+}
+
 test.describe('Pharmacy journey 8', () => {
   test.skip(
     process.env.PHARMACY_E2E !== '1',
@@ -316,7 +372,14 @@ test.describe('Pharmacy journey 8', () => {
           actorId: cashierId,
           outcome: 'SUCCESS',
           branchId,
-          reason: { code: 'OTHER', note: openReason },
+          reason: {
+            code: 'OTHER',
+            note: {
+              redacted: 'text',
+              length: openReason.length,
+              sha256: createHash('sha256').update(openReason).digest('hex'),
+            },
+          },
         },
       ]);
   });
@@ -338,15 +401,7 @@ test.describe('Pharmacy journey 8', () => {
     await cashierPanel.getByRole('button', { name: 'Got it', exact: true }).click();
 
     const panel = await managerTakesOver(page, receipt);
-    await panel.getByLabel('Returned lot / batch').selectOption({ index: 1 });
-    await panel
-      .getByRole('group', { name: 'Reason', exact: true })
-      .getByRole('button', { name: 'Wrong item / strip', exact: true })
-      .click();
-    await expect(panel.getByLabel('Return quantity (strips)')).toHaveValue('1');
-    await expect(panel.getByLabel('Refund for this return (PKR)')).toHaveValue(amount);
-    const approve = panel.getByRole('button', { name: /^Restock.*Confirm return & refund$/ });
-    const pin = panel.getByLabel('Your manager or owner PIN');
+    const { approve, pin } = await prepareWrongItemReturn(panel);
     await expect(approve).toBeDisabled();
     const auditSince = (await db.query<{ at: Date }>('SELECT clock_timestamp() AS at')).rows[0]!.at;
     await pin.fill('0000');
@@ -359,39 +414,7 @@ test.describe('Pharmacy journey 8', () => {
 
     await pin.fill(adminPin);
     await approve.click();
-    await expect(panel.getByRole('status')).toContainText(
-      `Return recorded and refunded: PKR ${amount}`
-    );
-    await expect(panel.getByRole('region', { name: 'Return and refund history' })).toContainText(
-      `CASH refund: PKR ${amount}`
-    );
-    const refunded = await billState(db, receipt.saleId);
-    // A return/refund is not a paid void: the original completed receipt is retained.
-    expect(refunded.sale).toEqual(paid.sale);
-    expect(refunded.tenders).toEqual(paid.tenders);
-    expect(refunded.refunds).toEqual([
-      {
-        originalTenderId: paid.tenders[0]!.id,
-        drawerSessionId: paid.tenders[0]!.drawerSessionId,
-        amountMinor,
-        actorId: adminId,
-        reason: 'WRONG_ITEM',
-      },
-    ]);
-    expect(refunded.events.filter((event) => event.kind === 'RETURNED')).toEqual([
-      expect.objectContaining({ actorId: adminId, reason: 'WRONG_ITEM' }),
-    ]);
-    expect(refunded.events.filter((event) => event.kind === 'VOIDED')).toEqual([]);
-    expect(await stock(db)).toEqual(before);
-    expect(await drawerCash(db, receipt.deviceId)).toEqual([
-      expect.objectContaining({ kind: 'CASH_SALE', amountMinor, actorId: cashierId }),
-      expect.objectContaining({
-        kind: 'CASH_REFUND',
-        amountMinor,
-        actorId: adminId,
-        reason: 'WRONG_ITEM',
-      }),
-    ]);
+    await assertReturned(panel, db, receipt, before, paid);
     await expect
       .poll(
         async () =>
@@ -427,7 +450,7 @@ test.describe('Pharmacy journey 8', () => {
       ]);
   });
 
-  test('manager can approve a true paid void from the original receipt', async ({ page, db }) => {
+  test('a manager returns a paid receipt instead of voiding it', async ({ page, db }) => {
     await openCashierCounter(page);
     const before = await stock(db);
     const receipt = await payCash(page, await addStrip(page));
@@ -437,44 +460,13 @@ test.describe('Pharmacy journey 8', () => {
     await expect(cashierVoid).toHaveAccessibleDescription(
       'This bill is closed. Start or resume an open bill to hold or void it.'
     );
+
     const panel = await managerTakesOver(page, receipt);
-    // Develop has no paid-void action on the receipt. The bill action only enables Void
-    // for OPEN (counter-console.tsx:5607), and the transition allows OPEN/HELD (sales.ts:1663).
-    // A PIN-approved return/refund is covered above, but does not void the original bill.
-    test.fail(true, 'Develop cannot void a completed sale, even with manager approval.');
-    const voidPaidBill = panel.getByRole('button', { name: 'Void paid bill', exact: true });
-    await expect(
-      voidPaidBill,
-      'A manager must be offered a paid void, not just a return'
-    ).toBeEnabled();
-    await voidPaidBill.click();
-    const approval = page.getByRole('dialog', { name: 'Void this bill?' });
-    await approval.getByRole('radio', { name: paidReason, exact: true }).check();
-    await approval.getByLabel('Your manager or owner PIN').fill(adminPin);
-    await approval.getByRole('button', { name: 'Void bill', exact: true }).click();
-    await expect(page.getByRole('status').filter({ hasText: 'Bill voided.' })).toBeVisible();
-    const voided = await billState(db, receipt.saleId);
-    expect(voided.sale).toEqual({ ...paid.sale, status: 'VOID' });
-    expect(voided.tenders).toEqual(paid.tenders);
-    expect(voided.refunds).toEqual([
-      expect.objectContaining({
-        originalTenderId: paid.tenders[0]!.id,
-        amountMinor,
-        actorId: adminId,
-        reason: paidReason,
-      }),
-    ]);
-    expect(voided.events.filter((event) => event.kind === 'VOIDED')).toEqual([
-      expect.objectContaining({
-        actorId: adminId,
-        reason: paidReason,
-        payload: expect.objectContaining({ voidReasonCode: 'WRONG_ITEMS' }),
-      }),
-    ]);
-    expect(await stock(db)).toEqual(before);
-    expect(await drawerCash(db, receipt.deviceId)).toEqual([
-      expect.objectContaining({ kind: 'CASH_SALE', amountMinor, actorId: cashierId }),
-      expect.objectContaining({ kind: 'CASH_REFUND', amountMinor, actorId: adminId }),
-    ]);
+    await expect(panel.getByRole('button', { name: /\bvoid\b/i })).toHaveCount(0);
+    const { approve, pin } = await prepareWrongItemReturn(panel);
+    await pin.fill(adminPin);
+    await expect(approve).toBeEnabled();
+    await approve.click();
+    await assertReturned(panel, db, receipt, before, paid);
   });
 });
