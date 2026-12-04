@@ -52,7 +52,7 @@ export async function stageSubstitutionBills() {
     return {
       ...bill,
       id,
-      option: `${PHARMACY_E2E.patientName} · ${rx.name} · ${bill.prescribed}`,
+      receiptNumber: bill.suffix === 'second' ? Number.parseInt(labelKey, 16) + 1 : null,
       saleLineId: `${id}_sale_line`,
       prescriptionLineId: `${id}_rx_line`,
       prescribedId: `${id}_presentation`,
@@ -98,9 +98,9 @@ export async function stageSubstitutionBills() {
         [bill.prescriptionLineId, prescriptionId, organizationId, rx.id, bill.prescribedId]
       );
       await db.query(
-        `INSERT INTO pharmacy_sales (id, "branchId", "createdByUserId", "updatedAt")
-         VALUES ($1, $2, $3, now())`,
-        [bill.id, bill.branchId, adminId]
+        `INSERT INTO pharmacy_sales (id, "branchId", "createdByUserId", "receiptNumber", "updatedAt")
+         VALUES ($1, $2, $3, $4, now())`,
+        [bill.id, bill.branchId, adminId, bill.receiptNumber]
       );
       await db.query(
         `INSERT INTO pharmacy_sale_lines

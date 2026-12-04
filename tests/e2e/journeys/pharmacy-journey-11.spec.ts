@@ -1,6 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import { chooseSelectField } from '../fixtures/select-field';
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
 import { readSubstitutionEffects, stageSubstitutionBills } from './pharmacy-journey-11-fixture';
 
@@ -70,7 +69,7 @@ test('a pharmacist records one bill’s substitution and the next bill starts cl
       id: bill.id,
       branchId: bill.branchId,
       status: 'OPEN',
-      receiptNumber: null,
+      receiptNumber: bill.receiptNumber,
       billMinor: bill.quantity * bill.unitPriceMinor,
       tenders: 0,
       paidMinor: 0,
@@ -104,6 +103,13 @@ test('a pharmacist records one bill’s substitution and the next bill starts cl
   const acknowledgement = page.getByRole('checkbox', {
     name: 'Patient communication was acknowledged',
   });
+  const billOption = (prescribedLabel: string) =>
+    page
+      .getByRole('option')
+      .filter({ hasText: ` · ${PHARMACY_E2E.medicines.rx.name} · ${prescribedLabel}` });
+  const secondBillOption = page.getByRole('option').filter({
+    hasText: new RegExp(` · Receipt ${second.receiptNumber} · `),
+  });
   const record = page.getByRole('button', { name: 'Record substitution', exact: true });
   const success = page.getByRole('status').filter({ hasText: 'Substitution evidence recorded.' });
   const explanation = 'Synthetic equivalent capsule, same strength and route.';
@@ -112,11 +118,9 @@ test('a pharmacist records one bill’s substitution and the next bill starts cl
 
   await test.step('show the offer, scope it to the assigned branch, and refuse an unacknowledged write', async () => {
     await openList(linePicker);
-    await expect(page.getByRole('option', { name: second.option, exact: true })).toBeVisible();
-    await expect(page.getByRole('option', { name: otherBranch.option, exact: true })).toHaveCount(
-      0
-    );
-    await page.getByRole('option', { name: first.option, exact: true }).click();
+    await expect(secondBillOption).toBeVisible();
+    await expect(billOption(otherBranch.prescribed)).toHaveCount(0);
+    await billOption(first.prescribed).click();
     await expect(prescribed).toHaveValue(first.prescribed);
     await expect(suppliedLabel).toHaveText('Select supplied presentation');
     await openList(supplied);
@@ -165,7 +169,8 @@ test('a pharmacist records one bill’s substitution and the next bill starts cl
       },
     ]);
 
-    await chooseSelectField(linePicker, { label: second.option });
+    await openList(linePicker);
+    await secondBillOption.click();
     await expect(prescribed).toHaveValue(second.prescribed);
     await expect(success).toHaveCount(0);
     expect(await readSubstitutionEffects(staged)).toEqual(after);
@@ -180,9 +185,6 @@ test('a pharmacist records one bill’s substitution and the next bill starts cl
       acknowledged: await acknowledgement.isChecked(),
       canRecord: await record.isEnabled(),
     };
-    // Develop bug: substitution-console.tsx:91 reuses the form when the sale line changes,
-    // retaining the previous evidence and acknowledgement (substitution-form.tsx:28).
-    test.fail(true, 'Switching bills on Substitution does not reset form state');
     expect(state).toEqual({
       supplied: 'Select supplied presentation',
       basis: '',
