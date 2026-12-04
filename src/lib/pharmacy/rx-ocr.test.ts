@@ -130,10 +130,9 @@ describe('normalizing Rx OCR', () => {
     expect(result.lines[0].dose.value).toBe('b'.repeat(200));
   });
 
-  // Shared sanitizer slices UTF-16 and can leave an unpaired surrogate at the cap.
-  it.fails('does not leave a partial Unicode character at the text cap', () => {
-    const prefix = 'a'.repeat(199);
-    expect(normalize([{ drugName: { value: prefix + '𐐀' } }]).lines[0].drugName.value).toBe(prefix);
+  it('keeps a whole Unicode code point at the text cap and drops the next one', () => {
+    const atCap = 'a'.repeat(199) + '𐐀';
+    expect(normalize([{ drugName: { value: atCap + 'b' } }]).lines[0].drugName.value).toBe(atCap);
   });
 });
 
