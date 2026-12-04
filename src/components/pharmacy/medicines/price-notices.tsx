@@ -1,6 +1,8 @@
 'use client';
 
+import { useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
 import { trpc } from '@/lib/trpc';
@@ -11,6 +13,14 @@ import type { listDrapPriceAlerts } from '@/lib/pharmacy/drap-monitoring';
 import { officialPriceText } from '@/lib/pharmacy/official-price';
 
 type PriceData = Awaited<ReturnType<typeof priceIntelligence>>;
+const PACKS_PER_PAGE = 50;
+const PACK_NAMES: ReadonlyMap<string, string> = new Map([
+  ['UNIT', 'Single item'],
+  ['STRIP', 'Strip'],
+  ['BOX', 'Box'],
+  ['CARTON', 'Carton'],
+]);
+const packName = (level: string) => PACK_NAMES.get(level) ?? level;
 const money = (minor: number | null) =>
   minor === null
     ? 'Not set'
@@ -27,6 +37,7 @@ const cell = (value: unknown) => {
 const POLICY_SOURCE_LABELS: Readonly<Record<string, string>> = {
   drap: 'DRAP notice',
   manual: 'Manual price',
+  supplier: 'Supplier price list',
 };
 
 /** 'drap' → 'DRAP notice'; an unknown source reads generically, never as the stored code. */
@@ -94,6 +105,8 @@ export function PriceNoticesView({
   forbidden?: boolean;
   onRetry: () => void;
 }) {
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
   if (forbidden)
     return (
       <SectionCard title="Price review permission required" titleLevel={2}>
@@ -118,6 +131,18 @@ export function PriceNoticesView({
   const mapping = data.rows.filter((r) => r.status === 'NEEDS_MAPPING');
   const neverApplied = data.rows.filter((r) => isNeverApplied(r.proposalStatus));
   const mapped = data.rows.filter((r) => r.status !== 'NEEDS_MAPPING');
+  const searchTerm = search.trim().toLowerCase();
+  const matchingPacks = searchTerm
+    ? data.packRows.filter((row) =>
+        [row.medicine, ...row.aliases, row.presentation, packName(row.packLevel)].some((value) =>
+          value.toLowerCase().includes(searchTerm)
+        )
+      )
+    : data.packRows;
+  const lastPage = Math.max(1, Math.ceil(matchingPacks.length / PACKS_PER_PAGE));
+  const currentPage = Math.min(page, lastPage);
+  const start = (currentPage - 1) * PACKS_PER_PAGE;
+  const pageRows = matchingPacks.slice(start, start + PACKS_PER_PAGE);
   const exportCsv = () => {
     const url = URL.createObjectURL(
       new Blob([pricesCsv(data)], { type: 'text/csv;charset=utf-8;' })
@@ -147,7 +172,7 @@ export function PriceNoticesView({
                   <span className="font-medium">{r.medicine}</span>
                   <span className="text-text-muted">
                     {' '}
-                    · {r.reference} · {r.presentation} / {r.packLevel}
+                    · {r.reference} · {r.presentation} / {packName(r.packLevel)}
                     {r.status === 'NEEDS_MAPPING' && ' · Needs mapping'}
                   </span>
                 </li>
@@ -156,77 +181,136 @@ export function PriceNoticesView({
           </div>
         </SectionCard>
       )}
-      <SectionCard title="Current organization pack prices" titleLevel={2}>
+      <SectionCard title="Current pack prices" titleLevel={2}>
         <p className="mb-4 text-sm text-text-muted">
-          One row per currently priced pack, including manual policies. Future prices remain
-          scheduled. Variance compares selling policy with confirmed MRP for the same pack.
+          Compare the selling price with the confirmed maximum retail price (MRP) for each pack.
+          Scheduled prices appear here when they take effect.
         </p>
+        {data.packRows.length > 0 && (
+          <label className="mb-4 block max-w-sm space-y-2 text-sm font-medium">
+            <span className="block">Search medicines</span>
+            <Input
+              type="search"
+              className="min-h-11 rounded-control"
+              placeholder="Name, alias, presentation or pack"
+              value={search}
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setPage(1);
+              }}
+            />
+          </label>
+        )}
         {!data.packRows.length ? (
-          <p>No current organization pack policies.</p>
+          <p>No current pack prices.</p>
+        ) : !pageRows.length ? (
+          <p role="status">No medicines match your search.</p>
         ) : (
-          <div
-            tabIndex={0}
-            role="region"
-            aria-label="Current organization pack price variance, PKR"
-            className="max-w-full overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-          >
-            <table className="w-full text-sm">
-              <caption className="sr-only">Current pack variance, PKR</caption>
-              <thead className="border-b border-border-default text-left font-mono text-xs uppercase">
-                <tr>
-                  {[
-                    'Medicine / presentation',
-                    'Pack',
-                    'Policy / effective',
-                    'Confirmed MRP',
-                    'Selling policy',
-                    'Variance',
-                  ].map((h) => (
-                    <th key={h} scope="col" className="p-3">
-                      {h}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {data.packRows.map((r) => (
-                  <tr key={r.id} className="border-b border-border-subtle hover:bg-surface-sunken">
-                    <td className="p-3">
-                      <span className="font-medium">{r.medicine}</span>
-                      <div dir="auto">{r.aliases.join(' / ')}</div>
-                      <div className="text-text-muted">{r.presentation}</div>
-                    </td>
-                    <td className="p-3">
-                      {r.packLevel}
-                      <div className="text-text-muted">
-                        {r.units === null ? 'Conversion unavailable' : `${r.units} UNIT`}
-                      </div>
-                    </td>
-                    <td className="p-3">
-                      {policySourceLabel(r.source)}
-                      <div className="whitespace-nowrap text-text-muted">
-                        {pharmacyCalendarDay(timeZone, r.effectiveDate)}
-                      </div>
-                    </td>
-                    <td className="p-3 text-right tabular-nums">
-                      {money(r.confirmedMrpMinor)}
-                      <div className="text-xs text-text-muted">{money(r.mrpUnitMinor)} / UNIT</div>
-                    </td>
-                    <td className="p-3 text-right tabular-nums">
-                      {money(r.sellingPriceMinor)}
-                      <div className="text-xs text-text-muted">
-                        {money(r.sellingUnitMinor)} / UNIT
-                      </div>
-                    </td>
-                    <td className="p-3 text-right tabular-nums">
-                      {r.amountMinor === null ? 'Unknown' : money(r.amountMinor)}
-                      <div>{r.percent === null ? '—' : `${r.percent.toFixed(2)}%`}</div>
-                    </td>
+          <>
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Current organization pack price variance, PKR"
+              className="max-w-full overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            >
+              <table className="w-full text-sm">
+                <caption className="sr-only">Current pack variance, PKR</caption>
+                <thead className="border-b border-border-default text-left font-mono text-xs uppercase">
+                  <tr>
+                    {[
+                      'Medicine / presentation',
+                      'Pack',
+                      'Source / start date',
+                      'Confirmed MRP',
+                      'Selling price',
+                      'Price difference',
+                    ].map((h, index) => (
+                      <th key={h} scope="col" className={index >= 3 ? 'p-3 text-right' : 'p-3'}>
+                        {h}
+                      </th>
+                    ))}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {pageRows.map((r) => (
+                    <tr
+                      key={r.id}
+                      className="border-b border-border-subtle hover:bg-surface-sunken"
+                    >
+                      <td className="p-3">
+                        <span className="font-medium">{r.medicine}</span>
+                        <div dir="auto">{r.aliases.join(' / ')}</div>
+                        <div className="text-text-muted">{r.presentation}</div>
+                      </td>
+                      <td className="min-w-36 p-3">
+                        {packName(r.packLevel)}
+                        <div className="text-text-muted">
+                          {r.packConversion?.label ??
+                            (r.units === null
+                              ? 'Pack size not set'
+                              : `${r.units} ${r.units === 1 ? 'item' : 'items'}`)}
+                        </div>
+                      </td>
+                      <td className="p-3">
+                        {policySourceLabel(r.source)}
+                        <div className="whitespace-nowrap text-text-muted">
+                          {pharmacyCalendarDay(timeZone, r.effectiveDate)}
+                        </div>
+                      </td>
+                      <td className="p-3 text-right tabular-nums">
+                        {money(r.confirmedMrpMinor)}
+                        {r.units !== null && r.units > 1 && r.mrpUnitMinor !== null && (
+                          <div className="whitespace-nowrap text-xs text-text-muted">
+                            {money(r.mrpUnitMinor)} per {r.packConversion?.item ?? 'item'}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-3 text-right tabular-nums">
+                        {money(r.sellingPriceMinor)}
+                        {r.units !== null && r.units > 1 && r.sellingUnitMinor !== null && (
+                          <div className="whitespace-nowrap text-xs text-text-muted">
+                            {money(r.sellingUnitMinor)} per {r.packConversion?.item ?? 'item'}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-3 text-right tabular-nums">
+                        {r.amountMinor === null ? '—' : money(r.amountMinor)}
+                        <div>{r.percent === null ? '—' : `${r.percent.toFixed(2)}%`}</div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+              <p aria-live="polite" className="text-sm text-text-muted">
+                Showing {start + 1}–{start + pageRows.length} of {matchingPacks.length}{' '}
+                {matchingPacks.length === 1 ? 'pack' : 'packs'}
+              </p>
+              {lastPage > 1 && (
+                <nav aria-label="Pack price pages" className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11"
+                    disabled={currentPage === 1}
+                    onClick={() => setPage(currentPage - 1)}
+                  >
+                    Previous page
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11"
+                    disabled={currentPage === lastPage}
+                    onClick={() => setPage(currentPage + 1)}
+                  >
+                    Next page
+                  </Button>
+                </nav>
+              )}
+            </div>
+          </>
         )}
       </SectionCard>
       <SectionCard title="Earlier DRAP price notices" titleLevel={2}>
@@ -289,8 +373,12 @@ export function PriceNoticesView({
                       </div>
                     </td>
                     <td className="p-3">
-                      {r.packLevel}
-                      <div className="text-text-muted">{r.units} UNIT</div>
+                      {packName(r.packLevel)}
+                      {r.units !== null && (
+                        <div className="text-text-muted">
+                          {r.units} {r.units === 1 ? 'item' : 'items'}
+                        </div>
+                      )}
                     </td>
                     <td className="p-3 tabular-nums">
                       {r.effectiveDate && r.notifiedMrpMinor !== null
@@ -342,7 +430,7 @@ export function PriceNoticesView({
                   {r.reference} — {r.medicine}
                 </span>
                 <p>
-                  {r.presentation} / {r.packLevel}
+                  {r.presentation} / {packName(r.packLevel)}
                 </p>
                 <StatusPill status="blocked" label="Needs mapping" />
               </li>
@@ -422,7 +510,7 @@ export function PriceOverridesView({
                     <td className="p-3">
                       {r.medicine}
                       <div className="text-text-muted">
-                        {r.presentation} / {r.packLevel}
+                        {r.presentation} / {packName(r.packLevel)}
                       </div>
                     </td>
                     <td className="whitespace-nowrap p-3">
@@ -499,7 +587,11 @@ export function DrapPriceAlertsView({
                 <p className="font-medium">{alert.medicine}</p>
                 <p className="tabular-nums">{officialPriceText(alert)}</p>
                 <p className="text-sm text-text-muted">
-                  {[alert.sourceReference, alert.presentation, alert.packLevel]
+                  {[
+                    alert.sourceReference,
+                    alert.presentation,
+                    alert.packLevel && packName(alert.packLevel),
+                  ]
                     .filter(Boolean)
                     .join(' · ')}
                 </p>
