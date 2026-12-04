@@ -1,6 +1,8 @@
 import type { Metadata } from 'next';
+import type { ReactNode } from 'react';
 import { TRPCError } from '@trpc/server';
 
+import { csvCell } from '@/lib/csv';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
@@ -9,7 +11,6 @@ import { StatusPill } from '@/components/ui/status-pill';
 import {
   InvalidLiquidityKpiSourceError,
   LIQUIDITY_KPI_COVERAGE,
-  liquidityKpiCsv,
   projectLiquidityKpi,
   type LiquidityKpi,
   type LiquidityKpiCurrency,
@@ -19,7 +20,7 @@ import { BranchSelect, loadBranchOptions, type BranchOption } from '../branch-pi
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 import { createTRPCContext } from '@/server/trpc';
-import { formatWorkspaceDateTime, workspaceZoneLabel } from '@/lib/timezone';
+import { formatWorkspaceDate, formatWorkspaceDateTime, workspaceZoneLabel } from '@/lib/timezone';
 import { pharmacyCalendarDayRange } from '@/lib/pharmacy/business-day';
 import { ExportCsv } from './export-csv';
 
@@ -36,12 +37,12 @@ type State =
       kind: 'loaded';
       kpi: LiquidityKpi;
       branchId: string;
+      through: string;
       cutoff: Date;
       retrievedAt: Date;
     };
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const DAY_MS = 86_400_000;
 
 function day(value: string): Date | null {
   if (!DATE.test(value)) return null;
@@ -59,12 +60,12 @@ function parseQuery(query: Query): { controls?: Controls; error?: string } {
   const values = [query.branch, query.cutoff];
   if (values.every((value) => value === undefined)) return {};
   if (values.some((value) => typeof value !== 'string')) {
-    return { error: 'Choose one branch and one cutoff date.' };
+    return { error: 'Choose one branch and one end date.' };
   }
   const [branchValue, cutoffValue] = values as [string, string];
   const branchId = branchValue.trim();
   if (!branchId || branchId.length > 128 || !day(cutoffValue)) {
-    return { error: 'Choose a valid branch and a valid cutoff date.' };
+    return { error: 'Choose a valid branch and a valid end date.' };
   }
   return { controls: { branchId, cutoff: cutoffValue } };
 }
@@ -104,9 +105,10 @@ function ControlForm({
           />
         </label>
         <label className="grid gap-2 text-sm">
-          Cutoff, exclusive ({zone})
+          To ({zone})
           <Input
             className="min-h-11"
+            aria-describedby="coverage-end-help"
             name="cutoff"
             type="date"
             defaultValue={controls?.cutoff}
@@ -117,6 +119,9 @@ function ControlForm({
           Read coverage
         </Button>
       </form>
+      <p id="coverage-end-help" className="mt-3 text-sm text-text-muted">
+        Includes the whole day selected in the To field.
+      </p>
       <p id="branch-help" className="mt-3 text-sm text-text-muted">
         The branch selection narrows the request; it does not grant access to that branch.
       </p>
@@ -128,7 +133,7 @@ function Notice({ state }: { state: Exclude<State, { kind: 'loaded' }> }) {
   const content = {
     initial: [
       'Choose a report scope',
-      'Select one branch and a cutoff date in your workspace timezone. No financial source has been read.',
+      'Select one branch and an end date in your workspace timezone. No financial source has been read.',
     ],
     invalid: ['Report controls need attention', state.kind === 'invalid' ? state.message : ''],
     denied: [
@@ -149,14 +154,173 @@ function Notice({ state }: { state: Exclude<State, { kind: 'loaded' }> }) {
   );
 }
 
-function Status({ row }: { row: LiquidityKpiCurrency }) {
-  if (row.unavailableReason === 'NO_RECORDED_LIABILITIES') {
-    return <StatusPill status="unavailable" tone="neutral" label="Unavailable: no liabilities" />;
+function coverageStatus(row: LiquidityKpiCurrency) {
+  switch (row.unavailableReason) {
+    case 'NO_RECORDED_LIABILITIES':
+      return {
+        status: 'unavailable',
+        tone: 'neutral',
+        label: 'Unavailable: no liabilities',
+      } as const;
+    case 'NONPOSITIVE_LIABILITIES':
+      return {
+        status: 'unavailable',
+        tone: 'warning',
+        label: 'Unavailable: liabilities ≤ 0',
+      } as const;
+    default:
+      return { status: 'calculated', tone: 'info', label: 'Calculated' } as const;
   }
-  if (row.unavailableReason === 'NONPOSITIVE_LIABILITIES') {
-    return <StatusPill status="unavailable" tone="warning" label="Unavailable: liabilities ≤ 0" />;
-  }
-  return <StatusPill status="calculated" tone="info" label="Calculated" />;
+}
+
+const BALANCE_COLUMNS = [
+  ['Cash in hand', 'cashMinor'],
+  ['Cash in bank', 'bankMinor'],
+  ['Accounts payable', 'accountsPayableMinor'],
+  ['Goods-received accrual', 'goodsReceivedAccrualMinor'],
+  ['Card refunds payable', 'providerRefundLiabilityMinor'],
+] as const;
+
+// A validated decimal is a spreadsheet number, including when negative. All other
+// values still use the standard formula-safe CSV encoder.
+function csvDecimal(value: string): string {
+  return /^-?\d+\.\d+$/.test(value) ? `"${value}"` : csvCell(value);
+}
+
+function coverageCsv(state: Extract<State, { kind: 'loaded' }>, timeZone?: string | null) {
+  const rows = state.kpi.currencies;
+  // Keep other recorded currencies separate and never label them as rupees.
+  const unit = rows.every((row) => row.currency === 'PKR') ? 'Rs' : 'recorded currency';
+  const header = [
+    'Source',
+    'Branch ID',
+    'Through date',
+    'Workspace timezone',
+    'End boundary (UTC)',
+    'Retrieved (UTC)',
+    'Currency',
+    ...BALANCE_COLUMNS.map(([label]) => `${label} (${unit})`),
+    `Total cash and bank (${unit})`,
+    `Total bills owed (${unit})`,
+    'Coverage ratio (4 decimals)',
+    'Status',
+    'Flags',
+  ].map(csvCell);
+  return [
+    header,
+    ...rows.map((row) => [
+      ...[
+        LIQUIDITY_KPI_COVERAGE,
+        state.branchId,
+        state.through,
+        workspaceZoneLabel(timeZone),
+        state.cutoff.toISOString(),
+        state.retrievedAt.toISOString(),
+        row.currency,
+      ].map(csvCell),
+      ...BALANCE_COLUMNS.map(([, key]) => csvDecimal(minor(row[key]))),
+      csvDecimal(minor(row.numeratorMinor)),
+      csvDecimal(minor(row.denominatorMinor)),
+      csvDecimal(row.ratioDecimal ?? ''),
+      csvCell(coverageStatus(row).label),
+      csvCell(row.flags.map((flag) => FLAG_LABEL[flag]).join(', ')),
+    ]),
+  ]
+    .map((line) => line.join(','))
+    .join('\r\n');
+}
+
+const RESULT_COLUMNS = [
+  ...BALANCE_COLUMNS.map(([label]) => label),
+  'Cash and bank vs bills owed',
+  'Coverage',
+  'Status',
+  'Flags',
+];
+
+function resultValues(row: LiquidityKpiCurrency): ReactNode[] {
+  return [
+    ...BALANCE_COLUMNS.map(([, key]) => minor(row[key])),
+    `${minor(row.numeratorMinor)} / ${minor(row.denominatorMinor)}`,
+    row.ratioDecimal ?? '—',
+    <StatusPill key="status" {...coverageStatus(row)} className="max-sm:whitespace-normal" />,
+    row.flags.length ? (
+      <span key="flags" className="inline-flex flex-wrap justify-end gap-1">
+        {row.flags.map((flag) => (
+          <StatusPill
+            key={flag}
+            status={flag}
+            tone="warning"
+            label={FLAG_LABEL[flag]}
+            className="max-sm:whitespace-normal"
+          />
+        ))}
+      </span>
+    ) : (
+      <span key="flags" className="text-text-muted">
+        None
+      </span>
+    ),
+  ];
+}
+
+function CoverageRows({ rows }: { rows: LiquidityKpiCurrency[] }) {
+  return (
+    <>
+      <div className="mt-4 space-y-3 sm:hidden">
+        {rows.map((row) => {
+          const values = resultValues(row);
+          return (
+            <section key={row.currency} className="rounded-md border border-border-subtle">
+              <h3 className="wrap-anywhere border-b border-border-subtle bg-muted/40 px-3 py-2 font-mono text-sm font-semibold">
+                {row.currency}
+              </h3>
+              <dl className="divide-y divide-border-subtle px-3 text-sm">
+                {RESULT_COLUMNS.map((label, index) => (
+                  <div key={label} className="grid grid-cols-2 items-start gap-3 py-2.5">
+                    <dt className="text-text-muted">{label}</dt>
+                    <dd className="wrap-anywhere min-w-0 text-right font-mono tabular-nums">
+                      {values[index]}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          );
+        })}
+      </div>
+      <div className="mt-4 hidden overflow-x-auto sm:block">
+        <table className="w-full text-sm tabular-nums">
+          <thead className="font-mono text-xs uppercase">
+            <tr>
+              {['Currency', ...RESULT_COLUMNS].map((label) => (
+                <th key={label} scope="col" className="p-3 text-right first:text-left">
+                  {label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => {
+              const values = resultValues(row);
+              return (
+                <tr key={row.currency} className="border-t border-border-subtle hover:bg-muted/40">
+                  <th scope="row" className="p-3 text-left font-medium">
+                    {row.currency}
+                  </th>
+                  {RESULT_COLUMNS.map((label, index) => (
+                    <td key={label} className="p-3 text-right font-mono">
+                      {values[index]}
+                    </td>
+                  ))}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
 }
 
 function Results({
@@ -167,19 +331,15 @@ function Results({
   timeZone?: string | null;
 }) {
   const { kpi } = state;
-  const csv = liquidityKpiCsv(kpi, {
-    branchId: state.branchId,
-    cutoff: state.cutoff.toISOString(),
-    retrievedAt: state.retrievedAt.toISOString(),
-  });
   return (
     <SectionCard
       title={kpi.empty ? 'No posted cash or liability balances' : 'Coverage by recorded currency'}
       titleLevel={2}
-      actions={kpi.empty ? undefined : <ExportCsv csv={csv} />}
+      className="max-sm:[&>div:first-child]:flex-wrap"
+      actions={kpi.empty ? undefined : <ExportCsv csv={coverageCsv(state, timeZone)} />}
     >
       <p className="text-sm text-text-muted">
-        Closing balances posted before {formatWorkspaceDateTime(state.cutoff, timeZone)}. Source:
+        Closing balances through {formatWorkspaceDate(state.through, 'UTC')} (inclusive). Source:
         posted accounts. Retrieved {formatWorkspaceDateTime(state.retrievedAt, timeZone)}.{' '}
         {LIQUIDITY_KPI_COVERAGE}
       </p>
@@ -194,73 +354,7 @@ function Results({
           liability rows were returned; this does not prove zero balances.
         </p>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="mt-4 w-full min-w-max text-sm tabular-nums">
-            <thead className="font-mono text-xs uppercase">
-              <tr>
-                {[
-                  'Currency',
-                  'Cash',
-                  'Bank',
-                  'Accounts payable',
-                  'Goods-received accrual',
-                  'Card refunds payable',
-                  'Cash and bank vs bills owed',
-                  'Coverage',
-                  'Status',
-                  'Flags',
-                ].map((label) => (
-                  <th key={label} scope="col" className="p-3 text-right first:text-left">
-                    {label}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {kpi.currencies.map((row) => (
-                <tr key={row.currency} className="border-t border-border-subtle hover:bg-muted/40">
-                  <th scope="row" className="p-3 text-left font-medium">
-                    {row.currency}
-                  </th>
-                  {[
-                    row.cashMinor,
-                    row.bankMinor,
-                    row.accountsPayableMinor,
-                    row.goodsReceivedAccrualMinor,
-                    row.providerRefundLiabilityMinor,
-                  ].map((value, index) => (
-                    <td key={index} className="p-3 text-right font-mono">
-                      {minor(value)}
-                    </td>
-                  ))}
-                  <td className="p-3 text-right font-mono">
-                    {minor(row.numeratorMinor)} / {minor(row.denominatorMinor)}
-                  </td>
-                  <td className="p-3 text-right font-mono">{row.ratioDecimal ?? '—'}</td>
-                  <td className="p-3 text-right">
-                    <Status row={row} />
-                  </td>
-                  <td className="p-3 text-right">
-                    {row.flags.length === 0 ? (
-                      <span className="text-text-muted">None</span>
-                    ) : (
-                      <span className="inline-flex flex-wrap justify-end gap-1">
-                        {row.flags.map((flag) => (
-                          <StatusPill
-                            key={flag}
-                            status={flag}
-                            tone="warning"
-                            label={FLAG_LABEL[flag]}
-                          />
-                        ))}
-                      </span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <CoverageRows rows={kpi.currencies} />
       )}
     </SectionCard>
   );
@@ -292,18 +386,10 @@ export default async function LiquidityKpiPage({ searchParams }: { searchParams:
           support: actor.support,
         });
         const caller = pharmacyFinanceRouter.createCaller(ctx);
-        // The cutoff is the start of the picked day on the organization's clock. Closing
-        // balances include every posting before it, so a one-day window suffices.
-        const zoneName = timeZone;
-        const cutoff = pharmacyCalendarDayRange(
-          parsed.controls.cutoff,
-          parsed.controls.cutoff,
-          zoneName
-        ).from;
-        const previousDay = new Date(Date.parse(`${parsed.controls.cutoff}T00:00:00.000Z`) - DAY_MS)
-          .toISOString()
-          .slice(0, 10);
-        const from = pharmacyCalendarDayRange(previousDay, previousDay, zoneName).from;
+        // Closing balances include all earlier postings. Read the selected calendar
+        // day on the workspace clock, ending exclusively at the next local midnight.
+        const through = parsed.controls.cutoff;
+        const { from, to: cutoff } = pharmacyCalendarDayRange(through, through, timeZone);
         const report = await caller.financialStatements({
           branchId: parsed.controls.branchId,
           from: from.toISOString(),
@@ -323,6 +409,7 @@ export default async function LiquidityKpiPage({ searchParams }: { searchParams:
           kind: 'loaded',
           kpi: projectLiquidityKpi(report.accounts),
           branchId: report.scope.branchId,
+          through,
           cutoff: report.to,
           retrievedAt: report.freshness.retrievedAt,
         };
