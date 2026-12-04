@@ -197,7 +197,7 @@ export async function startPortalSignIn(
   // The lock is re-checked in the write, so a guess that locks the link while this
   // request is in flight still stops the code from being stored or sent.
   const stored = await db.pharmacyCustomerPortalLink.updateMany({
-    where: { id: link.id, otpFailedAttempts: { lt: PORTAL_OTP_MAX_ATTEMPTS } },
+    where: { id: link.id, revokedAt: null, otpFailedAttempts: { lt: PORTAL_OTP_MAX_ATTEMPTS } },
     data: {
       otpHash: hashPortalOtp(otp),
       otpExpiresAt: new Date(Date.now() + PORTAL_OTP_TTL_MS),
@@ -252,8 +252,8 @@ export async function verifyPortalSignIn(
 ): Promise<PortalVerifyResult> {
   const resolved = await resolvePortalLink(db, organizationId, token);
   if (!resolved || !/^\d{6}$/.test(otp)) return { ok: false };
-  // Parallel guesses queue on the link row, so each one sees the count the guess
-  // before it left and no more than the limit are ever checked.
+  // Lock in branch-then-link order, as deactivation does. Parallel guesses
+  // then queue on the link and see the count the previous guess left.
   const [link] = await db.$queryRaw<
     Array<{
       id: string;
@@ -261,10 +261,17 @@ export async function verifyPortalSignIn(
       otpExpiresAt: Date | null;
       otpFailedAttempts: number;
     }>
-  >`SELECT id, "otpHash", "otpExpiresAt", "otpFailedAttempts"
-      FROM pharmacy_customer_portal_links
-     WHERE id = ${resolved.id} AND "organizationId" = ${organizationId} AND "revokedAt" IS NULL
-       FOR UPDATE`;
+  >`WITH active_branch AS MATERIALIZED (
+       SELECT id FROM pharmacy_branches
+       WHERE id = ${resolved.branchId} AND "organizationId" = ${organizationId} AND active
+       FOR SHARE
+     )
+     SELECT link.id, link."otpHash", link."otpExpiresAt", link."otpFailedAttempts"
+     FROM active_branch
+     JOIN pharmacy_customer_portal_links AS link ON link."branchId" = active_branch.id
+     WHERE link.id = ${resolved.id} AND link."organizationId" = ${organizationId}
+       AND link."revokedAt" IS NULL
+     FOR UPDATE OF link`;
   if (
     !link ||
     !link.otpHash ||

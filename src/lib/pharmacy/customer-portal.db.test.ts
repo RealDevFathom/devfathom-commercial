@@ -108,18 +108,53 @@ suite('customer portal sessions (PostgreSQL, forced RLS)', () => {
     await db.$disconnect();
   });
 
-  it('ends a session when its branch is deactivated', async () => {
-    const lonely = await tenant(orgId, (db) => branch(db, 'closing'));
-    const { sessionToken } = await signIn(lonely.id);
+  it('permanently revokes only the deactivated branch’s links and sessions', async () => {
+    const closing = await tenant(orgId, (db) => branch(db, 'closing'));
+    const { token, sessionToken } = await signIn(closing.id);
+    const other = await signIn(fx.otherBranchId);
     expect(await tenant(orgId, (db) => portal.readPortalSession(db, orgId, sessionToken))).toEqual(
-      expect.objectContaining({ branchId: lonely.id, customerId: fx.customerId })
+      expect.objectContaining({ branchId: closing.id, customerId: fx.customerId })
     );
+    expect(await tenant(orgId, (db) => portal.resolvePortalLink(db, orgId, token))).not.toBeNull();
+
     await tenant(orgId, (db) =>
-      db.pharmacyBranch.update({ where: { id: lonely.id }, data: { active: false } })
+      db.pharmacyBranch.update({ where: { id: closing.id }, data: { active: false } })
     );
-    expect(await tenant(orgId, (db) => portal.readPortalSession(db, orgId, sessionToken))).toBe(
-      null
+    expect(
+      await tenant(orgId, (db) => portal.readPortalSession(db, orgId, sessionToken))
+    ).toBeNull();
+    expect(await tenant(orgId, (db) => portal.resolvePortalLink(db, orgId, token))).toBeNull();
+
+    await tenant(orgId, (db) =>
+      db.pharmacyBranch.update({ where: { id: closing.id }, data: { active: true } })
     );
+    expect(
+      await tenant(orgId, (db) => portal.readPortalSession(db, orgId, sessionToken))
+    ).toBeNull();
+    expect(await tenant(orgId, (db) => portal.resolvePortalLink(db, orgId, token))).toBeNull();
+    const revoked = await tenant(orgId, async (db) => ({
+      link: await db.pharmacyCustomerPortalLink.findUniqueOrThrow({
+        where: { tokenHash: portal.hashPortalSecret(token) },
+        select: { revokedAt: true },
+      }),
+      session: await db.pharmacyCustomerPortalSession.findUniqueOrThrow({
+        where: { tokenHash: portal.hashPortalSecret(sessionToken) },
+        select: { revokedAt: true },
+      }),
+    }));
+    expect(revoked.link.revokedAt).toBeInstanceOf(Date);
+    expect(revoked.session.revokedAt).toEqual(revoked.link.revokedAt);
+    expect(
+      await tenant(orgId, (db) => portal.resolvePortalLink(db, orgId, other.token))
+    ).not.toBeNull();
+    expect(
+      await tenant(orgId, (db) => portal.readPortalSession(db, orgId, other.sessionToken))
+    ).not.toBeNull();
+
+    const fresh = await signIn(closing.id);
+    expect(
+      await tenant(orgId, (db) => portal.readPortalSession(db, orgId, fresh.sessionToken))
+    ).not.toBeNull();
   });
 
   it("shows and cancels only the session branch's requests", async () => {

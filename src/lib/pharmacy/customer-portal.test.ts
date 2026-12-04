@@ -153,7 +153,7 @@ describe('DEV-15 customer PWA sign-in', () => {
     });
     expect(updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'link-1', otpFailedAttempts: { lt: 5 } },
+        where: { id: 'link-1', revokedAt: null, otpFailedAttempts: { lt: 5 } },
       })
     );
     expect(send).not.toHaveBeenCalled();
@@ -208,8 +208,8 @@ describe('DEV-15 customer PWA sign-in', () => {
         },
       },
       pharmacyCustomerPortalSession: { create: vi.fn(async () => ({})) },
-      // The verify path re-reads the link under a row lock: `SELECT ... WHERE id = ${id} ...`.
-      $queryRaw: async (_sql: TemplateStringsArray, id: string) =>
+      // The verify path locks the branch and re-reads the link under a row lock.
+      $queryRaw: async (_sql: TemplateStringsArray, _branch: string, _org: string, id: string) =>
         rows.filter((row) => row.id === id && !row.revokedAt),
     });
     const tokenOf = (path: string) => path.split('/').pop()!;
@@ -296,7 +296,7 @@ describe('DEV-15 customer PWA sign-in', () => {
       ...unknown[],
     ];
     expect(sql.join('?')).toMatch(/FOR UPDATE/);
-    expect(values).toEqual(['link-1', ORG]);
+    expect(values).toEqual(['branch-1', ORG, 'link-1', ORG]);
     if (result.ok) expect(data.tokenHash).toBe(hashPortalSecret(result.sessionToken));
     // The code is consumed so it cannot open a second session.
     expect(updateMany).toHaveBeenCalledWith({
