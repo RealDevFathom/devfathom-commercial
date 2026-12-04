@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useRef, useState } from 'react';
+import { useCallback, useId, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import type { inferRouterInputs } from '@trpc/server';
 
@@ -33,11 +33,25 @@ export type BreakPackFormProps = Pick<
 
 type Stage = 'closed' | 'editing' | 'confirming' | 'pending' | 'success' | 'error' | 'unknown';
 
+const messageFocusClass =
+  'rounded-control outline-none focus-visible:ring-2 focus-visible:ring-ring';
+
+function focusMessage(message: HTMLParagraphElement | null) {
+  message?.focus();
+}
+
 export function BreakPackForm(props: BreakPackFormProps) {
   const router = useRouter();
   const mutation = trpc.pharmacyInventory.breakPack.useMutation({ retry: false });
   const id = useId();
   const submitted = useRef(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const returningToCount = useRef(false);
+  const countField = useCallback((field: HTMLInputElement | null) => {
+    if (!field || !returningToCount.current) return;
+    returningToCount.current = false;
+    field.focus();
+  }, []);
   const [stage, setStage] = useState<Stage>('closed');
   const [count, setCount] = useState('1');
   const [message, setMessage] = useState('');
@@ -85,6 +99,11 @@ export function BreakPackForm(props: BreakPackFormProps) {
       confirmation.input.branchId !== props.branchId ||
       confirmation.input.inventoryLotId !== props.inventoryLotId ||
       confirmation.input.stockLocationId !== props.stockLocationId);
+
+  function close() {
+    setStage('closed');
+    trigger.current?.focus();
+  }
 
   async function confirm() {
     if (submitted.current || !confirmation || unavailable || changed || stage !== 'confirming')
@@ -135,8 +154,23 @@ export function BreakPackForm(props: BreakPackFormProps) {
   }
 
   return (
-    <div className="ml-auto w-72 max-w-full space-y-3 text-left text-sm">
+    <div
+      className="ml-auto w-72 max-w-full space-y-3 text-left text-sm"
+      onKeyDown={(event) => {
+        if (
+          event.key !== 'Escape' ||
+          event.defaultPrevented ||
+          (stage !== 'editing' && stage !== 'confirming') ||
+          unavailable
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }}
+    >
       <Button
+        ref={trigger}
         type="button"
         variant="secondary"
         className="min-h-11"
@@ -146,7 +180,7 @@ export function BreakPackForm(props: BreakPackFormProps) {
         disabled={
           Boolean(unavailable) || ['pending', 'success', 'error', 'unknown'].includes(stage)
         }
-        onClick={() => setStage(stage === 'closed' ? 'editing' : 'closed')}
+        onClick={() => (stage === 'closed' ? setStage('editing') : close())}
       >
         Break pack
       </Button>
@@ -194,6 +228,7 @@ export function BreakPackForm(props: BreakPackFormProps) {
                   Sealed packs to open
                 </label>
                 <Input
+                  ref={countField}
                   id={`${id}-count`}
                   className="min-h-11"
                   inputMode="numeric"
@@ -222,7 +257,11 @@ export function BreakPackForm(props: BreakPackFormProps) {
             ) : null}
             {stage === 'confirming' && confirmation ? (
               <div className="space-y-3">
-                <p className="text-text-strong">
+                <p
+                  ref={focusMessage}
+                  tabIndex={-1}
+                  className={`${messageFocusClass} text-text-strong`}
+                >
                   Open {packCount} sealed packs? Result: {confirmation.sealedPacks - packCount}{' '}
                   sealed + {confirmation.input.requiredLooseUnits} loose. Total stays{' '}
                   {confirmation.onHandUnits} units.
@@ -245,7 +284,10 @@ export function BreakPackForm(props: BreakPackFormProps) {
                     type="button"
                     className="min-h-11"
                     variant="secondary"
-                    onClick={() => setStage('editing')}
+                    onClick={() => {
+                      returningToCount.current = true;
+                      setStage('editing');
+                    }}
                   >
                     Back
                   </Button>
@@ -253,11 +295,22 @@ export function BreakPackForm(props: BreakPackFormProps) {
               </div>
             ) : null}
             {stage === 'pending' ? (
-              <p role="status">Recording pack break. Wait for confirmation.</p>
+              <p ref={focusMessage} tabIndex={-1} role="status" className={messageFocusClass}>
+                Recording pack break. Wait for confirmation.
+              </p>
             ) : null}
-            {stage === 'success' ? <p role="status">{message}</p> : null}
+            {stage === 'success' ? (
+              <p ref={focusMessage} tabIndex={-1} role="status" className={messageFocusClass}>
+                {message}
+              </p>
+            ) : null}
             {stage === 'error' || stage === 'unknown' ? (
-              <p role="alert" className="text-destructive">
+              <p
+                ref={focusMessage}
+                tabIndex={-1}
+                role="alert"
+                className={`${messageFocusClass} text-destructive`}
+              >
                 {message}
               </p>
             ) : null}

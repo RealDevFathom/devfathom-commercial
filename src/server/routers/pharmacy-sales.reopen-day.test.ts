@@ -61,9 +61,16 @@ function fixture(
     rules?: Rule[];
     overrides?: Rule[];
     assigned?: string[];
+    hasLogin?: boolean;
   } = {}
 ) {
-  const { role = 'ADMIN', rules = OWNER, overrides = [], assigned = [BRANCH] } = options;
+  const {
+    role = 'ADMIN',
+    rules = OWNER,
+    overrides = [],
+    assigned = [BRANCH],
+    hasLogin = true,
+  } = options;
   const db = {
     $transaction: vi.fn(async (callback: (tx: unknown) => unknown): Promise<unknown> =>
       callback(db)
@@ -95,10 +102,12 @@ function fixture(
   const caller = app.createCaller({
     db,
     entitlements: { organizationId: 'org-1', enabledModules: ['pharmacy-counter'], modules: [] },
-    session: {
-      expires: 'later',
-      user: { id: 'user-1', role, status: 'ACTIVE', organizationId: 'org-1' },
-    },
+    session: hasLogin
+      ? {
+          expires: 'later',
+          user: { id: 'user-1', role, status: 'ACTIVE', organizationId: 'org-1' },
+        }
+      : null,
     organization: { id: 'org-1', vertical: 'PHARMACY' },
     support: null,
     requestMeta: { ip: null, userAgent: null },
@@ -176,6 +185,32 @@ describe('pharmacySales.reopenDay', () => {
       { businessDate, closeId: 'close-1', reason: 'Closed early by mistake' }
     );
   });
+
+  const signedOutCases = [false, true].flatMap((required) =>
+    [false, true].flatMap((hasPin) =>
+      [false, true].map((enabled) => ({ required, hasPin, enabled }))
+    )
+  );
+  it.each(signedOutCases)(
+    'requires a login before looking at credentials (codes $required, PIN $hasPin, enrollment $enabled)',
+    async ({ required, hasPin, enabled }) => {
+      const { db, caller } = fixture({ hasLogin: false });
+      const organization = vi.fn().mockResolvedValue({ requireApprovalAuthenticator: required });
+      const staffPin = vi.fn().mockResolvedValue(hasPin ? { id: 'terminal-staff-pin' } : null);
+      const authenticator = vi.fn().mockResolvedValue(enabled ? { enabledAt: new Date() } : null);
+      Object.assign(db, {
+        organization: { ...db.organization, findFirst: organization },
+        restaurantOperatorCredential: { findFirst: staffPin },
+        approvalAuthenticator: { findFirst: authenticator },
+      });
+      await expect(caller.reopenDay(request)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      expect(organization).not.toHaveBeenCalled();
+      expect(staffPin).not.toHaveBeenCalled();
+      expect(authenticator).not.toHaveBeenCalled();
+      expect(authenticateDayReopenPin).not.toHaveBeenCalled();
+      expect(reopenPharmacyDayForTrading).not.toHaveBeenCalled();
+    }
+  );
 
   it('refuses a cashier before any PIN check or write', async () => {
     const { caller } = fixture({ role: 'EMPLOYEE', rules: CASHIER });
