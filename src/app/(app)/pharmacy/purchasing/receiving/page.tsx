@@ -2005,6 +2005,9 @@ function readCaptureFields(form: FormData, key: string) {
     'Rejected units',
     0
   );
+  const [scannedMinor, currentMinor, confirmedMinor] = field(form, `confirmedPackMrp:${key}`)
+    .split(',')
+    .map(Number);
   return {
     // #718: blank batch, expiry and MRP pass through as omitted; the server still refuses a
     // medicine lot without them and fills a non-drug lot from the shop retail price.
@@ -2022,6 +2025,10 @@ function readCaptureFields(form: FormData, key: string) {
     printedMrpMinor: field(form, `printedMrp:${key}`)
       ? moneyFieldMinor(form, `printedMrp:${key}`, 'Printed MRP')
       : undefined,
+    confirmedPackMrp:
+      scannedMinor && currentMinor !== undefined && confirmedMinor
+        ? { scannedMinor, currentMinor: currentMinor || null, confirmedMinor }
+        : undefined,
     receivedPacks: integerField(form, `receivedPacks:${key}`, 'Packs received'),
     bonusPacks: optionalIntegerField(form, `bonusPacks:${key}`, 'Free packs', 0),
     rejectedCanonicalUnits,

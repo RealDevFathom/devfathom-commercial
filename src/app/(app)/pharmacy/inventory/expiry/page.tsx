@@ -17,6 +17,7 @@ import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import {
   admittedInventoryBranchIds,
   EXPIRY_BOARD_WINDOWS,
+  expiryQuarantineAllowed,
   pharmacyInventoryRouter,
 } from '@/server/routers/pharmacy-inventory';
 import { createTRPCContext } from '@/server/trpc';
@@ -141,6 +142,9 @@ export default async function PharmacyExpiryBoardPage({
   const board = await pharmacyInventoryRouter
     .createCaller(ctx)
     .expiryBoardLots({ branchId: branch.id, withinDays });
+  // P09: the same either-of check as the quarantine gate (Manage stock or pharmacy safety);
+  // the branch was admitted above. A failed check offers nothing.
+  const canQuarantine = await expiryQuarantineAllowed(ctx).catch(() => false);
   // DEV-627: value at risk arrives null unless the read released it under
   // `reports:financial`; the landed unit cost never leaves the server.
   const rows: ExpiryBoardRow[] = board.rows.map((row) => ({
@@ -312,6 +316,7 @@ export default async function PharmacyExpiryBoardPage({
         printHref={url({ branch: branch.id, within: withinDays, view: 'print' })}
         riskBuckets={board.riskBuckets}
         returnsHref={`/pharmacy/purchasing/returns?branch=${encodeURIComponent(branch.id)}`}
+        canQuarantine={canQuarantine}
         rows={rows}
         suppliers={board.suppliers}
         view={view}

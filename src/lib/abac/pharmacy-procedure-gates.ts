@@ -604,10 +604,11 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.quarantineExpiring': {
-    gate: 'inventoryControl -> pharmacy:inventory (assigned branch / admin exception)',
+    gate: 'expiryQuarantine = anyCapabilityProcedure(pharmacy:inventory OR pharmacy:safety) (assigned branch / admin exception); with pharmacy:inventory an EXPIRY hold, with pharmacy:safety alone a SAFETY hold only safety releases',
     lines: [
       'manage-stock/quarantine-expiring-stock',
       'manage-stock/workspace-administrator-reach-stock',
+      'controlled-medicines/quarantine-expiring-stock-their-branches',
     ],
   },
   'pharmacyInventory.quarantinePart': {
