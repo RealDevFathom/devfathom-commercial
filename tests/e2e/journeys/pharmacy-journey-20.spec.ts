@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { completeWorkspaceSelection } from '../fixtures/restaurant-actor-accessibility';
-import { chooseSelectField, selectFieldNative } from '../fixtures/select-field';
+import { chooseSelectField } from '../fixtures/select-field';
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
 import {
   dailyEvidence,
@@ -77,9 +77,18 @@ function figure(page: Page, label: string, scope: Page | Locator = page) {
     .locator('.stat-figure');
 }
 
-async function readMoney(locator: Locator) {
-  await expect(locator).toHaveText(/^PKR [\d,]+(?:\.\d{2})?$/);
-  return Math.round(Number((await locator.innerText()).replace(/^PKR |,/g, '')) * 100);
+function cardValue(page: Page, label: string) {
+  return page
+    .locator('[data-slot="section-card"]')
+    .filter({ has: page.getByText(label, { exact: true }) })
+    .locator('strong');
+}
+
+async function readMoney(locator: Locator, prefix: 'PKR' | 'Rs' = 'PKR') {
+  await expect(locator).toHaveText(new RegExp(`^${prefix} [\\d,]+(?:\\.\\d{2})?$`));
+  return Math.round(
+    Number((await locator.innerText()).slice(prefix.length + 1).replaceAll(',', '')) * 100
+  );
 }
 
 async function signIn(page: Page, origin: string) {
@@ -98,7 +107,9 @@ async function signIn(page: Page, origin: string) {
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await completeWorkspaceSelection(page, '/login', /^Fathom Pharmacy E2E$/i);
   await expect(page).toHaveURL(/\/dashboard(?:\?|$)/);
-  await expect(page.getByRole('heading', { name: 'Owner command centre', level: 1 })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'Today at Fathom Pharmacy E2E', level: 1 })
+  ).toBeVisible();
 }
 
 async function addItem(page: Page, [key, quantity]: Item) {
@@ -437,43 +448,60 @@ test('owner reconciles today’s branch dashboard and reports after ten mixed sa
         };
       });
 
-    await test.step('Dashboard shows the same monetary figures for today and this branch', async () => {
+    await test.step('Dashboard narrows the branch scope from two branches to one', async () => {
       await page.goto('/dashboard');
-      const branch = page.getByRole('combobox', { name: 'Dashboard branch' });
-      await expect(page.getByRole('heading', { name: 'Today at a glance' })).toBeVisible();
-      await expect(figure(page, 'Branches in scope')).toHaveText('2');
-      await chooseSelectField(branch, { label: overflowBranch.name });
-      await expect(figure(page, "Today's sales")).toHaveText(/^PKR 0(?:\.00)?$/);
-      await expect(figure(page, 'Refunds')).toHaveText(/^PKR 0(?:\.00)?$/);
+      await expect(
+        page.getByRole('heading', { name: 'Today at Fathom Pharmacy E2E' })
+      ).toBeVisible();
+      await expect(page.getByRole('img', { name: /^\d+ of 2 pharmacists on duty$/ })).toBeVisible();
 
-      await chooseSelectField(branch, { label: branchName });
-      await expect(await selectFieldNative(branch)).toHaveValue(branchId);
-      await expect(figure(page, "Today's sales")).toHaveText(/^PKR [1-9][\d,]*(?:\.\d{2})?$/);
+      const branches = page.getByRole('group', { name: 'Dashboard branch' });
+      const overflow = branches.getByRole('button', { name: overflowBranch.name, exact: true });
+      await overflow.click();
+      await expect(overflow).toHaveAttribute('aria-pressed', 'true');
+      await expect(
+        page.getByRole('heading', { name: `Today at ${overflowBranch.name}` })
+      ).toBeVisible();
+      await expect(page.getByRole('img', { name: /^\d+ of 1 pharmacists on duty$/ })).toBeVisible();
+    });
+
+    await test.step('Dashboard shows the same monetary figures for today and this branch', async () => {
+      const dashboardMoney = (label: string) => cardValue(page, label);
+      await expect(dashboardMoney('Sales today')).toHaveText(/^Rs 0(?:\.00)?$/);
+      await expect(dashboardMoney('Refunds today')).toHaveText(/^Rs 0(?:\.00)?$/);
+
+      const branch = page
+        .getByRole('group', { name: 'Dashboard branch' })
+        .getByRole('button', { name: branchName, exact: true });
+      await branch.click();
+      await expect(branch).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByRole('heading', { name: `Today at ${branchName}` })).toBeVisible();
+      const scope = page.getByRole('img', { name: /^\d+ of 1 pharmacists on duty$/ });
+      await expect(scope).toBeVisible();
+      await expect(dashboardMoney('Sales today')).toHaveText(/^Rs [1-9][\d,]*(?:\.\d{2})?$/);
       const dashboard = {
-        branches: Number(await figure(page, 'Branches in scope').innerText()),
-        sales: await readMoney(figure(page, "Today's sales")),
-        margin: await readMoney(figure(page, 'Gross margin')),
-        refunds: await readMoney(figure(page, 'Refunds')),
+        branches: Number((await scope.getAttribute('aria-label'))?.match(/ of (\d+) /)?.[1]),
+        sales: await readMoney(dashboardMoney('Sales today'), 'Rs'),
+        margin: await readMoney(dashboardMoney('Margin today'), 'Rs'),
+        refunds: await readMoney(dashboardMoney('Refunds today'), 'Rs'),
       };
       const expectedDashboard = { branches: 1, ...report };
       await test.info().attach('dashboard-report-parity', {
         body: JSON.stringify({ day: today, branch: branchName, dashboard, expectedDashboard }),
         contentType: 'application/json',
       });
-      // Develop's pharmacy-dashboard-content.tsx:593 counts all available branches
-      // instead of the selection, and :52 rounds monetary widgets to whole rupees.
-      // Mark only those discrepancies so failed checkout, report, or DB checks stay unexpected.
+      expect(dashboard.branches).toBe(expectedDashboard.branches);
+      // Only a whole-rupee rounding discrepancy is expected until PR #2551 lands.
       const keys = ['sales', 'margin', 'refunds'] as const;
-      const knownDashboardDefect =
-        (dashboard.branches === 2 || keys.some((key) => dashboard[key] !== report[key])) &&
-        [1, 2].includes(dashboard.branches) &&
+      const knownMoneyRounding =
+        keys.some((key) => dashboard[key] !== report[key]) &&
         keys.every(
           (key) =>
             dashboard[key] === report[key] || dashboard[key] === Math.round(report[key] / 100) * 100
         );
       test.fail(
-        knownDashboardDefect,
-        'Develop dashboard shows the unfiltered branch count and rounds money.'
+        knownMoneyRounding,
+        'The owner dashboard rounds monetary tiles to whole rupees (#2551).'
       );
       expect(dashboard).toEqual(expectedDashboard);
     });
