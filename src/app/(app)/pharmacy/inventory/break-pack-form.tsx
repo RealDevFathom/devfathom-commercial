@@ -33,8 +33,11 @@ export type BreakPackFormProps = Pick<
 
 type Stage = 'closed' | 'editing' | 'confirming' | 'pending' | 'success' | 'error' | 'unknown';
 
-function focusReview(summary: HTMLParagraphElement | null) {
-  summary?.focus();
+const messageFocusClass =
+  'rounded-control outline-none focus-visible:ring-2 focus-visible:ring-ring';
+
+function focusMessage(message: HTMLParagraphElement | null) {
+  message?.focus();
 }
 
 export function BreakPackForm(props: BreakPackFormProps) {
@@ -255,9 +258,9 @@ export function BreakPackForm(props: BreakPackFormProps) {
             {stage === 'confirming' && confirmation ? (
               <div className="space-y-3">
                 <p
-                  ref={focusReview}
+                  ref={focusMessage}
                   tabIndex={-1}
-                  className="rounded-control text-text-strong outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className={`${messageFocusClass} text-text-strong`}
                 >
                   Open {packCount} sealed packs? Result: {confirmation.sealedPacks - packCount}{' '}
                   sealed + {confirmation.input.requiredLooseUnits} loose. Total stays{' '}
@@ -292,11 +295,22 @@ export function BreakPackForm(props: BreakPackFormProps) {
               </div>
             ) : null}
             {stage === 'pending' ? (
-              <p role="status">Recording pack break. Wait for confirmation.</p>
+              <p ref={focusMessage} tabIndex={-1} role="status" className={messageFocusClass}>
+                Recording pack break. Wait for confirmation.
+              </p>
             ) : null}
-            {stage === 'success' ? <p role="status">{message}</p> : null}
+            {stage === 'success' ? (
+              <p ref={focusMessage} tabIndex={-1} role="status" className={messageFocusClass}>
+                {message}
+              </p>
+            ) : null}
             {stage === 'error' || stage === 'unknown' ? (
-              <p role="alert" className="text-destructive">
+              <p
+                ref={focusMessage}
+                tabIndex={-1}
+                role="alert"
+                className={`${messageFocusClass} text-destructive`}
+              >
                 {message}
               </p>
             ) : null}

@@ -1,11 +1,13 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { BreakPackForm, type BreakPackFormProps } from './break-pack-form';
 
+const { mutateAsync } = vi.hoisted(() => ({ mutateAsync: vi.fn() }));
+
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock('@/lib/trpc', () => ({
-  trpc: { pharmacyInventory: { breakPack: { useMutation: () => ({ mutateAsync: vi.fn() }) } } },
+  trpc: { pharmacyInventory: { breakPack: { useMutation: () => ({ mutateAsync }) } } },
 }));
 
 const position: BreakPackFormProps = {
@@ -71,5 +73,49 @@ describe('BreakPackForm keyboard disclosure', () => {
     fireEvent.keyDown(confirm, { key: 'Escape' });
     expect(confirm).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
+  });
+
+  it('moves focus from Confirm to pending and then to the result message', async () => {
+    for (const outcome of ['success', 'error', 'unknown']) {
+      const request = Promise.withResolvers<unknown>();
+      mutateAsync.mockReturnValueOnce(request.promise);
+      const { unmount } = render(<BreakPackForm {...position} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Break pack' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Review break' }));
+      expect(screen.getByText(/Open 1 sealed packs/)).toHaveFocus();
+      const confirm = screen.getByRole('button', { name: 'Confirm break pack' });
+      confirm.focus();
+      fireEvent.click(confirm);
+
+      const pending = screen.getByRole('status');
+      expect(pending).toHaveTextContent('Recording pack break');
+      expect(pending).toHaveFocus();
+      expect(confirm).not.toBeInTheDocument();
+
+      await act(async () => {
+        if (outcome === 'success') {
+          request.resolve({
+            packsToBreak: 1,
+            sealedPackDelta: -1,
+            looseUnitDelta: 10,
+            movement: { id: 'test-movement' },
+          });
+        } else if (outcome === 'error') {
+          request.reject({ data: { code: 'BAD_REQUEST' } });
+        } else {
+          request.reject(new Error('Test network failure'));
+        }
+      });
+      const result = screen.getByRole(outcome === 'success' ? 'status' : 'alert');
+      expect(result).toHaveTextContent(
+        outcome === 'success'
+          ? 'Pack break recorded'
+          : outcome === 'error'
+            ? 'Pack break rejected'
+            : 'Outcome unknown'
+      );
+      expect(result).toHaveFocus();
+      unmount();
+    }
   });
 });
