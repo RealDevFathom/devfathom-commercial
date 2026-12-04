@@ -6,6 +6,7 @@ import {
   readReorderFacts,
   ReorderConfirmationError,
   REORDER_DEFAULT_LEAD_TIME_DAYS,
+  REORDER_MAX_DRAFT_LINES,
   type ReorderFact,
 } from './reorder-drafts';
 
@@ -282,16 +283,27 @@ describe('readReorderFacts (DEV-678)', () => {
     expect(sql.sql).not.toMatch(/\b(INSERT|UPDATE|DELETE)\b/i);
   });
 
-  it('refuses an unbounded read', async () => {
-    const queryRaw = vi.fn().mockResolvedValue(new Array(5_001).fill({}));
-    const facts = readReorderFacts(
+  it('bounds the read and keeps the first 5,000 shortages in stock-cover order', async () => {
+    const rows = Array.from({ length: REORDER_MAX_DRAFT_LINES + 1 }, (_, i) =>
+      fact({
+        medicineId: `med_${i}`,
+        medicineName: `Medicine ${REORDER_MAX_DRAFT_LINES - i}`,
+        soldUnits: 0,
+        reorderLevelUnits: REORDER_MAX_DRAFT_LINES + 1,
+        onHandUnits: i,
+      })
+    );
+    const queryRaw = vi.fn().mockResolvedValue(rows);
+    const facts = await readReorderFacts(
       { $queryRaw: queryRaw } as unknown as ScopedDb,
       { organizationId: 'org_a', branchId: 'branch_a' },
       policy
     );
-    await expect(facts).rejects.toThrow(RangeError);
-    await expect(facts).rejects.toThrow(
-      'Too many medicines to suggest at once. Filter by supplier or category and try again.'
+    expect(queryRaw.mock.calls[0]![0].values.at(-1)).toBe(REORDER_MAX_DRAFT_LINES + 1);
+    const plan = planReorderDrafts(facts, policy);
+    expect(plan.truncated).toBe(true);
+    expect(plan.drafts[0]?.lines.map(({ medicineId }) => medicineId)).toEqual(
+      rows.slice(0, REORDER_MAX_DRAFT_LINES).map(({ medicineId }) => medicineId)
     );
   });
 });

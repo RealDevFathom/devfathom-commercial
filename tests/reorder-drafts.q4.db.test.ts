@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 
-import { planReorderDrafts, readReorderFacts } from '@/lib/pharmacy/reorder-drafts';
+import {
+  planReorderDrafts,
+  readReorderFacts,
+  REORDER_MAX_DRAFT_LINES,
+} from '@/lib/pharmacy/reorder-drafts';
 import { assertRlsEnforcingRole } from '@/lib/testing/rls-role-guard';
 
 const url = process.env.M8_TEST_RUNTIME_DATABASE_URL ?? process.env.TEST_DATABASE_URL;
@@ -247,6 +251,49 @@ it.skipIf(!url)(
           expect(lines[0]!.explanation.toLowerCase()).toContain(reason);
         }
       }
+      const { branchId } = branches.find(({ code }) => code === 'low')!;
+      // The existing Sample Q4 has 3/10 stock cover. These medicines have zero
+      // cover and names that sort after it, so an alphabetical cap would pick
+      // the wrong medicine.
+      const zeroCover = Array.from({ length: REORDER_MAX_DRAFT_LINES }, (_, i) => {
+        const productName = `Z shortage ${String(i).padStart(4, '0')}`;
+        return { id: `${organizationId}_${i}`, organizationId, productName };
+      });
+      await db.medicine.createMany({
+        data: zeroCover.map((medicine) => ({ ...medicine, productFamily: 'PHARMACEUTICAL' })),
+      });
+      await db.pharmacySafetyStock.createMany({
+        data: zeroCover.map(({ id }) => ({
+          organizationId,
+          branchId,
+          medicineId: id,
+          safetyStockUnits: 10,
+          approvedByUserId: 'buyer',
+          approvedAt: now,
+        })),
+      });
+      const scope = { organizationId, branchId };
+      const capped = planReorderDrafts(await readReorderFacts(db, scope, policy, now), policy);
+      expect(capped).toMatchObject({ truncated: true, drafts: [] });
+      expect(capped.unassigned.map(({ medicineId }) => medicineId)).toEqual(
+        zeroCover.map(({ id }) => id)
+      );
+
+      // Once a higher-priority shortage is covered, the medicine at the
+      // previous cutoff becomes visible, and a full page needs no cap notice.
+      await db.pharmacySafetyStock.updateMany({
+        where: { organizationId, branchId, medicineId: zeroCover[0]!.id },
+        data: { safetyStockUnits: 0 },
+      });
+      const remaining = planReorderDrafts(await readReorderFacts(db, scope, policy, now), policy);
+      expect(remaining.truncated).toBeFalsy();
+      expect(
+        remaining.drafts.flatMap(({ lines }) => lines.map(({ medicineId }) => medicineId))
+      ).toEqual([medicine.id]);
+      expect(remaining.unassigned.map(({ medicineId }) => medicineId)).toEqual(
+        zeroCover.slice(1).map(({ id }) => id)
+      );
     });
-  }
+  },
+  30_000
 );

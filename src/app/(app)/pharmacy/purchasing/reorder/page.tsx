@@ -13,7 +13,6 @@ import type { PurchasingWorkspace } from '@/lib/pharmacy/purchasing-console';
 import {
   confirmedReorderLines,
   ReorderConfirmationError,
-  ReorderPlanLimitError,
   REORDER_DEFAULT_COVER_DAYS,
   REORDER_DEFAULT_WINDOW_DAYS,
   REORDER_MAX_PACKS,
@@ -155,17 +154,11 @@ export default async function PharmacyReorderPage({
   let plan: ReorderPlan;
   try {
     plan = await caller.reorderDrafts({ branchId, windowDays, coverDays });
-  } catch (error) {
-    const cause = error instanceof Error ? error.cause : undefined;
-    const limit = error instanceof ReorderPlanLimitError ? error : cause;
+  } catch {
     return (
       <Frame assignedOnly={assignedOnly} branch={scope} notice={notice}>
         <LoadFailure
-          detail={
-            limit instanceof ReorderPlanLimitError
-              ? limit.message
-              : 'Reorder suggestions for this branch could not be read. Nothing was ordered.'
-          }
+          detail="Reorder suggestions for this branch could not be read. Nothing was ordered."
           retryHref={`${ROUTE}?${new URLSearchParams(keep)}`}
         />
       </Frame>
@@ -307,6 +300,15 @@ export default async function PharmacyReorderPage({
           sub="Review distributor terms"
         />
       </div>
+
+      {plan.truncated ? (
+        <SectionCard compact role="status">
+          <p className="text-sm text-text-body">
+            Too many medicines need reordering to show at once. The first 5,000 are listed. Order
+            these, then open this page again for the rest.
+          </p>
+        </SectionCard>
+      ) : null}
 
       {plan.drafts.length === 0 && plan.unassigned.length === 0 ? (
         <SectionCard title="Nothing to reorder" titleLevel={2}>
