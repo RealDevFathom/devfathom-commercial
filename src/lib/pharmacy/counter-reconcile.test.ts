@@ -301,10 +301,16 @@ describe('reconcile display and CSV', () => {
     );
   });
 
-  // Float division in reconcileSalesCsv rounds this exact amount up by one paisa.
-  it.fails('exports an adjacent safe integer without changing its paisa', () => {
+  it('exports an adjacent safe integer without changing its paisa', () => {
     expect(reconcileSalesCsv([{ ...csvSale, amountMinor: Number.MAX_SAFE_INTEGER - 1 }])).toContain(
       ',90071992547409.90,'
     );
   });
+
+  it.each([Number.MAX_SAFE_INTEGER + 1, Number.MIN_SAFE_INTEGER - 1, 1.5, NaN, Infinity])(
+    'refuses to export %s paisa',
+    (amountMinor) => {
+      expect(() => reconcileSalesCsv([{ ...csvSale, amountMinor }])).toThrow(/safe integer/i);
+    }
+  );
 });
