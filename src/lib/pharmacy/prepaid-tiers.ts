@@ -135,7 +135,10 @@ export async function movePrepaid(
       prior.refundId !== (input.refundId ?? null)
     )
       throw new PrepaidError('Payment reference already used for different details.');
-    return { ...prior, replayed: true };
+    // The account row (and its spend PIN hash) was loaded only to compare the customer.
+    const entry: Omit<typeof prior, 'account'> & { account?: unknown } = { ...prior };
+    delete entry.account;
+    return { ...(entry as Omit<typeof prior, 'account'>), replayed: true };
   }
   const customer = await db.pharmacyCustomer.findFirst({
     where: { id: input.customerId, organizationId: scope.organizationId, active: true },
