@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 
 import { Prisma } from '@/generated/prisma/client';
+import { StockLedgerError } from '@/lib/restaurant/inventory-ledger';
 import { can, subjectFromSession } from '@/lib/abac';
 import { router, capabilityProcedure, type TRPCContext } from '../trpc';
 import { annotateAudit } from '../audit';
@@ -304,19 +305,19 @@ export const restaurantPurchasingRouter = router({
     .input(z.object({ purchaseOrderId: ID }).strict())
     .query(({ ctx, input }) =>
       run(async () => {
-        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, { allowInactiveBranches: true });
+        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, {
+          allowInactiveBranches: true,
+        });
         return serializePurchaseOrder(await getPurchaseOrder(ctx.db, input.purchaseOrderId));
       })
     ),
 
-  getReceipt: readProcedure
-    .input(z.object({ receiptId: ID }).strict())
-    .query(({ ctx, input }) =>
-      run(async () => {
-        await requireReceiptAccess(ctx, input.receiptId);
-        return serializeReceipt(await getPurchaseReceipt(ctx.db, input.receiptId));
-      })
-    ),
+  getReceipt: readProcedure.input(z.object({ receiptId: ID }).strict()).query(({ ctx, input }) =>
+    run(async () => {
+      await requireReceiptAccess(ctx, input.receiptId);
+      return serializeReceipt(await getPurchaseReceipt(ctx.db, input.receiptId));
+    })
+  ),
 
   // ── Purchase orders — creation & line editing (DRAFT) ────────────────────────────
   createPurchaseOrder: writeProcedure
@@ -440,7 +441,9 @@ export const restaurantPurchasingRouter = router({
     .input(z.object({ purchaseOrderId: ID }).strict())
     .mutation(({ ctx, input }) =>
       run(async () => {
-        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, { allowInactiveBranches: true });
+        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, {
+          allowInactiveBranches: true,
+        });
         annotateAudit(ctx, {
           targetType: 'RestaurantPurchaseOrder',
           targetId: input.purchaseOrderId,
@@ -453,7 +456,9 @@ export const restaurantPurchasingRouter = router({
     .input(z.object({ purchaseOrderId: ID }).strict())
     .mutation(({ ctx, input }) =>
       run(async () => {
-        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, { allowInactiveBranches: true });
+        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, {
+          allowInactiveBranches: true,
+        });
         annotateAudit(ctx, {
           targetType: 'RestaurantPurchaseOrder',
           targetId: input.purchaseOrderId,
@@ -487,6 +492,7 @@ export const restaurantPurchasingRouter = router({
           locationId: input.locationId,
           reference: input.reference,
           receivedAt: input.receivedAt,
+          deduplicateByPayload: true,
           actor: {
             staffProfileId: actor.staffProfileId,
             idempotencyKey: input.idempotencyKey,
@@ -537,6 +543,7 @@ export const restaurantPurchasingRouter = router({
           locationId: input.locationId,
           reference: input.reference,
           occurredAt: input.occurredAt,
+          deduplicateByPayload: true,
           actor: {
             staffProfileId: actor.staffProfileId,
             idempotencyKey: input.idempotencyKey,
@@ -563,7 +570,13 @@ async function run<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (err) {
+    if (err instanceof StockLedgerError) {
+      throw new TRPCError({ code: 'BAD_REQUEST', message: err.message });
+    }
     if (err instanceof PurchasingError) {
+      if (err.reason === 'IDEMPOTENCY_CONFLICT') {
+        throw new TRPCError({ code: 'CONFLICT', message: err.message });
+      }
       throw new TRPCError({
         code: err.reason === 'NOT_FOUND' ? 'NOT_FOUND' : 'BAD_REQUEST',
         message: err.message,

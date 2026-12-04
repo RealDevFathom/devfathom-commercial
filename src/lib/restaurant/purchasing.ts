@@ -1,8 +1,14 @@
 import 'server-only';
 
+import { createHash } from 'node:crypto';
+
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
+  StockDecimal,
+  roundStock,
+  loadPostingFactors,
+  replayStockMovements,
   postStockMovements,
   runStockTransaction,
   type StockMovementInput,
@@ -26,7 +32,7 @@ import {
  *     never stored on the line.
  *
  *   - Receiving and returns are idempotent. A receive/return retry carrying the
- *     same org-scoped `RestaurantInventoryIdempotencyKey` applies EXACTLY once:
+ *     same operation, client key and normalized payload applies EXACTLY once:
  *     the first call records the key and creates the receipt/movement rows; a
  *     replay short-circuits before any write and returns the original result.
  *     Because a receipt creates several rows (receipt + lines + batches +
@@ -53,6 +59,7 @@ import {
 
 export type PurchasingErrorReason =
   | 'NOT_FOUND'
+  | 'IDEMPOTENCY_CONFLICT'
   | 'INVALID_STATE'
   | 'EMPTY_ORDER'
   | 'EMPTY_RECEIPT'
@@ -462,6 +469,8 @@ export type ReceivePurchaseOrderInput = {
     deviceId?: string | null;
     idempotencyKey?: string | null;
   };
+  /** Public commands without a client key replay by normalized content. */
+  deduplicateByPayload?: boolean;
   lines: readonly ReceiveLineInput[];
   now?: Date;
 };
@@ -510,33 +519,46 @@ export async function receivePurchaseOrder(
     }
   }
   const at = input.now ?? input.receivedAt ?? new Date();
-  const key = input.actor?.idempotencyKey ?? null;
+  const commandType = 'purchasing.receive';
+  const clientKey = input.actor?.idempotencyKey;
+  const key =
+    clientKey || input.deduplicateByPayload
+      ? purchasingKey(commandType, clientKey, [
+          input.purchaseOrderId,
+          input.locationId ?? null,
+          input.reference ?? null,
+          input.receivedAt ?? null,
+          input.lines.map((line) => [
+            line.purchaseOrderLineId,
+            new Prisma.Decimal(line.receivedQuantity).toString(),
+            line.unitId ?? null,
+            line.unitCost == null ? null : new Prisma.Decimal(line.unitCost).toString(),
+            line.batch
+              ? [
+                  line.batch.code,
+                  line.batch.expiryDate === undefined ? 'unspecified' : line.batch.expiryDate,
+                ]
+              : null,
+            (line.discrepancies ?? []).map((d) => [
+              d.kind,
+              new Prisma.Decimal(d.expectedQuantity).toString(),
+              new Prisma.Decimal(d.receivedQuantity).toString(),
+              d.note ?? null,
+            ]),
+          ]),
+        ])
+      : null;
 
   return runStockTransaction(db, async (tx) => {
     if (key) {
-      const existing = await tx.restaurantInventoryIdempotencyKey.findFirst({
-        where: { key },
-        select: { resultRef: true },
-      });
-      if (existing) {
-        if (!existing.resultRef) {
-          throw new PurchasingError('The idempotent result reference is missing.', 'INVALID');
-        }
-        return buildReceiveResult(tx, existing.resultRef, true);
-      }
-      await tx.restaurantInventoryIdempotencyKey.create({
-        data: {
-          key,
-          commandType: 'purchasing.receive',
-          deviceId: input.actor?.deviceId ?? null,
-        },
-      });
+      const previous = await claimPurchasingKey(tx, key, commandType, input.actor);
+      if (previous) return buildReceiveResult(tx, previous, true);
     }
 
     // Lock the PO row and re-read its status under the lock BEFORE any receipt
     // or stock write, so a concurrent cancel/close/receive serializes behind
     // (or ahead of) this receipt instead of acting on a stale status.
-    const locked = await requirePurchaseOrder(tx, input.purchaseOrderId);
+    const locked = await requirePurchaseOrder(tx, input.purchaseOrderId, true);
     if (!RECEIVABLE_STATUSES.has(locked.status)) {
       throw new PurchasingError(
         `A purchase order in ${locked.status} cannot receive goods.`,
@@ -580,6 +602,18 @@ export async function receivePurchaseOrder(
       }
     }
 
+    // Factors are exact six-place values. Pricing two non-canonical units
+    // uses their common canonical unit and rounds only the resulting price.
+    const pricingUnits = input.lines.flatMap((line) => {
+      const ordered = poLineById.get(line.purchaseOrderLineId)!;
+      if (!line.unitId || line.unitId === ordered.unitId) return [];
+      return [ordered.unitId, line.unitId].map((unitId) => ({
+        stockItemId: ordered.stockItemId,
+        unitId,
+      }));
+    });
+    const factorFor = pricingUnits.length ? await loadPostingFactors(tx, pricingUnits) : null;
+
     const receipt = await tx.restaurantPurchaseReceipt.create({
       data: {
         purchaseOrderId: order.id,
@@ -601,8 +635,16 @@ export async function receivePurchaseOrder(
       const poLine = poLineById.get(line.purchaseOrderLineId)!;
       const stockItemId = poLine.stockItemId;
       const unitId = line.unitId ?? poLine.unitId;
-      const unitCost =
-        line.unitCost != null ? decimal(line.unitCost, 'Unit cost') : poLine.unitCost;
+      const inheritedCost =
+        unitId === poLine.unitId
+          ? poLine.unitCost
+          : new StockDecimal(poLine.unitCost)
+              .times(factorFor!(stockItemId, unitId))
+              .div(factorFor!(stockItemId, poLine.unitId));
+      // The ledger converts the unrounded receiving price. Both columns round
+      // once in their own unit, including when neither unit is canonical.
+      const expectedCost = unitId === poLine.unitId ? poLine.unitCost : roundStock(inheritedCost);
+      const unitCost = decimal(line.unitCost ?? expectedCost, 'Unit cost');
       const receivedQuantity = decimal(line.receivedQuantity, 'Received quantity');
 
       let batchId: string | null = null;
@@ -629,15 +671,13 @@ export async function receivePurchaseOrder(
         reason: 'PURCHASE_RECEIPT',
         quantity: receivedQuantity,
         unitId,
-        unitCost,
+        unitCost: line.unitCost == null ? inheritedCost : unitCost,
         occurredAt: at,
         batchId,
         receiptId: receipt.id,
       });
 
-      // Auto price-variance discrepancy (§AC) — only comparable when the receipt
-      // line is priced in the same unit as the order line.
-      if (unitId === poLine.unitId && !unitCost.equals(poLine.unitCost)) {
+      if (!unitCost.equals(expectedCost)) {
         const id = await recordDiscrepancy(tx, {
           purchaseReceiptId: receipt.id,
           purchaseReceiptLineId: receiptLine.id,
@@ -645,7 +685,7 @@ export async function receivePurchaseOrder(
           kind: 'OTHER',
           expectedQuantity: receivedQuantity,
           receivedQuantity,
-          note: `Price variance: expected ${poLine.unitCost.toString()}, received ${unitCost.toString()} per unit.`,
+          note: `Price variance: expected ${expectedCost.toString()}, received ${unitCost.toString()} per unit.`,
         });
         discrepancyIds.push(id);
       }
@@ -727,6 +767,7 @@ export type CreateSupplierReturnInput = {
     deviceId?: string | null;
     idempotencyKey?: string | null;
   };
+  deduplicateByPayload?: boolean;
   lines: readonly SupplierReturnLineInput[];
   now?: Date;
 };
@@ -738,8 +779,8 @@ export type CreateSupplierReturnResult = {
 
 /**
  * Return goods to a supplier — posts one negative `SUPPLIER_RETURN` movement per
- * line through the L1 primitive (carrying `unitCost`, D07). There is no return
- * header table, so idempotency is delegated straight to the primitive's key.
+ * line through the L1 primitive (carrying `unitCost`, D07). The command claim
+ * stores the movement IDs because a supplier return has no header row.
  */
 export async function createSupplierReturn(
   db: ScopedDb,
@@ -763,15 +804,45 @@ export async function createSupplierReturn(
     };
   });
 
-  const result = await postStockMovements(db, {
-    actor: {
-      staffProfileId: input.actor?.staffProfileId ?? null,
-      deviceId: input.actor?.deviceId ?? null,
-      idempotencyKey: input.actor?.idempotencyKey ?? null,
-    },
-    movements,
-    commandType: 'purchasing.supplierReturn',
-    now: at,
+  const commandType = 'purchasing.supplierReturn';
+  const clientKey = input.actor?.idempotencyKey;
+  const key =
+    clientKey || input.deduplicateByPayload
+      ? purchasingKey(commandType, clientKey, [
+          input.locationId,
+          input.reference ?? null,
+          input.occurredAt ?? null,
+          movements.map((line) => [
+            line.stockItemId,
+            line.quantity.toString(),
+            line.unitId,
+            line.unitCost?.toString() ?? null,
+            line.batchId,
+          ]),
+        ])
+      : null;
+
+  const result = await runStockTransaction(db, async (tx) => {
+    if (key) {
+      const previous = await claimPurchasingKey(tx, key, commandType, input.actor);
+      if (previous) return replayStockMovements(tx, previous);
+    }
+    const posted = await postStockMovements(tx, {
+      actor: {
+        staffProfileId: input.actor?.staffProfileId ?? null,
+        deviceId: input.actor?.deviceId ?? null,
+      },
+      movements,
+      commandType,
+      now: at,
+    });
+    if (key) {
+      await tx.restaurantInventoryIdempotencyKey.updateMany({
+        where: { key },
+        data: { resultRef: posted.movements.map((row) => row.id).join(',') },
+      });
+    }
+    return posted;
   });
 
   return {
@@ -997,17 +1068,75 @@ export async function getPurchaseReceipt(db: ScopedDb, id: string) {
 
 // ── Internals ────────────────────────────────────────────────────────────────────
 
+function purchasingKey(
+  commandType: string,
+  clientKey: string | null | undefined,
+  payload: unknown[]
+): string {
+  const digest = createHash('sha256')
+    .update(JSON.stringify([commandType, clientKey ?? null, payload]))
+    .digest('hex');
+  return `purchasing:v2:${digest}`;
+}
+
+/** The unique tenant key makes simultaneous retries wait for the winner's
+ * commit. The following SELECT sees its completed result at READ COMMITTED. */
+async function claimPurchasingKey(
+  tx: ScopedDb,
+  key: string,
+  commandType: string,
+  actor: ReceivePurchaseOrderInput['actor']
+): Promise<string | null> {
+  if (actor?.idempotencyKey) {
+    const legacy = await tx.restaurantInventoryIdempotencyKey.findFirst({
+      where: { key: actor.idempotencyKey, commandType },
+      select: { id: true },
+    });
+    if (legacy) {
+      throw new PurchasingError(
+        'This key predates payload verification. Check the original posting before retrying.',
+        'IDEMPOTENCY_CONFLICT'
+      );
+    }
+  }
+  const claimed = await tx.restaurantInventoryIdempotencyKey.createMany({
+    data: { key, commandType, deviceId: actor?.deviceId ?? null },
+    skipDuplicates: true,
+  });
+  if (claimed.count === 1) return null;
+  const existing = await tx.restaurantInventoryIdempotencyKey.findFirst({
+    where: { key, commandType },
+    select: { resultRef: true },
+  });
+  if (!existing?.resultRef)
+    throw new PurchasingError('The idempotent result reference is missing.', 'INVALID');
+  return existing.resultRef;
+}
+
 /**
  * Lock the purchase-order row (`FOR UPDATE`) and read its CURRENT status under
  * the lock. Must run inside the command's transaction: the lock is held until
  * that transaction ends, so every PO command serializes on one current status.
  * RLS still applies, so another organization's PO reads as NOT_FOUND.
  */
-async function requirePurchaseOrder(tx: ScopedDb, id: string) {
-  const rows = await tx.$queryRaw<Array<{ id: string; status: string }>>`
+async function requirePurchaseOrder(tx: ScopedDb, id: string, receiving = false) {
+  const rows = receiving
+    ? await tx.$queryRaw<Array<{ id: string; status: string }>>`
+        SELECT po.id, po.status::text AS status FROM restaurant_purchase_orders po
+        JOIN restaurant_suppliers s ON s.id = po."supplierId"
+        JOIN restaurant_branches b ON b.id = po."branchId"
+        WHERE po.id = ${id} AND s."isActive" AND b.active
+        FOR UPDATE OF po FOR SHARE OF s, b`
+    : await tx.$queryRaw<Array<{ id: string; status: string }>>`
     SELECT id, status::text AS status FROM restaurant_purchase_orders WHERE id = ${id} FOR UPDATE`;
   const order = rows[0];
-  if (!order) throw new PurchasingError('The purchase order does not exist.', 'NOT_FOUND');
+  if (!order)
+    throw new PurchasingError(
+      receiving
+        ? 'An existing purchase order with an active supplier and branch is required.'
+        : 'The purchase order does not exist.',
+      'NOT_FOUND'
+    );
   return { id: order.id, status: order.status as PurchaseOrderStatus };
 }
 
@@ -1051,30 +1180,24 @@ async function upsertBatch(
   receiptId: string,
   batch: { code: string; expiryDate?: Date | null }
 ): Promise<string> {
-  const existing = await tx.restaurantStockBatch.findUnique({
+  // INSERT ... ON CONFLICT DO NOTHING waits for a concurrent creation. The
+  // winning receipt owns the original expiry, even when that expiry is null.
+  await tx.restaurantStockBatch.createMany({
+    data: { stockItemId, receiptId, code: batch.code, expiryDate: batch.expiryDate ?? null },
+    skipDuplicates: true,
+  });
+  const lot = await tx.restaurantStockBatch.findUniqueOrThrow({
     where: { stockItemId_code: { stockItemId, code: batch.code } },
-    select: { id: true },
+    select: { id: true, expiryDate: true },
   });
-  if (existing) {
-    if (batch.expiryDate !== undefined) {
-      await tx.restaurantStockBatch.update({
-        where: { id: existing.id },
-        data: { expiryDate: batch.expiryDate ?? null },
-        select: { id: true },
-      });
-    }
-    return existing.id;
+  if (
+    batch.expiryDate !== undefined &&
+    (batch.expiryDate?.toISOString().slice(0, 10) ?? null) !==
+      (lot.expiryDate?.toISOString().slice(0, 10) ?? null)
+  ) {
+    throw new PurchasingError('The supplied expiry differs from the existing batch.', 'INVALID');
   }
-  const created = await tx.restaurantStockBatch.create({
-    data: {
-      stockItemId,
-      receiptId,
-      code: batch.code,
-      expiryDate: batch.expiryDate ?? null,
-    },
-    select: { id: true },
-  });
-  return created.id;
+  return lot.id;
 }
 
 async function recordDiscrepancy(
@@ -1219,7 +1342,7 @@ async function orderedCanonicalByOrderLine(
  * Convert a batch of `{quantity, unitId}` to each stock item's canonical unit
  * (identity, or one directed `RestaurantUnitConversion` factor), keyed by the
  * caller's `key`. Mirrors the conversion the L1 ledger primitive applies at post
- * time; used here only for READ-side derived quantities (received vs ordered).
+ * time; used here for read-side totals of received and ordered quantities.
  */
 async function convertToCanonical(
   db: ScopedDb,
@@ -1271,11 +1394,12 @@ async function convertToCanonical(
 
   for (const item of items) {
     const canonicalUnitId = canonicalUnitByItem.get(item.stockItemId)!;
-    const factor =
-      item.unitId === canonicalUnitId
-        ? new Prisma.Decimal(1)
-        : factors.get(`${item.unitId}->${canonicalUnitId}`)!;
-    result.set(item.key, item.quantity.times(factor));
+    if (item.unitId === canonicalUnitId) {
+      result.set(item.key, item.quantity);
+    } else {
+      const factor = factors.get(`${item.unitId}->${canonicalUnitId}`)!;
+      result.set(item.key, roundStock(new StockDecimal(item.quantity).times(factor)));
+    }
   }
   return result;
 }
