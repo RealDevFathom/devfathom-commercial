@@ -402,7 +402,6 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           )
         ).toEqual([expect.objectContaining({ id: f.assigned.evidenceId, image: null })]);
       }));
-
     it('workspace returns only the signed-in business’s branches, gateways, cameras and zones', () =>
       inDatabase(async (f) => {
         const before = await f.both();
@@ -448,19 +447,19 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           expect(await f.read()).toEqual(before);
         }));
     }
-
     for (const key of scoped) {
       it(`${key}: configured mode refuses a branch-limited principal outside its assignment`, () =>
         inDatabase(async (f) => {
           const before = await f.read();
           expect(
-            await outcome(f.run(f.restricted, (c) => tests[key](c, f.unassigned, gateway.mode)))
+            await outcome(
+              f.run<unknown>(f.restricted, (c) => tests[key](c, f.unassigned, gateway.mode))
+            )
           ).toMatchObject({ code: 'FORBIDDEN' });
           expect(await f.read()).toEqual(before);
           expect(gateway.transport.diagnose).not.toHaveBeenCalled();
         }));
     }
-
     it('an unassigned, branch-limited viewer cannot revoke grants owned by someone else', () =>
       inDatabase(async (f) => {
         const before = await f.read();
@@ -490,7 +489,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
               : { code: 'FORBIDDEN', message: SUPPORT_SESSION_REFUSED_MESSAGE };
           expect(
             await outcome(
-              f.run(f.owner, (c) => tests[key](c, f.unassigned, gateway.mode), f.support)
+              f.run<unknown>(f.owner, (c) => tests[key](c, f.unassigned, gateway.mode), f.support)
             )
           ).toEqual(expected);
           expect(await f.read()).toEqual(before);
@@ -503,7 +502,9 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         inDatabase(async (f) => {
           gateway.mode = modeFor(key);
           const before = await f.both();
-          const refusal = await outcome(f.run(f.owner, (c) => tests[key](c, f.missing), f.support));
+          const refusal = await outcome(
+            f.run<unknown>(f.owner, (c) => tests[key](c, f.missing), f.support)
+          );
           expect([
             notFound,
             branchUnavailable,
@@ -560,7 +561,6 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           expect(await f.read()).toEqual(once);
         }));
     }
-
     it('authorized grant and setter calls reach their domain writes', () =>
       inDatabase(async (f) => {
         const { branchId, cameraId } = f.unassigned;
