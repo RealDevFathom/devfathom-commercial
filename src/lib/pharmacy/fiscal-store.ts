@@ -52,6 +52,8 @@ export async function enqueueFiscalDocument(
   }
 ): Promise<{ enabled: false } | { enabled: true; documentId: string }> {
   assertFiscalLinkage(input);
+  // Persist blank links as absent, just as validation treats them. Keep IDs exact.
+  const originalDocumentId = input.originalDocumentId?.trim() ? input.originalDocumentId : null;
   const configs = await db.$queryRaw<FiscalConfigRow[]>(Prisma.sql`
     SELECT "integratorMode", "maxAttempts", "baseRetrySeconds"
     FROM "pharmacy_fiscal_configurations"
@@ -72,7 +74,7 @@ export async function enqueueFiscalDocument(
          "nextAttemptAt","retentionUntil","createdByActorId","createdAt","updatedAt")
       VALUES
         (${id},${input.organizationId},${input.branchId},${input.saleId ?? null},
-         CAST(${input.kind} AS "PharmacyFiscalDocumentKind"),${input.originalDocumentId ?? null},
+         CAST(${input.kind} AS "PharmacyFiscalDocumentKind"),${originalDocumentId},
          ${input.localReference},CAST(${config.integratorMode} AS "PharmacyFiscalIntegratorMode"),
          'QUEUED',${JSON.stringify(input.payload)}::jsonb,${input.payloadHash},${config.maxAttempts},
          ${now},${fiscalRetentionUntil(now)},${input.actorId},${now},${now})

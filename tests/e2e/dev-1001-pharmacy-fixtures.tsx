@@ -173,6 +173,7 @@ export const pharmacyScreens: Record<string, ReactNode> = {
     <>
       <PageHeader eyebrow="PHARMACY MARKETING" heading="Vouchers" />
       <VoucherPanel
+        approvalKind="CODE"
         branchId={branches[0].id}
         vouchers={[]}
         unavailable={false}

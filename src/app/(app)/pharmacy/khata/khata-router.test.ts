@@ -82,6 +82,18 @@ describe('DEV-730 Khata router', () => {
     expect(mocks.ledger).toHaveBeenCalledWith(expect.anything(), trusted);
   });
 
+  it('P34: returns branch totals from one aggregate on the same bound transaction', async () => {
+    mocks.queryRaw
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ owedMinor: BigInt(1_007_777), owingCount: 501, overdueCount: 1 }]);
+    const result = await caller().ledger({ branchId: 'branch-a' });
+    expect(result.totals).toEqual({ owedMinor: 1_007_777, owingCount: 501, overdueCount: 1 });
+    expect(mocks.queryRaw).toHaveBeenCalledTimes(2);
+    const totals = mocks.queryRaw.mock.calls[1]![0] as { sql: string; values: unknown[] };
+    expect(totals.sql).toContain('"pharmacy_family_accounts"');
+    expect(totals.values).toEqual(expect.arrayContaining(['org-a', 'branch-a']));
+  });
+
   it('denies a non-owner before any Khata read or write', async () => {
     mocks.can.mockResolvedValue(false);
     await expect(caller({ role: 'MEMBER' }).ledger({ branchId: 'branch-a' })).rejects.toMatchObject(
