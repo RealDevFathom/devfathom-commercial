@@ -68,7 +68,8 @@ it('shows the inline export error and lets a successful retry clear it', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(createObjectURL).toHaveBeenCalledOnce();
     expect(download).toHaveBeenCalledOnce();
-    expect(download.mock.instances[0]?.download).toBe(
+    expect(download.mock.instances[0]).toHaveProperty(
+      'download',
       'offline-sales-to-reconcile-receipts-42-42.csv'
     );
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:synthetic-export');
