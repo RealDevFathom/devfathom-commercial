@@ -158,7 +158,7 @@ function blockSupplierWrites(db: ScopedDb) {
 async function request<T>(
   db: ScopedDb,
   actor: Actor,
-  run: (caller: Caller) => Promise<T>,
+  run: (caller: Caller) => T,
   narrowDb: (db: ScopedDb) => ScopedDb = (value) => value
 ) {
   await db.$executeRaw`SAVEPOINT d31_request`;
@@ -322,19 +322,19 @@ type Fixture = Awaited<ReturnType<typeof fixture>>;
 type Mutation = (caller: Caller, f: Fixture, absent?: boolean) => Promise<unknown>;
 
 const staff = {
-  createRelationship: (c, f, absent) =>
+  createRelationship: (c, f, absent = false) =>
     c.createRelationship({
       branchId: absent ? missing : f.branch,
       supplierId: absent ? missing : f.supplier,
     }),
-  issue: (c, f, absent) =>
+  issue: (c, f, absent = false) =>
     c.issue({
       branchId: absent ? missing : f.branch,
       relationshipId: absent ? missing : f.relationship,
       purchaseOrderId: absent ? missing : f.order,
     }),
-  revoke: (c, f, absent) => c.revoke({ linkId: absent ? missing : f.link }),
-  recordManual: (c, f, absent) =>
+  revoke: (c, f, absent = false) => c.revoke({ linkId: absent ? missing : f.link }),
+  recordManual: (c, f, absent = false) =>
     c.recordManual({
       branchId: absent ? missing : f.branch,
       actionLinkId: absent ? missing : f.link,
@@ -344,7 +344,7 @@ const staff = {
       idempotencyKey: 'd31-manual',
       payload: {},
     }),
-  approveProposal: (c, f, absent) =>
+  approveProposal: (c, f, absent = false) =>
     c.approveProposal({
       branchId: absent ? missing : f.branch,
       submissionId: absent ? missing : f.proposal,
