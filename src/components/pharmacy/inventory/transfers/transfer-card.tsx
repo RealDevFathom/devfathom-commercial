@@ -1,3 +1,4 @@
+import { OWN_APPROVAL_INPUT, type OwnApprovalKind } from '@/lib/approval-secret-input';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { StatusPill } from '@/components/ui/status-pill';
@@ -36,6 +37,7 @@ export function TransferCard({
   witnesses,
   action,
   soloApprover = false,
+  approvalKind,
 }: {
   transfer: TransferBoardRow;
   branchId: string;
@@ -44,7 +46,10 @@ export function TransferCard({
   action: TransferStepAction;
   /** The signed-in owner works alone, so they approve their own allocation with a PIN. */
   soloApprover?: boolean;
+  approvalKind: OwnApprovalKind;
 }) {
+  const approval = OWN_APPROVAL_INPUT[approvalKind];
+  const secret = approvalKind === 'CODE' ? approval.secret : 'PIN';
   const reference = transferReference(transfer.id);
   const outbound = transfer.direction === 'OUTBOUND';
   const ownAllocation = transfer.allocatedById === currentUserId;
@@ -162,20 +167,20 @@ export function TransferCard({
                 <input name="branchId" type="hidden" value={branchId} />
                 <input name="transferId" type="hidden" value={transfer.id} />
                 <label className="text-sm">
-                  Your PIN
+                  Your {secret}
                   <Input
                     autoComplete="off"
                     className="mt-1 w-32"
                     inputMode="numeric"
-                    maxLength={8}
+                    maxLength={approval.maxLength}
                     name="soloPin"
-                    pattern="[0-9]{4,8}"
+                    pattern={approval.pattern}
                     required
                     type="password"
                   />
                 </label>
                 <Button size="sm" type="submit">
-                  Approve {reference} with PIN
+                  Approve {reference} with {secret}
                 </Button>
               </TransferActionForm>
             ) : (
@@ -213,6 +218,7 @@ export function TransferCard({
 
       {!outbound && RECEIVABLE_STATUSES.has(transfer.status) ? (
         <TransferReceiveForm
+          approvalKind={approvalKind}
           action={action}
           branchId={branchId}
           transfer={transfer}

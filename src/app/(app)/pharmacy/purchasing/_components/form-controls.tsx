@@ -91,6 +91,8 @@ export function TextField(props: {
   placeholder?: string;
   required?: boolean;
   min?: number;
+  maxLength?: number;
+  pattern?: string;
   step?: string;
   inputMode?: 'numeric' | 'decimal' | 'text';
   autoComplete?: string;

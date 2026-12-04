@@ -1,5 +1,7 @@
 'use client';
 
+import { useOwnApprovalInput } from '@/components/pharmacy/own-approval-copy';
+import { acceptsApprovalInput } from '@/lib/approval-secret-input';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
 import { useRef, useState } from 'react';
@@ -766,13 +768,17 @@ function PharmacistSignOffDialog({
   const approve = trpc.pharmacyOrdering.approveSubscriptionCycle.useMutation();
   const [prescriptionLineId, setPrescriptionLineId] = useState('');
   const [staffProfileId, setStaffProfileId] = useState('');
+  const approval = useOwnApprovalInput();
+  const secret = approval.secret === 'staff PIN' ? 'PIN' : approval.secret;
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const forbidden = prescriptionsQuery.error?.data?.code === 'FORBIDDEN';
   const lines = prescriptionsQuery.data ?? [];
   const approvers = approversQuery.data ?? [];
   const ready =
-    Boolean(prescriptionLineId && staffProfileId) && /^\d{4,8}$/.test(pin) && !approve.isPending;
+    Boolean(prescriptionLineId && staffProfileId) &&
+    acceptsApprovalInput(pin, approval.pattern) &&
+    !approve.isPending;
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -805,9 +811,9 @@ function PharmacistSignOffDialog({
           <DialogTitle>Pharmacist sign-off for this cycle</DialogTitle>
           <DialogDescription>
             {subscription.customer.displayName}, due {day(cycle.dueAt)}. The cycle stays held until
-            a valid prescription covers it and a pharmacist signs with their PIN. There is no
-            emergency exception. A sole owner-pharmacist can sign with their own PIN; it is recorded
-            as self-approved.
+            a valid prescription covers it and a pharmacist signs with their {secret}. There is no
+            emergency exception. A sole owner-pharmacist can sign with their own {secret}; it is
+            recorded as self-approved.
           </DialogDescription>
 
           {forbidden ? (
@@ -885,13 +891,15 @@ function PharmacistSignOffDialog({
                 No pharmacist has an active staff PIN. Ask your administrator to set one up.
               </p>
             ) : null}
-            <Label htmlFor="refill-pharmacist-pin">Pharmacist PIN</Label>
+            <Label htmlFor="refill-pharmacist-pin">Pharmacist {secret}</Label>
             <Input
               id="refill-pharmacist-pin"
               type="password"
               inputMode="numeric"
               autoComplete="off"
-              maxLength={8}
+              maxLength={approval.maxLength}
+              pattern={approval.pattern}
+              title={approval.description}
               className="h-11"
               value={pin}
               disabled={forbidden || !staffProfileId}
