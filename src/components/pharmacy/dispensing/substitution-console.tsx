@@ -2,28 +2,40 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
+import type { inferRouterOutputs } from '@trpc/server';
+import type { AppRouter } from '@/server/routers/_app';
 import { trpc } from '@/lib/trpc';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { AccessDeniedState, Field, WorkspaceState, fieldClass, isAccessDenied } from './field';
 import { SubstitutionForm, type SubstitutionValue } from './substitution-form';
 
+type WorkspaceLine =
+  inferRouterOutputs<AppRouter>['pharmacyDispensing']['substitutionWorkspace']['lines'][number];
+
+function lineReference(item: WorkspaceLine) {
+  const target = item.billReference
+    ? `${item.billReference} · Line ${item.saleLineNumber}`
+    : `Bill unavailable · Prescription line ${item.line.lineNumber}`;
+  return `${target} · ${item.line.medicine.productName}`;
+}
+
 export function SubstitutionConsole() {
   const workspace = trpc.pharmacyDispensing.substitutionWorkspace.useQuery();
   const mutation = trpc.pharmacyDispensing.recordSubstitution.useMutation();
+  const referenceId = useId();
   const [itemId, setItemId] = useState('');
-  const [notice, setNotice] = useState('');
   const item = workspace.data?.lines.find((entry) => entry.id === itemId);
-  async function submit(value: SubstitutionValue) {
-    if (!item) return;
-    await mutation.mutateAsync({
-      prescriptionLineId: item.prescriptionLineId,
+  function submit(value: SubstitutionValue) {
+    if (!item?.saleId || mutation.isPending) return;
+    mutation.mutate({
+      saleId: item.saleId,
       saleLineId: item.saleLineId,
+      prescriptionLineId: item.prescriptionLineId,
       prescribedPresentationId: item.line.presentationId,
       ...value,
     });
-    setNotice('Substitution evidence recorded.');
   }
   return (
     <div className="space-y-6">
@@ -56,9 +68,11 @@ export function SubstitutionConsole() {
               <StudioSelect
                 className={fieldClass}
                 value={itemId}
+                disabled={mutation.isPending}
                 onChange={(e) => {
+                  if (mutation.isPending) return;
+                  mutation.reset();
                   setItemId(e.target.value);
-                  setNotice('');
                 }}
               >
                 <option value="">
@@ -71,11 +85,16 @@ export function SubstitutionConsole() {
                     {entry.line.prescription.patient
                       ? `${entry.line.prescription.patient.displayName} · `
                       : ''}
-                    {entry.line.medicine.productName} · {entry.line.presentation.presentation}
+                    {lineReference(entry)} · {entry.line.presentation.presentation}
                   </option>
                 ))}
               </StudioSelect>
             </Field>
+            {item ? (
+              <p id={referenceId} className="mt-2 break-all font-mono text-sm text-text-strong">
+                {lineReference(item)}
+              </p>
+            ) : null}
             {workspace.data.canViewPatients ? null : (
               <p className="mt-2 text-sm text-text-muted">
                 Patient names are hidden. Viewing patient records needs the prescriptions
@@ -87,8 +106,11 @@ export function SubstitutionConsole() {
             <WorkspaceState title="Review only">
               Recording substitution evidence needs the pharmacist dispensing permission.
             </WorkspaceState>
-          ) : item ? (
+          ) : item?.saleId ? (
             <SubstitutionForm
+              key={JSON.stringify([item.id, item.saleId, item.saleLineId, item.prescriptionLineId])}
+              reviewItemId={item.id}
+              labelledBy={referenceId}
               prescribed={{
                 id: item.line.presentation.id,
                 label: item.line.presentation.presentation,
@@ -100,6 +122,10 @@ export function SubstitutionConsole() {
               pending={mutation.isPending}
               onSubmit={submit}
             />
+          ) : item ? (
+            <WorkspaceState title="Bill unavailable">
+              Choose a line with a linked bill to record evidence.
+            </WorkspaceState>
           ) : (
             <WorkspaceState title="Choose a prescription line">
               The supplied presentation and evidence fields will appear here. No substitution can be
@@ -111,9 +137,9 @@ export function SubstitutionConsole() {
               {mutation.error.message}
             </p>
           ) : null}
-          {notice ? (
+          {mutation.isSuccess ? (
             <p role="status" className="mt-3 text-sm text-success">
-              {notice}
+              Substitution evidence recorded.
             </p>
           ) : null}
         </SectionCard>

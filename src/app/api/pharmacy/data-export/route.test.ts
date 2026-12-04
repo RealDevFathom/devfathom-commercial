@@ -13,6 +13,8 @@ const m = vi.hoisted(() => ({
   staged: [] as unknown[],
   committed: [] as unknown[],
   verifyPin: vi.fn(),
+  approvalRequired: false,
+  approvalMode: vi.fn(),
   getUploadStream: vi.fn(),
   putUploadFile: vi.fn(),
   session: {
@@ -57,10 +59,16 @@ vi.mock('@/server/trpc', () => ({
     organization: { id: 'org-a' },
     entitlements: { organizationId: 'org-a', enabledModules: ['pharmacy-core'] },
     requestMeta: { ip: '127.0.0.1', userAgent: 'vitest' },
-    db: { user: { findFirst: m.userFindFirst } },
+    db: {
+      user: { findFirst: m.userFindFirst },
+      organization: {
+        findFirst: m.approvalMode,
+      },
+    },
   }),
 }));
 
+import { ApprovalAuthenticatorSetupRequiredError } from '@/lib/auth/session-state';
 import { clearRateLimit } from '@/lib/rate-limit';
 import { OWNER_DATA_EXPORT_DOWNLOAD_LIMIT } from '@/lib/pharmacy/owner-data-export';
 import { NO_PIN_SET_MESSAGE } from '@/lib/pharmacy/own-pin-policy';
@@ -132,6 +140,10 @@ const finished = (finishedAt: Date) => ({
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  m.approvalRequired = false;
+  m.approvalMode.mockReset().mockImplementation(async () => ({
+    requireApprovalAuthenticator: m.approvalRequired,
+  }));
   m.staged.length = 0;
   m.committed.length = 0;
   await clearRateLimit('owner-data-export-download:org-a:u-owner');
@@ -200,6 +212,7 @@ describe('owner data export route', () => {
       organizationId: 'org-a',
       userId: 'u-owner',
       pin: PIN,
+      reportSetupRequired: true,
     });
     expect(m.jobCreate).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -342,6 +355,72 @@ describe('owner data export PIN, rate limit and list audit (DEV-783)', () => {
       expect.anything()
     );
   });
+
+  it('names the authenticator code in refusal copy when approval codes are enabled', async () => {
+    m.approvalRequired = true;
+    m.verifyPin.mockResolvedValue('REJECTED');
+    const response = await POST(post({ from: null, to: null, pin: '000000' }));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({
+      code: 'PIN_REJECTED',
+      error: 'That authenticator code is not correct.',
+    });
+  });
+
+  it('still audits a refused export when the display-only approval mode read fails', async () => {
+    m.approvalMode.mockRejectedValue(new Error('Unavailable'));
+    m.verifyPin.mockResolvedValue('REJECTED');
+    const response = await POST(post({ from: null, to: null, pin: '000000' }));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({
+      error: 'That approval credential is not correct.',
+    });
+    expect(m.audit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ action: 'pharmacy.dataExport.request', outcome: 'FAILURE' }),
+      expect.anything()
+    );
+  });
+
+  it.each(['request', 'download'])(
+    'refuses an unenrolled owner on export %s and audits it',
+    async (kind) => {
+      m.approvalRequired = true;
+      m.verifyPin.mockResolvedValue('SETUP_REQUIRED');
+      const response = await POST(kind === 'download' ? download() : post());
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({
+        code: 'APPROVAL_AUTHENTICATOR_SETUP_REQUIRED',
+        error: 'Set up your approval code first',
+      });
+      expect(m.jobCreate).not.toHaveBeenCalled();
+      expect(m.getUploadStream).not.toHaveBeenCalled();
+      expect(m.audit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: `pharmacy.dataExport.${kind}`,
+          outcome: 'FAILURE',
+          metadata: expect.objectContaining({ pinCheck: 'SETUP_REQUIRED' }),
+        }),
+        expect.anything()
+      );
+    }
+  );
+
+  it.each(['request', 'download'])(
+    'converts a session-gate refusal for export %s into actionable JSON before any access',
+    async (kind) => {
+      m.actor.mockRejectedValueOnce(new ApprovalAuthenticatorSetupRequiredError());
+      const response = await POST(kind === 'download' ? download() : post());
+      expect(response.status).toBe(403);
+      expect(response.headers.get('cache-control')).toBe('private, no-store');
+      expect(await response.json()).toEqual({
+        error: 'Set up your approval code first',
+        code: 'APPROVAL_AUTHENTICATOR_SETUP_REQUIRED',
+      });
+      expect(m.verifyPin).not.toHaveBeenCalled();
+      expect(m.jobCreate).not.toHaveBeenCalled();
+      expect(m.getUploadStream).not.toHaveBeenCalled();
+    }
+  );
 
   it('answers a missing PIN with the shared message that links to Your PIN (DEV-931)', async () => {
     m.verifyPin.mockResolvedValue('NO_PIN');
