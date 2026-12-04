@@ -497,9 +497,7 @@ describeDb('counter stock holds on a migrated database under forced RLS', () => 
       });
     }, 120_000);
 
-    // Known bug: the inventory transaction supplies branchId but does not bind the
-    // database branch, so restock RLS hides the reservation from the safety calculation.
-    it.fails('releases the affected quota after the quarantine', () => {
+    it('releases the affected quota after the quarantine', () => {
       expect(quotaReleasedAt).toBeInstanceOf(Date);
     });
   });

@@ -76,6 +76,10 @@ export async function offlinePreparationPlan(
   scope: { organizationId: string; branchId: string },
   input: { deviceId: string; now: Date }
 ): Promise<OfflinePreparationLot[]> {
+  // Restock reservations are visible only within the branch bound to this transaction.
+  await db.$queryRaw(
+    Prisma.sql`SELECT set_config('app.current_branch_id', ${scope.branchId}, true)`
+  );
   const rows = await db.$queryRaw<Row[]>(Prisma.sql`
     SELECT balance."inventoryLotId", balance."stockLocationId", location.name AS "locationName",
            medicine.id AS "medicineId", medicine."productName" AS "medicineName",

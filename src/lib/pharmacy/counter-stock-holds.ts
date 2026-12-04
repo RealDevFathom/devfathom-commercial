@@ -217,6 +217,10 @@ export async function releaseCounterQuotasAffectedBy(
   const holds = await counterHoldsOn(db, scope, bucket);
   if (!holds.length) return [];
   const held = holds.reduce((total, hold) => total + hold.heldUnits, 0);
+  // Restock reservations are visible only within the branch bound to this transaction.
+  await db.$queryRaw(
+    Prisma.sql`SELECT set_config('app.current_branch_id', ${scope.branchId}, true)`
+  );
   const rows = await db.$queryRaw<Array<{ freeUnits: number | bigint }>>(Prisma.sql`
     SELECT (balance."onHandUnits" - COALESCE((
       SELECT SUM(claim."reservedUnits") FROM "pharmacy_supplier_claims" claim
@@ -240,10 +244,5 @@ export async function releaseCounterQuotasAffectedBy(
        AND balance."disposition" = 'AVAILABLE'`);
   const free = Number(rows[0]?.freeUnits ?? 0);
   if (free >= held) return [];
-  return releaseCounterQuotasForSafety(
-    db,
-    scope,
-    { branchId: scope.branchId, ...bucket },
-    cause
-  );
+  return releaseCounterQuotasForSafety(db, scope, { branchId: scope.branchId, ...bucket }, cause);
 }

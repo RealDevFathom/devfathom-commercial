@@ -238,11 +238,14 @@ describe('safety releases', () => {
     'preserves holds when %s free units still cover the 5 held',
     async (freeUnits) => {
       const { db, query, updateMany, audit } = doubles();
-      query.mockResolvedValueOnce([hold]).mockResolvedValueOnce([{ freeUnits }]);
+      query
+        .mockResolvedValueOnce([hold])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ freeUnits }]);
       await expect(
         releaseCounterQuotasAffectedBy(db, scope, bucket, 'QUARANTINE')
       ).resolves.toEqual([]);
-      expect(query).toHaveBeenCalledTimes(2);
+      expect(query).toHaveBeenCalledTimes(3);
       expect(updateMany).not.toHaveBeenCalled();
       expect(audit).not.toHaveBeenCalled();
     }
@@ -256,14 +259,18 @@ describe('safety releases', () => {
     'releases a hold when the remaining available balance is insufficient ($rows)',
     async ({ rows }) => {
       const { db, query, updateMany, audit } = doubles();
-      query.mockResolvedValueOnce([hold]).mockResolvedValueOnce(rows).mockResolvedValueOnce([open]);
+      query
+        .mockResolvedValueOnce([hold])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce(rows)
+        .mockResolvedValueOnce([open]);
       vi.useFakeTimers();
       vi.setSystemTime(now);
       try {
         await expect(
           releaseCounterQuotasAffectedBy(db, scope, bucket, 'QUARANTINE')
         ).resolves.toEqual([result]);
-        expect(query).toHaveBeenCalledTimes(3);
+        expect(query).toHaveBeenCalledTimes(4);
         expect(updateMany).toHaveBeenCalledWith(
           expect.objectContaining({ data: { releasedAt: now } })
         );
