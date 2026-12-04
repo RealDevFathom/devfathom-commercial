@@ -62,8 +62,7 @@ describe('canonical JSON', () => {
     expect(() => canonicalJson({ items: [value] })).toThrow('non-finite number');
   });
 
-  // Known bug in canonicalJson: Array.map skips holes and join emits invalid JSON.
-  it.fails('serializes a sparse array as valid JSON while retaining its length', () => {
+  it('serializes a sparse array as valid JSON while retaining its length', () => {
     const readings = [1];
     readings.length = 2;
     expect(canonicalJson(readings)).toBe('[1,null]');
