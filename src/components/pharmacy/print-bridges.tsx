@@ -9,6 +9,8 @@ import { StatusPill } from '@/components/ui/status-pill';
 import { trpc } from '@/lib/trpc';
 
 const fieldClass = 'mt-1 min-h-11 bg-surface-raised';
+const detailsClass =
+  'min-h-11 cursor-pointer content-center rounded-control font-medium text-text-strong hover:underline focus-visible:outline-2 focus-visible:outline-ring';
 
 type Notice = { tone: 'status' | 'alert'; text: string };
 
@@ -115,9 +117,8 @@ export function PharmacyPrintBridges({
   return (
     <div className="space-y-6">
       <p className="max-w-prose text-sm text-text-muted">
-        A print bridge is a small program on a computer next to the thermal printer. It collects
-        settled receipts for {branchName} from the print queue and hands them to the printer. The
-        counter shows what the bridge reports; nobody can see whether paper came out.
+        A print bridge runs on the computer connected to the receipt printer. It sends paid receipts
+        from {branchName} to the printer. Check the printer to make sure the receipt came out.
       </p>
 
       {bridges.isLoading ? (
@@ -223,10 +224,17 @@ export function PharmacyPrintBridges({
             onFocus={(event) => event.target.select()}
           />
           <p className="text-sm text-text-body" role="status">
-            Shown once. Copy it now into the bridge computer&apos;s owner-only token file
-            (PRINT_BRIDGE_TOKEN_FILE). It is not stored here and cannot be shown again; if it is
-            lost, revoke this bridge and enrol a new one.
+            Shown once. Copy this key now and keep it private. If you lose it, remove this
+            bridge&apos;s access and set up a new one.
           </p>
+          <details className="max-w-prose text-sm text-text-muted">
+            <summary className={detailsClass}>Where to put the key</summary>
+            <p>
+              On the printer computer, save it in the file set by{' '}
+              <code>PRINT_BRIDGE_TOKEN_FILE</code>. Only the account running the bridge should be
+              able to read that file.
+            </p>
+          </details>
           <Button type="button" className="min-h-11" onClick={() => setCredential(null)}>
             Done, I have copied it
           </Button>
@@ -257,16 +265,22 @@ export function PharmacyPrintBridges({
                 required
                 disabled={pending}
                 aria-describedby="print-bridge-printer-help"
-                placeholder="queue:///Receipt_Printer"
                 onChange={(event) => setPrinterId(event.target.value)}
               />
             </div>
           </div>
           <p id="print-bridge-printer-help" className="max-w-prose text-sm text-text-muted">
-            Use the same address as the bridge computer&apos;s allowed printer list: queue:///name
-            for a USB printer installed on the computer, tcp://address:9100 for a network printer,
-            or a /dev/ path.
+            Copy the printer address from the printer computer&apos;s setup. Ask the person who set
+            up the printer if you don&apos;t have it.
           </p>
+          <details className="max-w-prose text-sm text-text-muted">
+            <summary className={detailsClass}>More setup details</summary>
+            <p className="break-words">
+              The address must match the computer&apos;s allowed printer list. For example, use{' '}
+              <code>queue:///name</code> for a printer installed on the computer,{' '}
+              <code>tcp://address:9100</code> for a network printer, or a <code>/dev/</code> path.
+            </p>
+          </details>
           <Button
             type="submit"
             className="min-h-11"
