@@ -8,7 +8,7 @@ const url = process.env.M8_TEST_RUNTIME_DATABASE_URL ?? process.env.TEST_DATABAS
 if (url) process.env.DATABASE_URL = url;
 
 it.skipIf(!url)(
-  'proposes unsold medicines using only the selected branch’s level and stock',
+  'proposes uncovered demand using sales, levels, available stock and open orders at the selected branch',
   async () => {
     const { withTenantDb, withPlatformDb } = await import('@/lib/tenancy/scoped-db');
     const { receiveLot } = await import('@/lib/pharmacy/stock-ledger');
@@ -16,6 +16,9 @@ it.skipIf(!url)(
     const organizationId = 'q4_' + randomUUID();
     const policy = { windowDays: 28, coverDays: 14 };
     const now = new Date();
+    const yesterday = new Date(now.getTime() - 86_400_000);
+    const pastExpiry = new Date(now.getTime() - 43_200_000);
+    const futureExpiry = new Date('2099-01-01');
     await withTenantDb(organizationId, async (db) => {
       await db.organization.create({
         data: {
@@ -93,15 +96,18 @@ it.skipIf(!url)(
           organizationId,
           medicineId: medicine.id,
           batchNumber: 'Q4',
-          expiresAt: new Date('2099-01-01'),
+          expiresAt: futureExpiry,
           expiryPrecision: 'DAY',
         },
       });
       const cases = [
         { code: 'empty', units: 0, packs: 2, reason: 'out of stock' },
         { code: 'low', units: 3, packs: 2, reason: 'below reorder level' },
-        { code: 'level', units: 10, packs: 0, reason: 'at reorder level' },
+        { code: 'level', units: 10, packs: null, reason: '' },
         { code: 'covered', units: 12, packs: null, reason: '' },
+        { code: 'inbound', units: 0, packs: null, reason: '', inbound: 12 },
+        { code: 'expired', units: 12, packs: 2, reason: 'out of stock', expired: true },
+        { code: 'sales', units: 60, packs: 65, reason: 'sold 600 units', sold: 600, level: 50 },
       ];
       const branches = [];
       for (const scenario of cases) {
@@ -123,12 +129,80 @@ it.skipIf(!url)(
             organizationId,
             branchId,
             medicineId: medicine.id,
-            safetyStockUnits: 10,
+            safetyStockUnits: scenario.level ?? 10,
             approvedByUserId: 'buyer',
             approvedAt: now,
           },
         });
+        if (scenario.inbound) {
+          const openOrder = await db.pharmacyPurchaseOrder.create({
+            data: {
+              organizationId,
+              branchId,
+              supplierId: supplier.id,
+              status: 'DRAFT',
+              reference: 'Q4-inbound',
+              createdByUserId: 'buyer',
+            },
+          });
+          await db.pharmacyPurchaseOrderLine.create({
+            data: {
+              organizationId,
+              purchaseOrderId: openOrder.id,
+              lineNumber: 1,
+              medicineId: medicine.id,
+              packLevelId: pack.id,
+              orderedPacks: 2,
+              canonicalUnitsPerPack: 6,
+              orderedCanonicalUnits: scenario.inbound,
+              listPricePerPackMinor: 180,
+            },
+          });
+        }
+        if (scenario.sold) {
+          const sale = await db.pharmacySale.create({
+            data: {
+              organizationId,
+              branchId,
+              status: 'COMPLETED',
+              createdByUserId: 'cashier',
+              completedAt: yesterday,
+              businessDate: yesterday,
+            },
+          });
+          await db.pharmacySaleLine.create({
+            data: {
+              organizationId,
+              branchId,
+              saleId: sale.id,
+              medicineId: medicine.id,
+              presentationId: medicine.presentations[0]!.id,
+              packLevelId: pack.id,
+              saleUnit: 'UNIT',
+              quantity: scenario.sold,
+              canonicalUnitsPerSaleUnit: 1,
+              canonicalUnits: scenario.sold,
+              unitPriceMinor: 50,
+              grossMinor: 50 * scenario.sold,
+              proRataCeilingMinor: 50,
+              unitCostMinor: 30,
+              idempotencyKey: 'q4-sale-line',
+            },
+          });
+        }
         if (units) {
+          const expiresAt = scenario.expired ? pastExpiry : futureExpiry;
+          const stockedBatch = scenario.expired
+            ? await db.pharmacyManufacturingBatch.create({
+                data: {
+                  organizationId,
+                  medicineId: medicine.id,
+                  batchNumber: 'Q4-expired',
+                  expiresAt,
+                  expiryPrecision: 'DAY',
+                },
+              })
+            : batch;
           const location = await db.pharmacyStockLocation.create({
             data: { organizationId, branchId, name: 'Store', code: 'STORE', kind: 'STORE' },
           });
@@ -136,7 +210,7 @@ it.skipIf(!url)(
             db,
             { organizationId, branchId, actorId: 'buyer' },
             {
-              manufacturingBatchId: batch.id,
+              manufacturingBatchId: stockedBatch.id,
               packLevelId: pack.id,
               stockLocationId: location.id,
               unitsPerPack: 6,
@@ -144,29 +218,30 @@ it.skipIf(!url)(
               supplierInvoiceRef: code,
               unitCostMinor: 30,
               printedMrpMinor: 50,
-              receivedExpiresAt: new Date('2099-01-01'),
+              receivedExpiresAt: expiresAt,
               receivedExpiryPrecision: 'DAY',
               quantityUnits: units,
               idempotencyKey: code,
-              receivedAt: now,
+              receivedAt: yesterday,
             }
           );
         }
       }
-      for (const { branchId, units, packs, reason } of branches) {
+      for (const { code, branchId, units, packs, reason, sold = 0, expired } of branches) {
         const facts = await readReorderFacts(db, { organizationId, branchId }, policy, now);
         const plan = planReorderDrafts(facts, policy);
         const lines = plan.drafts.flatMap((draft) => draft.lines);
         if (packs === null) {
-          expect(lines).toEqual([]);
+          expect(lines, code).toEqual([]);
+          expect(plan.drafts).toEqual([]);
           expect(plan.unassigned).toEqual([]);
         } else {
-          expect(lines).toHaveLength(1);
+          expect(lines, code).toHaveLength(1);
           expect(lines[0]).toMatchObject({
             medicineId: medicine.id,
-            soldUnits: 0,
-            onHandUnits: units,
-            shortfallUnits: 10 - units,
+            soldUnits: sold,
+            onHandUnits: expired ? 0 : units,
+            shortfallUnits: sold ? 390 : 10 - (expired ? 0 : units),
             suggestedPacks: packs,
           });
           expect(lines[0]!.explanation.toLowerCase()).toContain(reason);

@@ -58,6 +58,40 @@ describe('planReorderDrafts (DEV-678)', () => {
     expect(plan.drafts[0]!.lines[0]).toMatchObject({ targetUnits: 8, suggestedPacks: 1 });
   });
 
+  it('uses the sales target when it exceeds the reorder level', () => {
+    const plan = planReorderDrafts(
+      [fact({ reorderLevelUnits: 50, soldUnits: 600, onHandUnits: 60 })],
+      policy
+    );
+    expect(plan.drafts[0]?.lines[0]).toMatchObject({
+      targetUnits: 450,
+      shortfallUnits: 390,
+      suggestedPacks: 20,
+    });
+  });
+
+  it('subtracts open orders from a reorder-level shortfall before rounding to packs', () => {
+    const levelOnly = fact({ reorderLevelUnits: 21, soldUnits: 0, onHandUnits: 0 });
+    const plan = planReorderDrafts([{ ...levelOnly, inboundUnits: 1 }], policy);
+    expect(plan.drafts[0]?.lines[0]).toMatchObject({
+      targetUnits: 21,
+      shortfallUnits: 20,
+      suggestedPacks: 1,
+    });
+  });
+
+  it.each([
+    { onHandUnits: 0, inboundUnits: 100 },
+    { onHandUnits: 10, inboundUnits: 0 },
+  ])('omits covered stock with $onHandUnits available and $inboundUnits inbound', (stock) => {
+    const plan = planReorderDrafts(
+      [fact({ reorderLevelUnits: 10, soldUnits: 0, ...stock })],
+      policy
+    );
+    expect(plan.drafts).toEqual([]);
+    expect(plan.unassigned).toEqual([]);
+  });
+
   it('drafts one order per distributor and leaves covered medicines out', () => {
     const plan = planReorderDrafts(
       [
@@ -250,12 +284,14 @@ describe('readReorderFacts (DEV-678)', () => {
 
   it('refuses an unbounded read', async () => {
     const queryRaw = vi.fn().mockResolvedValue(new Array(5_001).fill({}));
-    await expect(
-      readReorderFacts(
-        { $queryRaw: queryRaw } as unknown as ScopedDb,
-        { organizationId: 'org_a', branchId: 'branch_a' },
-        policy
-      )
-    ).rejects.toThrow(RangeError);
+    const facts = readReorderFacts(
+      { $queryRaw: queryRaw } as unknown as ScopedDb,
+      { organizationId: 'org_a', branchId: 'branch_a' },
+      policy
+    );
+    await expect(facts).rejects.toThrow(RangeError);
+    await expect(facts).rejects.toThrow(
+      'Too many medicines to suggest at once. Filter by supplier or category and try again.'
+    );
   });
 });

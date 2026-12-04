@@ -13,6 +13,7 @@ import type { PurchasingWorkspace } from '@/lib/pharmacy/purchasing-console';
 import {
   confirmedReorderLines,
   ReorderConfirmationError,
+  ReorderPlanLimitError,
   REORDER_DEFAULT_COVER_DAYS,
   REORDER_DEFAULT_WINDOW_DAYS,
   REORDER_MAX_PACKS,
@@ -154,11 +155,17 @@ export default async function PharmacyReorderPage({
   let plan: ReorderPlan;
   try {
     plan = await caller.reorderDrafts({ branchId, windowDays, coverDays });
-  } catch {
+  } catch (error) {
+    const cause = error instanceof Error ? error.cause : undefined;
+    const limit = error instanceof ReorderPlanLimitError ? error : cause;
     return (
       <Frame assignedOnly={assignedOnly} branch={scope} notice={notice}>
         <LoadFailure
-          detail="Reorder suggestions for this branch could not be read. Nothing was ordered."
+          detail={
+            limit instanceof ReorderPlanLimitError
+              ? limit.message
+              : 'Reorder suggestions for this branch could not be read. Nothing was ordered.'
+          }
           retryHref={`${ROUTE}?${new URLSearchParams(keep)}`}
         />
       </Frame>
@@ -283,11 +290,11 @@ export default async function PharmacyReorderPage({
           </button>
         </form>
         <p className="mt-3 max-w-3xl text-sm text-text-muted">
-          Medicines at or below their branch reorder level appear even without recent sales. The
-          suggested quantity is the level minus available stock, rounded up to whole packs. For
-          medicines without a level, the suggestion covers the distributor&rsquo;s lead time plus{' '}
-          {coverDays} days at the last {windowDays} days&rsquo; sales rate, after subtracting stock
-          and units on order. Prices come from the distributor&rsquo;s last approved order.
+          The target is the higher of the branch reorder level and the stock needed for the
+          distributor&rsquo;s lead time plus {coverDays} days at the last {windowDays} days&rsquo;
+          sales rate. Available stock and units on open orders count toward that target. Any
+          remaining shortage rounds up to whole packs. Prices come from the distributor&rsquo;s last
+          approved order.
         </p>
       </SectionCard>
 
@@ -305,7 +312,7 @@ export default async function PharmacyReorderPage({
         <SectionCard title="Nothing to reorder" titleLevel={2}>
           <EmptyState
             title="No medicine is running short"
-            detail="No medicine meets its reorder trigger for this branch under the current settings."
+            detail="Available stock and open orders cover every reorder target for this branch."
             steps={[{ label: 'Open requisitions & orders', href: ORDERS_ROUTE }]}
           />
         </SectionCard>

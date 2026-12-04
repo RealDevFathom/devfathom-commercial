@@ -26,6 +26,13 @@ export const REORDER_MAX_PACKS = 100_000;
 export const REORDER_MAX_DRAFT_LINES = 5_000;
 const MAX_FACT_ROWS = REORDER_MAX_DRAFT_LINES;
 
+export class ReorderPlanLimitError extends RangeError {
+  constructor() {
+    super('Too many medicines to suggest at once. Filter by supplier or category and try again.');
+    this.name = 'ReorderPlanLimitError';
+  }
+}
+
 export type ReorderPolicy = {
   /** Sales history the daily rate is measured over. */
   windowDays: number;
@@ -130,9 +137,9 @@ const LEAD_TIME_WORDING: Record<LeadTimeSource, string> = {
 };
 
 /**
- * An approved branch level sets the target directly, including for medicines
- * without sales. Otherwise use sales over the lead-time and cover horizon,
- * net of sellable stock and open orders. Round the shortfall up to whole packs.
+ * Target the higher of the approved branch level and demand over the lead-time
+ * and cover horizon. Subtract sellable stock and open orders, then round any
+ * positive shortfall up to whole packs.
  */
 export function planReorderDrafts(
   facts: readonly ReorderFact[],
@@ -145,27 +152,22 @@ export function planReorderDrafts(
     for (const value of [fact.soldUnits, fact.onHandUnits, fact.inboundUnits])
       if (!Number.isSafeInteger(value) || value < 0)
         throw new RangeError('Reorder facts must be whole, non-negative units.');
-    const level = fact.reorderLevelUnits;
+    const level = fact.reorderLevelUnits ?? 0;
+    if (!Number.isSafeInteger(level) || level < 0)
+      throw new RangeError('Reorder levels must be whole, non-negative units.');
     const lead = leadTimeFor(fact);
-    let targetUnits: number;
-    let shortfallUnits: number;
-    let stockReason: string | undefined;
-    if (level != null) {
-      if (!Number.isSafeInteger(level) || level < 0)
-        throw new RangeError('Reorder levels must be whole, non-negative units.');
-      if (fact.onHandUnits > level) continue;
-      targetUnits = level;
-      shortfallUnits = level - fact.onHandUnits;
-      if (fact.onHandUnits === 0) stockReason = 'Out of stock';
-      else if (shortfallUnits > 0) stockReason = 'Below reorder level';
-      else stockReason = 'At reorder level';
-    } else {
-      const demand = fact.soldUnits * (lead.days + policy.coverDays);
-      if (!Number.isSafeInteger(demand)) throw new RangeError('Reorder demand is out of range.');
-      targetUnits = ceilDiv(demand, policy.windowDays);
-      shortfallUnits = targetUnits - fact.onHandUnits - fact.inboundUnits;
-      if (shortfallUnits <= 0) continue;
-    }
+    const demand = fact.soldUnits * (lead.days + policy.coverDays);
+    if (!Number.isSafeInteger(demand)) throw new RangeError('Reorder demand is out of range.');
+    const salesTargetUnits = ceilDiv(demand, policy.windowDays);
+    const targetUnits = Math.max(level, salesTargetUnits);
+    const shortfallUnits = targetUnits - fact.onHandUnits - fact.inboundUnits;
+    if (shortfallUnits <= 0) continue;
+    const stockReason =
+      fact.onHandUnits === 0
+        ? 'Out of stock'
+        : fact.onHandUnits < level
+          ? 'Below reorder level'
+          : undefined;
     if (
       !fact.supplierId ||
       !fact.supplierName ||
@@ -178,7 +180,7 @@ export function planReorderDrafts(
         medicineId: fact.medicineId,
         medicineName: fact.medicineName,
         shortfallUnits,
-        ...(stockReason && { stockReason }),
+        ...(fact.reorderLevelUnits != null && stockReason && { stockReason }),
         reason: 'NO_DISTRIBUTOR',
       });
       continue;
@@ -188,7 +190,7 @@ export function planReorderDrafts(
         medicineId: fact.medicineId,
         medicineName: fact.medicineName,
         shortfallUnits,
-        ...(stockReason && { stockReason }),
+        ...(fact.reorderLevelUnits != null && stockReason && { stockReason }),
         reason: 'SUPPLIER_INACTIVE',
       });
       continue;
@@ -214,12 +216,14 @@ export function planReorderDrafts(
       leadTimeSource: lead.source,
       targetUnits,
       shortfallUnits,
-      explanation: stockReason
-        ? `${stockReason}. Available ${fact.onHandUnits} of ${targetUnits} units. Suggested ${suggestedPacks} pack${suggestedPacks === 1 ? '' : 's'} of ${fact.canonicalUnitsPerPack}.`
-        : `Sold ${fact.soldUnits} units in ${policy.windowDays} days. ` +
-          `Lead time ${lead.days} days (${LEAD_TIME_WORDING[lead.source]}) plus ${policy.coverDays} days of cover needs ${targetUnits} units. ` +
-          `Available ${fact.onHandUnits}, on order ${fact.inboundUnits}: short ${shortfallUnits} units, ` +
-          `${suggestedPacks} pack${suggestedPacks === 1 ? '' : 's'} of ${fact.canonicalUnitsPerPack}.`,
+      explanation:
+        (stockReason ? `${stockReason}. ` : '') +
+        (level >= salesTargetUnits
+          ? `Reorder level ${level} units. `
+          : `Sold ${fact.soldUnits} units in ${policy.windowDays} days. ` +
+            `Lead time ${lead.days} days (${LEAD_TIME_WORDING[lead.source]}) plus ${policy.coverDays} days of cover needs ${targetUnits} units. `) +
+        `Available ${fact.onHandUnits}, on order ${fact.inboundUnits}: short ${shortfallUnits} units, ` +
+        `${suggestedPacks} pack${suggestedPacks === 1 ? '' : 's'} of ${fact.canonicalUnitsPerPack}.`,
     };
     const draft = drafts.get(fact.supplierId) ?? {
       supplierId: fact.supplierId,
@@ -435,11 +439,13 @@ export async function readReorderFacts(
     LEFT JOIN last_line ll ON ll."medicineId"=s."medicineId"
     LEFT JOIN pharmacy_suppliers sup ON sup."organizationId"=${organizationId} AND sup.id=ll."supplierId"
     LEFT JOIN supplier_lead sl ON sl."supplierId"=ll."supplierId"
-    WHERE s."reorderLevelUnits" IS NULL OR COALESCE(oh."onHandUnits", 0)<=s."reorderLevelUnits"
+    -- Sales may set a higher target. Only prefilter covered medicines without sales.
+    WHERE s."soldUnits" IS NOT NULL
+      OR s."reorderLevelUnits" > COALESCE(oh."onHandUnits", 0) + COALESCE(ib."inboundUnits", 0)
     ORDER BY m."productName", s."medicineId"
     LIMIT ${MAX_FACT_ROWS + 1}
   `);
-  if (rows.length > MAX_FACT_ROWS) throw new RangeError('Too many medicines for one reorder plan.');
+  if (rows.length > MAX_FACT_ROWS) throw new ReorderPlanLimitError();
   return rows.map((row) => ({
     medicineId: row.medicineId,
     medicineName: row.medicineName,
