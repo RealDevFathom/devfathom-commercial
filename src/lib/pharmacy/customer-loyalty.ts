@@ -5,7 +5,7 @@ import { assertSaleBatchesSellable } from './sale-batch-safety';
 import { completePaidPharmacySale, completionSaleInclude } from './sale-completion';
 import { postTenderEntry } from './finance-postings';
 import { requestCounterEvidence } from './counter-evidence';
-import { lockCustomerConsent } from './consent-writer';
+import { hasEffectiveConsent, lockCustomerConsent } from './consent-writer';
 import { assertRxSaleAllowed } from './rx-sale-gate';
 import { assertStoredPharmacyMayOperate } from './regulatory';
 
@@ -91,12 +91,7 @@ export async function linkCustomerToSale(
   scope: LedgerScope,
   input: { saleId: string; patientId: string; displayName: string; phoneLast4?: string }
 ) {
-  const consent = await db.patientConsent.findFirst({
-    where: { organizationId: scope.organizationId, patientId: input.patientId, purpose: 'LOYALTY' },
-    orderBy: [{ version: 'desc' }, { recordedAt: 'desc' }],
-    select: { granted: true, revokedAt: true },
-  });
-  if (!consent?.granted || consent.revokedAt)
+  if (!(await hasEffectiveConsent(db, scope.organizationId, input.patientId, 'LOYALTY')))
     throw new PharmacyLoyaltyError('LOYALTY_CONSENT_REQUIRED');
   await db.$queryRaw(
     Prisma.sql`SELECT id FROM pharmacy_sales WHERE id=${input.saleId} AND "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId} FOR UPDATE`
@@ -271,16 +266,7 @@ export async function redeemSalePoints(
   if (!customer?.patientId) throw new PharmacyLoyaltyError('CUSTOMER_NOT_FOUND');
   // DEV-764: a deactivated member keeps their points but cannot spend them until re-enrolled.
   if (customer.loyaltyActive === false) throw new PharmacyLoyaltyError('LOYALTY_INACTIVE');
-  const consent = await db.patientConsent.findFirst({
-    where: {
-      organizationId: scope.organizationId,
-      patientId: customer.patientId,
-      purpose: 'LOYALTY',
-    },
-    orderBy: [{ version: 'desc' }, { recordedAt: 'desc' }],
-    select: { granted: true, revokedAt: true },
-  });
-  if (!consent?.granted || consent.revokedAt)
+  if (!(await hasEffectiveConsent(db, scope.organizationId, customer.patientId, 'LOYALTY')))
     throw new PharmacyLoyaltyError('LOYALTY_CONSENT_REQUIRED');
   // DEV-764: one balance across every branch of the organization.
   const balance = await customerPointsBalance(db, scope.organizationId, sale.customerId);

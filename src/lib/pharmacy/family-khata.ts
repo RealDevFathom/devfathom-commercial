@@ -3,7 +3,7 @@ import 'server-only';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
-import { writePatientConsent } from './consent-writer';
+import { hasEffectiveConsent, writePatientConsent } from './consent-writer';
 import { linkCustomerToSale } from './customer-loyalty';
 import { auditPatientRead } from './patient-prescriptions';
 import { normalizeWhatsAppNumber } from './whatsapp/messages';
@@ -563,12 +563,7 @@ export async function signUpSaleKhata(
         select: { id: true, displayName: true, phone: true },
       }));
   }
-  const consent = await db.patientConsent.findFirst({
-    where: { organizationId: scope.organizationId, patientId: patient.id, purpose: 'LOYALTY' },
-    orderBy: [{ version: 'desc' }, { recordedAt: 'desc' }],
-    select: { granted: true, revokedAt: true },
-  });
-  if (!consent?.granted || consent.revokedAt)
+  if (!(await hasEffectiveConsent(db, scope.organizationId, patient.id, 'LOYALTY')))
     await writePatientConsent(db, scope.organizationId, scope.actorId, {
       patientId: patient.id,
       purpose: 'LOYALTY',
