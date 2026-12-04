@@ -635,7 +635,7 @@ describe('owner chart dashboard', () => {
     expect(screen.getAllByText('As of today · not part of the period').length).toBeGreaterThan(0);
     expect(screen.getByRole('heading', { name: 'Money owed' })).toBeVisible();
   });
-  it('labels All-time sales with the Abuzar cut-over and shows where the total comes from', () => {
+  it('labels All-time sales with the import cut-over and shows where the total comes from', () => {
     state.search = 'view=all-time&preset=all';
     state.lastImportedDay = '2026-06-30';
     state.sources = {
@@ -644,10 +644,10 @@ describe('owner chart dashboard', () => {
     };
     show();
     expect(
-      screen.getByText('Includes sales imported from Abuzar up to 30 Jun 2026.')
+      screen.getByText('Includes sales imported from your previous system up to 30 Jun 2026.')
     ).toBeVisible();
     const sources = screen.getByRole('region', { name: 'Where these sales come from' });
-    expect(within(sources).getByRole('row', { name: /Imported from Abuzar/ })).toHaveTextContent(
+    expect(within(sources).getByRole('row', { name: /Imported sales history/ })).toHaveTextContent(
       '1 Jan 2024 – 30 Jun 2026Rs 5,000Rs 10'
     );
     expect(within(sources).getByRole('row', { name: /Recorded in DevFathom/ })).toHaveTextContent(
@@ -658,14 +658,10 @@ describe('owner chart dashboard', () => {
       screen.getAllByRole('link', { name: /^(Sales|Margin|Cash over or short|Refunds)/ })
     ).toHaveLength(4);
   });
-  it('says plainly when All-time has no imported history', () => {
+  it('omits the note when All-time has no imported history', () => {
     state.search = 'view=all-time&preset=all';
     show();
-    expect(
-      screen.getByText(
-        'No Abuzar history is set up for this choice, so this shows DevFathom sales only.'
-      )
-    ).toBeVisible();
+    expect(screen.queryByText(/imported|previous system|Abuzar/i)).toBeNull();
     expect(screen.queryByRole('region', { name: 'Where these sales come from' })).toBeNull();
   });
   it('requests selected live demand dates with dashboard scope', () => {

@@ -262,7 +262,7 @@ export function OwnerCharts({
             closedDays={trade.data?.closedDays}
             periodDays={periodDays}
             todayOnly={period.from === today && period.to === today}
-            unavailable={sources?.imported ? 'Not in Abuzar history' : undefined}
+            unavailable={sources?.imported ? 'Not in imported sales history' : undefined}
             unit={trade.data?.chartUnit}
             money={money}
             branches={selected ? [selected] : branches}
@@ -438,11 +438,10 @@ export function OwnerCharts({
             control={periodControl}
             resolved={trade.data?.period}
           />
-          {period.view === 'all-time' && trade.data && (
+          {period.view === 'all-time' && trade.data?.lastImportedDay && (
             <p className="text-sm text-text-muted">
-              {trade.data.lastImportedDay
-                ? `Includes sales imported from Abuzar up to ${formatDashboardDay(trade.data.lastImportedDay)}.`
-                : 'No Abuzar history is set up for this choice, so this shows DevFathom sales only.'}
+              Includes sales imported from your previous system up to{' '}
+              {formatDashboardDay(trade.data.lastImportedDay)}.
             </p>
           )}
         </div>
@@ -467,7 +466,7 @@ function SalesSources({ sources, money }: { sources: DashboardTradeSources; mone
   const rows = [
     sources.imported && {
       key: 'imported',
-      name: 'Imported from Abuzar',
+      name: 'Imported sales history',
       ...sources.imported,
     },
     sources.devFathom && {
@@ -491,8 +490,8 @@ function SalesSources({ sources, money }: { sources: DashboardTradeSources; mone
     >
       <h2 id="sales-sources-heading">Where these sales come from</h2>
       <p>
-        Abuzar history covers every day up to its last imported day; DevFathom takes over the next
-        day, so no day is counted twice.
+        For the branch with imported sales history, DevFathom sales count from the day after its
+        last imported day.
       </p>
       <div className="mt-3 overflow-x-auto">
         <table className="w-full text-sm">
