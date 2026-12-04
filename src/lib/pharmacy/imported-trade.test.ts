@@ -34,9 +34,21 @@ describe('private imported trade boundary', () => {
     expect(await readImportedTrade(file.organizationId, [file.branchId])).toEqual(file);
     vi.mocked(readFile).mockResolvedValue(JSON.stringify({ ...file, organizationId: 'other' }));
     await expect(readImportedTrade(file.organizationId, [file.branchId])).rejects.toThrow(
-      'Imported sales configuration is unavailable'
+      'Imported sales history could not be loaded'
     );
   });
+  it.each(['{', JSON.stringify({ days: [] })])(
+    'returns a plain precondition error for malformed summaries',
+    async (content) => {
+      configure();
+      vi.mocked(readFile).mockResolvedValue(content);
+      await expect(readImportedTrade(file.organizationId, [file.branchId])).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message:
+          'Imported sales history could not be loaded. Ask an administrator to check the import file.',
+      });
+    }
+  );
   it('rejects duplicate dates, post-cutover dates, fractions, unsafe amounts and untrusted extra metrics', () => {
     for (const data of [
       { ...file, days: [...file.days, ...file.days] },

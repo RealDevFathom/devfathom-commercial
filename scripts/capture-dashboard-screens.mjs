@@ -173,4 +173,4 @@ try {
   await browser.close();
   server.close();
 }
-await writeFile(resolve(artifacts, 'report.json'), JSON.stringify(report, null, 2));
+await writeFile(resolve(artifacts, 'report.json'), JSON.stringify(report, null, 2) + '\n');

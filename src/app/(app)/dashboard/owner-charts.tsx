@@ -112,6 +112,9 @@ export function OwnerCharts({
     enabled: financial && hasComparison && visible('branches') && Boolean(branchId),
   });
   const compared = branchId ? comparison : trade;
+  const importError = [trade.error, compared.error].find(
+    (error) => error?.data?.code === 'PRECONDITION_FAILED'
+  );
   const currentPosition =
     trade.data?.currentPositionAvailable ??
     (periodControl.period.from <= today && today <= periodControl.period.to);
@@ -440,6 +443,7 @@ export function OwnerCharts({
             control={periodControl}
             resolved={trade.data?.period}
           />
+          {period.view === 'all-time' && importError && <p role="alert">{importError.message}</p>}
           {period.view === 'all-time' && trade.data?.lastImportedDay && (
             <p className="text-sm text-text-muted">
               Includes sales imported from your previous system up to{' '}

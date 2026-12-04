@@ -1,4 +1,5 @@
 import 'server-only';
+import { TRPCError } from '@trpc/server';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { dashboardDay } from './dashboard-period';
@@ -56,8 +57,10 @@ export async function readImportedTrade(
       throw new Error('Scope mismatch');
     return file;
   } catch {
-    throw new Error(
-      'Imported sales configuration is unavailable. Ask an administrator to check the private summary.'
-    );
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message:
+        'Imported sales history could not be loaded. Ask an administrator to check the import file.',
+    });
   }
 }

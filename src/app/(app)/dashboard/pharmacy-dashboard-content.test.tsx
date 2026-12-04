@@ -20,6 +20,7 @@ const state = vi.hoisted(() => ({
   search: '',
   comparisonInput: undefined as unknown,
   tradeInputs: [] as unknown[],
+  tradeError: null as { message: string; data: { code: string } } | null,
   lastImportedDay: null as string | null,
   sources: null as unknown,
   branches: undefined as unknown,
@@ -79,7 +80,7 @@ vi.mock('@/lib/trpc', () => ({
         useQuery: (input: unknown, options?: { enabled?: boolean }) => {
           if (options?.enabled !== false) state.tradeInputs.push(input);
           return query(
-            state.loadingSeries
+            state.loadingSeries || state.tradeError
               ? undefined
               : {
                   points: state.series,
@@ -89,7 +90,8 @@ vi.mock('@/lib/trpc', () => ({
                   currentPositionAvailable: !state.search.includes('last-month'),
                   lastImportedDay: state.lastImportedDay,
                   sources: state.sources,
-                }
+                },
+            { error: state.tradeError }
           );
         },
       },
@@ -167,6 +169,7 @@ const REPORT_HOOKS = [
 beforeEach(() => {
   state.search = '';
   state.tradeInputs = [];
+  state.tradeError = null;
   state.lastImportedDay = null;
   state.sources = null;
   state.loadingSeries = false;
@@ -670,6 +673,15 @@ describe('owner chart dashboard', () => {
     show();
     expect(screen.queryByText(/imported|previous system|Abuzar/i)).toBeNull();
     expect(screen.queryByRole('region', { name: 'Where these sales come from' })).toBeNull();
+  });
+  it('shows the import file message when All-time sales cannot be read', () => {
+    state.search = 'view=all-time&preset=all';
+    const message =
+      'Imported sales history could not be loaded. Ask an administrator to check the import file.';
+    state.tradeError = { message, data: { code: 'PRECONDITION_FAILED' } };
+    show();
+    expect(screen.getByText(message)).toBeVisible();
+    expect(screen.queryByRole('link', { name: /^Sales today/ })).toBeNull();
   });
   it('requests selected live demand dates with dashboard scope', () => {
     state.search = 'view=live&preset=custom&from=2026-10-01&to=2026-10-07';

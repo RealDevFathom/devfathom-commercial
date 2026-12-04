@@ -33,7 +33,8 @@ customer details and original source records out of the summary. Restart after c
 configuration; replace summaries atomically. The adapter reads only after financial and
 dashboard access checks. The independently configured organization/branch and the file's
 identifiers must agree. A different tenant or unassigned branch cannot read the file.
-Malformed files or binding mismatches in an admitted scope fail closed with a generic error.
+If the file is malformed or its identifiers disagree with the configured binding, the dashboard
+asks an administrator to check the import file. It shows no sales totals from that request.
 
 The strict JSON format is:
 
