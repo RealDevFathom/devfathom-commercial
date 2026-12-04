@@ -295,7 +295,9 @@ for (const viewport of [
       await expect(paper).toContainText(`Cash received: ${money(receivedMinor)}`);
       await expect(paper).toContainText(`Change: ${money(changeMinor)}`);
       expect(dispatch.ok()).toBe(true);
-      await popup.getByRole('button', { name: 'Close', exact: true }).click();
+      await expect(popup.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
+      // Closing the popup is cleanup. Its button can destroy the target before click resolves.
+      await popup.close();
     });
 
     await test.step('Verify stock, cash and the durable audit on the same receipt and shift', async () => {
