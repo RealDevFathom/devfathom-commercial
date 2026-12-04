@@ -71,7 +71,7 @@ test.beforeAll(async ({ baseURL, browser }) => {
       [organization, ownerRole.capabilities]
     );
     for (const key of ['pharmacy-finance', 'pharmacy-reports'] as const) {
-      const module = moduleDefinitionForKey(key)!;
+      const definition = moduleDefinitionForKey(key)!;
       await db.query(
         `INSERT INTO platform_modules (id, key, name, category, "routePrefix", band, vertical, "updatedAt")
          VALUES ($1, $2, $3, $4, $5, $6, $7, now())
@@ -79,11 +79,11 @@ test.beforeAll(async ({ baseURL, browser }) => {
         [
           `module_s7_${key}`,
           key,
-          module.name,
-          module.category,
-          module.routePrefix,
-          module.band,
-          module.vertical,
+          definition.name,
+          definition.category,
+          definition.routePrefix,
+          definition.band,
+          definition.vertical,
         ]
       );
       await db.query(
