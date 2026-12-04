@@ -1,5 +1,7 @@
 'use client';
 
+import { useOwnApprovalInput } from '@/components/pharmacy/own-approval-copy';
+import { acceptsApprovalInput } from '@/lib/approval-secret-input';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
 import { useState } from 'react';
@@ -75,6 +77,8 @@ export function SupplierPriceListsConsole({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [reading, setReading] = useState(false);
+  const approval = useOwnApprovalInput();
+  const codeRequired = approval.secret === 'authenticator code';
   const [pin, setPin] = useState('');
   const [flaggedOnly, setFlaggedOnly] = useState(false);
   const busy = reading || upload.isPending || decide.isPending;
@@ -133,7 +137,13 @@ export function SupplierPriceListsConsole({
         utils.pharmacySupplierPriceLists.list.invalidate(),
       ]);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'The decision was not saved.');
+      setError(
+        failure instanceof Error
+          ? codeRequired && failure.message === 'An authorized approver must enter a valid PIN.'
+            ? 'An authorized approver must enter a valid authenticator code.'
+            : failure.message
+          : 'The decision was not saved.'
+      );
     }
   }
 
@@ -319,20 +329,23 @@ export function SupplierPriceListsConsole({
             <div className="min-w-0 space-y-4">
               {pinNeeded && (
                 <label className="block max-w-xs space-y-2 text-sm text-text-body">
-                  <span>Your approval PIN</span>
+                  <span>{codeRequired ? approval.label : 'Your approval PIN'}</span>
                   <Input
                     type="password"
                     inputMode="numeric"
                     autoComplete="off"
                     className="min-h-11"
+                    maxLength={approval.maxLength}
                     value={pin}
                     disabled={busy}
                     aria-describedby="price-pin-help"
-                    onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 8))}
+                    onChange={(event) =>
+                      setPin(event.target.value.replace(/\D/g, '').slice(0, approval.maxLength))
+                    }
                   />
                   <span id="price-pin-help" className="block text-xs text-text-muted">
-                    You imported this list and no other owner or administrator is active, so
-                    re-enter your PIN to approve. The approval is recorded as a self-approval.
+                    You imported this list and no other owner or administrator is active.{' '}
+                    {approval.description} The approval is recorded as a self-approval.
                   </span>
                 </label>
               )}
@@ -451,7 +464,10 @@ export function SupplierPriceListsConsole({
                               <div className="flex justify-end gap-2">
                                 <Button
                                   size="touch"
-                                  disabled={busy || (pinNeeded && !/^\d{4,8}$/.test(pin))}
+                                  disabled={
+                                    busy ||
+                                    (pinNeeded && !acceptsApprovalInput(pin, approval.pattern))
+                                  }
                                   aria-label={`Approve shelf price for row ${line.rowNumber}`}
                                   onClick={() => void decideLine(line.id, 'APPROVE')}
                                 >

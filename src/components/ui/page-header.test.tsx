@@ -31,4 +31,18 @@ describe('PageHeader', () => {
     );
     expect(action.parentElement).not.toHaveClass('shrink-0');
   });
+  it('keeps compact titles and actions at their natural width so they wrap independently', () => {
+    render(
+      <PageHeader
+        variant="compact"
+        showMarker={false}
+        heading="Today"
+        actions={<button>Choose branch</button>}
+      />
+    );
+    const heading = screen.getByRole('heading', { name: 'Today' });
+    expect(heading.closest('[data-slot="page-header"]')).toHaveClass('flex-wrap');
+    expect(heading.parentElement?.parentElement).toHaveClass('max-w-full', 'w-auto');
+    expect(screen.getByRole('button').parentElement).toHaveClass('max-w-full', 'w-auto');
+  });
 });
