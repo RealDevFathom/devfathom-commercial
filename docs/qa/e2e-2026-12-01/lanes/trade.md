@@ -1,7 +1,7 @@
 # Trade lane: a full trading day at Gulberg Counter E2E
 
 Tester lane `trade`. Trading day tested: 1 December 2026, 05:00 to 06:20 Karachi time, at "Gulberg Counter E2E", playing cashier, pharmacist, pharmacist-and-cashier, owner/operator, manager and owner. Sizes: 1440x900 light for everything, 375x812 light for one keyboard-only sale. Screenshots are in screenshots/ and start with `trade-`.
-(A second session on 4 December is written up at the end of this file, under "4 December: the shop was left open for three days".)
+(A second session on 4 December is written up at the end of this file, under "4 December: the shop was left for three days".)
 
 Severity counts are in the summary at the very end.
 
@@ -167,7 +167,7 @@ Severity counts are in the summary at the very end.
 - What should have happened: a cashier should be able to count their own drawer and hand it over at the end of the shift (the owner can still approve differences). The refusal should say who to ask in shop words ("ask the owner or the pharmacist to close the day").
 - Screenshot: screenshots/trade-cashier-day-close-unavailable-1440-light.png
 - Likely file and line: src/components/pharmacy/counter/day-close-console.tsx (GUESS); a per-shift panel exists at src/components/pharmacy/counter/counter-cash-shift-panel.tsx but is not shown at this branch (GUESS)
-- Reproduced twice: see the 4 December section
+- Reproduced twice: yes (1 December and 4 December)
 
 ### Pharmacist queue: six buttons with no guidance, "Sign" works with nothing checked, and a signed line stays under "Waiting"
 - Severity: CONFUSES
@@ -229,6 +229,55 @@ Severity counts are in the summary at the very end.
 - Likely file and line: src/app/(app)/pharmacy/khata (page) and the khata due-date rule (GUESS)
 - Reproduced twice: yes (two loads)
 
+### A wrong approval PIN is never called wrong
+- Severity: CONFUSES
+- Role, screen, size, theme: Cashier with a manager or owner approving; Counter discount sheet and Returns & refunds; 1440x900; light
+- Steps:
+  1. Discount, Bill line, 10%, choose "QA Manager" (or "QA Owner") as approver, type PIN 9999, press Apply to selected line.
+  2. Returns & refunds as the Owner: fill a return, type PIN 9999, press Confirm return & refund.
+- What happened: discount: "A discount needs a manager to approve it with their PIN." and the PIN box is emptied. Return: "Return not recorded. Enter your manager or owner PIN." Neither says the PIN that was typed is wrong, so the approver cannot tell a mistyped PIN from a missing right. (The controlled-medicine panel does the same; see the finding above.)
+- What should have happened: "That PIN is not right for QA Manager. Try again."
+- Screenshot: screenshots/trade-discount-wrong-pin-message-1440-light.png
+- Likely file and line: src/lib/pharmacy/counter-messages.ts (GUESS)
+- Reproduced twice: yes (discount on 1 and 4 December; return on 1 and 4 December)
+
+### The Owner cannot void an abandoned bill that holds a controlled medicine, and is not told who can
+- Severity: CONFUSES
+- Role, screen, size, theme: Owner; Counter, Open bills; 1440x900; light (4 December)
+- Steps:
+  1. Open bills. Two bills opened on 1 December each hold 1 capsule of Fathomadol E2E (15.00) and were never paid.
+  2. Press Void on one, choose "Customer left without paying", press Void bill.
+- What happened: "WARNING: Permission to change controlled stock is required." The bill stays open. The Owner is the highest role in the shop; the message does not say who has that permission or what to do. Three days later the two capsules are still held on unpaid bills, the Controlled register lists both as "Emergency sale" to a named patient (rows 1 and 2), and Day close keeps saying "6 open bills are still unpaid and holding stock".
+- What should have happened: name who can void it ("a pharmacist must void this bill and sign the register correction") and offer that step, or let the owner do it with a pharmacist's PIN.
+- Screenshot: screenshots/trade-4dec-owner-cannot-void-controlled-bill-1440-light.png
+- Likely file and line: void procedure in src/server/routers/pharmacy-sales.ts (GUESS)
+- Reproduced twice: yes (both bills)
+
+### A cash refund can be paid from a drawer the system believes is empty, leaving "Expected: PKR -6.00"
+- Severity: WRONG MONEY OR STOCK
+- Role, screen, size, theme: Owner; Counter Returns & refunds, then Day close; 1440x900; light (4 December)
+- Steps:
+  1. As the Owner open the drawer with "Empty (0)".
+  2. Returns & refunds: receipt 616, return 2 units of Fathomcof E2E, refund to CASH, owner PIN, Keep aside.
+  3. Open Day close.
+- What happened: the refund of PKR 6.00 was accepted with no warning. Day close lists "Drawer 2 · Opened 19:58 by QA Owner · Expected: PKR -6.00". A drawer cannot hold minus six rupees; the count box refuses a negative number ("Enter an amount of 0 or more."), so the drawer can only be closed with a difference and a note. In the shop the six rupees must have come out of another drawer, which will then be short. (Without any open drawer the refund is refused, correctly, but with the words "an unknown outcome must use the saved retry", which nobody at a counter will understand.)
+- What should have happened: warn before paying out more cash than the drawer holds, or ask which drawer the cash is leaving.
+- Screenshot: screenshots/trade-4dec-drawer-expected-minus-6-1440-light.png
+- Likely file and line: refund procedure in src/server/routers/pharmacy-sales.ts (no check of drawer cash before a cash refund) (GUESS)
+- Reproduced twice: no for the refund itself (done once, on purpose not repeated because it moves money); the minus figure was seen on three loads of Day close
+
+### The Z-report and Day close show one net cash difference, so a short drawer is hidden by another drawer, and a drawer Rs 50 short raises no flag
+- Severity: CONFUSES
+- Role, screen, size, theme: Owner; Day close and printed Z-report; 1440x900; light
+- Steps:
+  1. 4 December: count the Cashier's drawer as 16.75 against 66.75 expected (Rs 50 short) and the Owner's drawer as 0 against -6.00.
+  2. Close and lock the day, print the Z-report, read the Cash-close check.
+- What happened: the screen and the Z-report show only "Variance: -44.00". Neither lists the drawers, who ran them, or that one of them is Rs 50 short. The Cash-close check says "NO FLAGS ... No rule flagged this close" for a drawer missing three quarters of its cash. On 1 December the same: Z-report "Variance: -51.00" with no drawer named. The Z-report also prints an internal code next to the report number ("#1 · cmx94465q0074627d5p454zqu").
+- What should have happened: the Z-report should list each drawer with the cashier's name, expected, counted and difference; a drawer that is short by a large share of its cash should be pointed out.
+- Screenshot: screenshots/trade-z-report-1440-light.png and trade-4dec-drawer-expected-minus-6-1440-light.png
+- Likely file and line: Z-report in src/components/pharmacy/counter/day-close-console.tsx (GUESS); thresholds in src/lib/pharmacy/cash-close-check.ts:16 and following (GUESS)
+- Reproduced twice: yes (1 December and 4 December)
+
 ### Words on the counter that a shop worker would not understand, and code words shown to staff
 - Severity: CONFUSES
 - Role, screen, size, theme: all counter roles; listed screens; 1440x900; light
@@ -279,7 +328,6 @@ Severity counts are in the summary at the very end.
 - Receipt designer (PR 2375): receipt layout itself not judged.
 
 ## Seen once
-- Wrong PIN on a discount: "A discount needs a manager to approve it with their PIN." It does not say the PIN was wrong; the PIN box is emptied. (trade-discount-wrong-pin-message-1440-light.png). The same vagueness on a return: "Return not recorded. Enter your manager or owner PIN."
 - After opening a khata account on a bill and reloading the page, the customer card went back to "Walk-in customer / No customer on this bill" although the khata account was still chosen in the payment sheet. Receipt 619 does not print the customer's name.
 - Owner's "Who runs this till" list offers people who cannot take payments (QA Auditor, QA Finance, QA Inventory, QA Procurement, QA Manager, QA Pharmacist), and tells the Owner "An opening cash above 0 needs a manager or owner." (trade-who-runs-this-till-list-1440-light.png)
 - Khata payment dialog offers tenders Raast and Easypaisa although only JazzCash is set up for sales at this branch; the More menu stays visible behind the dialog. (trade-khata-payment-dialog-1440-light.png)
@@ -307,3 +355,65 @@ Business date 1 December 2026, branch Gulberg Counter E2E. Times are Karachi tim
 Totals for my part of 1 December: sales 227.50 (cash 142.50, JazzCash 25.00, khata 60.00); khata cash received 25.00; cash refund 12.50; discount given 5.00.
 Day close #2 for 1 December (recorded 06:18 by QA Owner, includes the earlier automated tests): gross sales 1317.00, refunds 43.00, net 1274.00, expected cash 2208.00, counted 2157.00, variance -51.00 (drawer 26, QA Cashier, counted 110.00 against 160.00 on purpose, plus -1.00 from the earlier close). Drawers that day: 26 QA Cashier expected 160.00; 27 QA Pharmacist and cashier 5.00; 28 QA Owner 987.50; 29 QA Owner / Operator 2.50.
 Stock after my sales (database): Fathomol E2E 65 tablets expected (115 - 13 - 20 - 20 + 5 - 1 - 1), Fathomcof E2E 201, Fathomcillin E2E 239, Fathomadol E2E 98 (no controlled sale completed).
+
+## 4 December: the shop was left for three days
+What the database says first: the business day of 1 December at Gulberg WAS closed and locked (close #2, 06:18 on 1 December, by QA Owner) and all four Gulberg drawers of that day are closed. The only drawer still open from 1 December belongs to the Johar Town cashier (cashier2), which is not this lane's branch. So at Gulberg the real case on 4 December is "nobody traded or closed on 2 and 3 December, and bills left open on 1 December are still there".
+
+What each person saw and had to do on 4 December (20:00 Karachi time):
+- Everyone had been signed out and had to sign in again; each landed on the Dashboard, not on the Counter.
+- Cashier: the Counter showed "Open the cash drawer to start the shift", Business day 04 Dec 2026, "Open bills (7)". Nothing mentioned 2 or 3 December. The cashier typed 0, pressed Enter and could sell at once, alone. (Screenshot trade-4dec-cashier-first-screen-1440-light.png.)
+- Owner: same open-drawer step with float buttons. A cash refund before opening a drawer was refused ("The cash drawer for this counter is not open...").
+- Day close for 2 December (opened by changing the Business date): "OPEN DAY ... No drawers were opened for this date. You can record and lock an empty day." Nothing forces this. Day close for 1 December: "DAY CLOSED", Z-report can be printed again, "Only today's business day can be reopened for trading. Record anything late on an open business day."
+- Dates: a bill opened on 1 December (04:48) and paid on 4 December became receipt 623 dated 2026-12-04 19:56, business date 4 December, cashier "QA Cashier" (database: sale and payment both on 2026-12-04). A return on 4 December of goods sold on 1 December (receipt 616) was recorded as a refund on 4 December. Both landed on the day the money moved, which is right. Nothing warned the cashier that the resumed bill was three days old.
+- The Manager was not re-tested on 4 December (told to skip other roles).
+
+Additions to the sales ledger, business date 4 December 2026:
+
+| # | Time | Receipt | Who / counter | Items | Total (PKR) | Tender split | Notes |
+|---|---|---|---|---|---|---|---|
+| 8 | 19:56 | 622 | QA Cashier, Counter C3F1 (opened with 0) | Fathomol E2E 1 tablet | 2.50 | Cash 2.50 | keyboard-only sale, 1440 |
+| 9 | 19:56 | 623 | QA Cashier, C3F1 | Fathomol E2E 1 tablet, 10% discount 0.25 (bill opened 1 Dec by Counter Gate Cashier, resumed) | 2.25 | Cash 2.25 | stale bill paid three days later |
+| R2 | 19:58 | refund on 616 | QA Owner, Counter 5B83 (opened with 0) | 2 units Fathomcof E2E returned as Damaged, kept aside on QUAR-1 | -6.00 | Cash refund 6.00 from drawer 5B83 | owner PIN 1111; drawer expected became -6.00 |
+| 10 | 19:59 | 624 | QA Cashier, C3F1 | Fathomcof E2E 10 loose units, gross 30.00, 10% line discount 3.00 approved by QA Owner PIN | 27.00 | Cash 27.00 | |
+| K2 | 19:59 | KP-925E6D4E49 | QA Cashier, C3F1 | Khata repayment from QA Customer Three | 35.00 received | Cash 35.00 | balance after 0.00 on the slip and on /pharmacy/khata ("CLEAR", last payment 2026-12-04) |
+
+Day close #1 for 4 December (20:02, QA Owner): gross sales 31.75, refunds 6.00, net 25.75, expected cash 60.75 (cashier drawer 66.75 = 2.50 + 2.25 + 27.00 + 35.00 khata; owner drawer -6.00), counted 16.75 (cashier 16.75 on purpose Rs 50 short, owner 0.00), variance -44.00. The Z-report printed the same figures. The day was then reopened for trading by QA Owner at 20:03 (PIN 1111) and left reopened; both drawers stay closed, so the next seller must open a drawer again.
+Stock after 4 December (database): Fathomol E2E 64 on STORE-1; Fathomcof E2E 201 on STORE-1 and 2 in quarantine on QUAR-1; Fathomadol E2E 98 (matches the Controlled register balance of 98).
+
+## What worked
+- Reopening a closed day by the Owner with a reason and PIN (1 December and 4 December), and the cashier's "day is closed" notice with a "Check again" button.
+- Name search, the Urdu-sound alias "bukhar goli", and barcode 8964000111222 + Enter; a second scan beyond stock was stopped with the right shortage figure.
+- Loose-unit prices: Fathomol 2.50 a tablet and 25.00 a strip from a 250.00 box of 100; Fathomcof 3.00 a unit from 180.00 for 60; Fathomcillin 5.00 a capsule from 400.00 for 80; Fathomadol 15.00 from 300.00 for 20. Line totals, bill totals and receipts all agreed.
+- Stock moved correctly after every sale, return and void (checked in the database each time), including returned stock going back on the shelf or to the quarantine shelf.
+- Cash with change, exact cash, split cash + JazzCash with payer and reference (saved with who confirmed it), discount approved by a manager's or owner's PIN on the cashier's till.
+- Khata: opening an account for a new customer inside the payment sheet, the credit-limit check with owner approval and reason, repayment with a slip, and the same balance on the counter slip and on /pharmacy/khata (35.00, then 0.00).
+- Part return with refund by the Owner, with stock outcome and history; voiding an open bill with a reason; a cashier being stopped from voiding another cashier's bill.
+- The paracetamol double-dose advice when two medicines with the same ingredient are on one bill.
+- Day close: clear list of what is still needed before the button works; a count that differs demands a note; figures matched my ledger to the rupee on both days; Z-report prints; earlier days stay locked.
+- Sales, refunds and payments were dated on the day the money moved, including a three-day-old bill.
+- Controlled register page loads for the Owner and its balance matches stock.
+- Keyboard-only cash sale at 1440 (twice) and 375; focus rings on every control; no unlabelled inputs or unnamed buttons found; no sideways page scroll at 375.
+
+## Could not test
+- A completed controlled-medicine sale (Fathomadol E2E). The only patient with consent and a CNIC (Ayesha Karim E2E) already has an emergency supply on record ("File the missing prescription before another supply", a clear and correct refusal); a new patient cannot be given consent (see finding) and was refused for a missing CNIC behind a catch-all message. A prescription for Fathomadol was not captured for lack of time. The register was checked as it stood (3 rows, balance 98).
+- What is printed on paper for receipts, khata slips and reprints: the print window opens and closes by itself in the test browser, so only the on-screen preview and the Z-report text were read. Thermal printer and WhatsApp receipt not tried.
+- Closing a single cashier's shift: there is no such control for the cashier at this branch (see finding); only the whole-day close was done.
+- "The shop forgot to close for three days" as described: 1 December had in fact been closed at Gulberg, so the forgotten-close path (drawers left open across days) was not seen at this branch.
+- The other roles on 4 December, 1024 and 768 widths, and dark theme: not done (time).
+- Card, bank transfer, voucher, loyalty redemption, held bills (F7/F8), pack check, and Urdu receipts: not reached.
+- The Manager approving a return on the cashier's till: not possible, there is no such control.
+
+## What I ran
+- 62 browser scripts through `run.mjs` (plus re-runs after the server crash and two container restarts), sessions trade-cashier, trade-pharmacist, trade-pharmacist-cashier, trade-owner, trade-owner-operator, trade-manager; 1440x900 light throughout and one run at 375x812 light. Scripts are in the scratchpad folder `trade` (01.js to 91.js with pre.js and run.sh).
+- About 45 read-only SELECT queries on devfathom_qa_e2e (sales, tenders, refunds, drawers, daily closes, reopens, stock balances, sale events, khata, controlled register). No writes to the database.
+- Code read (not changed): counter-console.tsx, counter-tender-panel.tsx, counter-open-drawer-step.tsx, counter-rx-self-sign.tsx, counter-messages.ts, vertical-catalog.ts, pharmacy-sales.ts (controlled and prescription lines), pharmacy-dispensing.ts, pharmacy-prescriptions.ts, cash-close-check.ts, cash-close-check-operations.ts.
+- Through the app's own screens: 10 sales (receipts 615 to 624), 2 khata repayments, 2 part returns with refunds, 3 voided bills, 1 new khata customer (QA Customer Three), 1 new patient (QA Patient Four), 5 drawers opened on 1 December and 2 on 4 December, 2 day closes (1 December #2, 4 December #1) and 2 reopens. The business day of 4 December at Gulberg is left reopened for trading.
+- 36 screenshots saved as screenshots/trade-*.png.
+- Environment trouble met (not findings): development server ran out of memory at 00:08 UTC on 1 December, production build from 00:15, container restarts at 01:19 on 1 December and on 4 December.
+
+## Summary
+- BLOCKS A SALE OR A LEGAL DUTY: 5
+- WRONG MONEY OR STOCK: 2
+- CONFUSES: 15
+- COSMETIC: 2
+- Seen once: 7 notes

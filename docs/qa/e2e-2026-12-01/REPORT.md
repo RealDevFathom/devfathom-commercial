@@ -11,16 +11,17 @@ This report has three companion files in the same folder: [REPORT-across-screens
 
 ## Summary
 
-**112 findings reproduced in the running app:** BLOCKS A SALE OR A LEGAL DUTY: 10 / WRONG MONEY OR STOCK: 7 / CONFUSES: 83 / COSMETIC: 12.
-A further 41 were found by reading the code and are listed apart (BLOCKS A SALE OR A LEGAL DUTY: 2 / WRONG MONEY OR STOCK: 5 / CONFUSES: 24 / COSMETIC: 10).
+**116 findings reproduced in the running app:** BLOCKS A SALE OR A LEGAL DUTY: 10 / WRONG MONEY OR STOCK: 8 / CONFUSES: 86 / COSMETIC: 12.
+A further 40 were found by reading the code and are listed apart (BLOCKS A SALE OR A LEGAL DUTY: 2 / WRONG MONEY OR STOCK: 5 / CONFUSES: 23 / COSMETIC: 10).
 
 ### What works
 
 - **Selling.** Over-the-counter sales by name search and by barcode, single tablets and strips from a
   box with the right prices, a discount approved by a manager's PIN, cash plus JazzCash on one bill, a
   khata sale and a khata repayment (the balance on the counter slip and on the Khata screen agree), a
-  part return with cash refund, a void, receipts, and a cash sale made with the keyboard only at
-  desktop and phone width.
+  part return with cash refund, a void, receipts, a whole-day close with its Z-report, and a cash
+  sale made with the keyboard only at desktop and phone width. A bill opened on 1 December and paid
+  on 4 December was dated 4 December, as it should be.
 - **Money agrees.** Over six back-to-back readings, sales, refunds, cash, khata, expiry value and
   profit matched to the paisa between Dashboard, Reports, Compare branches, Finance, Profit and loss,
   Balance sheet, Trial balance, Cash flow, Day close, Khata, Inventory and the database. Every screen
@@ -49,40 +50,46 @@ A further 41 were found by reading the code and are listed apart (BLOCKS A SALE 
    that hides the real reason, such as a missing CNIC or a wrong PIN. (F-003, F-004)
 3. **Controlled medicines cannot be put into stock by Procurement or a Manager.** The screen says no
    qualified person exists when five do, and a controlled delivery saved without one can never be
-   posted, changed or deleted. (F-033)
+   posted, changed or deleted. (F-037)
 4. **Closing a recall puts the recalled stock straight back on sale**, and while recalled it is still
-   shown and counted as "Available". (F-034)
+   shown and counted as "Available". (F-038)
 5. **Goods-in keeps medicines on sale after their printed expiry.** The expiry box defaults to "Month
    printed", so a pack printed 8 December is sellable to 31 December and is missing from the 30-day
-   expiry list. (F-035)
+   expiry list. (F-039)
 6. **A new pharmacy's approvers are locked out until they set up an authenticator app**, with nothing
    for staff who have no smartphone; five password entries in 15 minutes then lock the whole account.
-   This is the default for a new pharmacy. (F-022, F-023)
+   This is the default for a new pharmacy. (F-026, F-027)
 7. **A second Punjab branch cannot be made able to sell by its owner**, yet stock can be imported into
    it: 187,650 units now sit at a branch that can neither sell nor send them out. Known cause, PR 1920.
-   (F-057)
+   (F-061)
 8. **Opening stock is typed twice and can be refused for good.** The medicine import asks for
    quantity, batch, expiry and cost and uses none of them for stock; the second file is refused once the
-   branch has made one sale, and expired stock cannot be recorded at all. (F-039, F-037,
-   F-036)
+   branch has made one sale, and expired stock cannot be recorded at all. (F-043, F-041,
+   F-040)
 9. **What the shop owes suppliers is wrong or invisible.** The books record a delivery at a different
    amount from the supplier's invoice (cost is rounded per tablet), the Dashboard says "No data
    recorded yet" and the aging screen says "Nothing outstanding" while PKR 228,178.68 is owed.
-   (F-063, F-064)
+   (F-067, F-068)
 10. **Day close tells the owner a third of sales were "voided".** Ordinary quantity changes on a bill
     are counted as voided sales and raise an URGENT warning about staff. (F-006)
 
 Also worth early attention: saving any loyalty setting silently drops the earning rate to 1% (confirmed by a live save)
-(F-066); the "Read profit and loss" button does nothing (F-067); a cashier who works
-only at the second branch cannot open the Refill program (F-088); any member with a branch can
-open the full Inventory screen by typing its address (F-095); the manager is shown Reports and
-then refused (F-090).
+(F-070); the "Read profit and loss" button does nothing (F-071); a cashier who works
+only at the second branch cannot open the Refill program (F-092); any member with a branch can
+open the full Inventory screen by typing its address (F-099); the manager is shown Reports and
+then refused (F-094).
 
 ### What could not be tested, and why
 
 - **Transfer between branches, and selling at the second branch.** Johar Town could not be licensed:
   the only Punjab rule set is provisional (PR 1920), and this container has no file storage, so the
   licence evidence upload fails.
+- **A completed controlled-medicine sale.** Stopped by the faults in finding 2 above: the one patient
+  who could buy already had an emergency supply on record (a correct refusal), and a new patient cannot
+  be given consent. The controlled register was checked as it stood.
+- **Printed paper, and one cashier's shift close.** The print window closes by itself in the test
+  browser, so only on-screen receipts and the Z-report text were read. There is no control for a
+  cashier to end their own shift at this branch, so only the whole-day close was done.
 - **Offline counter.** Two of the repository's offline counter tests failed here. The cause was not
   established: this container's browser is a newer build than the one the repository pins, so it may be
   the environment.
@@ -99,7 +106,7 @@ then refused (F-090).
   re-checked 82 findings from the stock, money and screen lanes: 77 were upheld (39 of them with
   corrections, which are applied here), 3 were already known, 1 was not upheld and 1 needs a save to
   confirm. A usage limit stopped the re-check of the counter, permissions, second-branch and
-  authenticator lanes (64 findings) and of most code-reading findings; the lead re-ran or read the code
+  authenticator lanes (68 findings) and of most code-reading findings; the lead re-ran or read the code
   for the most serious of those and says so on each ("Lead check").
 - **Not looked at:** reduced-motion mode, the full keyboard order of every screen, Urdu and
   right-to-left (on hold), and the platform operator's screens.
@@ -114,18 +121,19 @@ then refused (F-090).
 | F-003 | BLOCKS A SALE OR A LEGAL DUTY | A patient added today can never be given a controlled medicine: nothing in the product records "dispensing consent" |
 | F-004 | BLOCKS A SALE OR A LEGAL DUTY | Controlled medicine is refused with one catch-all sentence that hides the real reason (missing CNIC, wrong PIN, wrong prescription) |
 | F-005 | BLOCKS A SALE OR A LEGAL DUTY | A signed prescription bill tells the cashier "requires a prescription" again after it is resumed or the page is reloaded |
-| F-022 | BLOCKS A SALE OR A LEGAL DUTY | A new approver can do no work at all until an authenticator app is set up, and the screen offers nothing to someone without a smartphone |
-| F-023 | BLOCKS A SALE OR A LEGAL DUTY | Five password entries in 15 minutes lock the person out of their whole account, with "Too many attempts. Try later." and no time given |
-| F-033 | BLOCKS A SALE OR A LEGAL DUTY | A controlled medicine cannot be put into stock by Procurement or a Manager: the screen says no qualified person exists when five do, and a draft filed without one can never be posted |
-| F-057 | BLOCKS A SALE OR A LEGAL DUTY | A second Punjab branch cannot be made able to sell by its owner; 187,650 units sit at a branch that can neither sell nor send stock out |
-| F-088 | BLOCKS A SALE OR A LEGAL DUTY | A cashier who works only at the second branch cannot open the Refill program at all |
+| F-026 | BLOCKS A SALE OR A LEGAL DUTY | A new approver can do no work at all until an authenticator app is set up, and the screen offers nothing to someone without a smartphone |
+| F-027 | BLOCKS A SALE OR A LEGAL DUTY | Five password entries in 15 minutes lock the person out of their whole account, with "Too many attempts. Try later." and no time given |
+| F-037 | BLOCKS A SALE OR A LEGAL DUTY | A controlled medicine cannot be put into stock by Procurement or a Manager: the screen says no qualified person exists when five do, and a draft filed without one can never be posted |
+| F-061 | BLOCKS A SALE OR A LEGAL DUTY | A second Punjab branch cannot be made able to sell by its owner; 187,650 units sit at a branch that can neither sell nor send stock out |
+| F-092 | BLOCKS A SALE OR A LEGAL DUTY | A cashier who works only at the second branch cannot open the Refill program at all |
 | F-006 | WRONG MONEY OR STOCK | Day close reports ordinary quantity changes as "voided sales" and raises an URGENT warning about staff |
-| F-034 | WRONG MONEY OR STOCK | "Close after reconciliation" on a recall puts the recalled stock straight back on sale; while recalled, the stock is still shown and counted as "Available" |
-| F-035 | WRONG MONEY OR STOCK | Goods-in: the expiry box asks for a full date but defaults to "Month printed", so a pack printed "08-Dec-2026" is kept on sale until 31-Dec-2026, while the receipt still reads "expires 08-Dec-2026 (month precision)" |
-| F-036 | WRONG MONEY OR STOCK | Stock that has already expired cannot be recorded at opening at all |
-| F-063 | WRONG MONEY OR STOCK | The books record a different amount owed for a delivery than the supplier's invoice, because cost is rounded to whole paisa per tablet before it is multiplied back up |
-| F-064 | WRONG MONEY OR STOCK | The Dashboard says "No data recorded yet" for what the shop owes suppliers while the books show PKR 228,178.68 owed, and the aging screen says "Nothing outstanding" |
-| F-066 | WRONG MONEY OR STOCK | Loyalty: the "How points are earned" choice always starts on "1% of spend", so saving any other loyalty setting quietly changes the earning rate |
+| F-020 | WRONG MONEY OR STOCK | A cash refund can be paid from a drawer the system believes is empty, leaving "Expected: PKR -6.00" |
+| F-038 | WRONG MONEY OR STOCK | "Close after reconciliation" on a recall puts the recalled stock straight back on sale; while recalled, the stock is still shown and counted as "Available" |
+| F-039 | WRONG MONEY OR STOCK | Goods-in: the expiry box asks for a full date but defaults to "Month printed", so a pack printed "08-Dec-2026" is kept on sale until 31-Dec-2026, while the receipt still reads "expires 08-Dec-2026 (month precision)" |
+| F-040 | WRONG MONEY OR STOCK | Stock that has already expired cannot be recorded at opening at all |
+| F-067 | WRONG MONEY OR STOCK | The books record a different amount owed for a delivery than the supplier's invoice, because cost is rounded to whole paisa per tablet before it is multiplied back up |
+| F-068 | WRONG MONEY OR STOCK | The Dashboard says "No data recorded yet" for what the shop owes suppliers while the books show PKR 228,178.68 owed, and the aging screen says "Nothing outstanding" |
+| F-070 | WRONG MONEY OR STOCK | Loyalty: the "How points are earned" choice always starts on "1% of spend", so saving any other loyalty setting quietly changes the earning rate |
 | F-007 | CONFUSES | Day close shows an "Expected cash" figure that cannot be worked out from the lines on the screen |
 | F-008 | CONFUSES | "Take payment" goes grey after about 30 seconds if the bill is left untouched |
 | F-009 | CONFUSES | The Pack / Strip / Unit switch on a bill line disappears when the search box is cleared or the page is reloaded |
@@ -137,90 +145,93 @@ then refused (F-090).
 | F-015 | CONFUSES | A refused prescription or controlled line leaves an empty bill open, and Day close counts it as "unpaid and holding stock" |
 | F-016 | CONFUSES | "Open and held bills" does not say what is on each bill |
 | F-017 | CONFUSES | A khata sale made a minute ago is already shown as "OVERDUE" |
-| F-018 | CONFUSES | Words on the counter that a shop worker would not understand, and code words shown to staff |
-| F-021 | CONFUSES | The counter opens as a working till for people who cannot sell |
-| F-024 | CONFUSES | Refreshing the page during set-up quietly changes the key, so the code from the phone is refused with no explanation |
-| F-025 | CONFUSES | Every refused code gets the same message, so a phone with the wrong time can never find out why |
-| F-026 | CONFUSES | The recovery codes are lost for good if the tab is closed on the last step, and there is no way to see them again or get new ones |
-| F-027 | CONFUSES | Settings offers an administrator a "Reset" button for their own authenticator, takes the password, then refuses: "Ask the owner to reset your approval authenticator." |
-| F-028 | CONFUSES | Screens still say "PIN" while they need the 6-digit app code (grouped; likely covered by PR 2442/2377) |
-| F-029 | CONFUSES | On the direct purchase form the approver's code is asked for in the middle of a long form, so it has usually expired by the time the form is sent |
-| F-030 | CONFUSES | Two different "authenticator" set-ups sit side by side in Settings and nothing says they are separate |
-| F-031 | CONFUSES | Setting up on the phone itself: the QR code cannot be scanned and the 32-letter key has no Copy button |
-| F-032 | CONFUSES | After a direct purchase is saved, the form stays filled in with the purchase just saved, the approver's code included |
-| F-037 | CONFUSES | Opening stock cannot be imported for a branch that has already made even one sale, and the screen only says so after the whole file has been uploaded and mapped |
-| F-038 | CONFUSES | The opening stock file is refused if "Cost per tablet/unit" has more than 2 decimal places, although a tablet's cost almost always does |
-| F-039 | CONFUSES | The medicine import asks for opening quantity, batch, expiry and purchase price, then uses none of them for stock: the owner must type the same things again in a second file, in different units |
-| F-040 | CONFUSES | After the imported medicines were created, the Medicine catalogue page still says they are "waiting for review ... not in the medicine catalogue ... cannot be sold", every row says "Not reviewed yet", and five columns say "Not supplied as text" |
-| F-041 | CONFUSES | "Imported stock" page says "Unknown" for every quantity the owner supplied and prints database IDs |
-| F-042 | CONFUSES | The "Medicine catalogue" screen never shows the catalogue, and the only change it offers for an existing medicine is a new name |
-| F-043 | CONFUSES | Direct purchase: leaving "Receive into" empty gives "Stock location id: Too small: expected string to have >=1 characters" |
-| F-044 | CONFUSES | Direct purchase with a blank batch number or a blank expiry answers "Could not confirm the outcome. Reload this page and check the record before retrying." |
-| F-045 | CONFUSES | The Inventory screen answers every action with the same two sentences, so staff never learn why something was refused |
-| F-046 | CONFUSES | The person approving a stock count cannot see which medicine it is, who counted, or whether stock is short or over |
-| F-047 | CONFUSES | There is no way to put a suspect lot on hold unless it is close to expiry or the owner issues a formal recall |
-| F-048 | CONFUSES | Purchasing > Reorder says "Nothing to reorder - No medicine is running short" while 277 medicines with a reorder level have no stock at all |
-| F-049 | CONFUSES | Stock transfer between branches is refused because Johar Town has no licence recorded, and the message does not say which branch or where to fix it |
-| F-050 | CONFUSES | Price screen says "Conversion unavailable" and "Not set / UNIT" for every boxed medicine |
-| F-051 | CONFUSES | On a phone, the stock count and write-off forms on Inventory run off the right edge of their card and the screen |
-| F-052 | CONFUSES | Lists and dropdowns that become very long with real data, with no search and no pages |
-| F-053 | CONFUSES | Purchasing asks "Choose a branch" again every time you change tab; four different branch pickers across these screens |
-| F-054 | CONFUSES | Inventory still offers a working "Allocate transfer" form while the Transfers screen says branch transfers are switched off |
-| F-055 | CONFUSES | Expiry board treats opening stock as a distributor called "OPENING" and pre-fills a return to an unrelated supplier |
-| F-056 | CONFUSES | Reports: the "Expiry and supplier-return advisor" lists every batch one under another with no paging, so the page is about 100 phone screens long and "Available reports" is buried under it |
-| F-058 | CONFUSES | Pressing "Save this version" with no licence evidence looks as if nothing happened |
-| F-059 | CONFUSES | When the licence file fails to upload, the real reason is hidden behind an older message |
-| F-060 | CONFUSES | The counter tells the cashier to ask "your owner or manager", but a manager cannot open that screen and the owner cannot finish it |
-| F-061 | CONFUSES | The owner's screens do not agree about Johar Town: two say it cannot trade, the home page says the pharmacy "can sell now", the rest say nothing |
-| F-062 | CONFUSES | Questions on the licence form that an owner cannot answer with confidence |
-| F-065 | CONFUSES | Finance cannot show what the stock is worth today: its stock value stops at midnight this morning |
-| F-067 | CONFUSES | Profit and loss: the "Read profit and loss" button does nothing, so the owner cannot change the dates or the branch (the same on Finance "Read statements") |
-| F-068 | CONFUSES | The Dashboard and Inventory round money to whole rupees, so they do not match Reports and the accounts |
-| F-069 | CONFUSES | After the day is reopened, Dashboard and Reports still show the earlier close's shortage "PKR 1 short" as final, while Day close says "Awaiting count" |
-| F-070 | CONFUSES | "Cash" means four different amounts on four screens for the same day |
-| F-071 | CONFUSES | "Sales" on Reports and "Sales revenue" in Finance differ by the day's refunds, and no screen shows gross, discounts, refunds, net and the number of bills together |
-| F-072 | CONFUSES | Several money screens leave today out when they open, so they show nothing or zeros beside screens that show today's sales |
-| F-073 | CONFUSES | Balance sheet never says which branch it is for, and has no way to change branch |
-| F-074 | CONFUSES | Cash flow says "Choose an active branch" while a branch is already chosen |
-| F-075 | CONFUSES | Fiscal exception screen asks the owner to type an internal "branch ID", and answers "Access denied" if they type the branch name |
-| F-076 | CONFUSES | Journal entry lookup shows money in paisa: Rs 300.00 appears as "30000" |
-| F-077 | CONFUSES | Finance is one page 16 screens long, and the branch switch for its reports is 11 screens down |
-| F-078 | CONFUSES | No statement can cover more than 92 days, so there is no yearly profit and loss |
-| F-079 | CONFUSES | "Download account entries" says "Some entries are missing" when it only means there is a second page |
-| F-080 | CONFUSES | General journal vouchers: the empty screen points to "voucher commands" that are not on the screen |
-| F-081 | CONFUSES | Tax profile asks for the rate as "Rate (0–1)" |
-| F-085 | CONFUSES | The auditor is shown the cost value of expiring stock on the Dashboard and Reports but not on Inventory |
-| F-087 | CONFUSES | With "All available" branches chosen, stock alerts read "Not calculated yet" although Gulberg alone shows 286 |
-| F-089 | CONFUSES | Customer orders opens on another branch and shows that branch's stock and prices |
-| F-090 | CONFUSES | Manager is shown "Reports & Insights" in the menu, is told managers get reports, and is then refused |
-| F-091 | CONFUSES | Purchasing tab "Returns & claims" is always shown but refuses Manager and Procurement |
-| F-092 | CONFUSES | Inventory page shows links and forms that the server refuses for the role looking at it |
-| F-093 | CONFUSES | Reports button "Repeat purchasing" is shown to Finance, Auditor and Owner / Operator and refuses all three |
-| F-094 | CONFUSES | The Auditor has no audit log |
-| F-095 | CONFUSES | Any member with a branch can open Inventory and the Expiry board by typing the address, with every stock form switched on |
-| F-096 | CONFUSES | Goods in offers Procurement a branch they are not assigned to, then shows a load failure |
-| F-097 | CONFUSES | "Imported stock" lists the whole workspace's import rows to any signed-in member |
-| F-098 | CONFUSES | Manager holds "Handle customer orders" but has no way to reach Customer orders |
-| F-099 | CONFUSES | Role access panel says one thing, the screens another |
-| F-100 | CONFUSES | "Pharmacist and cashier" (the one-person-shop role) has no Procedures |
-| F-102 | CONFUSES | Words and codes a shop owner would not understand, on most screens |
-| F-103 | CONFUSES | "You cannot open this" is said about thirty different ways; some refused screens show a normal form and say nothing; none offers a way back |
-| F-105 | CONFUSES | Onboarding says "BLOCKED: Activation is refused" and, on the next line, "It can sell now" |
-| F-106 | CONFUSES | Cameras: the owner is told "an administrator" must set up "a supported gateway" and is given nothing to press |
-| F-107 | CONFUSES | Notifications panel does not close with Escape or by clicking the page |
-| F-108 | CONFUSES | Times are shown in UTC on two screens, five hours off the shop's clock |
-| F-019 | COSMETIC | Keyboard and touch notes on the counter (design contract sections 6 and 9) |
-| F-020 | COSMETIC | Small wording and layout slips |
-| F-082 | COSMETIC | Finance's "Balance sheet" button does not look like a button |
-| F-083 | COSMETIC | On a phone the money columns of the statements are off-screen |
-| F-084 | COSMETIC | The cash coverage CSV gives amounts in paisa under technical column names |
-| F-086 | COSMETIC | Day close for an earlier date warns about today's unpaid bills |
-| F-101 | COSMETIC | Staff profile pages in a pharmacy show agency words |
-| F-104 | COSMETIC | While a pharmacy screen is loading on a slow connection it shows the title "Onboarding" and "Loading your setup steps", whatever screen was asked for |
-| F-109 | COSMETIC | Money, dates and quantities are written differently from screen to screen |
-| F-110 | COSMETIC | The same screen has different names in the menu, the path line and the page title; some path lines show raw address words |
-| F-111 | COSMETIC | Many buttons and boxes are smaller than the 44 px the Studio contract asks for (section 6) |
-| F-112 | COSMETIC | Small layout slips against the Studio contract |
+| F-018 | CONFUSES | A wrong approval PIN is never called wrong |
+| F-019 | CONFUSES | The Owner cannot void an abandoned bill that holds a controlled medicine, and is not told who can |
+| F-021 | CONFUSES | The Z-report and Day close show one net cash difference, so a short drawer is hidden by another drawer, and a drawer Rs 50 short raises no flag |
+| F-022 | CONFUSES | Words on the counter that a shop worker would not understand, and code words shown to staff |
+| F-025 | CONFUSES | The counter opens as a working till for people who cannot sell |
+| F-028 | CONFUSES | Refreshing the page during set-up quietly changes the key, so the code from the phone is refused with no explanation |
+| F-029 | CONFUSES | Every refused code gets the same message, so a phone with the wrong time can never find out why |
+| F-030 | CONFUSES | The recovery codes are lost for good if the tab is closed on the last step, and there is no way to see them again or get new ones |
+| F-031 | CONFUSES | Settings offers an administrator a "Reset" button for their own authenticator, takes the password, then refuses: "Ask the owner to reset your approval authenticator." |
+| F-032 | CONFUSES | Screens still say "PIN" while they need the 6-digit app code (grouped; likely covered by PR 2442/2377) |
+| F-033 | CONFUSES | On the direct purchase form the approver's code is asked for in the middle of a long form, so it has usually expired by the time the form is sent |
+| F-034 | CONFUSES | Two different "authenticator" set-ups sit side by side in Settings and nothing says they are separate |
+| F-035 | CONFUSES | Setting up on the phone itself: the QR code cannot be scanned and the 32-letter key has no Copy button |
+| F-036 | CONFUSES | After a direct purchase is saved, the form stays filled in with the purchase just saved, the approver's code included |
+| F-041 | CONFUSES | Opening stock cannot be imported for a branch that has already made even one sale, and the screen only says so after the whole file has been uploaded and mapped |
+| F-042 | CONFUSES | The opening stock file is refused if "Cost per tablet/unit" has more than 2 decimal places, although a tablet's cost almost always does |
+| F-043 | CONFUSES | The medicine import asks for opening quantity, batch, expiry and purchase price, then uses none of them for stock: the owner must type the same things again in a second file, in different units |
+| F-044 | CONFUSES | After the imported medicines were created, the Medicine catalogue page still says they are "waiting for review ... not in the medicine catalogue ... cannot be sold", every row says "Not reviewed yet", and five columns say "Not supplied as text" |
+| F-045 | CONFUSES | "Imported stock" page says "Unknown" for every quantity the owner supplied and prints database IDs |
+| F-046 | CONFUSES | The "Medicine catalogue" screen never shows the catalogue, and the only change it offers for an existing medicine is a new name |
+| F-047 | CONFUSES | Direct purchase: leaving "Receive into" empty gives "Stock location id: Too small: expected string to have >=1 characters" |
+| F-048 | CONFUSES | Direct purchase with a blank batch number or a blank expiry answers "Could not confirm the outcome. Reload this page and check the record before retrying." |
+| F-049 | CONFUSES | The Inventory screen answers every action with the same two sentences, so staff never learn why something was refused |
+| F-050 | CONFUSES | The person approving a stock count cannot see which medicine it is, who counted, or whether stock is short or over |
+| F-051 | CONFUSES | There is no way to put a suspect lot on hold unless it is close to expiry or the owner issues a formal recall |
+| F-052 | CONFUSES | Purchasing > Reorder says "Nothing to reorder - No medicine is running short" while 277 medicines with a reorder level have no stock at all |
+| F-053 | CONFUSES | Stock transfer between branches is refused because Johar Town has no licence recorded, and the message does not say which branch or where to fix it |
+| F-054 | CONFUSES | Price screen says "Conversion unavailable" and "Not set / UNIT" for every boxed medicine |
+| F-055 | CONFUSES | On a phone, the stock count and write-off forms on Inventory run off the right edge of their card and the screen |
+| F-056 | CONFUSES | Lists and dropdowns that become very long with real data, with no search and no pages |
+| F-057 | CONFUSES | Purchasing asks "Choose a branch" again every time you change tab; four different branch pickers across these screens |
+| F-058 | CONFUSES | Inventory still offers a working "Allocate transfer" form while the Transfers screen says branch transfers are switched off |
+| F-059 | CONFUSES | Expiry board treats opening stock as a distributor called "OPENING" and pre-fills a return to an unrelated supplier |
+| F-060 | CONFUSES | Reports: the "Expiry and supplier-return advisor" lists every batch one under another with no paging, so the page is about 100 phone screens long and "Available reports" is buried under it |
+| F-062 | CONFUSES | Pressing "Save this version" with no licence evidence looks as if nothing happened |
+| F-063 | CONFUSES | When the licence file fails to upload, the real reason is hidden behind an older message |
+| F-064 | CONFUSES | The counter tells the cashier to ask "your owner or manager", but a manager cannot open that screen and the owner cannot finish it |
+| F-065 | CONFUSES | The owner's screens do not agree about Johar Town: two say it cannot trade, the home page says the pharmacy "can sell now", the rest say nothing |
+| F-066 | CONFUSES | Questions on the licence form that an owner cannot answer with confidence |
+| F-069 | CONFUSES | Finance cannot show what the stock is worth today: its stock value stops at midnight this morning |
+| F-071 | CONFUSES | Profit and loss: the "Read profit and loss" button does nothing, so the owner cannot change the dates or the branch (the same on Finance "Read statements") |
+| F-072 | CONFUSES | The Dashboard and Inventory round money to whole rupees, so they do not match Reports and the accounts |
+| F-073 | CONFUSES | After the day is reopened, Dashboard and Reports still show the earlier close's shortage "PKR 1 short" as final, while Day close says "Awaiting count" |
+| F-074 | CONFUSES | "Cash" means four different amounts on four screens for the same day |
+| F-075 | CONFUSES | "Sales" on Reports and "Sales revenue" in Finance differ by the day's refunds, and no screen shows gross, discounts, refunds, net and the number of bills together |
+| F-076 | CONFUSES | Several money screens leave today out when they open, so they show nothing or zeros beside screens that show today's sales |
+| F-077 | CONFUSES | Balance sheet never says which branch it is for, and has no way to change branch |
+| F-078 | CONFUSES | Cash flow says "Choose an active branch" while a branch is already chosen |
+| F-079 | CONFUSES | Fiscal exception screen asks the owner to type an internal "branch ID", and answers "Access denied" if they type the branch name |
+| F-080 | CONFUSES | Journal entry lookup shows money in paisa: Rs 300.00 appears as "30000" |
+| F-081 | CONFUSES | Finance is one page 16 screens long, and the branch switch for its reports is 11 screens down |
+| F-082 | CONFUSES | No statement can cover more than 92 days, so there is no yearly profit and loss |
+| F-083 | CONFUSES | "Download account entries" says "Some entries are missing" when it only means there is a second page |
+| F-084 | CONFUSES | General journal vouchers: the empty screen points to "voucher commands" that are not on the screen |
+| F-085 | CONFUSES | Tax profile asks for the rate as "Rate (0–1)" |
+| F-089 | CONFUSES | The auditor is shown the cost value of expiring stock on the Dashboard and Reports but not on Inventory |
+| F-091 | CONFUSES | With "All available" branches chosen, stock alerts read "Not calculated yet" although Gulberg alone shows 286 |
+| F-093 | CONFUSES | Customer orders opens on another branch and shows that branch's stock and prices |
+| F-094 | CONFUSES | Manager is shown "Reports & Insights" in the menu, is told managers get reports, and is then refused |
+| F-095 | CONFUSES | Purchasing tab "Returns & claims" is always shown but refuses Manager and Procurement |
+| F-096 | CONFUSES | Inventory page shows links and forms that the server refuses for the role looking at it |
+| F-097 | CONFUSES | Reports button "Repeat purchasing" is shown to Finance, Auditor and Owner / Operator and refuses all three |
+| F-098 | CONFUSES | The Auditor has no audit log |
+| F-099 | CONFUSES | Any member with a branch can open Inventory and the Expiry board by typing the address, with every stock form switched on |
+| F-100 | CONFUSES | Goods in offers Procurement a branch they are not assigned to, then shows a load failure |
+| F-101 | CONFUSES | "Imported stock" lists the whole workspace's import rows to any signed-in member |
+| F-102 | CONFUSES | Manager holds "Handle customer orders" but has no way to reach Customer orders |
+| F-103 | CONFUSES | Role access panel says one thing, the screens another |
+| F-104 | CONFUSES | "Pharmacist and cashier" (the one-person-shop role) has no Procedures |
+| F-106 | CONFUSES | Words and codes a shop owner would not understand, on most screens |
+| F-107 | CONFUSES | "You cannot open this" is said about thirty different ways; some refused screens show a normal form and say nothing; none offers a way back |
+| F-109 | CONFUSES | Onboarding says "BLOCKED: Activation is refused" and, on the next line, "It can sell now" |
+| F-110 | CONFUSES | Cameras: the owner is told "an administrator" must set up "a supported gateway" and is given nothing to press |
+| F-111 | CONFUSES | Notifications panel does not close with Escape or by clicking the page |
+| F-112 | CONFUSES | Times are shown in UTC on two screens, five hours off the shop's clock |
+| F-023 | COSMETIC | Keyboard and touch notes on the counter (design contract sections 6 and 9) |
+| F-024 | COSMETIC | Small wording and layout slips |
+| F-086 | COSMETIC | Finance's "Balance sheet" button does not look like a button |
+| F-087 | COSMETIC | On a phone the money columns of the statements are off-screen |
+| F-088 | COSMETIC | The cash coverage CSV gives amounts in paisa under technical column names |
+| F-090 | COSMETIC | Day close for an earlier date warns about today's unpaid bills |
+| F-105 | COSMETIC | Staff profile pages in a pharmacy show agency words |
+| F-108 | COSMETIC | While a pharmacy screen is loading on a slow connection it shows the title "Onboarding" and "Loading your setup steps", whatever screen was asked for |
+| F-113 | COSMETIC | Money, dates and quantities are written differently from screen to screen |
+| F-114 | COSMETIC | The same screen has different names in the menu, the path line and the page title; some path lines show raw address words |
+| F-115 | COSMETIC | Many buttons and boxes are smaller than the 44 px the Studio contract asks for (section 6) |
+| F-116 | COSMETIC | Small layout slips against the Studio contract |
 
 ## Findings: selling at the counter (the trading day)
 
@@ -388,7 +399,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - What should have happened: a cashier should be able to count their own drawer and hand it over at the end of the shift (the owner can still approve differences). The refusal should say who to ask in shop words ("ask the owner or the pharmacist to close the day").
 - Screenshot: screenshots/trade-cashier-day-close-unavailable-1440-light.png
 - Likely file and line: src/components/pharmacy/counter/day-close-console.tsx (GUESS); a per-shift panel exists at src/components/pharmacy/counter/counter-cash-shift-panel.tsx but is not shown at this branch (GUESS)
-- Reproduced twice: see the 4 December section
+- Reproduced twice: yes (1 December and 4 December)
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
 ### F-013. Pharmacist queue: six buttons with no guidance, "Sign" works with nothing checked, and a signed line stays under "Waiting"
@@ -455,8 +466,62 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Likely file and line: src/app/(app)/pharmacy/khata (page) and the khata due-date rule (GUESS)
 - Reproduced twice: yes (two loads)
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Lead check: the lead read the cause: src/server/routers/pharmacy-sales.ts:2801 sets the due date to the sale's own business date, and src/lib/pharmacy/family-khata.ts:740 calls a charge overdue once that moment has passed. The code audit found the same independently.
 
-### F-018. Words on the counter that a shop worker would not understand, and code words shown to staff
+### F-018. A wrong approval PIN is never called wrong
+- Severity: CONFUSES
+- Role, screen, size, theme: Cashier with a manager or owner approving; Counter discount sheet and Returns & refunds; 1440x900; light
+- Steps:
+  1. Discount, Bill line, 10%, choose "QA Manager" (or "QA Owner") as approver, type PIN 9999, press Apply to selected line.
+  2. Returns & refunds as the Owner: fill a return, type PIN 9999, press Confirm return & refund.
+- What happened: discount: "A discount needs a manager to approve it with their PIN." and the PIN box is emptied. Return: "Return not recorded. Enter your manager or owner PIN." Neither says the PIN that was typed is wrong, so the approver cannot tell a mistyped PIN from a missing right. (The controlled-medicine panel does the same; see the finding above.)
+- What should have happened: "That PIN is not right for QA Manager. Try again."
+- Screenshot: screenshots/trade-discount-wrong-pin-message-1440-light.png
+- Likely file and line: src/lib/pharmacy/counter-messages.ts (GUESS)
+- Reproduced twice: yes (discount on 1 and 4 December; return on 1 and 4 December)
+- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+
+### F-019. The Owner cannot void an abandoned bill that holds a controlled medicine, and is not told who can
+- Severity: CONFUSES
+- Role, screen, size, theme: Owner; Counter, Open bills; 1440x900; light (4 December)
+- Steps:
+  1. Open bills. Two bills opened on 1 December each hold 1 capsule of Fathomadol E2E (15.00) and were never paid.
+  2. Press Void on one, choose "Customer left without paying", press Void bill.
+- What happened: "WARNING: Permission to change controlled stock is required." The bill stays open. The Owner is the highest role in the shop; the message does not say who has that permission or what to do. Three days later the two capsules are still held on unpaid bills, the Controlled register lists both as "Emergency sale" to a named patient (rows 1 and 2), and Day close keeps saying "6 open bills are still unpaid and holding stock".
+- What should have happened: name who can void it ("a pharmacist must void this bill and sign the register correction") and offer that step, or let the owner do it with a pharmacist's PIN.
+- Screenshot: screenshots/trade-4dec-owner-cannot-void-controlled-bill-1440-light.png
+- Likely file and line: void procedure in src/server/routers/pharmacy-sales.ts (GUESS)
+- Reproduced twice: yes (both bills)
+- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+
+### F-020. A cash refund can be paid from a drawer the system believes is empty, leaving "Expected: PKR -6.00"
+- Severity: WRONG MONEY OR STOCK
+- Role, screen, size, theme: Owner; Counter Returns & refunds, then Day close; 1440x900; light (4 December)
+- Steps:
+  1. As the Owner open the drawer with "Empty (0)".
+  2. Returns & refunds: receipt 616, return 2 units of Fathomcof E2E, refund to CASH, owner PIN, Keep aside.
+  3. Open Day close.
+- What happened: the refund of PKR 6.00 was accepted with no warning. Day close lists "Drawer 2 · Opened 19:58 by QA Owner · Expected: PKR -6.00". A drawer cannot hold minus six rupees; the count box refuses a negative number ("Enter an amount of 0 or more."), so the drawer can only be closed with a difference and a note. In the shop the six rupees must have come out of another drawer, which will then be short. (Without any open drawer the refund is refused, correctly, but with the words "an unknown outcome must use the saved retry", which nobody at a counter will understand.)
+- What should have happened: warn before paying out more cash than the drawer holds, or ask which drawer the cash is leaving.
+- Screenshot: screenshots/trade-4dec-drawer-expected-minus-6-1440-light.png
+- Likely file and line: refund procedure in src/server/routers/pharmacy-sales.ts (no check of drawer cash before a cash refund) (GUESS)
+- Reproduced twice: no for the refund itself (done once, on purpose not repeated because it moves money); the minus figure was seen on three loads of Day close
+- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+
+### F-021. The Z-report and Day close show one net cash difference, so a short drawer is hidden by another drawer, and a drawer Rs 50 short raises no flag
+- Severity: CONFUSES
+- Role, screen, size, theme: Owner; Day close and printed Z-report; 1440x900; light
+- Steps:
+  1. 4 December: count the Cashier's drawer as 16.75 against 66.75 expected (Rs 50 short) and the Owner's drawer as 0 against -6.00.
+  2. Close and lock the day, print the Z-report, read the Cash-close check.
+- What happened: the screen and the Z-report show only "Variance: -44.00". Neither lists the drawers, who ran them, or that one of them is Rs 50 short. The Cash-close check says "NO FLAGS ... No rule flagged this close" for a drawer missing three quarters of its cash. On 1 December the same: Z-report "Variance: -51.00" with no drawer named. The Z-report also prints an internal code next to the report number ("#1 · cmx94465q0074627d5p454zqu").
+- What should have happened: the Z-report should list each drawer with the cashier's name, expected, counted and difference; a drawer that is short by a large share of its cash should be pointed out.
+- Screenshot: screenshots/trade-z-report-1440-light.png and trade-4dec-drawer-expected-minus-6-1440-light.png
+- Likely file and line: Z-report in src/components/pharmacy/counter/day-close-console.tsx (GUESS); thresholds in src/lib/pharmacy/cash-close-check.ts:16 and following (GUESS)
+- Reproduced twice: yes (1 December and 4 December)
+- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+
+### F-022. Words on the counter that a shop worker would not understand, and code words shown to staff
 - Severity: CONFUSES
 - Role, screen, size, theme: all counter roles; listed screens; 1440x900; light
 - Where (each seen on screen):
@@ -477,7 +542,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Reproduced twice: yes (each seen on at least two visits except the wallet and discount wording, seen once)
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-019. Keyboard and touch notes on the counter (design contract sections 6 and 9)
+### F-023. Keyboard and touch notes on the counter (design contract sections 6 and 9)
 - Severity: COSMETIC
 - Role, screen, size, theme: Owner / Operator at 1440x900, Cashier at 375x812; Counter; light
 - What was checked: one cash sale at each size with the keyboard only (F2, type the name, Enter, F9, Enter). Both sales completed (receipts 620 and 621). Every control reached with Tab showed a focus ring. No input without a label and no button without a name was found on the counter, the payment sheet or the open-drawer step. No sideways scrolling of the page at 375.
@@ -491,7 +556,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Reproduced twice: yes (1440 and 375)
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-020. Small wording and layout slips
+### F-024. Small wording and layout slips
 - Severity: COSMETIC
 - Role, screen, size, theme: Cashier; Counter; 1440x900; light
 - What happened (each seen at least twice): "Rack STORE-1 1 units" and "1 notes to pass on" (should be "1 unit", "1 note"); line text "Tablet · tablet · 1 tablet @ 2.50" repeats the form; the receipt says "unit: 3 × 2.50" for tablets and prints "Tendered 100.00" and "Cash received 100.00" as two lines while the bill panel beside it says "Tendered 32.50"; every receipt line, also for over-the-counter medicine on a paid receipt, carries a greyed "Print Rx labels · 50 × 30 mm" button and a hint; the field labels "Opening cash" and "Find account" sit on top of the field's border.
@@ -500,7 +565,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Reproduced twice: yes
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-021. The counter opens as a working till for people who cannot sell
+### F-025. The counter opens as a working till for people who cannot sell
 - Severity: CONFUSES
 - Role, screen: procurement, inventory (checked by typing); manager, finance, auditor (screen seen, typing not tried); /pharmacy/counter; 1440x900 light
 - Steps: 1. Sign in as qa.procurement. 2. Type /pharmacy/counter. 3. Type "Fathom" in the search box (do not press Enter).
@@ -515,7 +580,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 
 Tested in a second synthetic workspace that keeps the default setting, because the main test workspace uses staff PINs.
 
-### F-022. A new approver can do no work at all until an authenticator app is set up, and the screen offers nothing to someone without a smartphone
+### F-026. A new approver can do no work at all until an authenticator app is set up, and the screen offers nothing to someone without a smartphone
 - Severity: BLOCKS A SALE OR A LEGAL DUTY
 - Role, screen: Rabia Receiver and Adnan Approver, /approval-authenticator-setup (every other address sends them back to it), 1440x900 light and 375x812 dark
 - Steps: 1. Sign in as receiver@ph-pur.test in a pharmacy where the authenticator switch is at its default (ON). 2. Try to open Dashboard, Sell (/pharmacy/counter), Goods in (/pharmacy/purchasing/receiving), Stock (/pharmacy/inventory), Settings, Team.
@@ -528,7 +593,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 - Lead check: the lead saw this screen independently: it is what stopped the repository's own purchasing browser test (see "What was run").
 
-### F-023. Five password entries in 15 minutes lock the person out of their whole account, with "Too many attempts. Try later." and no time given
+### F-027. Five password entries in 15 minutes lock the person out of their whole account, with "Too many attempts. Try later." and no time given
 - Severity: BLOCKS A SALE OR A LEGAL DUTY
 - Role, screen: Adnan Approver, /settings then /approval-authenticator-setup, 1440x900 light
 - Steps (what a manager who lost a phone would do): 1. Set up the app (password entry 1; a page refresh during set-up costs another, see finding 3). 2. Later open Settings, "Lost your phone? Use a recovery code". 3. Type a recovery code with a typing mistake, with the right password: "That recovery code is not valid or has already been used." 4. Type it as it might be copied from paper, in capitals with a space in place of the dash: same refusal. 5. Type it exactly: accepted, the app is removed and the person is sent to "Set up your authenticator app". 6. Enter the password and press Continue.
@@ -539,7 +604,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (three separate page loads over four minutes all refused)
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-024. Refreshing the page during set-up quietly changes the key, so the code from the phone is refused with no explanation
+### F-028. Refreshing the page during set-up quietly changes the key, so the code from the phone is refused with no explanation
 - Severity: CONFUSES
 - Role, screen: receiver and approver, /approval-authenticator-setup, 1440x900 light and 375x812 dark
 - Steps: 1. Enter the password, press Continue: the QR code and "Setup key" appear. 2. Add the account in the phone app. 3. The page is refreshed (or the browser tab is reopened, or the phone screen locks and the page reloads). 4. The screen is back at "Your current password". Enter it again. 5. Type the 6-digit code the phone shows.
@@ -550,7 +615,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (receiver, then approver)
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-025. Every refused code gets the same message, so a phone with the wrong time can never find out why
+### F-029. Every refused code gets the same message, so a phone with the wrong time can never find out why
 - Severity: CONFUSES
 - Role, screen: receiver and approver, /approval-authenticator-setup; receiver, /pharmacy/purchasing/receiving (direct purchase)
 - Steps: at the set-up step "6-digit code from your app" I typed, one after another: a wrong code (000000), a code 5 minutes old, a code 90 seconds ahead (what a phone whose clock runs fast shows), and a code from the earlier key (finding 3).
@@ -561,7 +626,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-026. The recovery codes are lost for good if the tab is closed on the last step, and there is no way to see them again or get new ones
+### F-030. The recovery codes are lost for good if the tab is closed on the last step, and there is no way to see them again or get new ones
 - Severity: CONFUSES
 - Role, screen: receiver and approver, /approval-authenticator-setup (last step) and /settings, 1440x900 light
 - Steps: 1. Finish set-up up to "Save your recovery codes" (10 codes, shown as xxxxx-xxxxx). 2. Do NOT tick "I have saved my recovery codes"; close the tab or type another address. 3. Open the workspace again, go to Settings.
@@ -572,7 +637,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (receiver, then approver)
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-027. Settings offers an administrator a "Reset" button for their own authenticator, takes the password, then refuses: "Ask the owner to reset your approval authenticator."
+### F-031. Settings offers an administrator a "Reset" button for their own authenticator, takes the password, then refuses: "Ask the owner to reset your approval authenticator."
 - Severity: CONFUSES
 - Role, screen: Rabia Receiver (Admin), /settings, card "Authenticator for approvals", 1440x900 light
 - Steps: 1. Under "Reset a member's authenticator" the only name listed is her own, with a "Reset" button. 2. Press Reset, enter the password, press "Confirm reset".
@@ -583,7 +648,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (two separate visits to Settings)
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-028. Screens still say "PIN" while they need the 6-digit app code (grouped; likely covered by PR 2442/2377)
+### F-032. Screens still say "PIN" while they need the 6-digit app code (grouped; likely covered by PR 2442/2377)
 - Severity: CONFUSES
 - Role, screen: Rabia Receiver, 1440x900 light. Seen on screen in this authenticator pharmacy:
   - /pharmacy/purchasing/receiving, "Direct purchase — no purchase order": field label "Approver PIN" and hint "The approver must enter their PIN." Typing the approver's current 6-digit app code in this field WORKS; a real PIN cannot exist here.
@@ -599,7 +664,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-029. On the direct purchase form the approver's code is asked for in the middle of a long form, so it has usually expired by the time the form is sent
+### F-033. On the direct purchase form the approver's code is asked for in the middle of a long form, so it has usually expired by the time the form is sent
 - Severity: CONFUSES
 - Role, screen: Rabia Receiver, /pharmacy/purchasing/receiving, "Direct purchase — no purchase order", 1440x900 light
 - Steps: 1. Fill the form from top to bottom: reference, supplier, invoice number and dates, warranty, reason, "Approved by" = Adnan Approver, "Approver PIN" = the code Adnan reads out. 2. Carry on down the form: choose the medicine, then batch, expiry, precision, MRP, packs, price, shelf (eight more fields below the code). 3. Press "File direct purchase (draft)". I simulated a person who takes a minute and a half over step 2 by entering a code 95 seconds old.
@@ -610,7 +675,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-030. Two different "authenticator" set-ups sit side by side in Settings and nothing says they are separate
+### F-034. Two different "authenticator" set-ups sit side by side in Settings and nothing says they are separate
 - Severity: CONFUSES
 - Role, screen: receiver and approver, /settings, 1440x900 light
 - Steps: 1. Finish the forced set-up. 2. Open Settings.
@@ -621,7 +686,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (both people)
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-031. Setting up on the phone itself: the QR code cannot be scanned and the 32-letter key has no Copy button
+### F-035. Setting up on the phone itself: the QR code cannot be scanned and the 32-letter key has no Copy button
 - Severity: CONFUSES
 - Role, screen: Adnan Approver, /approval-authenticator-setup step 2, 375x812 dark
 - Steps: 1. Sign in on the phone (the only device many shop staff have). 2. Enter the password, Continue.
@@ -632,7 +697,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (receiver at 1440, approver at 375)
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-032. After a direct purchase is saved, the form stays filled in with the purchase just saved, the approver's code included
+### F-036. After a direct purchase is saved, the form stays filled in with the purchase just saved, the approver's code included
 - Severity: CONFUSES
 - Role, screen: Rabia Receiver, /pharmacy/purchasing/receiving, "Direct purchase — no purchase order", 1440x900 light
 - Steps: 1. Fill the direct purchase form and press "File direct purchase (draft)". 2. The green line "Direct purchase DP-QA-AUTH-1 drafted with a recorded bypass…" appears at the top. 3. Scroll down to the form.
@@ -645,7 +710,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 
 ## Findings: stock (opening stock, goods-in, counts, recalls, expiry, transfers, second branch)
 
-### F-033. A controlled medicine cannot be put into stock by Procurement or a Manager: the screen says no qualified person exists when five do, and a draft filed without one can never be posted
+### F-037. A controlled medicine cannot be put into stock by Procurement or a Manager: the screen says no qualified person exists when five do, and a draft filed without one can never be posted
 - Severity: BLOCKS A SALE OR A LEGAL DUTY
 - Role, screen: procurement and manager, /pharmacy/purchasing/receiving?branch=branch_pharmacy_counter_e2e, 1440x900, light
 - Steps: 1. As procurement open Purchasing > Goods in > Gulberg. 2. Direct purchase: reference DP-QA-CTRL, supplier QA South Distributors, invoice INV-QA-S-0006, warranty text, reason, approver QA Manager + PIN, line 1 "Qavex Injection 5mg - BOX", batch QB0007, expiry 2027-08-28, exact day, MRP 299.00, 4 packs, 224.25, Receive into Front store. Leave "Qualified person" on "Not a controlled medicine". 3. "File direct purchase (draft)". 4. "View saved record", then "Post into stock".
@@ -657,7 +722,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (DP-QA-CTRL and DP-QA-CTRL2; procurement and manager)
 - Re-check by a second tester: Confirmed. Opened draft DP-QA-CTRL as procurement and as manager: "Qualified person PIN — No other active user with a dispensing PIN can witness this receipt." with a bare PIN box, exactly as quoted; the draft form on the same page lists five qualified people. SQL: DP-QA-CTRL is DRAFT with no qualified person and a controlled line; DP-QA-CTRL2 POSTED with user_qa_pharmacist. No edit/discard action exists for a draft receipt (code search). Cause is firmer than the tester's guess: src/server/routers/pharmacy-purchasing.ts:2194-2236 refuses the witness list to anyone without safety or dispense access, and returns an empty list when the draft names no qualified person (so DP-QA-CTRL cannot be posted by anyone, owner included); page.tsx:280-291 swallows the refusal; :1850 has only the "No other active user" wording (the reversal form at :1910 has a proper "could not load" message, the posting form does not). goods-receipt.ts:153-158 correct. Not re-seen: the DP-QA-CTRL2 panel as procurement/manager (it is posted now) and the two PIN refusals (pressing Post is not allowed to me).
 
-### F-034. "Close after reconciliation" on a recall puts the recalled stock straight back on sale; while recalled, the stock is still shown and counted as "Available"
+### F-038. "Close after reconciliation" on a recall puts the recalled stock straight back on sale; while recalled, the stock is still shown and counted as "Available"
 - Severity: WRONG MONEY OR STOCK
 - Role, screen: owner, /pharmacy/inventory?branch=branch_pharmacy_counter_e2e, section "Recalls and quarantine", 1440x900, light
 - Steps: 1. Manufacturing batch "Mirola Injection 5mg - batch QB0021", reference QA-HOLD-0001, a reason, "Issue recall and block stock". 2. Look at the lot in "Lots by earliest expiry" and at the four figures at the top. 3. "Acknowledge branch". 4. "Close after reconciliation".
@@ -668,7 +733,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (QB0021, then QA-HOLD-0002 on Mirola Cream QB0019: RECALLED/AVAILABLE 39, then ACTIVE/AVAILABLE 39 after close)
 - Re-check by a second tester: Confirmed, with a correction. Not re-seen live (both recalls are closed; issuing one is a write). Confirmed by code and SQL: createRecall (inventory-operations.ts:1286-1300) only marks the batch RECALLED and moves no stock; the Inventory page shows the balance's own status pill and sums every AVAILABLE balance into "Available units" whatever the batch state (inventory/page.tsx:424, :459, :806; "Batch is recalled." at :839-840); closeRecall sets the batch back to ACTIVE at inventory-operations.ts:1494-1498. SQL: QB0021 and QB0019 are ACTIVE, AVAILABLE 85 and 39, and each lot has only its RECEIPT movement, so neither recall nor close moved a unit. Correction: "1/2 branches acknowledged" is not a bypass; the code requires every branch that holds the batch to acknowledge (only Gulberg held it), the screen's denominator simply counts all branches. To see it live: owner issues a recall on one batch, then look at the lot pill and the four top figures before and after "Close after reconciliation".
 
-### F-035. Goods-in: the expiry box asks for a full date but defaults to "Month printed", so a pack printed "08-Dec-2026" is kept on sale until 31-Dec-2026, while the receipt still reads "expires 08-Dec-2026 (month precision)"
+### F-039. Goods-in: the expiry box asks for a full date but defaults to "Month printed", so a pack printed "08-Dec-2026" is kept on sale until 31-Dec-2026, while the receipt still reads "expires 08-Dec-2026 (month precision)"
 - Severity: WRONG MONEY OR STOCK
 - Role, screen: procurement, /pharmacy/purchasing/receiving (direct purchase and purchase-order receipt), 1440x900, light
 - Steps: 1. In a goods-in line type Printed expiry 08-12-2026 and leave "Expiry precision" on its default "Month printed (e.g. 06/2027)". 2. File and post. 3. Read the receipt panel, then Stock > Inventory, then Stock > Expiry.
@@ -679,7 +744,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (19 lines of DP-QA-0001; again on reload of the receipt and on the expiry board)
 - Re-check by a second tester: Confirmed. Seen as procurement on DP-QA-0001: "Batch QB0001 · expires 08-Dec-2026 (month precision)". Inventory screen (manager): same lot "31-Dec-2026"; "EXPIRES WITHIN 30 DAYS 0 units", 60 days 1,060, 90 days 1,870. SQL: line printedExpiry 2026-12-08, precision MONTH, batch expiresAt 2026-12-31 19:00 UTC (end of December, Karachi). Form: "Printed expiry" is a date box and "Expiry precision" starts on "Month printed (e.g. 06/2027)" (read from the page; page.tsx:1550-1559; display at :1773). Both file references right.
 
-### F-036. Stock that has already expired cannot be recorded at opening at all
+### F-040. Stock that has already expired cannot be recorded at opening at all
 - Severity: WRONG MONEY OR STOCK
 - Role, screen: owner, /pharmacy/inventory/import
 - Steps: dry-run opening-b1-a.csv; rows with Expiry 2026-11-10 (7 rows in file A, 2 in file B) show "Supply a future expiry as YYYY-MM or YYYY-MM-DD, or leave it blank if it is not recorded."
@@ -689,7 +754,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed, with a correction. Code confirmed at owner-import.ts:99 (tester cited :97); wording exact. The comment above it (DEV-853) shows the refusal of a passed expiry is deliberate. Files: 7 rows with 2026-11-10 in file A and 2 in file B (counted). Not re-read on screen; tester's row dump shows 7. The risk that the message invites blanking the date (stock then comes in sellable as "not recorded") follows from the code.
 
-### F-037. Opening stock cannot be imported for a branch that has already made even one sale, and the screen only says so after the whole file has been uploaded and mapped
+### F-041. Opening stock cannot be imported for a branch that has already made even one sale, and the screen only says so after the whole file has been uploaded and mapped
 - Severity: CONFUSES (the first tester rated it BLOCKS A SALE OR A LEGAL DUTY; changed on re-check)
 - Role, screen: owner, /pharmacy/inventory/import, 1440x900, light
 - Steps: 1. Sign in as owner. 2. Stock > Import opening stock. 3. Branch "Gulberg Counter E2E", Stock location "Front store". 4. Choose opening-b1-a.csv (228 rows). 5. Check mapping (all nine columns are matched automatically). 6. Click "Run dry-run diff".
@@ -701,7 +766,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (00:01 and 00:04 UTC, fresh page load each time)
 - Re-check by a second tester: Confirmed, with a correction. Re-ran as owner: Gulberg + Front store + opening-b1-a.csv (228 rows), all nine columns auto-mapped, "Run dry-run diff" -> red pill "COMMIT BLOCKED", "0 of 228 valid rows · 0 counted single units · PKR 0.00 opening valuation." and the bullet quoted word for word. Gulberg is still offered in the Branch list; step 1 only carries the general line "Complete opening imports before sales or receiving begin." Code: src/lib/pharmacy/migration/owner-import.ts:66-69 (the message is on :69). SQL now: Gulberg has 64 SALE, 29 RECEIPT, 43 ADJUSTMENT, 3 RETURN, 5 BREAK_PACK movements (tester wrote 49 sales; it has grown). Severity: it is a deliberate rule, no sale or legal duty is stopped outright and goods-in does work as the detour (the tester stocked 24 medicines that way), so I rate it CONFUSES / a product decision for the owner. Part test-data: Gulberg had automated-test sales before the import was tried; but a real owner who sells first and imports later meets the same wall.
 
-### F-038. The opening stock file is refused if "Cost per tablet/unit" has more than 2 decimal places, although a tablet's cost almost always does
+### F-042. The opening stock file is refused if "Cost per tablet/unit" has more than 2 decimal places, although a tablet's cost almost always does
 - Severity: CONFUSES (the first tester rated it WRONG MONEY OR STOCK; changed on re-check)
 - Role, screen: owner, /pharmacy/inventory/import, 1440x900, light
 - Steps: as above with any of the three prepared files (cost values like 0.5313, 2.6600). Every row gets the red message "MRP and cost must be nonnegative PKR amounts with at most two decimals, within the supported range."
@@ -713,7 +778,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed, with a correction. Code confirmed: the pattern allows 1-2 decimals at owner-import.ts:100 and the shared message is at :106 (tester cited :98 and :104). Message wording exact. The sample "0.5313" is shown on the mapping step. Row messages not re-read on screen (my script stopped after the status); the tester's saved row dump shows the message on 228 of 228 rows. Correction: step 2 does say, before the dry run, "PKR amounts allow up to two decimal places", which the finding leaves out. Rounding figures re-computed from the CSVs and correct: Johar Town 3,129,564.78 vs 3,129,492.70 (72.08); Gulberg file A 3,730,695.41 vs 3,730,565.84 (129.57). Nothing wrong is recorded (the file is refused) and the distortion is about 0.002%, so CONFUSES; the money side is the same root cause as the goods-in rounding finding (unit cost kept in whole paisa).
 
-### F-039. The medicine import asks for opening quantity, batch, expiry and purchase price, then uses none of them for stock: the owner must type the same things again in a second file, in different units
+### F-043. The medicine import asks for opening quantity, batch, expiry and purchase price, then uses none of them for stock: the owner must type the same things again in a second file, in different units
 - Severity: CONFUSES
 - Role, screen: owner, /pharmacy/medicines (Medicine import template) then /pharmacy/inventory/import
 - What I checked for one row, "Qavex Injection 5mg" (file row 7: 5 per pack, Box, MRP 299.00, purchase price 224.25, class NARCOTICS, supplier QA South Distributors, barcode 8964000055433, opening quantity 27, batch QB0007, expiry 2027-08-28, shelf B-8, reorder level 10):
@@ -725,7 +790,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (lead's run; my re-read of row 7 and row 1 plus SQL)
 - Re-check by a second tester: Confirmed, with a correction. SQL: staged row 7 holds 135 units (27 x 5), batch QB0007, expiry 2027-08-28, MRP 299.00, cost 224.25, shelf B-8, reorder 10; medicine is controlled and saleable; safety stock 50 units; all 300 safety-stock rows are at Gulberg, none at Johar Town; Gulberg has no OPENING movement at all. Template text "one row per medicine, with prices, pack size and opening stock" is at medicine-import-template.tsx:47. Correction: all 300 imported medicines have neither the prescription nor the over-the-counter flag (4 of them are flagged controlled); the tester wrote 296. I did not re-open the staged row detail on screen.
 
-### F-040. After the imported medicines were created, the Medicine catalogue page still says they are "waiting for review ... not in the medicine catalogue ... cannot be sold", every row says "Not reviewed yet", and five columns say "Not supplied as text"
+### F-044. After the imported medicines were created, the Medicine catalogue page still says they are "waiting for review ... not in the medicine catalogue ... cannot be sold", every row says "Not reviewed yet", and five columns say "Not supplied as text"
 - Severity: CONFUSES
 - Role, screen: owner, /pharmacy/medicines?branchId=branch_pharmacy_counter_e2e&sourceId=cmx3xccc600137y7dwpfdknbt&batchId=cmx3xccca00147y7dqkxvn4y7 , 1440x900, light
 - Steps: open the page after the batch was approved (300 medicines exist and are sellable by SQL; I received and posted stock for 24 of them).
@@ -737,7 +802,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 - Lead check: the lead saw the same on three loads when first importing the 300 medicines: screenshots/F-import-not-supplied-as-text-1440-light.png
 
-### F-041. "Imported stock" page says "Unknown" for every quantity the owner supplied and prints database IDs
+### F-045. "Imported stock" page says "Unknown" for every quantity the owner supplied and prints database IDs
 - Severity: CONFUSES
 - Role, screen: owner, /pharmacy/inventory/imports (Stock > Inventory > "Imported stock references"), 1440x900, light
 - What happened: "Imported medicine rows 300", "Rows with reported stock 0"; every row: Original QTY Unknown, Original PackQty Unknown, Original PackUnits Unknown, although the file had an opening quantity on 285 rows (SQL: the staged row holds 700 units for row 1). Column "Source row identity" prints "Source: cmx3xccc600137y7dwpfdknbt / Import batch: cmx3xccca00147y7dqkxvn4y7 / Source row: 1 / Row ID: cmx3xcceu00157y7d58vzgkjg". Help text: "no quantities here are multiplied or rounded into units", "valid decimals keep their original precision".
@@ -747,7 +812,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed. Seen as owner on /pharmacy/inventory/imports: "IMPORTED MEDICINE ROWS 300", "ROWS WITH REPORTED STOCK 0", every row Unknown / Unknown / Unknown, and "Source: cmx3xccc… / Import batch: … / Source row: 1 / Row ID: …". SQL: 285 of the 300 staged rows hold a quantity above zero (row 1 = 700). The page counts a column literally named "QTY" (imports/page.tsx:68), which the product's own template does not use. Lines :124 and :155 right.
 
-### F-042. The "Medicine catalogue" screen never shows the catalogue, and the only change it offers for an existing medicine is a new name
+### F-046. The "Medicine catalogue" screen never shows the catalogue, and the only change it offers for an existing medicine is a new name
 - Severity: CONFUSES
 - Role, screen, size, theme: owner, /pharmacy/medicines (and /pharmacy/medicines/staged, which is almost the same page), all sizes, both themes
 - Steps:
@@ -761,7 +826,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed. Fresh load of /pharmacy/medicines at 1440 light as owner. Page order is: "Source references, separate from physical stock", "Medicine import template", "Stage a source file", "Candidates and source quantities" (the 300 import rows), then "Find catalogue item to edit" with one box "Proposed product name" and "Submit edit for review", then "Add medicine". No list of catalogue medicines. Code agrees: src/components/pharmacy/catalogue-approval-queue.tsx:200 sends `changes: { productName }` only; page.tsx return block is lines 63-75. /pharmacy/medicines/prices shows "Not set" under SELLING POLICY and the only button is "Export CSV". A search of src for another screen that edits price / prescription-only flag of an existing medicine found none under /pharmacy. Wording quoted correctly.
 
-### F-043. Direct purchase: leaving "Receive into" empty gives "Stock location id: Too small: expected string to have >=1 characters"
+### F-047. Direct purchase: leaving "Receive into" empty gives "Stock location id: Too small: expected string to have >=1 characters"
 - Severity: CONFUSES
 - Role, screen: procurement, /pharmacy/purchasing/receiving, "Direct purchase - no purchase order", 1440x900, light
 - Steps: fill the header, choose a medicine on line 1, batch, expiry, MRP, packs, price; do not touch "Receive into" (it starts on "Choose..." although the branch has only one receiving shelf); "File direct purchase (draft)".
@@ -772,7 +837,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed, with a correction. Seen: on the direct-purchase line "Receive into" starts on "Choose…" although its only option is "Front store (STORE)". The message itself appears only after pressing "File direct purchase (draft)", which I may not press; by code it is exactly what would be shown: the box is required text in pharmacy-purchasing.ts:1624 and src/app/(app)/pharmacy/purchasing/_lib/console.ts:236-258 turns the validation failure into "<Field name>: <library message>". Better file reference than page.tsx:1655-1665: console.ts:236-258 for the wording, and the direct-purchase line not being given the branch default (page.tsx:226 computes it; the order-receipt lines at :1073/:1114 pass it).
 
-### F-044. Direct purchase with a blank batch number or a blank expiry answers "Could not confirm the outcome. Reload this page and check the record before retrying."
+### F-048. Direct purchase with a blank batch number or a blank expiry answers "Could not confirm the outcome. Reload this page and check the record before retrying."
 - Severity: CONFUSES
 - Role, screen: procurement, /pharmacy/purchasing/receiving, direct purchase, 1440x900, light
 - Steps: as above but leave "Batch number" empty (second try: batch filled, "Printed expiry" empty). File.
@@ -783,7 +848,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (blank batch twice, blank expiry twice)
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-045. The Inventory screen answers every action with the same two sentences, so staff never learn why something was refused
+### F-049. The Inventory screen answers every action with the same two sentences, so staff never learn why something was refused
 - Severity: CONFUSES
 - Role, screen: inventory, manager, owner; /pharmacy/inventory , 1440x900, light
 - Success is always "Inventory action completed." Refusal is always "The inventory action could not be completed. Review the fields and try again." Cases I hit, each twice:
@@ -796,7 +861,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed. By code: inventory/page.tsx:635-655 gives "Inventory action completed." on success and, for refusals, the fixed sentence in src/lib/pharmacy/action-error-message.ts:4, quoted exactly. Recall actions are explicitly kept generic (page.tsx:83, :643). Seen live as manager and as inventory role: the "Issue recall and block stock" form and the "Allocate transfer" form are both offered to them. The three refusals were not re-triggered (each is a save attempt). Small exception the finding omits: a refused "Release manual hold" and a user with no inventory access get their own messages.
 
-### F-046. The person approving a stock count cannot see which medicine it is, who counted, or whether stock is short or over
+### F-050. The person approving a stock count cannot see which medicine it is, who counted, or whether stock is short or over
 - Severity: CONFUSES
 - Role, screen: manager, /pharmacy/inventory , section "Physical count", 1440x900, light
 - Steps: 1. As inventory: "Lot and location" Qavex Syrup 50mg batch QB0003, Counted sealed packs 30, loose 0, "Freeze count scope". 2. As manager open the same section.
@@ -806,7 +871,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (counts on QB0003 and QB0006)
 - Re-check by a second tester: Confirmed, with a correction. Seen as manager: "AWAITING COAUTH · 1 frozen line · 01-Dec-2026 · variance 2 units", a "Variance reason" box and "Co-authorize variance"; no medicine, batch, counter's name or direction, no PIN box. Correction: the entry now waiting says "variance 2 units" (Qavex Drops QB0006); the "variance 3 units" entry is the approved one. Code page.tsx:1066-1077 right; the figure is an absolute value, which is why there is no minus sign.
 
-### F-047. There is no way to put a suspect lot on hold unless it is close to expiry or the owner issues a formal recall
+### F-051. There is no way to put a suspect lot on hold unless it is close to expiry or the owner issues a formal recall
 - Severity: CONFUSES
 - Role, screen: inventory; /pharmacy/inventory and /pharmacy/inventory/expiry
 - What happened: the Inventory screen has "Held stock" with "Release manual hold" but no "hold" or "quarantine" action. The only "Quarantine units" button is on the Expiry board, which lists only lots expiring within 30/60/90/180 days. Lots with a later expiry (for example Mirola Injection QB0021, Feb 2028) can only be blocked by "Issue recall and block stock", which only the owner could use. Held units stay in "Front store" with status Quarantine; nothing moves to the "Quarantine shelf" location.
@@ -814,7 +879,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (looked for the action as inventory and as owner)
 - Re-check by a second tester: Confirmed. By code: the Inventory page's action list (page.tsx:482-623) has release-quarantine but no place-hold action; "Quarantine units" exists only in src/components/pharmacy/inventory/expiry-board.tsx:516/:540. On screen now the "Held stock" block is absent because nothing is held (it only renders when something is). Not re-checked: that held units stay in Front store.
 
-### F-048. Purchasing > Reorder says "Nothing to reorder - No medicine is running short" while 277 medicines with a reorder level have no stock at all
+### F-052. Purchasing > Reorder says "Nothing to reorder - No medicine is running short" while 277 medicines with a reorder level have no stock at all
 - Severity: CONFUSES
 - Role, screen: procurement /pharmacy/purchasing/reorder?branch=branch_pharmacy_counter_e2e ; inventory /pharmacy/inventory "Stock action centre"; 1440x900, light
 - What happened: Reorder: "Distributor drafts 0, Lines to review 0, No distributor on record 1", "Nothing to reorder", and one item "Fathomol E2E - Short 153 units". It only looks at medicines that were sold in the last 28 days. Stock action centre (after pressing "Refresh signals"): 277 "Stockout" and 4 "Low stock" entries, e.g. "Nurex Capsule 25mg - Nothing saleable is on hand against an approved safety stock of 900 units". SQL agrees with the action centre: 300 reorder levels at Gulberg, 277 with zero stock, 4 below level, 19 at or above.
@@ -824,7 +889,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed, with a correction. Seen as procurement: "DISTRIBUTOR DRAFTS 0, LINES TO REVIEW 0, NO DISTRIBUTOR ON RECORD 1", "Nothing to reorder — No medicine is running short", "Fathomol E2E — Short 153 units". Seen as inventory role: Stock action centre "#1 · STOCKOUT … Nurex Capsule 25mg … approved safety stock of 900 units". SQL now: 300 reorder levels at Gulberg, 276 with no stock, 5 below level, 19 at or above (the tester's 277/4 was true before the 20 Qavex Injection units were posted); open signals 277 stockout, 4 low stock. Correction: the Reorder page does print its rule ("For each medicine sold here: units needed = units sold ÷ 28 days × …"), so the cause is stated on screen, not hidden; the disagreement between the two screens stands.
 
-### F-049. Stock transfer between branches is refused because Johar Town has no licence recorded, and the message does not say which branch or where to fix it
+### F-053. Stock transfer between branches is refused because Johar Town has no licence recorded, and the message does not say which branch or where to fix it
 - Severity: CONFUSES
 - Role, screen: inventory, /pharmacy/inventory/transfers?branch=branch_pharmacy_counter_e2e , 1440x900, light
 - Steps: owner switches "Branch transfers" on; inventory chooses Zentro Syrup 50mg QB0010, 10 units, to "Johar Town QA Branch - Front store", "Allocate transfer".
@@ -834,7 +899,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes
 - Re-check by a second tester: Needs a save to confirm. The refusal itself is correct and comes from the test data: SQL shows only Gulberg has a regulatory profile. The wording is exact at transfer-presentation.ts:125 and names no branch and no link. To see it live: owner switches "Branch transfers" on, then inventory presses "Allocate transfer" for any Gulberg lot to Johar Town; read the red message.
 
-### F-050. Price screen says "Conversion unavailable" and "Not set / UNIT" for every boxed medicine
+### F-054. Price screen says "Conversion unavailable" and "Not set / UNIT" for every boxed medicine
 - Severity: CONFUSES
 - Role, screen: owner, /pharmacy/medicines/prices ("Price intelligence"), 1440x900, light
 - What happened: rows for box packs (Qavex Tablet 10mg box of 100, Mirola Sachet box of 20, Rosta Injection box of 5) show Pack "BOX - Conversion unavailable", Confirmed MRP "Rs 77.00 - Not set / UNIT", Selling policy "Not set", Variance "Unknown". Single-unit packs show "1 UNIT" and "Rs 607.00 / UNIT". The pack sizes exist (goods-in shows "1 BOX = 10 STRIPs = 100 units" for the same medicine). Column words: "Policy / effective", "Other source", "Selling policy", "Variance".
@@ -843,7 +908,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed. Seen as owner: Qavex Tablet 10mg "BOX — Conversion unavailable", "Rs 77.00 — Not set / UNIT", selling policy "Not set", variance "Unknown"; Imexa Syrup "UNIT — 1 UNIT", "Rs 607.00 / UNIT"; Mirola Sachet and Rosta Injection boxes the same as Qavex. String at price-notices.tsx:202. Goods-in on the same data prints "1 BOX = 10 STRIPs = 100 units", so the pack sizes exist.
 
-### F-051. On a phone, the stock count and write-off forms on Inventory run off the right edge of their card and the screen
+### F-055. On a phone, the stock count and write-off forms on Inventory run off the right edge of their card and the screen
 - Severity: CONFUSES
 - Role, screen, size, theme: owner, /pharmacy/inventory, 375x812, light and dark (fine at 768, 1024 and 1440)
 - Steps: 1. Open Stock > Inventory on a 375-wide screen. 2. Scroll to "Physical count". 3. Scroll to "Adjustments and write-off custody". 4. Scroll to "Near-expiry and return windows".
@@ -854,7 +919,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (375 dark and 375 light on separate loads; the sweep also flagged the same elements)
 - Re-check by a second tester: Confirmed, with a correction. Owner, 375x812 dark and light, fresh loads. Seen in the picture: in "Physical count" the dropdown, three boxes and "Freeze count scope" run past the card edge to the screen edge; the form is 301px wide but its contents are 344px ("Physical count") and 369px (write-off). "Near-expiry and return windows" title is 29px wide and wraps to five lines. Correction: the statement "the page itself does not scroll sideways, so the cut part cannot be reached" is wrong. The app's own scrolling area (`main.studio-canvas`, overflow-x auto) is 375px wide with 406px of content, so the whole Inventory page slides sideways by 31px at 375. The document does not overflow, which is why the sweep reported none; this is still sideways page scrolling against contract section 12 and the lane's "What worked: no sideways scrolling of the page" line does not hold for /pharmacy/inventory at 375. File lines 1005, 1226 and 1567-1574 are the right places.
 
-### F-052. Lists and dropdowns that become very long with real data, with no search and no pages
+### F-056. Lists and dropdowns that become very long with real data, with no search and no pages
 - Severity: CONFUSES
 - Role, screen, size, theme: owner, 1440 light and 375 dark; measured twice on warm loads
 - Steps and what happened:
@@ -868,7 +933,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed, with a correction. Measured again. Johar Town inventory: 189 table rows, no search box, dropdowns with 189/189/189/190 options (SQL: 189 lots with a balance, 190 lots). Price intelligence: 300 rows in one table, no search, only "Export CSV", 26,625px tall at 1440. Correction: item 3 (the 398-option medicine dropdown on Requisitions & orders) is ALREADY KNOWN: it is a native select kept as the documented DEV-1001 exception (form-controls.tsx:139) and falls under the native-select work in PR 2417; drop it from this finding. inventory/page.tsx:312-314 (query without a limit) is right.
 
-### F-053. Purchasing asks "Choose a branch" again every time you change tab; four different branch pickers across these screens
+### F-057. Purchasing asks "Choose a branch" again every time you change tab; four different branch pickers across these screens
 - Severity: CONFUSES
 - Role, screen, size, theme: owner, /pharmacy/purchasing/receiving, /reorder, /returns, /orders; all sizes
 - Steps: 1. Open Purchasing > Goods in. 2. Pick "Gulberg Counter E2E". 3. Click the "Reorder" tab. 4. Click "Goods in" again.
@@ -879,7 +944,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed. Followed the four steps as owner at 1440 light. After picking Gulberg the address is /pharmacy/purchasing/receiving?branch=branch_pharmacy_counter_e2e; clicking "Reorder" goes to /pharmacy/purchasing/reorder (no branch) and shows the "Choose a branch" card with the two tiles; clicking "Goods in" goes to /pharmacy/purchasing/receiving and asks again. _lib/console.ts:26-32 holds fixed tab addresses. The four picker styles were seen on Inventory, Returns (after choosing), Reorder (before choosing) and Medicines.
 
-### F-054. Inventory still offers a working "Allocate transfer" form while the Transfers screen says branch transfers are switched off
+### F-058. Inventory still offers a working "Allocate transfer" form while the Transfers screen says branch transfers are switched off
 - Severity: CONFUSES
 - Role, screen, size, theme: owner, /pharmacy/inventory and /pharmacy/inventory/transfers, all sizes
 - Steps: 1. Open Stock > Inventory > "Stock transfers" address /pharmacy/inventory/transfers: the card "Branch transfers" shows OFF and "Send stock" says "Branch transfers are switched off." 2. Open /pharmacy/inventory and scroll to "Inter-branch transfers".
@@ -890,7 +955,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (form seen on three loads while the switch showed OFF)
 - Re-check by a second tester: Confirmed, with a correction. Seen on fresh loads: /pharmacy/inventory/transfers says "Branch transfers are switched off. Stock already in transit can still be received."; /pharmacy/inventory shows "Inter-branch transfers" with stock, destination, units and an enabled "Allocate transfer" button and no word about the switch. Correction: "working" is not shown. By the code the press is refused (pharmacy-inventory.ts:1817 `requireSwitch: true`, branch-transfer-policy.ts:116) and the Inventory page then shows only its general failure sentence (inventory/page.tsx:636-653 never passes the reason on), so staff would not be told transfers are off. To confirm needs a write: on /pharmacy/inventory enter 1 unit and press "Allocate transfer" while the switch is OFF, read the message, and check that pharmacy_interbranch_transfers still has 0 rows for this workspace (it has 0 now).
 
-### F-055. Expiry board treats opening stock as a distributor called "OPENING" and pre-fills a return to an unrelated supplier
+### F-059. Expiry board treats opening stock as a distributor called "OPENING" and pre-fills a return to an unrelated supplier
 - Severity: CONFUSES
 - Role, screen, size, theme: owner, /pharmacy/inventory/expiry?branch=branch_qa_second (Johar Town), all sizes
 - Steps: 1. Open Stock > Inventory, branch Johar Town, "Act on expiring stock". 2. Read the first group.
@@ -901,7 +966,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed, with a correction. /pharmacy/inventory/expiry?branch=branch_qa_second as owner, 1440 light: group "OPENING", "22 stock positions · value at risk PKR 501,890.85", the "not matched to a supplier record" warning, "Supplier on the lot: OPENING", and a "Return to supplier" form already set to "QA South Distributors" with 2250 units. Not a test-data artefact: the product's own opening-stock import writes the word (src/lib/pharmacy/migration/opening-stock.ts:390); SQL shows all 190 Johar Town lots with supplier name OPENING. Correction to the file reference: the pre-chosen supplier comes from expiry-board.tsx:472, `defaultValue={row.suggestedSupplierId ?? props.suppliers[0]!.id}` (first supplier on file when none is suggested); line 609 is only the warning text. Only one supplier exists in this workspace, so the dropdown had nothing else to show.
 
-### F-056. Reports: the "Expiry and supplier-return advisor" lists every batch one under another with no paging, so the page is about 100 phone screens long and "Available reports" is buried under it
+### F-060. Reports: the "Expiry and supplier-return advisor" lists every batch one under another with no paging, so the page is about 100 phone screens long and "Available reports" is buried under it
 - Severity: CONFUSES
 - Role, screen, size, theme: owner, Reports (/pharmacy/reports), all sizes; worst at 375
 - Steps to reproduce: 1. Sign in as the owner. 2. Open Reports > Reports & Insights. 3. Scroll down past "Daily work pack".
@@ -913,7 +978,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (375 dark and 1440 light, separate loads; the list was short before the stock import and long after it)
 - Re-check by a second tester: Confirmed, with a correction. Fresh load as owner, 1440 light only (375 not re-measured). The advisor now shows 189 entries with "Insufficient history..." and "Supplier: OPENING" (the tester counted 212; other testers have sold since). The scrolling area is 36,330 px tall at 1440 (tester: 35,685); the advisor starts about 4,760 px down and "Available reports" about 33,620 px down; no "Show all", "Next" or paging button on the page. Database: 219 stock lots in the workspace (190 Johar Town, 29 Gulberg), so the list is close to one entry per lot and a real shop with a few hundred lots gets the same. Line for the report: src/app/(app)/pharmacy/reports/page.tsx about :863-865 (expiryAdvice.map with no limit). Overlaps the reports rebuild (PR 2402) only in part, as the tester says.
 
-### F-057. A second Punjab branch cannot be made able to sell by its owner; 187,650 units sit at a branch that can neither sell nor send stock out
+### F-061. A second Punjab branch cannot be made able to sell by its owner; 187,650 units sit at a branch that can neither sell nor send stock out
 - Severity: BLOCKS A SALE OR A LEGAL DUTY
 - Role, screen, size, theme: owner, /pharmacy/regulatory (branch Johar Town) and cashier2, /pharmacy/counter; 1440x900 light
 - Steps: 1. As owner open Settings > Regulatory profile, choose "Johar Town QA Branch — Lahore". 2. Read the form. 3. As cashier2 open the counter.
@@ -925,7 +990,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 - Lead check: known cause, PR 1920 (Punjab rule set). Listed because of what it does to an owner today: stock can be imported into a branch that can then neither sell it nor send it out.
 
-### F-058. Pressing "Save this version" with no licence evidence looks as if nothing happened
+### F-062. Pressing "Save this version" with no licence evidence looks as if nothing happened
 - Severity: CONFUSES
 - Role, screen, size, theme: owner, /pharmacy/regulatory (Johar Town), 1440x900 light
 - Steps: 1. Choose Johar Town. 2. Fill every box (storage description, licence number SYNTHETIC-QA-2, dates 2026-01-01 to 2030-12-31, qualified person SYNTHETIC-QP-2, roster, dates). Do not attach a file. 3. Scroll down and press "Save this version".
@@ -936,7 +1001,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (three fresh loads)
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-059. When the licence file fails to upload, the real reason is hidden behind an older message
+### F-063. When the licence file fails to upload, the real reason is hidden behind an older message
 - Severity: CONFUSES
 - Role, screen, size, theme: owner, /pharmacy/regulatory (Johar Town), 1440x900 light
 - Steps: 1. Fill the form, press "Save this version" without a file (message "Upload a scan or photograph of the licence as evidence." appears at the file box). 2. Now choose a PNG in "Licence evidence". The upload fails (here because this test server has no file storage; in a shop it would be a dropped connection or a file that is too large).
@@ -948,7 +1013,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Note: the upload failing at all is this test server's setup, not a product fault.
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-060. The counter tells the cashier to ask "your owner or manager", but a manager cannot open that screen and the owner cannot finish it
+### F-064. The counter tells the cashier to ask "your owner or manager", but a manager cannot open that screen and the owner cannot finish it
 - Severity: CONFUSES
 - Role, screen, size, theme: cashier2 and owner, /pharmacy/counter (branch Johar Town), 1440x900 light
 - Steps: 1. Sign in as QA Cashier Branch Two; the counter opens on Johar Town.
@@ -959,7 +1024,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-061. The owner's screens do not agree about Johar Town: two say it cannot trade, the home page says the pharmacy "can sell now", the rest say nothing
+### F-065. The owner's screens do not agree about Johar Town: two say it cannot trade, the home page says the pharmacy "can sell now", the rest say nothing
 - Severity: CONFUSES
 - Role, screen, size, theme: owner (and cashier2 for the counter), 1440x900 light; counter and regulatory also checked at 375 dark, counter at 768 light (no overflow, same words)
 - Steps: open each screen below with Johar Town chosen.
@@ -982,7 +1047,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Not repeated here: "BLOCKED" beside "It can sell now" on the same card (lane v3), "IN FORCE" beside "cannot operate" for Gulberg (lane v2, finding 9), the transfer refusal wording (lane stock).
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-062. Questions on the licence form that an owner cannot answer with confidence
+### F-066. Questions on the licence form that an owner cannot answer with confidence
 - Severity: CONFUSES
 - Role, screen, size, theme: owner, /pharmacy/regulatory (Johar Town), 1440x900 light
 - Steps: choose Johar Town and read "Record the first version" from top to bottom.
@@ -1002,7 +1067,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 
 The core figures agreed: over six back-to-back readings, sales, refunds, cash, khata, expiry value and profit matched to the paisa between Dashboard, Reports, Compare branches, Finance, Profit and loss, Balance sheet, Trial balance, Cash flow, Day close, Khata, Inventory and the database, apart from the rounding and definition differences listed here. No screen counted "today" by the wrong day.
 
-### F-063. The books record a different amount owed for a delivery than the supplier's invoice, because cost is rounded to whole paisa per tablet before it is multiplied back up
+### F-067. The books record a different amount owed for a delivery than the supplier's invoice, because cost is rounded to whole paisa per tablet before it is multiplied back up
 - Severity: WRONG MONEY OR STOCK
 - Role, screen: owner, Purchasing > Goods in (/pharmacy/purchasing/receiving), Accounts > Balance sheet, Accounts > Posted cash coverage. 1440x900, light. (The receipts were entered by the stock tester; I only read them.)
 - Steps: 1. Receive goods where the box price does not divide evenly by the tablets in the box, for example 45 boxes of 100 at PKR 434.35 a box (receipt DP-QA-0001, line 14, Mirola Tablet 10mg). 2. Post the receipt. 3. Open the posted receipt in Goods in. 4. Open Accounts > Balance sheet (As of tomorrow) and read Liabilities.
@@ -1016,7 +1081,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Re-check by a second tester: Confirmed. Opened posted receipt DP-QA-0001 in Goods in (00:57 UTC): "Mirola Tablet 10mg, PKR 4.34 / unit landed", "Batch QB0015 ... MRP PKR 595.00 · 45 BOX × 100 = 4,500 units"; no pack price and no total anywhere on the receipt. Database, my own SELECT: line 14 is 45 packs at 434.35 = 19,545.75 on the invoice, stored unit cost 4.34 x 4,500 = 19,530.00 (15.75 less). Whole receipt: packs x pack price 228,190.74, units x stored unit cost 228,178.68, difference 12.06; per line the books are between 15.75 below and 8.58 above the invoice (the tester's "-8.58 and +15.75" has the signs the other way round). GRN-QA-0001: 14,717.42 against 14,717.00. No freight, discount, tax, bonus or rejected units on any line. Balance sheet Liabilities now PKR 243792.68 = 228,178.68 + 14,717.00 + 897.00 (a third receipt, DP-QA-CTRL2, posted 00:42 with no rounding gap). Code confirmed: receiving.ts:345-352 `receiptLineUnitCostMinor` rounds landed cost per unit to a whole paisa; finance-postings.ts:100-101 and :133-138 post inventory and the single GOODS_RECEIVED_ACCRUAL credit from unitCostMinor x units; no rounding or price-variance account exists to absorb the gap. Not a test-data artefact: any pack price that does not divide evenly by the units in the pack does it. Not on the known list (PR 2412 is about wording). What happens when the supplier is actually paid 228,190.74 could not be tested (needs a save).
 - Lead check: the lead read src/lib/pharmacy/receiving.ts:345-351: the cost of one unit is the line cost divided by its units, rounded to a whole paisa, and that rounded figure is what stock and the books then use.
 
-### F-064. The Dashboard says "No data recorded yet" for what the shop owes suppliers while the books show PKR 228,178.68 owed, and the aging screen says "Nothing outstanding"
+### F-068. The Dashboard says "No data recorded yet" for what the shop owes suppliers while the books show PKR 228,178.68 owed, and the aging screen says "Nothing outstanding"
 - Severity: WRONG MONEY OR STOCK
 - Role, screen: owner, Dashboard > "Claims & aging" (/dashboard); Accounts > Supplier expense invoice aging (/pharmacy/accounts/ap-aging); Accounts > Balance sheet; Accounts > Posted cash coverage. 1440x900, light
 - Steps: 1. (Done by the stock tester) receive goods from a supplier on credit: goods receipt DP-QA-0001, supplier invoice INV-QA-S-0001, QA South Distributors, Net 30 days. 2. As owner open the Dashboard and read "ACCOUNTS PAYABLE" in the "Claims & aging" card. 3. Open Accounts > Supplier expense invoice aging for Gulberg. 4. Open Accounts > Balance sheet for Gulberg with "As of" tomorrow. 5. Open Accounts > Posted cash coverage, cutoff tomorrow.
@@ -1029,7 +1094,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Re-check by a second tester: Confirmed, with a correction. Seen at 00:54 UTC as owner. Dashboard (All available and Gulberg) > Claims & aging: "ACCOUNTS PAYABLE — No data recorded yet", "ACCOUNTS RECEIVABLE — No data recorded yet". /pharmacy/accounts/ap-aging Gulberg: "Nothing outstanding / No supplier expense invoice for this branch was open at the end of 2026-12-01." and "0 invoices read". Balance sheet Gulberg cutoff 2 Dec: Liabilities PKR 243792.68 (row GOODS_RECEIVED_ACCRUAL). Posted cash coverage: ACCOUNTS PAYABLE 0.00, GOODS-RECEIVED ACCRUAL 243792.68. Database 243,792.68 (three posted receipts: 228,178.68 + 14,717.00 + 897.00). Corrections: (a) the amount is now 243,792.68, the 228,178.68 in the title was the 00:23 figure; (b) the aging screen is honestly titled "Supplier expense invoice aging" and says it covers non-stock invoices only, so it is not itself wrong; the real fault is the Dashboard tile, hard-coded to nothing at src/lib/pharmacy/reports.ts:520-521 (confirmed), plus no per-supplier view of goods owed; (c) the Dashboard tile shows a dash, not a zero, so it withholds the figure rather than stating a wrong one: a lead may fairly rate this CONFUSES. Possible overlap with the known Dashboard rebuild (PR 2390, 2437): I could not check whether those PRs fill the tile.
 - Lead check: the lead read src/lib/pharmacy/reports.ts:520-521: the dashboard's payable and receivable figures are fixed at empty in the code. The dashboard is being rebuilt (PR 2390, PR 2437, which adds "Money owed"), so the dashboard half of this may already be replaced; the aging screen saying "Nothing outstanding" is not.
 
-### F-065. Finance cannot show what the stock is worth today: its stock value stops at midnight this morning
+### F-069. Finance cannot show what the stock is worth today: its stock value stops at midnight this morning
 - Severity: CONFUSES (the first tester rated it WRONG MONEY OR STOCK; changed on re-check)
 - Role, screen: owner, Finance > Ledger reports > "Perpetual valuation" (/pharmacy/finance), 1440x900, light
 - Steps: 1. As owner open Finance for Johar Town QA Branch (I used the address /pharmacy/finance?branch=branch_qa_second; the page's own "Working branch" picker leads to the same address). 2. Scroll to "Ledger reports". "Stock value at (midnight, PKT)" is already today's date and the date box will not take a later one. 3. Read "Perpetual valuation". 4. Open Accounts > Balance sheet for the same branch with "As of" set to tomorrow.
@@ -1041,7 +1106,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes (00:20:07 pass 2 and 00:27:26 fresh load; refusal of tomorrow at 00:16:03 pass 1 and 00:27:29)
 - Re-check by a second tester: Confirmed, with a correction. Fresh load of /pharmacy/finance?branch=branch_qa_second at 00:53 UTC. "Perpetual valuation ... Stock value at 1 Dec 2026, 12:00 AM PKT. Branch: Johar Town QA Branch." then "No matching posted ledger rows. This is not proof of zero activity or complete cost coverage. Try another period or branch." Date box "Stock value at (midnight, PKT)" has value 2026-12-01 and max 2026-12-01. ledgerAt=2026-12-02 gives the red message quoted word for word ("Choose real calendar dates with a period of 1–92 days, a valuation cutoff no later than today, and a listed margin grouping. No ledger queries ran. Submitted filters: ...") and the valuation, margin and leakage blocks are not drawn. Balance sheet for Johar, cutoff 2 Dec: INVENTORY 3129564.78. Database: 187,650 units x cost = 3,129,564.78. File lines right (ledger-reports.tsx:493, :507, :521, :574). Correction on severity: no figure on the screen is wrong. The screen says in its own label and intro that the value is "taken at midnight at the start of its own chosen day", and the correct value is on the Balance sheet. It is a gap (no "as of now" stock value on Finance) and a misleading empty message on opening day, not wrong money. Not a test-data artefact: any stock received today is left out until tomorrow.
 
-### F-066. Loyalty: the "How points are earned" choice always starts on "1% of spend", so saving any other loyalty setting quietly changes the earning rate
+### F-070. Loyalty: the "How points are earned" choice always starts on "1% of spend", so saving any other loyalty setting quietly changes the earning rate
 - Severity: WRONG MONEY OR STOCK
 - Role, screen, size, theme: owner, Loyalty points (/pharmacy/loyalty), all sizes, both themes
 - Steps to reproduce:
@@ -1056,7 +1121,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Re-check by a second tester: Confirmed. Fresh load as owner, 1440 light. Card reads "CURRENT EARNING RATE 5% of spend"; the radio group below has "1% of spend" checked (value percent-1), the other four fields carry the current values (1, blank, ticked, 500). Database: pharmacy_loyalty_program_versions has one row, version 1, PERCENT_OF_SPEND, earnPoints 500 (= 5%). Code read: earn-rate-form.tsx:28 starts on presets[0]; page.tsx:222-231 passes defaults without the rate; earn-rate-actions.ts:38-52 always sends `option`; loyalty-router.ts programSettingsFor builds the rule from the option sent, with no carry-forward for the rate. So a save without touching the radio publishes version 2 at 1%. Not saved by me. To see it live: change only "Points expire after (days)", press "Save earning rate", then read the "Current earning rate" tile (would say 1% of spend) and the new "Earning rate history" table. Small caveat on severity: the button is labelled "Save earning rate" and the tile updates after the save, so an attentive owner can notice; the effect is on points earned from then on only.
 - Lead check: confirmed by a live save. As owner, with the screen showing "Current earning rate: 5% of spend", the lead changed only "Points expire after (days)" to 365 and pressed "Save earning rate". The screen then showed "Current earning rate: 1% of spend" and the database holds a new version 2 at 1%. The lead then saved 5% and no expiry again (version 3), so the workspace is back as it was. Screenshots: screenshots/lead-loyalty-before-save-only-expiry-changed-1440-light.png, screenshots/lead-loyalty-after-save-rate-dropped-1440-light.png
 
-### F-067. Profit and loss: the "Read profit and loss" button does nothing, so the owner cannot change the dates or the branch (the same on Finance "Read statements")
+### F-071. Profit and loss: the "Read profit and loss" button does nothing, so the owner cannot change the dates or the branch (the same on Finance "Read statements")
 - Severity: CONFUSES
 - Role, screen, size, theme: owner, Accounts > Profit and loss (/pharmacy/accounts/profit-loss) and Finance (/pharmacy/finance, "Read statements"), 1440x900, light
 - Steps to reproduce:
@@ -1069,7 +1134,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Likely file and line: src/app/(app)/pharmacy/accounts/profit-loss/page.tsx:122 and src/app/(app)/pharmacy/finance/financial-statements.tsx:120: the shared Button is used without type="submit", and it defaults to type="button" (CONFIRMED by reading the code and the page: the button's type is "button")
 - Reproduced twice: yes (first seen by the re-check tester on two fresh loads, then by the lead on two more)
 
-### F-068. The Dashboard and Inventory round money to whole rupees, so they do not match Reports and the accounts
+### F-072. The Dashboard and Inventory round money to whole rupees, so they do not match Reports and the accounts
 - Severity: CONFUSES
 - Role, screen: owner (also finance and auditor), Dashboard (/dashboard) and Inventory (/pharmacy/inventory) against Reports (/pharmacy/reports). 1440x900, light
 - Steps: 1. Open the Dashboard, read "Today's trade". 2. Open Reports with From and To both today.
@@ -1080,7 +1145,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes (passes 1 to 5)
 - Re-check by a second tester: Confirmed. 00:53 to 00:55 UTC, owner. Dashboard (All and Gulberg): "TODAY'S SALES PKR 1,207", "GROSS MARGIN PKR 582", "CASH VARIANCE PKR -1", "REFUNDS PKR 31". Reports, 1 Dec, same branch choice: "SALES PKR 1,207.00", "GROSS MARGIN PKR 581.75", "CASH VARIANCE PKR 1 short", "REFUNDS PKR 30.50". Database: sales 1,207.00, refunds 30.50, variance -1.00. Inventory Johar: "PKR 151,638 / 501,891 / 958,991" against Reports "PKR 501,890.85". Lines right: pharmacy-dashboard-content.tsx:52 and inventory/page.tsx:70 (`maximumFractionDigits: 0`). The figures are the same amounts rounded, so CONFUSES is the right level.
 
-### F-069. After the day is reopened, Dashboard and Reports still show the earlier close's shortage "PKR 1 short" as final, while Day close says "Awaiting count"
+### F-073. After the day is reopened, Dashboard and Reports still show the earlier close's shortage "PKR 1 short" as final, while Day close says "Awaiting count"
 - Severity: CONFUSES
 - Role, screen: owner, Day close (/pharmacy/counter/close), Reports, Dashboard. 1440x900, light
 - Steps: 1. (Already done in this workspace) close the day with a 1 rupee shortage, then reopen it for trading (owner, 05:03). 2. Open Day close for Gulberg, today. 3. Open Reports for today. 4. Open the Dashboard.
@@ -1091,7 +1156,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes (pass 3 00:23:39 to 00:23:49, pass 4 00:28:13 to 00:28:22, pass 5 00:33:26 to 00:33:33)
 - Re-check by a second tester: Confirmed, with a correction. 00:54 UTC. Day close Gulberg 1 Dec: badge "REOPENED FOR TRADING", Expected cash 1170.50, Counted cash 1052.00, Variance "Awaiting count", "Running total so far: 0 of 2 open drawers counted." Reports: "CASH VARIANCE PKR 1 short / REVIEW / Counted cash is short of expected on final closes. Review the close notes." Dashboard: "CASH VARIANCE PKR -1 / Based on day closes". Database: close no. 1 isFinal = true, variance -1.00, one row in pharmacy_day_reopens. Code at src/lib/pharmacy/reports.ts:398 reads the latest isFinal close and never the reopen table (confirmed). Corrections: expected is now 1170.50 (tester quoted 1165.50 at 00:33) and two drawers are open, not one. Fair context for the lead: the 1.00 shortage is a real, booked loss on the 25 drawers already counted (ledger CASH_OVER_SHORT 1.00), so the number is not wrong; only the "final closes" wording is stale once the day is reopened.
 
-### F-070. "Cash" means four different amounts on four screens for the same day
+### F-074. "Cash" means four different amounts on four screens for the same day
 - Severity: CONFUSES
 - Role, screen: owner, Reports, Day close, Finance, Accounts > Cash flow. 1440x900, light
 - Steps: open each screen for Gulberg, today, within the same minute (pass 3, 00:23:41 to 00:23:59).
@@ -1102,7 +1167,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes (pass 3: 1,058.50 / 1028.00 / 1053.00 / 1052.00 / 1058.00; pass 5: 1,171.00 / 1140.50 / 1165.50 / 1164.50 / 1170.50)
 - Re-check by a second tester: Confirmed, with a correction. 00:54 to 00:55 UTC, Gulberg, 1 Dec: Reports "CASH PKR 1,176.00"; Day close "CASH · Received 1176.00 · Refunds 30.50 · Net 1145.50 PKR" and "Expected cash 1170.50"; Finance "Cash PKR 1169.50"; Cash flow CLOSING 1175.50. Database: cash tenders 1,176.00, refunds 30.50, khata paid in 25.00, cash in books 1,169.50, bank 6.00. All arithmetically right, as the tester says. Correction: the Cash flow page does show where the extra 6.00 comes from (its movement list labels each row "Cash" or "JazzCash", and Finance shows "Bank PKR 6.00" on the next line), so "includes the bank" is discoverable, though the total column is not labelled. This is a labelling problem, not a wrong figure.
 
-### F-071. "Sales" on Reports and "Sales revenue" in Finance differ by the day's refunds, and no screen shows gross, discounts, refunds, net and the number of bills together
+### F-075. "Sales" on Reports and "Sales revenue" in Finance differ by the day's refunds, and no screen shows gross, discounts, refunds, net and the number of bills together
 - Severity: CONFUSES
 - Role, screen: owner, Reports and Finance / Accounts > Profit and loss. 1440x900, light
 - Steps: 1. Reports, From and To today, Gulberg: read SALES. 2. Accounts > Profit and loss, Gulberg, From today, To tomorrow: read SALES REVENUE and Net revenue.
@@ -1114,16 +1179,16 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes (pass 2 and pass 3: 1,089.50 against 1059.50; pass 5: 1,202.00 against 1172.00)
 - Re-check by a second tester: Confirmed. 00:54 to 00:55 UTC. Reports Gulberg 1 Dec "SALES PKR 1,207.00"; Profit and loss 1 Dec to 2 Dec "SALES REVENUE 1177.00", "SALES DISCOUNT 0.50", "Net revenue 1176.50". Database: gross 1,207.50, discounts 0.50, refunds 30.50, 17 completed bills. 1,207.50 - 0.50 = 1,207.00; 1,207.50 - 30.50 = 1,177.00; less 0.50 = 1,176.50. No bill count on either screen. Lines right (reports.ts:388-397). Each figure is correct for its own definition; the fault is the missing explanation.
 
-### F-072. Several money screens leave today out when they open, so they show nothing or zeros beside screens that show today's sales
+### F-076. Several money screens leave today out when they open, so they show nothing or zeros beside screens that show today's sales
 - Severity: CONFUSES
 - What this is: The default date on the Balance sheet, on Finance's gross-margin comparison and on Finance's stock value ends at last midnight, while the rest of the same pages include today. On a day with sales the owner sees "No posted balances" or 0.00 next to today's real figures. Partly a test-data effect here (all sales in this workspace are dated today); a shop with history would see yesterday's figures with today silently missing.
 - Seen in 3 groups of screens, each reproduced twice by its tester:
   - Money: Some screens leave today out when they open and others include it, so the same page can show a profit of 523.00 and 0.00
   - Accounts and Finance screens: Balance sheet opens empty on a day that has sales ("No posted balances")
   - Accounts and Finance screens: Finance: the "Gross-margin comparison" shows all zeros while the sections above it show sales
-- Steps, exact words, screenshots, file references and re-checks for every part: [REPORT-across-screens.md](REPORT-across-screens.md), under F-072.
+- Steps, exact words, screenshots, file references and re-checks for every part: [REPORT-across-screens.md](REPORT-across-screens.md), under F-076.
 
-### F-073. Balance sheet never says which branch it is for, and has no way to change branch
+### F-077. Balance sheet never says which branch it is for, and has no way to change branch
 - Severity: CONFUSES
 - Role, screen, size, theme: Owner, `/pharmacy/accounts/balance-sheet`, all sizes
 - Steps: 1. Open Accounts > Balance sheet. 2. Look for a branch name or a branch picker.
@@ -1134,7 +1199,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed. Loaded with cutoff 2 Dec: no combobox on the page, the word "Gulberg" does not appear anywhere in the main area; address carries branch=branch_pharmacy_counter_e2e from a hidden field (balance-sheet-report.tsx:81). page.tsx:46-56 picks the first active branch by name. Not test data.
 
-### F-074. Cash flow says "Choose an active branch" while a branch is already chosen
+### F-078. Cash flow says "Choose an active branch" while a branch is already chosen
 - Severity: CONFUSES
 - Role, screen, size, theme: Owner, `/pharmacy/accounts/cash-flow`, all sizes
 - Steps: 1. Open Accounts > Classified cash-flow projection.
@@ -1145,7 +1210,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed. Fresh load: branch box shows "Gulberg Counter E2E", dates 11/01/2026 and 12/02/2026, card "Projection unavailable / Choose an active branch to authorize and read its projection. No financial data is shown." Pressing "Show cash flow" unchanged loads the report (1170.50). cash-flow/page.tsx:65 and :146 as cited.
 
-### F-075. Fiscal exception screen asks the owner to type an internal "branch ID", and answers "Access denied" if they type the branch name
+### F-079. Fiscal exception screen asks the owner to type an internal "branch ID", and answers "Access denied" if they type the branch name
 - Severity: CONFUSES
 - Role, screen, size, theme: Owner, `/pharmacy/accounts/fiscal-exceptions`, all sizes
 - Steps: 1. Open Accounts > Fiscal exception evidence. 2. In "Active branch ID" type `Gulberg Counter E2E`. 3. Created from 1 Nov 2026, Created before 2 Dec 2026. 4. Press "Apply evidence window".
@@ -1156,7 +1221,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed. Followed the steps exactly. With "Gulberg Counter E2E": "Evidence unavailable / Access denied. An active pharmacy workspace, ADMIN role, Reports module, both operational and financial report capabilities, and an active branch in this organization are required." With branch_pharmacy_counter_e2e the register loads ("Gulberg Counter E2E · branch_pharmacy_counter_e2e", CONFIGURED: OFF, 0 rows). Label "Active branch ID" and help line quoted exactly (page.tsx:47, :65).
 
-### F-076. Journal entry lookup shows money in paisa: Rs 300.00 appears as "30000"
+### F-080. Journal entry lookup shows money in paisa: Rs 300.00 appears as "30000"
 - Severity: CONFUSES
 - Role, screen, size, theme: Owner, `/pharmacy/accounts/journal-entry-lookup`, all sizes
 - Steps: 1. Open Accounts > Journal entry lookup. 2. Branch Gulberg, Journal entry ID `cmx3x0lvm006f1b7dxcnoi90a` (a Rs 300.00 cash payment), from 1 Dec 2026 12:00 AM until 2 Dec 2026 12:00 AM. 3. Press "Look up exact entry".
@@ -1168,7 +1233,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed. Followed the steps: lines "CASH DEBIT 30000" and "SALES_CLEARING CREDIT 30000", footer "Branch-slice debit / credit / signed difference 30000 / 30000 / 0", card "Authorized branch slice", Branch "branch_pharmacy_counter_e2e", Source "PHARMACY_TENDER · cmx3x0lv7006e1b7dw4v5vhid". SELECT on finance_journal_lines: amountMinor 30000 both lines (= PKR 300.00); Cash flow lists the same payment as "PKR 300.00". page.tsx:299-306 right.
 
-### F-077. Finance is one page 16 screens long, and the branch switch for its reports is 11 screens down
+### F-081. Finance is one page 16 screens long, and the branch switch for its reports is 11 screens down
 - Severity: CONFUSES
 - Role, screen, size, theme: Owner, `/pharmacy/finance`; measured at 1440x900 (page 11,862 px tall in a 721 px window; 32 screenfuls at 375 px)
 - Steps: 1. Open Finance. 2. Try to see the same statements for the other branch.
@@ -1179,7 +1244,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed, with a correction. Measured at 1440x900: scroll height 12,018 px in a 721 px window (16.7 screens; grows with the journal), "Working branch" at 8,038 px, after Gross-margin comparison and before the wallet/reminder/discount/day-end panels. Correction: the contract quote "tabs or anchored sections" (section 7) is from the "Organization/detail page" recipe; Finance is not clearly that page type, so treat it as a usability finding, not a contract break. Branch form is at finance/page.tsx:422.
 
-### F-078. No statement can cover more than 92 days, so there is no yearly profit and loss
+### F-082. No statement can cover more than 92 days, so there is no yearly profit and loss
 - Severity: CONFUSES
 - Role, screen, size, theme: Owner; tried on Profit and loss, Trial-balance control and Cash flow (the same 92-day limit is in the code for Account activity, Journal entry lookup, Journal download, Fiscal exceptions and Finance's statements)
 - Steps: 1. Open Accounts > Profit and loss. 2. Branch Gulberg, From 1 Jan 2026, To 2 Dec 2026. 3. Press "Read profit and loss".
@@ -1190,7 +1255,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed, with a correction. The three refusal sentences are exact (Trial balance and Cash flow reproduced through their forms; pharmacy-finance.ts:75 holds the 92-day rule, cited as :77). Correction to the steps, and a missed defect: on Profit and loss step 3 cannot be done. The "Read profit and loss" button is rendered type="button" and does nothing (two fresh loads: click and Enter both leave the address at /pharmacy/accounts/profit-loss and the 1 Nov-2 Dec report on screen). The refusal only appears when the dates are put in the address (?branch=...&from=2026-01-01&to=2026-12-02). So on that screen the owner cannot change branch or dates at all: profit-loss/page.tsx:122 `<Button className="min-h-11" ...>` has no type="submit" (shared Button defaults to type="button"). Same defect on Finance: "Read statements" (finance/financial-statements.tsx:120) is type="button"; changing "Until" and pressing it or Enter does nothing (two fresh loads). All other 15 screens' filter buttons are type="submit" (DOM sweep). This dead-button defect deserves its own finding (CONFUSES; arguably higher, since the Finance statement period cannot be changed from that form).
 
-### F-079. "Download account entries" says "Some entries are missing" when it only means there is a second page
+### F-083. "Download account entries" says "Some entries are missing" when it only means there is a second page
 - Severity: CONFUSES
 - Role, screen, size, theme: Owner, `/pharmacy/accounts/journal-evidence-export`, all sizes
 - Steps: 1. Open Accounts > Journal evidence export. 2. Branch Gulberg, 1 Nov 2026 to 2 Dec 2026, Page 1. 3. Press "Read authorized page".
@@ -1201,7 +1266,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed. Followed the steps: "Some entries are missing · Other activity may not be included"; Details: "Page 1 · 25 entries returned · page cap 25 · 53 entries counted in the window." (53 now, 47 when the tester looked; SELECT gives 55 a few minutes later as other testers post). page.tsx:240 right. The Johar Town "Page ready" case not re-checked.
 
-### F-080. General journal vouchers: the empty screen points to "voucher commands" that are not on the screen
+### F-084. General journal vouchers: the empty screen points to "voucher commands" that are not on the screen
 - Severity: CONFUSES
 - Role, screen, size, theme: Owner, `/pharmacy/accounts/general-journal`, all sizes
 - Steps: 1. Open Accounts > General journal vouchers. 2. Choose Gulberg, press "Show vouchers".
@@ -1212,7 +1277,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed. Gulberg > "Show vouchers": "No journal vouchers exist for this branch yet. Drafts saved through the voucher commands appear here." The only controls in the main area are the branch box and "Show vouchers". No voucher-creating screen found by a search of src/app and src/components. page.tsx:174 right.
 
-### F-081. Tax profile asks for the rate as "Rate (0–1)"
+### F-085. Tax profile asks for the rate as "Rate (0–1)"
 - Severity: CONFUSES
 - Role, screen, size, theme: Owner, `/pharmacy/finance` > Publish tax profile, all sizes
 - What happened: the field is labelled "Rate (0–1)" with the faint example "0.18". An owner thinking "18%" must know to type 0.18. Next to it: "Medicine PCT / HS code", "SRO reference (always provisional)", "Verify against the final gazette before operational use."
@@ -1223,7 +1288,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed. Seen on Finance > Publish tax profile: label "Rate (0–1)", faint "0.18", "Medicine PCT / HS code", "SRO reference (always provisional)", "Verify against the final gazette before operational use." page.tsx:958. What happens when 18 is typed NEEDS A WRITE (pressing "Publish approved version" with 18 in the rate box, then reading the error or the saved rate) and was not done.
 
-### F-082. Finance's "Balance sheet" button does not look like a button
+### F-086. Finance's "Balance sheet" button does not look like a button
 - Severity: COSMETIC
 - Role, screen, size, theme: Owner, `/pharmacy/finance`, all sizes, both themes
 - What happened: the header action "Balance sheet" is drawn as plain bold text: its border and background are fully transparent (measured `border 1px rgba(0,0,0,0)`), and it sits 28 px to the left of the heading text, under the description, not right-aligned. It reads as a stray label.
@@ -1232,7 +1297,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes (light and dark)
 - Re-check by a second tester: Confirmed, with a correction. Seen: plain bold "Balance sheet" under the description, x=55 against heading x=83 (28 px left), border rgba(0,0,0,0), background transparent. Correction to the cause and scope: it is NOT every outline button. "Previous page"/"Next page" on Fiscal exceptions (`<Button variant="outline">`) do have a border (rgb(233,233,229)). The Finance link uses the raw class string `buttonVariants({variant:'outline',size:'lg'})` on a Link (finance/page.tsx:327), which keeps both `border-transparent` and `border-border`; the transparent one wins. The Button component merges classes and is fine. Only links styled with raw buttonVariants(outline) are affected.
 
-### F-083. On a phone the money columns of the statements are off-screen
+### F-087. On a phone the money columns of the statements are off-screen
 - Severity: COSMETIC
 - Role, screen, size, theme: Owner, 375x812, both themes
 - What happened: Balance sheet shows only "Classification / account" and "Normal side" (DEBIT/CREDIT); both amount columns need a sideways swipe inside the table (table is 636 px in a 301 px box). Trial-balance control: the totals table is 1,422 px wide in a 301 px box (about five swipes). Cash coverage: the answer ("Coverage", "Status") is the last of 10 columns (1,189 px). Finance margin tables: only the batch name is visible. The page itself never scrolls sideways (good).
@@ -1241,7 +1306,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes (light and dark)
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-084. The cash coverage CSV gives amounts in paisa under technical column names
+### F-088. The cash coverage CSV gives amounts in paisa under technical column names
 - Severity: COSMETIC
 - Role, screen: owner, Accounts > Posted cash coverage > "Export KPI CSV", 1440x900, light
 - Steps: 1. Open the screen for Gulberg, cutoff tomorrow. 2. Press "Export KPI CSV".
@@ -1252,7 +1317,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes (downloaded 00:18:18 and 00:35:02; second file: "cash_minor" "116450" for 1164.50 on screen)
 - Re-check by a second tester: Confirmed. Pressed "Export KPI CSV" myself at 00:58 UTC (a browser-side download, nothing saved on the server). File: "cash_minor","bank_minor",...,"cutoff_exclusive_utc" with "118950","3100", cutoff "2026-12-01T19:00:00.000Z". (Cash had moved to 1189.50 and bank to 31.00 by then because other testers were selling.) Columns defined in src/lib/pharmacy/accounts/liquidity-kpi.ts:151-158, not in the page file the tester guessed.
 
-### F-085. The auditor is shown the cost value of expiring stock on the Dashboard and Reports but not on Inventory
+### F-089. The auditor is shown the cost value of expiring stock on the Dashboard and Reports but not on Inventory
 - Severity: CONFUSES
 - Role, screen: auditor, Dashboard, Reports, Inventory. 1440x900, light
 - Steps: 1. Sign in as qa.auditor. 2. Dashboard > Expiry exposure. 3. Reports, today. 4. Stock > Inventory, scroll to "Near-expiry and return windows".
@@ -1263,7 +1328,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes (00:21:55 to 00:22:32 and 00:34:43 to 00:34:55, fresh loads, both branches)
 - Re-check by a second tester: Confirmed. As qa.auditor, 00:59 UTC, Johar Town: Dashboard "EXPIRY VALUE · 60 DAYS PKR 151,638", "· 90 DAYS PKR 501,891", "· 180 DAYS PKR 958,991"; Reports "EXPIRING IN 90 DAYS PKR 501,890.85" while SALES, GROSS MARGIN, CASH, CASH VARIANCE, REFUNDS are "—"; Inventory "EXPIRES WITHIN 60 DAYS 8,060 units", no rupee value. Gulberg Inventory: "1,060 units". Code as cited (pharmacy-inventory.ts:2167 needs reports:financial; reports.ts expiry metrics need reports:operational). Which of the two rules is intended is a product decision; the inconsistency is real.
 
-### F-086. Day close for an earlier date warns about today's unpaid bills
+### F-090. Day close for an earlier date warns about today's unpaid bills
 - Severity: COSMETIC
 - Role, screen: owner, Day close (/pharmacy/counter/close), 1440x900, light (same at 375x812)
 - Steps: 1. Open Day close, branch Gulberg. 2. Set "Business date" to 30 Nov 2026 (a day with no drawers and no sales).
@@ -1274,7 +1339,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Reproduced twice: yes (00:25:43 "7 open bills", 00:36 at 375 wide and 00:37:29 "8 open bills")
 - Re-check by a second tester: Confirmed. /pharmacy/counter/close Gulberg, date 30 Nov 2026, 00:54 UTC: "OPEN DAY", Expected 0.00, Counted 0.00, "9 open bills are still unpaid and holding stock. Resume or void them from Open bills on the counter.", "No drawers were opened for this date." Database: 9 OPEN bills, first created 23:45 UTC 30 Nov (04:45 on 1 Dec in Karachi), last 00:47 UTC 1 Dec; none belongs to 30 Nov. Lines right (day-close-console.tsx:643-645).
 
-### F-087. With "All available" branches chosen, stock alerts read "Not calculated yet" although Gulberg alone shows 286
+### F-091. With "All available" branches chosen, stock alerts read "Not calculated yet" although Gulberg alone shows 286
 - Severity: CONFUSES
 - Role, screen: owner, Reports (/pharmacy/reports) and Dashboard > Stock actions. 1440x900, light
 - Steps: 1. Reports, From and To today, Branch "Gulberg Counter E2E": read STOCK ALERTS. 2. Change Branch to "All available". 3. Same on the Dashboard branch picker.
@@ -1289,7 +1354,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 
 What each built-in role is shown against what the server allows. The full role-by-menu table and the role-by-screen matrix (10 roles, 67 addresses) are in `lanes/perm.md`.
 
-### F-088. A cashier who works only at the second branch cannot open the Refill program at all
+### F-092. A cashier who works only at the second branch cannot open the Refill program at all
 - Severity: BLOCKS A SALE OR A LEGAL DUTY
 - Role, screen: cashier2 (assigned only to Johar Town QA Branch), /pharmacy/orders/refills, 1440x900 light
 - Steps: 1. Sign in as qa.cashier2. 2. Open Counter > Customer orders > Refill program (or type /pharmacy/orders/refills).
@@ -1302,7 +1367,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Re-check by a second tester: Confirmed. As qa.cashier2, fresh load of /pharmacy/orders/refills, ?branch=branch_qa_second and ?branchId=branch_qa_second all show only the card "Refill subscriptions" with the exact sentence "Your role cannot manage refill subscriptions at this branch. Ask the owner for the customer orders permission and a branch assignment." No picker (0 comboboxes). SELECT confirms cashier2 has an active assignment to branch_qa_second only and the Cashier role holds pharmacy:orders, so the message is false for this person. Second part also reproduced as qa.cashier: picker offers both branches; choosing "Johar Town QA Branch" (a selection, no save) replaces the whole card with the same sentence, picker gone, server 403. Code read: src/components/pharmacy/refill-program-console.tsx:104 (`branchChoice || branches[0]`) and :148-157 (FORBIDDEN returns early without the picker); the branch list is every active branch ordered by name (src/server/routers/pharmacy-ordering.ts:307-313), so this hits any single-branch member whose branch is not alphabetically first. Not a test-data artefact.
 - Lead check: seen again by the lead on two fresh loads as the second-branch cashier: the Refill program shows only "Your role cannot manage refill subscriptions at this branch" and no branch picker.
 
-### F-089. Customer orders opens on another branch and shows that branch's stock and prices
+### F-093. Customer orders opens on another branch and shows that branch's stock and prices
 - Severity: CONFUSES
 - Role, screen: cashier2 (Johar Town only) and cashier (Gulberg only), /pharmacy/orders, 1440x900 light. Also procurement, inventory, finance, auditor by typing the address.
 - Steps: 1. Sign in as qa.cashier2. 2. Counter > Customer orders.
@@ -1316,7 +1381,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 - Lead check: seen again by the lead on two fresh loads: the second-branch cashier's Customer orders opens on Gulberg and lists Gulberg's packs and prices.
 
-### F-090. Manager is shown "Reports & Insights" in the menu, is told managers get reports, and is then refused
+### F-094. Manager is shown "Reports & Insights" in the menu, is told managers get reports, and is then refused
 - Severity: CONFUSES
 - Role, screen: manager, /pharmacy/reports, 1440x900 light (and the phone drawer)
 - Steps: 1. Sign in as qa.manager. 2. Click "Reports & Insights" in the top menu.
@@ -1328,7 +1393,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 - Lead check: seen again by the lead on two fresh loads: the manager's menu shows "Reports & Insights" and the page answers "Reports unavailable. You need the operational reports permission".
 
-### F-091. Purchasing tab "Returns & claims" is always shown but refuses Manager and Procurement
+### F-095. Purchasing tab "Returns & claims" is always shown but refuses Manager and Procurement
 - Severity: CONFUSES
 - Role, screen: manager, procurement; /pharmacy/purchasing > "Returns & claims" tab; 1440x900 light
 - Steps: 1. Sign in as qa.procurement (or qa.manager). 2. Purchasing. 3. Click the tab "Returns & claims" (also the card "Returns & claims" on the overview).
@@ -1339,7 +1404,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Reproduced twice: yes
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-092. Inventory page shows links and forms that the server refuses for the role looking at it
+### F-096. Inventory page shows links and forms that the server refuses for the role looking at it
 - Severity: CONFUSES
 - Role, screen: manager, inventory (from their menu); /pharmacy/inventory; 1440x900 light
 - Steps: 1. Sign in as qa.inventory or qa.manager. 2. Inventory. 3. Click "Import opening stock" at the top. 4. Go back, scroll to "Recalls and quarantine", click "Review DRAP recall alerts".
@@ -1350,7 +1415,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Reproduced twice: yes
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-093. Reports button "Repeat purchasing" is shown to Finance, Auditor and Owner / Operator and refuses all three
+### F-097. Reports button "Repeat purchasing" is shown to Finance, Auditor and Owner / Operator and refuses all three
 - Severity: CONFUSES
 - Role, screen: finance, auditor, owner-operator; /pharmacy/reports > "Repeat purchasing"; 1440x900 light
 - Steps: 1. Sign in as qa.auditor. 2. Reports & Insights. 3. Click "Repeat purchasing" at the top.
@@ -1361,7 +1426,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Reproduced twice: yes
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-094. The Auditor has no audit log
+### F-098. The Auditor has no audit log
 - Severity: CONFUSES
 - Role, screen: auditor, /audit-logs, 1440x900 light
 - Steps: 1. Sign in as qa.auditor. 2. Look for "Audit log: who did what" (only the owner's menu has it). 3. Type /audit-logs.
@@ -1373,7 +1438,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 - Lead check: seen again by the lead on two fresh loads: the auditor opening /audit-logs is sent to the dashboard with no message.
 
-### F-095. Any member with a branch can open Inventory and the Expiry board by typing the address, with every stock form switched on
+### F-099. Any member with a branch can open Inventory and the Expiry board by typing the address, with every stock form switched on
 - Severity: CONFUSES
 - Role, screen: cashier, pharmacist, pharmacist-cashier, procurement, finance, auditor; /pharmacy/inventory and /pharmacy/inventory/expiry; 1440x900 light
 - Steps: 1. Sign in as qa.cashier (or qa.auditor). 2. Type /pharmacy/inventory.
@@ -1385,7 +1450,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 - Lead check: seen again by the lead on two fresh loads as cashier (whose menu has only Dashboard, Counter and Procedures): the full Inventory page opens by address with Break pack, Record write-off, Allocate transfer and "Issue recall and block stock" all enabled. The lead pressed one of them: "Confirm break pack" was refused by the server ("Pack break rejected. You do not have permission for this action."), and nothing changed in the database. So the server does protect the action; the fault is that the screen and all its stock figures are open to roles the menu hides it from, and the forms look usable. Screenshots: screenshots/lead-cashier-break-pack-refused-1440-light.png, screenshots/lead-cashier-break-pack-result-1440-light.png
 
-### F-096. Goods in offers Procurement a branch they are not assigned to, then shows a load failure
+### F-100. Goods in offers Procurement a branch they are not assigned to, then shows a load failure
 - Severity: CONFUSES
 - Role, screen: procurement (Gulberg only), /pharmacy/purchasing/receiving, 1440x900 light
 - Steps: 1. Sign in as qa.procurement. 2. Purchasing > Goods in. 3. "Choose a branch" offers Gulberg Counter E2E and Johar Town QA Branch; click Johar Town.
@@ -1396,7 +1461,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Reproduced twice: yes
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-097. "Imported stock" lists the whole workspace's import rows to any signed-in member
+### F-101. "Imported stock" lists the whole workspace's import rows to any signed-in member
 - Severity: CONFUSES
 - Role, screen: every role including cashier and auditor; /pharmacy/inventory/imports; 1440x900 light
 - Steps: 1. Sign in as qa.cashier. 2. Type /pharmacy/inventory/imports (it is also the "Imported stock references" link on Inventory).
@@ -1407,7 +1472,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Reproduced twice: yes
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-098. Manager holds "Handle customer orders" but has no way to reach Customer orders
+### F-102. Manager holds "Handle customer orders" but has no way to reach Customer orders
 - Severity: CONFUSES
 - Role, screen: manager, top menu, 1440x900 light and phone drawer
 - What happened: Customer orders opens only from the Counter (the "Customer orders" button there). The manager's menu has no Counter and no Customer orders entry. Typing /pharmacy/orders gives the manager the full order desk and Refill program for both branches. So the grant works but nothing leads to it.
@@ -1417,7 +1482,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Reproduced twice: yes
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-099. Role access panel says one thing, the screens another
+### F-103. Role access panel says one thing, the screens another
 - Severity: CONFUSES
 - Role, screen: owner, Team > Role access, 1440x900 light. The panel is otherwise accurate and unusually detailed; these are the mismatches I could see:
   - Manager and reports: see finding 3.
@@ -1429,7 +1494,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Reproduced twice: yes
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-100. "Pharmacist and cashier" (the one-person-shop role) has no Procedures
+### F-104. "Pharmacist and cashier" (the one-person-shop role) has no Procedures
 - Severity: CONFUSES
 - Role, screen: pharmacist-cashier, menu and /pharmacy/sop, 1440x900 light
 - What happened: Pharmacist, Cashier, Manager, Procurement and Inventory all have Procedures. The combined role has no menu entry, and the address gives "Procedures are not available to you: Your workspace or your role does not include pharmacy procedures. Ask a pharmacy administrator if you need them." The Role access panel agrees (not ticked), so this is how the ready-made role is built, but a single-handed shop then has nobody who can do the daily checklists except the owner.
@@ -1438,7 +1503,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Reproduced twice: yes
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-101. Staff profile pages in a pharmacy show agency words
+### F-105. Staff profile pages in a pharmacy show agency words
 - Severity: COSMETIC
 - Role, screen: cashier, manager; /team and /team/<person>; 1440x900 light
 - What happened: the Team list says "16 team members across 1 departments." Each card has two small icon counters ("0", "0") with no visible label. A colleague's profile shows "FIRM", "Shared projects (0)", "Tasks you can see", "ROLE Employee" (the top bar calls the same thing "Staff"). A person's own profile shows "Personal stats · this week", "OPEN TASKS", "MEETINGS", "PUNCTUALITY", "Leave balances · Vacation / Sick / Remote", "Performance Notes". None of these mean anything at a pharmacy counter.
@@ -1450,7 +1515,7 @@ What each built-in role is shown against what the server allows. The full role-b
 
 ## Findings: across many screens
 
-### F-102. Words and codes a shop owner would not understand, on most screens
+### F-106. Words and codes a shop owner would not understand, on most screens
 - Severity: CONFUSES
 - What this is: Headings, help text, buttons and refusals are written in system, ledger and test-bench language, and several screens print permission keys (for example pharmacy:discount), internal code names (SALES_CLEARING, MANUAL_MERCHANT, GOODS_RECEIVED_ACCRUAL), database record numbers and a file fingerprint. One finding; the parts below list the exact words screen by screen.
 - Seen in 9 groups of screens, each reproduced twice by its tester:
@@ -1463,9 +1528,9 @@ What each built-in role is shown against what the server allows. The full role-b
   - Selling, dispensing and settings screens: Counter computers and Printer settings explain themselves in engineer's words
   - Selling, dispensing and settings screens: Several screens describe themselves in words a shop owner would not use
   - Roles: Refusal messages use permission keys, role codes and system words
-- Steps, exact words, screenshots, file references and re-checks for every part: [REPORT-across-screens.md](REPORT-across-screens.md), under F-102.
+- Steps, exact words, screenshots, file references and re-checks for every part: [REPORT-across-screens.md](REPORT-across-screens.md), under F-106.
 
-### F-103. "You cannot open this" is said about thirty different ways; some refused screens show a normal form and say nothing; none offers a way back
+### F-107. "You cannot open this" is said about thirty different ways; some refused screens show a normal form and say nothing; none offers a way back
 - Severity: CONFUSES
 - What this is: A member of staff who opens a screen they may not use gets a different sentence on almost every screen, often in system words, with eleven different names for who to ask. Five Accounts screens show an ordinary form with an empty branch list and never say access is refused. Khata, Loyalty and Marketing offer a retry link that can never work. No refused screen has a button back to the counter or the dashboard.
 - Seen in 5 groups of screens, each reproduced twice by its tester:
@@ -1474,9 +1539,9 @@ What each built-in role is shown against what the server allows. The full role-b
   - Stock and buying screens: "No access" messages for a cashier are written in system language and offer no next step
   - Roles: Accounts pages opened by address show a working form instead of "no access"
   - Roles: The no-permission state is worded about thirty different ways
-- Steps, exact words, screenshots, file references and re-checks for every part: [REPORT-across-screens.md](REPORT-across-screens.md), under F-103.
+- Steps, exact words, screenshots, file references and re-checks for every part: [REPORT-across-screens.md](REPORT-across-screens.md), under F-107.
 
-### F-104. While a pharmacy screen is loading on a slow connection it shows the title "Onboarding" and "Loading your setup steps", whatever screen was asked for
+### F-108. While a pharmacy screen is loading on a slow connection it shows the title "Onboarding" and "Loading your setup steps", whatever screen was asked for
 - Severity: COSMETIC (the first tester rated it CONFUSES; changed on re-check)
 - Role, screen, size, theme: owner (the same file serves every role); seen on Counter, Prescriptions, Substitution, Marketing, Reports, Branch comparison, Repeat purchasing, Replenishment, Prepaid tiers and all nine settings screens (Branch assignments, Camera privacy, Counter computers, Download my data, One pharmacist per shift, Pharmacist check at each sale, Your PIN, Printer settings, Provider refund account); 1440 light
 - Steps to reproduce:
@@ -1491,7 +1556,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Re-check by a second tester: Confirmed, with a correction. Real, but smaller than written, and the steps as written do not give the result for Counter. I delayed page answers by 1.8 s in my own test browser and clicked the real menu items (two runs). Result: the Dashboard stays on screen for the wait, then "Onboarding / Loading your setup steps" shows for about 0.3 s before the real title on Prescriptions, Your PIN, Counter computers, Printer settings and Branch assignments. It did NOT show on Counter (twice), Marketing, Reports, Khata or Cameras: those went to their own loading picture or straight to the page. Code agrees: src/app/(app)/pharmacy/loading.tsx:4-15 is the Onboarding picture and is inherited only by screens with no loading file of their own; counter/, counter/close/, marketing/, reports/, reports/repeat-purchasing/ and reports/replenishment/ each have their own loading.tsx. The tester's list (Counter, Marketing, Reports, Repeat purchasing, Replenishment for the whole wait, top bar gone on Counter) came from pushing the address through the page's router in a script (v3/loading2.js), not from a menu click, so it does not describe what staff do. Correct list: the nine settings screens, Prescriptions, and probably Substitution, Branch comparison and Prepaid tiers (not re-tested). Fix is still worth doing (make the shared loading picture neutral).
 - Lead check: the lead read src/app/(app)/pharmacy/loading.tsx: it is titled "Onboarding" and is the loading screen for every pharmacy address that has none of its own.
 
-### F-105. Onboarding says "BLOCKED: Activation is refused" and, on the next line, "It can sell now"
+### F-109. Onboarding says "BLOCKED: Activation is refused" and, on the next line, "It can sell now"
 - Severity: CONFUSES
 - Role, screen, size, theme: owner, Onboarding (/pharmacy), all sizes, both themes
 - Steps to reproduce: 1. Sign in as the owner. 2. Open Settings > Onboarding. 3. Read the "Activation status" card.
@@ -1503,7 +1568,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed. Fresh load as owner, 1440 light. Card "Activation status" shows the amber pill "BLOCKED", then "Activation is refused until these 7 steps are done: Organization type, Legal business, Launch jurisdiction and 4 more." and directly below "DevFathom has approved Fathom Pharmacy E2E. It can sell now. These steps stay visible so you can see what your approval rests on." Quoted exactly; count is 7 now. Database: organizations.status = ACTIVE, activatedAt 2026-09-01. onboarding-console.tsx:185-197 is the right place (pill and first sentence follow overview.ready; second sentence follows organization.status). Test-data check: this workspace was seeded straight to ACTIVE (platformApprovedAt is empty), but it is not only a seed artefact: the platform approval form lets DevFathom approve with unmet checks (src/components/platform/pharmacy-approval-form.tsx, platformApprovalUnmetChecks), so a real approved pharmacy can show the same pair of lines. Not DEV-1068 (that is the dashboard card). The second half (office words in step names) is opinion; I did not weigh it.
 
-### F-106. Cameras: the owner is told "an administrator" must set up "a supported gateway" and is given nothing to press
+### F-110. Cameras: the owner is told "an administrator" must set up "a supported gateway" and is given nothing to press
 - Severity: CONFUSES
 - Role, screen, size, theme: owner, Cameras (/pharmacy/cameras) and Camera privacy (/pharmacy/settings/cameras/privacy), all sizes, both themes
 - Steps to reproduce: 1. Sign in as the owner. 2. Open Reports > Cameras.
@@ -1515,7 +1580,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Reproduced twice: yes
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-107. Notifications panel does not close with Escape or by clicking the page
+### F-111. Notifications panel does not close with Escape or by clicking the page
 - Severity: CONFUSES
 - Role, screen: every role, bell in the top bar on every page; 1440x900 and 375x812, light
 - Steps: 1. Sign in as anyone. 2. Tab to the bell, press Enter (or click it). 3. Press Escape. 4. Click anywhere on the page below the top bar.
@@ -1526,15 +1591,15 @@ What each built-in role is shown against what the server allows. The full role-b
 - Reproduced twice: yes (owner and cashier, both sizes)
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-### F-108. Times are shown in UTC on two screens, five hours off the shop's clock
+### F-112. Times are shown in UTC on two screens, five hours off the shop's clock
 - Severity: CONFUSES
 - What this is: Supplier-credit follow-up and Purchasing > Returns & claims print times in UTC computer format while every other screen uses Karachi time.
 - Seen in 2 groups of screens, each reproduced twice by its tester:
   - Money: Supplier-credit follow-up prints times in UTC computer format on a screen that otherwise speaks Karachi time
   - Stock and buying screens: Returns & claims shows the time in UTC, five hours off the shop's clock
-- Steps, exact words, screenshots, file references and re-checks for every part: [REPORT-across-screens.md](REPORT-across-screens.md), under F-108.
+- Steps, exact words, screenshots, file references and re-checks for every part: [REPORT-across-screens.md](REPORT-across-screens.md), under F-112.
 
-### F-109. Money, dates and quantities are written differently from screen to screen
+### F-113. Money, dates and quantities are written differently from screen to screen
 - Severity: COSMETIC
 - What this is: At least six ways of writing money (PKR, Rs, bare numbers, with and without thousands separators, "(currency not confirmed)"), five ways of writing dates and times, and three ways of writing stock quantities in one table. Large amounts such as 3129564.78 are hard to read.
 - Seen in 5 groups of screens, each reproduced twice by its tester:
@@ -1543,9 +1608,9 @@ What each built-in role is shown against what the server allows. The full role-b
   - Stock and buying screens: Dates, money and quantities are written differently from screen to screen
   - Selling, dispensing and settings screens: Dates and times are written five different ways across these screens
   - Stock: Stock quantities are written three different ways in the same table
-- Steps, exact words, screenshots, file references and re-checks for every part: [REPORT-across-screens.md](REPORT-across-screens.md), under F-109.
+- Steps, exact words, screenshots, file references and re-checks for every part: [REPORT-across-screens.md](REPORT-across-screens.md), under F-113.
 
-### F-110. The same screen has different names in the menu, the path line and the page title; some path lines show raw address words
+### F-114. The same screen has different names in the menu, the path line and the page title; some path lines show raw address words
 - Severity: COSMETIC
 - What this is: For example "Liquidity-kpi", "Provider-refunds", "Drap-recalls" and "Fbr-tier-1" appear in the path line at the top, and Cameras sits under the Reports menu while its path says Settings.
 - Seen in 4 groups of screens, each reproduced twice by its tester:
@@ -1553,9 +1618,9 @@ What each built-in role is shown against what the server allows. The full role-b
   - Stock and buying screens: The path line at the top shows raw address words and names that differ from the page title
   - Selling, dispensing and settings screens: The trail at the top shows pieces of the web address instead of the screen's name
   - Selling, dispensing and settings screens: Names do not match between the menu, the trail and the page title; the small label above titles is written three ways; the browser tab of Prepaid tiers has no name
-- Steps, exact words, screenshots, file references and re-checks for every part: [REPORT-across-screens.md](REPORT-across-screens.md), under F-110.
+- Steps, exact words, screenshots, file references and re-checks for every part: [REPORT-across-screens.md](REPORT-across-screens.md), under F-114.
 
-### F-111. Many buttons and boxes are smaller than the 44 px the Studio contract asks for (section 6)
+### F-115. Many buttons and boxes are smaller than the 44 px the Studio contract asks for (section 6)
 - Severity: COSMETIC
 - What this is: Controls of 28 to 36 px on Finance, Inventory, Expiry, Transfers, Regulatory and several settings screens, including main action buttons, and small touch targets in the top bar at phone width.
 - Seen in 4 groups of screens, each reproduced twice by its tester:
@@ -1563,29 +1628,29 @@ What each built-in role is shown against what the server allows. The full role-b
   - Stock and buying screens: Many buttons and boxes are 28-32px tall, below the 44px the contract asks for; field shapes differ between sister screens
   - Selling, dispensing and settings screens: Some buttons and boxes are smaller than the 44 px the design contract asks for on forms and touch screens
   - Roles: Small touch targets in the shell and on the dashboard at phone width
-- Steps, exact words, screenshots, file references and re-checks for every part: [REPORT-across-screens.md](REPORT-across-screens.md), under F-111.
+- Steps, exact words, screenshots, file references and re-checks for every part: [REPORT-across-screens.md](REPORT-across-screens.md), under F-115.
 
-### F-112. Small layout slips against the Studio contract
+### F-116. Small layout slips against the Studio contract
 - Severity: COSMETIC
 - What this is: Minor look-and-feel breaks collected screen by screen.
 - Seen in 3 groups of screens, each reproduced twice by its tester:
   - Accounts and Finance screens: Small look-and-feel breaks on Finance
   - Stock and buying screens: Small layout slips against the Studio contract
   - Selling, dispensing and settings screens: Small layout and grammar slips
-- Steps, exact words, screenshots, file references and re-checks for every part: [REPORT-across-screens.md](REPORT-across-screens.md), under F-112.
+- Steps, exact words, screenshots, file references and re-checks for every part: [REPORT-across-screens.md](REPORT-across-screens.md), under F-116.
 
 ## Not counted as findings
 
 Already known (an open pull request or ticket covers it), merged into another finding, or not upheld on re-check:
 
-- Goods-in rounds the cost of one tablet to whole paisa, so stock value no longer equals the supplier's invoice (Stock): merged into F-063 (same fault: cost per tablet rounded to whole paisa)
-- Roles are stopped in places their job needs (Stock): merged into F-091 and F-092 (links and tabs offered to roles the server refuses)
+- Goods-in rounds the cost of one tablet to whole paisa, so stock value no longer equals the supplier's invoice (Stock): merged into F-067 (same fault: cost per tablet rounded to whole paisa)
+- Roles are stopped in places their job needs (Stock): merged into F-095 and F-096 (links and tabs offered to roles the server refuses)
 - Purchasing forms use the browser's plain dropdowns (Stock): already known, PR 2417 (plain browser dropdowns)
 - Day close uses the browser's plain dropdowns while every other screen uses the Studio dropdown (Selling, dispensing and settings screens): already known, PR 2417 (plain browser dropdowns on Day close)
 - Counter top bar: the status pills are cut off when space is short (known redesign, PR 2392; noted because the text becomes unreadable) (Selling, dispensing and settings screens): already known, PR 2392 (counter redesign; status pills cut off)
 - Date boxes show month first (12/01/2026 for 1 December) (Accounts and Finance screens): not upheld on re-check (the month-first date boxes came from the test browser's own language setting, not the product)
-- The medicines import screen contradicts itself: "cannot be sold" next to "ALL MEDICINES CREATED", every row still "NOT REVIEWED YET" (Stock and buying screens): merged into F-040 (same screen, same contradiction)
-- Regulatory profile: "IN FORCE" and "this branch cannot operate on them yet" on the same screen; no licence category or permitted schedules can be chosen for Punjab (Stock and buying screens): merged into F-057 (regulatory profile for a Punjab branch; known, PR 1920)
+- The medicines import screen contradicts itself: "cannot be sold" next to "ALL MEDICINES CREATED", every row still "NOT REVIEWED YET" (Stock and buying screens): merged into F-044 (same screen, same contradiction)
+- Regulatory profile: "IN FORCE" and "this branch cannot operate on them yet" on the same screen; no licence category or permitted schedules can be chosen for Punjab (Stock and buying screens): merged into F-061 (regulatory profile for a Punjab branch; known, PR 1920)
 - Finance role is refused on Finance, Accounts, Day close and Khata: known, PR 2413.
 - "Reopen today" asks for a PIN it refuses: known, PR 2442.
 - Owner dashboard layout and the "Pharmacy approved" card: known, PR 2390, PR 2437 and DEV-1068 (only the dashboard's numbers were judged here).
@@ -1598,7 +1663,6 @@ Already known (an open pull request or ticket covers it), merged into another fi
 Seen a single time, or found only by reading the code, so not counted above. Each list is as the tester wrote it.
 
 ### Counter: seen once
-- Wrong PIN on a discount: "A discount needs a manager to approve it with their PIN." It does not say the PIN was wrong; the PIN box is emptied. (trade-discount-wrong-pin-message-1440-light.png). The same vagueness on a return: "Return not recorded. Enter your manager or owner PIN."
 - After opening a khata account on a bill and reloading the page, the customer card went back to "Walk-in customer / No customer on this bill" although the khata account was still chosen in the payment sheet. Receipt 619 does not print the customer's name.
 - Owner's "Who runs this till" list offers people who cannot take payments (QA Auditor, QA Finance, QA Inventory, QA Procurement, QA Manager, QA Pharmacist), and tells the Owner "An opening cash above 0 needs a manager or owner." (trade-who-runs-this-till-list-1440-light.png)
 - Khata payment dialog offers tenders Raast and Easypaisa although only JazzCash is set up for sales at this branch; the More menu stays visible behind the dialog. (trade-khata-payment-dialog-1440-light.png)
@@ -1717,12 +1781,12 @@ A separate code-level audit of six areas (missing states, internal words shown t
 | No. | Severity | Finding |
 |---|---|---|
 | C-14 | BLOCKS A SALE OR A LEGAL DUTY | A licence's last day is cut off at 5 in the morning: the counter refuses sales for the rest of the 'valid to' date |
-| C-33 | BLOCKS A SALE OR A LEGAL DUTY | A full box (or a strip) cannot be sold when the older batch is down to a few loose tablets and the newer batch is still sealed |
+| C-32 | BLOCKS A SALE OR A LEGAL DUTY | A full box (or a strip) cannot be sold when the older batch is down to a few loose tablets and the newer batch is still sealed |
 | C-15 | WRONG MONEY OR STOCK | A supplier return cannot be sent on the last day of its return window: from 5 am that day the screen says the window 'closed 1 days ago' |
-| C-34 | WRONG MONEY OR STOCK | Refund of a JazzCash, EasyPaisa, Raast or bank-transfer payment moves no money and offers no cash option |
-| C-35 | WRONG MONEY OR STOCK | Bills and change come out in paisa that cannot be paid in cash; nothing rounds to the rupee |
-| C-36 | WRONG MONEY OR STOCK | Refunding a khata sale the customer has already paid off leaves three different balances and lets the till take more than is owed |
-| C-37 | WRONG MONEY OR STOCK | A stock count can never be cancelled, and two counts of the same batch each take their shortage off the stock |
+| C-33 | WRONG MONEY OR STOCK | Refund of a JazzCash, EasyPaisa, Raast or bank-transfer payment moves no money and offers no cash option |
+| C-34 | WRONG MONEY OR STOCK | Bills and change come out in paisa that cannot be paid in cash; nothing rounds to the rupee |
+| C-35 | WRONG MONEY OR STOCK | Refunding a khata sale the customer has already paid off leaves three different balances and lets the till take more than is owed |
+| C-36 | WRONG MONEY OR STOCK | A stock count can never be cancelled, and two counts of the same batch each take their shortage off the stock |
 | C-01 | CONFUSES | Returns screen and the reprinted receipt show code words (WRONG_ITEM, RESTOCK, BANK_TRANSFER) instead of plain reasons |
 | C-02 | CONFUSES | Payment types appear as database words (CASH, CREDIT, BANK_TRANSFER, JAZZCASH) on the till receipt view, Day close and customer statements; khata is called CREDIT |
 | C-03 | CONFUSES | Goods in and purchasing show database codes for problems, storage places and approvals |
@@ -1733,30 +1797,29 @@ A separate code-level audit of six areas (missing states, internal words shown t
 | C-11 | CONFUSES | Customer orders and refills say "nothing here" when the list actually failed to load |
 | C-12 | CONFUSES | When the connection drops, the controlled register and three dispensing screens show only "Failed to fetch" and no way to retry |
 | C-13 | CONFUSES | If a screen hits an unexpected fault, 48 of the 66 pharmacy screens show a bare "Something went wrong" page with the raw technical error |
-| C-16 | CONFUSES | Every khata (credit) sale is marked 'Overdue' the same day it is made, because the due date is set to the sale's own date |
-| C-17 | CONFUSES | The end date of a report is counted on some screens and left out on others, so the same two dates give different totals |
-| C-18 | CONFUSES | Once a branch sets 'day ends at' later than midnight, Finance and Accounts give different totals for the same dates, and Finance still says 'midnight' |
-| C-19 | CONFUSES | Work done between midnight and 5 am shows yesterday's date on several stock and purchasing screens |
-| C-21 | CONFUSES | Counter shortcut keys go dead when the cursor is in any other box or a panel is open, and F5 (the counter's own 'Unit' key) then reloads the page |
-| C-22 | CONFUSES | A wrong loyalty card code shows no message on a phone: the error is drawn on the page behind the open panel |
-| C-23 | CONFUSES | At 200% zoom on a 1366x768 till screen, or on a phone held sideways, the 'Opening cash' box and 'Open drawer' button are hidden under the payment bar |
-| C-24 | CONFUSES | Open bills list: every bill has the same 'Resume' and 'Void' buttons, the rows do not say what is on the bill, and the void confirmation does not say which bill |
-| C-25 | CONFUSES | Medicine search results are silent for a screen-reader user: arrowing through results announces nothing, and Enter adds a medicine they have not heard named |
-| C-26 | CONFUSES | Two menus do not close with Escape or when you tab away: the counter's 'More' menu and the Notifications panel stay open over the page |
-| C-38 | CONFUSES | A discount of exactly the owner's maximum is dropped or refused on some bills because of half-paisa rounding |
-| C-39 | CONFUSES | The day-close figures and the Z-report cannot be tied together |
-| C-40 | CONFUSES | Selling a sealed box takes loose tablets off the books, so the sealed/loose split on screen drifts from the shelf |
-| C-41 | CONFUSES | Dispatching a branch transfer fails with an unexplained error when the quantity does not match the sealed/loose split of the batch |
+| C-16 | CONFUSES | The end date of a report is counted on some screens and left out on others, so the same two dates give different totals |
+| C-17 | CONFUSES | Once a branch sets 'day ends at' later than midnight, Finance and Accounts give different totals for the same dates, and Finance still says 'midnight' |
+| C-18 | CONFUSES | Work done between midnight and 5 am shows yesterday's date on several stock and purchasing screens |
+| C-20 | CONFUSES | Counter shortcut keys go dead when the cursor is in any other box or a panel is open, and F5 (the counter's own 'Unit' key) then reloads the page |
+| C-21 | CONFUSES | A wrong loyalty card code shows no message on a phone: the error is drawn on the page behind the open panel |
+| C-22 | CONFUSES | At 200% zoom on a 1366x768 till screen, or on a phone held sideways, the 'Opening cash' box and 'Open drawer' button are hidden under the payment bar |
+| C-23 | CONFUSES | Open bills list: every bill has the same 'Resume' and 'Void' buttons, the rows do not say what is on the bill, and the void confirmation does not say which bill |
+| C-24 | CONFUSES | Medicine search results are silent for a screen-reader user: arrowing through results announces nothing, and Enter adds a medicine they have not heard named |
+| C-25 | CONFUSES | Two menus do not close with Escape or when you tab away: the counter's 'More' menu and the Notifications panel stay open over the page |
+| C-37 | CONFUSES | A discount of exactly the owner's maximum is dropped or refused on some bills because of half-paisa rounding |
+| C-38 | CONFUSES | The day-close figures and the Z-report cannot be tied together |
+| C-39 | CONFUSES | Selling a sealed box takes loose tablets off the books, so the sealed/loose split on screen drifts from the shelf |
+| C-40 | CONFUSES | Dispatching a branch transfer fails with an unexplained error when the quantity does not match the sealed/loose split of the batch |
 | C-07 | COSMETIC | Internal requirement codes are printed in visible text (PUR-02, POS-10) |
 | C-08 | COSMETIC | In dark theme, opening any pop-up on the counter covers the whole till in a pale grey haze instead of dimming it |
 | C-10 | COSMETIC | Text boxes and Save buttons on stock, transfer, refund, camera and counter pop-up forms are much smaller than the dropdowns beside them and hard to hit on a touch screen |
-| C-20 | COSMETIC | The counter says a batch expires in one day fewer than the expiry board says for the same batch |
-| C-27 | COSMETIC | Possibly covered by PR 1551: outside the counter the top bar's bell, logo link, menu-bar items and breadcrumb links are smaller than 44px, and some shell text is under 12px |
-| C-28 | COSMETIC | Phones and tablets are told to press keys they do not have: 'F2 search', 'Enter add', 'F9 take payment', 'Hold F7', 'Resume F8' |
-| C-29 | COSMETIC | On a phone the counter cuts off which branch and till you are on, and the 'Drawer' and 'Online' markers are off-screen |
-| C-30 | COSMETIC | Keyboard order on the counter's top row jumps: 'More' (far right) is reached before 'Open bills', 'Returns', 'Customer orders' and 'Sign out' to its left |
-| C-31 | COSMETIC | Three counter boxes have no visible label, only grey hint text that disappears when you type |
-| C-32 | COSMETIC | Counter panels skip heading levels and one repeats its own title, which muddles screen-reader navigation |
+| C-19 | COSMETIC | The counter says a batch expires in one day fewer than the expiry board says for the same batch |
+| C-26 | COSMETIC | Possibly covered by PR 1551: outside the counter the top bar's bell, logo link, menu-bar items and breadcrumb links are smaller than 44px, and some shell text is under 12px |
+| C-27 | COSMETIC | Phones and tablets are told to press keys they do not have: 'F2 search', 'Enter add', 'F9 take payment', 'Hold F7', 'Resume F8' |
+| C-28 | COSMETIC | On a phone the counter cuts off which branch and till you are on, and the 'Drawer' and 'Online' markers are off-screen |
+| C-29 | COSMETIC | Keyboard order on the counter's top row jumps: 'More' (far right) is reached before 'Open bills', 'Returns', 'Customer orders' and 'Sign out' to its left |
+| C-30 | COSMETIC | Three counter boxes have no visible label, only grey hint text that disappears when you type |
+| C-31 | COSMETIC | Counter panels skip heading levels and one repeats its own title, which muddles screen-reader navigation |
 
 ## What was run
 
@@ -1789,12 +1852,14 @@ Hands-on testing in the browser (Chromium through Playwright scripts, synthetic 
 ## Needs the owner's decision
 
 1. **Prescription sales with a separate pharmacist and cashier** (F-001). The ready-made roles keep dispensing and taking payment apart on purpose, and the result is that only an "Owner / Operator" or "Pharmacist and cashier" can finish a prescription sale. Should a cashier be able to take payment once a pharmacist has signed?
-2. **Opening stock** (F-039, F-037, F-036). Should the medicine import post the opening stock it already collects? Should an opening import be allowed after the first sale? Should expired stock be recorded (held, not sellable) so it can be returned or destroyed on the books?
-3. **Goods-in expiry** (F-035). Should the default be the full printed date, with "month only" as the exception?
-4. **Recalls** (F-034). Should closing a recall ever return stock to sale by itself, and should recalled stock be shown as held from the moment the recall is issued?
-5. **Authenticator codes as the default for approvals** (F-022, F-023). Approvers are shut out of all work until they set one up, there is no path for staff without a smartphone, and the switch is a single tap. Is this the right default for a small shop?
-6. **Who should see what** (F-090, F-094, F-095). Should a Manager read Reports (the menu and the role description say yes, the server says no)? Should the Auditor have the audit log? Should every member with a branch be able to read the whole Inventory screen?
-7. **Cost of a tablet** (F-063). Keep more decimal places for unit cost, or post the invoice total, so the books match the supplier's invoice?
+2. **Opening stock** (F-043, F-041, F-040). Should the medicine import post the opening stock it already collects? Should an opening import be allowed after the first sale? Should expired stock be recorded (held, not sellable) so it can be returned or destroyed on the books?
+3. **Goods-in expiry** (F-039). Should the default be the full printed date, with "month only" as the exception?
+4. **Recalls** (F-038). Should closing a recall ever return stock to sale by itself, and should recalled stock be shown as held from the moment the recall is issued?
+5. **Authenticator codes as the default for approvals** (F-026, F-027). Approvers are shut out of all work until they set one up, there is no path for staff without a smartphone, and the switch is a single tap. Is this the right default for a small shop?
+6. **Who should see what** (F-094, F-098, F-099). Should a Manager read Reports (the menu and the role description say yes, the server says no)? Should the Auditor have the audit log? Should every member with a branch be able to read the whole Inventory screen?
+7. **Cost of a tablet** (F-067). Keep more decimal places for unit cost, or post the invoice total, so the books match the supplier's invoice?
 8. **Yearly statements**. No statement can cover more than 92 days. Is a yearly profit and loss needed?
-9. **From the code audit, not yet tried in the app** (see [REPORT-code-audit.md](REPORT-code-audit.md)): a licence's last valid day ends at 05:00 in the morning; every khata sale is "overdue" the day it is made; bills and change come out in paisa that cannot be paid in cash; a refund of a JazzCash, EasyPaisa or bank payment has no cash option. Each needs a rule from the owner before it is fixed.
-10. **The two offline counter tests** should be re-run on the pinned browser to settle whether offline selling is broken or only this container's browser differs.
+9. **From the code audit, not yet tried in the app** (see [REPORT-code-audit.md](REPORT-code-audit.md)): a licence's last valid day ends at 05:00 in the morning; bills and change come out in paisa that cannot be paid in cash; a refund of a JazzCash, EasyPaisa or bank payment has no cash option. Each needs a rule from the owner before it is fixed.
+10. **Khata credit period** (F-017). A credit sale shows as OVERDUE the minute it is made, because its due date is the day of the sale. How many days of credit should a khata customer get before they count as overdue?
+11. **Drawer floats and returns** (F-010, F-011). Cashiers are sent to "a manager" for an opening float and for returns, but only the Owner can do either. Should a Manager be able to?
+12. **The two offline counter tests** should be re-run on the pinned browser to settle whether offline selling is broken or only this container's browser differs.

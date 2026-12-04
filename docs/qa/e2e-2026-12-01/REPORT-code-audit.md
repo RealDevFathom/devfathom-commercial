@@ -206,20 +206,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Likely file and line: src/lib/pharmacy/supplier-returns.ts:107-111 (closed when now >= deadline instant); src/lib/pharmacy/purchasing-console.ts:112-114, 713-717 and 834-835 (days left and CLOSED state from the same instant); src/app/(app)/pharmacy/purchasing/returns/page.tsx:307-311, 623-625 and 771-777; src/app/(app)/pharmacy/purchasing/_lib/console.ts:434-440 (the picked date is stored as UTC midnight = 5 am Karachi)
 - Also: 1 date field, used by every line of every supplier return. (Expiry claims made from the expiry board use the batch expiry instead and are not affected.)
 
-### C-16. Every khata (credit) sale is marked 'Overdue' the same day it is made, because the due date is set to the sale's own date
-- Severity: CONFUSES
-- Role, screen: Cashier gives the credit at /pharmacy/counter; owner, manager and finance read it at /pharmacy/khata ('Overdue accounts' count and the 'Overdue since ...' pill). WhatsApp khata reminders use the same rule.
-- Steps to reproduce: 1. At /pharmacy/counter sell on khata to a family account at 10:00 Karachi time on 1 Dec and do not collect payment.
-  2. Open /pharmacy/khata for that branch straight away.
-  3. Repeat with a khata sale made at 00:30 Karachi time and look at /pharmacy/khata at 04:00 and again at 05:01.
-  Not replayed on screen: the only two khata charges in the test workspace were paid within seconds and I may not create data. The stored rows show it: charges made at 04:45 Karachi on 1 Dec carry due time 2026-12-01 00:00 on the server clock, which is 05:00 Karachi the same morning (read-only query on pharmacy_khata_events).
-- What happened: The due date saved on a khata charge is the business date of the sale itself, stored as midnight on the server's clock (5 am Karachi). The khata screen calls a charge overdue as soon as that moment has passed. So a credit sale at 10:00 shows the family as 'Overdue since 2026-12-01' and adds one to 'Overdue accounts' the moment it is made; a sale at 00:30 shows 'Owing' until 05:00 and then flips to 'Overdue' with nothing having happened. The neutral 'Owing' status can therefore only ever be seen between midnight and 5 am. The reminder job treats the same accounts as overdue from that moment.
-- What should have happened: A customer who was given credit this morning should read as 'Owing', not 'Overdue'. Overdue should start only after an agreed credit period has passed (the product has no such period for khata; supplier bills at /pharmacy/accounts/ap-aging, by contrast, only become overdue the day after their due date), and the change should happen at shop midnight, not at 5 am.
-- Likely file and line: src/server/routers/pharmacy-sales.ts:2801 (dueAt: input.businessDate); src/lib/pharmacy/family-khata.ts:739-743 (overdue once dueAt <= now) and 86-88, 105 (each such charge also counts as overdue in the credit-health score); src/app/(app)/pharmacy/khata/page.tsx:174 and 270-284; src/lib/pharmacy/whatsapp/khata-reminders.ts:718-722
-- Also: Every khata charge (one code path creates them). Shown in 2 places on /pharmacy/khata (count and status pill) and used by the khata reminder job.
-- Lead check: the lead read src/server/routers/pharmacy-sales.ts:2801 (due date set to the sale's own business date) and src/lib/pharmacy/family-khata.ts:740 (overdue once that moment has passed).
-
-### C-17. The end date of a report is counted on some screens and left out on others, so the same two dates give different totals
+### C-16. The end date of a report is counted on some screens and left out on others, so the same two dates give different totals
 - Severity: CONFUSES
 - Role, screen: Owner, finance, auditor. Reports at /pharmacy/reports versus Accounts at /pharmacy/accounts/profit-loss (and the other accounts screens listed). All sizes and themes.
 - Steps to reproduce: 1. Take a sale completed at 23:30 Karachi time on 30 Nov 2026.
@@ -231,7 +218,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Likely file and line: End date counted: src/lib/pharmacy/reports.ts:280-296; src/lib/pharmacy/accounts/ap-aging.ts:68-74. End date left out: src/app/(app)/pharmacy/accounts/profit-loss/page.tsx:57-60 and 119; src/app/(app)/pharmacy/accounts/trial-balance-control/page.tsx:113 and 318-328; src/app/(app)/pharmacy/accounts/cash-flow/page.tsx:77-79; src/app/(app)/pharmacy/accounts/balance-sheet/balance-sheet-report.tsx:50 and 83; src/app/(app)/pharmacy/accounts/liquidity-kpi/page.tsx:107 and 298-302; src/lib/pharmacy/plain-language.ts:258 ('To, exclusive')
 - Also: End date counted on 5 screens: /pharmacy/reports, /pharmacy/reports/branch-comparison, /pharmacy/reports/supplier-credit-follow-up, /pharmacy/reports/repeat-purchasing, /pharmacy/accounts/ap-aging. End date not counted on 10 screens (13 forms): /pharmacy/accounts/profit-loss, trial-balance-control, cash-flow, balance-sheet, liquidity-kpi, fiscal-exceptions, journal-evidence-export, account-activity-bridge, journal-entry-lookup, and 4 forms on /pharmacy/finance (statement, ledger period, margin comparison, period close). The word 'exclusive' is the only explanation on at least 6 of them (profit-loss, trial-balance-control, cash-flow, account-activity-bridge, balance-sheet, liquidity-kpi, plus 'Period ends (exclusive)' on /pharmacy/finance).
 
-### C-18. Once a branch sets 'day ends at' later than midnight, Finance and Accounts give different totals for the same dates, and Finance still says 'midnight'
+### C-17. Once a branch sets 'day ends at' later than midnight, Finance and Accounts give different totals for the same dates, and Finance still says 'midnight'
 - Severity: CONFUSES
 - Role, screen: Owner. The hour is set in the 'day ends at' panel on /pharmacy/finance. Totals compared between /pharmacy/finance (statement, ledger reports, margin comparison), /pharmacy/reports and day close on one side and /pharmacy/accounts/profit-loss (and the other accounts screens) on the other.
 - Steps to reproduce: 1. On /pharmacy/finance set the branch's 'day ends at' to 5:00 AM (it applies from the day after tomorrow).
@@ -244,7 +231,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Likely file and line: src/app/(app)/pharmacy/finance/financial-statements.tsx:41-43 and src/app/(app)/pharmacy/finance/ledger-reports.tsx:80-82 (business-day windows) with fixed 'midnight' wording at src/app/(app)/pharmacy/finance/ledger-reports.tsx:532-534, 549, 555, 561 and src/lib/pharmacy/plain-language.ts:495-496, 549-550; clock-day windows at src/app/(app)/pharmacy/accounts/profit-loss/page.tsx:57-60, src/app/(app)/pharmacy/accounts/cash-flow/page.tsx:78-79, src/app/(app)/pharmacy/accounts/balance-sheet/balance-sheet-report.tsx:50
 - Also: Business-day screens: day close, /pharmacy/reports, /pharmacy/finance (3 blocks). Clock-day screens: 7 under /pharmacy/accounts (profit-loss, cash-flow, trial-balance-control, balance-sheet, liquidity-kpi, journal-evidence-export, account-activity-bridge). 7 Finance labels say 'midnight' regardless of the hour set. Only matters for a branch that has changed the hour; both test branches are still on midnight.
 
-### C-19. Work done between midnight and 5 am shows yesterday's date on several stock and purchasing screens
+### C-18. Work done between midnight and 5 am shows yesterday's date on several stock and purchasing screens
 - Severity: CONFUSES
 - Role, screen: Inventory, procurement, manager, owner on a late or 24-hour shift. /pharmacy/inventory, /pharmacy/inventory/transfers, /pharmacy/purchasing/orders, /pharmacy/purchasing/returns, /pharmacy/accounts/provider-refunds, /pharmacy/regulatory/fbr-tier-1, and the names of two downloaded files.
 - Steps to reproduce: 1. At 00:30 Karachi time on 2 Dec (19:30 on 1 Dec on the server's clock) record a stock count on /pharmacy/inventory, dispatch a transfer on /pharmacy/inventory/transfers, or create a supplier return on /pharmacy/purchasing/returns.
@@ -256,7 +243,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Likely file and line: src/app/(app)/pharmacy/inventory/page.tsx:71-72 used at 979, 1069, 1642, 1655-1656; src/components/pharmacy/inventory/transfers/transfer-card.tsx:28-29 used at 69-73; src/app/(app)/pharmacy/purchasing/_lib/console.ts:475-480 used on moments at src/app/(app)/pharmacy/purchasing/orders/page.tsx:856 and src/app/(app)/pharmacy/purchasing/returns/page.tsx:1068-1070; src/app/(app)/pharmacy/accounts/provider-refunds/refund-workspace.tsx:40 and 444; src/components/pharmacy/fbr-tier1-summary.tsx:13 and 54-55; src/components/pharmacy/inventory/expiry-board.tsx:248; src/app/api/pharmacy/data-export/route.ts:326; src/server/routers/pharmacy-inventory.ts:2976 and 3148; src/app/(app)/pharmacy/purchasing/reorder/page.tsx:76
 - Also: About 13 places on 6 screens plus 2 download file names and 3 document-number stamps. Not affected (already on the shop's clock): receipts, day close, reports, khata, audit log, purchasing date-and-time stamps.
 
-### C-20. The counter says a batch expires in one day fewer than the expiry board says for the same batch
+### C-19. The counter says a batch expires in one day fewer than the expiry board says for the same batch
 - Severity: COSMETIC
 - Role, screen: Cashier and pharmacist at /pharmacy/counter (the 'Near expiry - N d' pill and the notice 'dispenses from a batch expiring in N day(s)'); inventory and manager at /pharmacy/inventory/expiry ('N days left').
 - Steps to reproduce: 1. Have stock of a batch whose printed expiry is 10 Dec 2026.
@@ -268,7 +255,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Likely file and line: src/lib/pharmacy/counter-alerts.ts:276-284 and src/components/pharmacy/counter/counter-cart.tsx:227-232 (round down); src/server/routers/pharmacy-inventory.ts:2633 and 2660 (round up)
 - Also: 2 counter places (pill and notice) against 1 expiry board column and its 30/60/90-day bands.
 
-### C-21. Counter shortcut keys go dead when the cursor is in any other box or a panel is open, and F5 (the counter's own 'Unit' key) then reloads the page
+### C-20. Counter shortcut keys go dead when the cursor is in any other box or a panel is open, and F5 (the counter's own 'Unit' key) then reloads the page
 - Severity: CONFUSES
 - Role, screen: Cashier, pharmacist-cashier, owner-operator (anyone selling with a keyboard). /pharmacy/counter, laptop/desktop, any theme.
 - Steps to reproduce: 1. Sign in as cashier and open /pharmacy/counter on a computer whose drawer is not open yet. The cursor sits in 'Opening cash'.
@@ -283,7 +270,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Studio contract: section 9 (every actionable control is keyboard operable); 12 (Keyboard row of the QA gate)
 - Also: All text boxes and pickers on the counter except two (search, 'Next line' quantity): opening cash, branch picker, bill-line quantity, discount, voucher, loyalty card, points, customer phone, payment boxes; plus all 6 counter panels while open. counter-keymap.ts is not changed by the open counter PRs (2392, 2424); counter-cart.tsx is, and I cannot tell whether they mark the bill-line box.
 
-### C-22. A wrong loyalty card code shows no message on a phone: the error is drawn on the page behind the open panel
+### C-21. A wrong loyalty card code shows no message on a phone: the error is drawn on the page behind the open panel
 - Severity: CONFUSES
 - Role, screen: Cashier, /pharmacy/counter, 375x812 (nothing visible) and 1440x900 (dimmed, far from the panel), light theme. Reproduced on two fresh page loads.
 - Steps to reproduce: 1. Sign in as cashier, open /pharmacy/counter at phone width (375x812).
@@ -297,7 +284,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Studio contract: section 9 (errors use aria-invalid and descriptive text); 7 (every input requires a useful error message)
 - Also: 3 actions in this one panel: 'Link card', 'Link selected patient', 'Redeem' (success and failure messages alike). Only the wrong-code case was run live; the other two need an open bill. counter-console.tsx is changed by PRs 2392/2424; I cannot tell whether they move these messages.
 
-### C-23. At 200% zoom on a 1366x768 till screen, or on a phone held sideways, the 'Opening cash' box and 'Open drawer' button are hidden under the payment bar
+### C-22. At 200% zoom on a 1366x768 till screen, or on a phone held sideways, the 'Opening cash' box and 'Open drawer' button are hidden under the payment bar
 - Severity: CONFUSES
 - Role, screen: Cashier starting a shift. /pharmacy/counter with the drawer not yet open. Window 683x384 (what a 1366x768 screen gives at 200% browser zoom) and 812x375 (phone in landscape). Light theme. Measured on both sizes.
 - Steps to reproduce: 1. Sign in as cashier on a counter computer whose drawer is not open.
@@ -310,7 +297,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Studio contract: section 9 (support zoom and text reflow without clipping); 12 (layout and keyboard rows)
 - Also: Counter only. Both files are changed by the open counter PRs (2392, 2424); I cannot tell whether the pinning is changed.
 
-### C-24. Open bills list: every bill has the same 'Resume' and 'Void' buttons, the rows do not say what is on the bill, and the void confirmation does not say which bill
+### C-23. Open bills list: every bill has the same 'Resume' and 'Void' buttons, the rows do not say what is on the bill, and the void confirmation does not say which bill
 - Severity: CONFUSES
 - Role, screen: Cashier and anyone clearing unpaid bills. /pharmacy/counter, 'Open bills' (in the top row from 1280px, under 'More' below that). Seen at 1024x768 with 9 open bills in the Gulberg branch.
 - Steps to reproduce: 1. Sign in as cashier, open /pharmacy/counter.
@@ -323,7 +310,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Studio contract: section 9 (controls need an accessible name that identifies them); 7 (registry: keep row actions predictable)
 - Also: 19 buttons in the one dialog seen (9 Resume, 9 Void, Close). Neither file is changed by the open counter PRs.
 
-### C-25. Medicine search results are silent for a screen-reader user: arrowing through results announces nothing, and Enter adds a medicine they have not heard named
+### C-24. Medicine search results are silent for a screen-reader user: arrowing through results announces nothing, and Enter adds a medicine they have not heard named
 - Severity: CONFUSES
 - Role, screen: A cashier using a screen reader (or screen magnifier with speech). /pharmacy/counter search box. Read from the code only: the test till was closed and testers were told not to open a drawer, so the search box could not be reached live.
 - Steps to reproduce: 1. With a drawer open, type two or more letters of a medicine in 'Scan or search' with a screen reader running.
@@ -336,7 +323,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Studio contract: section 9 (every control keyboard operable; state not conveyed by colour or position alone)
 - Also: Counter search only. Both files are changed by the open counter PRs (2392, 2424); I cannot tell whether they change this.
 
-### C-26. Two menus do not close with Escape or when you tab away: the counter's 'More' menu and the Notifications panel stay open over the page
+### C-25. Two menus do not close with Escape or when you tab away: the counter's 'More' menu and the Notifications panel stay open over the page
 - Severity: CONFUSES
 - Role, screen: Any keyboard user. 'More' on /pharmacy/counter (cashier; 768, 1024 and 1440 wide). Notifications bell in the top bar on every screen (cashier on the counter at 1440; owner on /dashboard at 375).
 - Steps to reproduce: 1. Cashier, /pharmacy/counter at 1024x768. Tab to 'More' and press Enter.
@@ -349,7 +336,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Studio contract: section 6 (Navigation: menus close on Escape, outside press and navigation); 9 (close with Escape)
 - Also: 2 menus. topbar.tsx is shared shell code not changed by the counter PRs; counter-console.tsx is changed by them and I cannot tell whether the More menu is.
 
-### C-27. Possibly covered by PR 1551: outside the counter the top bar's bell, logo link, menu-bar items and breadcrumb links are smaller than 44px, and some shell text is under 12px
+### C-26. Possibly covered by PR 1551: outside the counter the top bar's bell, logo link, menu-bar items and breadcrumb links are smaller than 44px, and some shell text is under 12px
 - Severity: COSMETIC
 - Role, screen: All pharmacy staff on a phone or touch screen. /dashboard (cashier, 375 and 1440) and /pharmacy/counter/close (cashier and owner, 375 and 1440). The counter itself measured clean at 375, 768, 1024 and 1440 (no target under 44px).
 - Steps to reproduce: 1. Sign in as cashier and open /dashboard on a phone (375x812).
@@ -362,7 +349,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Studio contract: section 6 (controls at least 44px in touch-heavy contexts); 4 (metadata is 10-12px)
 - Also: Bell: every non-counter screen. Menu bar: 5 items for a cashier, 10 for the owner. Shell files are not changed by the counter PRs. PR 1551's title promises 44px targets and 12px minimum text; I read only its title and cannot tell whether it reaches the shell.
 
-### C-28. Phones and tablets are told to press keys they do not have: 'F2 search', 'Enter add', 'F9 take payment', 'Hold F7', 'Resume F8'
+### C-27. Phones and tablets are told to press keys they do not have: 'F2 search', 'Enter add', 'F9 take payment', 'Hold F7', 'Resume F8'
 - Severity: COSMETIC
 - Role, screen: Cashier on a phone or tablet. /pharmacy/counter at 375x812 (seen) and 768x1024.
 - Steps to reproduce: 1. Sign in as cashier and open /pharmacy/counter on a phone.
@@ -373,7 +360,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Studio contract: section 10 (no desktop-only implementation)
 - Also: 8 places on the counter. File is changed by the open counter PRs; I cannot tell whether they change the hints.
 
-### C-29. On a phone the counter cuts off which branch and till you are on, and the 'Drawer' and 'Online' markers are off-screen
+### C-28. On a phone the counter cuts off which branch and till you are on, and the 'Drawer' and 'Online' markers are off-screen
 - Severity: COSMETIC
 - Role, screen: Cashier, /pharmacy/counter at 375x812, light theme.
 - Steps to reproduce: 1. Sign in as cashier and open /pharmacy/counter on a phone.
@@ -384,7 +371,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Studio contract: section 5 (mobile: do not shrink labels into unreadable controls); 9 (reflow without clipping)
 - Also: 3 places in the counter's two top rows. Both files are changed by the open counter PRs; I cannot tell whether this is.
 
-### C-30. Keyboard order on the counter's top row jumps: 'More' (far right) is reached before 'Open bills', 'Returns', 'Customer orders' and 'Sign out' to its left
+### C-29. Keyboard order on the counter's top row jumps: 'More' (far right) is reached before 'Open bills', 'Returns', 'Customer orders' and 'Sign out' to its left
 - Severity: COSMETIC
 - Role, screen: Keyboard user, /pharmacy/counter at 1280px and wider (seen at 1440x900).
 - Steps to reproduce: 1. Cashier, /pharmacy/counter at 1440x900.
@@ -395,7 +382,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Studio contract: section 12 (Keyboard: logical tab order)
 - Also: 1. File is changed by the open counter PRs; I cannot tell whether this is.
 
-### C-31. Three counter boxes have no visible label, only grey hint text that disappears when you type
+### C-30. Three counter boxes have no visible label, only grey hint text that disappears when you type
 - Severity: COSMETIC
 - Role, screen: Cashier, /pharmacy/counter: the main search box, 'Points' in the loyalty panel, 'Customer phone' on the lost-sale strip. Read from the code; the labels exist for screen readers only.
 - Steps to reproduce: 1. With a drawer open, look at the search box: it shows only 'Brand, generic or barcode'.
@@ -408,7 +395,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Studio contract: section 9 (forms require visible labels); 7 (every input requires a visible label)
 - Also: 3 boxes. Both files are changed by the open counter PRs; I cannot tell whether these are.
 
-### C-32. Counter panels skip heading levels and one repeats its own title, which muddles screen-reader navigation
+### C-31. Counter panels skip heading levels and one repeats its own title, which muddles screen-reader navigation
 - Severity: COSMETIC
 - Role, screen: Screen-reader user, /pharmacy/counter: 'Patient, prescription and checks' panel and 'Customer loyalty and khata' panel. Seen in the running app's heading list.
 - Steps to reproduce: 1. Cashier, /pharmacy/counter. Press Shift+F2 (or the Patient button) and list the headings with a screen reader.
@@ -419,7 +406,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Studio contract: section 9 (semantic headings in order)
 - Also: 2 panels. counter-rx-panel.tsx is not changed by the open counter PRs; counter-console.tsx is.
 
-### C-33. A full box (or a strip) cannot be sold when the older batch is down to a few loose tablets and the newer batch is still sealed
+### C-32. A full box (or a strip) cannot be sold when the older batch is down to a few loose tablets and the newer batch is still sealed
 - Severity: BLOCKS A SALE OR A LEGAL DUTY
 - Role, screen: Cashier and every counter role, /pharmacy/counter, any size or theme. Server rule, not the loose-unit screen.
 - Steps to reproduce: 1. Have one medicine with two batches at the branch: an older batch that is an opened box (example: 82 loose tablets, no sealed box, box of 100) and a newer batch that is all sealed (example: 5 sealed boxes).
@@ -432,7 +419,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Also: Every medicine sold loose or by strip hits this each time a batch runs down while a newer batch is on the shelf.
 - Lead check: the lead read src/lib/pharmacy/stock-ledger.ts:852-860: the refusal is there as described. Not tried at the counter.
 
-### C-34. Refund of a JazzCash, EasyPaisa, Raast or bank-transfer payment moves no money and offers no cash option
+### C-33. Refund of a JazzCash, EasyPaisa, Raast or bank-transfer payment moves no money and offers no cash option
 - Severity: WRONG MONEY OR STOCK
 - Role, screen: Manager or owner (refund needs their PIN), /pharmacy/counter returns and refund panel, any size.
 - Steps to reproduce: 1. Take a bill paid partly or fully by JazzCash (existing example: receipt 409, Rs 10.00 = cash Rs 4.00 + JazzCash Rs 6.00).
@@ -444,7 +431,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Also: 4 payment types: JAZZCASH, EASYPAISA, RAAST, BANK_TRANSFER. Both refund forms in the return panel (return-and-refund, and refund only).
 - Lead check: the lead read src/lib/pharmacy/settlement.ts:1112-1117: the cash option exists only for card and wallet payments.
 
-### C-35. Bills and change come out in paisa that cannot be paid in cash; nothing rounds to the rupee
+### C-34. Bills and change come out in paisa that cannot be paid in cash; nothing rounds to the rupee
 - Severity: WRONG MONEY OR STOCK
 - Role, screen: Cashier, /pharmacy/counter payment panel, any size. Shared pricing and payment code on develop (not the new loose-unit screen).
 - Steps to reproduce: 1. Cashier, /pharmacy/counter: add one loose tablet of Fathomol E2E (Rs 2.50) and take cash Rs 500.
@@ -454,7 +441,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Likely file and line: src/lib/pharmacy/medicine.ts:195-205 (loose price floored to a 1-paisa step by default); src/lib/pharmacy/settlement.ts:736-741 and 816-820 (tenders must equal the paisa total, change = received minus amount, no rounding); src/components/pharmacy/counter/counter-tender-panel.tsx:324-326
 - Also: Existing data: receipts 408, 410, 411, 412, 615. Affects every loose-unit line, every percentage discount and every strip whose price is not a whole rupee.
 
-### C-36. Refunding a khata sale the customer has already paid off leaves three different balances and lets the till take more than is owed
+### C-35. Refunding a khata sale the customer has already paid off leaves three different balances and lets the till take more than is owed
 - Severity: WRONG MONEY OR STOCK
 - Role, screen: Manager or owner for the refund, cashier for the repayment; /pharmacy/counter (return panel, khata payment) and /pharmacy/khata.
 - Steps to reproduce: 1. Sell Rs 500.00 on khata to a customer with a family account.
@@ -467,7 +454,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Likely file and line: src/server/routers/pharmacy-sales.ts:815-833 (refund written as a payment against the already-paid sale, no check); src/lib/pharmacy/family-khata.ts:192-207 (repayment limit = unpaid part of each sale, over-paid sales ignored) vs 336-357 (ledger balance); src/lib/pharmacy/khata-repayment.ts:231-236, 274; src/lib/pharmacy/reports.ts:326 (overdue uses the per-sale view)
 - Also: 3 different balance rules: counter/khata list balance, repayment limit, overdue receivables report.
 
-### C-37. A stock count can never be cancelled, and two counts of the same batch each take their shortage off the stock
+### C-36. A stock count can never be cancelled, and two counts of the same batch each take their shortage off the stock
 - Severity: WRONG MONEY OR STOCK
 - Role, screen: Inventory, manager, owner; /pharmacy/inventory (Stock counts and Daily cycle count).
 - Steps to reproduce: 1. Inventory user records a count for a batch: book 21, counted 19. Because the difference is above the threshold it waits for a second person (this exact count exists now in the test workspace, waiting, unit cost Rs 193.88).
@@ -478,7 +465,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Likely file and line: src/lib/pharmacy/inventory-operations.ts:382-456 (no check for an existing waiting count; difference saved at entry), 521-560 (approval posts the saved difference); prisma/schema.prisma:1048-1052 (no cancelled state); src/app/(app)/pharmacy/inventory/page.tsx:1077-1113 (approve only)
 - Also: Existing data: 1 count waiting for a second person (21 -> 19) and 1 open count with no difference, neither can be removed.
 
-### C-38. A discount of exactly the owner's maximum is dropped or refused on some bills because of half-paisa rounding
+### C-37. A discount of exactly the owner's maximum is dropped or refused on some bills because of half-paisa rounding
 - Severity: CONFUSES
 - Role, screen: Cashier with manager PIN, /pharmacy/counter (automatic promotions and the whole-bill discount). Only when the owner has set a maximum discount (this test workspace has none set).
 - Steps to reproduce: A. Owner sets maximum discount 5% and runs a 5% promotion. Cashier adds 1 strip priced Rs 12.50, then 2 strips, then 3.
@@ -488,7 +475,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Likely file and line: src/lib/pharmacy/promotions.ts:176 (promotion rounds half up) vs src/lib/pharmacy/smart-discount.ts:54-59 (limit rounds down); src/lib/pharmacy/sales.ts:955-978 (skip and notice); src/lib/pharmacy/bill-discount.ts:220 (whole-bill amount rounded once) vs 255-266 and 289 (limit rounded per line, then refused); src/components/pharmacy/counter/counter-bill-discount.tsx:111-115
 - Also: 2 discount paths: automatic promotions, whole-bill discount. Any price ending in .50 paisa-sensitive amounts (strips at Rs 12.50, units at Rs 2.50).
 
-### C-39. The day-close figures and the Z-report cannot be tied together
+### C-38. The day-close figures and the Z-report cannot be tied together
 - Severity: CONFUSES
 - Role, screen: Manager, owner; /pharmacy/counter/close and the printed Z-report.
 - Steps to reproduce: 1. Open /pharmacy/counter/close for Gulberg, business date 1 Dec 2026 (first close, cut at 04:49 Karachi time).
@@ -498,7 +485,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Likely file and line: src/lib/pharmacy/settlement.ts:210-223 and 1248 ("gross" = line price minus discount); src/lib/pharmacy/settlement.ts:1702-1736 and src/lib/pharmacy/day-close.ts:49-64 (sales: finished bills only; payments: every payment of the day); src/lib/pharmacy/counter-receipt-presentation.ts:268-296; src/components/pharmacy/counter/day-close-console.tsx:453-486
 - Also: Close screen and printed Z-report (English and Urdu label sets).
 
-### C-40. Selling a sealed box takes loose tablets off the books, so the sealed/loose split on screen drifts from the shelf
+### C-39. Selling a sealed box takes loose tablets off the books, so the sealed/loose split on screen drifts from the shelf
 - Severity: CONFUSES
 - Role, screen: Cashier sells at /pharmacy/counter; inventory staff see the result at /pharmacy/inventory and on count sheets.
 - Steps to reproduce: 1. Have a batch with sealed boxes and at least one box worth of loose units (after a pack was broken).
@@ -509,7 +496,7 @@ This file belongs to [REPORT.md](REPORT.md).
 - Likely file and line: src/lib/pharmacy/stock-ledger.ts:856-863 ("maximize loose depletion"), 883-884
 - Also: 3 of the 4 completed pack sales in the workspace (receipts 401, 403, 412).
 
-### C-41. Dispatching a branch transfer fails with an unexplained error when the quantity does not match the sealed/loose split of the batch
+### C-40. Dispatching a branch transfer fails with an unexplained error when the quantity does not match the sealed/loose split of the batch
 - Severity: CONFUSES
 - Role, screen: Inventory, manager, owner; /pharmacy/inventory/transfers (Dispatch, after a second person has approved). Both branches need a licence profile, which Johar Town does not have in this workspace, so this could not be clicked through here.
 - Steps to reproduce: 1. Batch on the shelf: 3 sealed boxes of 60 + 41 loose (Fathomcof E2E as read during this pass), 221 units in all.
