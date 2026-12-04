@@ -1,4 +1,9 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import {
+  CounterTransportError,
+  establishToken,
+  issueApprovalDeviceProof,
+  verifyToken,
+} from '@/lib/pharmacy/counter-terminal-session';
 import { isAccountingPeriodClosedError } from '@/server/trpc-period-errors';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -7,7 +12,7 @@ import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
-import { clientIp, rateLimit } from '@/lib/rate-limit';
+import { clientIp, rateLimit, refundRateLimit, reserveRateLimit } from '@/lib/rate-limit';
 import { hashDeviceSecret } from '@/lib/retail-terminal/device-secret';
 import {
   enrollPharmacyCounter,
@@ -627,14 +632,6 @@ export async function receiptNumberGaps(
     });
 }
 
-class CounterTransportError extends Error {
-  constructor(
-    readonly code: string,
-    readonly status = 400
-  ) {
-    super(code);
-  }
-}
 const safety = z
   .object({
     issuedAt: z.iso.datetime(),
@@ -1152,69 +1149,13 @@ export async function replayCounterCommand(
   };
 }
 
-const sessionSchema = z
-  .object({
-    actorId: id,
-    organizationId: id,
-    branchId: id,
-    deviceId: id,
-    credentialHash: z.string(),
-    expiresAt: z.number(),
-    nonce: z.string(),
-  })
-  .strict();
-function sessionMac(payload: string) {
-  const key = process.env.PLATFORM_ENCRYPTION_KEY;
-  if (!key) throw new CounterTransportError('session_unavailable', 503);
-  return createHmac('sha256', key)
-    .update('pharmacy-counter-session:v1\n')
-    .update(payload)
-    .digest('hex');
-}
-function establishToken(ctx: PharmacyCounterContext) {
-  const payload = Buffer.from(
-    JSON.stringify({
-      ...ctx.scope,
-      actorId: ctx.scope.actorId,
-      deviceId: ctx.deviceId,
-      credentialHash: hashDeviceSecret(ctx.deviceSecret),
-      expiresAt: Date.now() + 8 * 60 * 60 * 1000,
-      nonce: randomUUID(),
-    })
-  ).toString('base64url');
-  return payload + '.' + sessionMac(payload);
-}
-function verifyToken(
-  token: string,
-  ctx: Pick<PharmacyCounterContext, 'scope' | 'deviceId'> & { credentialHash: string }
-) {
-  const [payload, signature, ...extra] = token.split('.');
-  if (
-    !payload ||
-    !signature ||
-    extra.length ||
-    !/^[a-f0-9]{64}$/.test(signature) ||
-    !timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(sessionMac(payload), 'hex'))
-  )
-    throw new CounterTransportError('invalid_terminal_session', 401);
-  const parsed = sessionSchema.safeParse(JSON.parse(Buffer.from(payload, 'base64url').toString()));
-  if (
-    !parsed.success ||
-    parsed.data.expiresAt <= Date.now() ||
-    parsed.data.actorId !== ctx.scope.actorId ||
-    parsed.data.organizationId !== ctx.scope.organizationId ||
-    parsed.data.branchId !== ctx.scope.branchId ||
-    parsed.data.deviceId !== ctx.deviceId ||
-    parsed.data.credentialHash !== ctx.credentialHash
-  )
-    throw new CounterTransportError('invalid_terminal_session', 401);
-}
 export type CounterOperation =
-  'establish' | 'snapshot' | 'replay' | 'lease' | 'quota' | 'reject' | 'renew';
+  'establish' | 'approval-proof' | 'snapshot' | 'replay' | 'lease' | 'quota' | 'reject' | 'renew';
 
 /** DEV-957 phase 2: what an expired device secret may no longer be used for. */
 const EXTENDS_OFFLINE_SELLING: ReadonlySet<CounterOperation> = new Set([
   'snapshot',
+  'approval-proof',
   'lease',
   'quota',
 ]);
@@ -1277,6 +1218,14 @@ export function counterAuditEntry(
   outcome: unknown
 ): CounterAuditEntry | null {
   switch (operation) {
+    case 'approval-proof':
+      return {
+        action: 'issueCounterApprovalProof',
+        operation: 'EXECUTE',
+        targetType: 'PharmacyRegisteredDevice',
+        targetId: text(field(outcome, 'deviceId')),
+        metadata: {},
+      };
     case 'establish':
       return {
         action: 'openCounterSession',
@@ -1427,6 +1376,9 @@ async function reportChainBreak(operation: CounterOperation, error: CounterChain
   }
 }
 
+const PROOFS_PER_MINUTE = 30;
+const PROOF_WINDOW_MS = 60_000;
+
 export function pharmacyCounterRoute(operation: CounterOperation) {
   return async (request: Request): Promise<Response> => {
     try {
@@ -1538,10 +1490,31 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
             },
           };
         }
-        verifyToken(request.headers.get('x-terminal-session') ?? '', {
+        const sessionToken = request.headers.get('x-terminal-session') ?? '';
+        const sessionNonce = verifyToken(sessionToken, {
           ...ctx,
           credentialHash: hashDeviceSecret(ctx.deviceSecret),
         });
+        if (operation === 'approval-proof') {
+          z.object({}).strict().parse(body);
+          const sessionKey = `pharmacy-approval-proof:${sessionNonce}`;
+          const sessionSlot = await reserveRateLimit(
+            sessionKey,
+            PROOFS_PER_MINUTE,
+            PROOF_WINDOW_MS
+          );
+          if (!sessionSlot.ok) throw new CounterTransportError('rate_limited', 429);
+          const deviceKey = JSON.stringify([
+            'pharmacy-approval-proof-device',
+            ctx.scope.organizationId,
+            device.id,
+          ]);
+          if (!(await reserveRateLimit(deviceKey, PROOFS_PER_MINUTE, PROOF_WINDOW_MS)).ok) {
+            await refundRateLimit(sessionKey, PROOF_WINDOW_MS, sessionSlot);
+            throw new CounterTransportError('rate_limited', 429);
+          }
+          return { deviceId: device.id, proof: issueApprovalDeviceProof(sessionToken) };
+        }
         if (operation === 'renew') {
           // DEV-957 phase 2: the counter rotates its own secret while it is still valid.
           // The new secret goes back once, for this browser's non-extractable signing key

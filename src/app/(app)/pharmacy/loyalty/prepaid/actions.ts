@@ -83,7 +83,7 @@ export async function recordPrepaid(
       message:
         error instanceof TRPCError && error.code === 'BAD_REQUEST'
           ? error.message
-          : 'Payment was not confirmed. Check owner access, the open drawer and PIN for refunds. Retry with the same reference; do not collect money again.',
+          : 'Payment was not confirmed. Check owner access, the open drawer and approval credential for refunds. Retry with the same reference; do not collect money again.',
     };
   }
 }

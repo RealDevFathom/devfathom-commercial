@@ -1,20 +1,41 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ mutate: vi.fn(), refresh: vi.fn(), pending: false }));
+const mocks = vi.hoisted(() => ({
+  mutate: vi.fn(),
+  refresh: vi.fn(),
+  pending: false,
+  required: false,
+  refusal: null as string | null,
+}));
+
+function policyMutation(options: { onError: (error: Error) => void }) {
+  return {
+    mutate: (input: unknown) => {
+      mocks.mutate(input);
+      if (mocks.refusal) options.onError(new Error(mocks.refusal));
+    },
+    isPending: mocks.pending,
+  };
+}
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: mocks.refresh }) }));
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    approvalAuthenticator: { mode: { useQuery: () => ({ data: { required: mocks.required } }) } },
+    pharmacyPharmacistCheck: {
+      setPolicy: { useMutation: policyMutation },
+    },
     pharmacyRxSoloShift: {
       setPolicy: {
-        useMutation: () => ({ mutate: mocks.mutate, isPending: mocks.pending }),
+        useMutation: policyMutation,
       },
     },
   },
 }));
 
 import { RX_SOLO_SHIFT_DISCLAIMER, type RxSoloShiftBranchView } from '@/lib/pharmacy/rx-solo-shift';
+import { PharmacistCheckSetting } from './pharmacist-check-setting';
 import { RxSoloShiftSetting } from './rx-solo-shift-setting';
 
 const branch = (patch: Partial<RxSoloShiftBranchView> = {}): RxSoloShiftBranchView => ({
@@ -49,6 +70,8 @@ beforeEach(() => {
   mocks.mutate.mockReset();
   mocks.refresh.mockReset();
   mocks.pending = false;
+  mocks.required = false;
+  mocks.refusal = null;
 });
 
 describe('RxSoloShiftSetting (DEV-960)', () => {
@@ -139,4 +162,81 @@ describe('RxSoloShiftSetting (DEV-960)', () => {
     expect(screen.queryByText(/No declared solo sign-offs yet/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Never changed/)).not.toBeInTheDocument();
   });
+});
+
+it('requires an authenticator code when the solo-shift policy is confirmed in code mode', () => {
+  mocks.required = true;
+  renderSetting([branch({ enabled: true, version: 1, source: 'STORED' })]);
+  const code = screen.getByLabelText('Your authenticator code');
+  expect(code).toHaveAttribute('pattern', '[0-9]{6}');
+  expect(code).toHaveAttribute('maxlength', '6');
+  const submit = screen.getByRole('button', { name: 'Turn “One pharmacist per shift” off' });
+  fireEvent.change(code, { target: { value: '012345' } });
+  fireEvent.click(submit);
+  expect(mocks.mutate).toHaveBeenCalledWith(expect.objectContaining({ pin: '012345' }));
+});
+
+it('asks for the configured owner credential when restoring the pharmacist check', () => {
+  mocks.required = true;
+  render(
+    <PharmacistCheckSetting
+      canManage
+      policy={{
+        enabled: false,
+        version: 1,
+        source: 'STORED',
+        updatedAt: null,
+        updatedByName: null,
+      }}
+      disclaimerVersion="test"
+      history={[]}
+    />
+  );
+  const code = screen.getByLabelText('Your authenticator code');
+  expect(code).toHaveAttribute('pattern', '[0-9]{6}');
+  const submit = screen.getByRole('button', { name: 'Turn the pharmacist check back on' });
+  fireEvent.click(submit);
+  expect(screen.getByRole('alert')).toHaveTextContent(/6-digit code/);
+  expect(mocks.mutate).not.toHaveBeenCalled();
+  fireEvent.change(code, { target: { value: '012345' } });
+  fireEvent.click(submit);
+  expect(mocks.mutate).toHaveBeenCalledWith(expect.objectContaining({ pin: '012345' }));
+});
+
+it.each([
+  ['Rx solo shift', 'Set up your approval code first'],
+  ['Pharmacist check', 'Set up your authenticator app for approvals before continuing.'],
+])('uses the same setup link for the %s setting', (surface, message) => {
+  mocks.required = true;
+  mocks.refusal = message;
+  if (surface === 'Rx solo shift') {
+    renderSetting([branch({ enabled: true, version: 1, source: 'STORED' })]);
+  } else {
+    render(
+      <PharmacistCheckSetting
+        canManage
+        policy={{
+          enabled: false,
+          version: 1,
+          source: 'STORED',
+          updatedAt: null,
+          updatedByName: null,
+        }}
+        disclaimerVersion="test"
+        history={[]}
+      />
+    );
+  }
+  const submitLabel =
+    surface === 'Rx solo shift'
+      ? 'Turn “One pharmacist per shift” off'
+      : 'Turn the pharmacist check back on';
+  fireEvent.change(screen.getByLabelText('Your authenticator code'), {
+    target: { value: '012345' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: submitLabel }));
+  const alert = screen.getByRole('alert');
+  expect(
+    within(alert).getByRole('link', { name: 'Set up your approval code first' })
+  ).toHaveAttribute('href', '/approval-authenticator-setup');
 });

@@ -11,6 +11,7 @@ export type UtilitySmsContent =
   | { kind: 'ORDER_READY'; reference: string; branch: string }
   | {
       kind: 'KHATA_REMINDER';
+      /** P34: the overdue amount only (`khataReminderAmountMinor`), never the whole balance. */
       balance: string;
       /** DEV-76: the oldest overdue charge's local due date. */
       dueDate?: string | null;
@@ -68,7 +69,7 @@ export function utilitySmsBody(content: UtilitySmsContent, language: SmsLanguage
         language === 'ur'
           ? `آپ کے فارمیسی کھاتے میں ${balance} واجب الادا ہیں${dueDate ? ` (${dueDate} سے)` : ''}۔ براہ کرم سہولت سے ادائیگی کریں۔` +
             (payTo ? ` ادائیگی: ${payTo}` : '')
-          : `Your pharmacy account has an outstanding balance of ${balance}${dueDate ? `, due ${dueDate}` : ''}. Please settle it at your convenience.` +
+          : `${balance} of your pharmacy account is overdue${dueDate ? ` (due ${dueDate})` : ''}. Please settle it at your convenience.` +
             (payTo ? ` Pay via ${payTo}.` : '');
       break;
     }
