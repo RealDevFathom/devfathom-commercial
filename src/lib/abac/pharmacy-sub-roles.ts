@@ -486,7 +486,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'create-approved-imported-medicines',
-        text: 'Create the medicines from an imported file once its request is approved, and see how far it has got',
+        text: "Create the medicines from an imported file once its request is approved, and see how far it has got (when the file's reorder levels apply at a branch, only the owner or a person assigned to that branch can run it)",
         sites: {},
       },
     ],
