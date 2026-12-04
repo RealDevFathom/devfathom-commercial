@@ -72,7 +72,7 @@ A further 41 were found by reading the code and are listed apart (BLOCKS A SALE 
 10. **Day close tells the owner a third of sales were "voided".** Ordinary quantity changes on a bill
     are counted as voided sales and raise an URGENT warning about staff. (F-006)
 
-Also worth early attention: saving any loyalty setting can silently drop the earning rate to 1%
+Also worth early attention: saving any loyalty setting silently drops the earning rate to 1% (confirmed by a live save)
 (F-066); the "Read profit and loss" button does nothing (F-067); a cashier who works
 only at the second branch cannot open the Refill program (F-088); any member with a branch can
 open the full Inventory screen by typing its address (F-095); the manager is shown Reports and
@@ -92,8 +92,9 @@ then refused (F-090).
 - **Card machines, tax, cash shifts, printers, cameras, WhatsApp and SMS.** No card terminal, tax
   profile, print bridge, camera gateway or message provider is set up in this workspace, and cash
   shifts are switched off, so those screens were checked empty or at zero only.
-- **Saving settings.** Testers on the screen-by-screen lanes did not save settings, so for example the
-  loyalty rate fault rests on the screen and the code, not on a live save.
+- **Saving settings.** Testers on the screen-by-screen lanes did not save settings, so success and
+  error messages after a save were not seen on most settings, accounts and marketing screens. (The
+  loyalty fault was confirmed afterwards by a live save, then put back.)
 - **Second look.** Every finding was reproduced twice by its tester. An independent second tester then
   re-checked 82 findings from the stock, money and screen lanes: 77 were upheld (39 of them with
   corrections, which are applied here), 3 were already known, 1 was not upheld and 1 needs a save to
@@ -1053,7 +1054,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Likely file and line: src/app/(app)/pharmacy/loyalty/earn-rate-form.tsx:28 (`useState(presets[0]?.id ...)`), and src/app/(app)/pharmacy/loyalty/page.tsx:222-228 where the current values are passed in without the current rate; src/app/(app)/pharmacy/loyalty/earn-rate-actions.ts:38-41 sends the full program every time (CONFIRMED by reading the code)
 - Reproduced twice: yes (seen on three separate page loads: 1440 light, 768 dark, 375 dark)
 - Re-check by a second tester: Confirmed. Fresh load as owner, 1440 light. Card reads "CURRENT EARNING RATE 5% of spend"; the radio group below has "1% of spend" checked (value percent-1), the other four fields carry the current values (1, blank, ticked, 500). Database: pharmacy_loyalty_program_versions has one row, version 1, PERCENT_OF_SPEND, earnPoints 500 (= 5%). Code read: earn-rate-form.tsx:28 starts on presets[0]; page.tsx:222-231 passes defaults without the rate; earn-rate-actions.ts:38-52 always sends `option`; loyalty-router.ts programSettingsFor builds the rule from the option sent, with no carry-forward for the rate. So a save without touching the radio publishes version 2 at 1%. Not saved by me. To see it live: change only "Points expire after (days)", press "Save earning rate", then read the "Current earning rate" tile (would say 1% of spend) and the new "Earning rate history" table. Small caveat on severity: the button is labelled "Save earning rate" and the tile updates after the save, so an attentive owner can notice; the effect is on points earned from then on only.
-- Lead check: the lead read src/app/(app)/pharmacy/loyalty/earn-rate-form.tsx: the chosen rate always starts on the first preset, whatever rate is in force. Nobody pressed Save, so the change of rate is shown by the code, not by a live save.
+- Lead check: confirmed by a live save. As owner, with the screen showing "Current earning rate: 5% of spend", the lead changed only "Points expire after (days)" to 365 and pressed "Save earning rate". The screen then showed "Current earning rate: 1% of spend" and the database holds a new version 2 at 1%. The lead then saved 5% and no expiry again (version 3), so the workspace is back as it was. Screenshots: screenshots/lead-loyalty-before-save-only-expiry-changed-1440-light.png, screenshots/lead-loyalty-after-save-rate-dropped-1440-light.png
 
 ### F-067. Profit and loss: the "Read profit and loss" button does nothing, so the owner cannot change the dates or the branch (the same on Finance "Read statements")
 - Severity: CONFUSES
