@@ -100,6 +100,30 @@ describe('dashboard combined trade', () => {
     });
     expect(result.points.at(-1)?.cashVarianceMinor).toBe(-50000);
   });
+  it('counts distinct close dates and keeps known margin across idle and open days', async () => {
+    const selected = branches.map((branch) => ({ ...branch, today: '2026-12-03' }));
+    vi.mocked(readTradeWindows).mockImplementation(async (_db, _org, _branches, windows) =>
+      windows.map(({ date }) =>
+        date === '2026-12-01'
+          ? { ...point, date, cashVarianceMinor: -100 }
+          : {
+              ...point,
+              date,
+              salesMinor: 0,
+              marginMinor: null,
+              cashVarianceMinor: null,
+              closedBranches: 0,
+            }
+      )
+    );
+    const result = await readDashboardTrade(db, 'synthetic-org', selected, {
+      view: 'live',
+      preset: 'month',
+    });
+    expect(result.total).toMatchObject({ marginMinor: 500, cashVarianceMinor: -200 });
+    expect(result.closedDays).toBe(1);
+    expect(result.points.at(-1)).toMatchObject({ marginMinor: 0, cashVarianceMinor: null });
+  });
   it('applies explicit dates and marks historical current position unavailable', async () => {
     const result = await readDashboardTrade(db, 'synthetic-org', [branches[0]!], {
       view: 'live',
@@ -129,7 +153,7 @@ describe('dashboard combined trade', () => {
     );
     expect(mixedDates.currentPositionAvailable).toBe(false);
   });
-  it('fills omitted archive days with zero trade but unknown margin and cash', async () => {
+  it('fills omitted archive days with zero sales and margin and no cash close', async () => {
     vi.mocked(readImportedTrade).mockResolvedValue({
       version: 1,
       organizationId: 'synthetic-org',
@@ -143,7 +167,7 @@ describe('dashboard combined trade', () => {
     expect(result.points.find((point) => point.date === '2026-11-30')).toMatchObject({
       salesMinor: 0,
       refundsMinor: 0,
-      marginMinor: null,
+      marginMinor: 0,
       cashVarianceMinor: null,
     });
     expect(result.total.salesMinor).toBe(5000);

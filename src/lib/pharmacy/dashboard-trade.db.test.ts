@@ -138,6 +138,81 @@ describe.skipIf(!url)('dashboard All-time sales on PostgreSQL', () => {
     expect(result.points[0]!.date).toBe('2026-09-30');
   });
 
+  it('keeps the monthly margin and counted cash across a zero-sale Sunday and an open Monday', async () => {
+    const saturday = new Date('2026-10-10T09:00:00Z');
+    const { postJournalEntry } = await import('@/lib/finance/journal');
+    const result = await scoped.withTenantDb(other, async (db) => {
+      const saleId = await sale(db, other, otherBranch, '2026-10-10', 1000);
+      await postJournalEntry(
+        db,
+        { organizationId: other, actorId: 'fixture' },
+        {
+          sourceKind: 'PHARMACY_SALE_LINE',
+          sourceId: saleId,
+          branchId: otherBranch,
+          occurredAt: saturday,
+          description: 'Synthetic sale',
+          idempotencyKey: saleId,
+          lines: [
+            {
+              accountCode: 'CASH',
+              side: 'DEBIT',
+              amountMinor: 1000,
+              branchId: otherBranch,
+              productId: other,
+            },
+            {
+              accountCode: 'SALES_REVENUE',
+              side: 'CREDIT',
+              amountMinor: 1000,
+              branchId: otherBranch,
+              productId: other,
+            },
+          ],
+        }
+      );
+      await db.pharmacyDailyClose.create({
+        data: {
+          organizationId: other,
+          branchId: otherBranch,
+          businessDate: saturday,
+          sequence: 1,
+          grossSalesMinor: 1000,
+          refundTotalMinor: 0,
+          netSalesMinor: 1000,
+          cashExpectedMinor: 1000,
+          cashCountedMinor: 900,
+          cashVarianceMinor: -100,
+          sourceHash: saleId,
+          actorId: 'fixture',
+          isFinal: true,
+        },
+      });
+      return readDashboardTrade(
+        db,
+        other,
+        dashboardPeriods(
+          [{ id: otherBranch, name: 'Other' }],
+          'Asia/Karachi',
+          new Date('2026-10-12T09:00:00Z')
+        ),
+        { view: 'live', preset: 'month' }
+      );
+    });
+    expect(result.period).toMatchObject({ from: '2026-10-01', to: '2026-10-12' });
+    expect(result.points.find((p) => p.date === '2026-10-11')).toMatchObject({
+      salesMinor: 0,
+      marginMinor: 0,
+    });
+    expect(result.points.at(-1)?.cashVarianceMinor).toBeNull();
+    expect(result.closedDays).toBe(1);
+    expect(result.total).toMatchObject({
+      salesMinor: 1000,
+      marginMinor: 1000,
+      cashVarianceMinor: -100,
+    });
+  });
+
   it('keeps Live to DevFathom sales only, cut-over day included', async () => {
     const result = await read({
       view: 'live',

@@ -56,10 +56,14 @@ export function TradeTiles({
   periodLabel,
   unavailable,
   todayOnly = false,
+  periodDays = 1,
+  closedDays,
   unit = 'day',
 }: {
   /** The period is today alone, so tiles keep their "today" labels. */
   todayOnly?: boolean;
+  periodDays?: number;
+  closedDays?: number;
   unit?: 'day' | 'month' | 'year';
   total?: DailyTradePoint;
   /** The period in words; when set, tiles total that period instead of today. */
@@ -78,9 +82,11 @@ export function TradeTiles({
   const affected = [...new Set([...short, ...over])];
   const cashText = affected.length
     ? `${short.length && over.length ? 'Out' : short.length ? 'Short' : 'Over'} at ${affected.length === 1 ? (branches.find((b) => b.id === affected[0])?.name ?? 'one branch') : affected.length + ' branches'}`
-    : todayOnly && last && last.closedBranches < branches.length
-      ? `Balanced at ${last.closedBranches} of ${branches.length} branches closed`
-      : 'Balanced at every till close';
+    : last?.cashVarianceMinor == null
+      ? (unavailable ?? 'No till closed yet')
+      : periodDays === 1 && last.closedBranches < branches.length
+        ? `Balanced at ${last.closedBranches} of ${branches.length} branches closed`
+        : 'Balanced at every till close';
   const strips = points.slice(-14);
   return (
     <div className={styles.tiles}>
@@ -88,22 +94,21 @@ export function TradeTiles({
         const max = Math.max(1, ...strips.map((p) => Math.abs(p[key] ?? 0)));
         const value = last?.[key] ?? null;
         const detail =
-          key === 'cashVarianceMinor' && affected.length
-            ? cashText
+          key === 'cashVarianceMinor'
+            ? cashText +
+              (periodDays > 1 && closedDays != null
+                ? ` · ${closedDays} of ${periodDays} days closed`
+                : '')
             : value == null
-              ? key === 'cashVarianceMinor'
-                ? (unavailable ?? 'No till closed yet')
-                : (unavailable ?? 'No sales yet')
+              ? (unavailable ?? (last?.salesMinor ? 'Margin unavailable' : 'No sales yet'))
               : key === 'salesMinor'
                 ? (periodLabel ??
                   (yesterday
                     ? money(yesterday.salesMinor) + ' all day yesterday'
                     : 'First day of trading'))
-                : key === 'cashVarianceMinor'
-                  ? cashText
-                  : last?.salesMinor
-                    ? percentage(value, last.salesMinor) + ' of sales'
-                    : 'No sales yet';
+                : last?.salesMinor
+                  ? percentage(value, last.salesMinor) + ' of sales'
+                  : 'No sales yet';
         return (
           <Link key={key} href={href(key)} className={styles.tileLink}>
             <SectionCard className={styles.tile}>

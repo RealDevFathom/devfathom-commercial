@@ -83,6 +83,7 @@ vi.mock('@/lib/trpc', () => ({
               ? undefined
               : {
                   points: state.series,
+                  closedDays: 2,
                   total: state.series.at(-1),
                   rows: state.compare,
                   currentPositionAvailable: !state.search.includes('last-month'),
@@ -628,6 +629,9 @@ describe('owner chart dashboard', () => {
     expect(state.tradeInputs[0]).toMatchObject({ view: 'live', preset: 'last-month' });
     const sales = screen.getByRole('link', { name: /^Sales Rs/ });
     expect(sales).toHaveTextContent('Rs 129');
+    expect(screen.getByRole('link', { name: /Cash over or short/ })).toHaveTextContent(
+      /2 of (28|29|30|31) days closed/
+    );
     expect(screen.getAllByText('As of today · not part of the period').length).toBeGreaterThan(0);
     expect(screen.getByRole('heading', { name: 'Money owed' })).toBeVisible();
   });

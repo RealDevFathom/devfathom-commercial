@@ -12,10 +12,9 @@ export function totalTrade(points: DailyTradePoint[]): DailyTradePoint {
     date: points.at(-1)?.date ?? '',
     salesMinor: points.reduce((sum, p) => sum + p.salesMinor, 0),
     refundsMinor: points.reduce((sum, p) => sum + p.refundsMinor, 0),
-    marginMinor:
-      points.length && points.every((point) => point.marginMinor !== null)
-        ? points.reduce((sum, point) => sum + point.marginMinor!, 0)
-        : null,
+    marginMinor: points.some((point) => point.salesMinor !== 0 && point.marginMinor === null)
+      ? null
+      : points.reduce((sum, point) => sum + (point.marginMinor ?? 0), 0),
     cashVarianceMinor: closes.length
       ? closes.reduce((sum, point) => sum + point.cashVarianceMinor!, 0)
       : null,
@@ -121,11 +120,6 @@ export async function readDashboardTrade(
       const periodHistorical = historical.filter(inPeriod),
         periodNative = native.filter(inPeriod);
       const total = totalTrade(points.filter(inPeriod));
-      // Sparse archive days still mean unknown margin/cash throughout its covered range.
-      if (imported && period.from <= imported.lastImportedDay) {
-        total.marginMinor = null;
-        total.cashVarianceMinor = null;
-      }
       return {
         branchId: branch.id,
         branchName: branch.name,
@@ -191,6 +185,7 @@ export async function readDashboardTrade(
     today,
     sources,
     points: chartPoints,
+    closedDays: points.filter((point) => inPeriod(point) && point.closedBranches > 0).length,
     chartUnit,
     total: totalTrade(rows.map((r) => r.total)),
     rows: rows.map(({ branchId, branchName, total }) => ({ branchId, branchName, ...total })),

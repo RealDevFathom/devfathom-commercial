@@ -259,6 +259,8 @@ export function OwnerCharts({
             points={days.data}
             total={trade.data?.total}
             periodLabel={periodText}
+            closedDays={trade.data?.closedDays}
+            periodDays={periodDays}
             todayOnly={period.from === today && period.to === today}
             unavailable={sources?.imported ? 'Not in Abuzar history' : undefined}
             unit={trade.data?.chartUnit}
