@@ -94,7 +94,19 @@ function fixture(kind: 'controlled' | 'prescription', actor: Actor) {
         .fn()
         .mockResolvedValue({ id: 'customer-a', patientId: 'patient-a', active: true }),
     },
-    patientConsent: { findFirst: vi.fn().mockResolvedValue({ granted: true, revokedAt: null }) },
+    patientConsent: {
+      findFirst: vi.fn().mockResolvedValue({ granted: true, revokedAt: null }),
+      findMany: vi
+        .fn()
+        .mockResolvedValue([
+          {
+            channel: 'IN_PERSON',
+            granted: true,
+            revokedAt: null,
+            recordedAt: new Date('2026-11-01T12:00:00Z'),
+          },
+        ]),
+    },
     pharmacyTender: {
       create: vi.fn().mockResolvedValue({ id: 'tender-a', createdAt: new Date() }),
     },
