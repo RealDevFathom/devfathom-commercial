@@ -114,14 +114,19 @@ function caller(tx: ScopedDb, user: Person, kind: 'normal' | 'branch' | 'support
           expiresAt: new Date(Date.now() + 60_000),
         }
       : null;
-  const context = {
+  const context: TRPCContext = {
     db: kind === 'normal' ? tx : guardOnly(tx),
     session: {
       expires: new Date(Date.now() + 60_000).toISOString(),
       user: {
         ...user,
+        organizationSlug: user.organizationId,
+        organizationStatus: 'ACTIVE',
+        name: 'Synthetic D32 staff',
+        email: `${user.id}@example.test`,
         status: 'ACTIVE',
         department: 'PHARMACY',
+        title: 'Fixture staff',
         ...(support
           ? {
               isSupportSession: true,
@@ -144,7 +149,7 @@ function caller(tx: ScopedDb, user: Person, kind: 'normal' | 'branch' | 'support
     requestMeta: { ip: null, userAgent: null },
     // Both route and business audit rows stay in the rollback-only transaction.
     audit: { db: tx, detail: {} },
-  } as TRPCContext;
+  };
   return createCaller(context).pharmacySupplierPriceLists;
 }
 
