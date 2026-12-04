@@ -29,6 +29,8 @@ const test = base.extend({
   },
 });
 
+test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy seed and local app.');
+
 test.setTimeout(120_000);
 
 const { branchId, branchName, adminId, cashierId, cashierEmail, medicines } = PHARMACY_E2E;

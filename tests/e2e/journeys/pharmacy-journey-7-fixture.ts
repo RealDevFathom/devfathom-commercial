@@ -37,10 +37,8 @@ export async function seedJourney(db: Client) {
   expect(role.rows).toEqual([{ restricted: true }]);
   await db.query('BEGIN');
   try {
-    await db.query(
-      "SELECT set_config('app.is_platform_admin', 'true', true), set_config('app.current_organization_id', $1, true)",
-      [organizationId]
-    );
+    // The jurisdiction catalog is platform-owned. Elevate only for this insert.
+    await db.query("SELECT set_config('app.is_platform_admin', 'true', true)");
     await db.query(`INSERT INTO pharmacy_jurisdiction_rule_sets
       (id,code,version,"effectiveFrom","licenceCategories","permittedSchedules","prescriptionOnlyClasses",
        "prescriptionRetentionDays","controlledRegisterFlags","pharmacistCoverageRule","recordRetentionByClass")
@@ -50,6 +48,10 @@ export async function seedJourney(db: Client) {
         '{"provisional":false,"values":{}}',
         '{"provisional":false,"values":{"presenceHours":{"timeZone":"Asia/Karachi","windows":[{"days":[0,1,2,3,4,5,6],"start":"00:00","end":"24:00"}]}}}',
         '{"provisional":false,"values":{}}') ON CONFLICT (id) DO NOTHING`);
+    await db.query(
+      "SELECT set_config('app.is_platform_admin', 'false', true), set_config('app.current_organization_id', $1, true)",
+      [organizationId]
+    );
     await db.query(
       `INSERT INTO pharmacy_branches
         (id,"organizationId",code,name,"addressLine",city,"provinceCode","updatedAt")
