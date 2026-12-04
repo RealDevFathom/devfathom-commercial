@@ -9,6 +9,7 @@
  * Skipped unless TEST_DATABASE_URL is set.
  */
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { workspaceToday } from '@/lib/timezone';
@@ -136,7 +137,7 @@ type DispensingCaller = {
 
 type DispensingWrites = {
   enqueueReview: (input: { prescriptionLineId: string; saleLineId: string }) => Promise<unknown>;
-  recordSubstitution: (input: Record<string, string>) => Promise<unknown>;
+  recordSubstitution: (input: Record<string, string | boolean>) => Promise<unknown>;
 };
 
 let withTenantDb: typeof import('@/lib/tenancy/scoped-db').withTenantDb;
@@ -453,6 +454,121 @@ describeIfDatabase('prescription checks are decided only at the signer’s branc
     expect(await decisions(sale.reviewItemId)).toEqual([]);
   });
 
+  it('requires evidence captured for the exact bill and sale line even for the same prescription', async () => {
+    const first = await ringUp();
+    const second = await ringUp();
+    const alternate = await tenant((db) =>
+      db.presentation.create({
+        data: { medicineId: rx.medicineId, presentation: 'Synthetic alternate capsule' },
+      })
+    );
+    const legacy = {
+      prescriptionLineId,
+      saleLineId: second.saleLineId,
+      prescribedPresentationId: rx.presentationId,
+      suppliedPresentationId: alternate.id,
+      equivalenceBasis: 'Synthetic basis',
+      patientCommunication: 'Synthetic conversation',
+      jurisdictionRuleRef: 'Synthetic rule',
+    };
+    const record = (input: Record<string, string | boolean>) =>
+      dispensing(ids.here, (api) => (api as unknown as DispensingWrites).recordSubstitution(input));
+    const current = {
+      ...legacy,
+      saleId: second.saleId,
+      acknowledged: true,
+      evidenceReviewItemId: second.reviewItemId,
+    };
+    for (const invalid of [
+      legacy,
+      { ...current, evidenceReviewItemId: first.reviewItemId },
+      { ...current, saleId: first.saleId },
+      { ...current, acknowledged: false },
+    ]) {
+      await expect(record(invalid)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+    expect(
+      await tenant((db) =>
+        db.pharmacySubstitutionRecord.count({
+          where: { saleLineId: { in: [first.saleLineId, second.saleLineId] } },
+        })
+      )
+    ).toBe(0);
+    await expect(record(current)).resolves.toMatchObject({
+      saleLineId: second.saleLineId,
+      actorUserId: ids.here,
+    });
+  });
+
+  it('the operator query flags a synthetic carryover while withholding notes and other branches', async () => {
+    const a = await ringUp();
+    const b = await ringUp();
+    const c = await ringUp();
+    const d = await ringUp();
+    const evidence = {
+      prescriptionLineId,
+      prescribedPresentationId: rx.presentationId,
+      suppliedPresentationId: 'synthetic-alternate',
+      equivalenceBasis: 'Synthetic equivalence',
+      patientCommunication: 'Synthetic conversation',
+      jurisdictionRuleRef: 'Synthetic rule',
+      actorUserId: ids.here,
+    };
+    await tenant((db) =>
+      db.pharmacySubstitutionRecord.createMany({
+        data: [
+          {
+            ...evidence,
+            id: `original_${suffix}`,
+            saleLineId: a.saleLineId,
+            createdAt: new Date('2026-11-01T09:58:00Z'),
+          },
+          {
+            ...evidence,
+            id: `candidate_${suffix}`,
+            saleLineId: b.saleLineId,
+            createdAt: new Date('2026-11-01T10:01:00Z'),
+          },
+          {
+            ...evidence,
+            saleLineId: c.saleLineId,
+            patientCommunication: 'Separate synthetic discussion',
+            createdAt: new Date('2026-11-01T10:02:00Z'),
+          },
+          {
+            ...evidence,
+            id: `mismatch_${suffix}`,
+            saleLineId: d.saleLineId,
+            prescribedPresentationId: 'synthetic-mismatch',
+            createdAt: new Date('2026-11-01T10:25:00Z'),
+          },
+        ],
+      })
+    );
+    const query = readFileSync('docs/pharmacy/substitution-evidence-review.sql', 'utf8');
+    const readCandidates = (branch: string) =>
+      tenant((db) =>
+        db.$queryRawUnsafe(query, branch, '2026-11-01 10:00:00', '2026-11-01 11:00:00')
+      );
+    await expect(readCandidates(ids.branch)).resolves.toEqual([
+      {
+        id: `candidate_${suffix}`,
+        saleId: b.saleId,
+        saleLineId: b.saleLineId,
+        lineMismatch: false,
+        repeatedEvidence: true,
+      },
+      {
+        id: `mismatch_${suffix}`,
+        saleId: d.saleId,
+        saleLineId: d.saleLineId,
+        lineMismatch: true,
+        repeatedEvidence: false,
+      },
+    ]);
+    await expect(readCandidates(ids.otherBranch)).resolves.toEqual([]);
+  });
+
   it('refuses a pharmacist of another branch to queue a review or record a substitution here', async () => {
     const sale = await ringUp();
     const api = (run: (dispense: DispensingWrites) => Promise<unknown>) =>
@@ -463,6 +579,9 @@ describeIfDatabase('prescription checks are decided only at the signer’s branc
     await expect(
       api((dispense) =>
         dispense.recordSubstitution({
+          acknowledged: true,
+          evidenceReviewItemId: sale.reviewItemId,
+          saleId: sale.saleId,
           prescriptionLineId,
           saleLineId: sale.saleLineId,
           prescribedPresentationId: rx.presentationId,
@@ -588,25 +707,35 @@ describeIfDatabase('branch-scoped clinical reads (DEV-1010)', () => {
     await tenant(async (db) => {
       // The same prescription at a second branch must not make both sales visible.
       const otherSale = await db.pharmacySale.create({
-        data: { branchId: ids.otherBranch, createdByUserId: ids.elsewhere },
+        data: { branchId: ids.otherBranch, createdByUserId: ids.elsewhere, receiptNumber: 417 },
+      });
+      const lineData = {
+        branchId: ids.otherBranch,
+        saleId: otherSale.id,
+        ...rx,
+        saleUnit: 'STRIP',
+        quantity: 1,
+        canonicalUnitsPerSaleUnit: 10,
+        canonicalUnits: 10,
+        unitPriceMinor: 100,
+        grossMinor: 100,
+        proRataCeilingMinor: 100,
+        unitCostMinor: 50,
+        idempotencyKey: key(),
+        prescriptionLineId,
+        prescriptionPatientId: patientId,
+      } as const;
+      // An earlier bill line without a review still occupies a line on the receipt.
+      await db.pharmacySaleLine.create({
+        data: {
+          ...lineData,
+          prescriptionLineId: null,
+          prescriptionPatientId: null,
+          createdAt: new Date('2026-01-01'),
+        },
       });
       const otherLine = await db.pharmacySaleLine.create({
-        data: {
-          branchId: ids.otherBranch,
-          saleId: otherSale.id,
-          ...rx,
-          saleUnit: 'STRIP',
-          quantity: 1,
-          canonicalUnitsPerSaleUnit: 10,
-          canonicalUnits: 10,
-          unitPriceMinor: 100,
-          grossMinor: 100,
-          proRataCeilingMinor: 100,
-          unitCostMinor: 50,
-          idempotencyKey: key(),
-          prescriptionLineId,
-          prescriptionPatientId: patientId,
-        },
+        data: { ...lineData, idempotencyKey: key() },
       });
       const other = await db.pharmacyPharmacistReviewItem.create({
         data: { prescriptionLineId, saleLineId: otherLine.id, requestedByUserId: ids.elsewhere },
@@ -620,6 +749,17 @@ describeIfDatabase('branch-scoped clinical reads (DEV-1010)', () => {
         const api = read(userId);
         const queue = await api.reviewQueue();
         const workspace = await api.substitutionWorkspace();
+        expect(workspace.lines.find((row) => row.id === expected)?.saleId).toBe(
+          userId === ids.here ? first.saleId : otherSale.id
+        );
+        expect(workspace.lines.find((row) => row.id === expected)).toMatchObject(
+          userId === ids.here
+            ? {
+                saleLineNumber: 1,
+                billReference: expect.stringMatching(/^HERE · Receipt unissued · Opened /),
+              }
+            : { saleLineNumber: 2, billReference: 'OTHER · Receipt 417' }
+        );
         for (const rows of [queue.items, workspace.lines]) {
           expect(rows.map((row) => row.id)).toContain(expected);
           expect(rows.map((row) => row.id)).not.toContain(hidden);
