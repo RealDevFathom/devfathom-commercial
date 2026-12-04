@@ -319,6 +319,23 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
       }
     );
 
+    it.each(['stagedRows', 'stagedDetail'] as const)(
+      'refuses %s at an active branch outside the delegated admin assignment',
+      async (read) => {
+        const staged = routers.stagedReview.createCaller(context(people.delegatedAdmin, 'ADMIN'))
+          .pharmacyMedicine;
+        const input = { branchId: branchB, sourceId: id('source'), batchId: id('batch') };
+        const result =
+          read === 'stagedRows'
+            ? staged.stagedRows(input)
+            : staged.stagedDetail({ ...input, rowId: id('row') });
+        await expect(result).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: expect.stringContaining('outside your access'),
+        });
+      }
+    );
+
     it('refuses an unassigned custom administrator at branch B', async () => {
       const delegated = caller(people.unassignedAdmin, 'ADMIN');
       expect((await delegated.options()).branches).toEqual([]);

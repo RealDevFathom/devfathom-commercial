@@ -242,9 +242,17 @@ export const pharmacyStagedReviewRouter = router({
       }),
     stagedRows: adminProcedure
       .input(reviewListInput)
-      .query(({ ctx, input }) => listStagedMedicines(ctx.db, organizationId(ctx), input)),
+      .query(async ({ ctx, input }) => {
+        const org = organizationId(ctx);
+        await requireAdmittedBranch(ctx, input.branchId);
+        return listStagedMedicines(ctx.db, org, input);
+      }),
     stagedDetail: adminProcedure
       .input(reviewBatchInput.extend({ rowId: z.string().min(1).max(128) }).strict())
-      .query(({ ctx, input }) => stagedMedicineDetail(ctx.db, organizationId(ctx), input)),
+      .query(async ({ ctx, input }) => {
+        const org = organizationId(ctx);
+        await requireAdmittedBranch(ctx, input.branchId);
+        return stagedMedicineDetail(ctx.db, org, input);
+      }),
   }),
 });
