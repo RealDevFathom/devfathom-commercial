@@ -98,6 +98,7 @@ describe('staging column mapping', () => {
         exceptionCount: 0,
         controlledFromClass: 3,
         controlledMedicinesFlagged: 1,
+        controlledReviewMessage: '2 medicines flagged for review: Synthetic Twin, Synthetic Twin',
       },
     });
     render(<MigrationStagingForm branchId="branch_a" route="/pharmacy/medicines/staged" />);
@@ -117,6 +118,9 @@ describe('staging column mapping', () => {
       await screen.findByText(
         /3 set as controlled from legacy class NARCOTICS \(1 catalogue medicine flagged\)/
       )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/2 medicines flagged for review: Synthetic Twin, Synthetic Twin/)
     ).toBeInTheDocument();
   });
   it('says how many rows were skipped because a person had corrected them (DEV-925)', async () => {

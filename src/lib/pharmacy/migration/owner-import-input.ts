@@ -2,6 +2,8 @@ import { z } from 'zod';
 
 export const IMPORT_MAX_BYTES = 1024 * 1024;
 export const IMPORT_MAX_ROWS = 250;
+/** P10: opening stock posts as AVAILABLE, so it may only land where stock is sold from. */
+export const OWNER_IMPORT_LOCATION_KINDS = ['STORE', 'RACK_BIN', 'FRIDGE', 'SAFE'] as const;
 export const IMPORT_FIELDS = [
   ['sourceRef', 'Source reference', true],
   ['pack', 'Pack barcode or pack ID', true],
