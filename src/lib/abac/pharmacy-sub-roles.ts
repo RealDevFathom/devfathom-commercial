@@ -55,6 +55,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     actions: ['pharmacy:counter'],
     allows: [
       {
+        id: 'dashboard-counter-work',
+        text: 'With access to the dashboard, see open drawers or shifts and unresolved card payments at their branches',
+        sites: { 'src/server/routers/pharmacy-reports.ts': 1 },
+      },
+      {
         id: 'search-patients-open-patients',
         text: "Search patients and open a patient's masked prescription panel from the counter, at every branch",
         sites: { 'src/server/routers/pharmacy-prescriptions.ts': 1 },
@@ -231,6 +236,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     homeRole: 'pharmacist',
     actions: ['pharmacy:dispense'],
     allows: [
+      {
+        id: 'dashboard-sign-reviews',
+        text: 'With access to the dashboard, see how many sale lines are waiting for signed pharmacist review at their branches',
+        sites: { 'src/server/pharmacy-dashboard-approvals.ts': 1 },
+      },
       {
         id: 'check-query-refuse-sign',
         text: 'Check, query, refuse and sign prescription lines in the pharmacist queue at their branch, and record substitution evidence',
@@ -641,6 +651,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     actions: ['pharmacy:procurement-approve'],
     allows: [
       {
+        id: 'dashboard-purchase-approvals',
+        text: 'With access to the dashboard and purchasing console, see submitted orders they can approve, subject to the independent approver rule',
+        sites: { 'src/server/pharmacy-dashboard-approvals.ts': 1 },
+      },
+      {
         id: 'approve-reject-purchase-orders',
         text: 'Approve or reject purchase orders someone else raised, send approved orders and set reorder thresholds at their branches, even without Order and receive stock',
         sites: { 'src/server/routers/pharmacy-purchasing.ts': 1 },
@@ -729,6 +744,19 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     homeRole: 'procurement',
     actions: ['pharmacy:procurement'],
     allows: [
+      {
+        id: 'dashboard-register-dispatches',
+        text: 'With financial report access, a pharmacy owner can see supplier returns awaiting a register entry on the dashboard',
+        sites: { 'src/server/routers/pharmacy-reports.ts': 1 },
+      },
+      {
+        id: 'dashboard-supplier-proposals',
+        text: 'With dashboard access, see and decide pending supplier submissions in branches they can reach',
+        sites: {
+          'src/server/pharmacy-dashboard-approvals.ts': 1,
+          'src/app/(app)/dashboard/approvals/[queue]/page.tsx': 1,
+        },
+      },
       {
         id: 'link-suppliers-branch-issue',
         text: 'Link suppliers to a branch, issue supplier response links, record supplier replies, and accept or reject supplier proposals at their branches',
@@ -833,6 +861,14 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     actions: ['pharmacy:inventory'],
     allows: [
       {
+        id: 'dashboard-inventory-work',
+        text: 'With access to the dashboard, see low-stock and expiry alerts and count variances they can co-authorize at their branches',
+        sites: {
+          'src/server/routers/pharmacy-reports.ts': 1,
+          'src/server/pharmacy-dashboard-approvals.ts': 1,
+        },
+      },
+      {
         id: 'set-reorder-levels-when',
         text: 'Set reorder levels when medicines are requested from an imported file',
         sites: { 'src/server/routers/pharmacy-medicine.ts': 1 },
@@ -890,7 +926,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'quarantine-expiring-stock',
         text: 'Quarantine near-expiry and expired stock at their branches',
-        sites: {},
+        sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
       },
       {
         id: 'solo-owner-approve-own',
@@ -931,6 +967,16 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     homeRole: 'finance',
     actions: ['reports:financial'],
     allows: [
+      {
+        id: 'read-dashboard-ledger-balances',
+        text: 'As a workspace administrator with Use operational reports and Finance ledger access, see supplier and customer balances on the owner dashboard and in financial statements for the selected branches.',
+        sites: { 'src/lib/pharmacy/finance-access.ts': 1 },
+      },
+      {
+        id: 'dashboard-trading-and-balances',
+        text: 'See dashboard trading amounts, posted stock value and money owed at branches they may report on. Supplier balances also need finance access',
+        sites: { 'src/server/routers/pharmacy-reports.ts': 2 },
+      },
       {
         id: 'workspace-administrator-use-operational',
         text: 'As a workspace administrator with Use operational reports: view growth, marketing, branch comparison, anomaly and expiry-advice reports, and also change data there: save and delete seasonal windows, propose expiry returns, refresh, acknowledge and snooze anomalies, acknowledge pack-authentication flags and set the daily digest',
@@ -1037,6 +1083,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     actions: ['reports:operational'],
     allows: [
       {
+        id: 'read-dashboard-ledger-balances',
+        text: 'As a workspace administrator with Use financial reports and Finance ledger access, see supplier and customer balances on the owner dashboard and in financial statements for the selected branches.',
+        sites: { 'src/lib/pharmacy/finance-access.ts': 1 },
+      },
+      {
         id: 'run-seasonal-calendar-demandspike',
         text: 'Run the seasonal calendar, demand-spike and staffing reports for every branch; as a workspace administrator with Use financial reports, also view growth, marketing, branch comparison, anomaly and expiry-advice reports and change data there: save and delete seasonal windows, propose expiry returns, refresh, acknowledge and snooze anomalies, acknowledge pack-authentication flags and set the daily digest',
         sites: { 'src/server/routers/pharmacy-reports.ts': 1 },
@@ -1105,6 +1156,14 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     actions: ['pharmacy:safety'],
     allows: [
       {
+        id: 'dashboard-register-incidents',
+        text: 'With dashboard access, see and approve open register discrepancies in their assigned branches',
+        sites: {
+          'src/server/pharmacy-dashboard-approvals.ts': 1,
+          'src/app/(app)/dashboard/approvals/[queue]/page.tsx': 1,
+        },
+      },
+      {
         id: 'view-controlled-medicines-register',
         text: "View the controlled medicines register and export inspection packs for their branches, and correct entries with another pharmacist's authenticator code (or PIN, if the owner turned the authenticator off); for the whole pharmacy, approve register incidents, place legal holds, extend record keeping and install the procedures library",
         sites: { 'src/server/routers/pharmacy-safety.ts': 1 },
@@ -1127,6 +1186,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'manage-recalls-whole-pharmacy',
         text: 'Manage recalls for the whole pharmacy, see recall contact lists, block or unblock batches and quarantine stock at any branch',
+        sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
+      },
+      {
+        id: 'quarantine-expiring-stock-their-branches',
+        text: 'Quarantine near-expiry and expired stock at their branches from the expiry or inventory board, as a safety hold that only the safety permission releases',
         sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
       },
       {
@@ -1379,9 +1443,9 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
         'DEV-961: the registry of approver rights the shared approval path accepts and the forced authenticator set-up asks about (a comment and the list); grants nothing',
     },
     'src/lib/pharmacy/refund-authorization.ts': {
-      count: 1,
+      count: 2,
       reason:
-        'DEV-961: names the approver right this approval already checks, for the shared approval path (approverRight); grants nothing',
+        'DEV-961: the shared approval path and its setup-status variant name the same approver right already checked by the refund flow; grants nothing',
     },
     'src/server/routers/pharmacy-supplier-compliance.ts': { count: 1, reason: 'comment' },
     'src/lib/pharmacy/accounts/ap-reversal-approvers.ts': {
@@ -1482,7 +1546,7 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
     'src/lib/ai/tools/pharmacy-reports.ts': { count: 1, reason: 'comment' },
     'src/lib/pharmacy/report-labels.ts': { count: 2, reason: 'labels' },
     'src/lib/pharmacy/dashboard.ts': {
-      count: 3,
+      count: 4,
       reason: 'dashboard widget tags; values are redacted on the server',
     },
     'src/lib/pharmacy/advice-access.ts': { count: 2, reason: 'comment and whether to show a link' },
@@ -1524,7 +1588,7 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
     'src/lib/pharmacy/landing.ts': { count: 2, reason: 'comment and landing page' },
     'src/lib/pharmacy/report-labels.ts': { count: 2, reason: 'labels' },
     'src/lib/pharmacy/dashboard.ts': {
-      count: 8,
+      count: 7,
       reason: 'dashboard widget tags; values are redacted on the server',
     },
     'src/lib/pharmacy/advice-access.ts': { count: 2, reason: 'comment and whether to show a link' },

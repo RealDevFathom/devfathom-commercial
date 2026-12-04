@@ -1,3 +1,4 @@
+import { OWN_APPROVAL_INPUT, type OwnApprovalKind } from '@/lib/approval-secret-input';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -21,12 +22,16 @@ export function TransferReceiveForm({
   branchId,
   witnesses,
   action,
+  approvalKind,
 }: {
   transfer: TransferBoardRow;
   branchId: string;
   witnesses: ReadonlyArray<Witness>;
   action: TransferStepAction;
+  approvalKind: OwnApprovalKind;
 }) {
+  const approval = OWN_APPROVAL_INPUT[approvalKind];
+  const secret = approvalKind === 'CODE' ? approval.secret : 'PIN';
   const reference = transferReference(transfer.id);
   const open = transfer.lines.filter((line) => line.receivedUnits < line.quantityUnits);
 
@@ -78,19 +83,21 @@ export function TransferReceiveForm({
           </StudioSelect>
         </label>
         <label className="text-sm">
-          Witness PIN
+          Witness {secret}
           <Input
             autoComplete="off"
             className="mt-1"
             inputMode="numeric"
-            maxLength={8}
+            maxLength={approval.maxLength}
             name="witnessPin"
-            pattern="[0-9]{4,8}"
+            pattern={approval.pattern}
             type="password"
           />
           <span className="mt-1 block text-xs text-text-muted">
-            The witness enters their own PIN. Only colleagues assigned to this branch with a PIN are
-            listed.
+            {approvalKind === 'CODE'
+              ? 'The witness enters the current 6-digit code from their authenticator app.'
+              : 'The witness enters their own PIN.'}{' '}
+            Only eligible colleagues assigned to this branch are listed.
           </span>
         </label>
         <label className="text-sm">
