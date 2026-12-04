@@ -1,3 +1,5 @@
+import { approvalSecretKindFor } from '@/lib/approval-authenticator';
+import { OWN_APPROVAL_INPUT, type OwnApprovalKind } from '@/lib/approval-secret-input';
 import { WHOLE_RECEIPT_REVERSAL_ONLY } from '@/lib/pharmacy/receiving';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { ProgressiveLines } from '../_components/progressive-lines';
@@ -192,6 +194,13 @@ export default async function PharmacyReceivingPage({
   }
 
   const branchId = scope.branch.id;
+  const approvalKind = await approvalSecretKindFor(ctx.db, ctx.entitlements.organizationId);
+  const approval = OWN_APPROVAL_INPUT[approvalKind];
+  const secret = approvalKind === 'CODE' ? approval.secret : 'PIN';
+  const approvalRefusal =
+    approvalKind === 'CODE'
+      ? 'An authorized approver must enter a valid authenticator code.'
+      : APPROVAL_BLOCKED;
   const procurementApprovers = workspace.procurementApprovers.filter(
     (person) =>
       person.branchIds.includes(branchId) &&
@@ -452,9 +461,14 @@ export default async function PharmacyReceivingPage({
         { branch, receipt: receipt.id }
       );
     } catch (error) {
+      const failure = outcome.failure(error, 'Could not draft the direct purchase.');
       next = destination(
         ROUTE,
-        { ...outcome.failure(error, 'Could not draft the direct purchase.'), kind: 'error' },
+        {
+          ...failure,
+          message: failure.message === APPROVAL_BLOCKED ? approvalRefusal : failure.message,
+          kind: 'error',
+        },
         { branch }
       );
     }
@@ -481,7 +495,14 @@ export default async function PharmacyReceivingPage({
         next = destination(
           ROUTE,
           {
-            message: result.blocked,
+            message:
+              result.blocked === APPROVAL_BLOCKED
+                ? approvalRefusal
+                : approvalKind === 'CODE'
+                  ? result.blocked
+                      .replace('enter their PIN.', 'enter their authenticator code.')
+                      .replace('Incorrect witness PIN.', 'Incorrect witness authenticator code.')
+                  : result.blocked,
             kind: 'error',
             outcome: 'rejected',
             field: result.blocked === APPROVAL_BLOCKED ? 'receiptApprovalPin' : 'witnessPin',
@@ -1133,7 +1154,7 @@ export default async function PharmacyReceivingPage({
 
                 <SelectField
                   emptyHint="No other active user can sign a controlled-medicine purchase."
-                  hint="Required only when a line is a controlled medicine. They must be allowed to dispense, and they cannot be you. Their PIN is entered when the receipt is posted."
+                  hint="Required only when a line is a controlled medicine. They must be allowed to dispense, and they cannot be you. The witness confirms when the receipt is posted."
                   label="Qualified person"
                   name="qualifiedPersonUserId"
                   notice={notice}
@@ -1170,7 +1191,7 @@ export default async function PharmacyReceivingPage({
           <div className="mt-4">
             <EmptyState
               title="No authorized approver is available"
-              detail="A direct purchase needs a procurement approver with an active PIN. A sole active owner may reauthenticate with their own PIN; other teams need a second approver. Configure staff access and a PIN before continuing."
+              detail={`A direct purchase needs a procurement approver. A sole active owner may reauthenticate with their own ${secret}. Other teams need a second approver. Configure staff access before continuing.`}
               steps={[
                 { label: 'Invite a colleague', href: '/team' },
                 { label: 'Raise a purchase order', href: `${PURCHASING_ROUTE}/orders` },
@@ -1273,7 +1294,7 @@ export default async function PharmacyReceivingPage({
               />
               <SelectField
                 emptyHint="No authorized procurement approver is available."
-                hint="A second approver is required unless you are the sole active owner at this branch. The approver must enter their PIN."
+                hint={`A second approver is required unless you are the sole active owner at this branch. The approver must enter their ${secret}.`}
                 label="Approved by"
                 name="bypassApprovedByUserId"
                 notice={notice}
@@ -1284,7 +1305,14 @@ export default async function PharmacyReceivingPage({
                 required
               />
               <TextField
-                label="Approver PIN"
+                label={`Approver ${secret}`}
+                hint={
+                  approvalKind === 'CODE'
+                    ? 'Enter the approver’s current 6-digit code from their authenticator app.'
+                    : approval.description
+                }
+                maxLength={approval.maxLength}
+                pattern={approval.pattern}
                 name="bypassApprovalPin"
                 notice={notice}
                 type="password"
@@ -1329,7 +1357,7 @@ export default async function PharmacyReceivingPage({
             />
             <SelectField
               emptyHint="No other active user can sign a controlled-medicine purchase."
-              hint="Required only when a line is a controlled medicine. They must be allowed to dispense, and they cannot be you. Their PIN is entered when the receipt is posted."
+              hint="Required only when a line is a controlled medicine. They must be allowed to dispense, and they cannot be you. The witness confirms when the receipt is posted."
               label="Qualified person"
               name="directQualifiedPersonUserId"
               notice={notice}
@@ -1390,6 +1418,7 @@ export default async function PharmacyReceivingPage({
 
         {selectedReceipt ? (
           <ReceiptDetail
+            approvalKind={approvalKind}
             branchId={branchId}
             lots={lots}
             notice={notice}
@@ -1700,6 +1729,7 @@ function CaptureFieldset({
 }
 
 function ReceiptDetail({
+  approvalKind,
   receipt,
   lots,
   branchId,
@@ -1710,6 +1740,7 @@ function ReceiptDetail({
   witnesses,
   witnessLoadFailed,
 }: {
+  approvalKind: OwnApprovalKind;
   receipt: GoodsReceiptDetail;
   lots: {
     lineNumber: number;
@@ -1725,6 +1756,12 @@ function ReceiptDetail({
   witnesses: ReadonlyArray<{ id: string; name: string; self?: boolean }>;
   witnessLoadFailed: boolean;
 }) {
+  const approval = OWN_APPROVAL_INPUT[approvalKind];
+  const secret = approvalKind === 'CODE' ? approval.secret : 'PIN';
+  const witnessHint =
+    approvalKind === 'CODE'
+      ? 'Enter the witness’s current 6-digit code from their authenticator app.'
+      : 'Four to eight digits. A wrong PIN is refused and stock stays unposted.';
   return (
     <SectionCard
       eyebrow="Goods receipt"
@@ -1849,7 +1886,7 @@ function ReceiptDetail({
                 <SelectField
                   emptyHint="No other active user with a dispensing PIN can witness this receipt."
                   hint="Must be the qualified person named when the receipt was drafted, and cannot be you."
-                  label="Qualified person PIN"
+                  label={approvalKind === 'CODE' ? 'Qualified person' : 'Qualified person PIN'}
                   name="witnessStaffProfileId"
                   notice={notice}
                   options={witnesses.map((witness) => ({
@@ -1861,9 +1898,11 @@ function ReceiptDetail({
                 />
                 <TextField
                   autoComplete="off"
-                  hint="Four to eight digits. A wrong PIN is refused and stock stays unposted."
+                  hint={witnessHint}
                   inputMode="numeric"
-                  label="PIN"
+                  label={approvalKind === 'CODE' ? 'Witness authenticator code' : 'PIN'}
+                  maxLength={approval.maxLength}
+                  pattern={approval.pattern}
                   name="witnessPin"
                   notice={notice}
                   required
@@ -1873,13 +1912,15 @@ function ReceiptDetail({
             ) : null}
             {receipt.directPurchase ? (
               <TextField
-                label="Direct purchase approver PIN (existing drafts)"
+                label={`Direct purchase approver ${secret} (existing drafts)`}
+                maxLength={approval.maxLength}
+                pattern={approval.pattern}
                 name="receiptApprovalPin"
                 notice={notice}
                 type="password"
                 inputMode="numeric"
                 autoComplete="off"
-                hint="Required if this draft predates verified approval. The recorded approver must enter their PIN."
+                hint={`Required if this draft predates verified approval. The recorded approver must enter their ${secret}.`}
               />
             ) : null}
             <SubmitButton>Post into stock</SubmitButton>
@@ -1913,7 +1954,7 @@ function ReceiptDetail({
                   }
                   hint={
                     witnesses.some((witness) => witness.self)
-                      ? 'You are the only pharmacist, so you witness this reversal with your own PIN. It is recorded in the audit log.'
+                      ? `You are the only pharmacist, so you witness this reversal with your own ${secret}. It is recorded in the audit log.`
                       : 'A different pharmacist must approve this controlled stock reversal.'
                   }
                   label="Reversal witness"
@@ -1926,7 +1967,10 @@ function ReceiptDetail({
                 <TextField
                   autoComplete="off"
                   inputMode="numeric"
-                  label="PIN"
+                  hint={approvalKind === 'CODE' ? witnessHint : undefined}
+                  label={approvalKind === 'CODE' ? 'Witness authenticator code' : 'PIN'}
+                  maxLength={approval.maxLength}
+                  pattern={approval.pattern}
                   name="witnessPin"
                   notice={notice}
                   required
