@@ -8,6 +8,8 @@ import {
   syntheticPrescriptionImage,
 } from './pharmacy-journey-9-fixture';
 
+test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy seed and local app.');
+
 // Run on the seeded local pharmacy app and its loopback upload fixture:
 // bunx playwright test tests/e2e/journeys/pharmacy-journey-9.spec.ts --project=chromium-desktop --workers=1
 const rx = pharmacy.medicines.rx;
