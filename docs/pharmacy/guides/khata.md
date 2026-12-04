@@ -80,27 +80,27 @@ under **Sell**, ask the owner. Use your own sign-in.
 
 ## What the messages mean
 
-| What you see | What to do |
-| --- | --- |
-| **Clear** or **Nothing owed** | There is no balance to collect. |
-| **Owing** | There is money to collect, but the screen is not flagging it as late or over the limit. |
-| **Over limit** | The balance is higher than the limit. Ask the owner before adding any more to the account. |
-| **Overdue since** followed by a date | Some money is past due. Check the balance before following up. If the account is also over its limit, the row shows **Overdue since**. |
-| **Not recorded** under **Phone** or **No payment yet** | There are no phone digits to check or no payment to show, respectively. If you cannot tell two accounts apart, ask the owner before acting. |
-| **WhatsApp reminder sent.** or **Reminder sent by SMS because WhatsApp could not reach this payer.** | No need to send again. SMS means a text message. |
-| **WhatsApp reminder prepared in sandbox mode. No message left the pharmacy.** or **SMS reminder prepared in sandbox mode. No message left the pharmacy.** | This was a practice run. The payer got nothing. Ask the owner if you expected a real reminder. |
-| **This account was already reminded this week, or the customer already had a reminder today.** | Do not repeat the reminder. |
-| **No reminder sent: the account has no overdue balance of at least PKR 100.00.** | Check whether the amount is late. Ask the owner to check the branch's smallest amount for reminders and whether it was reminded recently. |
-| **No reminder sent: the payer has not consented to reminders or has no valid number.** | Ask the owner to check the number and whether the payer agreed. Do not message without their agreement. |
-| **No reminder sent: reminders go out only between 9 am and 10 pm. Try again during those hours.** | Try between 9 in the morning and 10 at night, by the shop's clock. |
-| **No reminder sent: neither approved WhatsApp Khata templates nor an SMS sender are configured for this workspace.** | Ask the owner to set up reminders. Nothing was sent. |
-| **The reminder could not be confirmed by WhatsApp. Check the message log before trying again.** | Ask the owner to check the message log first. Do not assume the message failed. |
-| **That Khata account is no longer active on this branch.** | Reload **Khata** and check the branch and account with the owner. |
-| **Your role or package does not allow that action.** or **Khata access required** | Ask the owner to check whether you can use this screen or send reminders. |
-| **The action could not be completed. Nothing was changed; retry.** | Check the branch and row. If you tried to send a reminder, check the message log before you try again. |
-| **No active branch** | Ask the owner to open a branch for use. |
-| **No Khata accounts on this branch yet.** | Check that you chose the right branch. Ask the owner to help set up a family account if needed. |
-| **Showing the first 500 accounts by name. Older accounts remain in the ledger.** | Only 500 accounts are included on the screen. The totals and counts are for those accounts. Do not use them as totals for the whole branch. |
+| What you see                                                                                                                                              | What to do                                                                                                                                  |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Clear** or **Nothing owed**                                                                                                                             | There is no balance to collect.                                                                                                             |
+| **Owing**                                                                                                                                                 | There is money to collect, but the screen is not flagging it as late or over the limit.                                                     |
+| **Over limit**                                                                                                                                            | The balance is higher than the limit. Ask the owner before adding any more to the account.                                                  |
+| **Overdue since** followed by a date                                                                                                                      | Some money is past due. Check the balance before following up. If the account is also over its limit, the row shows **Overdue since**.      |
+| **Not recorded** under **Phone** or **No payment yet**                                                                                                    | There are no phone digits to check or no payment to show, respectively. If you cannot tell two accounts apart, ask the owner before acting. |
+| **WhatsApp reminder sent.** or **Reminder sent by SMS because WhatsApp could not reach this payer.**                                                      | No need to send again. SMS means a text message.                                                                                            |
+| **WhatsApp reminder prepared in sandbox mode. No message left the pharmacy.** or **SMS reminder prepared in sandbox mode. No message left the pharmacy.** | This was a practice run. The payer got nothing. Ask the owner if you expected a real reminder.                                              |
+| **This account was already reminded this week, or the customer already had a reminder today.**                                                            | Do not repeat the reminder.                                                                                                                 |
+| **No reminder sent: the account has no overdue balance of at least PKR 100.00.**                                                                          | Check whether the amount is late. Ask the owner to check the branch's smallest amount for reminders and whether it was reminded recently.   |
+| **No reminder sent: the payer has not consented to reminders or has no valid number.**                                                                    | Ask the owner to check the number and whether the payer agreed. Do not message without their agreement.                                     |
+| **No reminder sent: reminders go out only between 9 am and 10 pm. Try again during those hours.**                                                         | Try between 9 in the morning and 10 at night, by the shop's clock.                                                                          |
+| **No reminder sent: neither approved WhatsApp Khata templates nor an SMS sender are configured for this workspace.**                                      | Ask the owner to set up reminders. Nothing was sent.                                                                                        |
+| **The reminder could not be confirmed by WhatsApp. Check the message log before trying again.**                                                           | Ask the owner to check the message log first. Do not assume the message failed.                                                             |
+| **That Khata account is no longer active on this branch.**                                                                                                | Reload **Khata** and check the branch and account with the owner.                                                                           |
+| **Your role or package does not allow that action.** or **Khata access required**                                                                         | Ask the owner to check whether you can use this screen or send reminders.                                                                   |
+| **The action could not be completed. Nothing was changed; retry.**                                                                                        | Check the branch and row. If you tried to send a reminder, check the message log before you try again.                                      |
+| **No active branch**                                                                                                                                      | Ask the owner to open a branch for use.                                                                                                     |
+| **No Khata accounts on this branch yet.**                                                                                                                 | Check that you chose the right branch. Ask the owner to help set up a family account if needed.                                             |
+| **Showing the first 500 accounts by name. The totals above count every account on this branch.**                                                          | The list shows only the first 500 accounts, but the totals include accounts that are not listed.                                            |
 
 ## When something goes wrong
 
