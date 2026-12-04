@@ -371,11 +371,15 @@ suite('D17 pharmacy owner import authorization and retry on PostgreSQL', () => {
     it(`${name} gives the same refusal for real foreign, real unassigned, and absent branches`, () =>
       fixture(async (request, state) => {
         const before = await state();
-        const absent = await outcome(request(delegate, (api) => call(api, missing)));
+        const absent = await outcome(request<unknown>(delegate, (api) => call(api, missing)));
         expect(absent).toEqual(outsideScope);
-        expect(await outcome(request(delegate, (api) => call(api, unassigned)))).toEqual(absent);
-        expect(await outcome(request(outsider, (api) => call(api, home)))).toEqual(absent);
-        expect(await outcome(request(outsider, (api) => call(api, missing)))).toEqual(absent);
+        expect(await outcome(request<unknown>(delegate, (api) => call(api, unassigned)))).toEqual(
+          absent
+        );
+        expect(await outcome(request<unknown>(outsider, (api) => call(api, home)))).toEqual(absent);
+        expect(await outcome(request<unknown>(outsider, (api) => call(api, missing)))).toEqual(
+          absent
+        );
         expect(await state()).toEqual(before);
       }));
   }
@@ -384,7 +388,7 @@ suite('D17 pharmacy owner import authorization and retry on PostgreSQL', () => {
     it(`${name} refuses an assigned user who lacks admin:access`, () =>
       fixture(async (request, state) => {
         const before = await state();
-        await expect(request(cashier, call)).rejects.toMatchObject(denied);
+        await expect(request<unknown>(cashier, call)).rejects.toMatchObject(denied);
         expect(await state()).toEqual(before);
       }));
   }
@@ -442,7 +446,7 @@ suite('D17 pharmacy owner import authorization and retry on PostgreSQL', () => {
           movements: 1,
           journals: 1,
           journalLines: 2,
-          totals: { _count: 1, _sum: { totalUnits: 10, totalValueMinor: 1250n } },
+          totals: { _count: 1, _sum: { totalUnits: 10, totalValueMinor: BigInt(1250) } },
           balances: { _count: 1, _sum: { onHandUnits: 10 } },
         },
         before[1],
