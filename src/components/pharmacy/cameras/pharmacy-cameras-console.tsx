@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
 import { useEntitlements } from '@/components/entitlements-provider';
 import { CameraLivePlayer } from '@/components/camera/camera-live-player';
@@ -183,6 +183,8 @@ export function PharmacyCamerasConsole() {
   const [viewer, setViewer] = useState<Viewer | null>(null);
   const [viewerOpening, setViewerOpening] = useState<string | null>(null);
   const [accessLost, setAccessLost] = useState<string | null>(null);
+  const openingRequest = useRef<symbol | null>(null);
+  const restoreEvidenceFocus = useRef<string | null>(null);
   const [enrollBranchId, setEnrollBranchId] = useState('');
   const [liveCameraId, setLiveCameraId] = useState<string | null>(null);
 
@@ -303,20 +305,32 @@ export function PharmacyCamerasConsole() {
     await register.mutateAsync({ ...values, registerAnyway: false });
   }
   async function openEvidence(cameraId: string) {
+    const request = Symbol();
+    openingRequest.current = request;
     setAccessLost(null);
     setViewerOpening(cameraId);
     try {
       const issued = await grant.mutateAsync({ cameraId });
-      setViewer({ cameraId, grantId: issued.id });
+      if (openingRequest.current === request) {
+        setViewer({ cameraId, grantId: issued.id });
+      } else {
+        // The disclosure was dismissed before issuance completed. Do not reopen it.
+        revoke.mutate({ cameraId, grantId: issued.id });
+      }
     } catch {
-      setAccessLost(cameraId);
+      if (openingRequest.current === request) setAccessLost(cameraId);
     } finally {
-      setViewerOpening(null);
+      if (openingRequest.current === request) {
+        openingRequest.current = null;
+        setViewerOpening(null);
+      }
     }
   }
   function closeEvidence() {
+    openingRequest.current = null;
     if (viewer) revoke.mutate({ cameraId: viewer.cameraId, grantId: viewer.grantId });
     setViewer(null);
+    setViewerOpening(null);
     setAccessLost(null);
   }
   function enrollGateway(event: FormEvent<HTMLFormElement>) {
@@ -538,10 +552,18 @@ export function PharmacyCamerasConsole() {
                         onCapturePending={
                           simulated ? () => capture.mutate({ cameraId: camera.id }) : undefined
                         }
-                        onClose={closeEvidence}
+                        onClose={() => {
+                          restoreEvidenceFocus.current = camera.id;
+                          closeEvidence();
+                        }}
                       />
                     ) : (
                       <Button
+                        ref={(trigger) => {
+                          if (!trigger || restoreEvidenceFocus.current !== camera.id) return;
+                          restoreEvidenceFocus.current = null;
+                          trigger.focus();
+                        }}
                         variant="secondary"
                         disabled={!camera.enabled || Boolean(viewerOpening)}
                         onClick={() => {

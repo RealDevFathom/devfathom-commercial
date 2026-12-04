@@ -166,6 +166,8 @@ type DueAccount = {
   displayName: string;
   payerCustomerId: string;
   balanceMinor: bigint | number;
+  /** The part of the balance actually overdue now (P34): never a future-dated charge. */
+  overdueMinor?: bigint | number | null;
   oldestOverdueAt: Date;
   /** The branch owner's schedule; absent rows fall back to the defaults. */
   cadenceDays?: number;
@@ -256,6 +258,19 @@ export class KhataParameterUnavailable extends Error {
   }
 }
 
+/**
+ * P34 (R1.1): the amount a reminder calls "due". The text pairs it with the oldest
+ * overdue date, so it is only the overdue part of the balance, never a charge whose due
+ * date is still ahead. Capped by the balance, which unallocated payments also reduce.
+ */
+export function khataReminderAmountMinor(
+  account: Pick<DueAccount, 'balanceMinor' | 'overdueMinor'>
+): number {
+  const balance = Number(account.balanceMinor);
+  if (account.overdueMinor === undefined || account.overdueMinor === null) return balance;
+  return Math.max(0, Math.min(balance, Number(account.overdueMinor)));
+}
+
 /** The oldest overdue charge's due date, in the workspace's own calendar. */
 export function formatKhataDueDate(dueAt: Date, timeZone: string): string {
   return new Intl.DateTimeFormat('en-GB', {
@@ -340,6 +355,7 @@ export async function processDueWhatsAppKhataReminders(
   for (const account of accounts) {
     result.scanned += 1;
     const balanceMinor = Number(account.balanceMinor);
+    const dueMinor = khataReminderAmountMinor(account);
     const plan = planKhataReminder(
       {
         familyAccountId: account.familyAccountId,
@@ -480,7 +496,7 @@ export async function processDueWhatsAppKhataReminders(
         try {
           parameters = khataReminderParameters(config, language, {
             name: sanitizeReminderDisplayName(account.displayName),
-            balance: formatMinor(balanceMinor),
+            balance: formatMinor(dueMinor),
             ...details,
           });
         } catch (error) {
@@ -567,7 +583,7 @@ export async function processDueWhatsAppKhataReminders(
           aliases,
           content: {
             kind: 'KHATA_REMINDER',
-            balance: formatMinor(balanceMinor),
+            balance: formatMinor(dueMinor),
             dueDate: details.dueDate,
             payTo: details.payTo,
           },
@@ -715,6 +731,12 @@ export async function readDueKhataAccounts(
            br."khataReminderMinBalanceMinor" AS "minBalanceMinor",
            SUM(CASE WHEN ev."kind" = 'PAYMENT' THEN -ev."amountMinor"::bigint
                     ELSE ev."amountMinor"::bigint END)::bigint AS "balanceMinor",
+           -- P34: only what is overdue now; a charge due later is not called due.
+           (COALESCE(SUM(GREATEST(0, LEAST(ev."amountMinor"::bigint,
+                       ev."amountMinor"::bigint - COALESCE(payments.paid, 0)))) FILTER (
+              WHERE ev."kind" = 'CHARGE' AND ev."dueAt" <= ${now}), 0)
+            + COALESCE(SUM(ev."amountMinor"::bigint) FILTER (WHERE unlinked."id" IS NOT NULL), 0)
+           )::bigint AS "overdueMinor",
            MIN(COALESCE(ev."dueAt", ev."occurredAt")) FILTER (
              WHERE (ev."kind" = 'CHARGE' AND ev."dueAt" <= ${now}
                     AND ev."amountMinor" > COALESCE(payments.paid, 0))

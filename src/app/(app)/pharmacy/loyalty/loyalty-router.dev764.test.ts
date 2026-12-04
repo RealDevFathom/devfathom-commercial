@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   managerGate: vi.fn(),
   adjust: vi.fn(),
   pin: vi.fn(),
+  liabilitySnapshot: vi.fn(),
+  liability: vi.fn(),
 }));
 vi.mock('@/lib/tenancy/scoped-db', () => ({ createTenantDb: vi.fn() }));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: vi.fn() }));
@@ -39,6 +41,8 @@ vi.mock('@/lib/pharmacy/customer-loyalty', async () => ({
     '@/lib/pharmacy/customer-loyalty'
   )),
   adjustLoyaltyPoints: mocks.adjust,
+  readLoyaltyLiability: mocks.liability,
+  readLoyaltyLiabilitySnapshot: mocks.liabilitySnapshot,
 }));
 import type { TRPCContext } from '@/server/trpc';
 import { PharmacyLoyaltyError } from '@/lib/pharmacy/customer-loyalty';
@@ -483,5 +487,21 @@ describe('DEV-881 manager adjustments need the manager PIN', () => {
     await caller('ADMIN').adjustPoints(input);
     expect(mocks.pin).not.toHaveBeenCalled();
     expect(mocks.adjust.mock.calls[0]).toHaveLength(3);
+  });
+});
+
+describe('P35 points liability endpoint', () => {
+  it('reads the report from its own REPEATABLE READ snapshot, never the request client', async () => {
+    const report = {
+      pointValueMinor: 100,
+      points: 40,
+      customers: 1,
+      liabilityMinor: 4_000,
+      branches: [],
+    };
+    mocks.liabilitySnapshot.mockResolvedValue(report);
+    await expect(caller().liability()).resolves.toEqual(report);
+    expect(mocks.liabilitySnapshot).toHaveBeenCalledWith('org-a', 'user-a');
+    expect(mocks.liability).not.toHaveBeenCalled();
   });
 });
