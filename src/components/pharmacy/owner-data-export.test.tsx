@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { OwnerDataExportConsole } from './owner-data-export';
@@ -13,10 +13,16 @@ const READY = {
   rowCounts: { 'customers.csv': 3 },
 };
 
+const mode = vi.hoisted(() => ({ required: false }));
+vi.mock('@/lib/trpc', () => ({
+  trpc: { approvalAuthenticator: { mode: { useQuery: () => ({ data: mode }) } } },
+}));
+
 const fetchMock = vi.fn();
 
 beforeEach(() => {
   fetchMock.mockReset();
+  mode.required = false;
   vi.stubGlobal('fetch', fetchMock);
   URL.createObjectURL = vi.fn(() => 'blob:export');
   URL.revokeObjectURL = vi.fn();
@@ -71,6 +77,49 @@ describe('OwnerDataExportConsole PIN (DEV-783)', () => {
     expect(body(0)).toEqual({ action: 'download', job: 'job-1', pin: '2468' });
     click.mockRestore();
   });
+
+  it('asks for a six-digit authenticator code on request and download when enabled', async () => {
+    mode.required = true;
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ error: 'That authenticator code is not correct.' }, { status: 401 })
+    );
+    render(<OwnerDataExportConsole initial={[READY]} />);
+    const secret = screen.getByLabelText('Your authenticator code');
+    expect(secret).toHaveAttribute('maxlength', '6');
+    expect(secret).toHaveAccessibleDescription(/6-digit code from your authenticator app/);
+    fireEvent.change(secret, { target: { value: '1111' } });
+    const download = screen.getByRole('button', { name: /download zip/i });
+    fireEvent.click(download);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/6-digit code/);
+    expect(fetchMock).not.toHaveBeenCalled();
+    fireEvent.change(secret, { target: { value: '012345' } });
+    fireEvent.click(download);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'That authenticator code is not correct.'
+    );
+    expect(body(0)).toEqual({ action: 'download', job: 'job-1', pin: '012345' });
+    expect(secret).toHaveValue('');
+  });
+
+  it.each([/download my data/i, /download zip/i])(
+    'links an unenrolled owner to setup on %s',
+    async (button) => {
+      mode.required = true;
+      fetchMock.mockResolvedValueOnce(
+        Response.json({ error: 'Set up your approval code first' }, { status: 403 })
+      );
+      render(<OwnerDataExportConsole initial={[READY]} />);
+      fireEvent.change(screen.getByLabelText('Your authenticator code'), {
+        target: { value: '012345' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: button }));
+      const alert = await screen.findByRole('alert');
+      expect(
+        within(alert).getByRole('link', { name: 'Set up your approval code first' })
+      ).toHaveAttribute('href', '/approval-authenticator-setup');
+      expect(URL.createObjectURL).not.toHaveBeenCalled();
+    }
+  );
 
   it('shows a wrong-PIN refusal from the server', async () => {
     fetchMock.mockResolvedValueOnce(
