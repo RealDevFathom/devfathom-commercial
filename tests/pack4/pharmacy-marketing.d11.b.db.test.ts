@@ -186,14 +186,14 @@ suite('D11 pharmacy marketing replay through the restricted runtime caller', () 
       const voucher = await db.pharmacyVoucher.findFirstOrThrow({
         where: { organizationId: home.org, branchId },
       });
-      const target = { ...home.assigned, voucherId: voucher.id };
-      expect(await cases.revokeVoucher(request, target)).toEqual({
+      const input = { branchId, voucherId: voucher.id, reason: 'Synthetic revocation' };
+      expect(await request.revokeVoucher(input)).toEqual({
         voucherId: voucher.id,
         revoked: true,
       });
       const once = await snapshot(db, home, outsider);
       await scope(db, home, 'admin');
-      await expect(cases.revokeVoucher(request, target)).rejects.toMatchObject({
+      await expect(request.revokeVoucher(input)).rejects.toMatchObject({
         code: 'BAD_REQUEST',
         message: 'This voucher was not found or is already revoked.',
       });
