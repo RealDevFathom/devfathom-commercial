@@ -52,20 +52,20 @@ Use your own account. This screen is for pharmacists set up to review medicines 
 
 ## What the messages mean
 
-| What you see | What to do |
-| --- | --- |
-| **Loading review queue** | Wait for the list. If it does not appear, reload the page. |
-| **Queue clear** | This screen has no items for you to review. Use **Go to Counter** to return to the Counter. If you expected a request, check with the Counter that it was sent for the right branch. |
-| **IN REVIEW** | No signature is shown. Read the notes before deciding what to do. An item with **CLARIFY** or **REFUSE** can still say **IN REVIEW**. |
-| **SIGNED** or **Signed release** | The signature was recorded. Do not use the **Waiting** list alone to decide what still needs signing. |
-| **Recording…** | The screen is saving your decision. Wait. The buttons and the list may be locked until it finishes. |
-| **Discard this review draft?** | You picked another item before saving. Click **Stay** to keep working on this draft. Click **Discard and switch** to drop the unsaved reason or ticks and open the other item. |
-| **You do not have pharmacist review access** | Ask the shop owner to check how your account is set up. Do not use someone else's account. |
-| **Segregation of duties** | You requested this review yourself. Ask another pharmacist at the branch to review it. |
-| The **Override** note about a second signature | Some exceptions need another pharmacist to sign. The **Confirm override** button only records the exception. |
-| **Selected review is no longer in the queue** | If the screen says it is still saving, wait. Otherwise, choose a waiting item. You cannot add another decision to the old item from this view. |
-| **Review queue could not be loaded** | Reload the page. If it still fails, tell the person in charge what the screen says. |
-| **Decision recorded. The queue could not refresh** | The decision was saved. Reload before doing the next review. Do not send the same decision again. |
+| What you see                                       | What to do                                                                                                                                                                           |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Loading review queue**                           | Wait for the list. If it does not appear, reload the page.                                                                                                                           |
+| **Queue clear**                                    | This screen has no items for you to review. Use **Go to Counter** to return to the Counter. If you expected a request, check with the Counter that it was sent for the right branch. |
+| **IN REVIEW**                                      | No signature is shown. Read the notes before deciding what to do. An item with **CLARIFY** or **REFUSE** can still say **IN REVIEW**.                                                |
+| **SIGNED** or **Signed release**                   | The signature was recorded. Do not use the **Waiting** list alone to decide what still needs signing.                                                                                |
+| **Recording…**                                     | The screen is saving your decision. Wait. The buttons and the list may be locked until it finishes.                                                                                  |
+| **Discard this review draft?**                     | You picked another item before saving. Click **Stay** to keep working on this draft. Click **Discard and switch** to drop the unsaved reason or ticks and open the other item.       |
+| **You do not have pharmacist review access**       | Ask the shop owner to check how your account is set up. Do not use someone else's account.                                                                                           |
+| **Segregation of duties**                          | You requested this review yourself. Ask another pharmacist at the branch to review it.                                                                                               |
+| The **Override** note about a second signature     | Some exceptions need another pharmacist to sign. The **Confirm override** button only records the exception.                                                                         |
+| **Selected review is no longer in the queue**      | If the screen says it is still saving, wait. Otherwise, choose a waiting item. You cannot add another decision to the old item from this view.                                       |
+| **Review queue could not be loaded**               | Reload the page. If it still fails, tell the person in charge what the screen says.                                                                                                  |
+| **Decision recorded. The queue could not refresh** | The decision was saved. Reload before doing the next review. Do not send the same decision again.                                                                                    |
 
 ## When something goes wrong
 
@@ -83,6 +83,7 @@ Use your own account. This screen is for pharmacists set up to review medicines 
 - It does not show a separate step for collecting a second signature after **Override**. Ask the pharmacist in charge if one is needed.
 
 ## Problems found
+
 Use practice records to repeat these steps.
 
 ### A signed item still appears under Waiting
