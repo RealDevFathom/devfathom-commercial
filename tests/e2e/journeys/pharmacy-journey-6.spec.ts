@@ -258,6 +258,7 @@ pharmacyJourney?.(
             branchId,
             discountApproval: {
               approvedByUserId: adminId,
+              approvalBranchId: branchId,
               approvalPolicy: 'MANAGER_PIN',
               credentialId: '[REDACTED]',
               selfApproved: false,
