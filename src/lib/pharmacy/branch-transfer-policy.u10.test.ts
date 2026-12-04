@@ -18,24 +18,28 @@ const standardLot = 'synthetic-standard-lot';
 const secondLot = 'synthetic-second-lot';
 const at = new Date('2026-09-01T20:00:00.000Z');
 
-function branch(branchId: string) {
+function branch(branchId: string, active = true) {
   return Object.freeze({
     id: branchId,
-    active: true,
+    active,
     provinceCode: 'PB',
     addressLine: `Synthetic site ${branchId}`,
     city: 'Synthetic city',
   });
 }
 
-function profile(branchId: string) {
+function profile(
+  branchId: string,
+  licenceNumber: string = `  LIC-${branchId}  `,
+  licenceEvidenceFileRef: string = 'synthetic-licence-evidence'
+) {
   const { addressLine, city, provinceCode } = branch(branchId);
   return Object.freeze({
     provinceCode,
     premises: Object.freeze({ addressLine, city }),
     isPlaceholder: false,
-    licenceNumber: `  LIC-${branchId}  `,
-    licenceEvidenceFileRef: 'synthetic-licence-evidence',
+    licenceNumber,
+    licenceEvidenceFileRef,
     licenceValidFrom: new Date('2026-08-01T00:00:00.000Z'),
     licenceValidTo: new Date('2026-10-01T00:00:00.000Z'),
   });
@@ -174,10 +178,9 @@ describe('assertBranchTransferAllowed', () => {
     'refuses a $name without looking up its licence',
     async ({ branchId, queriedBranches, empty }) => {
       const { db, scoped } = policyDb();
-      db.pharmacyBranch.findFirst.mockImplementation(async ({ where }) => ({
-        ...branch(where.id),
-        active: where.id !== branchId,
-      }));
+      db.pharmacyBranch.findFirst.mockImplementation(async ({ where }) =>
+        branch(where.id, where.id !== branchId)
+      );
 
       if (empty) db.pharmacyInventoryLot.findMany.mockResolvedValueOnce(Object.freeze([]));
       const input = empty ? transferInput({ sourceLotIds: Object.freeze([]) }) : transferInput();
