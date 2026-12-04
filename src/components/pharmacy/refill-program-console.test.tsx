@@ -301,6 +301,46 @@ describe('DEV-73 refill program screen', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/already moved on/);
   });
 
+  it('keeps the subscribe key on an unchanged conflict retry and rotates it after an edit', async () => {
+    mocks.create.mockRejectedValue(new Error('IDEMPOTENCY_CONFLICT'));
+    render(<RefillProgramConsole />);
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Customer', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'cust-1' } }
+    );
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Item and pack', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      {
+        target: { value: 'med-1:pres-1:pack-1' },
+      }
+    );
+    fireEvent.change(screen.getByLabelText('Packs per cycle'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('First due date'), {
+      target: { value: '2026-12-10' },
+    });
+    const submit = () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Create subscription' }));
+    submit();
+    await screen.findByText(/An earlier attempt already created/);
+    submit();
+    await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(2));
+    fireEvent.change(screen.getByLabelText('Packs per cycle'), { target: { value: '3' } });
+    submit();
+    await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(3));
+    const keys = mocks.create.mock.calls.map(([input]) => input.idempotencyKey);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+    mocks.create.mockReset();
+  });
+
   it('creates a subscription for a customer and item', async () => {
     render(<RefillProgramConsole />);
     fireEvent.change(

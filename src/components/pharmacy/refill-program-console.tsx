@@ -558,7 +558,7 @@ function NewSubscriptionForm({
   const [firstDue, setFirstDue] = useState('');
   const [error, setError] = useState<string | null>(null);
   // P37: one key per subscribe attempt; a retry sends the same key, so it subscribes once.
-  const subscribeKey = useRef<string | null>(null);
+  const subscribeAttempt = useRef<{ key: string; conflictedRequest?: string } | null>(null);
 
   const items = catalogQuery.data ?? [];
   const item = items.find(
@@ -570,27 +570,42 @@ function NewSubscriptionForm({
     event.preventDefault();
     if (!item || !ready) return;
     setError(null);
+    const request = {
+      branchId,
+      customerId,
+      medicineId: item.medicineId,
+      presentationId: item.presentationId,
+      packLevelId: item.packLevelId,
+      packsPerCycle: Number(packsPerCycle),
+      cycleDays: Number(cycleDays),
+      reminderLeadDays: Number(reminderLeadDays),
+      fulfillment,
+      paymentMode,
+      firstDueAt: dateFromInput(firstDue),
+    };
+    const submitted = JSON.stringify(request);
+    if (
+      !subscribeAttempt.current ||
+      (subscribeAttempt.current.conflictedRequest !== undefined &&
+        subscribeAttempt.current.conflictedRequest !== submitted)
+    ) {
+      subscribeAttempt.current = { key: crypto.randomUUID() };
+    }
+    const attempt = subscribeAttempt.current;
     try {
-      subscribeKey.current ??= crypto.randomUUID();
-      await create.mutateAsync({
-        branchId,
-        idempotencyKey: subscribeKey.current,
-        customerId,
-        medicineId: item.medicineId,
-        presentationId: item.presentationId,
-        packLevelId: item.packLevelId,
-        packsPerCycle: Number(packsPerCycle),
-        cycleDays: Number(cycleDays),
-        reminderLeadDays: Number(reminderLeadDays),
-        fulfillment,
-        paymentMode,
-        firstDueAt: dateFromInput(firstDue),
-      });
-      subscribeKey.current = null;
+      await create.mutateAsync({ ...request, idempotencyKey: attempt.key });
+      subscribeAttempt.current = null;
       setItemKey('');
       setFirstDue('');
       await onCreated();
     } catch (caught) {
+      const failure = caught as { message?: string; data?: { code?: string } } | null;
+      if (
+        subscribeAttempt.current === attempt &&
+        (failure?.data?.code === 'CONFLICT' || failure?.message === 'IDEMPOTENCY_CONFLICT')
+      ) {
+        attempt.conflictedRequest = submitted;
+      }
       setError(errorText(caught));
     }
   }

@@ -6,6 +6,7 @@ import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import {
   cancelMyCustomerOrder,
   completeCustomerOrder,
+  eligibleOrderRunners,
   listMyCustomerOrders,
   listStaffCustomerOrders,
   listStorefrontCatalog,
@@ -409,27 +410,19 @@ export const pharmacyOrderingRouter = router({
     ),
 
   // DEV-845: runners at the caller's assigned branches (every branch for a tenant admin or owner).
-  runners: staffProcedure.query(async ({ ctx }) => {
-    const organizationId = ctx.entitlements.organizationId;
-    const branchIds = await staffBranchIds(ctx);
-    if (branchIds?.length === 0) return [];
-    return ctx.db.user.findMany({
-      where: {
-        organizationId,
-        organizationRoleId: { not: null },
-        status: 'ACTIVE',
-        ...(branchIds
-          ? {
-              pharmacyBranchAssignments: {
-                some: { organizationId, active: true, branchId: { in: branchIds } },
-              },
-            }
-          : {}),
-      },
-      select: { id: true, name: true },
-      orderBy: [{ name: 'asc' }, { id: 'asc' }],
-    });
-  }),
+  runners: staffProcedure
+    .input(z.object({ branchId }).strict().optional())
+    .query(async ({ ctx, input }) => {
+      if (input) {
+        const scope = await staffScopeFor(ctx, input.branchId);
+        return eligibleOrderRunners(ctx.db, scope.organizationId, [scope.branchId]);
+      }
+      return eligibleOrderRunners(
+        ctx.db,
+        ctx.entitlements.organizationId,
+        await staffBranchIds(ctx)
+      );
+    }),
 
   // DEV-845: customers seen at the caller's assigned branches (an order, a sale
   // or a refill subscription there); every customer for a tenant admin or owner.

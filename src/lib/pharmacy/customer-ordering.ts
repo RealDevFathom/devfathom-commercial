@@ -780,6 +780,67 @@ async function revalidateOrderReservations(db: ScopedDb, scope: LedgerScope, ord
   return reservations;
 }
 
+/** The picker and dispatch must agree, including when assignment or permission changes. */
+export async function eligibleOrderRunners(
+  db: ScopedDb,
+  organizationId: string,
+  branchIds: string[] | null,
+  runnerId?: string
+) {
+  if (branchIds?.length === 0) return [];
+  const assignment = {
+    organizationId,
+    active: true,
+    ...(branchIds ? { branchId: { in: branchIds } } : {}),
+  };
+  const where = {
+    organizationId,
+    organizationRoleId: { not: null },
+    status: 'ACTIVE' as const,
+    ...(runnerId ? { id: runnerId } : {}),
+  };
+  const select = {
+    id: true,
+    name: true,
+    role: true,
+    status: true,
+    department: true,
+    organizationRole: { select: { isSystem: true, key: true } },
+    pharmacyBranchAssignments: { where: assignment, select: { id: true }, take: 1 },
+  } as const;
+  const candidates = await db.user.findMany({
+    where: {
+      ...where,
+      ...(branchIds ? { pharmacyBranchAssignments: { some: assignment } } : {}),
+    },
+    select,
+  });
+  // The system Owner is eligible at every branch even without an assignment.
+  if (branchIds)
+    candidates.push(
+      ...(await db.user.findMany({
+        where: {
+          ...where,
+          organizationRole: { organizationId, isSystem: true, key: 'owner' },
+          pharmacyBranchAssignments: { none: assignment },
+        },
+        select,
+      }))
+    );
+  const result = [];
+  for (const candidate of candidates) {
+    const systemOwner =
+      candidate.organizationRole?.isSystem && candidate.organizationRole.key === 'owner';
+    if (
+      (systemOwner || candidate.pharmacyBranchAssignments.length > 0) &&
+      (await can(candidate, 'pharmacy:orders', undefined, { db }))
+    ) {
+      result.push({ id: candidate.id, name: candidate.name });
+    }
+  }
+  return result.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+}
+
 export async function transitionCustomerOrder(
   db: ScopedDb,
   scope: LedgerScope,
@@ -837,19 +898,10 @@ export async function transitionCustomerOrder(
       throw new PharmacyCustomerOrderError('INVALID_FULFILLMENT');
     }
     if (!input.runnerUserId) throw new PharmacyCustomerOrderError('RUNNER_REQUIRED');
-    const runner = await db.user.findFirst({
-      where: {
-        id: input.runnerUserId,
-        organizationId: scope.organizationId,
-        organizationRoleId: { not: null },
-        status: 'ACTIVE',
-        pharmacyBranchAssignments: {
-          some: { organizationId: scope.organizationId, branchId: order.branchId, active: true },
-        },
-      },
-      select: { id: true, role: true, department: true, status: true },
-    });
-    if (!runner || !(await can(runner, 'pharmacy:orders', undefined, { db }))) {
+    if (
+      !(await eligibleOrderRunners(db, scope.organizationId, [order.branchId], input.runnerUserId))
+        .length
+    ) {
       throw new PharmacyCustomerOrderError('RUNNER_REQUIRED');
     }
   }

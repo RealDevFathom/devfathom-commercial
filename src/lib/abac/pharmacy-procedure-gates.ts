@@ -1326,7 +1326,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['customer-orders/run-refill-cycles'],
   },
   'pharmacyOrdering.runners': {
-    gate: "capabilityProcedure('pharmacy:orders'); runners at their assigned branches",
+    gate: "capabilityProcedure('pharmacy:orders'); eligible runners at the selected branch, including the System Owner",
     lines: ['customer-orders/work-customer-order-queue'],
   },
   'pharmacyOrdering.setSubscriptionStatus': {
@@ -1365,7 +1365,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['customer-orders/create-pause-cancel-repeatrefill'],
   },
   'pharmacyOrdering.transition': {
-    gate: "capabilityProcedure('pharmacy:orders') + branch assignment (accept/pack/ready/dispatch/cancel/expire); dispatch requires an active runner with pharmacy:orders assigned to the order's branch",
+    gate: "capabilityProcedure('pharmacy:orders') + branch assignment (accept/pack/ready/dispatch/cancel/expire); dispatch requires an eligible branch runner or System Owner",
     lines: ['customer-orders/work-customer-order-queue'],
   },
   'pharmacyOwnerImport.commit': {

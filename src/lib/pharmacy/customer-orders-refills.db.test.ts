@@ -44,6 +44,8 @@ const ORG = `org_p37_${suffix}`;
 const DST_ORG = `org_p37_dst_${suffix}`;
 const OTHER_BRANCH = `branch_p37_other_${suffix}`;
 const OTHER_RUNNER = `user_p37_other_runner_${suffix}`;
+const SYSTEM_OWNER = `user_p37_sys_owner_${suffix}`;
+const UNASSIGNED_ADMIN = `user_p37_admin_${suffix}`;
 const NO_ORDERS = `user_p37_no_orders_${suffix}`;
 const BRANCH = `branch_p37_${suffix}`;
 const DST_BRANCH = `branch_p37_dst_${suffix}`;
@@ -303,7 +305,17 @@ beforeAll(async () => {
       'pharmacy:dispense',
     ]);
     const nonRunnerRole = await role('no-orders', ['pharmacy:counter']);
+    const ownerRole = await db.organizationRole.create({
+      data: {
+        key: 'owner',
+        name: 'System Owner',
+        isSystem: true,
+        permissions: { create: [{ capability: '*', effect: 'ALLOW' }] },
+      },
+    });
     const people = [
+      { id: SYSTEM_OWNER, roleId: ownerRole.id, name: 'System Owner' },
+      { id: UNASSIGNED_ADMIN, roleId: managerRole.id, name: 'Unassigned admin' },
       { id: STAFF, roleId: staffRole.id, name: 'Order desk' },
       { id: RUNNER, roleId: staffRole.id, name: 'Runner' },
       { id: OTHER_RUNNER, roleId: staffRole.id, name: 'Other branch runner' },
@@ -317,6 +329,7 @@ beforeAll(async () => {
           id: person.id,
           organizationId: ORG,
           name: person.name,
+          role: person.id === UNASSIGNED_ADMIN ? 'ADMIN' : 'EMPLOYEE',
           email: `${person.id}@example.invalid`,
           department: 'PHARMACY',
           title: person.name,
@@ -372,12 +385,14 @@ beforeAll(async () => {
       },
     });
     await db.pharmacyBranchAssignment.createMany({
-      data: people.map((person) => ({
-        organizationId: ORG,
-        userId: person.id,
-        branchId: person.id === OTHER_RUNNER ? OTHER_BRANCH : BRANCH,
-        active: true,
-      })),
+      data: people
+        .filter((person) => ![SYSTEM_OWNER, UNASSIGNED_ADMIN].includes(person.id))
+        .map((person) => ({
+          organizationId: ORG,
+          userId: person.id,
+          branchId: person.id === OTHER_RUNNER ? OTHER_BRANCH : BRANCH,
+          active: true,
+        })),
     });
     const patient = await db.pharmacyPatient.create({
       data: { organizationId: ORG, displayName: 'Synthetic customer' },
@@ -816,6 +831,29 @@ describeIfDatabase('P37 customer orders and refills — PostgreSQL, runtime role
         })
       ).toEqual([{ action: 'FAILED' }]);
     });
+  });
+
+  it('F5 lists eligible runners for the selected branch and omits staff without its assignment or permission', async () => {
+    const rows = await inOrg(STAFF, (db) => caller(db, STAFF).runners({ branchId: BRANCH }));
+    expect(rows.map((row) => row.id)).toContain(SYSTEM_OWNER);
+    expect(rows.map((row) => row.id)).not.toContain(UNASSIGNED_ADMIN);
+    expect(rows.map((row) => row.id)).toContain(RUNNER);
+    expect(rows.map((row) => row.id)).not.toContain(OTHER_RUNNER);
+    expect(rows.map((row) => row.id)).not.toContain(NO_ORDERS);
+    const order = await place({
+      ...orderInput(`owner-runner-${suffix}`),
+      fulfillment: 'DELIVER',
+      addressLine: '2 Synthetic Lane',
+      city: 'Lahore',
+    });
+    await transition(order!.id, 'accept');
+    await transition(order!.id, 'pack');
+    await expect(
+      transition(order!.id, 'dispatch', { runnerUserId: UNASSIGNED_ADMIN })
+    ).rejects.toMatchObject({ reason: 'RUNNER_REQUIRED' });
+    await expect(
+      transition(order!.id, 'dispatch', { runnerUserId: SYSTEM_OWNER })
+    ).resolves.toMatchObject({ runnerUserId: SYSTEM_OWNER, status: 'OUT_FOR_DELIVERY' });
   });
 
   describe('failed-delivery refund', () => {

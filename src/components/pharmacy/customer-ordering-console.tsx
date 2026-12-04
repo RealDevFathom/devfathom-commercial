@@ -32,7 +32,7 @@ export function customerOrderingErrorMessage(error: { message: string }) {
     ITEM_NOT_ORDERABLE: 'That item is not available for customer ordering.',
     INSUFFICIENT_STOCK: 'Stock changed before placement. Review the basket and try again.',
     INVALID_STATE: 'That order has already moved to another stage. Refresh and try again.',
-    RUNNER_REQUIRED: 'Assign a staff runner before dispatch.',
+    RUNNER_REQUIRED: 'This person cannot deliver for this branch',
     SALE_NOT_COMPLETED: 'Complete the linked counter sale before completing this order.',
     IDEMPOTENCY_CONFLICT:
       'This basket changed after an earlier attempt was already placed. Check My orders before placing it again.',
@@ -235,7 +235,10 @@ export function PharmacyCustomerOrderingConsole() {
     { enabled: Boolean(branchId), retry: false }
   );
   const customersQuery = trpc.pharmacyOrdering.customers.useQuery(undefined, { retry: false });
-  const runnersQuery = trpc.pharmacyOrdering.runners.useQuery(undefined, { retry: false });
+  const runnersQuery = trpc.pharmacyOrdering.runners.useQuery(
+    { branchId },
+    { enabled: Boolean(branchId) && staffQueueQuery.isSuccess, retry: false }
+  );
   const staff = staffQueueQuery.isSuccess;
   const currency = branchesQuery.data?.currency ?? 'PKR';
 
