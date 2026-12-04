@@ -126,8 +126,10 @@ export async function keepUnsentSales(
   const key = reconcileRecordKey(input.scope);
   const held = await readReconcileRecord(driver, key);
   const known = new Set((held?.sales ?? []).map((sale) => sale.commandId));
-  const sales = [...(held?.sales ?? []), ...input.sales.filter((sale) => !known.has(sale.commandId))]
-    .sort((a, b) => a.sequence - b.sequence);
+  const sales = [
+    ...(held?.sales ?? []),
+    ...input.sales.filter((sale) => !known.has(sale.commandId)),
+  ].sort((a, b) => a.sequence - b.sequence);
   const archive = [...(held?.snapshotArchive ?? [])];
   for (const entry of input.snapshotArchive)
     if (!archive.some((kept) => kept.payloadHash === entry.payloadHash)) archive.push(entry);
@@ -218,7 +220,11 @@ export type ReconcileSale = {
   lines: ReconcileSaleLine[];
 };
 
-function archived(record: CounterReconcileRecord, sale: CounterQueuedCommand, kind: string): unknown {
+function archived(
+  record: CounterReconcileRecord,
+  sale: CounterQueuedCommand,
+  kind: string
+): unknown {
   const carried = Array.isArray(sale.payload.snapshots) ? sale.payload.snapshots : [];
   const ref = carried.find(
     (row) => (row as { envelope?: { kind?: unknown } }).envelope?.kind === kind
@@ -237,21 +243,30 @@ function medicineName(catalog: unknown, medicineId: string): string | null {
     if (!row || typeof row !== 'object') continue;
     const value = row as Record<string, unknown>;
     // The signed CATALOG lists each medicine as { id, productName, presentations }.
-    if (value.id === medicineId && typeof value.productName === 'string' && value.productName.trim())
+    if (
+      value.id === medicineId &&
+      typeof value.productName === 'string' &&
+      value.productName.trim()
+    )
       return value.productName.trim();
   }
   return null;
 }
 
 /** The record as rows a person reads (and exports). */
-export function reconcileSalesOf(record: CounterReconcileRecord, recordKey: string): ReconcileSale[] {
+export function reconcileSalesOf(
+  record: CounterReconcileRecord,
+  recordKey: string
+): ReconcileSale[] {
   return record.sales.map((sale) => {
     const payload = sale.payload as Record<string, unknown>;
     const catalog = archived(record, sale, 'CATALOG');
     const rules = archived(record, sale, 'RULES') as { operator?: { name?: unknown } } | null;
     const seal = payload.seal as { lineTotalsMinor?: unknown } | undefined;
     const totals = Array.isArray(seal?.lineTotalsMinor) ? (seal.lineTotalsMinor as unknown[]) : [];
-    const lines = Array.isArray(payload.lines) ? (payload.lines as Array<Record<string, unknown>>) : [];
+    const lines = Array.isArray(payload.lines)
+      ? (payload.lines as Array<Record<string, unknown>>)
+      : [];
     return {
       recordKey,
       counterName: record.counterName,
@@ -264,7 +279,9 @@ export function reconcileSalesOf(record: CounterReconcileRecord, recordKey: stri
       cashReceivedMinor:
         typeof payload.cashReceivedMinor === 'number' ? payload.cashReceivedMinor : null,
       cashierName:
-        typeof rules?.operator?.name === 'string' && rules.operator.name ? rules.operator.name : null,
+        typeof rules?.operator?.name === 'string' && rules.operator.name
+          ? rules.operator.name
+          : null,
       sealHash: sale.sealHash ?? null,
       lines: lines.map((line, index) => ({
         medicineId: String(line.medicineId ?? ''),
@@ -284,9 +301,19 @@ function csvCell(value: string | number | null): string {
   return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
+function rupees(minor: number | null): string | null {
+  if (minor === null) return null;
+  if (!Number.isSafeInteger(minor)) {
+    throw new RangeError('Reconciliation amounts must be safe integers in paisa.');
+  }
+  const magnitude = BigInt(Math.abs(minor));
+  const whole = magnitude / BigInt(100);
+  const fraction = (magnitude % BigInt(100)).toString().padStart(2, '0');
+  return `${minor < 0 ? '-' : ''}${whole}.${fraction}`;
+}
+
 /** CSV a manager downloads: one row per line of each unsent sale. Amounts in rupees. */
 export function reconcileSalesCsv(sales: readonly ReconcileSale[]): string {
-  const rupees = (minor: number | null) => (minor === null ? null : (minor / 100).toFixed(2));
   const header = [
     'Counter',
     'Receipt number',
