@@ -68,6 +68,7 @@ import { ACTIVE_STATUSES, can, subjectFromSession, type Action } from '@/lib/aba
 import {
   applyLegacyControlledToMedicine,
   hasControlledCorrection,
+  lockStagedMedicineCreation,
 } from '@/lib/pharmacy/migration/legacy-controlled';
 import {
   createStagedMedicinesChunk,
@@ -1111,6 +1112,8 @@ export const pharmacyMedicineRouter = router({
         const payload = connectorProposalPayload.parse(proposal.payload);
         const values = payload.values;
         const source = REFERENCE_CONNECTORS[payload.source.connectorId];
+        // Serialize the catalogue read and write with legacy staging and bulk creation.
+        await lockStagedMedicineCreation(tx, scope.organizationId);
         let medicine = proposal.targetMedicineId
           ? await tx.medicine.findFirst({ where: { id: proposal.targetMedicineId } })
           : null;
