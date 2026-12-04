@@ -9,6 +9,7 @@ import { Label } from '@/components/ui/label';
 import { SectionCard } from '@/components/ui/section-card';
 import { SelectField } from '@/components/ui/select-field';
 import { StatusPill } from '@/components/ui/status-pill';
+import { PendingTerminalReviews } from '@/components/pharmacy/counter/counter-card-terminal-review';
 import { useApprovalSecretKind } from '@/components/pharmacy/own-approval-copy';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { parseMajorToMinor } from '@/lib/pharmacy/khata-payment-slip';
@@ -125,6 +126,17 @@ function BranchRefunds({ branchId }: { branchId: string }) {
   const correction: Action = row?.kind === 'OWED' ? 'DECLINED' : 'OWED';
   return (
     <div className="space-y-6">
+      {data.pendingApprovals?.length > 0 && (
+        <SectionCard title="Payments awaiting review" titleLevel={2}>
+          <PendingTerminalReviews
+            branchId={branchId}
+            reviews={data.pendingApprovals}
+            onResolved={async () => {
+              await list.refetch();
+            }}
+          />
+        </SectionCard>
+      )}
       <SectionCard title="Refunds and review decisions" titleLevel={2}>
         {rows.length === 0 ? (
           <p>No card provider refunds or completed reviews at this branch.</p>

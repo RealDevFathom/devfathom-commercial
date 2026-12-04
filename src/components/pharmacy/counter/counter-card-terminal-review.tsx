@@ -7,7 +7,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import type { CardTerminalCounterView } from '@/lib/pharmacy/card-terminal/counter-view';
+import type {
+  CardTerminalCounterView,
+  CardTerminalReviewAccess,
+} from '@/lib/pharmacy/card-terminal/counter-view';
+import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { counterErrorMessage } from '@/lib/pharmacy/counter-messages';
 import { trpc } from '@/lib/trpc';
 
@@ -49,6 +53,7 @@ export function CounterCardTerminalReview({
   );
   const [slipRef, setSlipRef] = useState('');
   const [reason, setReason] = useState('');
+  const [verifiedAmount, setVerifiedAmount] = useState('');
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const inFlight = useRef(false);
@@ -56,6 +61,8 @@ export function CounterCardTerminalReview({
   const trimmedReason = reason.trim();
   const ready =
     outcome !== null &&
+    (!view.needsVerifiedAmount ||
+      (/^[1-9]\d*$/.test(verifiedAmount) && Number(verifiedAmount) <= 2147483647)) &&
     (outcome === 'REVERSED' ? mayPostRefund : !view.chargeReported) &&
     SLIP_REF.test(slipRef.trim()) &&
     trimmedReason.length >= 3 &&
@@ -75,6 +82,7 @@ export function CounterCardTerminalReview({
         resolutionReason: trimmedReason,
         slipRef: slipRef.trim(),
         managerPin: pin,
+        ...(view.needsVerifiedAmount ? { verifiedAmountMinor: Number(verifiedAmount) } : {}),
       });
       setPin('');
       if ('blocked' in answer) {
@@ -140,6 +148,19 @@ export function CounterCardTerminalReview({
           <p className="text-sm text-text-body">Why it needs review: {view.reviewReason}</p>
         ) : null}
       </div>
+      {view.needsVerifiedAmount && mayPostRefund ? (
+        <div>
+          <Label htmlFor={`${id}-amount`}>Amount verified on the statement (paisa)</Label>
+          <Input
+            id={`${id}-amount`}
+            inputMode="numeric"
+            value={verifiedAmount}
+            maxLength={10}
+            disabled={resolve.isPending}
+            onChange={(event) => setVerifiedAmount(event.target.value)}
+          />
+        </div>
+      ) : null}
       <fieldset className="space-y-2">
         <legend className="mb-2 text-sm font-medium text-text-strong">
           What does the terminal slip show?
@@ -220,4 +241,39 @@ export function CounterCardTerminalReview({
       </Button>
     </form>
   );
+}
+
+export function PendingTerminalReviews({
+  branchId,
+  reviews,
+  onResolved,
+}: {
+  branchId: string;
+  reviews: (CardTerminalCounterView & {
+    approvedAmountMinor: number | null;
+    reviewAccess: CardTerminalReviewAccess;
+  })[];
+  onResolved: () => Promise<void>;
+}) {
+  return reviews.map((review) => (
+    <div key={review.attemptKey} className="space-y-2">
+      {review.approvedAmountMinor != null && (
+        <p>Terminal approved PKR {formatMinor(review.approvedAmountMinor)}</p>
+      )}
+      {review.reviewAccess.mayResolve ? (
+        <CounterCardTerminalReview
+          branchId={branchId}
+          view={review}
+          mayPostRefund={review.reviewAccess.mayPostRefund}
+          selfResolve={review.reviewAccess.selfResolve}
+          onResolved={onResolved}
+        />
+      ) : (
+        <p role="alert">
+          {review.reviewReason}. Ask {review.reviewAccess.askName ?? 'a manager or owner'} to review
+          this payment.
+        </p>
+      )}
+    </div>
+  ));
 }

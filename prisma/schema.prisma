@@ -1753,6 +1753,8 @@ enum PharmacyCardTerminalAttemptStatus {
   ABANDONED
   /// Needs a person: recovery gave up, or an approval could not become a tender.
   MANUAL_REVIEW
+  /// Charge evidence awaiting a reviewer independently of the active payment.
+  LATE_APPROVAL_REVIEW
   /// A reviewed charge that was reversed outside DevFathom.
   REVERSED
 }
@@ -1831,6 +1833,24 @@ model PharmacyTerminalRefundEvent {
   @@unique([organizationId, commandKey])
   @@index([organizationId, branchId, attemptId])
   @@map("pharmacy_terminal_refund_events")
+}
+
+/// P29: one slip reference backs one terminal charge. The review resolution and the refund-owed
+/// correction claim their slip here in the transaction that books the liability.
+model PharmacyTerminalSlipClaim {
+  organizationId String
+  branchId       String
+  provider       String
+  slipRef        String
+  attemptId      String
+  createdAt      DateTime @default(now())
+
+  position Int @default(0)
+  correctionId String? @unique
+
+  @@id([organizationId, provider, slipRef, position])
+  @@index([organizationId, branchId, attemptId], map: "terminal_slip_claims_attempt")
+  @@map("pharmacy_terminal_slip_claims")
 }
 
 model PharmacyRefund {

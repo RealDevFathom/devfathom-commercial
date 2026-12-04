@@ -250,13 +250,18 @@ const noop = () => undefined;
 /** The card-terminal procedures as the cashier calls them, on one request's transaction. */
 function counterCaller(
   db: ScopedDb,
-  user: { id: string; role: 'ADMIN' | 'EMPLOYEE' } = { id: actorId, role: 'ADMIN' }
+  user: { id: string; role: 'ADMIN' | 'EMPLOYEE' } = { id: actorId, role: 'ADMIN' },
+  finance = false
 ) {
   return terminalRouter.pharmacyCardTerminalRouter.createCaller({
     db,
     entitlements: {
       organizationId,
-      enabledModules: ['pharmacy-core', 'pharmacy-counter'],
+      enabledModules: [
+        'pharmacy-core',
+        'pharmacy-counter',
+        ...(finance ? ['pharmacy-finance'] : []),
+      ],
       modules: [],
       limits: {},
       seatLimit: 10,
@@ -852,6 +857,82 @@ describeDatabase('DEV-743 card-terminal counter flow on PostgreSQL', () => {
     expect(await tenant((db) => db.pharmacyRefund.count({ where: { saleId } }))).toBe(0);
   });
 
+  it('claims an ordinary approval and keeps another branch’s matching answer in review', async () => {
+    const otherBranch = 'ct_dup_' + run;
+    await setupBranch(otherBranch);
+    const providerRef = 'RRN-cross-' + run;
+    const charge = async (branchId: string) => {
+      const terminal = gatedTerminal();
+      terminal.chargeAnswers.push({ kind: 'APPROVED', providerRef, amountMinor: 850 });
+      const saleId = await openSale(branchId);
+      const { adapter } = terminal;
+      const store = storeModule.prismaCardTerminalAttemptStore((work) =>
+        withTenantDb(
+          organizationId,
+          async (db) => {
+            await db.$queryRaw`SELECT set_config('app.current_branch_id', ${branchId}, true)`;
+            return work(db);
+          },
+          { userId: actorId }
+        )
+      );
+      return service.chargeCardTerminal({ store, adapter, admission }, scopeOf(branchId), {
+        ...chargeInput(saleId),
+        amountMinor: 850,
+      });
+    };
+    const paid = await charge(branchMain);
+    expect(paid.status).toBe('SETTLED');
+    expect(
+      await tenant((db) =>
+        db.pharmacyTerminalSlipClaim.count({ where: { attemptId: paid.id, slipRef: providerRef } })
+      )
+    ).toBe(1);
+    await tenant((db) =>
+      settlement.refundPharmacyTender(
+        db,
+        scope(),
+        {
+          originalTenderId: paid.tenderId!,
+          deviceId: 'counter-device-1',
+          businessDate,
+          amountMinor: 100,
+          reason: 'Refund a partial card payment',
+          idempotencyKey: 'refund-' + randomUUID(),
+        },
+        { recordProviderRefundOwed: true }
+      )
+    );
+    expect(
+      await tenant((db) =>
+        db.pharmacyTerminalRefundEvent.count({
+          where: { attemptId: paid.id, slipRef: providerRef, kind: 'OWED' },
+        })
+      )
+    ).toBe(1);
+    const disputed = await charge(otherBranch);
+    expect(disputed).toMatchObject({
+      status: 'MANUAL_REVIEW',
+      providerRef,
+      approvedAmountMinor: 850,
+      tenderId: null,
+    });
+    expect(await tendersFor(disputed.saleId)).toEqual([]);
+    expect(await auditFor(disputed.id)).toContainEqual(
+      expect.objectContaining({
+        metadata: expect.objectContaining({ providerRef, approvedAmountMinor: 850 }),
+      })
+    );
+    expect(
+      await tenant((db) =>
+        db.pharmacyTerminalSlipClaim.findMany({
+          where: { slipRef: providerRef },
+          select: { attemptId: true },
+        })
+      )
+    ).toEqual([{ attemptId: paid.id }]);
+  });
+
   it('audits the sweep’s outcomes as the system, for the attempt’s cashier', async () => {
     const saleId = await openSale(branchMain);
     const terminal = gatedTerminal();
@@ -1040,6 +1121,265 @@ describeDatabase('DEV-743 card-terminal counter flow on PostgreSQL', () => {
     await tenant((db) =>
       db.user.update({ where: { id: lateManager }, data: { status: 'INACTIVE' } })
     );
+  });
+
+  it('keeps a terminal approval that arrives after a concurrent status check recorded "not charged"', async () => {
+    const saleId = await openSale(branchMain);
+    const { store } = depsFor(gatedTerminal());
+    const { attempt } = await store.create(scope(), {
+      ...chargeInput(saleId),
+      provider: 'FAKE_TERMINAL',
+    });
+    // Sent long enough ago that a NOT_FOUND answer counts as "never charged".
+    const sent = await store.transition(scope(), attempt, {
+      status: 'SENT',
+      sentAt: new Date(Date.now() - 10 * 60_000),
+    });
+    const unknown = await store.transition(scope(), sent!, { status: 'UNKNOWN', statusChecks: 0 });
+    expect(unknown).toMatchObject({ status: 'UNKNOWN' });
+    // Two status checks at once (the counter's and the sweep's): the first is answered late
+    // with the approval, the second at once with NOT_FOUND.
+    const queries: string[] = [];
+    let release: () => void = noop;
+    const late = new Promise<void>((resolve) => (release = resolve));
+    const adapter: Adapter & { simulated: true } = {
+      name: 'FAKE_TERMINAL',
+      simulated: true,
+      async startCharge() {
+        throw new Error('A status check never charges.');
+      },
+      async queryStatus(request) {
+        queries.push(request.operationRef);
+        if (queries.length === 1) {
+          await late;
+          return { kind: 'APPROVED', providerRef: `RRN-${run}-late`, amountMinor: 950 };
+        }
+        return { kind: 'NOT_FOUND' };
+      },
+    };
+    const deps = { store, adapter, admission, timeoutMs: 60_000 };
+    const approving = service.recoverCardTerminalAttempt(deps, scope(), attempt.attemptKey);
+    await until(() => queries.length === 1, 'the first status check');
+    await expect(
+      service.recoverCardTerminalAttempt(deps, scope(), attempt.attemptKey)
+    ).resolves.toMatchObject({ status: 'DECLINED', declineCode: 'NOT_FOUND' });
+    release();
+    await approving;
+
+    // The approval is evidence that the customer paid: it goes to a person, never lost.
+    const [stored] = await attemptsFor(saleId);
+    expect(stored).toMatchObject({
+      status: 'MANUAL_REVIEW',
+      providerRef: `RRN-${run}-late`,
+      approvedAmountMinor: 950,
+      resolvedById: null,
+    });
+    expect(stored!.reviewReason).toMatch(/approved/i);
+    expect(await tendersFor(saleId)).toEqual([]);
+  });
+
+  it.each(['replacement open', 'tenth check'] as const)(
+    'records a late approval for reviewer action after %s',
+    async (race) => {
+      const saleId = await openSale(branchMain);
+      const terminal = gatedTerminal();
+      const deps = { ...depsFor(terminal), timeoutMs: 60000 };
+      const input = chargeInput(saleId);
+      const ref = 'RRN-' + randomUUID();
+      const { attempt } = await service.beginCardTerminalCharge(deps, scope(), input);
+      const sent = await deps.store.transition(scope(), attempt, {
+        status: 'SENT',
+        sentAt: new Date(Date.now() - 600000),
+      });
+      await deps.store.transition(scope(), sent!, { status: 'UNKNOWN', statusChecks: 9 });
+      let release: () => void = noop;
+      const delayed = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let started = false;
+      deps.adapter.queryStatus = async () => {
+        if (started) return { kind: race === 'replacement open' ? 'NOT_FOUND' : 'PENDING' };
+        started = true;
+        await delayed;
+        return { kind: 'APPROVED', providerRef: ref, amountMinor: 955 };
+      };
+      const late = service.recoverCardTerminalAttempt(deps, scope(), input.attemptKey);
+      await until(() => started, 'first query');
+      let replacement: string | undefined;
+      try {
+        await service.recoverCardTerminalAttempt(deps, scope(), input.attemptKey);
+        if (race === 'replacement open') {
+          replacement = (await service.beginCardTerminalCharge(deps, scope(), chargeInput(saleId)))
+            .attempt.id;
+        }
+      } finally {
+        release();
+      }
+      await late;
+      const screen = () =>
+        tenant((db) => counterCaller(db).attempt({ branchId: branchMain, saleId }));
+      const branchReviews = () =>
+        request((db) =>
+          counterCaller(db, undefined, true).providerRefunds({ branchId: branchMain })
+        );
+      expect((await branchReviews()).pendingApprovals.map((row) => row.attemptKey)).toContain(
+        input.attemptKey
+      );
+      const reason = 'Late approval: customer may have been charged twice';
+      expect(await screen()).toMatchObject({
+        lateReviews: [
+          expect.objectContaining({ attemptKey: input.attemptKey, reviewReason: reason }),
+        ],
+      });
+      expect(await auditFor(attempt.id)).toContainEqual(
+        expect.objectContaining({
+          metadata: expect.objectContaining({
+            attemptId: attempt.id,
+            providerRef: ref,
+            approvedAmountMinor: 955,
+          }),
+        })
+      );
+      if (replacement)
+        expect(await attemptsFor(saleId)).toContainEqual(
+          expect.objectContaining({ id: replacement, status: 'CREATED' })
+        );
+      await expect(
+        service.resolveCardTerminalReview(
+          { store: deps.store },
+          { ...scope(), actorId: managerId },
+          {
+            attemptKey: input.attemptKey,
+            outcome: 'DECLINED',
+            slipRef: ref,
+            reason: 'Check the charges',
+          },
+          {}
+        )
+      ).rejects.toMatchObject({ reason: 'CHARGE_EVIDENCE_RECORDED' });
+      await request((db) =>
+        counterCaller(db).resolveReview({
+          branchId: branchMain,
+          attemptKey: input.attemptKey,
+          outcome: 'REVERSED',
+          slipRef: ref,
+          resolutionReason: 'Verified the duplicate charge',
+          managerPin,
+        })
+      );
+      expect(await screen()).toMatchObject({ lateReviews: [] });
+      expect((await branchReviews()).pendingApprovals.map((row) => row.attemptKey)).not.toContain(
+        input.attemptKey
+      );
+    }
+  );
+
+  it('keeps the amount-verification marker when a late approval reports no usable amount', async () => {
+    const saleId = await openSale(branchMain);
+    const { store } = depsFor(gatedTerminal());
+    const { attempt } = await store.create(scope(), {
+      ...chargeInput(saleId),
+      provider: 'FAKE_TERMINAL',
+    });
+    const sent = await store.transition(scope(), attempt, {
+      status: 'SENT',
+      sentAt: new Date(Date.now() - 10 * 60_000),
+    });
+    await store.transition(scope(), sent!, { status: 'UNKNOWN', statusChecks: 0 });
+    const queries: string[] = [];
+    let release: () => void = noop;
+    const late = new Promise<void>((resolve) => (release = resolve));
+    const adapter: Adapter & { simulated: true } = {
+      name: 'FAKE_TERMINAL',
+      simulated: true,
+      async startCharge() {
+        throw new Error('A status check never charges.');
+      },
+      async queryStatus(request) {
+        queries.push(request.operationRef);
+        if (queries.length === 1) {
+          await late;
+          // An amount the attempt cannot store: the terminal confirmed no amount.
+          return { kind: 'APPROVED', providerRef: `RRN-${run}-late-amount`, amountMinor: 0 };
+        }
+        return { kind: 'NOT_FOUND' };
+      },
+    };
+    const deps = { store, adapter, admission, timeoutMs: 60_000 };
+    const approving = service.recoverCardTerminalAttempt(deps, scope(), attempt.attemptKey);
+    await until(() => queries.length === 1, 'the first status check');
+    await service.recoverCardTerminalAttempt(deps, scope(), attempt.attemptKey);
+    release();
+    await approving;
+
+    const [stored] = await attemptsFor(saleId);
+    expect(stored).toMatchObject({
+      status: 'MANUAL_REVIEW',
+      providerRef: `RRN-${run}-late-amount`,
+      approvedAmountMinor: null,
+      reviewReason: 'Terminal approved a different amount',
+    });
+    // Charged, with no confirmed amount: the refund liability needs the statement's amount.
+    await expect(
+      service.resolveCardTerminalReview(
+        { store },
+        scope(),
+        {
+          attemptKey: attempt.attemptKey,
+          outcome: 'REVERSED',
+          reason: 'Customer was charged',
+          slipRef: `RRN-${run}-late-amount`,
+        },
+        { pinVerified: true },
+        async () => true
+      )
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(await attemptsFor(saleId)).toEqual([
+      expect.objectContaining({ status: 'MANUAL_REVIEW', resolvedById: null }),
+    ]);
+  });
+
+  it('sends an approval that can never become a tender to review, and a retry never charges again', async () => {
+    const branchId = `ct_branch_recall_${run}`;
+    await setupBranch(branchId);
+    const saleId = await openSale(branchId);
+    const terminal = gatedTerminal();
+    const deps = depsFor(terminal);
+    terminal.hold();
+    terminal.chargeAnswers.push({
+      kind: 'APPROVED',
+      providerRef: `RRN-${run}-recalled`,
+      amountMinor: 950,
+    });
+    const charging = service.chargeCardTerminal(deps, scopeOf(branchId), chargeInput(saleId));
+    await until(() => terminal.charges.length === 1, 'the charge');
+    // While the card is being charged, the batch on the bill is quarantined: this approval can
+    // never be recorded as the bill's payment.
+    await tenant((db) =>
+      db.pharmacyManufacturingBatch.updateMany({
+        where: { organizationId, medicineId: stock[branchId]!.medicineId },
+        data: {
+          state: 'QUARANTINED',
+          stateReason: 'Supplier quality alert',
+          stateChangedAt: new Date(),
+        },
+      })
+    );
+    terminal.release();
+    const charged = await charging;
+
+    expect(charged).toMatchObject({
+      status: 'MANUAL_REVIEW',
+      providerRef: `RRN-${run}-recalled`,
+    });
+    expect(charged.reviewReason).toMatch(/could not be recorded/);
+    // A retry (the counter's status check, or the sweep) leaves it with the reviewer.
+    await expect(
+      service.recoverCardTerminalAttempt(deps, scopeOf(branchId), charged.attemptKey)
+    ).resolves.toMatchObject({ status: 'MANUAL_REVIEW' });
+    expect(terminal.charges).toHaveLength(1);
+    expect(terminal.queries).toEqual([]);
+    expect(await tendersFor(saleId)).toEqual([]);
   });
 
   // Last: it adds a second manager, so the owner is no longer the only one who may resolve.

@@ -37,6 +37,7 @@ const data = {
   today: '2026-11-22',
   records: [row],
   historical: [],
+  pendingApprovals: [],
   peers: [],
   owner: true,
   actorId: 'owner',
@@ -62,6 +63,28 @@ describe('provider refund accounts workspace', () => {
     view.rerender(<RefundWorkspace branches={[{ id: 'b', name: 'Branch' }]} />);
     expect(screen.getByRole('alert')).toHaveTextContent('Finance read access');
   });
+  it('lists a late approval even when the original bill is no longer at the counter', () => {
+    api.list.mockReturnValue({
+      data: {
+        ...data,
+        pendingApprovals: [
+          {
+            attemptKey: 'earlier',
+            approvedAmountMinor: 1234,
+            reviewReason: 'Late approval: customer may have been charged twice',
+            reviewAccess: { mayResolve: false, askName: 'Manager A' },
+          },
+        ],
+      },
+    });
+    show();
+    expect(screen.getByRole('heading', { name: 'Payments awaiting review' })).toBeVisible();
+    expect(screen.getByText('Terminal approved PKR 12.34')).toBeVisible();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Late approval: customer may have been charged twice. Ask Manager A'
+    );
+  });
+
   it('shows the balance and access required when actions are unavailable', () => {
     api.list.mockReturnValue({ data: { ...data, canWrite: false } });
     show();
