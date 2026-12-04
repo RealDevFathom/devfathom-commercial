@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { PharmacyRxReferenceError } from '../rx-prescription-reference';
 import { PharmacySaleBatchError } from '../sale-batch-safety';
 import { PharmacySettlementError } from '../settlement';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -311,6 +312,11 @@ function permanentSettlementRefusal(error: unknown) {
   // A batch on the bill was recalled, quarantined or expired after the card was charged. The
   // bill can never take this payment as it stands.
   if (error instanceof PharmacySaleBatchError) return error.reason;
+  if (
+    error instanceof PharmacyRxReferenceError &&
+    (error.reason === 'PRESCRIPTION_REQUIRED' || error.reason === 'CONTROLLED_LINE_UNCHECKED')
+  )
+    return error.reason;
   return null;
 }
 
