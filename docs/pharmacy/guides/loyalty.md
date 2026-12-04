@@ -28,7 +28,7 @@ The owner or an authorised shop administrator can open this screen if loyalty is
 2. Enter the **PKR value of 1 point**. This is how much one point takes off a bill. It changes the value of points customers already have.
 3. Fill in **Points expire after (days)** or leave it blank for no expiry. Tick **Khata purchases earn points once the customer pays them off** if you want purchases bought on credit to earn points after full payment.
 4. Set **Largest manager adjustment (points)**. This is the total a manager can add or remove for one customer in a day.
-5. Check the earning choice even if you only want to change another setting. Then click **Save earning rate**. Check **Current earning rate** and the date above the form. The new earning rate applies from now on. It does not recalculate points already earned.
+5. The form starts with the saved earning rate selected. Click **Save earning rate** when your changes are ready. Check **Current earning rate** and the date above the form. The new earning rate applies from now on. It does not recalculate points already earned.
 
 ![Earning rate choices and settings in the sample pharmacy](img/loyalty-earning-rate.png)
 
@@ -36,7 +36,7 @@ The owner or an authorised shop administrator can open this screen if loyalty is
 
 1. Find the customer and check their balance. In **Adjust points**, choose **Add points** or **Remove points**.
 2. Enter a whole, positive number in **Number of points**, even when removing points. Write why in **Reason**. Include the receipt number if it helps explain the change.
-3. If you are the owner, leave **Your manager PIN** blank. The form asks managers to enter their own PIN each time, but ordinary branch manager accounts cannot open this screen. See **Problems found**.
+3. If you are the owner, leave **Your manager PIN** or **Your manager authenticator code** blank. The form asks managers for their own credential each time, but ordinary branch manager accounts cannot open this screen. See **Problems found**.
 4. Click **Record adjustment** once. Check the new balance and look for **Points adjusted** in the history.
 
 ### 4. Pause or restart membership
@@ -57,29 +57,29 @@ The owner or an authorised shop administrator can open this screen if loyalty is
 
 ## What the messages mean
 
-| What you see | What to do |
-| --- | --- |
-| **Loyalty access required** | Ask the owner to check your sign-in and whether the shop's package includes loyalty. |
-| **Ledger unavailable** | Click **Reset selection and retry**. Pick the branch and customer again. Tell the owner if it still will not open. |
-| **No active branch** | Ask the owner to activate a branch. |
-| **Points are not being earned** | Ask the owner to set an earning rate. Existing points are still available to spend. |
-| **Loyalty settings saved as a new version** | Check the current rate and date above the form. |
-| **The rate was not saved** | Check the rate, point value and expiry. Use a point value of PKR 0.01 to 1,000. Use 1 to 3,650 whole days for expiry or leave it blank. The rate must be above zero and cannot give back more than the amount spent. Use a whole number for the manager limit. |
-| **No matching customers** or **Showing the first 50 matches** | Try a more exact name, phone ending or loyalty number. If the customer has not been linked, ask at the counter. Get their agreement first. |
-| **No points entries for this customer yet** or **No points have been redeemed** | No changes for that customer or no points spent at that branch are listed yet. Check the customer or branch if you expected an entry. |
-| **This view has reached its 10,000-page limit** | Older entries still exist but this screen cannot show them. Ask the owner for help. |
-| **Branch balances merged** | Old branch balances were combined. Nothing was added or removed by the move. |
-| **Adjustment recorded. New balance:** or **This adjustment was already recorded** | Check the balance and history. Do not enter the same change again. |
-| **Enter a whole number of points above 0** or a message asking for a reason | Enter a whole number above zero and give a reason at least three characters long. |
-| **A removal cannot take the balance below zero** | Check the available points. Remove no more than the customer can spend. |
-| **Adjustment not recorded. Enter your manager PIN** or a message about the manager limit | Managers must use their own four- to eight-digit PIN. Ask the owner to handle a change over the limit. Do not split it into smaller changes. |
-| **Points cannot be adjusted while the member is deactivated** | Do not make the correction until the member has rejoined. |
-| A message saying the customer **has not given loyalty consent** | Check that the customer is an active member and that their agreement is on record. **Member** alone does not show that they agreed. Record genuine agreement at the counter if it is missing. |
-| **This adjustment was already recorded with different details** | Check the history before making another change. Ask the owner if the history does not match the receipt. |
-| **Card issued**, **New card issued**, or **Card revoked** | Print a new card while the code is shown. After replacement or revocation, do not use the old card. |
-| **This customer has no working card** or **The card was changed at the same time** | Reload and check the card status before trying again. If asked for a card reason, give 3 to 200 characters. |
-| **Allow pop-ups for this site, then print again** | Allow new windows for the shop's site and click **Print card** again without leaving the page. |
-| **Test only** or **This browser cannot save the test pass** | These downloads are for tests. Do not give them to customers. Use **Print card** for a working card. |
+| What you see                                                                                                                                                    | What to do                                                                                                                                                                                                                                                     |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Loyalty access required**                                                                                                                                     | Ask the owner to check your sign-in and whether the shop's package includes loyalty.                                                                                                                                                                           |
+| **Ledger unavailable**                                                                                                                                          | Click **Reset selection and retry**. Pick the branch and customer again. Tell the owner if it still will not open.                                                                                                                                             |
+| **No active branch**                                                                                                                                            | Ask the owner to activate a branch.                                                                                                                                                                                                                            |
+| **Points are not being earned**                                                                                                                                 | Ask the owner to set an earning rate. Existing points are still available to spend.                                                                                                                                                                            |
+| **Loyalty settings saved as a new version**                                                                                                                     | Check the current rate and date above the form.                                                                                                                                                                                                                |
+| **The rate was not saved**                                                                                                                                      | Check the rate, point value and expiry. Use a point value of PKR 0.01 to 1,000. Use 1 to 3,650 whole days for expiry or leave it blank. The rate must be above zero and cannot give back more than the amount spent. Use a whole number for the manager limit. |
+| **No matching customers** or **Showing the first 50 matches**                                                                                                   | Try a more exact name, phone ending or loyalty number. If the customer has not been linked, ask at the counter. Get their agreement first.                                                                                                                     |
+| **No points entries for this customer yet** or **No points have been redeemed**                                                                                 | No changes for that customer or no points spent at that branch are listed yet. Check the customer or branch if you expected an entry.                                                                                                                          |
+| **This view has reached its 10,000-page limit**                                                                                                                 | Older entries still exist but this screen cannot show them. Ask the owner for help.                                                                                                                                                                            |
+| **Branch balances merged**                                                                                                                                      | Old branch balances were combined. Nothing was added or removed by the move.                                                                                                                                                                                   |
+| **Adjustment recorded. New balance:** or **This adjustment was already recorded**                                                                               | Check the balance and history. Do not enter the same change again.                                                                                                                                                                                             |
+| **Enter a whole number of points above 0** or a message asking for a reason                                                                                     | Enter a whole number above zero and give a reason at least three characters long.                                                                                                                                                                              |
+| **A removal cannot take the balance below zero**                                                                                                                | Check the available points. Remove no more than the customer can spend.                                                                                                                                                                                        |
+| **Adjustment not recorded. Enter your manager PIN** or **Adjustment not recorded. Enter your manager authenticator code**, or a message about the manager limit | Managers must use their own four- to eight-digit PIN or current six-digit authenticator code, depending on the shop's approval setting. Ask the owner to handle a change over the limit. Do not split it into smaller changes.                                 |
+| **Points cannot be adjusted while the member is deactivated**                                                                                                   | Do not make the correction until the member has rejoined.                                                                                                                                                                                                      |
+| A message saying the customer **has not given loyalty consent**                                                                                                 | Check that the customer is an active member and that their agreement is on record. **Member** alone does not show that they agreed. Record genuine agreement at the counter if it is missing.                                                                  |
+| **This adjustment was already recorded with different details**                                                                                                 | Check the history before making another change. Ask the owner if the history does not match the receipt.                                                                                                                                                       |
+| **Card issued**, **New card issued**, or **Card revoked**                                                                                                       | Print a new card while the code is shown. After replacement or revocation, do not use the old card.                                                                                                                                                            |
+| **This customer has no working card** or **The card was changed at the same time**                                                                              | Reload and check the card status before trying again. If asked for a card reason, give 3 to 200 characters.                                                                                                                                                    |
+| **Allow pop-ups for this site, then print again**                                                                                                               | Allow new windows for the shop's site and click **Print card** again without leaving the page.                                                                                                                                                                 |
+| **Test only** or **This browser cannot save the test pass**                                                                                                     | These downloads are for tests. Do not give them to customers. Use **Print card** for a working card.                                                                                                                                                           |
 
 ## What to do when something goes wrong
 
@@ -97,12 +97,6 @@ The owner or an authorised shop administrator can open this screen if loyalty is
 - It cannot change prepaid balances here. **Manage prepaid tiers** and **Prepaid balance and ledger** open a separate screen.
 
 ## Problems found
-
-### The selected rate can differ from the saved rate
-
-1. As the owner, choose **A percentage of spend I choose**, enter 2 in **Percentage of spend**, and click **Save earning rate**.
-2. Reload the page. **Current earning rate** shows **2% of spend**, but **1% of spend** is selected below.
-3. Pick the rate you want before clicking **Save earning rate**, even if you are only changing something else.
 
 ### Branch managers are told they can make changes, but cannot open the screen
 
