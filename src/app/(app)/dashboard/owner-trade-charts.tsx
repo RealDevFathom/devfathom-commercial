@@ -75,10 +75,10 @@ export function TradeTiles({
     yesterday = points.at(-2);
   const short = last?.shortBranches ?? [],
     over = last?.overBranches ?? [];
-  const affected = [...short, ...over];
+  const affected = [...new Set([...short, ...over])];
   const cashText = affected.length
     ? `${short.length && over.length ? 'Out' : short.length ? 'Short' : 'Over'} at ${affected.length === 1 ? (branches.find((b) => b.id === affected[0])?.name ?? 'one branch') : affected.length + ' branches'}`
-    : points.length === 1 && last && last.closedBranches < branches.length
+    : todayOnly && last && last.closedBranches < branches.length
       ? `Balanced at ${last.closedBranches} of ${branches.length} branches closed`
       : 'Balanced at every till close';
   const strips = points.slice(-14);
@@ -88,20 +88,22 @@ export function TradeTiles({
         const max = Math.max(1, ...strips.map((p) => Math.abs(p[key] ?? 0)));
         const value = last?.[key] ?? null;
         const detail =
-          value == null
-            ? key === 'cashVarianceMinor'
-              ? (unavailable ?? 'No till closed yet')
-              : (unavailable ?? 'No sales yet')
-            : key === 'salesMinor'
-              ? (periodLabel ??
-                (yesterday
-                  ? money(yesterday.salesMinor) + ' all day yesterday'
-                  : 'First day of trading'))
-              : key === 'cashVarianceMinor'
-                ? cashText
-                : last?.salesMinor
-                  ? percentage(value, last.salesMinor) + ' of sales'
-                  : 'No sales yet';
+          key === 'cashVarianceMinor' && affected.length
+            ? cashText
+            : value == null
+              ? key === 'cashVarianceMinor'
+                ? (unavailable ?? 'No till closed yet')
+                : (unavailable ?? 'No sales yet')
+              : key === 'salesMinor'
+                ? (periodLabel ??
+                  (yesterday
+                    ? money(yesterday.salesMinor) + ' all day yesterday'
+                    : 'First day of trading'))
+                : key === 'cashVarianceMinor'
+                  ? cashText
+                  : last?.salesMinor
+                    ? percentage(value, last.salesMinor) + ' of sales'
+                    : 'No sales yet';
         return (
           <Link key={key} href={href(key)} className={styles.tileLink}>
             <SectionCard className={styles.tile}>

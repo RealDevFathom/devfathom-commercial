@@ -7,16 +7,18 @@ import { readImportedTrade } from './imported-trade';
 import { readTradeWindows, type DailyTradePoint, type DashboardPeriod } from './owner-trading';
 
 export function totalTrade(points: DailyTradePoint[]): DailyTradePoint {
-  const nullableSum = (key: 'marginMinor' | 'cashVarianceMinor') =>
-    points.length && points.every((p) => p[key] !== null)
-      ? points.reduce((sum, p) => sum + p[key]!, 0)
-      : null;
+  const closes = points.filter((point) => point.cashVarianceMinor !== null);
   return {
     date: points.at(-1)?.date ?? '',
     salesMinor: points.reduce((sum, p) => sum + p.salesMinor, 0),
     refundsMinor: points.reduce((sum, p) => sum + p.refundsMinor, 0),
-    marginMinor: nullableSum('marginMinor'),
-    cashVarianceMinor: nullableSum('cashVarianceMinor'),
+    marginMinor:
+      points.length && points.every((point) => point.marginMinor !== null)
+        ? points.reduce((sum, point) => sum + point.marginMinor!, 0)
+        : null,
+    cashVarianceMinor: closes.length
+      ? closes.reduce((sum, point) => sum + point.cashVarianceMinor!, 0)
+      : null,
     closedBranches: points.reduce((sum, p) => sum + p.closedBranches, 0),
     shortBranches: [...new Set(points.flatMap((p) => p.shortBranches))],
     overBranches: [...new Set(points.flatMap((p) => p.overBranches))],

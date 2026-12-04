@@ -75,10 +75,30 @@ describe('dashboard combined trade', () => {
       salesMinor: 14000,
       refundsMinor: 1200,
       marginMinor: null,
-      cashVarianceMinor: null,
+      cashVarianceMinor: 0,
     });
     expect(result.points).toHaveLength(14);
     expect(result.rows[0]).toMatchObject({ salesMinor: 11000, refundsMinor: 1050 });
+  });
+  it('sums a short and a balanced close while the third branch is open', async () => {
+    vi.mocked(readTradeWindows)
+      .mockResolvedValueOnce([
+        { ...point, cashVarianceMinor: -50000, shortBranches: ['synthetic-main'] },
+      ])
+      .mockResolvedValueOnce([point])
+      .mockResolvedValueOnce([{ ...point, cashVarianceMinor: null, closedBranches: 0 }]);
+    const result = await readDashboardTrade(
+      db,
+      'synthetic-org',
+      [...branches, { ...branches[0]!, id: 'synthetic-west' }],
+      { view: 'live' }
+    );
+    expect(result.total).toMatchObject({
+      cashVarianceMinor: -50000,
+      closedBranches: 2,
+      shortBranches: ['synthetic-main'],
+    });
+    expect(result.points.at(-1)?.cashVarianceMinor).toBe(-50000);
   });
   it('applies explicit dates and marks historical current position unavailable', async () => {
     const result = await readDashboardTrade(db, 'synthetic-org', [branches[0]!], {

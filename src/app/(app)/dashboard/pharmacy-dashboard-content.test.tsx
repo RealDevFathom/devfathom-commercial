@@ -721,7 +721,11 @@ describe('owner chart dashboard', () => {
     expect(cash()).not.toHaveTextContent('Rs 0');
     Object.assign(last, { cashVarianceMinor: 0, closedBranches: 2 });
     view.rerender(<PharmacyDashboardContent role="ADMIN" />);
-    expect(cash()).toHaveTextContent('Balanced at every till close');
+    expect(cash()).toHaveTextContent('Balanced at 2 of 3 branches closed');
+    Object.assign(last, { cashVarianceMinor: -50000, shortBranches: ['A'] });
+    view.rerender(<PharmacyDashboardContent role="ADMIN" />);
+    expect(cash()).toHaveTextContent('−Rs 500');
+    expect(cash()).toHaveTextContent('Short at A');
   });
   it('keeps a hidden stock widget’s grid position between money and safety', () => {
     const layout = pharmacyDashboardDefault('ADMIN');
