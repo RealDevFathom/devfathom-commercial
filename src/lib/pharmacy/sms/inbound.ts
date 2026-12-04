@@ -71,6 +71,8 @@ export async function handleInboundSmsMessage(
       const actor = customer.userId ?? `sms:${last4}`;
 
       if (keyword === 'STOP') {
+        let smsSuperseded = false;
+        let wrote = false;
         for (const [purpose, channel] of STOP_REVOKED) {
           const latest = await db.patientConsent.findFirst({
             where: { organizationId, patientId: customer.patientId, purpose, channel },
@@ -79,7 +81,10 @@ export async function handleInboundSmsMessage(
           });
           // A newer purpose-specific event supersedes this delayed reply (STOP
           // wins ties).
-          if (latest && latest.recordedAt > message.receivedAt) continue;
+          if (latest && latest.recordedAt > message.receivedAt) {
+            if (purpose === 'REMINDERS' && channel === 'SMS') smsSuperseded = true;
+            continue;
+          }
           // SMS reminders always record the newest refusal, even when already
           // withdrawn, so a delayed older START cannot override this STOP.
           // Other purposes only need a row when there is a grant to revoke.
@@ -92,7 +97,14 @@ export async function handleInboundSmsMessage(
             { patientId: customer.patientId, purpose, channel, granted: false, source: 'REPLY' },
             message.receivedAt
           );
+          wrote = true;
         }
+        // A newer START still stands for SMS reminders, so this STOP is stale: older
+        // promotional grants above are still withdrawn, but nothing is acknowledged.
+        if (smsSuperseded)
+          return wrote
+            ? { result: 'STALE_CONSENT' as const }
+            : ignore('STALE_CONSENT', 'STALE_CONSENT');
         return { result: 'OPTED_OUT' as const, customerId: customer.id };
       }
 
@@ -110,20 +122,21 @@ export async function handleInboundSmsMessage(
       });
       if (latest && latest.recordedAt >= message.receivedAt)
         return ignore('STALE_CONSENT', 'STALE_CONSENT');
-      if (!latest?.granted || latest.revokedAt)
-        await writePatientConsent(
-          db,
-          organizationId,
-          actor,
-          {
-            patientId: customer.patientId,
-            purpose: 'REMINDERS',
-            channel: 'SMS',
-            granted: true,
-            source: 'REPLY',
-          },
-          message.receivedAt
-        );
+      // Record every accepted START, even when consent is already granted: its
+      // message time is what a delayed older STOP must be compared against.
+      await writePatientConsent(
+        db,
+        organizationId,
+        actor,
+        {
+          patientId: customer.patientId,
+          purpose: 'REMINDERS',
+          channel: 'SMS',
+          granted: true,
+          source: 'REPLY',
+        },
+        message.receivedAt
+      );
       return { result: 'OPTED_IN' as const, customerId: customer.id };
     }
   );
