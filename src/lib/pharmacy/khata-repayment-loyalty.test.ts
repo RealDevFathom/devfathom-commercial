@@ -145,7 +145,13 @@ function store(
     },
     pharmacyCustomer: { findFirst: vi.fn().mockResolvedValue({ patientId: 'patient_1' }) },
     patientConsent: {
-      findFirst: vi.fn().mockResolvedValue({ granted: options.granted ?? true, revokedAt: null }),
+      findMany: vi.fn().mockResolvedValue([
+        {
+          granted: options.granted ?? true,
+          revokedAt: null,
+          recordedAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      ]),
     },
     pharmacyLoyaltyPointsEntry: {
       findUnique: vi.fn(

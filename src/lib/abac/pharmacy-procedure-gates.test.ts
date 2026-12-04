@@ -195,4 +195,16 @@ describe('DEV-959B: the gate each pharmacy procedure enforces matches the map', 
       enforcedProcedureGate(denyByDefaultProcedure.query(resolve) as unknown as ProcedureLike)
     ).toEqual(['refused']);
   });
+
+  it('reads an either-of gate as one token naming every alternative', async () => {
+    const { anyCapabilityProcedure } = await import('@/server/trpc');
+    const resolve = async () => null;
+    expect(
+      enforcedProcedureGate(
+        anyCapabilityProcedure(['pharmacy:safety', 'pharmacy:inventory']).mutation(
+          resolve
+        ) as unknown as ProcedureLike
+      )
+    ).toEqual(['pharmacy:inventory OR pharmacy:safety']);
+  });
 });
