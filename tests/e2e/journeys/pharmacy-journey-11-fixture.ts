@@ -52,7 +52,7 @@ export async function stageSubstitutionBills() {
     return {
       ...bill,
       id,
-      receiptNumber: bill.suffix === 'second' ? Number.parseInt(labelKey, 16) + 1 : null,
+      receiptNumber: bill.suffix === 'second' ? Number.parseInt(labelKey, 16) >>> 1 || 1 : null,
       saleLineId: `${id}_sale_line`,
       prescriptionLineId: `${id}_rx_line`,
       prescribedId: `${id}_presentation`,
