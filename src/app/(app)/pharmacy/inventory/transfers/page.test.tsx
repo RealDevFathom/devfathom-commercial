@@ -41,6 +41,9 @@ function makeContext() {
     entitlements: {},
     requestMeta: { ip: null, userAgent: null },
     db: {
+      organization: {
+        findFirst: vi.fn().mockResolvedValue({ requireApprovalAuthenticator: false }),
+      },
       pharmacyBranch: { findMany: vi.fn().mockResolvedValue([main, other]) },
       pharmacyStockBalance: { findMany: vi.fn().mockResolvedValue([]) },
       pharmacyStockLocation: { findMany: vi.fn().mockResolvedValue([]) },

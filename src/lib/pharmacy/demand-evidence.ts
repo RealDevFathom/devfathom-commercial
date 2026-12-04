@@ -171,6 +171,7 @@ function evidenceRows(input: DemandEvidenceInput): Map<string, DemandEvidenceDay
 export function forecastDemandEvidence(input: DemandEvidenceInput): DemandForecast {
   const rows = evidenceRows(input);
   const origin = demandDateMs(input.originDate);
+  const historyStart = demandDateMs(input.historyStartDate);
   const cutoff = Math.min(origin, demandInstantMs(input.source.asOf));
   const observed = new Map<string, number>();
   const coverage = {
@@ -249,8 +250,11 @@ export function forecastDemandEvidence(input: DemandEvidenceInput): DemandForeca
     }
     // Preserve weekday distance even across unknown, closed and censored dates.
     const lagDays = (Math.floor(i / 7) + 1) * 7;
-    const lagDate = demandDateAfter(date, -lagDays);
-    const seasonal = input.method === 'WEEKLY_SEASONAL_NAIVE' ? observed.get(lagDate) : undefined;
+    const lagDate =
+      input.method === 'WEEKLY_SEASONAL_NAIVE' && origin + (i - lagDays) * DAY_MS >= historyStart
+        ? demandDateAfter(date, -lagDays)
+        : undefined;
+    const seasonal = lagDate === undefined ? undefined : observed.get(lagDate);
     days.push({
       date,
       units: seasonal ?? mean,
@@ -260,7 +264,8 @@ export function forecastDemandEvidence(input: DemandEvidenceInput): DemandForeca
           : mean === null
             ? 'UNAVAILABLE'
             : 'RECENT_MEAN',
-      evidenceDates: seasonal !== undefined ? [lagDate] : [...observed.keys()],
+      evidenceDates:
+        lagDate !== undefined && seasonal !== undefined ? [lagDate] : [...observed.keys()],
     });
   }
   return {

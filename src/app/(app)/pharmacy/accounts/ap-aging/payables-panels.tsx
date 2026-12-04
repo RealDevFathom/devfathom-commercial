@@ -249,7 +249,7 @@ export function CreditSetOff({
       <SectionCard title="Set off supplier credit notes" titleLevel={2}>
         <p className="text-sm text-text-muted">
           Credit notes are in PKR. Choose the bill a credit note pays down; the bill is reduced only
-          after a manager or owner approves the request with their own PIN.
+          after a manager or owner confirms the request with their approval credential.
         </p>
         {suggestion.lines.length ? (
           <div className="overflow-x-auto">
@@ -356,7 +356,7 @@ export function CreditSetOff({
           <>
             <p className="text-sm text-text-muted">
               Reversing posts the mirror entry: the bill owes the amount again and the credit note
-              has it back. It needs a manager or owner PIN and a reason.
+              has it back. It needs a manager or owner to confirm and provide a reason.
             </p>
             <ul className="mt-3 divide-y divide-border-subtle">
               {approved.map((setOff) => {
