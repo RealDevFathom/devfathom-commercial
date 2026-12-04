@@ -91,8 +91,11 @@ async function seed(tx: Tx, org: string, medicines: number, batches: number) {
     await tx.$executeRaw`INSERT INTO pharmacy_medicines (id,"productName","productFamily","updatedAt")
     SELECT ${org}||'-m'||i,'Synthetic '||i,'PHARMACEUTICAL',now() FROM generate_series(1,${medicines}::int) i`
   ).toBe(medicines);
+  // Refresh statistics before validating bulk foreign keys, including on repeat runs.
+  await tx.$executeRawUnsafe('ANALYZE pharmacy_medicines');
   await tx.$executeRaw`INSERT INTO pharmacy_presentations (id,"medicineId",presentation,"updatedAt")
     SELECT id,id,'Tablet',now() FROM pharmacy_medicines WHERE "organizationId"=${org}`;
+  await tx.$executeRawUnsafe('ANALYZE pharmacy_presentations');
   await tx.$executeRaw`INSERT INTO pharmacy_pack_levels (id,"presentationId","versionGroupId",version,level,"unitsPerParent","effectiveFrom")
     SELECT id,id,id,1,'STRIP',1,now() FROM pharmacy_presentations WHERE "organizationId"=${org}`;
   // Four known windows, one expired, one unknown, and the remaining stock beyond the horizon.
@@ -103,6 +106,7 @@ async function seed(tx: Tx, org: string, medicines: number, batches: number) {
         WHEN 4 THEN 120 WHEN 5 THEN -2 WHEN 6 THEN NULL ELSE 365 END),now()
     FROM generate_series(1,${batches}::int) i`
   ).toBe(batches);
+  await tx.$executeRawUnsafe('ANALYZE pharmacy_manufacturing_batches, pharmacy_pack_levels');
   expect(
     await tx.$executeRaw`INSERT INTO pharmacy_inventory_lots
     (id,"branchId","manufacturingBatchId","packLevelId","unitsPerPack","supplierName","supplierInvoiceRef","unitCostMinor","printedMrpMinor","receivedExpiresAt","receivedExpiryPrecision","receivedAt","updatedAt")
@@ -117,9 +121,8 @@ async function seed(tx: Tx, org: string, medicines: number, batches: number) {
     last: number
   ) => tx.$executeRaw`INSERT INTO pharmacy_stock_movements
     (id,"organizationId","branchId","inventoryLotId","stockLocationId",kind,disposition,"quantityUnits","sealedPackDelta","actorId","idempotencyKey")
-    SELECT lot.id,${org},${org},lot.id,${org},'RECEIPT','AVAILABLE',2,2,${actor},lot.id
-    FROM generate_series(${first}::int,${last}::int) i
-    JOIN pharmacy_inventory_lots lot ON lot."organizationId"=${org} AND lot.id=${org}||'-b'||i`;
+    SELECT id,${org},${org},id,${org},'RECEIPT','AVAILABLE',2,2,${actor},id
+    FROM (SELECT ${org}||'-b'||i AS id FROM generate_series(${first}::int,${last}::int) i) lots`;
   const initial = Math.min(512, batches);
   expect(await postReceipts(1, initial)).toBe(initial);
   if (initial < batches) {
