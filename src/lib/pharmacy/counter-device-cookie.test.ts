@@ -177,16 +177,18 @@ describe('counter device cookie attributes', () => {
     });
   });
 
-  it('permits a non-secure cookie over local HTTP only outside production', () => {
-    const local = request({}, 'POST', 'http://localhost:3000');
-    vi.stubEnv('NODE_ENV', 'development');
-    expect(counterDeviceCookieSecure(local)).toBe(false);
-    vi.stubEnv('NODE_ENV', 'production');
-    expect(counterDeviceCookieSecure(local)).toBe(true);
-  });
+  it.each(['localhost', '127.0.0.1'])(
+    'permits a non-secure cookie over HTTP on %s only outside production',
+    (host) => {
+      const local = request({}, 'POST', `http://${host}:3000`);
+      vi.stubEnv('NODE_ENV', 'development');
+      expect(counterDeviceCookieSecure(local)).toBe(false);
+      vi.stubEnv('NODE_ENV', 'production');
+      expect(counterDeviceCookieSecure(local)).toBe(true);
+    }
+  );
 
-  // Known bug: the implementation treats any non-production HTTP origin as local development.
-  it.fails('keeps the Secure attribute on non-local HTTP in development', () => {
+  it('keeps the Secure attribute on non-local HTTP in development', () => {
     vi.stubEnv('NODE_ENV', 'development');
     expect(counterDeviceCookieSecure(request({}, 'POST', 'http://counter.example.test'))).toBe(
       true
