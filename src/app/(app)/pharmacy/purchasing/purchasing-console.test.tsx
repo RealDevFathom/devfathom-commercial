@@ -1337,6 +1337,23 @@ describe('goods-in scan and duplicate serial', () => {
     expect(result.searchParams.get('notice')).toMatch(/same batch and expiry is entered twice/);
   });
 
+  it('hides the pack photo reader without explicit OCR opt-in', async () => {
+    vi.stubEnv('PHARMACY_PACK_OCR_ADAPTER', undefined);
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://develop.devfathom.com');
+    try {
+      mocks.createCaller.mockReturnValue(
+        callerStub({ purchaseOrders: vi.fn().mockResolvedValue([order]) })
+      );
+      const view = render(await ReceivingPage({ searchParams: params({ order: 'po-1' }) }));
+      expect(view.container.querySelector('input[name="printedMrp:line-1"]')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: /Read batch and expiry/ })
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("pre-selects the branch's receiving default on every lot slot without guessing", async () => {
     const twoShelves = {
       ...workspace,
