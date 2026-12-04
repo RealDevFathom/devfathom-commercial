@@ -52,6 +52,7 @@ describe('transfer card expiry (QA-3)', () => {
         action={vi.fn()}
         branchId="branch-1"
         currentUserId="user-1"
+        approvalKind="PIN"
         transfer={transfer}
         witnesses={[]}
       />
@@ -66,12 +67,17 @@ describe('transfer card expiry (QA-3)', () => {
 });
 
 describe('DEV-80 transfer requests and solo approval', () => {
-  const renderCard = (overrides: Record<string, unknown>, soloApprover = false) =>
+  const renderCard = (
+    overrides: Record<string, unknown>,
+    soloApprover = false,
+    approvalKind: 'CODE' | 'PIN' = 'PIN'
+  ) =>
     render(
       <TransferCard
         action={vi.fn()}
         branchId="branch-1"
         currentUserId="user-1"
+        approvalKind={approvalKind}
         soloApprover={soloApprover}
         transfer={{ ...transfer, ...overrides } as unknown as TransferBoardRow}
         witnesses={[]}
@@ -96,6 +102,19 @@ describe('DEV-80 transfer requests and solo approval', () => {
     renderCard({ status: 'ALLOCATED' }, true);
     expect(screen.getByLabelText('Your PIN')).toHaveAttribute('name', 'soloPin');
     expect(screen.getByRole('button', { name: /Approve TR-.* with PIN/ })).toBeInTheDocument();
+  });
+
+  it('uses a six-digit code for solo approvals and receipt shortfall witnesses in code mode', () => {
+    const approval = renderCard({ status: 'ALLOCATED' }, true, 'CODE');
+    expect(screen.getByLabelText('Your authenticator code')).toHaveAttribute('pattern', '[0-9]{6}');
+    expect(
+      screen.getByRole('button', { name: /Approve TR-.* with authenticator code/ })
+    ).toBeInTheDocument();
+    approval.unmount();
+    renderCard({ direction: 'INBOUND', status: 'DISPATCHED' }, false, 'CODE');
+    const witness = screen.getByLabelText(/Witness authenticator code/i);
+    expect(witness).toHaveAttribute('pattern', '[0-9]{6}');
+    expect(witness).toHaveAttribute('maxlength', '6');
   });
 
   it('still waits for a colleague when the allocator is not a solo owner', () => {

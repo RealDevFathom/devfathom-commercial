@@ -29,6 +29,7 @@ import {
 import { useTheme } from '@/components/theme-provider';
 import { useEntitlements } from '@/components/entitlements-provider';
 import { isModuleGranted, moduleForProcedure } from '@/lib/module-catalog';
+import { notificationHref } from '@/lib/notification-link';
 import { getSearchCategoryAccess } from '@/lib/search-access';
 import { cn } from '@/lib/utils';
 import { inviteCopyForVertical } from '@/lib/vertical-catalog';
@@ -588,6 +589,8 @@ type BellNotification = {
   message: string | null;
   createdAt: Date | string;
   isRead: boolean;
+  entityType?: string | null;
+  entityId?: string | null;
 };
 
 /**
@@ -680,6 +683,8 @@ function RestaurantNotificationBell({ touchTarget }: { touchTarget: boolean }) {
       message: notification.body,
       createdAt: notification.createdAt,
       isRead: notification.isRead,
+      entityType: notification.entityType,
+      entityId: notification.entityId,
     })) ?? [];
 
   return (
@@ -757,38 +762,64 @@ function NotificationBellView({
                   )}
                 </div>
               ) : (
-                notifications.slice(0, 10).map((n) => (
-                  <button
-                    key={n.id}
-                    onClick={() => {
-                      if (!n.isRead) onMarkRead(n.id);
-                    }}
-                    className={cn(
-                      'flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-secondary/50 border-b border-border/40 last:border-0',
-                      !n.isRead && 'bg-primary/[0.05]'
-                    )}
-                  >
-                    {!n.isRead && (
-                      <div className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-primary" />
-                    )}
-                    <div className={cn('flex-1 min-w-0', n.isRead && 'ml-5')}>
-                      <p
-                        className={cn(
-                          'text-xs',
-                          n.isRead ? 'text-muted-foreground' : 'text-foreground font-medium'
-                        )}
-                      >
-                        {n.title}
-                      </p>
-                      <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                        {n.message}
-                      </p>
-                      <p className="text-[10px] text-muted-foreground/50 mt-1">
-                        {formatDistanceToNow(new Date(n.createdAt), { addSuffix: true })}
-                      </p>
-                    </div>
-                  </button>
-                ))
+                notifications.slice(0, 10).map((n) => {
+                  const href = notificationHref(n);
+                  const className = cn(
+                    'flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-secondary/50 border-b border-border/40 last:border-0',
+                    !n.isRead && 'bg-primary/[0.05]',
+                    href &&
+                      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring'
+                  );
+                  const markRead = () => {
+                    if (!n.isRead) onMarkRead(n.id);
+                  };
+                  const content = (
+                    <>
+                      {!n.isRead && (
+                        <div className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-primary" />
+                      )}
+                      <div className={cn('flex-1 min-w-0', n.isRead && 'ml-5')}>
+                        <p
+                          className={cn(
+                            'text-xs',
+                            n.isRead ? 'text-muted-foreground' : 'text-foreground font-medium'
+                          )}
+                        >
+                          {n.title}
+                        </p>
+                        <p
+                          className={cn(
+                            'text-[11px] text-muted-foreground mt-0.5',
+                            href ? 'wrap-break-word' : 'truncate'
+                          )}
+                        >
+                          {n.message}
+                        </p>
+                        <p className="text-[10px] text-muted-foreground/50 mt-1">
+                          {formatDistanceToNow(new Date(n.createdAt), { addSuffix: true })}
+                        </p>
+                      </div>
+                    </>
+                  );
+                  return href ? (
+                    <Link
+                      key={n.id}
+                      href={href}
+                      prefetch={false}
+                      className={className}
+                      onClick={() => {
+                        markRead();
+                        setOpen(false);
+                      }}
+                    >
+                      {content}
+                    </Link>
+                  ) : (
+                    <button key={n.id} type="button" className={className} onClick={markRead}>
+                      {content}
+                    </button>
+                  );
+                })
               )}
             </div>
           </div>
