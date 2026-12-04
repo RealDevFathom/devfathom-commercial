@@ -214,6 +214,11 @@ function callAs<T>(
       user: {
         id: userId,
         organizationId,
+        organizationSlug: organizationId,
+        organizationStatus: 'ACTIVE',
+        name: 'D28 caller',
+        email: `${userId}@example.test`,
+        title: 'Test fixture',
         role: 'EMPLOYEE',
         status: 'ACTIVE',
         department: 'OPERATIONS',
@@ -242,7 +247,7 @@ function callAs<T>(
         support: null,
         requestMeta: { ip: null, userAgent: null },
         audit: { detail: {}, db: tx },
-      } as Parameters<Harness['app']['createCaller']>[0]).pharmacySop
+      }).pharmacySop
     );
   });
 }
@@ -295,11 +300,11 @@ describe.skipIf(!runtimeUrl)('D28 pharmacy SOP real caller on PostgreSQL', () =>
         .sort()
     ).toEqual(Object.keys(procedures).sort());
     expect(
-      Object.entries(procedures)
+      Object.entries(harness.sopRouter._def.record)
         .filter(([, procedure]) => procedure._def.type === 'mutation')
-        .map(([path]) => path)
+        .map(([name]) => name)
         .sort()
-    ).toEqual(mutations.map((name) => `pharmacySop.${name}`).sort());
+    ).toEqual([...mutations].sort());
   });
 
   for (const name of names) {

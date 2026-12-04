@@ -14,6 +14,7 @@ export async function loadHarness() {
     ...tenancy,
     db: database.db,
     app: trpc.router({ pharmacySop: sop.pharmacySopRouter }),
+    sopRouter: sop.pharmacySopRouter,
     packs: library.PHARMACY_SOP_PACKS,
   };
 }
