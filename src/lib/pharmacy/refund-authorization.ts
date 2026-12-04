@@ -147,7 +147,8 @@ export async function verifyRefundPin(
       : [];
   const attempts = credential ?? authenticator;
   if (!attempts) {
-    // Both methods require the live PIN record that carries approval lockout.
+    // Ordinary refunds require a live staff PIN record. Administrator payment
+    // approval can also use the enrolled authenticator’s own lockout record.
     // Only the signed-in, detailed flow should disclose which prerequisite is missing.
     return { blocked: options?.reportCredentialState ? NO_PIN_SET_MESSAGE : REFUND_PIN_BLOCKED };
   }
@@ -159,28 +160,24 @@ export async function verifyRefundPin(
         : {}),
     };
   }
-  const credentialInput: Omit<ApprovalSecretInput, 'approverRight' | 'purpose'> = {
+  const credentialInput: Omit<ApprovalSecretInput, 'approverRight'> = {
     organizationId,
     approverUserId: actorId,
     credentialHash: credential?.credentialHash ?? null,
     secret: pin,
     action: input.action ?? 'pharmacy.refund',
-    requestedById: input.requestedById ?? actorId,
+    requestedById: requester,
+    purpose: input.administratorApproval || requester !== actorId ? 'APPROVAL' : 'OWN_ACTION',
     now,
   };
   const verified = input.administratorApproval
-    ? await verifyApprovalSecret(db, {
-        ...credentialInput,
-        approverRight: 'OWNER',
-        purpose: 'APPROVAL',
-      })
-    : await (
-        options?.reportCredentialState ? verifyApprovalSecretWithSetupStatus : verifyApprovalSecret
-      )(db, {
-        ...credentialInput,
-        approverRight: 'pharmacy:manage',
-        purpose: input.requestedById && input.requestedById !== actorId ? 'APPROVAL' : 'OWN_ACTION',
-      });
+    ? await verifyApprovalSecret(db, { ...credentialInput, approverRight: 'OWNER' })
+    : options?.reportCredentialState
+      ? await verifyApprovalSecretWithSetupStatus(db, {
+          ...credentialInput,
+          approverRight: 'pharmacy:manage',
+        })
+      : await verifyApprovalSecret(db, { ...credentialInput, approverRight: 'pharmacy:manage' });
   if (verified === 'SETUP_REQUIRED') return { blocked: REFUND_PIN_BLOCKED, setupRequired: true };
   if (verified && budget?.windowStartedAt)
     await refundRateLimit(budgetKey, LOCKOUT_DURATION_MS, budget.windowStartedAt);
