@@ -202,6 +202,36 @@ export async function releaseCounterQuotasForSafety(
 }
 
 /**
+ * Validate the caller's branch before any stock reads. The returned query binds
+ * an unscoped transaction only while reading branch-protected restock reservations.
+ */
+export async function counterStockReservationReader(db: ScopedDb, branchId: string) {
+  const [context] = await db.$queryRaw<Array<{ branchId: string | null }>>(
+    Prisma.sql`SELECT NULLIF(current_setting('app.current_branch_id', true), '') AS "branchId"`
+  );
+  const previousBranchId = context!.branchId ?? '';
+  if (previousBranchId && previousBranchId !== branchId) {
+    throw new PharmacyInventoryError(
+      'CROSS_BRANCH_REFERENCE',
+      'The transaction is already bound to a different branch.'
+    );
+  }
+
+  return async function readReservations<T>(query: Prisma.Sql): Promise<T[]> {
+    if (previousBranchId === branchId) return db.$queryRaw<T[]>(query);
+
+    await db.$queryRaw(Prisma.sql`SELECT set_config('app.current_branch_id', ${branchId}, true)`);
+    try {
+      return await db.$queryRaw<T[]>(query);
+    } finally {
+      await db.$queryRaw(
+        Prisma.sql`SELECT set_config('app.current_branch_id', ${previousBranchId}, true)`
+      );
+    }
+  };
+}
+
+/**
  * After a safety move took `units` out of one AVAILABLE bucket: when what is left free
  * (on hand less supplier claims and order reservations) no longer covers the counters'
  * open quotas, the move took units a counter held, so those quotas are released. A move
@@ -214,14 +244,11 @@ export async function releaseCounterQuotasAffectedBy(
   bucket: { inventoryLotId: string; stockLocationId: string },
   cause: CounterQuotaSafetyCause
 ): Promise<ReleasedCounterQuota[]> {
+  const readReservations = await counterStockReservationReader(db, scope.branchId);
   const holds = await counterHoldsOn(db, scope, bucket);
   if (!holds.length) return [];
   const held = holds.reduce((total, hold) => total + hold.heldUnits, 0);
-  // Restock reservations are visible only within the branch bound to this transaction.
-  await db.$queryRaw(
-    Prisma.sql`SELECT set_config('app.current_branch_id', ${scope.branchId}, true)`
-  );
-  const rows = await db.$queryRaw<Array<{ freeUnits: number | bigint }>>(Prisma.sql`
+  const rows = await readReservations<{ freeUnits: number | bigint }>(Prisma.sql`
     SELECT (balance."onHandUnits" - COALESCE((
       SELECT SUM(claim."reservedUnits") FROM "pharmacy_supplier_claims" claim
        WHERE claim."organizationId" = balance."organizationId"

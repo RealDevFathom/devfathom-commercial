@@ -225,11 +225,45 @@ describe('safety releases', () => {
 
   it('does not read free stock if no counter has an outstanding hold', async () => {
     const { db, query, updateMany, audit } = doubles();
-    query.mockResolvedValue([]);
+    query.mockResolvedValueOnce([{ branchId: null }]).mockResolvedValueOnce([]);
     await expect(releaseCounterQuotasAffectedBy(db, scope, bucket, 'QUARANTINE')).resolves.toEqual(
       []
     );
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query.mock.calls[0]![0].sql).toContain("current_setting('app.current_branch_id'");
+    expect(query.mock.calls[1]![0].sql).toContain('SUM(quota.');
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it('refuses a different bound branch before reading holds or changing the setting', async () => {
+    const { db, query } = doubles();
+    query.mockResolvedValueOnce([{ branchId: 'other-branch' }]);
+    await expect(
+      releaseCounterQuotasAffectedBy(db, scope, bucket, 'QUARANTINE')
+    ).rejects.toMatchObject({
+      reason: 'CROSS_BRANCH_REFERENCE',
+    });
     expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0]![0].sql).toContain("current_setting('app.current_branch_id'");
+  });
+
+  it('restores the caller branch after a free-units read rejects', async () => {
+    const { db, query, updateMany, audit } = doubles();
+    const failure = new Error('Free units read failed');
+    query
+      .mockResolvedValueOnce([{ branchId: null }])
+      .mockResolvedValueOnce([hold])
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValueOnce([]);
+    await expect(releaseCounterQuotasAffectedBy(db, scope, bucket, 'QUARANTINE')).rejects.toBe(
+      failure
+    );
+    expect(query.mock.calls[4]![0]).toMatchObject({
+      sql: "SELECT set_config('app.current_branch_id', ?, true)",
+      values: [''],
+    });
     expect(updateMany).not.toHaveBeenCalled();
     expect(audit).not.toHaveBeenCalled();
   });
@@ -239,13 +273,25 @@ describe('safety releases', () => {
     async (freeUnits) => {
       const { db, query, updateMany, audit } = doubles();
       query
+        .mockResolvedValueOnce([{ branchId: null }])
         .mockResolvedValueOnce([hold])
         .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([{ freeUnits }]);
+        .mockResolvedValueOnce([{ freeUnits }])
+        .mockResolvedValueOnce([]);
       await expect(
         releaseCounterQuotasAffectedBy(db, scope, bucket, 'QUARANTINE')
       ).resolves.toEqual([]);
-      expect(query).toHaveBeenCalledTimes(3);
+      expect(query).toHaveBeenCalledTimes(5);
+      expect(query.mock.calls[0]![0].sql).toContain("current_setting('app.current_branch_id'");
+      expect(query.mock.calls[2]![0]).toMatchObject({
+        sql: "SELECT set_config('app.current_branch_id', ?, true)",
+        values: [scope.branchId],
+      });
+      expect(query.mock.calls[3]![0].sql).toContain('FROM "pharmacy_restock_reservations"');
+      expect(query.mock.calls[4]![0]).toMatchObject({
+        sql: "SELECT set_config('app.current_branch_id', ?, true)",
+        values: [''],
+      });
       expect(updateMany).not.toHaveBeenCalled();
       expect(audit).not.toHaveBeenCalled();
     }
@@ -260,9 +306,11 @@ describe('safety releases', () => {
     async ({ rows }) => {
       const { db, query, updateMany, audit } = doubles();
       query
+        .mockResolvedValueOnce([{ branchId: null }])
         .mockResolvedValueOnce([hold])
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce(rows)
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([open]);
       vi.useFakeTimers();
       vi.setSystemTime(now);
@@ -270,7 +318,12 @@ describe('safety releases', () => {
         await expect(
           releaseCounterQuotasAffectedBy(db, scope, bucket, 'QUARANTINE')
         ).resolves.toEqual([result]);
-        expect(query).toHaveBeenCalledTimes(4);
+        expect(query).toHaveBeenCalledTimes(6);
+        expect(query.mock.calls[4]![0]).toMatchObject({
+          sql: "SELECT set_config('app.current_branch_id', ?, true)",
+          values: [''],
+        });
+        expect(query.mock.calls[5]![0].sql).toContain('FOR UPDATE');
         expect(updateMany).toHaveBeenCalledWith(
           expect.objectContaining({ data: { releasedAt: now } })
         );
