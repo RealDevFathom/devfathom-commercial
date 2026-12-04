@@ -486,7 +486,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'create-approved-imported-medicines',
-        text: 'Create the medicines from an imported file once its request is approved, and see how far it has got',
+        text: "Create the medicines from an imported file once its request is approved, and see how far it has got (when the file's reorder levels apply at a branch, only the owner or a person assigned to that branch can run it)",
         sites: {},
       },
     ],
@@ -926,7 +926,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'quarantine-expiring-stock',
         text: 'Quarantine near-expiry and expired stock at their branches',
-        sites: {},
+        sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
       },
       {
         id: 'solo-owner-approve-own',
@@ -1195,6 +1195,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
         sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
       },
       {
+        id: 'quarantine-expiring-stock-their-branches',
+        text: 'Quarantine near-expiry and expired stock at their branches from the expiry or inventory board, as a safety hold that only the safety permission releases',
+        sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
+      },
+      {
         id: 'release-safety-quarantine-their-branches',
         text: 'Release stock that pharmacy safety held in quarantine, at their branches, with a reason',
         sites: {
@@ -1445,9 +1450,9 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
         'DEV-961: the registry of approver rights the shared approval path accepts and the forced authenticator set-up asks about (a comment and the list); grants nothing',
     },
     'src/lib/pharmacy/refund-authorization.ts': {
-      count: 1,
+      count: 2,
       reason:
-        'DEV-961: names the approver right this approval already checks, for the shared approval path (approverRight); grants nothing',
+        'DEV-961: the shared approval path and its setup-status variant name the same approver right already checked by the refund flow; grants nothing',
     },
     'src/server/routers/pharmacy-supplier-compliance.ts': { count: 1, reason: 'comment' },
     'src/lib/pharmacy/accounts/ap-reversal-approvers.ts': {

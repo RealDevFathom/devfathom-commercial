@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   writeOff: vi.fn(),
   release: vi.fn(),
   releaseSafety: vi.fn(),
+  quarantineExpiring: vi.fn(),
   holds: vi.fn(),
   createLocation: vi.fn(),
   acknowledgeRecall: vi.fn(),
@@ -106,6 +107,9 @@ function makeContext() {
     requestMeta: { ip: '203.0.113.7' },
     audit: { detail: {} },
     db: {
+      organization: {
+        findFirst: vi.fn().mockResolvedValue({ requireApprovalAuthenticator: false }),
+      },
       pharmacyBranch: { findMany: vi.fn().mockResolvedValue([branch]) },
       pharmacyStockLocation: { findMany: vi.fn().mockResolvedValue([location]) },
       pharmacyInventoryLot: { findMany: lots },
@@ -147,6 +151,7 @@ beforeEach(() => {
     writeOff: mocks.writeOff,
     releaseQuarantinedPart: mocks.release,
     releaseSafetyQuarantine: mocks.releaseSafety,
+    quarantineExpiring: mocks.quarantineExpiring,
     createLocation: mocks.createLocation,
     acknowledgeRecall: mocks.acknowledgeRecall,
     dailyCycleCountList: mocks.cycleList,
@@ -633,6 +638,23 @@ describe('Quarantine resolution forms', () => {
     ).toHaveValue('user');
     expect(within(form).getByText(/Confirm with your own PIN/)).toBeInTheDocument();
   });
+
+  it.each([true, false])(
+    'requires an authenticator code for a write-off witness (solo: %s)',
+    async (soloSelfWitness) => {
+      ctx.db.organization.findFirst.mockResolvedValueOnce({ requireApprovalAuthenticator: true });
+      mocks.witnessOptions.mockResolvedValueOnce({
+        soloSelfWitness,
+        witnesses: soloSelfWitness ? [] : [{ id: 'witness', name: 'Witness', title: 'Pharmacist' }],
+      });
+      await show();
+      const form = screen.getByRole('button', { name: 'Record write-off' }).closest('form')!;
+      const field = within(form).getByLabelText(/Witness authenticator code/i);
+      expect(field).toHaveAttribute('pattern', '[0-9]{6}');
+      expect(field).toHaveAttribute('maxlength', '6');
+      expect(within(form).getByText(/6-digit code/)).toBeInTheDocument();
+    }
+  );
 
   it('explains who can witness when nobody eligible is assigned (DEV-628)', async () => {
     await show();
@@ -1389,4 +1411,102 @@ it('DEV-1044 renders the branch and stock table while the valuation is still pen
     });
   }
   expect(await screen.findByText('26,000')).toBeVisible();
+});
+
+describe('P08 expired stock stays out of the sell order', () => {
+  const expired = {
+    ...lot,
+    id: 'lot-expired',
+    batch: {
+      ...lot.batch,
+      batchNumber: 'B-OLD',
+      expiresAt: new Date('2020-01-01'),
+      medicine: { productName: 'Medicine Old', brandName: null, strengths: [] },
+    },
+    balances: [{ ...available, onHandUnits: 12, sealedPacks: 1, looseUnits: 2 }],
+  };
+  /** The viewer holds exactly these pharmacy permissions. */
+  function viewerHolds(...actions: string[]) {
+    mocks.can.mockImplementation(async (_subject: unknown, action: string) =>
+      actions.includes(action)
+    );
+  }
+
+  it('lists an expired lot under quarantine, not first in the sell order or in available units', async () => {
+    // Earliest expiry first, as the read orders them: the expired lot comes first.
+    lots.mockResolvedValue([expired, lot]);
+    await show();
+
+    const sellOrder = screen.getByRole('region', { name: 'Pharmacy inventory batches' });
+    expect(within(sellOrder).queryByText('Medicine Old')).not.toBeInTheDocument();
+    const firstRow = within(sellOrder).getAllByRole('row')[1]!;
+    expect(within(firstRow).getByText('#1')).toBeInTheDocument();
+    expect(within(firstRow).getByText('Medicine A')).toBeInTheDocument();
+
+    const summary = screen.getByRole('region', { name: 'Inventory summary' });
+    expect(within(summary).getByText('34')).toBeInTheDocument();
+    expect(within(summary).getByText('12 expired units not counted')).toBeInTheDocument();
+
+    const quarantine = screen.getByRole('region', { name: 'Expired stock awaiting quarantine' });
+    expect(within(quarantine).getByText('Medicine Old')).toBeInTheDocument();
+    expect(within(quarantine).getByText('Expired')).toBeInTheDocument();
+    expect(within(quarantine).queryByText('Available')).not.toBeInTheDocument();
+  });
+
+  it('quarantines the whole expired position through the expiry quarantine', async () => {
+    lots.mockResolvedValue([expired, lot]);
+    mocks.quarantineExpiring.mockResolvedValue({ replayed: false, held: { quantityUnits: 12 } });
+    await show();
+    const form = screen.getByRole('button', { name: 'Quarantine expired stock' }).closest('form')!;
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(mocks.quarantineExpiring).toHaveBeenCalledExactlyOnceWith({
+        branchId: branch.id,
+        inventoryLotId: 'lot-expired',
+        stockLocationId: location.id,
+        units: 12,
+        reason: 'Expired: pulled from sale',
+        requestKey: expect.stringMatching(/^ui-expired-quarantine:/),
+      })
+    );
+    await waitFor(() =>
+      expect(mocks.redirect).toHaveBeenCalledWith(expect.stringContaining('kind=success'))
+    );
+  });
+
+  it.each([['pharmacy:inventory'], ['pharmacy:safety']])(
+    'offers the quarantine to a viewer holding %s',
+    async (action) => {
+      viewerHolds(action);
+      lots.mockResolvedValue([expired]);
+      await show();
+      expect(screen.getByRole('button', { name: 'Quarantine expired stock' })).toBeInTheDocument();
+    }
+  );
+
+  it('explains instead of offering the quarantine to a viewer the server would refuse', async () => {
+    viewerHolds('pharmacy:counter');
+    lots.mockResolvedValue([expired]);
+    await show();
+    expect(
+      screen.queryByRole('button', { name: 'Quarantine expired stock' })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Quarantining expired stock needs Manage stock or Controlled medicines and safety — ask an owner.'
+      )
+    ).toBeInTheDocument();
+  });
+
+  it('says every available lot has expired instead of the first-run setup prompt', async () => {
+    lots.mockResolvedValue([expired]);
+    await show();
+    expect(screen.queryByRole('region', { name: 'Pharmacy inventory batches' })).toBeNull();
+    expect(
+      screen.getByText(
+        'Nothing here can be sold: every available lot has expired. Quarantine it below.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/No available lots yet/)).not.toBeInTheDocument();
+  });
 });

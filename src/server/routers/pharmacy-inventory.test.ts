@@ -2075,7 +2075,7 @@ const ASSIGNMENT_GATED: ReadonlyArray<{
 /** The user-record lookup that confirms a session ADMIN is a live ADMIN of this tenant. */
 const ADMIN_RECORD_QUERY = {
   where: { id: 'user_a', organizationId: 'org_a', role: 'ADMIN', status: 'ACTIVE' },
-  select: { id: true },
+  select: { organizationRole: { select: { key: true, isSystem: true } } },
 };
 
 /** The dedicated, awaited audit row each use of the ADMIN exception writes. */
@@ -2112,7 +2112,7 @@ function confirmAdmin(tenant = 'org_a') {
       where.organizationId === tenant &&
       where.role === 'ADMIN' &&
       where.status === 'ACTIVE'
-        ? { id: 'user_a' }
+        ? { organizationRole: { key: 'custom-inventory', isSystem: false } }
         : null
   );
 }

@@ -5,6 +5,9 @@
  * only stop an unreviewed or impossible lot from reaching the capture form.
  */
 
+/** Minimum confidence for prefilling a field during review. */
+export const PACK_LABEL_LOW_CONFIDENCE = 0.6;
+
 /** Sanity ceiling for one lot typed on the bench. Not a purchase-order limit. */
 export const MAX_PACKS_PER_LOT = 100_000;
 /** Same shape `createGoodsReceipt` accepts for a batch number. */

@@ -49,6 +49,36 @@ export function retryQuery(failureCount: number, error: unknown) {
   return failureCount < 3;
 }
 
+/**
+ * P01: `/api/trpc` runs each request in one database transaction and refuses a POST that names
+ * more than one procedure, so two mutations never share row locks, idempotency reads or an
+ * audit record. Every mutation therefore goes out on its own request (`httpLink`). Queries stay
+ * batched, except an `independentSection` query, which keeps its own request as before.
+ *
+ * The till's approval proof travels with the mutation that carries an approval, so it is
+ * attached on the mutation link — the only place a mutation is sent from. Query requests,
+ * batched or not, never carry it.
+ */
+export function trpcLinks(baseUrl: string, fetch?: typeof globalThis.fetch) {
+  const url = `${baseUrl}/api/trpc`;
+  return [
+    splitLink({
+      condition: (op) => op.type === 'mutation',
+      true: httpLink({
+        url,
+        transformer: superjson,
+        fetch,
+        headers: ({ op }) => counterApprovalHeaders([op]),
+      }),
+      false: splitLink({
+        condition: (op) => op.context.independentSection === true && op.type === 'query',
+        true: httpLink({ url, transformer: superjson, fetch }),
+        false: httpBatchLink({ url, transformer: superjson, fetch }),
+      }),
+    }),
+  ];
+}
+
 export function TRPCProvider({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(
     () =>
@@ -68,17 +98,7 @@ export function TRPCProvider({ children }: { children: React.ReactNode }) {
 
   const [trpcClient] = useState(() =>
     trpc.createClient({
-      links: [
-        splitLink({
-          condition: (op) => op.context.independentSection === true && op.type === 'query',
-          true: httpLink({ url: `${getBaseUrl()}/api/trpc`, transformer: superjson }),
-          false: httpBatchLink({
-            url: `${getBaseUrl()}/api/trpc`,
-            transformer: superjson,
-            headers: ({ opList }) => counterApprovalHeaders(opList),
-          }),
-        }),
-      ],
+      links: trpcLinks(getBaseUrl()),
     })
   );
 

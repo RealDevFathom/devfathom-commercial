@@ -1,3 +1,5 @@
+import { approvalSecretKindFor } from '@/lib/approval-authenticator';
+import { OWN_APPROVAL_INPUT } from '@/lib/approval-secret-input';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { browserUuid } from '@/lib/browser-uuid';
 import type { Metadata } from 'next';
@@ -54,7 +56,12 @@ import { renderStockComposition } from '@/lib/pharmacy/counter';
 import { createTRPCContext } from '@/server/trpc';
 import { TRPCError } from '@trpc/server';
 
-import { BATCH_NOT_RECORDED, batchNumberLabel, batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
+import {
+  BATCH_NOT_RECORDED,
+  batchNumberLabel,
+  batchPhrase,
+  hasKnownExpiryPassed,
+} from '@/lib/pharmacy/unrecorded-batch';
 
 import { BreakPackForm } from './break-pack-form';
 import { StockValueSummarySkeleton, StreamedStockValueSummary } from './stock-value-summary';
@@ -345,6 +352,7 @@ export default async function PharmacyInventoryPage({
     signals,
     writeOffWitnesses,
     temperatureLogs,
+    approvalKind,
     canSeeBusinessTotal,
   ] = await Promise.all([
     ctx.db.pharmacyStockLocation.findMany({
@@ -443,8 +451,11 @@ export default async function PharmacyInventoryPage({
       take: 20,
       include: { location: { select: { name: true } } },
     }),
+    approvalSecretKindFor(ctx.db, organizationId),
     canViewInventoryBusinessTotal(ctx),
   ]);
+  const approval = OWN_APPROVAL_INPUT[approvalKind];
+  const approvalName = approvalKind === 'CODE' ? approval.secret : 'PIN';
   const allBranches = canSeeBusinessTotal && query.branch === 'all';
   const branchNames = new Map(branches.map((item) => [item.id, item.name]));
   const locations = organizationLocations.filter((item) => item.branchId === branch.id);
@@ -467,6 +478,16 @@ export default async function PharmacyInventoryPage({
     lot.balances
       .filter((balance) => balance.disposition === 'AVAILABLE' && balance.onHandUnits > 0)
       .map((balance) => ({ lot, balance }))
+  );
+  // P08: a lot whose known expiry has passed is refused at the counter, so it is neither counted
+  // as available nor placed in the sell order; it is listed for quarantine instead. An
+  // unrecorded expiry is never treated as expired.
+  const expiryCutoff = new Date(observedAt);
+  const sellable = available.filter(
+    ({ lot }) => !hasKnownExpiryPassed(lot.batch.expiresAt, expiryCutoff)
+  );
+  const expiredAvailable = available.filter(({ lot }) =>
+    hasKnownExpiryPassed(lot.batch.expiresAt, expiryCutoff)
   );
   const quarantined = lots.flatMap((lot) =>
     lot.balances
@@ -499,8 +520,12 @@ export default async function PharmacyInventoryPage({
       return { lot, balance, hold, releasableUnits };
     });
   const releasableQuarantined = heldPositions.filter((row) => row.releasableUnits > 0);
+  // P09: the expiry quarantine admits Manage stock or pharmacy safety, the same two checks
+  // as `canControlInventory` and `canReleaseSafety` above.
+  const canQuarantineExpired = canControlInventory || canReleaseSafety;
   const writeOffPositions = [...available, ...quarantined, ...damaged];
-  const totalUnits = available.reduce((sum, row) => sum + row.balance.onHandUnits, 0);
+  const totalUnits = sellable.reduce((sum, row) => sum + row.balance.onHandUnits, 0);
+  const expiredUnits = expiredAvailable.reduce((sum, row) => sum + row.balance.onHandUnits, 0);
   const draftLotByMedicine = new Map(
     available.map(({ lot }) => [lot.batch.medicineId, lot] as const)
   );
@@ -604,7 +629,17 @@ export default async function PharmacyInventoryPage({
         };
         if (await hasInventoryAccess(actionCtx)) await actionCaller.releaseQuarantinedPart(release);
         else await actionCaller.releaseSafetyQuarantine(release);
-      } else if (action === 'allocate-transfer')
+      } else if (action === 'quarantine-expired')
+        // P08: the whole expired position, through the expiry quarantine (P09 gate).
+        await actionCaller.quarantineExpiring({
+          branchId,
+          inventoryLotId: field(data, 'position').split(':')[0]!,
+          stockLocationId: field(data, 'position').split(':')[1]!,
+          units: number(data, 'units'),
+          reason: field(data, 'reason'),
+          requestKey: field(data, 'requestKey'),
+        });
+      else if (action === 'allocate-transfer')
         await actionCaller.allocateTransfer({
           branchId,
           toBranchId: field(data, 'destination').split(':')[0]!,
@@ -686,7 +721,9 @@ export default async function PharmacyInventoryPage({
       const accessDenied =
         !SAFETY_GATED_ACTIONS.has(action) &&
         isPharmacyActionForbidden(error) &&
-        !(await hasInventoryAccess(actionCtx));
+        !(await hasInventoryAccess(actionCtx)) &&
+        // The expiry quarantine also admits pharmacy safety: holding it is not missing access.
+        !(action === 'quarantine-expired' && actionCtx && (await safetyReleaseAllowed(actionCtx)));
       destination = url(
         branchId,
         (action === 'release-quarantine' ? quarantineReleaseRefusal(error) : null) ??
@@ -780,7 +817,11 @@ export default async function PharmacyInventoryPage({
         <Stat
           label="Available units"
           value={totalUnits.toLocaleString()}
-          sub="From recorded stock movements"
+          sub={
+            expiredUnits > 0
+              ? `${expiredUnits.toLocaleString()} expired units not counted`
+              : 'From recorded stock movements'
+          }
         />
         <Stat
           label="Held units"
@@ -820,6 +861,10 @@ export default async function PharmacyInventoryPage({
               </Link>
             </span>
           </Empty>
+        ) : sellable.length === 0 ? (
+          <Empty>
+            Nothing here can be sold: every available lot has expired. Quarantine it below.
+          </Empty>
         ) : (
           <Table
             containerProps={{
@@ -842,7 +887,7 @@ export default async function PharmacyInventoryPage({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {available.map(({ lot, balance }, index) => {
+              {sellable.map(({ lot, balance }, index) => {
                 const composition = renderStockComposition(lot.batch.medicine.strengths);
                 return (
                   <TableRow key={`${lot.id}:${balance.stockLocationId}:${balance.disposition}`}>
@@ -925,6 +970,100 @@ export default async function PharmacyInventoryPage({
           </Table>
         )}
       </SectionCard>
+
+      {expiredAvailable.length > 0 ? (
+        <SectionCard title="Expired — quarantine" eyebrow="Not sellable">
+          <p className="mb-4 text-sm text-text-muted">
+            These lots have passed their expiry. The counter refuses them, so they are not counted
+            as available or placed in the sell order. Quarantine them to take them off the shelf
+            record.
+          </p>
+          <Table
+            containerProps={{
+              role: 'region',
+              'aria-label': 'Expired stock awaiting quarantine',
+              tabIndex: 0,
+              className:
+                'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+            }}
+          >
+            <TableHeader>
+              <TableRow>
+                <TableHead>Medicine / batch</TableHead>
+                <TableHead>Expiry</TableHead>
+                <TableHead>Location</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="text-right">Units</TableHead>
+                <TableHead className="text-right">Action</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {expiredAvailable.map(({ lot, balance }) => {
+                const name = lot.batch.medicine.brandName ?? lot.batch.medicine.productName;
+                return (
+                  <TableRow key={`${lot.id}:${balance.stockLocationId}:expired`}>
+                    <TableCell>
+                      <span className="font-medium text-text-strong">{name}</span>
+                      <span className="block text-xs text-text-muted">
+                        {lot.batch.batchNumber === null
+                          ? BATCH_NOT_RECORDED
+                          : batchPhrase(lot.batch.batchNumber)}{' '}
+                        · {lot.supplierName}
+                      </span>
+                    </TableCell>
+                    <TableCell>{formatLotExpiry(lot.batch.expiresAt, when)}</TableCell>
+                    <TableCell>{balance.location.name}</TableCell>
+                    <TableCell>
+                      <StatusPill status="Expired" tone="danger" />
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {balance.onHandUnits.toLocaleString()}
+                    </TableCell>
+                    <TableCell className="whitespace-normal align-top text-right">
+                      {canQuarantineExpired ? (
+                        <form
+                          action={perform}
+                          className="ml-auto flex max-w-72 flex-col items-end gap-2"
+                        >
+                          <input name="action" type="hidden" value="quarantine-expired" />
+                          <input name="branchId" type="hidden" value={branch.id} />
+                          <input
+                            name="position"
+                            type="hidden"
+                            value={`${lot.id}:${balance.stockLocationId}`}
+                          />
+                          <input name="units" type="hidden" value={balance.onHandUnits} />
+                          <input
+                            name="requestKey"
+                            type="hidden"
+                            value={`ui-expired-quarantine:${browserUuid()}`}
+                          />
+                          <label className="w-full text-left text-xs text-text-body">
+                            Reason for {name}
+                            <Input
+                              className="mt-1"
+                              defaultValue="Expired: pulled from sale"
+                              maxLength={500}
+                              name="reason"
+                              required
+                            />
+                          </label>
+                          <Submit destructive>Quarantine expired stock</Submit>
+                        </form>
+                      ) : (
+                        <p className="text-xs text-text-muted">
+                          Quarantining expired stock needs Manage stock or Controlled medicines and
+                          safety — ask an owner.
+                        </p>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </SectionCard>
+      ) : null}
 
       <div className="grid gap-6 xl:grid-cols-2">
         <SectionCard title="Locations" eyebrow="Storage">
@@ -1165,14 +1304,14 @@ export default async function PharmacyInventoryPage({
                     ) : null}
                     {count.status === 'AWAITING_COAUTH' && count.createdById === viewerId ? (
                       <label className="text-sm">
-                        Your PIN, if you work alone
+                        Your {approvalName}, if you work alone
                         <Input
                           autoComplete="off"
                           className="mt-1 w-32"
                           inputMode="numeric"
-                          maxLength={8}
+                          maxLength={approval.maxLength}
                           name="soloPin"
-                          pattern="[0-9]{4,8}"
+                          pattern={approval.pattern}
                           type="password"
                         />
                       </label>
@@ -1331,21 +1470,24 @@ export default async function PharmacyInventoryPage({
               </StudioSelect>
             </label>
             <label className="text-sm">
-              Witness PIN
+              Witness {approvalName}
               <Input
                 autoComplete="off"
                 className="mt-1"
                 inputMode="numeric"
-                maxLength={8}
+                maxLength={approval.maxLength}
                 name="witnessPin"
-                pattern="[0-9]{4,8}"
+                pattern={approval.pattern}
                 required
                 type="password"
               />
               <span className="mt-1 block text-xs text-text-muted">
                 {writeOffWitnesses.soloSelfWitness
-                  ? 'Nobody else is assigned to this branch. Confirm with your own PIN; we record that you confirmed it yourself.'
-                  : 'The witness enters their own PIN here. Only colleagues assigned to this branch with a PIN can witness.'}
+                  ? `Nobody else is assigned to this branch. Confirm with your own ${approvalName}; the self-witness is audited.`
+                  : `The witness enters their own ${approvalName} here. Only colleagues assigned to this branch can witness.`}
+                {approvalKind === 'CODE'
+                  ? ' Use the current 6-digit code from the authenticator app.'
+                  : null}
               </span>
             </label>
             <label className="text-sm">

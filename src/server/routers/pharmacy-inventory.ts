@@ -13,6 +13,7 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
 import { Prisma } from '@/generated/prisma/client';
+import { pharmacyBranchAdminKind } from '@/lib/pharmacy/branch-admission';
 import { arrangementFor, PharmacyInventoryError } from '@/lib/pharmacy/inventory';
 import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import {
@@ -147,7 +148,12 @@ import { afterTenantTransaction } from '@/lib/side-effects/scope';
 
 import { annotateAudit } from '../audit';
 import { canOpenPharmacyStockValuation } from './pharmacy-finance';
-import { auditedProtectedProcedure, capabilityProcedure, router } from '../trpc';
+import {
+  anyCapabilityProcedure,
+  auditedProtectedProcedure,
+  capabilityProcedure,
+  router,
+} from '../trpc';
 import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { assertInOrganization } from '../org-refs';
 import type { TRPCContext } from '../trpc';
@@ -158,6 +164,10 @@ const regulatory = capabilityProcedure('pharmacy:safety');
 // Storage zones and their cold-chain readings belong to whoever runs the stock
 // (the Inventory role, or `pharmacy:*`). Checked through `can()` before any read.
 const inventoryControl = capabilityProcedure('pharmacy:inventory');
+// P09: pulling near-expiry or expired stock from sale is open to whoever runs the stock or to
+// pharmacy safety, still only at a branch the actor is admitted to. Releasing is not widened.
+const EXPIRY_QUARANTINE_ACTIONS = ['pharmacy:inventory', 'pharmacy:safety'] as const;
+const expiryQuarantine = anyCapabilityProcedure(EXPIRY_QUARANTINE_ACTIONS);
 const SOLO_COUNT_APPROVAL_REFUSED =
   'Only the pharmacy owner who works alone can approve their own count, with their current PIN.';
 const BRANCH_TRANSFER_SWITCH_REFUSED = 'Only the owner can switch branch transfers on or off.';
@@ -285,11 +295,8 @@ async function isActiveTenantAdmin(
   userId: string
 ): Promise<boolean> {
   if (ctx.session?.user?.role !== 'ADMIN') return false;
-  const admin = await ctx.db.user.findFirst({
-    where: { id: userId, organizationId, role: 'ADMIN', status: 'ACTIVE' },
-    select: { id: true },
-  });
-  return admin !== null;
+  // Inventory admits every verified admin kind, including delegated administrators.
+  return (await pharmacyBranchAdminKind(ctx.db, { organizationId, actorId: userId })) !== null;
 }
 
 /**
@@ -626,6 +633,22 @@ async function admittedBusinessValuationBranchIds(ctx: TRPCContext, scope: Ledge
     });
   }
   return branchIds;
+}
+
+/**
+ * P09: whether the session actor may quarantine expiring stock — the same either-of check as
+ * the `quarantineExpiring` gate, so the pages offer the action to exactly whom it admits.
+ * Branch admission is still checked by the procedure.
+ */
+export async function expiryQuarantineAllowed(ctx: TRPCContext): Promise<boolean> {
+  const user = ctx.session?.user;
+  if (!user) return false;
+  const subject = subjectFromSession(user);
+  const options = { db: ctx.db, source: 'TRPC' as const, ip: ctx.requestMeta?.ip ?? null };
+  for (const action of EXPIRY_QUARANTINE_ACTIONS) {
+    if (await can(subject, action, undefined, options)) return true;
+  }
+  return false;
 }
 
 // ── PH-A5 — expiry board actions ────────────────────────────────────────────
@@ -3324,8 +3347,13 @@ export const pharmacyInventoryRouter = router({
    * Quarantine near-expiry or expired units: the existing INV-08 movement pair
    * (AVAILABLE out, QUARANTINE in). `requestKey` is minted when the board is
    * rendered, so a double-submitted form replays instead of moving stock twice.
+   *
+   * P09: open to the inventory or the safety permission. The hold belongs to the
+   * permission that placed it: with inventory it is the stock workflow's EXPIRY hold, as
+   * before; a safety officer without inventory places a SAFETY hold, which only the safety
+   * permission releases.
    */
-  quarantineExpiring: inventoryControl
+  quarantineExpiring: expiryQuarantine
     .input(
       z
         .object({
@@ -3365,6 +3393,8 @@ export const pharmacyInventoryRouter = router({
             return { replayed: true, held: replay };
           }
           assertOnBoard(lot.batch.expiresAt, at);
+          // Live permissions, read with the transaction that moves the stock.
+          const rights = await quarantineReleaseRights(ctx, tx);
           const moved = await quarantinePart(tx, scope, {
             inventoryLotId: input.inventoryLotId,
             stockLocationId: input.stockLocationId,
@@ -3372,7 +3402,8 @@ export const pharmacyInventoryRouter = router({
             reason: input.reason,
             idempotencyKeyPrefix,
             cause: 'EXPIRY',
-            hold: 'EXPIRY',
+            // Omitted: a SAFETY hold placed by hand (DEV-1052).
+            ...(rights.inventory ? { hold: 'EXPIRY' as const } : {}),
           });
           return { replayed: false, held: moved.held };
         });
