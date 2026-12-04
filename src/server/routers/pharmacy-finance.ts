@@ -146,8 +146,40 @@ async function requireLedgerReportScope(ctx: TRPCContext, branchId: string) {
 const ledgerReportProcedure = adminProcedure
   .input(z.object({ branchId: id }))
   .use(async ({ ctx, input, next }) => {
-    const reportScope = await requireLedgerReportScope(ctx, input.branchId);
-    return next({ ctx: { ...ctx, reportScope } });
+    if (ctx.session.user.role !== 'ADMIN' || !hasModule(ctx.entitlements, 'pharmacy-reports')) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Owner financial reports access is required.',
+      });
+    }
+    for (const action of ['reports:operational', 'reports:financial'] as const) {
+      if (
+        !(await can(subjectFromSession(ctx.session.user), action, undefined, {
+          db: ctx.db,
+          source: 'TRPC',
+          ip: ctx.requestMeta.ip,
+        }))
+      ) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Financial report permission is required.',
+        });
+      }
+    }
+    const organizationId = ctx.entitlements.organizationId;
+    if (!organizationId || organizationId !== ctx.organization?.id) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Organization is outside your report scope.',
+      });
+    }
+    const branch = await ctx.db.pharmacyBranch.findFirst({
+      where: { organizationId, id: input.branchId, active: true },
+      select: { id: true },
+    });
+    if (!branch)
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
+    return next({ ctx: { ...ctx, reportScope: { organizationId, branchId: branch.id } } });
   });
 
 /** The link lands on an active branch's valuation, behind both existing Finance gates. */

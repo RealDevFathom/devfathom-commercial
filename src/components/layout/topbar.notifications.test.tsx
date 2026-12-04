@@ -107,6 +107,61 @@ describe('NotificationBell vertical routing', () => {
     expect(mocks.restaurantMarkAllRead).not.toHaveBeenCalled();
   });
 
+  it('offers a notification’s internal link and marks it read when selected', () => {
+    mocks.vertical = 'AGENCY';
+    const markRead = vi.fn();
+    mocks.teamMarkRead.mockReturnValue({ mutate: markRead });
+    mocks.teamQuery.mockReturnValue({
+      data: [
+        {
+          id: 'linked',
+          title: 'Open your work',
+          message: 'A new update is ready.',
+          type: 'test_update',
+          entityType: 'Link',
+          entityId: '/tasks?view=mine',
+          createdAt: new Date(),
+          isRead: false,
+        },
+      ],
+    });
+
+    render(<NotificationBell />);
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications, 1 unread' }));
+    const link = screen.getByRole('link', { name: /Open your work/ });
+    expect(link).toHaveAttribute('href', '/tasks?view=mine');
+    // The destination is asserted above; jsdom cannot perform the navigation.
+    link.addEventListener('click', (event) => event.preventDefault(), { once: true });
+    fireEvent.click(link);
+    expect(markRead).toHaveBeenCalledExactlyOnceWith({ id: 'linked' });
+    expect(screen.queryByRole('link', { name: /Open your work/ })).not.toBeInTheDocument();
+  });
+
+  it.each(['https://example.test/updates', '//example.test/updates', '/\\example.test/updates'])(
+    'keeps unsupported destinations as mark-read buttons (%s)',
+    (entityId) => {
+      mocks.vertical = 'AGENCY';
+      mocks.teamQuery.mockReturnValue({
+        data: [
+          {
+            id: 'unlinked',
+            title: 'Read an update',
+            message: 'A new update is ready.',
+            entityType: 'Link',
+            entityId,
+            createdAt: new Date(),
+            isRead: false,
+          },
+        ],
+      });
+
+      render(<NotificationBell />);
+      fireEvent.click(screen.getByRole('button', { name: 'Notifications, 1 unread' }));
+      expect(screen.getByRole('button', { name: /Read an update/ })).toBeVisible();
+      expect(screen.queryByRole('link', { name: /Read an update/ })).not.toBeInTheDocument();
+    }
+  );
+
   it('uses only Restaurant procedures and maps body into the existing bell UI', () => {
     mocks.vertical = 'RESTAURANT';
     const markRead = vi.fn();

@@ -1,7 +1,14 @@
 /** Run on the local migrated pharmacy test database as the restricted runtime role. */
 import { randomUUID } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { dashboardPeriods, readOwnerTrading, type TradingSection } from './owner-trading';
+import {
+  dashboardPeriods,
+  readDailyTrade,
+  readOwnerTrading,
+  type TradingSection,
+} from './owner-trading';
+import { pharmacyBusinessDate } from './business-day';
+import { cutPharmacyDailyClose } from './settlement';
 import { aggregateTenderTotals } from './manual-payments';
 import { readKhataAgingMinor, readPharmacyOwnerCommandCentre } from './reports';
 import { allocateForSale, receiveLot } from './stock-ledger';
@@ -149,6 +156,228 @@ describe.skipIf(!url)('owner dashboard and reports on the same completed sale', 
         timeZone: 'Asia/Karachi',
       })
     );
+  it('groups posted margin and a next-day refund across local midnight without moving the sale', async () => {
+    const nextDay = new Date('2026-10-09T19:05:00Z');
+    await scoped.withTenantDb(org, async (db) => {
+      await db.pharmacyRefund.create({
+        data: {
+          organizationId: org,
+          branchId: id,
+          saleId: org,
+          originalTenderId: org,
+          amountMinor: 125,
+          businessDate: new Date('2026-10-10'),
+          createdAt: nextDay,
+          reason: 'Synthetic',
+          actorId: 'fixture',
+        },
+      });
+      const scope = dashboardPeriods([{ id, name: 'Main' }], 'Asia/Karachi', nextDay);
+      const rows = await readDailyTrade(db, org, scope, 2, at);
+      expect(rows).toMatchObject([
+        {
+          date: '2026-10-09',
+          salesMinor: 925,
+          marginMinor: 925,
+          refundsMinor: 0,
+          cashVarianceMinor: null,
+        },
+        {
+          date: '2026-10-10',
+          salesMinor: 0,
+          marginMinor: null,
+          refundsMinor: 125,
+          cashVarianceMinor: null,
+        },
+      ]);
+    });
+  });
+  it('matches the linked report and day close on the stored Karachi business dates across midnight', async () => {
+    const branchId = randomUUID();
+    const { postJournalEntry } = await import('@/lib/finance/journal');
+    await scoped.withTenantDb(org, async (db) => {
+      await db.pharmacyBranch.create({
+        data: {
+          id: branchId,
+          code: 'BOUNDARY',
+          name: 'Boundary',
+          addressLine: 'Test',
+          city: 'Test',
+          provinceCode: 'PB',
+        },
+      });
+      const clock = { timeZone: 'Asia/Karachi' };
+      const drawer = await db.pharmacyDrawerSession.create({
+        data: {
+          branchId,
+          deviceId: 'synthetic',
+          openedByActorId: 'fixture',
+          openingFloatMinor: 0,
+          openedAt: at,
+          businessDate: pharmacyBusinessDate(clock, at),
+        },
+      });
+      for (const [timestamp, expectedDay, amount] of [
+        ['2026-10-09T18:59:00Z', '2026-10-09', 100],
+        ['2026-10-09T19:30:00Z', '2026-10-10', 250],
+      ] as const) {
+        const time = new Date(timestamp);
+        const saleId = randomUUID();
+        const day = pharmacyBusinessDate(clock, time);
+        expect(day).toEqual(new Date(expectedDay));
+        await db.$executeRaw`INSERT INTO pharmacy_sales(id,"organizationId","branchId",status,"createdByUserId","businessDate","completedAt","receiptNumber","createdAt","updatedAt") VALUES (${saleId},${org},${branchId},'COMPLETED','synthetic',${day},${time},${amount},${time},${time})`;
+        await db.$executeRaw`INSERT INTO pharmacy_sale_lines(id,"organizationId","branchId","saleId","medicineId","presentationId","packLevelId","saleUnit",quantity,"canonicalUnitsPerSaleUnit","canonicalUnits","unitPriceMinor","grossMinor","proRataCeilingMinor","unitCostMinor","discountMinor","discountKind","approvalPolicy","approvedByUserId","idempotencyKey") VALUES (${saleId},${org},${branchId},${saleId},${org},${org},${org},'PACK',2,1,2,500,${amount},500,100,0,'DISCOUNT','synthetic','synthetic',${saleId})`;
+        await db.$executeRaw`INSERT INTO pharmacy_tenders(id,"organizationId","branchId","saleId",type,"amountMinor","businessDate","actorId","deviceId","createdAt") VALUES (${saleId},${org},${branchId},${saleId},'CARD',${amount},${day},'synthetic','synthetic',${time})`;
+        await postJournalEntry(
+          db,
+          { organizationId: org, actorId: 'fixture' },
+          {
+            sourceKind: 'PHARMACY_SALE_LINE',
+            sourceId: saleId,
+            description: 'Boundary sale',
+            occurredAt: time,
+            idempotencyKey: saleId,
+            branchId,
+            lines: [
+              { accountCode: 'CASH', side: 'DEBIT', amountMinor: amount, branchId, productId: org },
+              {
+                accountCode: 'SALES_REVENUE',
+                side: 'CREDIT',
+                amountMinor: amount,
+                branchId,
+                productId: org,
+              },
+            ],
+          }
+        );
+        await db.pharmacyRefund.create({
+          data: {
+            branchId,
+            saleId,
+            originalTenderId: saleId,
+            amountMinor: amount / 10,
+            businessDate: day,
+            createdAt: time,
+            reason: 'Synthetic',
+            actorId: 'fixture',
+          },
+        });
+        if (expectedDay === '2026-10-09') {
+          await db.pharmacyRefund.create({
+            data: {
+              branchId,
+              saleId,
+              originalTenderId: saleId,
+              amountMinor: 5,
+              drawerSessionId: drawer.id,
+              businessDate: drawer.businessDate,
+              createdAt: new Date('2026-10-09T19:45:00Z'),
+              reason: 'Previous drawer still open',
+              actorId: 'fixture',
+            },
+          });
+        }
+      }
+      const scope = dashboardPeriods(
+        [{ id: branchId, name: 'Boundary' }],
+        'Asia/Karachi',
+        new Date('2026-10-10T12:00:00Z')
+      );
+      const points = await readDailyTrade(db, org, scope, 2, at);
+      expect(points).toMatchObject([
+        {
+          date: '2026-10-09',
+          salesMinor: 100,
+          marginMinor: 100,
+          refundsMinor: 15,
+          cashVarianceMinor: null,
+        },
+        {
+          date: '2026-10-10',
+          salesMinor: 250,
+          marginMinor: 250,
+          refundsMinor: 25,
+          cashVarianceMinor: null,
+        },
+      ]);
+      await db.pharmacyDrawerSession.update({
+        where: { id: drawer.id },
+        data: {
+          status: 'CLOSED',
+          countedCashMinor: 0,
+          closedByActorId: 'fixture',
+          closedAt: new Date('2026-10-09T20:00:00Z'),
+        },
+      });
+      for (const point of points) {
+        const report = await readPharmacyOwnerCommandCentre(db, {
+          branchIds: [branchId],
+          from: point.date,
+          to: point.date,
+          timeZone: clock.timeZone,
+        });
+        const close = await cutPharmacyDailyClose(
+          db,
+          { organizationId: org, branchId, actorId: 'fixture' },
+          {
+            businessDate: new Date(point.date),
+          }
+        );
+        expect([point.salesMinor, point.refundsMinor]).toEqual([
+          report.metrics.salesMinor,
+          report.metrics.refundsMinor,
+        ]);
+        expect([point.salesMinor, point.refundsMinor]).toEqual([
+          close.grossSalesMinor,
+          close.refundTotalMinor,
+        ]);
+      }
+    });
+  });
+  it('reports each admitted branch reorder count and preserves unevaluated branches as unknown', async () => {
+    await scoped.withTenantDb(org, async (db) => {
+      const other = await db.pharmacyBranch.create({
+        data: {
+          code: 'REORDER',
+          name: 'Other',
+          addressLine: 'Test',
+          city: 'Test',
+          provinceCode: 'PB',
+        },
+      });
+      await db.pharmacyStockSignal.create({
+        data: {
+          branchId: id,
+          medicineId: org,
+          kind: 'LOW_STOCK',
+          dedupKey: 'low',
+          cause: 'Low stock',
+          ownerUserId: 'fixture',
+          dueAt: at,
+          explanation: 'Synthetic',
+          dataWindowStart: at,
+          dataWindowEnd: at,
+          sourceObservedAt: at,
+          freshnessSeconds: 3600,
+          confidence: 'EXACT',
+          neededUnits: 3,
+          onHandUnits: 1,
+          inboundUnits: 0,
+          computedAt: at,
+        },
+      });
+      const result = await readPharmacyOwnerCommandCentre(
+        db,
+        { branchIds: [id, other.id], from: '2026-10-09', to: '2026-10-09' },
+        at
+      );
+      expect(result.reorderByBranch).toEqual([
+        { branchId: id, count: 1 },
+        { branchId: other.id, count: null },
+      ]);
+      expect(result.metrics.openStockSignals).toBeNull();
+    });
+  });
   it('reads the cumulative 30-, 60- and 90-day expiry chart directly from the report balances', async () => {
     const [rows, result] = await Promise.all([read('expiry'), report()]);
     expect(rows).toEqual([
