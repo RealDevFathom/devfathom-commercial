@@ -358,7 +358,7 @@ function NoteDetail({ noteId }: { noteId: string }) {
     { id: noteId },
     { refetchOnWindowFocus: mode === 'view' }
   );
-  const note = noteQuery.data;
+  const note = noteQuery.isError ? undefined : noteQuery.data;
 
   // Show the note title in the topbar breadcrumb instead of the raw id.
   useBreadcrumbLabel(noteId, note ? note.title || 'Untitled' : undefined);
@@ -490,7 +490,7 @@ function NoteDetail({ noteId }: { noteId: string }) {
     <Card className="border-border/60">
       <CardContent className="space-y-4 p-5">
         {/* Header: title + visibility + actions */}
-        <div className="flex items-start gap-3">
+        <div className="flex flex-wrap items-start gap-3">
           <input
             value={titleValue}
             onChange={(e) => isEditing && setDraftTitle(e.target.value)}
@@ -498,7 +498,7 @@ function NoteDetail({ noteId }: { noteId: string }) {
             readOnly={!isEditing}
             className={cn(
               // min-w-0 so a long title in a flex row doesn't push the buttons away
-              'flex-1 min-w-0 bg-transparent font-display text-2xl font-bold tracking-tight text-foreground placeholder:text-muted-foreground focus:outline-none truncate',
+              'min-w-0 basis-full grow sm:basis-48 bg-transparent font-display text-2xl font-bold tracking-tight text-foreground placeholder:text-muted-foreground focus:outline-none truncate',
               !isEditing && 'cursor-default'
             )}
           />
@@ -621,6 +621,7 @@ function NoteDetail({ noteId }: { noteId: string }) {
         {isAuthor && showSharePanel && (
           <SharePanel
             noteId={noteId}
+            updatedAt={note.updatedAt}
             visibility={note.visibility as Visibility}
             shares={note.shares}
             authorId={note.authorId}
@@ -633,6 +634,7 @@ function NoteDetail({ noteId }: { noteId: string }) {
         {showHistory && (
           <HistoryPanel
             noteId={noteId}
+            updatedAt={note.updatedAt}
             canRestore={isAuthor || isAdmin}
             onClose={() => setShowHistory(false)}
           />
@@ -767,12 +769,14 @@ type ShareEntry = {
 
 function SharePanel({
   noteId,
+  updatedAt,
   visibility,
   shares,
   authorId,
   onClose,
 }: {
   noteId: string;
+  updatedAt: Date;
   visibility: Visibility;
   shares: ShareEntry[];
   authorId: string;
@@ -782,11 +786,15 @@ function SharePanel({
   const team = trpc.team.getAll.useQuery();
   const [picker, setPicker] = useState('');
 
+  const refreshNote = () => utils.notes.getById.invalidate({ id: noteId });
   const setShares = trpc.notes.setShares.useMutation({
-    onSuccess: () => utils.notes.getById.invalidate({ id: noteId }),
-  });
-  const updateNote = trpc.notes.update.useMutation({
-    onSuccess: () => utils.notes.getById.invalidate({ id: noteId }),
+    onSuccess: () =>
+      Promise.all([
+        refreshNote(),
+        utils.notes.list.invalidate(),
+        utils.notes.notesMentioningMe.invalidate(),
+      ]),
+    onError: () => refreshNote(),
   });
 
   const sharedIds = new Set(shares.map((s) => s.user.id));
@@ -798,20 +806,18 @@ function SharePanel({
   );
 
   // Sends the full new share list to the server (setShares replaces).
-  const persist = (next: ShareEntry[]) => {
+  const persist = (next: ShareEntry[], publishPrivate = false) => {
     setShares.mutate({
       id: noteId,
+      expectedUpdatedAt: updatedAt,
+      publishPrivate,
       shares: next.map((s) => ({ userId: s.user.id, permission: s.permission })),
     });
   };
 
   const addUser = (user: { id: string; name: string; avatar: string | null }) => {
     const next: ShareEntry[] = [...shares, { user, permission: 'VIEW' }];
-    persist(next);
-    // If currently PRIVATE, auto-flip to SHARED so the share takes effect
-    if (visibility === 'PRIVATE') {
-      updateNote.mutate({ id: noteId, visibility: 'SHARED' });
-    }
+    persist(next, visibility === 'PRIVATE');
     setPicker('');
   };
 
@@ -864,6 +870,7 @@ function SharePanel({
               </span>
               <StudioSelect
                 value={s.permission}
+                disabled={setShares.isPending}
                 onChange={(e) => setPerm(s.user.id, e.target.value as 'VIEW' | 'EDIT')}
                 className="rounded-md border border-border bg-background px-2 py-1 text-[11px] font-medium text-foreground focus:border-primary focus:outline-none"
               >
@@ -871,6 +878,7 @@ function SharePanel({
                 <option value="EDIT">Can edit</option>
               </StudioSelect>
               <button
+                disabled={setShares.isPending}
                 onClick={() => removeUser(s.user.id)}
                 className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-red-500/10 hover:text-red-500"
                 aria-label={`Remove ${s.user.name}`}
@@ -934,7 +942,11 @@ function SharePanel({
 
       {/* Saving indicator */}
       <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-        {setShares.isPending ? (
+        {setShares.isError ? (
+          <p role="alert" className="text-destructive">
+            {setShares.error.message}
+          </p>
+        ) : setShares.isPending ? (
           <>
             <Loader2 className="h-3 w-3 animate-spin" /> Saving…
           </>
@@ -959,10 +971,12 @@ function SharePanel({
    ============================================ */
 function HistoryPanel({
   noteId,
+  updatedAt,
   canRestore,
   onClose,
 }: {
   noteId: string;
+  updatedAt: Date;
   canRestore: boolean;
   onClose: () => void;
 }) {
@@ -971,7 +985,8 @@ function HistoryPanel({
   const userId = session?.user?.id;
 
   const revisionsQuery = trpc.notes.getNoteRevisions.useQuery({ noteId });
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{ id: string; version: Date } | null>(null);
+  const selectedId = selection?.id;
 
   const revisionQuery = trpc.notes.getRevision.useQuery(
     { id: selectedId ?? '' },
@@ -984,12 +999,19 @@ function HistoryPanel({
       utils.notes.list.invalidate();
       utils.notes.notesMentioningMe.invalidate();
       utils.notes.getNoteRevisions.invalidate({ noteId });
-      setSelectedId(null);
+      setSelection(null);
       onClose();
+    },
+    onError: async () => {
+      await Promise.all([
+        utils.notes.getById.invalidate({ id: noteId }),
+        utils.notes.getNoteRevisions.invalidate({ noteId }),
+      ]);
+      setSelection(null);
     },
   });
 
-  const revisions = revisionsQuery.data ?? [];
+  const revisions = revisionsQuery.isError ? [] : (revisionsQuery.data ?? []);
   const editorLabel = (editedBy: { id: string; name: string } | null) =>
     editedBy ? ` · ${editedBy.id === userId ? 'You' : editedBy.name}` : '';
 
@@ -1011,6 +1033,11 @@ function HistoryPanel({
         </button>
       </div>
 
+      {restore.isError && (
+        <p role="alert" className="text-xs text-destructive">
+          {restore.error.message}
+        </p>
+      )}
       <div className="grid gap-3 lg:grid-cols-[220px_minmax(0,1fr)]">
         {/* Revision list */}
         <div>
@@ -1027,7 +1054,10 @@ function HistoryPanel({
               {revisions.map((r) => (
                 <button
                   key={r.id}
-                  onClick={() => setSelectedId(r.id)}
+                  onClick={() => {
+                    restore.reset();
+                    setSelection({ id: r.id, version: updatedAt });
+                  }}
                   className={cn(
                     'block w-full rounded-lg border px-3 py-2 text-left transition-colors',
                     selectedId === r.id
@@ -1061,7 +1091,7 @@ function HistoryPanel({
             <div className="flex items-center justify-center py-8 text-xs text-muted-foreground">
               <Loader2 className="mr-2 h-3 w-3 animate-spin" /> Loading version…
             </div>
-          ) : revisionQuery.data ? (
+          ) : selection && revisionQuery.data && !revisionQuery.isError ? (
             <div className="space-y-3">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
@@ -1081,7 +1111,7 @@ function HistoryPanel({
                           'Restore this version? The current content is saved to history first, so you can undo this.'
                         )
                       ) {
-                        restore.mutate({ id: revisionQuery.data!.id });
+                        restore.mutate({ id: selection.id, expectedUpdatedAt: selection.version });
                       }
                     }}
                     disabled={restore.isPending}

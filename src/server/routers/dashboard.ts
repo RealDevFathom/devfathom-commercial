@@ -1,5 +1,6 @@
 import { workspaceMonthRange, workspaceTimezone } from '@/lib/timezone';
 import { z } from 'zod';
+import { noteVisibilityWhere } from './notes';
 import { router, protectedProcedure, adminProcedure } from '../trpc';
 import { fromCurrencyGroups, currenciesPresent, type CurrencyAmount } from '@/lib/finance/currency';
 
@@ -188,22 +189,8 @@ export const dashboardRouter = router({
     const userId = ctx.session.user.id;
     const userSelect = { id: true, name: true, avatar: true, title: true } as const;
 
-    if (isAdmin) {
-      return ctx.db.activity.findMany({
-        take: 20,
-        orderBy: { createdAt: 'desc' },
-        include: { user: { select: userSelect } },
-      });
-    }
-
-    // DASH-01: the feed must be scoped to what the viewer can actually see —
-    // previously it filtered ONLY finance event types, so SHARED-note titles and
-    // cross-team project/task names were broadcast to every employee.
-    //
-    // Drop finance/CRM types outright, then keep an item only if: the viewer
-    // performed it, OR it is a Note they can access, OR a Project/Task in a
-    // project they belong to. Everything else (others' meetings, DMs, HR, User)
-    // is dropped.
+    // Every note activity follows the current note read policy, including old
+    // messages recorded while the note was shared and the viewer's own actions.
     const financeTypes = [
       'invoice_created',
       'invoice_sent',
@@ -217,23 +204,33 @@ export const dashboardRouter = router({
     ];
 
     const recent = await ctx.db.activity.findMany({
-      where: { type: { notIn: financeTypes } },
+      where: isAdmin ? {} : { type: { notIn: financeTypes } },
       take: 80,
       orderBy: { createdAt: 'desc' },
       include: { user: { select: userSelect } },
     });
 
-    const [memberProjects, accessibleNotes] = await Promise.all([
-      ctx.db.projectMember.findMany({ where: { userId }, select: { projectId: true } }),
-      ctx.db.note.findMany({
-        where: {
-          OR: [{ authorId: userId }, { visibility: 'TEAM' }, { shares: { some: { userId } } }],
-        },
-        select: { id: true },
-      }),
-    ]);
+    const recentNoteIds = recent.flatMap((entry) =>
+      entry.entityType === 'Note' && entry.entityId ? [entry.entityId] : []
+    );
+    const accessibleNotes = recentNoteIds.length
+      ? await ctx.db.note.findMany({
+          where: { id: { in: recentNoteIds }, ...noteVisibilityWhere(userId) },
+          select: { id: true },
+        })
+      : [];
+    const noteIds = new Set(accessibleNotes.map((note) => note.id));
+    const visibleActivity = recent.filter(
+      (entry) =>
+        entry.entityType !== 'Note' || (entry.entityId !== null && noteIds.has(entry.entityId))
+    );
+    if (isAdmin) return visibleActivity.slice(0, 20);
+
+    const memberProjects = await ctx.db.projectMember.findMany({
+      where: { userId },
+      select: { projectId: true },
+    });
     const projectIds = new Set(memberProjects.map((m) => m.projectId));
-    const noteIds = new Set(accessibleNotes.map((n) => n.id));
 
     // Resolve each Task activity to its parent project so we can membership-check.
     const taskIds = recent
@@ -248,12 +245,12 @@ export const dashboardRouter = router({
       for (const t of tasks) taskProject.set(t.id, t.column.board.projectId);
     }
 
-    return recent
+    return visibleActivity
       .filter((a) => {
         if (a.userId === userId) return true; // the viewer's own action
         switch (a.entityType) {
           case 'Note':
-            return a.entityId ? noteIds.has(a.entityId) : false;
+            return true;
           case 'Project':
             return a.entityId ? projectIds.has(a.entityId) : false;
           case 'Task':
