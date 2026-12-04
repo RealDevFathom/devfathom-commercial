@@ -623,6 +623,14 @@ describe('owner chart dashboard', () => {
     expect(state.tradeInputs[0]).toEqual({ view: 'live' });
     expect(screen.getByRole('link', { name: /^Sales today/ })).toBeVisible();
   });
+  it('shows yesterday’s full-day sales comparison only for Live Today', () => {
+    const page = show();
+    const sales = () => screen.getByRole('link', { name: /^Sales today/ });
+    expect(sales()).toHaveTextContent('Rs 128 all day yesterday');
+    state.search = 'view=all-time&preset=today';
+    page.rerender(<PharmacyDashboardContent role="ADMIN" />);
+    expect(sales()).not.toHaveTextContent('all day yesterday');
+  });
   it('totals every tile for the chosen period and keeps stock figures labelled as today', () => {
     state.search = 'view=live&preset=last-month';
     show();

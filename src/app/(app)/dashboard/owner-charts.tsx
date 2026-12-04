@@ -258,7 +258,9 @@ export function OwnerCharts({
           <TradeTiles
             points={days.data}
             total={trade.data?.total}
-            periodLabel={periodText}
+            periodLabel={
+              period.view === 'live' && period.preset === 'today' ? undefined : periodText
+            }
             closedDays={trade.data?.closedDays}
             periodDays={periodDays}
             todayOnly={period.from === today && period.to === today}
