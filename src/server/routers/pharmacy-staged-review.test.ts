@@ -291,7 +291,7 @@ describe('production batch staging', () => {
       'Synthetic Opioid 50mg, narcotics ,450.00,380.50,12',
       'Synthetic Paracetamol,Example Distributors,35.00,28.00,120',
     ].join('\n');
-    db.$queryRaw.mockResolvedValue([{ id: 'med_opioid' }]);
+    db.$queryRaw.mockResolvedValue([{ id: 'med_opioid', flagged: true, correctedRows: [] }]);
     const saved = await caller().stageBatch({
       ...staging,
       content: Buffer.from(csv).toString('base64'),
@@ -303,7 +303,7 @@ describe('production batch staging', () => {
     expect(db.$queryRaw).toHaveBeenCalledOnce();
     const [, ...params] = db.$queryRaw.mock.calls[0]!;
     expect(params).toContain('org_a');
-    expect(JSON.stringify(params)).toContain('"synthetic opioid 50mg"');
+    expect(JSON.stringify(params)).toContain('synthetic opioid 50mg');
     expect(JSON.stringify(params)).not.toContain('paracetamol');
     // Prices are imported as values, not held for confirmation.
     expect(db.pharmacyMigrationRow.createMany).toHaveBeenCalledWith({
@@ -326,8 +326,8 @@ describe('production batch staging', () => {
       'Synthetic Sedative 10mg,NARCOTICS,4',
     ].join('\n');
     db.$queryRaw.mockResolvedValue([
-      { id: 'med_sedative', correctedKey: null },
-      { id: 'med_opioid', correctedKey: 'synthetic opioid 50mg' },
+      { id: 'med_sedative', flagged: true, correctedRows: [] },
+      { id: 'med_opioid', flagged: false, correctedRows: ['0'] },
     ]);
     const saved = await caller().stageBatch({
       ...staging,
@@ -346,7 +346,7 @@ describe('production batch staging', () => {
     db.pharmacyMigrationBatch.findMany.mockResolvedValue([
       { id: 'batch_prev', rowCount: 1, exceptionCount: 3 },
     ]);
-    db.$queryRaw.mockResolvedValue([{ id: 'med_created_since' }]);
+    db.$queryRaw.mockResolvedValue([{ id: 'med_created_since', flagged: true, correctedRows: [] }]);
     const saved = await caller().stageBatch({
       ...staging,
       content: Buffer.from(csv).toString('base64'),
@@ -368,7 +368,7 @@ describe('production batch staging', () => {
     db.pharmacyMigrationBatch.findMany.mockResolvedValue([
       { id: 'batch_prev', rowCount: 1, exceptionCount: 0 },
     ]);
-    db.$queryRaw.mockResolvedValue([{ id: 'med_opioid', correctedKey: 'synthetic opioid 50mg' }]);
+    db.$queryRaw.mockResolvedValue([{ id: 'med_opioid', flagged: false, correctedRows: ['0'] }]);
     const saved = await caller().stageBatch({
       ...staging,
       content: Buffer.from(csv).toString('base64'),

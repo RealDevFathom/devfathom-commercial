@@ -1251,13 +1251,6 @@ export const pharmacyMedicineRouter = router({
           });
         }
 
-        // DEV-854: a staged NARCOTICS-class legacy row makes this medicine controlled, no hold.
-        await applyLegacyControlledToMedicine(
-          tx as typeof ctx.db,
-          ctx.entitlements.organizationId,
-          medicine
-        );
-
         const assertions = [];
         for (const [field, value] of Object.entries(values)) {
           // The import's controlled value was not applied, so it is not recorded as accepted.
@@ -1288,6 +1281,13 @@ export const pharmacyMedicineRouter = router({
             })
           );
         }
+        // The new strength assertion is part of the identity used to resolve staged rows.
+        await applyLegacyControlledToMedicine(
+          tx as typeof ctx.db,
+          ctx.entitlements.organizationId,
+          medicine
+        );
+
         await tx.medicineReviewDecision.create({
           data: {
             duplicateKey: `connector:${proposal.id}`,

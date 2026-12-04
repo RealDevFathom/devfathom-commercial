@@ -150,6 +150,12 @@ export const pharmacyStagedReviewRouter = router({
           take: 1,
           select: { id: true, rowCount: true, exceptionCount: true },
         });
+        // Bind every row to the exact uploaded bytes, including repeated product names.
+        for (const row of result.rows) {
+          row.sourceKey = `sha256:${source.contentHash}:row:${row.rowNumber}`;
+          row.rawPayload.__source_sha256 = source.contentHash;
+          row.rawPayload.__source_row = String(row.rowNumber);
+        }
         if (previous) {
           // DEV-854 still applies on a replay: a medicine created since the first stage
           // must not escape the NARCOTICS rule. The flag only ever tightens. R32.4: under the
@@ -165,14 +171,9 @@ export const pharmacyStagedReviewRouter = router({
             replayed: true,
             controlledFromClass: replayLegacy.controlledRows,
             controlledMedicineIds: replayLegacy.medicineIds,
+            reviewNames: replayLegacy.reviewNames,
             controlledSkippedCorrected: replayLegacy.skippedCorrectedRows,
           };
-        }
-        // Bind every row to the exact uploaded bytes, including repeated product names.
-        for (const row of result.rows) {
-          row.sourceKey = `sha256:${source.contentHash}:row:${row.rowNumber}`;
-          row.rawPayload.__source_sha256 = source.contentHash;
-          row.rawPayload.__source_row = String(row.rowNumber);
         }
         const persisted = await persistProfile(tx, {
           sourceId: source.id,
@@ -191,6 +192,7 @@ export const pharmacyStagedReviewRouter = router({
           replayed: false,
           controlledFromClass: legacy.controlledRows,
           controlledMedicineIds: legacy.medicineIds,
+          reviewNames: legacy.reviewNames,
           controlledSkippedCorrected: legacy.skippedCorrectedRows,
         };
       }, STAGE_TRANSACTION);
@@ -208,8 +210,14 @@ export const pharmacyStagedReviewRouter = router({
           controlledSkippedCorrected: saved.controlledSkippedCorrected,
         },
       });
-      const { controlledMedicineIds, ...summary } = saved;
-      return { ...summary, controlledMedicinesFlagged: controlledMedicineIds.length };
+      const { controlledMedicineIds, reviewNames, ...summary } = saved;
+      return {
+        ...summary,
+        controlledMedicinesFlagged: controlledMedicineIds.length,
+        controlledReviewMessage: reviewNames.length
+          ? `${reviewNames.length} medicines flagged for review: ${reviewNames.join(', ')}`
+          : null,
+      };
     }),
     stagedBranches: adminProcedure.query(({ ctx }) =>
       ctx.db.pharmacyBranch.findMany({

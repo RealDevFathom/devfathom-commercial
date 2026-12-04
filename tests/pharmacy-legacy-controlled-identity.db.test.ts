@@ -1,15 +1,4 @@
 // @vitest-environment node
-/**
- * The legacy NARCOTICS class flags the medicine its row names, never every medicine that shares
- * the product name, and an import never lowers that flag. Real PostgreSQL, restricted runtime
- * role, forced row-level security. Skipped without the database URLs.
- *
- * - Two products with one name (two strengths): a NARCOTICS row with no staged link flags
- *   neither; a row linked to one of them flags exactly that one (R32.5).
- * - A staged file and an approved creation step running at the same time still flag the new
- *   medicine: both take the same organization lock (R32.4).
- * - A confirmed manual-file row stating "not controlled" leaves the flag set (R15.10, R32.7).
- */
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -36,7 +25,7 @@ const twinFive = id('med_twin_5');
 const twinTen = id('med_twin_10');
 const TWIN = 'Synthetic Twin Tablet';
 
-suite('legacy NARCOTICS class resolves to one medicine on PostgreSQL', () => {
+suite('legacy NARCOTICS identity and controlled flags on PostgreSQL', () => {
   let owner: pg.Client;
   /** One runtime-role tenant transaction, opened the way the application opens it. */
   const tenant = async <T>(run: (tx: ScopedDb) => Promise<T>, userId = reviewerId) => {
@@ -180,40 +169,39 @@ suite('legacy NARCOTICS class resolves to one medicine on PostgreSQL', () => {
     expect(role).toEqual({ rolsuper: false, rolbypassrls: false });
   });
 
-  it('flags only the strength the NARCOTICS row resolves to, never both same-name products', async () => {
-    const {
-      applyLegacyControlledClass,
-      applyLegacyControlledToMedicines,
-      hasStagedLegacyControlledRow,
-    } = await import('@/lib/pharmacy/migration/legacy-controlled');
-    // Staging: the name alone names two medicines, so it resolves to neither.
-    const staged = await tenant((tx) =>
-      applyLegacyControlledClass(tx, org, [
-        { productName: ` ${TWIN.toUpperCase()} `, rawPayload: { classname: 'NARCOTICS' } },
-      ])
+  it('prefers registration and strength when the product name is shared', async () => {
+    await owner.query(
+      'UPDATE pharmacy_medicines SET "drapRegistrationNumber" = $1 WHERE id = ANY($2)',
+      ['fixture-reg', [twinFive, twinTen]]
     );
-    expect(staged).toEqual({ controlledRows: 1, medicineIds: [], skippedCorrectedRows: 0 });
+    const staged = await stageFile('identity.csv', [
+      'Name,Registration No,Strength,classname',
+      TWIN + ',FIXTURE-REG,10 mg,NARCOTICS',
+    ]);
+    expect(staged.controlledMedicinesFlagged).toBe(1);
     expect(await controlled(twinFive)).toBe(false);
-    expect(await controlled(twinTen)).toBe(false);
+    expect(await controlled(twinTen)).toBe(true);
+  });
 
-    // The staged row is linked to the 10mg product: that row resolves to it and to nothing else.
-    const source = id('source_twin');
-    const batch = id('batch_twin');
-    await owner.query(
-      `INSERT INTO pharmacy_migration_sources (id, "organizationId", kind, "fileName", "byteSize", "contentHash")
-       VALUES ($1, $2, 'EXCEL_CSV', 'twin.csv', 1, md5($1) || md5($1))`,
-      [source, org]
-    );
-    await owner.query(
-      `INSERT INTO pharmacy_migration_batches (id, "organizationId", "sourceId", label, "profilerVersion", "updatedAt")
-       VALUES ($1, $2, $3, 'twin.csv', 'manual-columns/2', now())`,
-      [batch, org, source]
-    );
-    await owner.query(
-      `INSERT INTO pharmacy_migration_rows
-        (id, "organizationId", "batchId", "sourceKey", "rowNumber", "rawPayload", "targetModelKey", "productName")
-       VALUES ($1, $2, $3, $4, 1, '{"classname": "NARCOTICS"}'::jsonb, 'medicine', $5)`,
-      [id('row_twin'), org, batch, id('row_twin_key'), TWIN]
+  it('flags and reports every ambiguous medicine, and respects the row link on replay', async () => {
+    const { applyLegacyControlledToMedicines, hasStagedLegacyControlledRow } =
+      await import('@/lib/pharmacy/migration/legacy-controlled');
+    const lines = ['Name,classname', TWIN + ',NARCOTICS'];
+    const staged = await stageFile('twins.csv', lines);
+    expect(staged.controlledReviewMessage).toBe(`2 medicines flagged for review: ${TWIN}, ${TWIN}`);
+    expect(await controlled(twinFive)).toBe(true);
+    expect(await controlled(twinTen)).toBe(true);
+
+    // Isolate the linked-row case from the flags set above.
+    await owner.query('UPDATE pharmacy_medicines SET controlled = false WHERE id = ANY($1)', [
+      [twinFive, twinTen],
+    ]);
+    const batch = staged.batchId;
+    const {
+      rows: [row],
+    } = await owner.query(
+      'SELECT id, "sourceKey" FROM pharmacy_migration_rows WHERE "batchId" = $1',
+      [batch]
     );
     await owner.query(
       `INSERT INTO pharmacy_staged_medicine_links
@@ -222,9 +210,9 @@ suite('legacy NARCOTICS class resolves to one medicine on PostgreSQL', () => {
       [
         id('link_twin'),
         org,
-        id('row_twin_key'),
+        row.sourceKey,
         batch,
-        id('row_twin'),
+        row.id,
         await creationEdit('edit_twin'),
         twinTen,
         editorId,
@@ -242,46 +230,47 @@ suite('legacy NARCOTICS class resolves to one medicine on PostgreSQL', () => {
     expect(await controlled(twinTen)).toBe(true);
     expect(await controlled(twinFive)).toBe(false);
     // Staging the same name again still does not reach the other strength.
-    const again = await tenant((tx) =>
-      applyLegacyControlledClass(tx, org, [
-        { productName: TWIN, rawPayload: { classname: 'NARCOTICS' } },
-      ])
-    );
-    expect(again.medicineIds).toEqual([]);
+    const again = await stageFile('twins.csv', lines);
+    expect(again.controlledMedicinesFlagged).toBe(0);
+    expect(again.controlledReviewMessage).toBeNull();
     expect(await controlled(twinFive)).toBe(false);
   });
 
-  it('a confirmed manual-file row stating "not controlled" never lowers the flag', async () => {
+  const confirmReference = async (
+    label: string,
+    productName: string,
+    target: string | null,
+    identity?: { strength: string; drapRegistrationNumber: string }
+  ) => {
     const { pharmacyMedicineRouter } = await import('@/server/routers/pharmacy-medicine');
     const { MANUAL_FILE_RIGHTS } = await import('@/lib/pharmacy/reference-connectors');
-    expect(await controlled(twinTen)).toBe(true);
     const connector = id('connector');
-    const run = id('run');
-    const proposal = id('proposal');
+    const run = id('run_' + label);
+    const proposal = id('proposal_' + label);
     await owner.query(
       `INSERT INTO pharmacy_reference_connectors (id, "organizationId", key, label, schedule, "createdBy", "updatedAt")
-       VALUES ($1, $2, 'manual-file', 'Fixture file', '{}', $3, now())`,
+       VALUES ($1, $2, 'manual-file', 'Fixture file', '{}', $3, now()) ON CONFLICT DO NOTHING`,
       [connector, org, editorId]
     );
     await owner.query(
       `INSERT INTO pharmacy_reference_connector_runs
         (id, "organizationId", "connectorId", "inputDigest", "batchId", "fileName", "triggerKind", "triggeredBy")
-       VALUES ($1, $2, $3, 'digest', 'batch', 'reference.csv', 'MANUAL', $4)`,
+       VALUES ($1, $2, $3, $1, 'batch', 'reference.csv', 'MANUAL', $4)`,
       [run, org, connector, editorId]
     );
-    // The row also renames the product, so its name no longer matches the staged row's.
+
     await owner.query(
       `INSERT INTO pharmacy_reference_connector_proposals
         (id, "organizationId", "runId", "connectorId", "inputDigest", "rowSourceKey", "targetMedicineId", payload)
-       VALUES ($1, $2, $3, $4, 'digest', 'row-1', $5, $6::jsonb)`,
+       VALUES ($1, $2, $3, $4, $3, 'row-1', $5, $6::jsonb)`,
       [
         proposal,
         org,
         run,
         connector,
-        twinTen,
+        target,
         {
-          values: { productName: `${TWIN} 10mg`, controlled: 'false' },
+          values: { productName, controlled: 'false', ...identity },
           source: {
             connectorId: 'manual-file',
             label: 'Manual CSV / Excel',
@@ -294,7 +283,40 @@ suite('legacy NARCOTICS class resolves to one medicine on PostgreSQL', () => {
       ]
     );
     const reviewer = pharmacyMedicineRouter.createCaller(await caller(reviewerId));
-    await reviewer.decideReferenceConnectorProposal({ proposalId: proposal, decision: 'CONFIRM' });
+    return reviewer.decideReferenceConnectorProposal({ proposalId: proposal, decision: 'CONFIRM' });
+  };
+
+  it('flags a second same-name medicine created later through reference confirmation', async () => {
+    const name = 'Synthetic Reference Twin';
+    await tenant((tx) =>
+      tx.medicine.create({ data: { productName: name, productFamily: 'PHARMACEUTICAL' } })
+    );
+    await stageFile('reference-twin.csv', ['Name,classname', name + ',NARCOTICS']);
+    const confirmed = await confirmReference('new', name, null);
+    const medicine = await tenant((tx) =>
+      tx.pharmacyReferenceConnectorProposal.findFirstOrThrow({ where: { id: confirmed.id } })
+    );
+    expect(await controlled(medicine.targetMedicineId!)).toBe(true);
+  });
+
+  it('uses the strength asserted by a reference import to match a differently named staged row', async () => {
+    await stageFile('new-registration.csv', [
+      'Name,Registration No,Strength,classname',
+      'Legacy label,fixture-new,7mg,NARCOTICS',
+    ]);
+    const confirmed = await confirmReference('registered', 'Synthetic Reference Seven', null, {
+      drapRegistrationNumber: 'fixture-new',
+      strength: '7 mg',
+    });
+    const medicine = await tenant((tx) =>
+      tx.pharmacyReferenceConnectorProposal.findFirstOrThrow({ where: { id: confirmed.id } })
+    );
+    expect(await controlled(medicine.targetMedicineId!)).toBe(true);
+  });
+
+  it('a confirmed manual-file row stating "not controlled" never lowers the flag', async () => {
+    expect(await controlled(twinTen)).toBe(true);
+    await confirmReference('rename', `${TWIN} 10mg`, twinTen);
     const after = await tenant((tx) =>
       tx.medicine.findFirstOrThrow({
         where: { id: twinTen },
