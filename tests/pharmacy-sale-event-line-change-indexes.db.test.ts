@@ -20,8 +20,8 @@ const ownerUrl = process.env.PHARMACY_TEST_OWNER_DATABASE_URL ?? '';
 const prefix = `ix_${randomUUID().replaceAll('-', '').slice(0, 10)}`;
 const org = `${prefix}_org`;
 const branch = `${prefix}_branch`;
-/** Sale events of the branch that carry neither key. */
-const OTHER_EVENTS = 300;
+/** Unkeyed events in this branch, split evenly between CREATED and VOIDED. */
+const OTHER_EVENTS = 8_192;
 /** Line-change CREATED events, and line-void VOIDED events, in the branch. */
 const KEYED_EVENTS = 3;
 
@@ -104,13 +104,18 @@ function eventScan(nodes: PlanNode[]) {
       `INSERT INTO pharmacy_sales (id,"organizationId","branchId","createdByUserId","updatedAt") VALUES ($1,$2,$3,'fixture-user',now())`,
       [`${prefix}_sale`, org, branch]
     );
-    await owner.query(
-      `INSERT INTO pharmacy_sale_events (id,"organizationId","branchId","saleId",kind,"actorId",payload)
-       SELECT $1 || '_other_' || n, $2, $3, $4, 'CREATED', 'fixture-user', jsonb_build_object('n', n)
+    // A single statement gives every row the same default timestamp. Space out the events
+    // so the general (org, branch, sale, time) index cannot deduplicate the whole fixture.
+    const unkeyed = await owner.query(
+      `INSERT INTO pharmacy_sale_events (id,"organizationId","branchId","saleId",kind,"actorId",payload,"occurredAt")
+       SELECT $1 || '_other_' || n, $2, $3, $4,
+              (CASE WHEN n % 2 = 0 THEN 'CREATED' ELSE 'VOIDED' END)::"PharmacySaleEventKind",
+              'fixture-user', jsonb_build_object('n', n), now() - n * interval '1 second'
          FROM generate_series(1, $5::int) AS n`,
       [prefix, org, branch, `${prefix}_sale`, OTHER_EVENTS]
     );
-    await owner.query(
+    expect(unkeyed.rowCount).toBe(OTHER_EVENTS);
+    const keyed = await owner.query(
       `INSERT INTO pharmacy_sale_events (id,"organizationId","branchId","saleId",kind,"actorId",payload)
        SELECT $1 || '_change_' || n, $2, $3, $4, 'CREATED'::"PharmacySaleEventKind", 'fixture-user',
               jsonb_build_object('lineChangeKey', 'key-' || n)
@@ -121,6 +126,7 @@ function eventScan(nodes: PlanNode[]) {
          FROM generate_series(1, $5::int) AS n`,
       [prefix, org, branch, `${prefix}_sale`, KEYED_EVENTS]
     );
+    expect(keyed.rowCount).toBe(2 * KEYED_EVENTS);
     await owner.query('ANALYZE pharmacy_sale_events');
     await client.query("SELECT set_config('app.current_organization_id', $1, false)", [org]);
   });

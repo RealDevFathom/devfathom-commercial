@@ -44,7 +44,11 @@ function callerFor(tenant: string, tx: ScopedDb) {
       prop === '$transaction'
         ? async (run: (inner: unknown) => unknown) => run(db)
         : prop === 'user'
-          ? { findUnique: async () => ({ organizationRole: null, permissionOverrides: [] }) }
+          ? {
+              findUnique: async () => ({ organizationRole: null, permissionOverrides: [] }),
+              // The same stand-in tenant owner (an ADMIN with no role yet) for branch access.
+              findFirst: async () => ({ organizationRole: null }),
+            }
           : (target as Record<PropertyKey, unknown>)[prop],
   }) as unknown as ScopedDb;
   return router.createCaller({

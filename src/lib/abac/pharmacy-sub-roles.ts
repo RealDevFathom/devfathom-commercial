@@ -486,7 +486,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'create-approved-imported-medicines',
-        text: 'Create the medicines from an imported file once its request is approved, and see how far it has got',
+        text: "Create the medicines from an imported file once its request is approved, and see how far it has got (when the file's reorder levels apply at a branch, only the owner or a person assigned to that branch can run it)",
         sites: {},
       },
     ],
@@ -926,7 +926,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'quarantine-expiring-stock',
         text: 'Quarantine near-expiry and expired stock at their branches',
-        sites: {},
+        sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
       },
       {
         id: 'solo-owner-approve-own',
@@ -967,6 +967,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     homeRole: 'finance',
     actions: ['reports:financial'],
     allows: [
+      {
+        id: 'read-dashboard-ledger-balances',
+        text: 'As a workspace administrator with Use operational reports and Finance ledger access, see supplier and customer balances on the owner dashboard and in financial statements for the selected branches.',
+        sites: { 'src/lib/pharmacy/finance-access.ts': 1 },
+      },
       {
         id: 'dashboard-trading-and-balances',
         text: 'See dashboard trading amounts, posted stock value and money owed at branches they may report on. Supplier balances also need finance access',
@@ -1078,6 +1083,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     actions: ['reports:operational'],
     allows: [
       {
+        id: 'read-dashboard-ledger-balances',
+        text: 'As a workspace administrator with Use financial reports and Finance ledger access, see supplier and customer balances on the owner dashboard and in financial statements for the selected branches.',
+        sites: { 'src/lib/pharmacy/finance-access.ts': 1 },
+      },
+      {
         id: 'run-seasonal-calendar-demandspike',
         text: 'Run the seasonal calendar, demand-spike and staffing reports for every branch; as a workspace administrator with Use financial reports, also view growth, marketing, branch comparison, anomaly and expiry-advice reports and change data there: save and delete seasonal windows, propose expiry returns, refresh, acknowledge and snooze anomalies, acknowledge pack-authentication flags and set the daily digest',
         sites: { 'src/server/routers/pharmacy-reports.ts': 1 },
@@ -1176,6 +1186,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'manage-recalls-whole-pharmacy',
         text: 'Manage recalls for the whole pharmacy, see recall contact lists, block or unblock batches and quarantine stock at any branch',
+        sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
+      },
+      {
+        id: 'quarantine-expiring-stock-their-branches',
+        text: 'Quarantine near-expiry and expired stock at their branches from the expiry or inventory board, as a safety hold that only the safety permission releases',
         sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
       },
       {
@@ -1428,9 +1443,9 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
         'DEV-961: the registry of approver rights the shared approval path accepts and the forced authenticator set-up asks about (a comment and the list); grants nothing',
     },
     'src/lib/pharmacy/refund-authorization.ts': {
-      count: 1,
+      count: 2,
       reason:
-        'DEV-961: names the approver right this approval already checks, for the shared approval path (approverRight); grants nothing',
+        'DEV-961: the shared approval path and its setup-status variant name the same approver right already checked by the refund flow; grants nothing',
     },
     'src/server/routers/pharmacy-supplier-compliance.ts': { count: 1, reason: 'comment' },
     'src/lib/pharmacy/accounts/ap-reversal-approvers.ts': {
