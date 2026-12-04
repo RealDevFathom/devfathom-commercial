@@ -3,7 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // DEV-631: reopening a closed day re-authenticates the owner with their own PIN, in
 // its own transaction, so a refusal commits its lockout strike and a FAILURE audit row.
 vi.mock('server-only', () => ({}));
-const db = vi.hoisted(() => ({ auditLog: { create: vi.fn() } }));
+const db = vi.hoisted(() => ({
+  auditLog: { create: vi.fn() },
+  organization: { findFirst: vi.fn().mockResolvedValue({ requireApprovalAuthenticator: false }) },
+}));
 vi.mock('@/lib/tenancy/scoped-db', () => ({
   withTenantDb: vi.fn(async (_org: string, run: (tx: unknown) => unknown) => run(db)),
 }));
@@ -29,7 +32,9 @@ describe('authenticateDayReopenPin', () => {
     vi.mocked(verifyRefundPin).mockResolvedValue({ verified: true });
     await expect(authenticateDayReopenPin(input)).resolves.toEqual({ verified: true });
     expect(withTenantDb).toHaveBeenCalledWith('org-1', expect.any(Function), { skipDrain: true });
-    expect(verifyRefundPin).toHaveBeenCalledWith(db, input);
+    expect(verifyRefundPin).toHaveBeenCalledWith(db, input, expect.any(Date), {
+      reportCredentialState: true,
+    });
     expect(db.auditLog.create).not.toHaveBeenCalled();
   });
 

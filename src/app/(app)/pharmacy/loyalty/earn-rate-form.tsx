@@ -4,6 +4,7 @@ import { useActionState, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { saveEarnRate, type EarnRateFormState } from './earn-rate-actions';
+import type { SavedEarnChoice } from './earn-rate-choice';
 
 export type EarnRateChoice = { id: string; label: string };
 /** DEV-764: the program settings in force, used as the form's starting values. */
@@ -12,6 +13,8 @@ export type ProgramDefaults = {
   expiryDays: number | null;
   khataEarns: boolean;
   managerAdjustLimitPoints: number;
+  /** P35: the earning rate in force; the form starts from it so another save keeps it. */
+  earn?: SavedEarnChoice;
 };
 
 const initial: EarnRateFormState = { status: 'idle', message: '' };
@@ -25,7 +28,7 @@ export function EarnRateForm({
   defaults?: ProgramDefaults;
 }) {
   const [state, action, pending] = useActionState(saveEarnRate, initial);
-  const [option, setOption] = useState(presets[0]?.id ?? 'custom-percent');
+  const [option, setOption] = useState(defaults.earn?.option ?? presets[0]?.id ?? 'custom-percent');
   const invalid = state.status === 'error';
   const choices = [
     ...presets,
@@ -59,6 +62,7 @@ export function EarnRateForm({
             name="percent"
             inputMode="decimal"
             required
+            defaultValue={defaults.earn?.percent}
             placeholder="e.g. 1.5"
             aria-invalid={invalid || undefined}
             className="min-h-11"
@@ -73,6 +77,7 @@ export function EarnRateForm({
               name="stepPoints"
               inputMode="numeric"
               required
+              defaultValue={defaults.earn?.stepPoints}
               placeholder="e.g. 1"
               aria-invalid={invalid || undefined}
               className="min-h-11"
@@ -84,6 +89,7 @@ export function EarnRateForm({
               name="stepRupees"
               inputMode="numeric"
               required
+              defaultValue={defaults.earn?.stepRupees}
               placeholder="e.g. 1000"
               aria-invalid={invalid || undefined}
               className="min-h-11"

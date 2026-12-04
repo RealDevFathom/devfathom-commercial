@@ -86,7 +86,7 @@ export function assertNoCardholderData(value: unknown): void {
  */
 export function redactForLog(value: unknown, depth = 0): unknown {
   if (depth > 8) return '[TRUNCATED]';
-  if (typeof value === 'string') return value.replace(/\d[\d -]{11,}\d/g, maskRun);
+  if (typeof value === 'string') return maskCardDigitRuns(value);
   if (Array.isArray(value)) return value.map((item) => redactForLog(item, depth + 1));
   if (value instanceof Error) return { name: value.name, message: redactForLog(value.message) };
   if (value !== null && typeof value === 'object') {
@@ -103,6 +103,23 @@ export function redactForLog(value: unknown, depth = 0): unknown {
   return value;
 }
 
-function maskRun(run: string) {
-  return looksLikeCardNumber(run) ? '[REDACTED_PAN]' : run;
+/**
+ * Mask possible PANs in free text. A dedicated last-four field is stricter:
+ * it must contain only one digit run and is projected to its last four digits.
+ */
+export function maskCardDigitRuns(value: string | null, lastFour: true): string | null;
+export function maskCardDigitRuns(value: string): string;
+export function maskCardDigitRuns(value: string | null, lastFour = false): string | null {
+  if (value === null) return null;
+  const digitRun = /\p{Nd}(?:[^\p{L}\p{Nd}]*\p{Nd})*/gu;
+  if (lastFour) {
+    const trimmed = value.trim();
+    const run = trimmed.match(digitRun)?.[0];
+    if (run !== trimmed) return null;
+    const digits = run.match(/\p{Nd}/gu) ?? [];
+    return digits.length >= 4 ? digits.slice(-4).join('') : null;
+  }
+  return value.replace(digitRun, (run) =>
+    (run.match(/\p{Nd}/gu)?.length ?? 0) >= 13 ? '[REDACTED_PAN]' : run
+  );
 }

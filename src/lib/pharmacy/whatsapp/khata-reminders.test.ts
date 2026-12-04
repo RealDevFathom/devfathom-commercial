@@ -133,6 +133,7 @@ import { MockWhatsAppProvider, readWhatsAppConfig } from './provider';
 import {
   formatKhataDueDate,
   planKhataReminder,
+  khataReminderAmountMinor,
   processDueWhatsAppKhataReminders,
   readDueKhataAccounts,
   sanitizeReminderDisplayName,
@@ -852,6 +853,35 @@ describe('DEV-76 khata collection reminders', () => {
       ],
     });
     expect(store.logs[0]).toMatchObject({ kind: 'KHATA_REMINDER', dueDate: '2026-10-10' });
+  });
+
+  it('P34: names only the overdue amount as due, never a future-dated charge', async () => {
+    consented();
+    // PKR 500 owed, of which PKR 200 was due on 10 Oct; PKR 300 falls due later.
+    store.accounts = [{ ...account(), overdueMinor: 20_000 }];
+    store.branch = {
+      id: 'branch-1',
+      khataReminderEnabled: true,
+      manualPaymentSettings: {
+        RAAST: { destination: 'PK36 SCBL 0000 0011 2345 6702', allowReferenceSkip: false },
+      },
+    };
+    const provider = new MockWhatsAppProvider(fullConfig);
+    await processDueWhatsAppKhataReminders({ now: NOW, config: fullConfig, provider });
+    expect(provider.calls[0]).toMatchObject({
+      parameters: [
+        'Khan household',
+        '200.00',
+        '10 Oct 2026',
+        'Raast PK36 SCBL 0000 0011 2345 6702',
+      ],
+    });
+    expect(khataReminderAmountMinor({ balanceMinor: 50_000, overdueMinor: 20_000 })).toBe(20_000);
+    // Unallocated payments can leave the balance below the overdue charges.
+    expect(khataReminderAmountMinor({ balanceMinor: 15_000, overdueMinor: 20_000 })).toBe(15_000);
+    expect(
+      khataReminderAmountMinor({ balanceMinor: BigInt(50_000), overdueMinor: BigInt(0) })
+    ).toBe(0);
   });
 
   it('falls back to a wallet destination when Raast has none', async () => {
