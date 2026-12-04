@@ -380,9 +380,7 @@ describe.skipIf(!url)('offline preparation on PostgreSQL', () => {
       });
     });
 
-    // The preparation query's branch argument does not establish the branch context
-    // that the restock reservation RLS policy requires for reads.
-    it.fails('subtracts restock reservations with the ordinary tenant-scoped caller', async () => {
+    it('subtracts restock reservations with the ordinary tenant-scoped caller', async () => {
       const row = await withTenantDb(organizationId, (db) => find(db, newCounterId));
       expect(row).toMatchObject({ freeUnits: 5, suggestedUnits: 5 });
     });
