@@ -20,8 +20,16 @@ const row = {
   onHandUnits: 19,
 };
 
-function mockDb(rows: unknown[]) {
-  const query = vi.fn().mockResolvedValue(rows);
+const readBranch = `SELECT NULLIF(current_setting('app.current_branch_id', true), '') AS "branchId"`;
+const setBranch = "SELECT set_config('app.current_branch_id', ?, true)";
+
+function mockDb(rows: unknown[], branchId: string | null = null) {
+  const query = vi
+    .fn()
+    .mockResolvedValueOnce([{ branchId }])
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce(rows)
+    .mockResolvedValueOnce([]);
   return { query, db: { $queryRaw: query } as unknown as ScopedDb };
 }
 
@@ -71,14 +79,29 @@ describe('offlinePreparationPlan', () => {
       },
       { ...expected, inventoryLotId: 'depleted', freeUnits: 0, heldUnits: 0, suggestedUnits: 0 },
     ]);
-    expect(query).toHaveBeenCalledTimes(1);
-    expect(query.mock.calls[0]?.[0].values).toEqual([
+    expect(query.mock.calls.map(([statement]) => statement.sql)).toEqual([
+      readBranch,
+      setBranch,
+      expect.stringContaining('FROM pharmacy_restock_reservations'),
+      setBranch,
+    ]);
+    expect(query.mock.calls[1]?.[0].values).toEqual([scope.branchId]);
+    expect(query.mock.calls[3]?.[0].values).toEqual(['']);
+    expect(query.mock.calls[2]?.[0].values).toEqual([
       deviceId,
       scope.organizationId,
       scope.branchId,
       now,
       100,
     ]);
+  });
+
+  it('refuses a plan when the transaction is already bound to another branch', async () => {
+    const { db, query } = mockDb([], 'other-branch');
+    await expect(offlinePreparationPlan(db, scope, { deviceId, now })).rejects.toMatchObject({
+      reason: 'CROSS_BRANCH_REFERENCE',
+    });
+    expect(query.mock.calls.map(([statement]) => statement.sql)).toEqual([readBranch]);
   });
 
   it('returns an empty plan when the query finds no eligible bucket', async () => {
