@@ -1873,7 +1873,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyReports.branchComparison': {
-    gate: 'reports:operational + requireFinancialReports + role ADMIN',
+    gate: 'reports:operational + reports:financial + role ADMIN; dashboard comparison uses dashboard branch scope',
     lines: [
       'financial-reports/workspace-administrator-use-operational',
       'operational-reports/run-seasonal-calendar-demandspike',
@@ -1905,6 +1905,14 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
       'run-branches/read-reports-centre-replenishment',
     ],
   },
+  'pharmacyReports.dailyTrade': {
+    gate: 'branchReports + reports:financial + dashboard branch scope',
+    lines: [
+      'financial-reports/see-sales-margin-cash',
+      'operational-reports/open-reports-centre-replenishment',
+      'run-branches/read-reports-centre-replenishment',
+    ],
+  },
   'pharmacyReports.ownerTrading': {
     gate: 'branchReports + active assigned branches (all active tenant branches for a live owner or admin:access holder); amounts require reports:financial',
     lines: [
@@ -1914,7 +1922,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyReports.commandCentre': {
-    gate: 'branchReports (reports:operational OR pharmacy:manage on assigned branches); money figures only with reports:financial; safety queue limited to admitted branches and hidden for branch-scoped Managers',
+    gate: 'branchReports (reports:operational OR pharmacy:manage on assigned branches); money figures require reports:financial; dashboard balances also require Finance ledger access (ADMIN, admin:access, reports:operational, finance:read, tenant match and Finance/Reports modules); dashboard safety and recalls require unfiltered owner scope; safety queue limited to admitted branches and hidden for branch-scoped Managers',
     lines: [
       'operational-reports/open-reports-centre-replenishment',
       'operational-reports/see-stock-alert-lost',
@@ -2423,6 +2431,10 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
   'pharmacySales.drawerStatus': {
     gate: 'assignedBranchScope only; no capability checked',
     none: 'any signed-in member assigned to the branch (or a workspace administrator); no permission action is checked',
+  },
+  'pharmacySales.fefoOverrideApprovers': {
+    gate: 'requireCartWriteAccess -> pharmacy:counter or exact pharmacy:dispense (counter family not DENIED) at assigned branch or ADMIN',
+    lines: ['take-payment/see-till-approvers', 'dispense-prescriptions/see-till-approvers'],
   },
   'pharmacySales.handoverDrawer': {
     gate: 'requireDrawerManagerAccess -> pharmacy:manage, assigned branch or ADMIN',

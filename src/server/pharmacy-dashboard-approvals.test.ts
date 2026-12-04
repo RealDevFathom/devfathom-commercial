@@ -38,7 +38,7 @@ vi.mock('./pharmacy-procurement-scope', () => ({
   purchasingOrderScope: m.orderScope,
   isSoloOwner: m.solo,
 }));
-vi.mock('@/lib/pharmacy/controlled-register', () => ({ assignedRegisterBranchIds: m.register }));
+
 vi.mock('./pharmacy-register-scope', () => ({
   admittedRegisterBranchIds: async (_ctx: unknown, _org: string, _user: string, ids: string[]) => {
     const admitted: string[] = await m.register();
@@ -56,6 +56,8 @@ const ctx = {
   entitlements: { organizationId: 'org' },
   requestMeta: { ip: null },
   db: {
+    pharmacyClinicalBranchAssignment: { findMany: vi.fn(async () => []) },
+    pharmacyBranchAssignment: { findMany: vi.fn(async () => [{ branchId: 'admitted' }]) },
     pharmacyCatalogueEdit: { findMany: m.edits },
     pharmacyPurchaseOrder: { findMany: m.orders },
     pharmacySupplierSubmission: { count: m.supplierCount },

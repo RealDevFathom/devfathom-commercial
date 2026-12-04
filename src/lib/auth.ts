@@ -28,6 +28,11 @@ import {
   LOGIN_SELECT_RATE_WINDOW_MS,
   loginIntentRateLimitKey,
   loginSelectRateLimitKey,
+  tenantLoginIpKey,
+  tenantLoginAccountKey,
+  TENANT_LOGIN_ACCOUNT_LIMIT,
+  TENANT_LOGIN_IP_LIMIT,
+  TENANT_LOGIN_WINDOW_MS,
 } from '@/lib/auth/login-rate-limits';
 import { emailSchema } from '@/lib/email-address';
 import { requestHost } from '@/lib/tenancy/host';
@@ -248,8 +253,12 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         // REST-04: throttle login attempts BEFORE the bcrypt compare — per IP
         // (broad) and per account — so an unthrottled flood can neither brute-
         // force a password nor burn CPU on prefix-matching bcrypt compares.
-        const ipRateLimitKey = `login:ip:${ip ?? 'unknown'}`;
-        const ipGate = await rateLimit(ipRateLimitKey, 30, 5 * 60_000);
+        const ipRateLimitKey = tenantLoginIpKey(ip);
+        const ipGate = await rateLimit(
+          ipRateLimitKey,
+          TENANT_LOGIN_IP_LIMIT,
+          TENANT_LOGIN_WINDOW_MS
+        );
         if (!ipGate.ok) {
           recordAuthAudit({
             type: 'LOGIN_FAILED',
@@ -267,8 +276,12 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         // in to — the address within THIS organization — not to the bare email.
         // A bare-email bucket was shared with every other tenant and with the
         // shared-host login, so failures anywhere locked the user out here.
-        const accountRateLimitKey = `login:acct:${organization?.id ?? 'unknown-host'}:${email}`;
-        const acctGate = await rateLimit(accountRateLimitKey, 10, 5 * 60_000);
+        const accountRateLimitKey = tenantLoginAccountKey(organization?.id, email);
+        const acctGate = await rateLimit(
+          accountRateLimitKey,
+          TENANT_LOGIN_ACCOUNT_LIMIT,
+          TENANT_LOGIN_WINDOW_MS
+        );
         if (!acctGate.ok) {
           recordAuthAudit({
             type: 'LOGIN_FAILED',
