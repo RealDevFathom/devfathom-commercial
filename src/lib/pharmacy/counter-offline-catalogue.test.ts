@@ -448,9 +448,8 @@ describe('searchOfflineCatalogue', () => {
     expect(searchOfflineCatalogue(rows, 'sample', 0)).toEqual([]);
   });
 
-  it.fails('returns no matches when asked for a negative maximum', () => {
-    // A negative slice end currently returns all but the last hit instead.
-    expect(searchOfflineCatalogue(rows, 'sample', -1)).toEqual([]);
+  it.each([-1, 1.5, Infinity, NaN])('returns no matches for an invalid maximum of %s', (limit) => {
+    expect(searchOfflineCatalogue(rows, 'sample', limit)).toEqual([]);
   });
 });
 
