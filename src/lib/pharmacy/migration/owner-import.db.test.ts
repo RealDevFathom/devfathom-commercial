@@ -439,11 +439,13 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
       ).rejects.toThrow('cannot be imported into quarantine');
     });
 
-    it('refuses a controlled medicine and points to the controlled register opening entry', async () => {
+    it('refuses a controlled medicine and explains the witnessed support process', async () => {
       const errors = await errorsOf(
         file([`CD-1,${pack.controlled},CD-LOT,2099-06,25.00,1.25,10,10`])
       );
-      expect(errors).toContain('controlled register opening entry');
+      expect(errors).toContain(
+        'Controlled medicines cannot be added through this import. Ask DevFathom support to record the opening balance with a pharmacist as witness.'
+      );
     });
 
     it('refuses a blank-batch row a later file imports again into the same branch', async () => {
