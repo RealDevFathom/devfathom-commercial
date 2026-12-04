@@ -63,6 +63,9 @@ function contextStub() {
     entitlements: { organizationId: 'org-1', enabledModules: ['pharmacy-procurement'] },
     // The purchasing pages re-check procurement access on the live user row (#994).
     db: {
+      organization: {
+        findFirst: vi.fn().mockResolvedValue({ requireApprovalAuthenticator: false }),
+      },
       user: {
         findUnique: vi.fn().mockResolvedValue({
           organizationRole: {
@@ -389,10 +392,12 @@ describe('receiving page supplier hint, by the stored setting', () => {
   }
 
   // The receiving bench re-checks procurement access on the live user row.
-  const withProcurementAccess = () =>
+  const withProcurementAccess = () => {
+    const ctx = contextStub();
     mocks.createTRPCContext.mockResolvedValue({
-      ...contextStub(),
+      ...ctx,
       db: {
+        ...ctx.db,
         user: {
           findUnique: vi.fn().mockResolvedValue({
             organizationRole: {
@@ -403,6 +408,7 @@ describe('receiving page supplier hint, by the stored setting', () => {
         },
       },
     });
+  };
 
   it('does not ask for a licence or authorization while the stored setting is off', async () => {
     withProcurementAccess();

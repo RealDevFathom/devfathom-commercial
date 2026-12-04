@@ -34,7 +34,7 @@ import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { deriveLooseUnitPrice, normalizeMedicineText, parseDefaultPackSize } from '../medicine';
-import { applyLegacyControlledToMedicines } from './legacy-controlled';
+import { applyLegacyControlledToMedicines, lockStagedMedicineCreation } from './legacy-controlled';
 import { isLegacyControlledRow } from './legacy-class';
 import { MIGRATION_TARGET_KEYS } from './mapping-targets';
 import { isStrengthPackLabel } from './source-values';
@@ -689,7 +689,7 @@ export async function createStagedMedicinesChunk(
   limit = STAGED_CREATION_CHUNK
 ) {
   const { organizationId } = scope;
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`pharmacy-staged-medicine-create:${organizationId}`}, 0))`;
+  await lockStagedMedicineCreation(tx, organizationId);
   const rows = await tx.$queryRaw<StagedRowForCreation[]>`
     SELECT r."id", r."sourceKey", r."rowNumber", r."productName", r."packLabel", r."packFactor",
            r."mrpMinor", r."costMinor", r."barcode", r."rawPayload"

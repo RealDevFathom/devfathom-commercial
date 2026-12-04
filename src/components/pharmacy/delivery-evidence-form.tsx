@@ -2,6 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { useState } from 'react';
+import { useOwnApprovalInput } from '@/components/pharmacy/own-approval-copy';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -22,6 +23,9 @@ export function DeliveryEvidenceForm({
   /** The order's currency: the amount is typed in it, with up to 2 decimals. */
   currency: string;
 }) {
+  const approval = useOwnApprovalInput();
+  const codeRequired = approval.secret === 'authenticator code';
+  const secret = codeRequired ? approval.secret : 'PIN';
   const command = trpc.pharmacyOrdering.deliveryCommand.useMutation();
   // DEV-786: only managers and owners may refund or return. deliveryCommand enforces the same rule.
   const access = trpc.pharmacySales.refundAccess.useQuery(undefined, { retry: false });
@@ -96,7 +100,10 @@ export function DeliveryEvidenceForm({
           } catch (error) {
             setNotice(
               error instanceof Error
-                ? error.message
+                ? codeRequired &&
+                  error.message === 'Refund not recorded. Enter your manager or owner PIN.'
+                  ? 'Refund not recorded. Enter your manager or owner authenticator code.'
+                  : error.message
                 : 'Unknown outcome. Reuse the same operation key.'
             );
           }
@@ -180,20 +187,25 @@ export function DeliveryEvidenceForm({
         {action === 'PHYSICAL_RETURN' && !refundAuthorized ? (
           <p role="note" className="text-sm text-text-muted sm:col-span-2">
             Refunding paid cash or returning a completed sale needs a manager or owner. Ask one to
-            record this return with their PIN.
+            record this return with their {secret}.
           </p>
         ) : null}
         {action === 'PHYSICAL_RETURN' && refundAuthorized ? (
           <Label className="grid gap-1">
-            Manager or owner PIN (required to refund cash or return a completed sale)
+            Manager or owner {secret} (required to refund cash or return a completed sale)
             <Input
               type="password"
               inputMode="numeric"
               autoComplete="off"
-              maxLength={8}
+              maxLength={approval.maxLength}
+              pattern={approval.pattern}
+              aria-describedby="delivery-approval-help"
               value={managerPin}
               onChange={(event) => setManagerPin(event.target.value.replace(/\D/g, ''))}
             />
+            <span id="delivery-approval-help" className="text-xs text-text-muted">
+              {approval.description}
+            </span>
           </Label>
         ) : null}
         <Button type="submit" disabled={command.isPending}>
