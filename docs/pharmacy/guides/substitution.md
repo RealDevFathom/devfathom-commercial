@@ -25,11 +25,11 @@ can’t tell which line is yours, ask the pharmacist on duty. Don’t guess.
 
 1. Open **Prescription line**. It starts at **Select patient and medicine**,
    or **Select medicine** if patient names are hidden.
-2. Choose the matching line. Check the medicine and, when shown, the patient’s name.
+2. Choose the matching line. Check the receipt and line number, the medicine and, when shown, the patient’s name.
 3. Read **Prescribed presentation**. This is the version on the prescription.
    You can’t change it here.
 
-![The Prescription line list with two made-up entries](img/substitution-choose-line.png)
+![The Prescription line list with made-up entries](img/substitution-choose-line.png)
 
 ### 3. Choose what you supplied
 
@@ -61,19 +61,20 @@ can’t tell which line is yours, ask the pharmacist on duty. Don’t guess.
 
 ## What the messages mean
 
-| What you see | What to do |
-| --- | --- |
-| **Loading eligible lines** | Wait for the list to open. If it stays on this message, reload once. |
-| **Choose a prescription line** | Open **Prescription line** and choose an entry to see the form. If there is nothing to choose, check that the line was sent for pharmacist review. |
-| **Patient names are hidden.** | You can see the medicine but not who it is for. Ask the pharmacist on duty if you can’t identify the right line. |
-| **Review only** | You can look at the list, but you can’t save. Ask the pharmacist on duty to record the change. |
-| **You do not have substitution access** | This screen is not open to you. Ask the owner or the person who sets up staff accounts. |
-| **Substitution workspace could not be loaded** | Reload once. If the message returns, tell the owner what it says. |
-| **Please select an item in the list.** | Choose a version under **Supplied presentation**, then try again. |
-| **Recording…** | The save is in progress. Wait for the result. |
-| **Substitution evidence recorded.** | Your note was saved. Do not click **Record substitution** again for that line. |
+| What you see                                            | What to do                                                                                                                                                      |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Loading eligible lines**                              | Wait for the list to open. If it stays on this message, reload once.                                                                                            |
+| **Choose a prescription line**                          | Open **Prescription line** and choose an entry to see the form. If there is nothing to choose, check that the line was sent for pharmacist review.              |
+| **Patient names are hidden.**                           | You can see the medicine but not who it is for. Ask the pharmacist on duty if you can’t identify the right line.                                                |
+| **Bill unavailable**                                    | Choose a line with a linked bill. Ask the pharmacist on duty if you cannot find it.                                                                             |
+| **Review only**                                         | You can look at the list, but you can’t save. Ask the pharmacist on duty to record the change.                                                                  |
+| **You do not have substitution access**                 | This screen is not open to you. Ask the owner or the person who sets up staff accounts.                                                                         |
+| **Substitution workspace could not be loaded**          | Reload once. If the message returns, tell the owner what it says.                                                                                               |
+| **Please select an item in the list.**                  | Choose a version under **Supplied presentation**, then try again.                                                                                               |
+| **Recording…**                                          | The save is in progress. Wait for the result.                                                                                                                   |
+| **Substitution evidence recorded.**                     | Your note was saved. Do not click **Record substitution** again for that line.                                                                                  |
 | **Something went wrong on our side. Please try again.** | The note was not saved. Check that the supplied version differs from the prescribed one. If it already differs, ask the pharmacist on duty before trying again. |
-| **A record with these details already exists.** | A note is already on file for this line. Stop. Don’t try to save it again, even if the earlier green message is still on screen. |
+| **A record with these details already exists.**         | A note is already on file for this line. Stop. Don’t try to save it again.                                                                                      |
 
 ## What to do when something goes wrong
 
@@ -82,9 +83,8 @@ can’t tell which line is yours, ask the pharmacist on duty. Don’t guess.
 - If **Record substitution** is grey, check whether the patient acknowledged
   the conversation. Leave it unticked if they did not. If the screen points to
   an empty field, fill it in before trying again.
-- Before you start another line, reload **Substitution** and select the new
-  line. Check that the boxes are empty and the tick box is clear. Reloading
-  drops any notes you haven’t saved.
+- Before choosing another line, save any notes you want to keep. Switching lines
+  clears the form.
 - If you’re not sure whether a note saved, ask the pharmacist on duty to check
   before you try again. When reporting a problem, share the message through
   your shop’s usual help channel. Leave patient details out of the report.
@@ -97,9 +97,9 @@ can’t tell which line is yours, ask the pharmacist on duty. Don’t guess.
   pharmacist check, or finish a sale.
 - It doesn’t show a list of saved notes or offer a way to change or remove one.
 
-## Problems found
+## Known issues
 
-Use a training pharmacy with made-up entries to check these problems.
+Use a training pharmacy with made-up entries to check this issue.
 
 ### The prescribed version is offered as a replacement
 
@@ -109,20 +109,3 @@ Use a training pharmacy with made-up entries to check these problems.
 3. Click **Record substitution**. Nothing saves. The screen says
    **Something went wrong on our side. Please try again.** It doesn’t say
    that the two versions must differ.
-
-### Notes and the tick box can carry over to another line
-
-1. Choose one **Prescription line**. Enter a note and tick
-   **Patient communication was acknowledged**.
-2. Choose a different entry directly from **Prescription line**.
-   **Prescribed presentation** changes, but the old note and tick stay.
-3. Do not save. Reload the screen before working on the new line.
-
-### A second save can show both success and failure
-
-1. Record a change for a training line and wait for
-   **Substitution evidence recorded.**
-2. With the same line and notes still on screen, click **Record substitution**
-   again.
-3. **A record with these details already exists.** appears, but the earlier
-   green success message stays. The second save did not go through.
