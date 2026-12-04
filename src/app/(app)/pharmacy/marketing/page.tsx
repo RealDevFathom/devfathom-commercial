@@ -1,3 +1,4 @@
+import { approvalSecretKindFor } from '@/lib/approval-authenticator';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { browserUuid } from '@/lib/browser-uuid';
 import { GrowthPanel } from './growth-panel';
@@ -27,11 +28,13 @@ const scalar = (value: string | string[] | undefined) =>
   typeof value === 'string' ? value : undefined;
 
 async function loadWorkspace(params: Record<string, string | string[] | undefined>) {
-  const caller = pharmacyMarketingRouter.createCaller(await createTRPCContext());
+  const ctx = await createTRPCContext();
+  const caller = pharmacyMarketingRouter.createCaller(ctx);
   const branches = await caller.branches();
   const branchId = scalar(params.branch) ?? branches[0]?.id;
   if (!branchId) return null;
   const history = await caller.history({ branchId });
+  const approvalKind = await approvalSecretKindFor(ctx.db, ctx.entitlements.organizationId);
   const campaignId = scalar(params.campaign);
   const review = campaignId ? await caller.review({ branchId, campaignId }) : null;
   const delivery = campaignId ? await caller.deliveryHistory({ branchId, campaignId }) : null;
@@ -62,6 +65,7 @@ async function loadWorkspace(params: Record<string, string | string[] | undefine
     vouchersUnavailable = true;
   }
   return {
+    approvalKind,
     branches,
     branchId,
     history,
@@ -145,6 +149,7 @@ export default async function PharmacyMarketingPage({
       </div>
     );
   const {
+    approvalKind,
     branches,
     branchId,
     history,
@@ -218,12 +223,14 @@ export default async function PharmacyMarketingPage({
         timeZone={zone}
       />
       <BasketPanel
+        approvalKind={approvalKind}
         branchId={branchId}
         history={baskets}
         unavailable={basketsUnavailable}
         timeZone={zone}
       />
       <VoucherPanel
+        approvalKind={approvalKind}
         branchId={branchId}
         vouchers={vouchers}
         approvers={voucherApprovers}

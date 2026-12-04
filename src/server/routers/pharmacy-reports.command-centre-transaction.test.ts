@@ -34,10 +34,12 @@ import { pharmacyReportsRouter } from './pharmacy-reports';
 
 const input = { branchId: 'branch_1', from: '2026-09-01', to: '2026-09-10' };
 
-function caller() {
+function caller(role = 'ADMIN') {
   return pharmacyReportsRouter.createCaller({
     db: {
       $transaction: mocks.transaction,
+      user: { findFirst: vi.fn().mockResolvedValue(null) },
+      pharmacyBranchAssignment: { findMany: vi.fn().mockResolvedValue([{ branchId: 'branch_1' }]) },
       pharmacyBranch: { findMany: mocks.branches },
     },
     entitlements: {
@@ -47,9 +49,9 @@ function caller() {
     },
     session: {
       expires: 'later',
-      user: { id: 'owner_1', role: 'ADMIN', status: 'ACTIVE', organizationId: 'org_1' },
+      user: { id: 'owner_1', role, status: 'ACTIVE', organizationId: 'org_1' },
     },
-    organization: { id: 'org_1', timezone: 'Asia/Karachi' },
+    organization: { id: 'org_1', currency: 'PKR', timezone: 'Asia/Karachi' },
     support: null,
     requestMeta: { ip: null, userAgent: null },
     audit: { detail: {} },
@@ -77,6 +79,60 @@ describe('command-centre transaction-local Khata context', () => {
     expect(result.metrics.khataAgingMinor).toBe(4200);
   });
 
+  it('keeps operational report expiry values and strips them from the dashboard response', async () => {
+    const expiry = {
+      expiryValueMinor30: 100,
+      expiryValueMinor60: 200,
+      expiryValueMinor90: 300,
+      expiryValueMinor180: 400,
+    };
+    mocks.read.mockResolvedValue({ metrics: expiry });
+    mocks.can.mockImplementation(async (_subject, action) => action === 'reports:operational');
+    expect((await caller().commandCentre(input)).metrics).toMatchObject(expiry);
+    expect((await caller().commandCentre({ ...input, dashboard: true })).metrics).toMatchObject({
+      expiryValueMinor30: null,
+      expiryValueMinor60: null,
+      expiryValueMinor90: null,
+      expiryValueMinor180: null,
+    });
+  });
+  it('withholds ledger balances from a non-administrator granted finance read', async () => {
+    mocks.read.mockImplementation(async (_tx, _scope, _at, ledger) => ({
+      metrics: {
+        accountsPayableMinor: ledger ? 500 : null,
+        accountsReceivableMinor: ledger ? 300 : null,
+      },
+    }));
+    const result = await caller('EMPLOYEE').commandCentre({ ...input, dashboard: true });
+    expect(result.metrics).toMatchObject({
+      accountsPayableMinor: null,
+      accountsReceivableMinor: null,
+    });
+    const admitted = await caller().commandCentre({ ...input, dashboard: true });
+    expect(admitted.metrics).toMatchObject({
+      accountsPayableMinor: 500,
+      accountsReceivableMinor: 300,
+    });
+  });
+  it('returns a plain message when the dashboard ledger read fails', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const original = Object.assign(new TypeError('Synthetic private query detail'), {
+      code: 'P2010',
+    });
+    mocks.read.mockRejectedValueOnce(original);
+    try {
+      await expect(caller().commandCentre({ ...input, dashboard: true })).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Dashboard figures could not be loaded.',
+      });
+      expect(log).toHaveBeenCalledWith('[pharmacyReports.commandCentre] dashboard read failed', {
+        error: 'TypeError',
+        code: 'P2010',
+      });
+    } finally {
+      log.mockRestore();
+    }
+  });
   it('preserves financial masking after the transaction read', async () => {
     mocks.can.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     const result = await caller().commandCentre(input);

@@ -45,6 +45,17 @@ describe('DEV-961 approval secrets never reach the request audit', () => {
     expect(JSON.stringify(data)).not.toContain(secret);
   });
 
+  it.each(['beginEnrollment', 'confirmEnrollment', 'disable'])(
+    'omits all inputs from a refused sign-in two-factor %s request',
+    async (operation) => {
+      const path = `twoFactor.${operation}`;
+      const input = { password: 'synthetic-password', token: '591482' };
+      const row = await record(path, input);
+      expect(row).toMatchObject({ action: path, input: '[skipped]', outcome: 'FAILURE' });
+      for (const value of Object.values(input)) expect(JSON.stringify(row)).not.toContain(value);
+    }
+  );
+
   it('still records the input of other procedures, with the general redaction', async () => {
     const data = await record('pharmacyMarketing.createVoucher', { code: 'EID-SALE' });
     expect(data.input).toEqual({ code: 'EID-SALE' });

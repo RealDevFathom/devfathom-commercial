@@ -1,12 +1,11 @@
 'use client';
 
-import { SelectField as StudioSelect } from '@/components/ui/select-field';
-
 import { useId, useMemo, useRef, useState } from 'react';
 
 import { Field, fieldClass, WorkspaceState } from '@/components/pharmacy/dispensing/field';
 import { Button } from '@/components/ui/button';
 import { SectionCard } from '@/components/ui/section-card';
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { StatusPill } from '@/components/ui/status-pill';
 import { Switch } from '@/components/ui/switch';
 import {
