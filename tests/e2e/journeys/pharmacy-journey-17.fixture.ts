@@ -54,6 +54,7 @@ async function seedJourney(org: string, password: string) {
             timezone: 'Asia/Karachi',
             currency: 'PKR',
             seatLimit: 4,
+            requireApprovalAuthenticator: false,
           },
         });
         for (const key of ['pharmacy-core', 'pharmacy-inventory']) {
