@@ -23,6 +23,8 @@ const mocks = vi.hoisted(() => ({
   /** The options the day-close mutation was created with (its onSuccess). */
   closeOptions: vi.fn(),
   reopenMutate: vi.fn(),
+  approvalCodeRequired: false,
+  reopenError: null as Error | null,
   reopenAccessInput: vi.fn(),
   invalidateTradingDay: vi.fn(),
   /** Whether the server says this actor may reopen a day (owner or manager). */
@@ -80,6 +82,9 @@ vi.mock('@/lib/trpc', () => ({
     useUtils: () => ({
       pharmacySales: { tradingDayStatus: { invalidate: mocks.invalidateTradingDay } },
     }),
+    approvalAuthenticator: {
+      mode: { useQuery: () => ({ data: { required: mocks.approvalCodeRequired } }) },
+    },
     pharmacyAccess: {
       navigation: {
         useQuery: (input: unknown, options: { enabled: boolean }) => {
@@ -163,7 +168,12 @@ vi.mock('@/lib/trpc', () => ({
         },
       },
       reopenDay: {
-        useMutation: () => ({ mutate: mocks.reopenMutate, reset: vi.fn(), isPending: false }),
+        useMutation: () => ({
+          mutate: mocks.reopenMutate,
+          reset: vi.fn(),
+          isPending: false,
+          error: mocks.reopenError,
+        }),
       },
       shiftHandoverNote: {
         useQuery: () => ({ data: { note: 'Draft shift handover' }, isLoading: false }),
@@ -238,6 +248,8 @@ beforeEach(() => {
   mocks.invalidateTradingDay.mockReset();
   mocks.reopenMutate.mockReset();
   mocks.reopenAuthorized = true;
+  mocks.approvalCodeRequired = false;
+  mocks.reopenError = null;
   mocks.previewInput.mockReset();
   mocks.printZReport.mockReset();
 });
@@ -900,6 +912,10 @@ describe('day-close console', () => {
     expect(submit).toBeDisabled();
     const pin = within(form).getByLabelText('Your staff PIN');
     expect(pin).toHaveAttribute('type', 'password');
+    expect(pin).toHaveAttribute('maxlength', '8');
+    expect(pin).toHaveAccessibleDescription(
+      'Re-enter your 4 to 8 digit staff PIN to confirm this reopen.'
+    );
     fireEvent.change(pin, { target: { value: '12' } });
     expect(submit).toBeDisabled();
     fireEvent.change(pin, { target: { value: '4321' } });
@@ -932,6 +948,87 @@ describe('day-close console', () => {
     act(() => onSuccess());
     expect(mocks.invalidateTradingDay).toHaveBeenCalledWith({ branchId: 'b' });
   });
+  it('requires exactly six digits from the authenticator app when approval codes are on', () => {
+    mocks.approvalCodeRequired = true;
+    mocks.close = {
+      id: 'c1',
+      sequence: 1,
+      cashExpectedMinor: 12500,
+      cashCountedMinor: 12500,
+      isFinal: true,
+    };
+    render(<PharmacyDayCloseConsole />);
+    const form = within(screen.getByRole('form', { name: 'Reopen today for trading' }));
+    const field = form.getByLabelText('Your authenticator code');
+    expect(field).toHaveAttribute('maxlength', '6');
+    expect(field).toHaveAccessibleDescription(/6-digit code from your authenticator app/);
+    expect(screen.getByText(/The owner or a manager can reopen today/)).toHaveTextContent(
+      'their authenticator code'
+    );
+    fireEvent.change(form.getByLabelText('Reason for reopening'), {
+      target: { value: 'Closed early by mistake' },
+    });
+    const submit = form.getByRole('button', { name: 'Reopen day for trading' });
+    fireEvent.change(field, { target: { value: '4321' } });
+    expect(submit).toBeDisabled();
+    fireEvent.change(field, { target: { value: '01234567' } });
+    expect(submit).toBeDisabled();
+    fireEvent.change(field, { target: { value: '012345' } });
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    expect(mocks.reopenMutate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ ownerPin: '012345' }),
+      expect.any(Object)
+    );
+  });
+
+  it.each([
+    'Set up your approval code first',
+    'Set up your authenticator app for approvals before continuing.',
+  ])('links to setup if the server refuses an unenrolled approver: %s', (message) => {
+    mocks.approvalCodeRequired = true;
+    mocks.close = {
+      id: 'c1',
+      sequence: 1,
+      cashExpectedMinor: 12500,
+      cashCountedMinor: 12500,
+      isFinal: true,
+    };
+    mocks.reopenError = new Error(message);
+    render(<PharmacyDayCloseConsole />);
+    const form = within(screen.getByRole('form', { name: 'Reopen today for trading' }));
+    expect(
+      within(form.getByRole('alert')).getByRole('link', {
+        name: 'Set up your approval code first',
+      })
+    ).toHaveAttribute('href', '/approval-authenticator-setup');
+  });
+
+  it('links to Your PIN first when an approver has no staff PIN in code mode', () => {
+    mocks.approvalCodeRequired = true;
+    mocks.close = {
+      id: 'c1',
+      sequence: 1,
+      cashExpectedMinor: 12500,
+      cashCountedMinor: 12500,
+      isFinal: true,
+    };
+    mocks.reopenError = new Error(
+      'You have not set up your PIN yet. Create it in Settings, Your PIN, then try again.'
+    );
+    render(<PharmacyDayCloseConsole />);
+    const alert = within(screen.getByRole('form', { name: 'Reopen today for trading' })).getByRole(
+      'alert'
+    );
+    expect(within(alert).getByRole('link', { name: 'Set up your PIN' })).toHaveAttribute(
+      'href',
+      '/pharmacy/settings/pin'
+    );
+    expect(
+      within(alert).queryByRole('link', { name: 'Set up your approval code first' })
+    ).toBeNull();
+  });
+
   it('refreshes the counter closed-day status once the day is closed (DEV-631)', () => {
     render(<PharmacyDayCloseConsole />);
     const { onSuccess } = mocks.closeOptions.mock.calls.at(-1)![0] as { onSuccess: () => void };

@@ -1,3 +1,4 @@
+import { approvalSecretKindFor } from '@/lib/approval-authenticator';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import type { Metadata } from 'next';
 import Link from 'next/link';
@@ -158,44 +159,50 @@ export default async function PharmacyTransfersPage({
   const transfers = await caller.transferBoard({ branchId: branch.id });
   // DEV-908: the owner's switch. Display only; every allocation re-checks it.
   const transferSwitch = await caller.branchTransferSettings();
-  const [balances, destinationLocations, witnessOptions, soloApprover] = await Promise.all([
-    ctx.db.pharmacyStockBalance.findMany({
-      where: {
-        organizationId,
-        branchId: branch.id,
-        disposition: 'AVAILABLE',
-        onHandUnits: { gt: 0 },
-      },
-      orderBy: [{ lot: { batch: { expiresAt: 'asc' } } }],
-      include: {
-        location: { select: { name: true } },
-        lot: {
-          select: {
-            id: true,
-            batch: {
-              select: {
-                batchNumber: true,
-                expiresAt: true,
-                medicine: { select: { productName: true, brandName: true } },
+  const [balances, destinationLocations, witnessOptions, soloApprover, approvalKind] =
+    await Promise.all([
+      ctx.db.pharmacyStockBalance.findMany({
+        where: {
+          organizationId,
+          branchId: branch.id,
+          disposition: 'AVAILABLE',
+          onHandUnits: { gt: 0 },
+        },
+        orderBy: [{ lot: { batch: { expiresAt: 'asc' } } }],
+        include: {
+          location: { select: { name: true } },
+          lot: {
+            select: {
+              id: true,
+              batch: {
+                select: {
+                  batchNumber: true,
+                  expiresAt: true,
+                  medicine: { select: { productName: true, brandName: true } },
+                },
               },
             },
           },
         },
-      },
-    }),
-    ctx.db.pharmacyStockLocation.findMany({
-      where: { organizationId, active: true, branchId: { not: branch.id } },
-      orderBy: { name: 'asc' },
-      select: { id: true, name: true, branchId: true },
-    }),
-    // DEV-628: a shortfall is witnessed like a write-off, so offer only people the
-    // receipt will accept: colleagues assigned to this branch with a PIN, or the
-    // solo owner/pharmacist themself.
-    writeOffWitnessOptions(ctx.db, { organizationId, branchId: branch.id, actorId: currentUserId }),
-    // Solo-pharmacy rule: a sole owner approves their own allocation with a fresh PIN.
-    // Display only; the approval procedure re-checks it on the server.
-    soloOwnerApprovalAllowed(ctx.db, organizationId, currentUserId, branch.id).catch(() => false),
-  ]);
+      }),
+      ctx.db.pharmacyStockLocation.findMany({
+        where: { organizationId, active: true, branchId: { not: branch.id } },
+        orderBy: { name: 'asc' },
+        select: { id: true, name: true, branchId: true },
+      }),
+      // DEV-628: a shortfall is witnessed like a write-off, so offer only people the
+      // receipt will accept: colleagues assigned to this branch with a PIN, or the
+      // solo owner/pharmacist themself.
+      writeOffWitnessOptions(ctx.db, {
+        organizationId,
+        branchId: branch.id,
+        actorId: currentUserId,
+      }),
+      // Solo-pharmacy rule: a sole owner approves their own allocation with a fresh PIN.
+      // Display only; the approval procedure re-checks it on the server.
+      soloOwnerApprovalAllowed(ctx.db, organizationId, currentUserId, branch.id).catch(() => false),
+      approvalSecretKindFor(ctx.db, organizationId),
+    ]);
   const witnesses = witnessOptions.soloSelfWitness
     ? [{ id: currentUserId, name: 'You (solo witness)', title: null }]
     : witnessOptions.witnesses;
@@ -397,6 +404,7 @@ export default async function PharmacyTransfersPage({
           <div className="space-y-3">
             {inbound.map((transfer) => (
               <TransferCard
+                approvalKind={approvalKind}
                 action={perform}
                 branchId={branch.id}
                 currentUserId={currentUserId}
@@ -416,6 +424,7 @@ export default async function PharmacyTransfersPage({
           <div className="space-y-3">
             {outbound.map((transfer) => (
               <TransferCard
+                approvalKind={approvalKind}
                 action={perform}
                 branchId={branch.id}
                 currentUserId={currentUserId}

@@ -9,7 +9,7 @@ import {
 } from '@/lib/commerce/loyalty-arithmetic';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
-import { lockCustomerConsent } from './consent-writer';
+import { hasEffectiveConsent, lockCustomerConsent } from './consent-writer';
 
 /**
  * DEV-746: the owner's setup options. Each resolves to one immutable program version.
@@ -165,10 +165,5 @@ export async function hasLoyaltyEarningConsent(
     select: { patientId: true, loyaltyActive: true },
   });
   if (!customer?.patientId || customer.loyaltyActive === false) return false;
-  const consent = await db.patientConsent.findFirst({
-    where: { organizationId, patientId: customer.patientId, purpose: 'LOYALTY' },
-    orderBy: [{ version: 'desc' }, { recordedAt: 'desc' }],
-    select: { granted: true, revokedAt: true },
-  });
-  return Boolean(consent?.granted && !consent.revokedAt);
+  return hasEffectiveConsent(db, organizationId, customer.patientId, 'LOYALTY');
 }

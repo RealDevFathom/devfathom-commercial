@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   lots: vi.fn(),
   board: vi.fn(),
   assigned: vi.fn(async () => new Set(['branch_a'])),
+  quarantineAllowed: vi.fn(async () => true),
   claim: vi.fn(),
   record: vi.fn(),
   redirect: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock('@/server/trpc', () => ({ createTRPCContext: mocks.context }));
 vi.mock('@/lib/entitlements', () => ({ hasModule: () => true }));
 vi.mock('@/server/routers/pharmacy-inventory', () => ({
   admittedInventoryBranchIds: mocks.assigned,
+  expiryQuarantineAllowed: mocks.quarantineAllowed,
   EXPIRY_BOARD_WINDOWS: [30, 60, 90, 180],
   pharmacyInventoryRouter: {
     createCaller: () => ({
@@ -398,3 +400,35 @@ it('DEV-853: lists unrecorded-expiry lots and records the real batch and expiry'
   expect(destination.searchParams.get('kind')).toBe('success');
   expect(destination.searchParams.get('notice')).toContain('Recorded for batch B-REAL');
 });
+
+it.each([true, false])(
+  'P09: offers the quarantine action exactly when the server gate admits the viewer (%s)',
+  async (allowed) => {
+    const context = {
+      session: { user: { id: 'user_a' } },
+      organization: { id: 'org_a' },
+      entitlements: {},
+      db: {
+        pharmacyBranch: {
+          findMany: vi.fn().mockResolvedValue([{ id: 'branch_a', name: 'Main', city: 'Karachi' }]),
+        },
+      },
+    };
+    mocks.actor.mockResolvedValue(context);
+    mocks.context.mockResolvedValue(context);
+    mocks.quarantineAllowed.mockResolvedValueOnce(allowed);
+    mocks.lots.mockResolvedValue({
+      generatedAt: new Date('2026-11-15T00:00:00.000Z'),
+      costVisible: false,
+      riskBuckets: [],
+      rows: [],
+      unrecordedExpiryRows: [],
+      suppliers: [],
+    });
+
+    render(await Page({ searchParams: Promise.resolve({ branch: 'branch_a' }) }));
+
+    expect(mocks.quarantineAllowed).toHaveBeenCalledWith(context);
+    expect(mocks.board).toHaveBeenCalledWith(expect.objectContaining({ canQuarantine: allowed }));
+  }
+);
