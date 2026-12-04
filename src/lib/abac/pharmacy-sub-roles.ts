@@ -1165,7 +1165,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'view-controlled-medicines-register',
-        text: "View the controlled medicines register and export inspection packs for their branches, and correct entries with another pharmacist's authenticator code (or PIN, if the owner turned the authenticator off); for the whole pharmacy, approve register incidents, place legal holds, extend record keeping and install the procedures library",
+        text: "View the controlled medicines register, export inspection packs and approve register incidents for their branches, and correct entries with another pharmacist's authenticator code (or PIN, if the owner turned the authenticator off); for the whole pharmacy, place legal holds, extend record keeping and install the procedures library",
         sites: { 'src/server/routers/pharmacy-safety.ts': 1 },
       },
       {

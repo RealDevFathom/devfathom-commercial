@@ -1,3 +1,10 @@
+import { TRPCError } from '@trpc/server';
+import type { LedgerScope } from './stock-ledger';
+import {
+  clinicalBranchAssignmentDenial,
+  hasFullBranchAssignment,
+  type BranchAdmissionActor,
+} from './clinical-branch-access';
 import { can, subjectFromSession } from '@/lib/abac';
 import { capabilityMatches } from '@/lib/abac/capabilities';
 import { ACTIVE_STATUSES } from '@/lib/auth/session-state';
@@ -114,6 +121,62 @@ export async function counterBranchAssignmentDenial(
     select: { branchId: true },
   });
   return assignment ? null : 'branch_forbidden';
+}
+
+export class CounterBranchAdmissionError extends TRPCError {
+  constructor() {
+    super({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+  }
+}
+
+/**
+ * Controlled counter work needs an active full assignment at the branch. DEV-1021: the
+ * installed System Owner counts as fully assigned everywhere in their business, outside a
+ * support session (`actor`); a clinical-only administrator grant never admits.
+ */
+export async function requireControlledCounterBranch(
+  db: ScopedDb,
+  scope: LedgerScope,
+  actor?: BranchAdmissionActor
+) {
+  const { organizationId, branchId, actorId } = scope;
+  if (!(await hasFullBranchAssignment(db, { organizationId, branchId, userId: actorId }, actor)))
+    throw new CounterBranchAdmissionError();
+}
+
+/** Apply inside the sale transaction, before returning a clinical replay or writing a fill. */
+export async function requireClinicalCounterBranch(
+  db: ScopedDb,
+  scope: { actorId: string; organizationId: string; branchId: string },
+  actor?: BranchAdmissionActor
+) {
+  if (
+    await clinicalBranchAssignmentDenial(
+      db,
+      { id: scope.actorId },
+      scope.organizationId,
+      scope.branchId,
+      actor
+    )
+  ) {
+    throw new CounterBranchAdmissionError();
+  }
+}
+
+/** Completing a referenced sale records a fill under the payer's identity. */
+export async function requirePrescriptionFillBranch(
+  db: ScopedDb,
+  scope: LedgerScope,
+  lines: readonly {
+    prescriptionLineId: string | null;
+    medicine?: { controlled?: boolean } | null;
+  }[],
+  actor?: BranchAdmissionActor
+) {
+  if (lines.some((line) => line.medicine?.controlled))
+    return requireControlledCounterBranch(db, scope, actor);
+  if (lines.some((line) => line.prescriptionLineId))
+    await requireClinicalCounterBranch(db, scope, actor);
 }
 
 const DRAWER_MANAGER_CAPABILITIES = ['pharmacy:manage', 'pharmacy.manage'] as const;

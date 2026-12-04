@@ -94,6 +94,7 @@ type Member = {
   systemRole?: { key: string; isSystem: boolean };
   overrides?: Rule[];
   assigned: string[];
+  clinical?: string[];
 };
 
 function fixture(member: Member) {
@@ -121,14 +122,20 @@ function fixture(member: Member) {
       ]),
     },
     pharmacyBranch: {
+      findFirst: vi.fn(async (args: { where: { id: string } }) => ({ id: args.where.id })),
       findMany: vi.fn(async (args: { where: { id: { in: string[] } } }) =>
         args.where.id.in.map((id) => ({ id }))
+      ),
+    },
+    pharmacyClinicalBranchAssignment: {
+      findFirst: vi.fn(async (args: { where: { branchId: string } }) =>
+        member.clinical?.includes(args.where.branchId) ? { branchId: args.where.branchId } : null
       ),
     },
     pharmacyBranchAssignment: {
       findFirst: vi.fn(async (args: { where: { branchId: string; userId: string } }) =>
         args.where.userId === 'user-a' && member.assigned.includes(args.where.branchId)
-          ? { id: `assignment-${args.where.branchId}` }
+          ? { id: `assignment-${args.where.branchId}`, branchId: args.where.branchId }
           : null
       ),
       findMany: vi.fn(async (args: { where: { userId: string } }) =>
@@ -526,32 +533,80 @@ const portalPaths: StaffPath[] = [
 ];
 
 describe('DEV-845 pharmacyOrdering portal staff procedures: branch assignment', () => {
+  it('refuses South prescription queue, verification and refill candidates for an administrator admitted only to North', async () => {
+    const { caller } = fixture({ role: 'ADMIN', rules: PORTAL_STAFF, assigned: ['north'] });
+    await expect(caller.portalQueue({ branchId: 'south' })).resolves.toMatchObject({
+      requests: [],
+      canVerifyPrescriptions: false,
+    });
+    await expect(
+      caller.portalDecide({ branchId: 'south', requestId: 'request-1', decision: 'VERIFY' })
+    ).rejects.toMatchObject(OUTSIDE);
+    await expect(
+      caller.subscriptionCyclePrescriptions({ branchId: 'south', cycleId: 'cycle-1' })
+    ).rejects.toMatchObject(OUTSIDE);
+    expect(listPortalQueue).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ branchId: 'south' }),
+      false
+    );
+    expect(decidePortalRequest).not.toHaveBeenCalled();
+    await caller.portalQueue({ branchId: 'north' });
+    await caller.portalDecide({ branchId: 'north', requestId: 'request-1', decision: 'VERIFY' });
+    expect(decidePortalRequest).toHaveBeenCalledOnce();
+  });
+
   it.each(portalPaths)('$name refuses a staff member not assigned to the branch', async (path) => {
     const { caller } = fixture({ role: 'EMPLOYEE', rules: PORTAL_STAFF, assigned: ['branch-b'] });
     await expect(path.run(caller, 'branch-a')).rejects.toMatchObject(OUTSIDE);
     expect(path.command()).not.toHaveBeenCalled();
   });
 
+  it.each(portalPaths.filter((path) => ['portalLink', 'portalConfirmPayment'].includes(path.name)))(
+    '$name works for an administrator without clinical admission',
+    async (path) => {
+      const { caller } = fixture({ role: 'ADMIN', rules: PORTAL_STAFF, assigned: [] });
+      await path.run(caller, 'south');
+      expect(path.command()).toHaveBeenCalledOnce();
+      expect(annotateAudit).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          targetId: 'south',
+          metadata: expect.objectContaining({
+            reason: 'tenant-admin-orders-access-without-branch-assignment',
+          }),
+        })
+      );
+    }
+  );
   it.each(portalPaths)('$name admits a staff member assigned to the branch', async (path) => {
     const { caller } = fixture({ role: 'EMPLOYEE', rules: PORTAL_STAFF, assigned: ['branch-a'] });
     await path.run(caller, 'branch-a');
     expect(path.command()).toHaveBeenCalledOnce();
   });
 
-  it.each(portalPaths)('$name admits a tenant admin at any branch and audits it', async (path) => {
-    const { caller } = fixture({ role: 'ADMIN', rules: PORTAL_STAFF, assigned: [] });
-    await path.run(caller, 'branch-a');
-    expect(path.command()).toHaveBeenCalledOnce();
-    expect(annotateAudit).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        targetId: 'branch-a',
-        metadata: expect.objectContaining({
-          reason: 'tenant-admin-orders-access-without-branch-assignment',
-        }),
-      })
-    );
-  });
+  it.each(portalPaths)(
+    '$name retains the admin audit when the required admission is held',
+    async (path) => {
+      const { caller } = fixture({
+        role: 'ADMIN',
+        rules: PORTAL_STAFF,
+        assigned: [],
+        clinical: ['branch-a'],
+      });
+      await path.run(caller, 'branch-a');
+      expect(path.command()).toHaveBeenCalledOnce();
+      expect(annotateAudit).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          targetId: 'branch-a',
+          metadata: expect.objectContaining({
+            reason: 'tenant-admin-orders-access-without-branch-assignment',
+          }),
+        })
+      );
+    }
+  );
 
   it.each(portalPaths)('$name admits the system owner at any branch', async (path) => {
     const { caller } = fixture({

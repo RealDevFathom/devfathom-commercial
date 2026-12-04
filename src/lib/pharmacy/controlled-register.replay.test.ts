@@ -43,6 +43,10 @@ describe('controlled register replay', () => {
     }
 
     const db = {
+      pharmacyBranchAssignment: {
+        findFirst: async ({ where }: { where: { userId: string } }) =>
+          where.userId === 'pharmacist' ? { branchId: 'gulberg' } : null,
+      },
       $queryRaw: async () => [],
       pharmacyStockBalance: {
         aggregate: async ({ where }: { where: { inventoryLotId: string } }) => ({
@@ -151,6 +155,24 @@ describe('controlled register replay', () => {
     await appendControlledSaleEntries(db, { ...sale, movementIds: ['m-sale-2'] });
     expectOnHand('lot-a');
 
+    const rowsBefore = rows.length;
+    await expect(
+      appendControlledRestorations(db, {
+        ...scope,
+        recordedByUserId: 'unassigned',
+        reason: 'Sale voided',
+        witness: { witnessedByUserId: 'new-witness', signatureRef: 'pin:fresh-void' },
+        lines: [
+          {
+            sourceMovementId: 'm-sale-2',
+            restorationMovementId: 'm-denied',
+            quantityCanonicalUnits: 2,
+            restoreSellable: true,
+          },
+        ],
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+    expect(rows).toHaveLength(rowsBefore);
     stock.set('lot-a', 10);
     await appendControlledRestorations(db, {
       ...scope,

@@ -15,29 +15,35 @@ const controlClass =
 export type BranchAssignmentView = {
   branches: { id: string; code: string; name: string }[];
   members: { id: string; name: string; email: string; roleName: string }[];
+  clinicalAdministrators: { id: string; name: string; email: string; roleName: string }[];
   assignments: {
     id: string;
     branchId: string;
     userId: string;
     branchName: string;
     userName: string;
+    clinicalOnly?: boolean;
   }[];
 };
 
 export function BranchAssignmentsPanel({
   branches,
-  members,
+  members: fullMembers,
+  clinicalAdministrators = [],
   assignments,
   pending,
   notice,
   onAssign,
   onUnassign,
-}: BranchAssignmentView & {
+}: Omit<BranchAssignmentView, 'clinicalAdministrators'> & {
+  clinicalAdministrators?: BranchAssignmentView['clinicalAdministrators'];
   pending: boolean;
   notice: string | null;
-  onAssign: (input: { branchId: string; userId: string }) => void;
-  onUnassign: (assignmentId: string) => void;
+  onAssign: (input: { branchId: string; userId: string; clinicalOnly?: boolean }) => void;
+  onUnassign: (assignmentId: string, clinicalOnly?: boolean) => void;
 }) {
+  const [clinicalOnly, setClinicalOnly] = useState(false);
+  const members = clinicalOnly ? clinicalAdministrators : fullMembers;
   const [branchId, setBranchId] = useState(branches[0]?.id ?? '');
   const [userId, setUserId] = useState(members[0]?.id ?? '');
   const branchValue = branches.some((branch) => branch.id === branchId)
@@ -51,7 +57,11 @@ export function BranchAssignmentsPanel({
   function assign(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!ready || pending) return;
-    onAssign({ branchId: branchValue, userId: memberValue });
+    onAssign({
+      branchId: branchValue,
+      userId: memberValue,
+      ...(clinicalOnly ? { clinicalOnly: true } : {}),
+    });
   }
 
   return (
@@ -72,6 +82,19 @@ export function BranchAssignmentsPanel({
                 {branch.name} ({branch.code})
               </option>
             ))}
+          </StudioSelect>
+        </div>
+        <div>
+          <Label htmlFor="pharmacy-assignment-kind">Access type</Label>
+          <StudioSelect
+            id="pharmacy-assignment-kind"
+            name="assignmentKind"
+            className="mt-1 min-h-11 w-full rounded-control"
+            value={clinicalOnly ? 'clinical' : 'full'}
+            onChange={(event) => setClinicalOnly(event.target.value === 'clinical')}
+          >
+            <option value="full">Full branch access</option>
+            <option value="clinical">Clinical-only access</option>
           </StudioSelect>
         </div>
         <div>
@@ -115,10 +138,13 @@ export function BranchAssignmentsPanel({
           assignments.map((assignment) => (
             <li
               className="flex flex-wrap items-center justify-between gap-3 py-3"
-              key={assignment.id}
+              key={`${assignment.clinicalOnly ? 'clinical' : 'full'}-${assignment.id}`}
             >
               <p className="text-sm text-text-body">
                 {assignment.userName} at {assignment.branchName}
+                {assignment.clinicalOnly && (
+                  <span className="block text-text-muted">Clinical-only access</span>
+                )}
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 {/* DEV-913: this person's actions at this branch, in the audit log. */}
@@ -143,9 +169,13 @@ export function BranchAssignmentsPanel({
                   type="button"
                   variant="outline"
                   disabled={pending}
-                  onClick={() => onUnassign(assignment.id)}
+                  onClick={() =>
+                    assignment.clinicalOnly
+                      ? onUnassign(assignment.id, true)
+                      : onUnassign(assignment.id)
+                  }
                 >
-                  Unassign
+                  {assignment.clinicalOnly ? 'Remove clinical-only access' : 'Unassign'}
                 </Button>
               </div>
             </li>
@@ -179,10 +209,11 @@ export function BranchAssignmentsConsole({ initial }: { initial: BranchAssignmen
       assignments={data.assignments}
       branches={data.branches}
       members={data.members}
+      clinicalAdministrators={data.clinicalAdministrators}
       notice={notice}
       pending={assign.isPending || unassign.isPending}
       onAssign={(input) => assign.mutate(input)}
-      onUnassign={(assignmentId) => unassign.mutate({ assignmentId })}
+      onUnassign={(assignmentId, clinicalOnly) => unassign.mutate({ assignmentId, clinicalOnly })}
     />
   );
 }

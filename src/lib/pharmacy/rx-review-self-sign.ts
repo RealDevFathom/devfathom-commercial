@@ -3,7 +3,10 @@ import 'server-only';
 import { can, subjectFromSession } from '@/lib/abac';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
-import { counterBranchAssignmentDenial } from './counter-capability';
+import {
+  clinicalBranchAssignmentDenial,
+  type BranchAdmissionActor,
+} from './clinical-branch-access';
 import { RX_ON_DUTY_DECLARATION, type RxDeclaredSoloSignOff } from './rx-solo-shift';
 import { readRxSoloShiftPolicy } from './rx-solo-shift-policy';
 
@@ -17,7 +20,7 @@ import { readRxSoloShiftPolicy } from './rx-solo-shift-policy';
  * pharmacist still signs it from the pharmacist queue (`decideReview`), as before. The requester
  * may sign it only when all of this holds, checked again inside the write's transaction:
  *   - they may decide a review at the line's branch (`rxReviewSignerDenial`: ACTIVE, not on
- *     leave, `pharmacy:dispense`, an active assignment to it or a session ADMIN);
+ *     leave, `pharmacy:dispense`, an active assignment to it or a tenant owner);
  *   - nobody else could sign it there: no other member `rxReviewSignerDenial` accepts there.
  *     Whether they have a PIN does not matter: a second pharmacist signs the review from the
  *     pharmacist queue without one (`decideReview`), so anyone who could do that is someone else
@@ -58,8 +61,8 @@ export type RxSelfSignScope = { organizationId: string; branchId: string; actorI
  *     permission checks admit ON_LEAVE; this legally weighted signature does not, so a pharmacist
  *     on leave neither signs nor counts as someone else who could sign;
  *   - holds `pharmacy:dispense` (deny wins);
- *   - may act at the branch: an active assignment to it, or a session ADMIN of the organization
- *     (`counterBranchAssignmentDenial`, the counter's branch rule).
+ *   - may act at the branch: an active assignment to it, or a tenant owner of the organization
+ *     (`clinicalBranchAssignmentDenial`, the counter's branch rule).
  * A suspended staff profile does not change it: that profile carries the PIN, and a review is
  * decided from the pharmacist queue without one.
  */
@@ -99,7 +102,7 @@ type SignerRow = {
 export async function rxReviewSignerRowDenial(
   db: ScopedDb,
   row: Omit<SignerRow, 'name'>,
-  scope: { organizationId: string; branchId: string },
+  scope: { organizationId: string; branchId: string; admission?: BranchAdmissionActor },
   now: Date
 ): Promise<RxReviewSignerRefusal | null> {
   if (row.organizationId !== scope.organizationId) return 'NOT_MEMBER';
@@ -112,7 +115,15 @@ export async function rxReviewSignerRowDenial(
     }))
   )
     return 'NO_RIGHT';
-  if (await counterBranchAssignmentDenial(db, row, scope.organizationId, scope.branchId))
+  if (
+    await clinicalBranchAssignmentDenial(
+      db,
+      row,
+      scope.organizationId,
+      scope.branchId,
+      scope.admission
+    )
+  )
     return 'BRANCH';
   return null;
 }
@@ -120,7 +131,13 @@ export async function rxReviewSignerRowDenial(
 /** Why this person may not decide a prescription review at this branch; null when they may. */
 export async function rxReviewSignerDenial(
   db: ScopedDb,
-  input: { organizationId: string; branchId: string; userId: string },
+  input: {
+    organizationId: string;
+    branchId: string;
+    userId: string;
+    /** DEV-1021: the request's support-session status, from `branchAdmissionActor`. */
+    admission?: BranchAdmissionActor;
+  },
   now = new Date()
 ): Promise<RxReviewSignerRefusal | null> {
   const row = await db.user.findFirst({
@@ -136,12 +153,14 @@ export async function rxReviewSignerDenial(
  * other member `rxReviewSignerDenial` accepts at the branch, with or without a PIN. Never the
  * actor. Stable order, so the refusal names the same person.
  */
+const OWN_ACCOUNT: BranchAdmissionActor = { supportSession: false };
+
 export async function otherRxReviewSigners(
   db: ScopedDb,
   scope: RxSelfSignScope,
   now = new Date()
 ): Promise<{ id: string; name: string | null }[]> {
-  // A narrowing only: everyone the rule accepts is ACTIVE and is an ADMIN or assigned here.
+  // A narrowing only: everyone the rule accepts is ACTIVE and either potentially an owner or assigned here.
   const members = await db.user.findMany({
     where: {
       organizationId: scope.organizationId,
@@ -149,6 +168,7 @@ export async function otherRxReviewSigners(
       id: { not: scope.actorId },
       OR: [
         { role: 'ADMIN' },
+        { organizationRole: { isSystem: true, key: 'owner' } },
         {
           pharmacyBranchAssignments: {
             some: {
@@ -167,8 +187,10 @@ export async function otherRxReviewSigners(
   const signers: { id: string; name: string | null }[] = [];
   for (const other of members) {
     if (other.id === scope.actorId) continue;
-    // The same rule `decideReview` applies, read live.
-    if (await rxReviewSignerRowDenial(db, other, scope, now)) continue;
+    // The same rule `decideReview` applies, read live. Each other person is judged as they would
+    // sign from their own account, never through this request's support session.
+    if (await rxReviewSignerRowDenial(db, other, { ...scope, admission: OWN_ACCOUNT }, now))
+      continue;
     signers.push({ id: other.id, name: other.name });
   }
   return signers;
@@ -244,6 +266,8 @@ export async function assertRxSelfSignAllowed(
     lock?: boolean;
     /** DEV-960: the requester declares they are the only pharmacist on duty now. */
     declaration?: RxOnDutyDeclaration | null;
+    /** DEV-1021: the request's support-session status, from `branchAdmissionActor`. */
+    admission?: BranchAdmissionActor;
   },
   now = new Date()
 ): Promise<RxSelfSignContext> {
@@ -265,7 +289,7 @@ export async function assertRxSelfSignAllowed(
   if (
     await rxReviewSignerDenial(
       db,
-      { organizationId, branchId: line.branchId, userId: actor.id },
+      { organizationId, branchId: line.branchId, userId: actor.id, admission: input.admission },
       now
     )
   )
@@ -314,6 +338,7 @@ export async function selfSignRxReview(
     actor: Actor;
     reviewItemId: string;
     declaration?: RxOnDutyDeclaration | null;
+    admission?: BranchAdmissionActor;
   },
   now = new Date()
 ) {

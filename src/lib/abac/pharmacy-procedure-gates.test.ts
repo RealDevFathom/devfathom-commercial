@@ -196,3 +196,67 @@ describe('DEV-959B: the gate each pharmacy procedure enforces matches the map', 
     ).toEqual(['refused']);
   });
 });
+
+it.each(['pharmacyDispensing.decideReview', 'pharmacyDispensing.returnVerificationQueue'] as const)(
+  'documents the clinical admission and independent dispensing gate on %s',
+  (path) => {
+    const gate = PHARMACY_PROCEDURE_GATES[path].gate;
+    for (const requirement of [
+      'pharmacy:dispense',
+      'full assignment',
+      'clinical-only assignment',
+      'active administrator',
+      'System Owner',
+    ]) {
+      expect(gate).toContain(requirement);
+    }
+  }
+);
+
+it('documents which portal queue rows require clinical admission', () => {
+  const gate = PHARMACY_PROCEDURE_GATES['pharmacyOrdering.portalQueue'].gate;
+  expect(gate).toContain('prescription items require clinical admission');
+  expect(gate).toContain('Khata payment notices remain visible without clinical admission');
+});
+
+describe('DEV-1021: gates name the full-assignment rule and the System Owner admission', () => {
+  const fullAdmission = [
+    'active full assignment',
+    'installed System Owner outside a support session',
+    'clinical-only administrator grant does not count',
+  ];
+  it.each([
+    'pharmacySafety.approveRegisterIncident',
+    'pharmacySafety.controlledRegister',
+    'pharmacySafety.createInspectionPack',
+    'pharmacySafety.recordCorrection',
+    'pharmacySales.addLine',
+    'pharmacySales.tender',
+    'pharmacySales.transition',
+    'pharmacySales.returnLine',
+    'pharmacySales.returnLines',
+    'pharmacySales.returnAndRefund',
+    'pharmacySales.redeemPoints',
+    'pharmacyCardTerminal.charge',
+  ] as const)('%s documents full branch admission', (path) => {
+    for (const requirement of fullAdmission)
+      expect(PHARMACY_PROCEDURE_GATES[path].gate).toContain(requirement);
+  });
+
+  it.each([
+    'pharmacySales.addLine',
+    'pharmacySales.tender',
+    'pharmacyOrdering.startSubscriptionCycleCheckout',
+    'pharmacyCardTerminal.charge',
+  ] as const)('%s documents clinical admission', (path) => {
+    expect(PHARMACY_PROCEDURE_GATES[path].gate).toContain(
+      'clinical admission (an active full assignment, an active administrator with a clinical-only assignment, or the System Owner outside a support session)'
+    );
+  });
+
+  it('says every payment, partial included, is checked before any lease or charge', () => {
+    expect(PHARMACY_PROCEDURE_GATES['pharmacySales.tender'].gate).toContain(
+      'for every payment (partial included) before any receipt lease or provider charge'
+    );
+  });
+});

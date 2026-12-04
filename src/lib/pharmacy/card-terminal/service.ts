@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { CounterBranchAdmissionError } from '../counter-capability';
 import { PharmacySettlementError } from '../settlement';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import type { LedgerScope } from '../stock-ledger';
@@ -282,10 +283,17 @@ async function settleApproved(
     await deps.store.settle(scope, attempt.id);
   } catch (error) {
     log('card_terminal.settle_failed', { attemptId: attempt.id, error });
-    if (error instanceof PharmacySettlementError && PERMANENT_SETTLEMENT_REFUSALS.has(error.reason))
+    const refusal =
+      error instanceof CounterBranchAdmissionError
+        ? error.message
+        : error instanceof PharmacySettlementError &&
+            PERMANENT_SETTLEMENT_REFUSALS.has(error.reason)
+          ? error.reason
+          : null;
+    if (refusal)
       return record(deps, scope, attempt, {
         status: 'MANUAL_REVIEW',
-        reviewReason: `Approved charge could not be recorded: ${error.reason}`,
+        reviewReason: `Approved charge could not be recorded: ${refusal}`,
       });
     // Anything else may pass on retry: the attempt stays APPROVED and recovery settles it.
   }

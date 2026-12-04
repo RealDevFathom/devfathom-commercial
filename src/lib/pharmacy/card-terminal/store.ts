@@ -11,6 +11,7 @@ import {
   type PharmacyPaymentAdapter,
 } from '../settlement';
 import type { LedgerScope } from '../stock-ledger';
+import type { BranchAdmissionActor } from '../clinical-branch-access';
 import { redactForLog } from './cardholder-data';
 import { recordTerminalRefundRoot } from './provider-refunds';
 import { OPEN_ATTEMPT_STATUSES } from './open-attempts';
@@ -255,7 +256,8 @@ class PreflightPassed extends Error {}
 export async function preflightTerminalCharge(
   db: ScopedDb,
   scope: LedgerScope,
-  draft: CardTerminalAttemptDraft
+  draft: CardTerminalAttemptDraft,
+  admission?: BranchAdmissionActor
 ) {
   await db.$executeRaw(Prisma.sql`SAVEPOINT card_terminal_preflight`);
   let passed = false;
@@ -279,7 +281,7 @@ export async function preflightTerminalCharge(
         },
       },
       undefined,
-      { requireCurrentBusinessDate: true }
+      { requireCurrentBusinessDate: true, admission }
     );
   } catch (error) {
     if (!(error instanceof PreflightPassed)) {
@@ -303,11 +305,14 @@ const lockSale = (db: ScopedDb, scope: LedgerScope, saleId: string) =>
 /**
  * The real store. `run` opens one tenant transaction per call (for example
  * `(work) => withTenantDb(organizationId, work, { userId })`), so each step commits on its own,
- * together with its audit entry. `actor` is `SYSTEM` for the recovery sweep.
+ * together with its audit entry. `actor` is `SYSTEM` for the recovery sweep. `admission` is the
+ * signed-in request's support-session state (DEV-1021); the sweep has none, so there only an
+ * assignment row admits a sale holding a controlled line.
  */
 export function prismaCardTerminalAttemptStore(
   run: TenantRunner,
-  actor: CardTerminalAuditActor = 'USER'
+  actor: CardTerminalAuditActor = 'USER',
+  admission?: BranchAdmissionActor
 ): CardTerminalAttemptStore {
   const audit = (
     db: ScopedDb,
@@ -344,7 +349,7 @@ export function prismaCardTerminalAttemptStore(
         if (open) throw new CardTerminalError('ATTEMPT_IN_PROGRESS');
         // Outside the preflight savepoint so the mode stays fixed until the attempt commits.
         await lockPharmacyCashMode(db, scope);
-        await preflightTerminalCharge(db, scope, draft);
+        await preflightTerminalCharge(db, scope, draft, admission);
         // The preflight's day lock was taken inside its savepoint, and rolling the savepoint back
         // released it. Hold the day lock to commit, so a day close either sees this attempt or
         // has already closed the day (DEV-743 day-close gate).
@@ -436,15 +441,21 @@ export function prismaCardTerminalAttemptStore(
           attempt.currency !== PHARMACY_TERMINAL_CURRENCY
         )
           throw new CardTerminalError('INVALID_STATE');
-        const result = (await applyPharmacyTender(db, scope, {
-          saleId: attempt.saleId,
-          deviceId: attempt.deviceId,
-          businessDate: attempt.businessDate,
-          type: 'CARD',
-          amountMinor: attempt.amountMinor,
-          idempotencyKey: `card-terminal:${attempt.id}`,
-          adapter: approvedChargeReplay(attempt),
-        })) as { tenderId: string };
+        const result = (await applyPharmacyTender(
+          db,
+          scope,
+          {
+            saleId: attempt.saleId,
+            deviceId: attempt.deviceId,
+            businessDate: attempt.businessDate,
+            type: 'CARD',
+            amountMinor: attempt.amountMinor,
+            idempotencyKey: `card-terminal:${attempt.id}`,
+            adapter: approvedChargeReplay(attempt),
+          },
+          undefined,
+          { admission }
+        )) as { tenderId: string };
         const settled = await db.pharmacyCardTerminalAttempt.update({
           where: { id: attempt.id },
           data: { status: 'SETTLED', tenderId: result.tenderId, resolvedAt: new Date() },

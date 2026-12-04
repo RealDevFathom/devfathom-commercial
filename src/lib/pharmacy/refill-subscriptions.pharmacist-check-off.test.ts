@@ -227,7 +227,9 @@ function fakeDb(
     // DEV-941: the pharmacist works at this branch.
     pharmacyBranchAssignment: {
       findFirst: vi.fn(async ({ where }: { where: { userId: string; branchId: string } }) =>
-        where.userId === 'pharmacist' && where.branchId === 'branch' ? { branchId: 'branch' } : null
+        ['pharmacist', 'cashier'].includes(where.userId) && where.branchId === 'branch'
+          ? { branchId: 'branch' }
+          : null
       ),
     },
     restaurantOperatorCredential: {

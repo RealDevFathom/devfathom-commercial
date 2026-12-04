@@ -40,7 +40,8 @@ import {
   bankTransferCaptureSchema,
 } from './manual-payments';
 import { readManualPaymentSettings } from './manual-payment-settings';
-import { counterOperatorDenial } from './counter-capability';
+import { counterOperatorDenial, requirePrescriptionFillBranch } from './counter-capability';
+import type { BranchAdmissionActor } from './clinical-branch-access';
 import {
   anyCardTerminalTender,
   countOpenCardTerminalAttempts,
@@ -571,6 +572,11 @@ export type PharmacySettlementOptions = {
    * collection), so this payment must settle that same total and never reprice it.
    */
   prepaidPricingFrozen?: boolean;
+  /**
+   * DEV-1021: whether the payer is in a support session. Outside one, the System Owner counts
+   * as fully assigned for a sale holding a controlled line. Omitted: only an assignment row.
+   */
+  admission?: BranchAdmissionActor;
 };
 
 /** The cashier who runs a drawer. Drawers opened before DEV-821 are run by their opener. */
@@ -739,6 +745,8 @@ export async function applyPharmacyTender(
     throw new PharmacySettlementError('OVER_TENDER');
 
   const settled = tenderedMinor + input.amountMinor === totalMinor;
+  // Check every payment, including partial terminal preflight, before charging.
+  await requirePrescriptionFillBranch(db, scope, sale.lines, options.admission);
   if (input.leasedReceipt && !settled)
     throw new PharmacySettlementError('LEASE_REQUIRES_SETTLEMENT');
 
@@ -948,7 +956,8 @@ export async function applyPharmacyTender(
       sale,
       input,
       receiptNumber,
-      providerPostingAt
+      providerPostingAt,
+      options.admission
     );
     if (sale.customerId) await accrueSalePoints(db, scope, sale.id);
   }

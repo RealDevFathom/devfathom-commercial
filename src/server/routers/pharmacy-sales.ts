@@ -90,7 +90,10 @@ import {
   CART_WRITE_CAPABILITIES,
   counterCapabilityDecision,
   RECEIPT_READ_CAPABILITIES,
+  requireClinicalCounterBranch,
+  requireControlledCounterBranch,
 } from '@/lib/pharmacy/counter-capability';
+import { branchAdmissionActor } from '@/lib/pharmacy/clinical-branch-access';
 import {
   appendControlledSaleEntries,
   lockRegister,
@@ -2246,7 +2249,7 @@ export const pharmacySalesRouter = router({
           const db = txDb(tx);
           // DEV-630: a points tender settles the sale, so it books on today too.
           await requireCurrentPharmacyBusinessDate(db, scope, input.businessDate);
-          return redeemSalePoints(db, scope, input);
+          return redeemSalePoints(db, scope, input, branchAdmissionActor(ctx));
         });
       } catch (error) {
         fail(error);
@@ -2811,6 +2814,7 @@ export const pharmacySalesRouter = router({
             requireCurrentBusinessDate: true,
             drawerOperator: { kind: 'COUNTER', actorIsManager },
             prepaidPin: input.prepaidPin,
+            admission: branchAdmissionActor(ctx),
           })
         );
       }
@@ -2882,6 +2886,7 @@ export const pharmacySalesRouter = router({
         );
         const result = await applyPharmacyTender(db, scope, normalized, undefined, {
           requireCurrentBusinessDate: true,
+          admission: branchAdmissionActor(ctx),
         });
         if (!('tenderId' in result) || typeof result.tenderId !== 'string')
           throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR' });
@@ -3440,6 +3445,11 @@ export const pharmacySalesRouter = router({
           const medicine = await db.medicine.findFirst({
             where: { id: input.medicineId, organizationId: scope.organizationId },
           });
+          if (medicine?.controlled || input.controlledAuthorization) {
+            await requireControlledCounterBranch(db, scope, branchAdmissionActor(ctx));
+          } else if (input.prescription || medicine?.rx || medicine?.restricted) {
+            await requireClinicalCounterBranch(db, scope, branchAdmissionActor(ctx));
+          }
           if (!medicine?.controlled) {
             // #518: a controlled authorization, and the prescription reference inside it, means
             // nothing on this line, so it is refused instead of being silently ignored.
@@ -4111,6 +4121,7 @@ export const pharmacySalesRouter = router({
                 // DEV-821: only the bill's cashier or a manager/owner may void it.
                 actorIsManager:
                   input.action === 'void' && (await actorMayRefund(db, ctx.session!.user)),
+                admission: branchAdmissionActor(ctx),
               },
               voidReason ? saleVoidReasonText(voidReason) : input.reason,
               input.controlledWitness,
@@ -4318,7 +4329,7 @@ export const pharmacySalesRouter = router({
             throw new PharmacySaleError('CROSS_BRANCH_REFERENCE');
           let result;
           try {
-            result = await returnSaleLines(db, scope, request);
+            result = await returnSaleLines(db, scope, request, branchAdmissionActor(ctx));
           } catch (e) {
             // The group verifies its witness before its first stock or return write.
             if (e instanceof ControlledRestorationDenied && !e.forbidden)
@@ -4397,7 +4408,13 @@ export const pharmacySalesRouter = router({
         if ('blocked' in pin) return { blocked: RETURN_PIN_BLOCKED };
         return await ctx.db.$transaction(async (tx) => {
           try {
-            return await returnSaleLine(txDb(tx), scope, line);
+            return await returnSaleLine(
+              txDb(tx),
+              scope,
+              line,
+              undefined,
+              branchAdmissionActor(ctx)
+            );
           } catch (error) {
             if (error instanceof ControlledRestorationDenied && !error.forbidden)
               return { blocked: error.message };
@@ -4497,7 +4514,7 @@ export const pharmacySalesRouter = router({
             });
           let returned: Awaited<ReturnType<typeof returnSaleLine>>;
           try {
-            returned = await returnSaleLine(db, scope, line);
+            returned = await returnSaleLine(db, scope, line, undefined, branchAdmissionActor(ctx));
           } catch (error) {
             if (error instanceof ControlledRestorationDenied && !error.forbidden)
               return { blocked: error.message };

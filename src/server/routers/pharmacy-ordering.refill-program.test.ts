@@ -72,7 +72,7 @@ function fixture(rules: Rule[]) {
       ),
     },
     pharmacyBranchAssignment: {
-      findFirst: vi.fn(async () => ({ id: 'assignment-a' })),
+      findFirst: vi.fn(async () => ({ id: 'assignment-a', branchId: 'branch-a' })),
       findMany: vi.fn(async () => [{ branchId: 'branch-a' }]),
     },
     $transaction: vi.fn(),

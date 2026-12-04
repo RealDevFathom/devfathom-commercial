@@ -7,16 +7,21 @@ import {
   pendingCatalogueEdits,
 } from '@/lib/pharmacy/catalogue-approvals';
 import { STAGED_CREATION_OPERATION } from '@/lib/pharmacy/migration/staged-creation';
-import { assignedRegisterBranchIds } from '@/lib/pharmacy/controlled-register';
+import {
+  assignedClinicalBranchIds,
+  branchAdmissionActor,
+  ownerCountsAsFullyAssigned,
+} from '@/lib/pharmacy/clinical-branch-access';
 import type { WatchRow } from '@/lib/pharmacy/owner-watch';
 import { soloOwnerApprovalAllowed } from '@/lib/pharmacy/purchase-approval';
-import { actorIsPharmacyOwner, actorCanProcure } from '@/lib/pharmacy/procurement-access';
+import { actorCanProcure } from '@/lib/pharmacy/procurement-access';
 import { purchaseOrderScopeWhere } from '@/lib/pharmacy/purchasing-console';
 import {
   reachableProcurementBranchIds,
   isSoloOwner,
   purchasingOrderScope,
 } from './pharmacy-procurement-scope';
+import { admittedRegisterBranchIds } from './pharmacy-register-scope';
 import { clinicalReviewScope } from './routers/pharmacy-dispensing';
 import { admittedInventoryBranchIds } from './routers/pharmacy-inventory';
 import { approvedReorderBranch, catalogueAccess } from './routers/pharmacy-medicine';
@@ -144,8 +149,8 @@ export async function readDashboardApprovals(
     hasModule(ctx.entitlements, 'pharmacy-safety') &&
     (await can(subject, 'pharmacy:safety', undefined, env))
   ) {
-    const assigned = await assignedRegisterBranchIds(ctx.db, organizationId, user.id);
-    const admitted = branchIds.filter((id) => assigned.includes(id));
+    // DEV-1021: the branches `approveRegisterIncident` admits, the System Owner's included.
+    const admitted = await admittedRegisterBranchIds(ctx, organizationId, user.id, branchIds);
     if (admitted.length)
       add(
         'Register incident approvals',
@@ -160,10 +165,20 @@ export async function readDashboardApprovals(
     hasModule(ctx.entitlements, 'pharmacy-dispensing') &&
     (await can(subject, 'pharmacy:dispense', undefined, env))
   ) {
-    const assigned = (await actorIsPharmacyOwner(ctx.db, organizationId, user.id))
-      ? branchIds
-      : await assignedRegisterBranchIds(ctx.db, organizationId, user.id);
-    const admitted = branchIds.filter((id) => assigned.includes(id));
+    const owner = await ownerCountsAsFullyAssigned(
+      ctx.db,
+      organizationId,
+      user.id,
+      branchAdmissionActor(ctx)
+    );
+    const admitted = owner
+      ? (
+          await ctx.db.pharmacyBranch.findMany({
+            where: { organizationId, active: true, id: { in: branchIds } },
+            select: { id: true },
+          })
+        ).map((branch) => branch.id)
+      : await assignedClinicalBranchIds(ctx.db, organizationId, user.id, branchIds);
     if (admitted.length) {
       const scope = await clinicalReviewScope(ctx, admitted);
       add(

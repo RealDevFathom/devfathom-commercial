@@ -9,6 +9,11 @@ import {
 } from './business-day';
 import { pharmacyBranchWindowSql, spanOf } from './business-day-sql';
 
+import {
+  assignedClinicalBranchIds,
+  ownerCountsAsFullyAssigned,
+  type BranchAdmissionActor,
+} from './clinical-branch-access';
 import { reportSaleLineMinor, reportSaleLineJoin, reportTenderTotal } from './trading-report-sql';
 import { grossMarginQuery } from './finance-reports';
 import {
@@ -375,6 +380,42 @@ export async function readKhataAgingMinor(
   return value;
 }
 
+type ClinicalReader = {
+  organizationId: string;
+  userId: string;
+  /** DEV-1021: from `branchAdmissionActor`; the owner's all-branch view never applies in a support session. */
+  admission?: BranchAdmissionActor;
+};
+
+async function scopedSafetyQueueQuery(
+  db: Prisma.TransactionClient,
+  selectedBranches: string[],
+  reader?: ClinicalReader
+) {
+  if (!reader) return null;
+  const { organizationId, userId } = reader;
+  const owner = await ownerCountsAsFullyAssigned(db, organizationId, userId, reader.admission);
+  const visible = owner
+    ? selectedBranches
+    : await assignedClinicalBranchIds(db, organizationId, userId, selectedBranches);
+  if (!visible.length) return null;
+  const branches = Prisma.join(visible);
+  return Prisma.sql`
+    SELECT (
+      SELECT COUNT(*)::int FROM pharmacy_pharmacist_review_items i
+      JOIN pharmacy_sale_lines line ON line."organizationId" = i."organizationId" AND line.id = i."saleLineId"
+      WHERE i."organizationId" = ${organizationId} AND line."branchId" IN (${branches})
+        AND NOT EXISTS (
+          SELECT 1 FROM pharmacy_pharmacist_review_decisions d
+          WHERE d."organizationId" = i."organizationId" AND d."reviewItemId" = i.id AND d.kind = 'SIGN'
+        )
+    ) + (
+      SELECT COUNT(*)::int FROM pharmacy_register_incidents r
+      WHERE r."organizationId" = ${organizationId} AND r."branchId" IN (${branches}) AND r.status = 'OPEN'
+    ) AS value
+  `;
+}
+
 export function readExpiryBalances(
   db: Prisma.TransactionClient,
   branchIds: string[],
@@ -390,10 +431,23 @@ export function readExpiryBalances(
 export async function readPharmacyOwnerCommandCentre(
   db: Prisma.TransactionClient,
   filters: PharmacyReportFilters,
-  dashboardAt?: Date,
-  ledger?: { organizationId: string; currency: string }
+  readerOrDate?: ClinicalReader | Date,
+  dateOrLedger?: Date | { organizationId: string; currency: string },
+  dashboardReader?: ClinicalReader
 ) {
   const parsed = validatePharmacyReportFilters(filters);
+  const dashboardAt =
+    readerOrDate instanceof Date
+      ? readerOrDate
+      : dateOrLedger instanceof Date
+        ? dateOrLedger
+        : undefined;
+  const ledger = dateOrLedger instanceof Date ? undefined : dateOrLedger;
+  const safetyQuery = await scopedSafetyQueueQuery(
+    db,
+    filters.branchIds,
+    readerOrDate instanceof Date ? dashboardReader : readerOrDate
+  );
   // An explicit report uses its chosen dates. On the live dashboard, branches
   // that have not closed yesterday yet must still contribute yesterday's bills.
   const byDay = new Map<string, string[]>();
@@ -534,9 +588,7 @@ export async function readPharmacyOwnerCommandCentre(
               qualifiedPersonValidTo: { gt: at },
             },
           }),
-      db.$queryRaw<Array<{ value: number }>>(
-        Prisma.sql`SELECT (SELECT COUNT(*)::int FROM "pharmacy_pharmacist_review_items" i WHERE i."organizationId"=current_setting('app.current_organization_id',true) AND NOT EXISTS (SELECT 1 FROM "pharmacy_pharmacist_review_decisions" d WHERE d."organizationId"=i."organizationId" AND d."reviewItemId"=i."id" AND d."kind"='SIGN')) + (SELECT COUNT(*)::int FROM "pharmacy_register_incidents" r WHERE r."organizationId"=current_setting('app.current_organization_id',true) AND r."status"='OPEN') AS value`
-      ),
+      safetyQuery ? db.$queryRaw<Array<{ value: number }>>(safetyQuery) : null,
       dimensional
         ? none
         : db.$queryRaw<Array<{ aging: number; rejected: number }>>(
@@ -589,7 +641,7 @@ export async function readPharmacyOwnerCommandCentre(
         }
       : {}),
     metricScopes: {
-      safetyQueue: 'organization' as const,
+      safetyQueue: 'admitted branches' as const,
     },
     freshness: {
       status: 'CURRENT' as const,
@@ -610,7 +662,7 @@ export async function readPharmacyOwnerCommandCentre(
       openClaims: claims,
       openReceivingExceptions: receiving,
       pharmacistCoverage: coverage,
-      safetyQueue: safety[0]?.value ?? 0,
+      safetyQueue: safety ? (safety[0]?.value ?? 0) : null,
       agingFiscalDocuments: fiscal ? (fiscal[0]?.aging ?? 0) : null,
       rejectedFiscalDocuments: fiscal ? (fiscal[0]?.rejected ?? 0) : null,
       ...balances,

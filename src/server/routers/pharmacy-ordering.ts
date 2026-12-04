@@ -27,6 +27,10 @@ import {
   PharmacyPortalError,
   type PortalRequestKind,
 } from '@/lib/pharmacy/customer-portal';
+import {
+  branchAdmissionActor,
+  clinicalBranchAssignmentDenial,
+} from '@/lib/pharmacy/clinical-branch-access';
 import { actorManagesBranchDrawers } from '@/lib/pharmacy/counter-capability';
 import { portalWhatsAppReady } from '@/lib/pharmacy/portal-delivery';
 import { FamilyKhataError } from '@/lib/pharmacy/family-khata';
@@ -158,6 +162,18 @@ async function staffScopeFor(ctx: TRPCContext, branch: string): Promise<LedgerSc
     return scope;
   }
   throw outsideScope();
+}
+
+async function hasClinicalAdmission(ctx: TRPCContext, scope: LedgerScope) {
+  return (
+    (await clinicalBranchAssignmentDenial(
+      ctx.db,
+      ctx.session!.user,
+      scope.organizationId,
+      scope.branchId,
+      branchAdmissionActor(ctx)
+    )) === null
+  );
 }
 
 /**
@@ -504,14 +520,15 @@ export const pharmacyOrderingRouter = router({
         isStaff(ctx),
       ]);
       if (!pharmacist && !counter && !orders) throw new TRPCError({ code: 'FORBIDDEN' });
-      const requests = await ctx.db.$transaction(async (tx) => {
+      const { requests, admitted } = await ctx.db.$transaction(async (tx) => {
         const scope = await staffScopeFor(ctx, input.branchId);
+        const admitted = await hasClinicalAdmission(ctx, scope);
         await bindBranch(txDb(tx), scope.branchId);
-        return listPortalQueue(txDb(tx), scope);
+        return { requests: await listPortalQueue(txDb(tx), scope, admitted), admitted };
       });
       return {
         requests,
-        canVerifyPrescriptions: pharmacist,
+        canVerifyPrescriptions: pharmacist && admitted,
         canConfirmPayments: counter,
         canSendCodes: portalWhatsAppReady(ctx.entitlements.organizationId),
       };
@@ -538,8 +555,16 @@ export const pharmacyOrderingRouter = router({
       try {
         return await ctx.db.$transaction(async (tx) => {
           const scope = await staffScopeFor(ctx, input.branchId);
+          const admitted = await hasClinicalAdmission(ctx, scope);
+          if (!admitted && (input.decision === 'VERIFY' || !allowed.includes('KHATA_PAYMENT')))
+            throw outsideScope();
           await bindBranch(txDb(tx), scope.branchId);
-          return decidePortalRequest(txDb(tx), scope, input, allowed);
+          return decidePortalRequest(
+            txDb(tx),
+            scope,
+            input,
+            admitted ? allowed : ['KHATA_PAYMENT']
+          );
         });
       } catch (error) {
         fail(error);
@@ -614,6 +639,7 @@ export const pharmacyOrderingRouter = router({
     .query(async ({ ctx, input }) => {
       try {
         const scope = await staffScopeFor(ctx, input.branchId);
+        if (!(await hasClinicalAdmission(ctx, scope))) throw outsideScope();
         // Prescription details are clinical: only a dispenser may read them here.
         if (!(await holds(ctx, 'pharmacy:dispense')))
           throw new TRPCError({ code: 'FORBIDDEN', message: 'PHARMACIST_APPROVAL_REQUIRED' });
@@ -629,7 +655,9 @@ export const pharmacyOrderingRouter = router({
     .input(z.object({ branchId }).strict())
     .query(async ({ ctx, input }) => {
       const scope = await staffScopeFor(ctx, input.branchId);
-      return ctx.db.$transaction(async (tx) => listRefillCyclePharmacists(txDb(tx), scope));
+      return ctx.db.$transaction(async (tx) =>
+        listRefillCyclePharmacists(txDb(tx), scope, branchAdmissionActor(ctx))
+      );
     }),
 
   createSubscription: staffProcedure
@@ -755,9 +783,14 @@ export const pharmacyOrderingRouter = router({
         });
         if (!approval) throw new RefillCycleApprovalDenied();
         return await ctx.db.$transaction(async (tx) =>
-          approveRefillCycle(txDb(tx), scope, input.cycleId, approval, {
-            prescriptionLineId: input.prescriptionLineId,
-          })
+          approveRefillCycle(
+            txDb(tx),
+            scope,
+            input.cycleId,
+            approval,
+            { prescriptionLineId: input.prescriptionLineId },
+            branchAdmissionActor(ctx)
+          )
         );
       } catch (error) {
         fail(error);
@@ -784,7 +817,8 @@ export const pharmacyOrderingRouter = router({
           startRefillCycleCheckout(
             txDb(tx),
             await staffScopeFor(ctx, input.branchId),
-            input.cycleId
+            input.cycleId,
+            branchAdmissionActor(ctx)
           )
         );
       } catch (error) {

@@ -3,6 +3,8 @@ import { Prisma } from '@/generated/prisma/client';
 import { z } from 'zod';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { can } from '@/lib/abac';
+import { requireControlledCounterBranch } from './counter-capability';
+import type { BranchAdmissionActor } from './clinical-branch-access';
 import { lockControlledRegister } from './stock-lock-order';
 
 /** Running balance after applying a signed delta. Null when the result is not a safe non-negative integer. */
@@ -618,6 +620,8 @@ export async function appendControlledRestorations(
     recordedByUserId: string;
     reason: string;
     witness?: import('./controlled-restoration-authorization').ControlledRestorationWitness;
+    /** DEV-1021: the recording user's support-session state; see `hasFullBranchAssignment`. */
+    admission?: BranchAdmissionActor;
     lines: readonly {
       sourceMovementId: string;
       restorationMovementId: string;
@@ -638,6 +642,15 @@ export async function appendControlledRestorations(
   });
   if (sources.length === 0) return;
   if (!input.witness) throw new Error('Fresh controlled restoration witness is required');
+  await requireControlledCounterBranch(
+    db,
+    {
+      organizationId: input.organizationId,
+      branchId: input.branchId,
+      actorId: input.recordedByUserId,
+    },
+    input.admission
+  );
   await lockRegister(db, input.organizationId, input.branchId);
   for (const line of input.lines) {
     const source = sources.find((entry) => entry.stockMovementId === line.sourceMovementId);

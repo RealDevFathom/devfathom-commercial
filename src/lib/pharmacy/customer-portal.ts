@@ -504,9 +504,18 @@ export async function cancelPortalRequest(db: ScopedDb, session: PortalSession, 
 }
 
 /** Staff: the branch's open customer requests, oldest first. */
-export async function listPortalQueue(db: ScopedDb, scope: LedgerScope) {
+export async function listPortalQueue(
+  db: ScopedDb,
+  scope: LedgerScope,
+  clinicalAdmission: boolean
+) {
   return db.pharmacyCustomerPortalRequest.findMany({
-    where: { organizationId: scope.organizationId, branchId: scope.branchId, status: 'PENDING' },
+    where: {
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      status: 'PENDING',
+      ...(clinicalAdmission ? {} : { kind: 'KHATA_PAYMENT' as const }),
+    },
     select: {
       id: true,
       kind: true,

@@ -39,6 +39,8 @@ const app = router({ pharmacySafety: pharmacySafetyRouter });
 
 function fixture(assignedBranchIds: string[]) {
   const db = {
+    // Not the System Owner (DEV-1021), so only assignment rows admit.
+    user: { findUnique: vi.fn().mockResolvedValue(null) },
     pharmacyBranchAssignment: {
       findMany: vi.fn().mockResolvedValue(assignedBranchIds.map((branchId) => ({ branchId }))),
     },
@@ -73,7 +75,13 @@ describe('createInspectionPack branch scope', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(f.db.pharmacyBranchAssignment.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { organizationId: 'org_1', userId: 'user_1', active: true },
+        where: {
+          organizationId: 'org_1',
+          userId: 'user_1',
+          active: true,
+          user: { organizationId: 'org_1', status: 'ACTIVE' },
+          branch: { organizationId: 'org_1', active: true },
+        },
       })
     );
     expect(mocks.createInspectionPack).not.toHaveBeenCalled();

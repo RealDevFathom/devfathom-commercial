@@ -600,7 +600,7 @@ describe('counter receipt authorization', () => {
         expect.objectContaining({ organizationId: 'org-a', branchId: 'branch-a' }),
         'sale-a',
         'void',
-        { kind: 'COUNTER', actorIsManager: true },
+        { kind: 'COUNTER', actorIsManager: true, admission: { supportSession: false } },
         reason,
         undefined,
         payload
@@ -639,7 +639,7 @@ describe('counter receipt authorization', () => {
       expect.objectContaining({ organizationId: 'org-a', branchId: 'branch-a' }),
       'sale-a',
       'hold',
-      { kind: 'COUNTER', actorIsManager: false },
+      { kind: 'COUNTER', actorIsManager: false, admission: { supportSession: false } },
       undefined,
       undefined
     );
@@ -661,7 +661,7 @@ describe('counter receipt authorization', () => {
       expect.objectContaining({ organizationId: 'org-a', branchId: 'branch-a' }),
       'sale-a',
       'void',
-      { kind: 'COUNTER', actorIsManager: true },
+      { kind: 'COUNTER', actorIsManager: true, admission: { supportSession: false } },
       'Duplicate bill',
       undefined,
       { voidReasonCode: 'DUPLICATE_BILL' }

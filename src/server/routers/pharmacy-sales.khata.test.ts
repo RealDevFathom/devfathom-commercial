@@ -299,7 +299,7 @@ describe('Khata read and write permissions (#831)', () => {
         { organizationId: 'org-a', branchId: 'branch-a', actorId: 'owner-a' },
         { ...input, type: 'CREDIT' },
         undefined,
-        { requireCurrentBusinessDate: true }
+        { requireCurrentBusinessDate: true, admission: { supportSession: false } }
       );
       expect(f.db.pharmacyKhataEvent.create).toHaveBeenCalledExactlyOnceWith({
         data: expect.objectContaining({ kind: 'CHARGE', amountMinor: 100 }),
@@ -740,7 +740,7 @@ describe('Khata router trust and recovery boundary', () => {
       { organizationId: 'org-a', branchId: 'branch-a', actorId: 'owner-a' },
       { ...input, type: 'CREDIT' },
       undefined,
-      { requireCurrentBusinessDate: true }
+      { requireCurrentBusinessDate: true, admission: { supportSession: false } }
     );
     expect(f.db.pharmacyKhataEvent.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -1581,6 +1581,7 @@ describe('DEV-821 the drawer operator decision', () => {
     expect(operatorOf()).toEqual({
       requireCurrentBusinessDate: true,
       drawerOperator: { kind: 'COUNTER', actorIsManager: false },
+      admission: { supportSession: false },
     });
   });
 

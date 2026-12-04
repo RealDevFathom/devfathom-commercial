@@ -227,12 +227,19 @@ function fakeDb(
     },
     pharmacySale: { update: record('sale.update') },
     user: {
+      findUnique: vi.fn().mockResolvedValue(null),
       findFirst: async () => ({ id: 'pharmacist', organizationId: 'org', status: 'ACTIVE' }),
     },
     // DEV-941: the pharmacist works at this branch.
+    pharmacyClinicalBranchAssignment: {
+      findFirst: vi.fn().mockResolvedValue(null),
+      findMany: vi.fn().mockResolvedValue([]),
+    },
     pharmacyBranchAssignment: {
       findFirst: vi.fn(async ({ where }: { where: { userId: string; branchId: string } }) =>
-        where.userId === 'pharmacist' && where.branchId === 'branch' ? { branchId: 'branch' } : null
+        ['pharmacist', 'cashier'].includes(where.userId) && where.branchId === 'branch'
+          ? { branchId: 'branch' }
+          : null
       ),
     },
     restaurantOperatorCredential: {
@@ -516,24 +523,34 @@ describe('DEV-73 Rx cycle pharmacist approval', () => {
     expect(writes.some(([name]) => name === 'cycle.update' || name === 'audit.create')).toBe(false);
   });
 
-  it('DEV-941: accepts an organisation admin’s PIN at a branch they hold no assignment to', async () => {
+  it('requires clinical admission for an administrator’s refill approval', async () => {
     vi.mocked(can).mockResolvedValue(true);
-    const { db } = fakeDb({ cycle: awaiting });
+    const { db, writes } = fakeDb({ cycle: awaiting });
     db.user.findFirst = async () => ({
       id: 'admin',
       organizationId: 'org',
       status: 'ACTIVE',
       role: 'ADMIN',
     });
-    await expect(
+    const approve = () =>
       approveRefillCycle(
         db as never,
         scope,
         'cycle-1',
         { approvedByUserId: 'admin', credentialId: 'cred-1' },
         COVERING
-      )
-    ).resolves.toMatchObject({ status: 'RESERVED', approvedByUserId: 'admin' });
+      );
+    await expect(approve()).rejects.toMatchObject({
+      reason: 'BRANCH',
+      message:
+        'This pharmacist is not assigned to this branch. Only a pharmacist assigned to this branch can approve its refills.',
+    });
+    expect(writes).toEqual([]);
+    db.pharmacyClinicalBranchAssignment.findFirst.mockResolvedValue({ branchId: scope.branchId });
+    await expect(approve()).resolves.toMatchObject({
+      status: 'RESERVED',
+      approvedByUserId: 'admin',
+    });
   });
 
   it("DEV-631: refuses checkout while today's business day is closed, before any hold is consumed", async () => {
@@ -859,6 +876,25 @@ describe('DEV-73 an Rx cycle is held until a valid prescription covers it and a 
     });
     await expect(startRefillCycleCheckout(db as never, scope, 'cycle-1')).rejects.toMatchObject({
       reason: 'PRESCRIPTION_EXHAUSTED',
+    });
+    expect(createSale).not.toHaveBeenCalled();
+  });
+
+  it('refuses a prescription cycle checkout after the counter operator loses branch admission', async () => {
+    const { db } = fakeDb({
+      cycle: {
+        ...awaiting,
+        status: 'RESERVED',
+        approvedByUserId: 'pharmacist',
+        approvedAt: new Date(),
+        prescriptionLineId: 'rx-line-1',
+      },
+      medicine: medicine({ otc: false, rx: true }),
+    });
+    db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+    await expect(startRefillCycleCheckout(db as never, scope, 'cycle-1')).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Branch is outside your scope.',
     });
     expect(createSale).not.toHaveBeenCalled();
   });

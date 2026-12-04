@@ -5,6 +5,8 @@ import type { LedgerScope } from './stock-ledger';
 import { postSaleLineEntry } from './finance-postings';
 import { assertSaleBatchesSellable } from './sale-batch-safety';
 import { PharmacyReceiptIdentityError, validateReceiptIdentity } from './receipt-identity';
+import { requirePrescriptionFillBranch } from './counter-capability';
+import type { BranchAdmissionActor } from './clinical-branch-access';
 import { assertRxSaleAllowed } from './rx-sale-gate';
 import { readPharmacyReceiptTaxIdentity } from './receipt-print';
 import { counterLabel } from './counter-label';
@@ -52,7 +54,9 @@ export async function completePaidPharmacySale(
   /** F2: a leased offline receipt number the caller already consumed in this transaction. */
   leasedReceiptNumber: number | null = null,
   /** Provider-backed settlement keeps the instant checked before charging. */
-  issuedAt: Date = new Date()
+  issuedAt: Date = new Date(),
+  /** DEV-1021: see `PharmacySettlementOptions.admission`. */
+  admission?: BranchAdmissionActor
 ) {
   // #518: every completion path re-checks who may sell Rx/restricted non-controlled lines.
   await assertRxSaleAllowed(
@@ -60,6 +64,7 @@ export async function completePaidPharmacySale(
     scope,
     sale.lines.map((line) => line.medicine)
   );
+  await requirePrescriptionFillBranch(db, scope, sale.lines, admission);
   // DEV-629: and that every such line carries a pharmacist-attached, pharmacist-signed prescription.
   await assertRxLinesPrescribed(db, sale.lines, scope);
   // #659: re-check every batch under lock before a receipt number is drawn. The receipt

@@ -23,6 +23,7 @@ import {
 } from '@/lib/pharmacy/replenishment-report';
 
 import { assignedRegisterBranchIds } from '@/lib/pharmacy/controlled-register';
+import { branchAdmissionActor } from '@/lib/pharmacy/clinical-branch-access';
 import {
   clearLockout,
   isLockedOut,
@@ -1331,10 +1332,18 @@ export const pharmacyReportsRouter = router({
           timeZone: ctx.organization?.timezone,
           ...reportDayEnds(available, branchIds),
         };
+        const reader =
+          ctx.reportBranches === 'ALL'
+            ? {
+                organizationId: available.organizationId,
+                userId: ctx.session!.user.id,
+                admission: branchAdmissionActor(ctx),
+              }
+            : undefined;
         const result = await ctx.db.$transaction((tx) =>
           input.dashboard
-            ? readPharmacyOwnerCommandCentre(tx, bounds, new Date(), ledger)
-            : readPharmacyOwnerCommandCentre(tx, bounds)
+            ? readPharmacyOwnerCommandCentre(tx, bounds, new Date(), ledger, reader)
+            : readPharmacyOwnerCommandCentre(tx, bounds, reader)
         );
         const metrics = financial
           ? result.metrics
@@ -1360,8 +1369,7 @@ export const pharmacyReportsRouter = router({
         return {
           ...result,
           permissions: { operational: true, financial },
-          // DEV-505: the safety queue is counted across the whole organization, so a
-          // branch-scoped reader (a Manager) is not shown other branches' activity.
+          // Apply dashboard scope and the independent reporting entitlement to clinical counts.
           metrics:
             input.dashboard && (input.branchId || !('owner' in available && available.owner))
               ? { ...metrics, openRecalls: null, safetyQueue: null }

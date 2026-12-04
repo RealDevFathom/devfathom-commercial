@@ -34,6 +34,7 @@ const ids = {
   org: `org_r518rx_${suffix}`,
   otherOrg: `org_r518rx_other_${suffix}`,
   branch: `br_r518rx_${suffix}`,
+  admin: `user_r518rx_admin_${suffix}`,
   cashier: `user_r518rx_cashier_${suffix}`,
   pharmacist: `user_r518rx_pharm_${suffix}`,
   reviewer: `user_r518rx_reviewer_${suffix}`,
@@ -113,7 +114,7 @@ function context(db: ScopedDb, userId: string) {
       expires: 'later',
       user: {
         id: userId,
-        role: 'EMPLOYEE',
+        role: userId === ids.admin ? 'ADMIN' : 'EMPLOYEE',
         department: 'LEADERSHIP',
         status: 'ACTIVE',
         organizationId: ids.org,
@@ -338,6 +339,7 @@ beforeAll(async () => {
       data: { ...profile, premises: { addressLine: '1 Road', city: 'Lahore' } },
     });
     for (const [userId, capabilities] of [
+      [ids.admin, ['pharmacy:dispense', 'pharmacy:counter']],
       [ids.cashier, ['pharmacy:counter', 'pharmacy:orders']],
       [ids.pharmacist, ['pharmacy:dispense', 'pharmacy:counter']],
       [ids.reviewer, ['pharmacy:dispense', 'pharmacy:counter']],
@@ -358,11 +360,13 @@ beforeAll(async () => {
           name: userId,
           email: `${userId}@example.test`,
           department: 'LEADERSHIP',
+          role: userId === ids.admin ? 'ADMIN' : 'EMPLOYEE',
           title: 'Counter',
           organizationRoleId: `role_${userId}`,
         },
       });
-      await tx.pharmacyBranchAssignment.create({ data: { userId, branchId: ids.branch } });
+      if (userId !== ids.admin)
+        await tx.pharmacyBranchAssignment.create({ data: { userId, branchId: ids.branch } });
     }
     await tx.pharmacyDrawerSession.create({
       data: {
@@ -499,6 +503,130 @@ describeIfDatabase('prescription references on counter sale lines (#518)', () =>
       )
     );
     expect(scope).toEqual({ organization_id: ids.org, is_platform_admin: 'false' });
+  });
+
+  it('refuses a partial terminal tender on a referenced sale before recording an attempt or tender', async () => {
+    const { prismaCardTerminalAttemptStore } = await import('@/lib/pharmacy/card-terminal/store');
+    const saleId = await newSale(ids.pharmacist, (api, saleId) =>
+      api.addLine(line(saleId, otc, withReference(lines.otcForAyesha)))
+    );
+    const scope = { organizationId: ids.org, branchId: ids.branch, actorId: ids.admin };
+    const store = prismaCardTerminalAttemptStore((work) =>
+      withTenantDb(ids.org, work, { userId: ids.admin })
+    );
+    try {
+      await expect(
+        store.create(scope, {
+          saleId,
+          deviceId: counterDevice,
+          terminalId: 'synthetic',
+          provider: 'FAKE_TERMINAL',
+          attemptKey: key(),
+          amountMinor: 1,
+          currency: 'PKR',
+          businessDate: new Date(new Date().toISOString().slice(0, 10)),
+        })
+      ).rejects.toMatchObject(refused('Branch is outside your scope.', 'FORBIDDEN'));
+      await withTenantDb(ids.org, async (db) => {
+        expect(await db.pharmacyCardTerminalAttempt.count({ where: { saleId } })).toBe(0);
+        expect(await db.pharmacyTender.count({ where: { saleId } })).toBe(0);
+      });
+    } finally {
+      await act(ids.pharmacist, (api) =>
+        api.transition({
+          branchId: ids.branch,
+          saleId,
+          action: 'void',
+          voidReason: { code: 'OTHER', note: 'Synthetic fixture cleanup' },
+        })
+      );
+    }
+  });
+
+  it('requires clinical branch admission for an administrator adding prescription and controlled lines', async () => {
+    const refusal = refused('Branch is outside your scope.', 'FORBIDDEN');
+    await expectRefused(ids.admin, rx, withReference(lines.valid), refusal);
+    await expectRefused(
+      ids.admin,
+      controlled,
+      {
+        controlledAuthorization: {
+          patientId: patients.controlled,
+          patientAddress: { useAddressOnFile: true },
+          prescriptionLineId: lines.controlled,
+          staffProfileId: 'synthetic-witness',
+          pin: '4628',
+          emergency: false,
+          rxSerialWritten: true,
+        },
+      },
+      refusal
+    );
+    const saleId = await newSale(ids.admin);
+    await withTenantDb(ids.org, async (db) => {
+      expect(
+        await db.prescriptionFill.count({
+          where: { branchId: ids.branch, dispensedByUserId: ids.admin },
+        })
+      ).toBe(0);
+      expect(
+        await db.pharmacyControlledRegisterEntry.count({
+          where: { branchId: ids.branch, recordedByUserId: ids.admin },
+        })
+      ).toBe(0);
+      await db.pharmacyClinicalBranchAssignment.create({
+        data: { branchId: ids.branch, userId: ids.admin },
+      });
+    });
+    try {
+      await expectRefused(
+        ids.admin,
+        controlled,
+        {
+          controlledAuthorization: {
+            patientId: patients.controlled,
+            patientAddress: { useAddressOnFile: true },
+            prescriptionLineId: lines.controlled,
+            staffProfileId: 'synthetic-witness',
+            pin: '4628',
+            emergency: false,
+            rxSerialWritten: true,
+          },
+        },
+        refusal
+      );
+      await expect(
+        act(ids.admin, (api) => api.addLine(line(saleId, otc, withReference(lines.otcForAyesha))))
+      ).resolves.toHaveProperty('line.id');
+    } finally {
+      try {
+        await act(ids.admin, (api) =>
+          api.transition({
+            branchId: ids.branch,
+            saleId,
+            action: 'void',
+            voidReason: { code: 'OTHER', note: 'Synthetic fixture cleanup' },
+          })
+        );
+      } finally {
+        await withTenantDb(ids.org, (db) =>
+          db.pharmacyClinicalBranchAssignment.updateMany({
+            where: { branchId: ids.branch, userId: ids.admin },
+            data: { active: false },
+          })
+        );
+      }
+    }
+    await withTenantDb(ids.org, async (db) => {
+      expect(
+        await db.pharmacyClinicalBranchAssignment.count({
+          where: { branchId: ids.branch, userId: ids.admin, active: true },
+        })
+      ).toBe(0);
+      expect(await db.pharmacySaleLine.count({ where: { saleId, sale: { status: 'OPEN' } } })).toBe(
+        0
+      );
+    });
   });
 
   it('records the saved address and its audited read after independent approval and binds substitution evidence to that controlled line', async () => {

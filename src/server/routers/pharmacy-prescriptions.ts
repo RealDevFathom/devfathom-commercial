@@ -16,7 +16,11 @@ import {
   searchCounterPatients,
 } from '@/lib/pharmacy/counter-prescriptions';
 import { auditPatientRead, maskedPatient } from '@/lib/pharmacy/patient-prescriptions';
-import { counterBranchAssignmentDenial } from '@/lib/pharmacy/counter-capability';
+import {
+  branchAdmissionActor,
+  clinicalBranchAssignmentDenial,
+  isClinicalOwner,
+} from '@/lib/pharmacy/clinical-branch-access';
 import { captureRefillReminder, RefillSupportError } from '@/lib/pharmacy/refill-support';
 import {
   configuredRxOcrAdapterName,
@@ -89,6 +93,26 @@ function prescriberConflict() {
   });
 }
 
+async function requireActiveClinicalReader(ctx: {
+  db: Pick<ScopedDb, 'user'>;
+  session: { user: { id: string } };
+  entitlements: { organizationId: string };
+}) {
+  const member = await ctx.db.user.findFirst({
+    where: {
+      id: ctx.session.user.id,
+      organizationId: ctx.entitlements.organizationId,
+      status: 'ACTIVE',
+    },
+    select: { id: true },
+  });
+  if (!member)
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Active membership is required to view clinical records.',
+    });
+}
+
 async function requireCounterPatientAccess(
   ctx: Pick<TRPCContext, 'db' | 'requestMeta'> & {
     session: NonNullable<TRPCContext['session']>;
@@ -143,6 +167,7 @@ async function readableSourceFile(
   },
   sourceFileRef: string
 ) {
+  await requireActiveClinicalReader(ctx);
   const organizationId = ctx.entitlements.organizationId;
   const file = await loadPrescriptionFile(organizationId, sourceFileRef);
   const patient = await ctx.db.pharmacyPatient.findFirst({
@@ -215,6 +240,7 @@ export const pharmacyPrescriptionsRouter = router({
         .optional()
     )
     .query(async ({ ctx, input }) => {
+      await requireActiveClinicalReader(ctx);
       const organizationId = ctx.entitlements.organizationId;
       const user = ctx.session.user;
       const activeBranches = await ctx.db.pharmacyBranch.findMany({
@@ -223,12 +249,18 @@ export const pharmacyPrescriptionsRouter = router({
         select: { id: true, name: true },
       });
       // DEV-941: refill reminders belong to a branch. A pharmacist sees only the branches
-      // they are assigned to, an organisation admin every branch: the counter's branch rule,
+      // they are assigned to, a tenant owner every branch: the counter's branch rule,
       // as `captureRefillReminder` writes them and `decideReview` signs at a branch.
       const visible = await Promise.all(
         activeBranches.map(
           async (branch) =>
-            !(await counterBranchAssignmentDenial(ctx.db, user, organizationId, branch.id))
+            !(await clinicalBranchAssignmentDenial(
+              ctx.db,
+              user,
+              organizationId,
+              branch.id,
+              branchAdmissionActor(ctx)
+            ))
         )
       );
       const branches = activeBranches.filter((_, index) => visible[index]);
@@ -577,6 +609,7 @@ export const pharmacyPrescriptionsRouter = router({
   readPatient: capabilityProcedure('pharmacy:prescriptions')
     .input(z.object({ patientId: z.string().min(1).max(200) }).strict())
     .query(async ({ ctx, input }) => {
+      await requireActiveClinicalReader(ctx);
       const patient = await ctx.db.pharmacyPatient.findFirstOrThrow({
         where: { id: input.patientId },
       });
@@ -591,6 +624,7 @@ export const pharmacyPrescriptionsRouter = router({
   exportPatient: capabilityProcedure('pharmacy:prescriptions')
     .input(z.object({ patientId: z.string().min(1).max(200) }).strict())
     .query(async ({ ctx, input }) => {
+      await requireActiveClinicalReader(ctx);
       const patient = await ctx.db.pharmacyPatient.findFirstOrThrow({
         where: { id: input.patientId },
         include: {
@@ -625,7 +659,7 @@ export const pharmacyPrescriptionsRouter = router({
       // DEV-938: a reminder is recorded only at a branch the caller works at, as
       // every other branch-scoped dispensing action. A branch of another
       // organization, an inactive one and a missing one get the same refusal;
-      // only a session ADMIN of this organization may use any of its branches.
+      // only a tenant owner of this organization may use any of its branches.
       const branch = await ctx.db.pharmacyBranch.findFirst({
         where: { id: input.branchId, organizationId, active: true },
         select: { id: true },
@@ -633,14 +667,26 @@ export const pharmacyPrescriptionsRouter = router({
       if (!branch) throw new TRPCError({ code: 'NOT_FOUND', message: 'BRANCH_NOT_FOUND' });
       // Tag the entry now, so a refused attempt is visible at the branch it targeted.
       annotateAuditBranch(ctx, branch.id);
-      if (await counterBranchAssignmentDenial(ctx.db, user, organizationId, branch.id))
+      if (
+        await clinicalBranchAssignmentDenial(
+          ctx.db,
+          user,
+          organizationId,
+          branch.id,
+          branchAdmissionActor(ctx)
+        )
+      )
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
       // DEV-962: a fill has one reminder slot, and only the branch that dispensed the fill may
       // take it, so another branch cannot use it up. A fill whose dispensing branch is not
-      // recorded (older than this rule, branch not provable) is left to an organisation admin.
-      // The session ADMIN exception is the same as the branch rule above. A missing fill is
-      // reported by `captureRefillReminder` as before.
-      if (user.role !== 'ADMIN') {
+      // recorded (older than this rule, branch not provable) is left to an organisation owner.
+      // A missing fill is reported by `captureRefillReminder` as before.
+      // DEV-1021: never the owner's exception inside a support session.
+      if (
+        user.role !== 'ADMIN' ||
+        branchAdmissionActor(ctx).supportSession ||
+        !(await isClinicalOwner(ctx.db, organizationId, user.id))
+      ) {
         const fill = await ctx.db.prescriptionFill.findFirst({
           where: { id: input.fillId, organizationId },
           select: { branchId: true },
@@ -681,6 +727,7 @@ export const pharmacyPrescriptionsRouter = router({
     .input(z.object({ query: z.string().trim().min(2).max(120) }).strict())
     .query(async ({ ctx, input }) => {
       await requireCounterPatientAccess(ctx);
+      await requireActiveClinicalReader(ctx);
       try {
         return {
           patients: await searchCounterPatients(
@@ -708,11 +755,15 @@ export const pharmacyPrescriptionsRouter = router({
     .input(z.object({ patientId: z.string().min(1).max(200) }).strict())
     .query(async ({ ctx, input }) => {
       await requireCounterPatientAccess(ctx);
+      await requireActiveClinicalReader(ctx);
       try {
         const panel = await readCounterPatientPanel(
           ctx.db,
           ctx.entitlements.organizationId,
-          input.patientId
+          input.patientId,
+          ctx.session.user.id,
+          new Date(),
+          branchAdmissionActor(ctx)
         );
         auditPatientRead({
           organizationId: ctx.entitlements.organizationId,
