@@ -2,9 +2,10 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { adminProcedure, router, type TRPCContext } from '../trpc';
 import { annotateAudit } from '../audit';
-import { ownerImportInput, ownerUploadInput, suggestImportMapping } from '@/lib/pharmacy/migration/owner-import-input';
+import { OWNER_IMPORT_LOCATION_KINDS, ownerImportInput, ownerUploadInput, suggestImportMapping } from '@/lib/pharmacy/migration/owner-import-input';
 import { OwnerImportError, parseOwnerUpload } from '@/lib/pharmacy/migration/owner-import-upload';
 import { commitOwnerImport, previewOwnerImport } from '@/lib/pharmacy/migration/owner-import';
+import { admittedBranchIdsFor, requireAdmittedBranch } from '../pharmacy-access';
 
 function actor(ctx: TRPCContext) {
   const organizationId = ctx.entitlements.organizationId;
@@ -37,11 +38,13 @@ async function readable<T>(work: () => Promise<T>): Promise<T> {
 export const pharmacyOwnerImportRouter = router({
   options: adminProcedure.query(async ({ ctx }) => {
     const { organizationId } = actor(ctx);
+    // P05a: only the branches this person may import into (owner, or assigned).
+    const admitted = await admittedBranchIdsFor(ctx);
     const branches = await ctx.db.pharmacyBranch.findMany({
-      where: { organizationId, active: true }, select: { id: true, name: true }, orderBy: { name: 'asc' },
+      where: { organizationId, active: true, id: { in: [...admitted] } }, select: { id: true, name: true }, orderBy: { name: 'asc' },
     });
     const locations = await ctx.db.pharmacyStockLocation.findMany({
-      where: { organizationId, active: true, branchId: { in: branches.map((branch) => branch.id) } },
+      where: { organizationId, active: true, branchId: { in: branches.map((branch) => branch.id) }, kind: { in: [...OWNER_IMPORT_LOCATION_KINDS] } },
       select: { id: true, branchId: true, name: true }, orderBy: { name: 'asc' },
     });
     return { branches, locations };
@@ -53,6 +56,7 @@ export const pharmacyOwnerImportRouter = router({
   })),
   preview: adminProcedure.input(ownerImportInput).mutation(({ ctx, input }) => readable(async () => {
     const scope = { ...actor(ctx), branchId: input.branchId };
+    await requireAdmittedBranch(ctx, input.branchId);
     const preview = await previewOwnerImport(ctx.db, scope, input);
     annotateAudit(ctx, { metadata: { sourceHash: preview.sourceHash, fileName: input.fileName, branchId: input.branchId, mapping: input.mapping, canCommit: preview.canCommit } });
     return preview;
@@ -60,6 +64,7 @@ export const pharmacyOwnerImportRouter = router({
   commit: adminProcedure.input(ownerImportInput.extend({ previewHash: z.string().regex(/^[a-f0-9]{64}$/), confirmed: z.literal(true) }).strict())
     .mutation(({ ctx, input }) => readable(async () => {
       const scope = { ...actor(ctx), branchId: input.branchId };
+      await requireAdmittedBranch(ctx, input.branchId);
       const result = await commitOwnerImport(ctx.db, scope, input);
       annotateAudit(ctx, {
         targetType: 'PharmacyOpeningSession', targetId: result.sessionId,
