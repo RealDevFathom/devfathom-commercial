@@ -1845,7 +1845,10 @@ model PharmacyTerminalSlipClaim {
   attemptId      String
   createdAt      DateTime @default(now())
 
-  @@id([organizationId, provider, slipRef])
+  position Int @default(0)
+  correctionId String? @unique
+
+  @@id([organizationId, provider, slipRef, position])
   @@index([organizationId, branchId, attemptId], map: "terminal_slip_claims_attempt")
   @@map("pharmacy_terminal_slip_claims")
 }

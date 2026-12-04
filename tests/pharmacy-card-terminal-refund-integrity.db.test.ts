@@ -27,6 +27,7 @@ const suffix = randomUUID().slice(0, 8);
 const organizationId = 'org_p29_' + suffix;
 const branchId = 'branch_p29_' + suffix;
 const manager = 'manager_' + suffix;
+const reviewer = 'reviewer_' + suffix;
 const peer = 'peer_' + suffix;
 const scope = { organizationId, branchId, actorId: manager };
 let run: <T>(fn: (db: ScopedDb) => Promise<T>) => Promise<T>;
@@ -76,7 +77,7 @@ describe.skipIf(!owner || !runtime)('P29 card terminal refund integrity', () => 
         `INSERT INTO organization_departments (id,"organizationId",key,name,"updatedAt") VALUES ($1,$2,'Pharmacy','Pharmacy',now())`,
         ['dept_' + suffix, organizationId]
       );
-      for (const id of [manager, peer])
+      for (const id of [manager, peer, reviewer])
         await client.query(
           `INSERT INTO users (id,"organizationId",name,email,department,title,"updatedAt") VALUES ($1,$2,'Manager',$1,'Pharmacy','Manager',now())`,
           [id, organizationId]
@@ -212,6 +213,70 @@ describe.skipIf(!owner || !runtime)('P29 card terminal refund integrity', () => 
     await expect(correctToOwed(other, slip)).rejects.toMatchObject({ code: 'CONFLICT' });
 
     expect(await liabilitiesFor(slip)).toHaveLength(1);
+  });
+
+  it.each(['update', 'delete'] as const)(
+    'ordinary tenant %s leaves the slip claim intact',
+    async (operation) => {
+      const attempt = await attemptInReview('immutable-' + operation);
+      const slipRef = 'immutable-' + operation + suffix;
+      await resolve(attempt, 'REVERSED', slipRef);
+      const changed = await run((db) =>
+        operation === 'update'
+          ? db.pharmacyTerminalSlipClaim.updateMany({
+              where: { attemptId: attempt },
+              data: { slipRef: 'replacement-' + suffix },
+            })
+          : db.pharmacyTerminalSlipClaim.deleteMany({ where: { attemptId: attempt } })
+      );
+      expect(changed.count).toBe(0);
+      expect(
+        await run(
+          (db) =>
+            db.$queryRaw`SELECT tgenabled::text FROM pg_trigger WHERE tgrelid = 'pharmacy_terminal_slip_claims'::regclass AND tgname = 'terminal_slip_claim_immutable'`
+        )
+      ).toEqual([{ tgenabled: 'O' }]);
+      expect(
+        await run((db) =>
+          db.pharmacyTerminalSlipClaim.count({ where: { attemptId: attempt, slipRef } })
+        )
+      ).toBe(1);
+    }
+  );
+
+  it('releases a mistaken slip only on the audited reviewer correction and preserves its history', async () => {
+    const first = await attemptInReview('mistaken');
+    const second = await attemptInReview('actual');
+    const slip = 'SLIP-release-' + suffix;
+    await resolve(first, 'DECLINED', 'NO-charge-' + suffix);
+    const owed = await correctToOwed(first, slip);
+    await expect(resolve(second, 'REVERSED', slip)).rejects.toMatchObject({
+      reason: 'SLIP_REFERENCE_IN_USE',
+    });
+    const correction = await run((db) =>
+      modules.refunds.changeProviderRefund(
+        db,
+        { ...scope, actorId: reviewer },
+        {
+          kind: 'DECLINED',
+          previousId: owed.id,
+          commandKey: 'undo-' + suffix,
+          reason: 'Statement identifies another payment',
+          slipRef: 'correction-' + suffix,
+        },
+        { pinVerified: true }
+      )
+    );
+    await resolve(second, 'REVERSED', slip);
+    expect(await liabilitiesFor(slip)).toHaveLength(1);
+    expect(
+      await run((db) =>
+        db.auditLog.count({ where: { targetId: correction.id, actorId: reviewer } })
+      )
+    ).toBe(1);
+    expect(
+      await run((db) => db.pharmacyTerminalSlipClaim.count({ where: { slipRef: slip } }))
+    ).toBe(3);
   });
 
   it('settles a liability once per provider settlement reference, whatever command key a retry carries', async () => {

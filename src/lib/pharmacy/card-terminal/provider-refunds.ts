@@ -52,17 +52,9 @@ export async function claimTerminalSlip(
   attempt: Pick<CardTerminalAttempt, 'id' | 'organizationId' | 'branchId' | 'provider'>,
   slipRef: string
 ) {
-  const claimed = await db.$queryRaw<{ attemptId: string }[]>`
-    INSERT INTO pharmacy_terminal_slip_claims ("organizationId","branchId",provider,"slipRef","attemptId")
-    VALUES (${attempt.organizationId},${attempt.branchId},${attempt.provider},${slipRef},${attempt.id})
-    ON CONFLICT DO NOTHING RETURNING "attemptId"`;
-  if (claimed.length) return true;
-  // A claim at another branch is not visible here, and so is never this attempt's.
-  const held = await db.pharmacyTerminalSlipClaim.findFirst({
-    where: { organizationId: attempt.organizationId, provider: attempt.provider, slipRef },
-    select: { attemptId: true },
-  });
-  return held?.attemptId === attempt.id;
+  const [row] = await db.$queryRaw<{ claimed: boolean }[]>`
+    SELECT pharmacy_claim_terminal_slip(${attempt.organizationId},${attempt.branchId},${attempt.provider},${slipRef},${attempt.id}) AS claimed`;
+  return row.claimed;
 }
 
 async function book(
@@ -457,22 +449,14 @@ export async function changeProviderRefund(
     // already identified on another attempt in this organization.
     await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${scope.organizationId + ':terminal-slip:' + input.slipRef},0))::text`;
     if (
-      (await db.pharmacyCardTerminalAttempt.findFirst({
+      await db.pharmacyCardTerminalAttempt.findFirst({
         where: {
           organizationId: scope.organizationId,
           provider: attempt.provider,
           providerRef: input.slipRef,
           id: { not: attempt.id },
         },
-      })) ||
-      (await db.pharmacyTerminalRefundEvent.findFirst({
-        where: {
-          organizationId: scope.organizationId,
-          attemptId: { not: attempt.id },
-          kind: 'OWED',
-          slipRef: input.slipRef,
-        },
-      }))
+      })
     )
       throw new TRPCError({
         code: 'CONFLICT',
@@ -543,6 +527,24 @@ export async function changeProviderRefund(
       },
     },
   });
+  if (
+    event.kind === 'DECLINED' &&
+    previous.kind === 'OWED' &&
+    !previous.refundId &&
+    !previous.terminalConfirmed
+  ) {
+    // Release the original slip, never the reviewer's new statement reference.
+    await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${scope.organizationId + ':terminal-slip:' + previous.slipRef},0))::text`;
+    await db.$executeRaw`
+      INSERT INTO pharmacy_terminal_slip_claims ("organizationId","branchId",provider,"slipRef","attemptId",position,"correctionId")
+      SELECT "organizationId","branchId",provider,"slipRef","attemptId",position+1,${event.id}
+      FROM pharmacy_terminal_slip_claims c
+      WHERE c."organizationId"=${scope.organizationId} AND c."branchId"=${scope.branchId}
+        AND c.provider=${attempt.provider} AND c."slipRef"=${previous.slipRef} AND c."attemptId"=${attempt.id}
+        AND c."correctionId" IS NULL AND NOT EXISTS (
+          SELECT 1 FROM pharmacy_terminal_slip_claims released WHERE released."organizationId"=c."organizationId"
+          AND released.provider=c.provider AND released."slipRef"=c."slipRef" AND released.position=c.position+1)`;
+  }
   return result;
 }
 
