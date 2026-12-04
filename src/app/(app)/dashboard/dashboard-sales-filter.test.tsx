@@ -109,3 +109,15 @@ it('applies a custom range as one URL update and rejects malformed links', () =>
     screen.getByText("That dashboard link wasn't valid, so it shows Live for today.")
   ).toBeVisible();
 });
+
+it('explains the 366-day limit for the picker and shared links', () => {
+  navigation.search = 'view=live&preset=custom&from=2024-01-01&to=2024-12-31';
+  const page = render(<Filter />);
+  fireEvent.change(screen.getByLabelText('To'), { target: { value: '2025-01-01' } });
+  expect(screen.getByRole('button', { name: 'Show range' })).toBeDisabled();
+  expect(screen.getByText('Choose a custom range of 366 days or fewer.')).toBeVisible();
+  navigation.search = 'view=live&preset=custom&from=2024-01-01&to=2025-01-01';
+  page.rerender(<Filter resolve />);
+  expect(screen.getByText('Choose a custom range of 366 days or fewer.')).toBeVisible();
+  expect(navigation.replace).not.toHaveBeenCalled();
+});

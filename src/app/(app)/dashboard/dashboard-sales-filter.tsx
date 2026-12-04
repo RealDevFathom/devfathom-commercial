@@ -9,6 +9,8 @@ import { Button } from '@/components/ui/button';
 import {
   dashboardPeriodInput,
   dashboardPresets,
+  dashboardRangeMessage,
+  dashboardRangeTooLong,
   formatDashboardPeriod,
   resolveDashboardPeriod,
   type DashboardPeriodInput,
@@ -40,7 +42,12 @@ export function useDashboardSalesPeriod(today: string) {
     else router.push(url, { scroll: false });
   };
   const period = resolveDashboardPeriod(input, today, today);
-  return { input, period, navigate, invalid: !parsed.success, search };
+  const linkError = !parsed.success
+    ? parsed.error.issues.some((issue) => issue.message === dashboardRangeMessage)
+      ? dashboardRangeMessage
+      : "That dashboard link wasn't valid, so it shows Live for today."
+    : null;
+  return { input, period, navigate, linkError, search };
 }
 
 /**
@@ -56,7 +63,7 @@ export function DashboardSalesFilter({
   /** The server's period, once branch clocks and the first sale day are known. */
   resolved?: ResolvedDashboardPeriod;
 }) {
-  const { input, period, navigate, search } = control;
+  const { input, period, navigate, search, linkError } = control;
   const active = resolved ?? period;
   const view = input.view ?? 'live';
   const [custom, setCustom] = useState(active.preset === 'custom');
@@ -64,13 +71,14 @@ export function DashboardSalesFilter({
     [to, setTo] = useState(active.to);
   const canonical = resolved && new URLSearchParams(resolved).toString();
   useEffect(() => {
-    if (!resolved) return;
+    if (!resolved || linkError) return;
     // Write the server's dates beside the preset so the link reads plainly; replace, not
     // push, so Back still leaves the dashboard in one step.
     if (keys.some((key) => search.get(key) !== resolved[key])) navigate(resolved, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canonical]);
-  const rangeValid = Boolean(from && to && from <= to);
+  }, [canonical, linkError]);
+  const tooLong = dashboardRangeTooLong(from, to);
+  const rangeValid = Boolean(from && to && from <= to && !tooLong);
   return (
     <section aria-label="Sales period" className="flex min-w-0 flex-col gap-3">
       <div className="flex flex-wrap items-end gap-3">
@@ -159,9 +167,9 @@ export function DashboardSalesFilter({
         <span className="font-medium text-text-body">{formatDashboardPeriod(active)}</span> · each
         day ends at the branch&apos;s day-end time
       </p>
-      {control.invalid && (
+      {(linkError || (custom && tooLong)) && (
         <p role="status" className="text-sm text-text-muted">
-          That dashboard link wasn&apos;t valid, so it shows Live for today.
+          {linkError ?? dashboardRangeMessage}
         </p>
       )}
     </section>

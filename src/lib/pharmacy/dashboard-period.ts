@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { shiftPharmacyDay } from './business-day';
 
+export const dashboardRangeMessage = 'Choose a custom range of 366 days or fewer.';
+export function dashboardRangeTooLong(from: string, to: string) {
+  // Both endpoints count as trading days.
+  return (Date.parse(to) - Date.parse(from)) / 86400000 >= 366;
+}
+
 export const dashboardDay = z
   .string()
   .regex(/^(19|20)\d{2}-\d{2}-\d{2}$/)
@@ -27,7 +33,17 @@ export const dashboardPeriodInput = z
   })
   .refine((v) => v.preset !== 'custom' || Boolean(v.from && v.to), {
     message: 'Custom range requires both dates.',
-  });
+  })
+  .refine(
+    (v) =>
+      !v.from ||
+      !v.to ||
+      (v.preset && v.preset !== 'custom') ||
+      !dashboardRangeTooLong(v.from, v.to),
+    {
+      message: dashboardRangeMessage,
+    }
+  );
 export type DashboardPeriodInput = z.input<typeof dashboardPeriodInput>;
 export const dashboardPresets = [
   ['today', 'Today'],

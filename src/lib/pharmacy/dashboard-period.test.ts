@@ -73,6 +73,19 @@ describe('dashboard business periods', () => {
     ).toMatchObject({ from: '2026-11-01', to: '2026-11-15' });
     expect(dashboardPeriodInput.safeParse({ preset: 'custom' }).success).toBe(false);
   });
+  it('accepts 366 inclusive custom days and refuses 367, including links without a preset', () => {
+    const from = '2024-01-01';
+    for (const preset of [undefined, 'custom'] as const) {
+      expect(dashboardPeriodInput.safeParse({ preset, from, to: '2024-12-31' }).success).toBe(true);
+      expect(() =>
+        resolveDashboardPeriod({ preset, from, to: '2025-01-01' }, today, today)
+      ).toThrow('Choose a custom range of 366 days or fewer.');
+    }
+    expect(
+      dashboardPeriodInput.safeParse({ view: 'all-time', preset: 'all', from, to: '2026-12-01' })
+        .success
+    ).toBe(true);
+  });
   it('formats periods in plain dates', () => {
     expect(formatDashboardPeriod({ from: today, to: today })).toBe('1 Dec 2026');
     expect(formatDashboardPeriod({ from: '2026-11-01', to: '2026-11-30' })).toBe(
