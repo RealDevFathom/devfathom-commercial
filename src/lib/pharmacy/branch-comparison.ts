@@ -1,10 +1,15 @@
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { readPharmacyOwnerCommandCentre } from '@/lib/pharmacy/reports';
-import { pharmacyBranchDayEndsField, pharmacyBusinessDayRange } from '@/lib/pharmacy/business-day';
+import {
+  pharmacyBranchDayEndsField,
+  pharmacyBusinessDay,
+  pharmacyBusinessDayRange,
+} from '@/lib/pharmacy/business-day';
 
 export type PharmacyBranchComparisonInput = {
   /** DEV-958A: each branch's own day-end hours bound its days (midnight when absent). */
   branches: readonly { id: string; name: string; businessDayEndsAtHistory?: unknown }[];
+  dashboardAt?: Date;
   from: string;
   to: string;
   /** Workspace zone: demand-event timestamps are bounded by its midnights (UTC when absent). */
@@ -24,11 +29,14 @@ export async function readPharmacyBranchComparison(
   for (const branch of input.branches) {
     // DEV-958A: each branch is read on its own business days.
     const clock = { timeZone: input.timeZone, dayEnd: branch.businessDayEndsAtHistory };
-    const eventWindow = pharmacyBusinessDayRange(input.from, input.to, clock);
+    const current = input.dashboardAt ? pharmacyBusinessDay(clock, input.dashboardAt) : null;
+    const from = current ?? input.from,
+      to = current ?? input.to;
+    const eventWindow = pharmacyBusinessDayRange(from, to, clock);
     const report = await readPharmacyOwnerCommandCentre(db, {
       branchIds: [branch.id],
-      from: input.from,
-      to: input.to,
+      from,
+      to,
       timeZone: input.timeZone,
       ...pharmacyBranchDayEndsField([{ id: branch.id, dayEnd: branch.businessDayEndsAtHistory }]),
     });

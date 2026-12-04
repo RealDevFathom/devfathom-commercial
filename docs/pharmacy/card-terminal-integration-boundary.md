@@ -250,3 +250,23 @@ and the real-device test linked:
   earlier guard rule.
 - `src/lib/pharmacy/settlement.card-terminal-refund.test.ts` and `sales.test.ts`: refund and void
   refusals.
+
+## Phase 1 local link diagnostic (DEV-1066)
+
+From Pharmacy settings, open **Counter computers → Connect card machine**. Administrators can
+run the built-in fake on the same computer or choose a serial simulator attached to a Windows PC
+in Chrome or Edge over HTTPS. For iPads and Android tablets, only the built-in fake is supported.
+USB must expose a serial (COM) port. Bluetooth, a provider ECR protocol and payment operations
+are outside this diagnostic.
+
+The simulator opens at 9600 baud, 8 data bits, one stop bit and no parity. It emits the ASCII
+line `DF-FAKE/1 READY` on open. Only after an exact greeting can the page send
+`DF-FAKE/1 TEST <operationRef> PKR <minor units>` and expect
+`DF-FAKE/1 RECEIVED <operationRef> PKR <minor units>`. Each frame ends with a single LF.
+The setup button sends PKR 1.00 (100 minor units). Use a simulator port for the wired test.
+
+`LocalTerminalConnection` in `src/lib/pharmacy/card-terminal/local/` owns the port, its stream
+locks and outstanding request. A lost, late or unexpected reply gives UNKNOWN. There is no
+automatic resend. The fake remembers each operation reference and its original amount in memory
+across connections to that fake. The diagnostic writes no browser or server records and sends
+no device payloads to logs. It is independent of the production registry and tender workflow.
