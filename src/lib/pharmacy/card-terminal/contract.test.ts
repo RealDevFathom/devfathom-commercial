@@ -12,6 +12,7 @@ import {
   RESERVED_PROVIDER_NAMES,
   terminalAdmissionRefusal,
 } from './contract';
+import { cardTerminalCounterView } from './counter-view';
 import { createFakeTerminal } from './testing/fake-terminal';
 
 const admitted = { admittedProviders: ['FAKE_TERMINAL', 'CERTIFIED_TERMINAL'] };
@@ -83,6 +84,33 @@ describe('DEV-743 cardholder-data guard', () => {
     expect(() =>
       assertNoCardholderData({ cardBrand: 'VISA', cardLast4: '4242', providerRef: '123456789012' })
     ).not.toThrow();
+  });
+
+  it.each([
+    ['1234 5678 9012 3456', '3456'],
+    ['1234-5678-9012-3456', '3456'],
+    ['۱۲۳۴-۵۶۷۸ ۹۰۱۲-۳۴۵۶', '۳۴۵۶'],
+  ])('limits cashier and log exposure for synthetic card data %s', (digits, lastFour) => {
+    const message = `Terminal reported ${digits}`;
+    const view = cardTerminalCounterView({
+      attemptKey: 'synthetic-attempt',
+      status: 'MANUAL_REVIEW',
+      amountMinor: 100,
+      currency: 'PKR',
+      statusChecks: 0,
+      cardBrand: message,
+      cardLast4: digits,
+      declineCode: message,
+      reviewReason: message,
+      providerRef: null,
+    });
+    expect([view.cardLast4, view.cardBrand, view.declineCode, view.reviewReason]).toEqual([
+      lastFour,
+      'Terminal reported [REDACTED_PAN]',
+      'Terminal reported [REDACTED_PAN]',
+      'Terminal reported [REDACTED_PAN]',
+    ]);
+    expect(redactForLog({ message })).toEqual({ message: 'Terminal reported [REDACTED_PAN]' });
   });
 
   it('redacts card fields, secrets and card numbers from logs without throwing', () => {
