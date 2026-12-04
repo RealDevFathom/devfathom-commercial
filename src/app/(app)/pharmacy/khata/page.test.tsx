@@ -20,6 +20,7 @@ beforeEach(() => {
   ]);
   mocks.ledger.mockResolvedValue({
     truncated: false,
+    totals: { owedMinor: 250_000, owingCount: 1, overdueCount: 1 },
     accounts: [
       {
         id: 'fam-a',
@@ -80,6 +81,22 @@ describe('DEV-730 Khata page', () => {
     expect(screen.getByText('Total owed').parentElement).toHaveTextContent('PKR 2500.00');
   });
 
+  it('P34: shows branch totals over every account, not the sum of the visible page', async () => {
+    const ledger = await mocks.ledger();
+    mocks.ledger.mockResolvedValueOnce({
+      ...ledger,
+      truncated: true,
+      totals: { owedMinor: 1_007_777, owingCount: 501, overdueCount: 37 },
+    });
+    await show();
+    expect(screen.getByText('Total owed').parentElement).toHaveTextContent('PKR 10077.77');
+    expect(screen.getByText('Accounts owing').parentElement).toHaveTextContent('501');
+    expect(screen.getByText('Overdue accounts').parentElement).toHaveTextContent('37');
+    expect(screen.getByText(/Showing the first 500 accounts by name/)).toHaveTextContent(
+      'The totals above count every account on this branch.'
+    );
+  });
+
   it('reports the action outcome carried on the redirect', async () => {
     await show({ notice: 'reminder-no-consent' });
     expect(screen.getByRole('alert')).toHaveTextContent('has not consented');
@@ -96,7 +113,11 @@ describe('DEV-730 Khata page', () => {
   });
 
   it('explains an empty branch', async () => {
-    mocks.ledger.mockResolvedValue({ accounts: [], truncated: false });
+    mocks.ledger.mockResolvedValue({
+      accounts: [],
+      truncated: false,
+      totals: { owedMinor: 0, owingCount: 0, overdueCount: 0 },
+    });
     await show();
     expect(screen.getByRole('status')).toHaveTextContent('No Khata accounts on this branch yet');
   });

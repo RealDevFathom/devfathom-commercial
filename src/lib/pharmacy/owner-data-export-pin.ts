@@ -5,7 +5,11 @@ import {
   isLockedOut,
   registerFailedAttempt,
 } from '@/lib/restaurant/operator-credentials';
-import { verifyApprovalSecret } from '@/lib/approval-authenticator';
+import {
+  verifyApprovalSecret,
+  verifyApprovalSecretWithSetupStatus,
+  type ApprovalSecretInput,
+} from '@/lib/approval-authenticator';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 
 /**
@@ -22,7 +26,7 @@ import { withTenantDb } from '@/lib/tenancy/scoped-db';
  * so a wrong-PIN strike is committed even though the caller then refuses the
  * request.
  */
-export type OwnerExportPinResult = 'OK' | 'NO_PIN' | 'REJECTED' | 'LOCKED';
+export type OwnerExportPinResult = 'OK' | 'NO_PIN' | 'REJECTED' | 'LOCKED' | 'SETUP_REQUIRED';
 
 /** Longest PIN text worth hashing; anything longer is refused before bcrypt. */
 export const OWNER_EXPORT_PIN_MAX_INPUT = 64;
@@ -45,6 +49,8 @@ export async function verifyOwnerExportPin(
     pin: string;
     /** The approval action recorded with the PIN check (DEV-911 reuses this owner PIN). */
     action?: string;
+    /** Entry points with a setup link can distinguish an unenrolled signed-in owner. */
+    reportSetupRequired?: true;
   },
   now: Date = new Date()
 ): Promise<OwnerExportPinResult> {
@@ -67,18 +73,21 @@ export async function verifyOwnerExportPin(
       });
       if (!credential) return 'NO_PIN';
       if (isLockedOut(credential, now)) return 'LOCKED';
-      if (
-        !(await verifyApprovalSecret(tx, {
-          organizationId,
-          approverUserId: userId,
-          credentialHash: credential.credentialHash,
-          secret: pin,
-          action,
-          approverRight: 'OWNER',
-          requestedById: userId,
-          now,
-        }))
-      ) {
+      const approval: Omit<ApprovalSecretInput, 'approverRight'> = {
+        organizationId,
+        approverUserId: userId,
+        credentialHash: credential.credentialHash,
+        secret: pin,
+        action,
+        requestedById: userId,
+        now,
+      };
+      const verified = input.reportSetupRequired
+        ? await verifyApprovalSecretWithSetupStatus(tx, { ...approval, approverRight: 'OWNER' })
+        : await verifyApprovalSecret(tx, { ...approval, approverRight: 'OWNER' });
+      // No authenticator was available to compare. Keep the existing counters untouched.
+      if (verified === 'SETUP_REQUIRED') return 'SETUP_REQUIRED';
+      if (!verified) {
         const next = registerFailedAttempt(credential, now);
         await tx.restaurantOperatorCredential.update({
           where: { id: credential.id },

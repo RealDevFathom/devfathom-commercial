@@ -13,6 +13,9 @@ const mocks = vi.hoisted(() => ({
   redemptions: vi.fn(),
   replace: vi.fn(),
 }));
+vi.mock('@/lib/trpc', () => ({
+  trpc: { approvalAuthenticator: { mode: { useQuery: () => ({ data: { required: true } }) } } },
+}));
 vi.mock('next/navigation', async () => ({
   ...(await vi.importActual<typeof import('next/navigation')>('next/navigation')),
   useRouter: () => ({ replace: mocks.replace }),
@@ -121,6 +124,26 @@ describe('DEV-746 earning rate card', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Points for every spend step I choose' }));
     expect(screen.getByLabelText('Points')).toBeRequired();
     expect(screen.getByLabelText('For every PKR')).toBeRequired();
+  });
+});
+
+describe('P35 the earning-rate form starts from the rate in force', () => {
+  const inForce = (rule: object) => {
+    const current = { id: 'program-3', version: 3, effectiveFrom: new Date('2026-11-20'), ...rule };
+    mocks.earnRate.mockResolvedValue({ current, versions: [current] });
+  };
+  it('selects the saved preset, not the first one', async () => {
+    inForce({ earnMode: 'PERCENT_OF_SPEND', earnPoints: 200, perSpendMinor: 1_000_000 });
+    await show();
+    expect(screen.getByRole('radio', { name: '2% of spend' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: '1% of spend' })).not.toBeChecked();
+  });
+  it('shows a saved 2.5% as 2.5%, so saving another setting keeps it', async () => {
+    inForce({ earnMode: 'PERCENT_OF_SPEND', earnPoints: 250, perSpendMinor: 1_000_000 });
+    await show();
+    expect(screen.getByRole('radio', { name: 'A percentage of spend I choose' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: '1% of spend' })).not.toBeChecked();
+    expect(screen.getByLabelText('Percentage of spend')).toHaveValue('2.5');
   });
 });
 
@@ -382,6 +405,9 @@ describe('DEV-764 loyalty owner console', () => {
     expect(screen.getByText('Expiry of earned points')).toBeInTheDocument();
     expect(screen.getByLabelText('Number of points')).toBeRequired();
     expect(screen.getByLabelText('Reason')).toBeRequired();
+    const code = screen.getByLabelText('Your manager authenticator code');
+    expect(code).toHaveAttribute('pattern', '[0-9]{6}');
+    expect(code).toHaveAccessibleDescription(/Owners can leave it blank/);
     expect(screen.getByRole('button', { name: 'Record adjustment' })).toHaveAttribute(
       'type',
       'submit'
