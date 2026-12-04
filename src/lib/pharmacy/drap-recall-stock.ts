@@ -5,6 +5,15 @@ import { releaseCounterQuotasForSafety } from './counter-stock-holds';
 import { isAllBatches } from './drap-recall-lock';
 import type { LedgerScope } from './stock-ledger';
 
+/**
+ * Which notices count: the open ones, or with `since` (null when unknown) also every notice
+ * that was still open at that moment, whether or not it has been closed since.
+ */
+function coveringNotices(since?: Date | null) {
+  if (since === undefined) return { status: 'OPEN' as const };
+  return since ? { OR: [{ status: 'OPEN' as const }, { closedAt: { gte: since } }] } : {};
+}
+
 /** Include old one-batch notice roots only when the original matched notice covers all batches.
  * `exceptNoticeId` leaves out the notice a caller is closing or reversing.
  */
@@ -12,7 +21,8 @@ export async function openReceiptRecall(
   db: ScopedDb,
   organizationId: string,
   medicineId: string,
-  exceptNoticeId?: string
+  exceptNoticeId?: string,
+  since?: Date | null
 ) {
   const candidates = await db.pharmacyDrapIngest.findMany({
     where: {
@@ -23,7 +33,7 @@ export async function openReceiptRecall(
       matchDetails: { path: ['medicineId'], equals: medicineId },
       recallNotice: {
         organizationId,
-        status: 'OPEN',
+        ...coveringNotices(since),
         ...(exceptNoticeId ? { id: { not: exceptNoticeId } } : {}),
       },
     },
@@ -55,20 +65,50 @@ export async function medicineHasOpenAllBatchesRecall(
   db: ScopedDb,
   organizationId: string,
   medicineId: string,
-  exceptNoticeId?: string
+  exceptNoticeId?: string,
+  since?: Date | null
 ) {
   const medicineWide = await db.pharmacyRecallNotice.count({
     where: {
       organizationId,
-      status: 'OPEN',
+      ...coveringNotices(since),
       medicineId,
       ...(exceptNoticeId ? { id: { not: exceptNoticeId } } : {}),
     },
   });
   return (
     medicineWide > 0 ||
-    (await openReceiptRecall(db, organizationId, medicineId, exceptNoticeId)) !== null
+    (await openReceiptRecall(db, organizationId, medicineId, exceptNoticeId, since)) !== null
   );
+}
+
+/**
+ * DEV-1070: the batches the end of notice `noticeId` must leave RECALLED. Another all-batches
+ * recall covered them at some point: it is open, or it was open while the batch existed and
+ * has closed since. Either way no closing order puts such a batch back on sale by itself; a
+ * safety user reactivates it once no all-batches recall covers the medicine
+ * (`setManufacturingBatchState`). A batch whose creation time is not known counts every
+ * other all-batches recall of its medicine.
+ */
+export async function batchesKeptByOtherAllBatchesRecalls(
+  db: ScopedDb,
+  organizationId: string,
+  batches: ReadonlyArray<{ id: string; medicineId: string; createdAt?: Date | null }>,
+  noticeId: string
+) {
+  const answers = new Map<string, boolean>();
+  const kept = new Set<string>();
+  for (const batch of batches) {
+    const since = batch.createdAt ?? null;
+    const key = `${batch.medicineId}:${since?.getTime() ?? ''}`;
+    if (!answers.has(key))
+      answers.set(
+        key,
+        await medicineHasOpenAllBatchesRecall(db, organizationId, batch.medicineId, noticeId, since)
+      );
+    if (answers.get(key)) kept.add(batch.id);
+  }
+  return kept;
 }
 
 /** Caller holds the medicine's receipt lock until commit.

@@ -16,7 +16,10 @@ import {
   type CounterQuotaSafetyCause,
 } from './counter-stock-holds';
 import { lockClosingDrapRecall, lockConfirmingDrapRecall } from './drap-recall-lock';
-import { medicineHasOpenAllBatchesRecall } from './drap-recall-stock';
+import {
+  batchesKeptByOtherAllBatchesRecalls,
+  medicineHasOpenAllBatchesRecall,
+} from './drap-recall-stock';
 import { arrangementFor, PharmacyInventoryError } from './inventory';
 import {
   planQuarantineRelease,
@@ -46,7 +49,7 @@ export async function releaseRecallBatches(
 ) {
   // DEV-825: batch class first, in key order, through the shared helper.
   const batches = await lockRecallBatches(db, organizationId, notice);
-  const covered = await medicinesHeldByOtherRecalls(db, organizationId, batches, notice.id);
+  const kept = await batchesKeptByOtherAllBatchesRecalls(db, organizationId, batches, notice.id);
   // Decide per batch: a medicine recall can overlap batch recalls for only some
   // of its batches, and a batch recall can overlap a medicine-wide recall.
   await db.$executeRaw(Prisma.sql`
@@ -55,7 +58,7 @@ export async function releaseRecallBatches(
         "updatedAt" = clock_timestamp()
     WHERE batch."organizationId" = ${organizationId}
       AND ${notice.batchId ? Prisma.sql`batch.id = ${notice.batchId}` : Prisma.sql`batch."medicineId" = ${notice.medicineId}`}
-      AND NOT (batch."medicineId" = ANY(${[...covered]}::text[]))
+      AND NOT (batch.id = ANY(${[...kept]}::text[]))
       AND NOT EXISTS (
         SELECT 1 FROM "pharmacy_recall_notices" AS recall
         WHERE recall."organizationId" = batch."organizationId"
@@ -63,20 +66,6 @@ export async function releaseRecallBatches(
           AND recall."batchId" = batch.id
       )
   `);
-}
-
-/** DEV-1070: the medicines of `batches` that another open all-batches recall still covers. */
-async function medicinesHeldByOtherRecalls(
-  db: ScopedDb,
-  organizationId: string,
-  batches: ReadonlyArray<{ medicineId: string }>,
-  noticeId: string
-) {
-  const covered = new Set<string>();
-  for (const medicineId of new Set(batches.map((batch) => batch.medicineId)))
-    if (await medicineHasOpenAllBatchesRecall(db, organizationId, medicineId, noticeId))
-      covered.add(medicineId);
-  return covered;
 }
 
 export class OpenRecallConflictError extends Error {
@@ -1394,8 +1383,8 @@ export async function lockRecallBatches(
   await lockStockRowsFrom(db, organizationId, Prisma.sql`SELECT id AS "batchId" ${batches}`, {
     batch: 'update',
   });
-  return db.$queryRaw<Array<{ id: string; medicineId: string }>>(Prisma.sql`
-    SELECT id, "medicineId" ${batches}
+  return db.$queryRaw<Array<{ id: string; medicineId: string; createdAt: Date }>>(Prisma.sql`
+    SELECT id, "medicineId", "createdAt" ${batches}
     ORDER BY id COLLATE "C"
   `);
 }
@@ -1539,8 +1528,9 @@ export async function closeRecall(
     },
     select: { batchId: true },
   });
-  // DEV-1070: medicine-wide and all-batches recalls, including an old one-batch root.
-  const covered = await medicinesHeldByOtherRecalls(
+  // DEV-1070: medicine-wide and all-batches recalls, including an old one-batch root, that
+  // are open or covered the batch before closing.
+  const kept = await batchesKeptByOtherAllBatchesRecalls(
     db,
     scope.organizationId,
     lockedBatches,
@@ -1551,8 +1541,7 @@ export async function closeRecall(
   // one overlapping notice must not keep every other batch blocked.
   const releasableIds = lockedBatches
     .filter(
-      (batch) =>
-        !covered.has(batch.medicineId) && remaining.every((other) => other.batchId !== batch.id)
+      (batch) => !kept.has(batch.id) && remaining.every((other) => other.batchId !== batch.id)
     )
     .map(({ id }) => id);
   if (releasableIds.length)

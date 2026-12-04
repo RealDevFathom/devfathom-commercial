@@ -1270,6 +1270,112 @@ describeIfDatabase('DEV-1070 a batch received under an open all-batches DRAP rec
     expect(sale.allocations).toEqual([expect.objectContaining({ inventoryLotId: c.lotId })]);
   });
 
+  it.each([
+    ['closing the regulator notice, then the manual one', ['regulator', 'manual'], 'close'],
+    ['closing the manual notice, then the regulator one', ['manual', 'regulator'], 'close'],
+    [
+      'reversing the regulator notice, then closing the manual one',
+      ['regulator', 'manual'],
+      'reverse',
+    ],
+    [
+      'closing the manual notice, then reversing the regulator one',
+      ['manual', 'regulator'],
+      'reverse',
+    ],
+  ] as const)(
+    'keeps every batch two all-batches recalls covered recalled after %s',
+    async (_label, order, regulatorEnd) => {
+      // The regulator's all-batches notice recalls A and, on receipt, C. A manual
+      // medicine-wide recall then covers both batches as well.
+      const { medicineId, noticeId, batchId } = await receivedUnderRecall(
+        `two-${order[0]}-${regulatorEnd}`,
+        'legacy'
+      );
+      const manualId = (await act(officer, (api) =>
+        api.createRecall({
+          medicineId,
+          reference: tag('manual'),
+          reason: 'Synthetic manual recall',
+        })
+      ))!.id;
+      const states = () =>
+        withTenantDb(ids.orgA, async (db) =>
+          (await db.pharmacyManufacturingBatch.findMany({ where: { medicineId } })).map(
+            (batch) => batch.state
+          )
+        );
+      const end = async (which: 'regulator' | 'manual') => {
+        const recallNoticeId = which === 'regulator' ? noticeId : manualId;
+        if (which === 'regulator' && regulatorEnd === 'reverse') {
+          await act(officer, (api) =>
+            api.reverseDrapRecall({ recallNoticeId, reason: 'Synthetic clearance' })
+          );
+        } else {
+          await act(officer, (api) =>
+            api.acknowledgeRecall({ branchId: ids.branchA, recallNoticeId })
+          );
+          await act(officer, (api) => api.closeRecall({ recallNoticeId }));
+        }
+        expect(
+          await withTenantDb(ids.orgA, (db) =>
+            db.pharmacyRecallNotice.findUniqueOrThrow({ where: { id: recallNoticeId } })
+          )
+        ).toMatchObject({ status: 'CLOSED' });
+      };
+      const reactivate = (api: InventoryCaller) =>
+        api.setBatchState({ manufacturingBatchId: batchId, state: 'ACTIVE' });
+
+      await end(order[0]);
+      // The other all-batches notice is still open.
+      expect(await states()).toEqual(['RECALLED', 'RECALLED']);
+      expect(await refusal(officer, reactivate)).toEqual(OPEN_RECALL);
+
+      await end(order[1]);
+      // No recall is open any more, yet neither batch went back on sale by itself.
+      expect(
+        await withTenantDb(ids.orgA, (db) =>
+          db.pharmacyRecallNotice.count({
+            where: { status: 'OPEN', id: { in: [noticeId, manualId] } },
+          })
+        )
+      ).toBe(0);
+      expect(await states()).toEqual(['RECALLED', 'RECALLED']);
+      await expect(sell(medicineId, 1)).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
+
+      // Only a safety user puts a batch back on sale, one batch at a time.
+      expect(await refusal(clerk, reactivate)).toEqual(NO_PERMISSION);
+      expect(await batchState(batchId)).toBe('RECALLED');
+      await act(officer, reactivate);
+      expect(await batchState(batchId)).toBe('ACTIVE');
+      expect((await states()).sort()).toEqual(['ACTIVE', 'RECALLED']);
+    }
+  );
+
+  it('keeps such a batch recalled when a later recall naming it opens and closes', async () => {
+    const { medicineId, noticeId, batchId } = await receivedUnderRecall('two-then-named', 'legacy');
+    const close = async (recallNoticeId: string) => {
+      await act(officer, (api) => api.acknowledgeRecall({ branchId: ids.branchA, recallNoticeId }));
+      await act(officer, (api) => api.closeRecall({ recallNoticeId }));
+    };
+    const open = async (target: { medicineId: string } | { batchId: string }) =>
+      (await act(officer, (api) =>
+        api.createRecall({ ...target, reference: tag('manual'), reason: 'Synthetic manual recall' })
+      ))!.id;
+    const manualId = await open({ medicineId });
+    await close(noticeId);
+    await close(manualId);
+    expect(await batchState(batchId)).toBe('RECALLED');
+    // A recall of batch C alone comes and goes; the batch still waits for a safety user.
+    await close(await open({ batchId }));
+    expect(await batchState(batchId)).toBe('RECALLED');
+    await expect(sell(medicineId, 1)).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
+    await act(officer, (api) =>
+      api.setBatchState({ manufacturingBatchId: batchId, state: 'ACTIVE' })
+    );
+    expect(await batchState(batchId)).toBe('ACTIVE');
+  });
+
   it('leaves a batch received under a recall that names another batch as it was', async () => {
     const { medicineId, batchId, c } = await receivedUnderRecall('named-batch', 'named');
     expect(await batchState(batchId)).toBe('ACTIVE');
