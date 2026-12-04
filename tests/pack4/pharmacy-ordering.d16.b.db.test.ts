@@ -338,9 +338,11 @@ describe.skipIf(!databaseUrl)('D16 pharmacyOrdering with PostgreSQL runtime RLS'
       } else {
         // D16 requires refusal, but the current support policy leaves this mutation enabled.
         it.fails(`${name}: support policy must deny the mutation before the resolver`, () => {
-          expect(
-            trpc.procedureRefusesSupportSession(ordering._def.procedures[name as keyof Caller])
-          ).toBe(true);
+          // tRPC's public procedure type omits the middleware list that the policy inspects.
+          const procedure = ordering._def.procedures[name as keyof Caller] as unknown as Parameters<
+            typeof trpc.procedureRefusesSupportSession
+          >[0];
+          expect(trpc.procedureRefusesSupportSession(procedure)).toBe(true);
         });
       }
     }
@@ -531,6 +533,7 @@ describe.skipIf(!databaseUrl)('D16 mutation replays', () => {
             const placed = await call(db, actors.north, (api) =>
               api.place({ ...placement, lines: [...placement.lines] })
             );
+            if (!placed) throw new Error('The synthetic order was not created.');
             const orderInput = { ...branch, orderId: placed.id };
             for (const action of ['accept', 'pack', 'ready'] as const) {
               await call(db, actors.north, (api) => api.transition({ ...orderInput, action }));
