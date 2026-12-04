@@ -79,6 +79,11 @@ function call<T>(
           department: 'LEADERSHIP',
           status: 'ACTIVE',
           organizationId: actor.organizationId,
+          organizationSlug: actor.organizationId,
+          organizationStatus: 'ACTIVE',
+          name: 'Fixture staff',
+          email: `${actor.id}@example.test`,
+          title: 'Fixture staff',
         },
       };
       return run(
