@@ -14,6 +14,7 @@ export const OPEN_ATTEMPT_STATUSES: readonly PharmacyCardTerminalAttemptStatus[]
   'UNKNOWN',
   'APPROVED',
   'MANUAL_REVIEW',
+  'LATE_APPROVAL_REVIEW',
 ]);
 
 /** How many terminal payments are still open on the branch's business day. */

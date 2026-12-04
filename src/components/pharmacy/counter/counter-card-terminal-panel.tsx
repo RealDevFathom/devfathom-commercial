@@ -131,11 +131,12 @@ function CardTerminalPanelForSale({
       : (result ?? latest.data ?? null);
   const reviewAccess =
     view && latest.data?.attemptKey === view.attemptKey ? latest.data.reviewAccess : null;
+  const lateReviews = latest.data?.lateReviews ?? [];
   const busy = charge.isPending || checkStatus.isPending;
   const phase: CardTerminalCounterPhase | null = charge.isPending
     ? 'PENDING'
     : (view?.phase ?? null);
-  const held = charge.isPending || Boolean(view?.open);
+  const held = charge.isPending || Boolean(view?.open) || lateReviews.length > 0;
   const canCharge =
     !disabled && !busy && !held && balanceMinor !== null && balanceMinor > 0 && Boolean(deviceId);
 
@@ -223,7 +224,30 @@ function CardTerminalPanelForSale({
           {error}
         </p>
       ) : null}
-      {view && phase === 'MANUAL_REVIEW' ? (
+      {lateReviews.map((review) => (
+        <div key={review.attemptKey} role="alert">
+          {review.reviewAccess.mayResolve ? (
+            <CounterCardTerminalReview
+              branchId={branchId}
+              view={review}
+              mayPostRefund={review.reviewAccess.mayPostRefund}
+              selfResolve={review.reviewAccess.selfResolve}
+              onResolved={async () => {
+                setResult(null);
+                await latest.refetch();
+              }}
+            />
+          ) : (
+            <p>
+              {review.reviewReason}. Ask {review.reviewAccess.askName ?? 'a manager or owner'} to
+              review this payment.
+            </p>
+          )}
+        </div>
+      ))}
+      {view &&
+      phase === 'MANUAL_REVIEW' &&
+      !lateReviews.some((review) => review.attemptKey === view.attemptKey) ? (
         // The server says whether THIS person may resolve THIS review (and checks again on
         // resolve): a cashier, or a manager whose own charge someone else can resolve, gets a
         // plain line instead of the form.

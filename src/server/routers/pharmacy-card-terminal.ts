@@ -488,7 +488,23 @@ export const pharmacyCardTerminalRouter = router({
       const scope = await requireCounterReceiptAccess(ctx, input.branchId, true);
       const latest = await storeFor(scope).latestForSale(scope, input.saleId);
       if (!latest) return null;
+      const outstanding = await ctx.db.pharmacyCardTerminalAttempt.findMany({
+        where: {
+          organizationId: scope.organizationId,
+          branchId: scope.branchId,
+          saleId: input.saleId,
+          status: 'LATE_APPROVAL_REVIEW',
+        },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      });
+      const lateReviews = await Promise.all(
+        outstanding.map(async (attempt) => ({
+          ...cardTerminalCounterView(attempt),
+          reviewAccess: await reviewAccessFor(ctx, scope, attempt),
+        }))
+      );
       return {
+        lateReviews,
         ...cardTerminalCounterView(latest),
         reviewAccess:
           latest.status === 'MANUAL_REVIEW' ? await reviewAccessFor(ctx, scope, latest) : null,

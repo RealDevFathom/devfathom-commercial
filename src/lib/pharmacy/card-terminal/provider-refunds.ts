@@ -174,7 +174,9 @@ export async function recordTerminalRefundRoot(
     });
   checkEvidence(reason, slipRef);
   const unknownAmount =
-    attempt.reviewReason === 'Terminal approved a different amount' && !attempt.approvedAmountMinor;
+    (attempt.reviewReason === 'Terminal approved a different amount' ||
+      attempt.reviewReason === 'Late approval: customer may have been charged twice') &&
+    !attempt.approvedAmountMinor;
   if (
     options.verifiedAmountMinor !== undefined &&
     attempt.approvedAmountMinor != null &&

@@ -1753,6 +1753,8 @@ enum PharmacyCardTerminalAttemptStatus {
   ABANDONED
   /// Needs a person: recovery gave up, or an approval could not become a tender.
   MANUAL_REVIEW
+  /// Charge evidence awaiting a reviewer independently of the active payment.
+  LATE_APPROVAL_REVIEW
   /// A reviewed charge that was reversed outside DevFathom.
   REVERSED
 }

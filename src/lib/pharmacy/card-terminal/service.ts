@@ -15,6 +15,7 @@ import {
 } from './contract';
 import {
   CardTerminalError,
+  LATE_APPROVAL_WARNING,
   PHARMACY_TERMINAL_CURRENCY,
   type CardTerminalAttempt,
   type CardTerminalAttemptPatch,
@@ -280,13 +281,14 @@ async function record(
   // charged". The customer paid, so the approval is never dropped: a person reviews it.
   if (
     patch.providerRef &&
-    winner.status === 'DECLINED' &&
+    (winner.status === 'DECLINED' || winner.status === 'MANUAL_REVIEW') &&
     !winner.providerRef &&
     !winner.resolvedById
   ) {
     settings(deps).log('card_terminal.late_approval', { attemptId: winner.id });
+    const alreadyInReview = winner.status === 'MANUAL_REVIEW';
     const reviewed = await deps.store.transition(scope, winner, {
-      status: 'MANUAL_REVIEW',
+      status: alreadyInReview ? 'LATE_APPROVAL_REVIEW' : 'MANUAL_REVIEW',
       providerRef: patch.providerRef,
       approvedAmountMinor: patch.approvedAmountMinor ?? null,
       approvalCode: patch.approvalCode ?? null,
@@ -294,8 +296,9 @@ async function record(
       cardLast4: patch.cardLast4 ?? null,
       // The answer's own review reason wins: "approved a different amount" is the marker that
       // makes the reviewer verify the amount when the terminal confirmed none.
-      reviewReason:
-        patch.status === 'MANUAL_REVIEW' && patch.reviewReason
+      reviewReason: alreadyInReview
+        ? LATE_APPROVAL_WARNING
+        : patch.status === 'MANUAL_REVIEW' && patch.reviewReason
           ? patch.reviewReason
           : LATE_APPROVAL_REVIEW_REASON,
       resolvedAt: null,
@@ -433,7 +436,7 @@ export async function recoverOpenCardTerminalAttempts(deps: CardTerminalDeps, sc
   const { log } = settings(deps);
   const results: CardTerminalAttempt[] = [];
   for (const attempt of await deps.store.listOpen(scope)) {
-    if (attempt.status === 'MANUAL_REVIEW') {
+    if (attempt.status === 'MANUAL_REVIEW' || attempt.status === 'LATE_APPROVAL_REVIEW') {
       results.push(attempt);
       continue;
     }
@@ -492,7 +495,8 @@ export async function resolveCardTerminalReview(
     throw new CardTerminalError('INVALID_INPUT');
   }
   const attempt = await requireAttempt(deps, scope, input.attemptKey);
-  if (attempt.status !== 'MANUAL_REVIEW') throw new CardTerminalError('REVIEW_NOT_OPEN');
+  if (attempt.status !== 'MANUAL_REVIEW' && attempt.status !== 'LATE_APPROVAL_REVIEW')
+    throw new CardTerminalError('REVIEW_NOT_OPEN');
   const ownCharge = attempt.actorId === scope.actorId;
   // The terminal reported a charge reference: it cannot be recorded as "nothing was charged".
   if (input.outcome === 'DECLINED' && attempt.providerRef)
