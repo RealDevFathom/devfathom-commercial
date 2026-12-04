@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import {
@@ -134,7 +135,17 @@ describe('grantDeviceLotQuota', () => {
       .mockResolvedValueOnce([{ id: input.deviceId }])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([]);
-    quotas.create.mockRejectedValue(new Error('database guard: QUOTA_EXCEEDS_ON_HAND'));
+    quotas.create.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('quota guard', {
+        clientVersion: Prisma.prismaVersion.client,
+        code: 'P2039',
+        meta: {
+          driverAdapterError: {
+            cause: { originalCode: '55000', originalMessage: 'QUOTA_EXCEEDS_ON_HAND' },
+          },
+        },
+      })
+    );
     await expect(grantDeviceLotQuota(db, scope, { ...input, units: 1 })).rejects.toMatchObject({
       reason: 'QUOTA_EXCEEDS_ON_HAND',
     });
@@ -143,7 +154,7 @@ describe('grantDeviceLotQuota', () => {
 
   it('does not turn an unrelated write failure into a capacity refusal', async () => {
     const { db, quotas } = grantReads(13, BigInt(0));
-    const failure = new Error('write failed');
+    const failure = new Error('write failed while recording QUOTA_EXCEEDS_ON_HAND');
     quotas.create.mockRejectedValue(failure);
     await expect(grantDeviceLotQuota(db, scope, { ...input, units: 1 })).rejects.toBe(failure);
   });
@@ -221,15 +232,20 @@ describe('consumeDeviceLotQuota', () => {
 
 describe('releaseDeviceLotQuota', () => {
   it('stamps the exact server time without modifying the grant or consumption', async () => {
-    const { db, quotas } = mockDb();
-    quotas.findFirst.mockResolvedValue({ id, releasedAt: null });
+    const { db, quotas, query } = mockDb();
+    query.mockResolvedValue([{ id, releasedAt: null }]);
     const row = { id, releasedAt: now };
     quotas.update.mockResolvedValue(row);
     expect(await releaseDeviceLotQuota(db, scope, id, now)).toBe(row);
-    expect(quotas.findFirst).toHaveBeenCalledExactlyOnceWith({
-      where: { id, organizationId: scope.organizationId, branchId: scope.branchId },
-      select: { id: true, releasedAt: true },
-    });
+    expect(query).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Array),
+      id,
+      scope.organizationId,
+      scope.branchId
+    );
+    expect(query.mock.calls[0]?.[0].join('?')).toMatch(
+      /SELECT id, "releasedAt" FROM pharmacy_device_lot_quotas\s+WHERE id = \? AND "organizationId" = \? AND "branchId" = \?\s+FOR UPDATE/
+    );
     expect(quotas.update).toHaveBeenCalledExactlyOnceWith({
       where: key,
       data: { releasedAt: now },
@@ -240,8 +256,8 @@ describe('releaseDeviceLotQuota', () => {
     [null, 'NOT_FOUND'],
     [{ id, releasedAt: now }, 'ALREADY_RELEASED'],
   ])('refuses %j with %s and does not change the row', async (row, reason) => {
-    const { db, quotas } = mockDb();
-    quotas.findFirst.mockResolvedValue(row);
+    const { db, quotas, query } = mockDb();
+    query.mockResolvedValue(row ? [row] : []);
     await expect(releaseDeviceLotQuota(db, scope, id, now)).rejects.toMatchObject({ reason });
     expect(quotas.update).not.toHaveBeenCalled();
   });

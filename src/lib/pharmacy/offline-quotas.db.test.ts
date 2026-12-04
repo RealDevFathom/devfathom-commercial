@@ -222,8 +222,7 @@ describe.skipIf(!url)('offline quotas on PostgreSQL', () => {
       ({ input } = await fixture('Empty', 0));
     }, 30_000);
 
-    // The insert guard returns QUOTA_BUCKET_EMPTY, which grantDeviceLotQuota does not translate.
-    it.fails('reports a missing available balance as a capacity refusal', async () => {
+    it('reports a missing available balance as a capacity refusal', async () => {
       await expect(
         withTenantDb(organizationId, (db) => grantDeviceLotQuota(db, scope, { ...input, units: 1 }))
       ).rejects.toMatchObject({ name: 'PharmacyQuotaError', reason: 'QUOTA_EXCEEDS_ON_HAND' });
@@ -292,8 +291,7 @@ describe.skipIf(!url)('offline quotas on PostgreSQL', () => {
       ).toEqual({ releasedAt: now });
     }, 30_000);
 
-    // The first read isn't locked; the losing update leaks the QUOTA_ALREADY_RELEASED database error.
-    it.fails('returns ALREADY_RELEASED when a concurrent release wins', () => {
+    it('returns ALREADY_RELEASED when a concurrent release wins', () => {
       expect(losingOutcome).toMatchObject({
         name: 'PharmacyQuotaError',
         reason: 'ALREADY_RELEASED',
