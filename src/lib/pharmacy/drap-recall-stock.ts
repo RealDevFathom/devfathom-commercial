@@ -73,7 +73,8 @@ export async function medicineHasOpenAllBatchesRecall(
 
 /** Caller holds the medicine's receipt lock until commit.
  *
- * DEV-1070: while an all-batches recall is open, every batch that receives stock is recalled,
+ * DEV-1070: while an all-batches recall is open (a regulator's, or a medicine-wide recall
+ * opened by hand), every batch that receives stock is recalled,
  * so neither its accepted nor its rejected units can be sold, released by the inventory
  * permission alone or made available by a count. An old one-batch notice root (an unnamed
  * recall confirmed when the medicine had one batch) covers the same later batches: only the
@@ -90,7 +91,21 @@ export async function recallForIncomingBatch(
 ) {
   const { organizationId } = scope;
   const ingest = await openReceiptRecall(db, organizationId, batch.medicineId);
-  const recall = ingest?.recallNotice;
+  // A medicine-wide recall a safety user opened by hand covers a later batch the same way.
+  // It has no DRAP draft, so it recalls the batch without a recall hold on the units. A
+  // DRAP notice that named its batches has a draft and keeps to the batches it named.
+  const recall =
+    ingest?.recallNotice ??
+    (await db.pharmacyRecallNotice.findFirst({
+      where: {
+        organizationId,
+        status: 'OPEN',
+        medicineId: batch.medicineId,
+        drapIngest: { is: null },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, batchId: true, reason: true },
+    }));
   // A medicine-wide notice names no batch; a one-batch root names only its own.
   if (recall && recall.batchId !== batch.id && batch.state !== 'RECALLED') {
     await db.pharmacyManufacturingBatch.updateMany({

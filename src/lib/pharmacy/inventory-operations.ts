@@ -15,7 +15,7 @@ import {
   releaseCounterQuotasForSafety,
   type CounterQuotaSafetyCause,
 } from './counter-stock-holds';
-import { lockClosingDrapRecall } from './drap-recall-lock';
+import { lockClosingDrapRecall, lockConfirmingDrapRecall } from './drap-recall-lock';
 import { medicineHasOpenAllBatchesRecall } from './drap-recall-stock';
 import { arrangementFor, PharmacyInventoryError } from './inventory';
 import {
@@ -1347,6 +1347,9 @@ export async function createRecall(
   if ((input.batchId ? 1 : 0) + (input.medicineId ? 1 : 0) !== 1)
     throw new PharmacyInventoryError('INVALID_STATE');
   await lockRecallAuthority(db, scope.organizationId);
+  // DEV-1070: a medicine-wide recall waits for receipts of the medicine in flight, and later
+  // receipts wait for it, so every batch received while it is open is recalled.
+  if (input.medicineId) await lockConfirmingDrapRecall(db, scope.organizationId, input.medicineId);
   const lockedBatches = await lockRecallBatches(db, scope.organizationId, input);
   if (!lockedBatches.length) throw new PharmacyInventoryError('NOT_FOUND');
   const where = input.batchId ? { id: input.batchId } : { medicineId: input.medicineId! };

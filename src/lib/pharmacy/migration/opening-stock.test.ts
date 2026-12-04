@@ -115,6 +115,7 @@ function openingDb(precision: 'DAY' | 'MONTH', stored: string) {
   const db = {
     $queryRaw: vi.fn().mockResolvedValue([]),
     pharmacyDrapIngest: { findMany: vi.fn().mockResolvedValue([]) },
+    pharmacyRecallNotice: { findFirst: vi.fn().mockResolvedValue(null) },
     pharmacyOpeningSession: {
       findFirst: vi.fn().mockResolvedValue({
         id: 'session',

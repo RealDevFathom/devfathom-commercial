@@ -29,6 +29,8 @@ function database(notice: Notice, batchesNamed: boolean) {
         },
       ]),
     },
+    // No medicine-wide recall opened by hand.
+    pharmacyRecallNotice: { findFirst: vi.fn(async () => null) },
     pharmacyManufacturingBatch: { updateMany: vi.fn(async () => ({ count: 1 })) },
     // The counter-quota release reads the open quotas on the recalled batch.
     $queryRaw: vi.fn(async () => []),
