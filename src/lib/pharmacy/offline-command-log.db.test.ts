@@ -192,9 +192,7 @@ describeWithDb('offline command log through the restricted runtime role', () => 
     });
   });
 
-  // recordOfflineCommand currently derives replayed from status and attempt count,
-  // so an existing PENDING command with zero attempts is incorrectly reported as new.
-  it.fails('reports an identical retry of an unattempted pending command as a replay', async () => {
+  it('reports an identical retry of an unattempted pending command as a replay', async () => {
     const { scope, command } = await counter();
     const input = command(1);
     const first = await tenancy.withTenantDb(organizationId, (db) =>
@@ -205,5 +203,17 @@ describeWithDb('offline command log through the restricted runtime role', () => 
     );
     expect(duplicate.command.id).toBe(first.command.id);
     expect(duplicate.replayed).toBe(true);
+    await tenancy.withTenantDb(organizationId, async (db) => {
+      expect(await pendingOfflineCommands(db, scope, input.deviceId)).toMatchObject([
+        { id: first.command.id, status: 'PENDING', attempts: 0 },
+      ]);
+      await settleOfflineCommand(
+        db,
+        scope,
+        { commandId: first.command.id, outcome: 'ACCEPTED', serverRef: 'synthetic-sale' },
+        now
+      );
+      expect(await pendingOfflineCommands(db, scope, input.deviceId)).toEqual([]);
+    });
   });
 });
