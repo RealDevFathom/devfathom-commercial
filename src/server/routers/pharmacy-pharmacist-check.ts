@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { APPROVAL_CODE_SETUP_FIRST } from '@/lib/approval-secret-input';
 import { NO_PIN_SET_MESSAGE } from '@/lib/pharmacy/own-pin-policy';
 import {
   PHARMACIST_CHECK_DISCLAIMER,
@@ -194,8 +195,11 @@ export const pharmacyPharmacistCheckRouter = router({
           userId: scope.actorId,
           pin: input.pin,
           action: 'pharmacy.pharmacistCheckPolicy',
+          reportSetupRequired: true,
         });
         if (pin === 'NO_PIN') throw new PharmacistCheckPolicyError('NO_PIN');
+        if (pin === 'SETUP_REQUIRED')
+          throw new TRPCError({ code: 'PRECONDITION_FAILED', message: APPROVAL_CODE_SETUP_FIRST });
         if (pin === 'LOCKED') throw new PharmacistCheckPolicyError('PIN_LOCKED');
         if (pin !== 'OK') throw new PharmacistCheckPolicyError('PIN_REJECTED');
         const result = await ctx.db.$transaction(async (tx) => {
