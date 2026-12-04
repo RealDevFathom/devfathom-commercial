@@ -31,6 +31,7 @@ beforeEach(() => {
 it('DEV-780: lists each voucher with its uses against the limit and its state', () => {
   render(
     <VoucherPanel
+      approvalKind="PIN"
       branchId="branch-a"
       vouchers={[
         voucher(),
@@ -60,6 +61,7 @@ it('DEV-780: the owner sets the use limit when issuing and the form posts it', a
   action.mockResolvedValue({ error: false, message: 'Voucher GIFT10 issued.' });
   render(
     <VoucherPanel
+      approvalKind="PIN"
       branchId="branch-a"
       vouchers={[]}
       approvers={[{ id: 'staff-b', name: 'Manager B', self: false }]}
@@ -96,6 +98,7 @@ it('DEV-780: the owner sets the use limit when issuing and the form posts it', a
 it('DEV-780: tells a solo owner to re-enter their own PIN above the cap', () => {
   render(
     <VoucherPanel
+      approvalKind="PIN"
       branchId="branch-a"
       vouchers={[]}
       approvers={[{ id: 'staff-a', name: 'Owner A', self: true }]}
@@ -107,7 +110,15 @@ it('DEV-780: tells a solo owner to re-enter their own PIN above the cap', () => 
 });
 
 it('DEV-780: disables issuing while vouchers cannot be loaded', () => {
-  render(<VoucherPanel branchId="branch-a" vouchers={null} approvers={[]} unavailable />);
+  render(
+    <VoucherPanel
+      approvalKind="PIN"
+      branchId="branch-a"
+      vouchers={null}
+      approvers={[]}
+      unavailable
+    />
+  );
   expect(screen.getByRole('alert')).toHaveTextContent('Vouchers could not be loaded');
   expect(screen.getByRole('button', { name: 'Issue voucher' })).toBeDisabled();
 });
@@ -117,4 +128,21 @@ it('DEV-780: a voucher is expired at its stored end, before it is used up', () =
   expect(voucherState(voucher({ validUntil: now }), now).label).toBe('Expired');
   expect(voucherState(voucher({ usedCount: 5 }), now).label).toBe('Used up');
   expect(voucherState(voucher(), now).label).toBe('Active');
+});
+
+it('asks the solo voucher approver for a six-digit code in authenticator mode', () => {
+  render(
+    <VoucherPanel
+      approvalKind="CODE"
+      branchId="branch-a"
+      vouchers={[]}
+      approvers={[{ id: 'staff-a', name: 'Owner A', self: true }]}
+      unavailable={false}
+    />
+  );
+  expect(screen.getByText(/re-enter your own authenticator code/)).toBeInTheDocument();
+  expect(screen.getByLabelText('Approver authenticator code')).toHaveAttribute(
+    'pattern',
+    '[0-9]{6}'
+  );
 });
