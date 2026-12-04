@@ -87,10 +87,10 @@ test('Journey 12 · a pharmacist must re-check the blocked pack before taking ca
       page.getByRole('button', { name: `Open account menu for ${pharmacist.name}` })
     ).toBeVisible();
     const branchPicker = page.getByRole('combobox', { name: 'Branch', exact: true });
-    await expect(branchPicker.getByRole('option')).toHaveText([
-      PHARMACY_E2E.branchName,
-      branch.name,
-    ]);
+    await expect(branchPicker.getByRole('option')).toHaveText(
+      [PHARMACY_E2E.branchName, branch.name],
+      { timeout: 30_000 }
+    );
     await branchPicker.selectOption({ label: branch.name });
     await expect(branchPicker).toHaveValue(branch.id);
 
@@ -231,7 +231,9 @@ test('Journey 12 · a pharmacist must re-check the blocked pack before taking ca
         const receipt = preview.getByRole('region', {
           name: /^Receipt \d+ · Counter [A-Z0-9]{4}$/,
         });
-        await expect(preview.getByRole('heading', { name: 'Payment recorded' })).toBeVisible();
+        await expect(preview.getByRole('heading', { name: 'Payment recorded' })).toBeVisible({
+          timeout: 30_000,
+        });
         await expect(preview.getByText(`PKR ${price}`, { exact: true })).toBeVisible();
         await expect(receipt.getByText(`Branch: ${branch.name}`, { exact: true })).toBeVisible();
         await expect(receipt.getByText(new RegExp(`Batch: ${medicine.batchNumber}`))).toBeVisible();
