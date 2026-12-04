@@ -124,6 +124,26 @@ describe('DEV-746 earning rate card', () => {
   });
 });
 
+describe('P35 the earning-rate form starts from the rate in force', () => {
+  const inForce = (rule: object) => {
+    const current = { id: 'program-3', version: 3, effectiveFrom: new Date('2026-11-20'), ...rule };
+    mocks.earnRate.mockResolvedValue({ current, versions: [current] });
+  };
+  it('selects the saved preset, not the first one', async () => {
+    inForce({ earnMode: 'PERCENT_OF_SPEND', earnPoints: 200, perSpendMinor: 1_000_000 });
+    await show();
+    expect(screen.getByRole('radio', { name: '2% of spend' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: '1% of spend' })).not.toBeChecked();
+  });
+  it('shows a saved 2.5% as 2.5%, so saving another setting keeps it', async () => {
+    inForce({ earnMode: 'PERCENT_OF_SPEND', earnPoints: 250, perSpendMinor: 1_000_000 });
+    await show();
+    expect(screen.getByRole('radio', { name: 'A percentage of spend I choose' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: '1% of spend' })).not.toBeChecked();
+    expect(screen.getByLabelText('Percentage of spend')).toHaveValue('2.5');
+  });
+});
+
 describe('ordinary loyalty history page', () => {
   it('opens on the customer list with balances instead of an empty selection box', async () => {
     await show();
