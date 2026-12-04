@@ -220,9 +220,7 @@ export function PharmacyCustomerOrderingConsole() {
   const [runnerByOrder, setRunnerByOrder] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  // P37: one key per placement attempt. A retry after an error or a lost reply sends the
-  // same key, so the order is placed once; a successful placement starts a new key.
-  const placeKey = useRef<string | null>(null);
+  const placeAttempt = useRef<{ key: string; conflictedRequest?: string } | null>(null);
 
   const branchesQuery = trpc.pharmacyOrdering.branches.useQuery();
   const branches = branchesQuery.data?.branches ?? [];
@@ -274,38 +272,52 @@ export function PharmacyCustomerOrderingConsole() {
   async function submitOrder() {
     setPending('place');
     setNotice(null);
+    const request = {
+      branchId,
+      ...(staff && actingCustomerId ? { customerId: actingCustomerId } : {}),
+      fulfillment,
+      intendedPaymentMethod: payment,
+      ...(fulfillment === 'DELIVER'
+        ? {
+            addressLine: addressLine.trim(),
+            city: city.trim(),
+            ...(deliveryInstructions ? { deliveryInstructions: deliveryInstructions.trim() } : {}),
+          }
+        : {}),
+      lines: cart.map((line) => ({
+        medicineId: line.medicineId,
+        presentationId: line.presentationId,
+        packLevelId: line.packLevelId,
+        saleUnit: 'PACK' as const,
+        quantity: line.quantity,
+      })),
+    };
+    const submitted = JSON.stringify(request);
+    // A lost response still retries the same key. Only a changed submission after a
+    // known conflict starts a new attempt, so editing after a network error stays safe.
+    if (
+      !placeAttempt.current ||
+      (placeAttempt.current.conflictedRequest !== undefined &&
+        placeAttempt.current.conflictedRequest !== submitted)
+    ) {
+      placeAttempt.current = { key: crypto.randomUUID() };
+    }
+    const attempt = placeAttempt.current;
     try {
-      placeKey.current ??= crypto.randomUUID();
-      await place.mutateAsync({
-        branchId,
-        idempotencyKey: placeKey.current,
-        ...(staff && actingCustomerId ? { customerId: actingCustomerId } : {}),
-        fulfillment,
-        intendedPaymentMethod: payment,
-        ...(fulfillment === 'DELIVER'
-          ? {
-              addressLine,
-              city,
-              ...(deliveryInstructions ? { deliveryInstructions } : {}),
-            }
-          : {}),
-        lines: cart.map((line) => ({
-          medicineId: line.medicineId,
-          presentationId: line.presentationId,
-          packLevelId: line.packLevelId,
-          saleUnit: 'PACK' as const,
-          quantity: line.quantity,
-        })),
-      });
-      placeKey.current = null;
+      await place.mutateAsync({ ...request, idempotencyKey: attempt.key });
+      placeAttempt.current = null;
       setCart([]);
       setNotice({ tone: 'success', message: 'Order proposed and branch stock reserved.' });
       await refresh();
     } catch (error) {
-      setNotice({
-        tone: 'danger',
-        message: customerOrderingErrorMessage(error as { message: string }),
-      });
+      const failure = error as { message: string; data?: { code?: string } };
+      if (
+        placeAttempt.current === attempt &&
+        (failure.data?.code === 'CONFLICT' || failure.message === 'IDEMPOTENCY_CONFLICT')
+      ) {
+        attempt.conflictedRequest = submitted;
+      }
+      setNotice({ tone: 'danger', message: customerOrderingErrorMessage(failure) });
     } finally {
       setPending(null);
     }

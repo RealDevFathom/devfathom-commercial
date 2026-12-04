@@ -95,6 +95,7 @@ export class RefillSubscriptionError extends Error {
 }
 
 const REFILL_CYCLE_APPROVAL_MESSAGES = {
+  INDEPENDENT: 'Choose another eligible pharmacist to approve this refill.',
   PIN: 'A prescription refill cycle needs a pharmacist to approve it with their PIN.',
   BRANCH:
     'This pharmacist is not assigned to this branch. Only a pharmacist assigned to this branch can approve its refills.',
@@ -666,6 +667,47 @@ export async function approveRefillCycle(
     select: { id: true },
   });
   if (!credential) throw new RefillCycleApprovalDenied();
+
+  const selfApproved = approval.approvedByUserId === cycle.openedByUserId;
+  // Apply the picker's solo fallback to both the requester and the cycle opener.
+  if (selfApproved || approval.approvedByUserId === scope.actorId) {
+    const eligible = await listRefillCyclePharmacists(db, {
+      ...scope,
+      actorId: approval.approvedByUserId,
+    });
+    if (eligible.some((profile) => !profile.self)) {
+      throw new RefillCycleApprovalDenied('INDEPENDENT');
+    }
+  }
+
+  if (replacing && cycle.approvalPolicy === REFILL_CYCLE_APPROVAL_POLICY) {
+    if (cycle.prescriptionLineId === prescription.prescriptionLineId) {
+      if (
+        cycle.approvedByUserId !== approval.approvedByUserId ||
+        cycle.approvalCredentialId !== approval.credentialId
+      ) {
+        throw new RefillSubscriptionError('INVALID_STATE');
+      }
+      // Same signed selection. The row lock makes this safe even for simultaneous submissions.
+      return db.pharmacyRefillSubscriptionCycle.findUniqueOrThrow({
+        where: { organizationId_id: { organizationId: scope.organizationId, id: cycle.id } },
+      });
+    }
+    // A genuinely different prescription can still replace one before checkout. A delayed
+    // replay of a previously approved selection must not undo a later replacement.
+    const previouslyApproved = await db.auditLog.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        action: 'pharmacy.refillCycle.pharmacistApproval',
+        targetType: 'PharmacyRefillSubscriptionCycle',
+        targetId: cycle.id,
+        metadata: { path: ['prescriptionLineId'], equals: prescription.prescriptionLineId },
+      },
+      select: { id: true },
+    });
+    if (previouslyApproved) throw new RefillSubscriptionError('INVALID_STATE');
+  }
+
   // The owner's launch rule: no prescription covering this cycle, no release.
   const covering = await assertPrescriptionCoversCycle(
     db,
@@ -673,7 +715,6 @@ export async function approveRefillCycle(
     cycle,
     prescription.prescriptionLineId
   );
-  const selfApproved = approval.approvedByUserId === cycle.openedByUserId;
   const approvedAt = new Date();
   const updated = await db.pharmacyRefillSubscriptionCycle.update({
     where: { organizationId_id: { organizationId: scope.organizationId, id: cycle.id } },

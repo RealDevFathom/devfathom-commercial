@@ -1239,7 +1239,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyOrdering.approveSubscriptionCycle': {
-    gate: "capabilityProcedure('pharmacy:orders') + branch assignment (staffScopeFor); the approval code entered must belong to an active pharmacist holding pharmacy:dispense (verifyRefillCyclePharmacistPin, REFILL_CYCLE_APPROVAL_CAPABILITY); solo owner-pharmacist may self-approve with a fresh approval code",
+    gate: "capabilityProcedure('pharmacy:orders') + branch assignment (staffScopeFor); the approval code entered must belong to an active pharmacist holding pharmacy:dispense (verifyRefillCyclePharmacistPin, REFILL_CYCLE_APPROVAL_CAPABILITY); self-approval with a fresh approval code is allowed only when no independent pharmacist is eligible",
     lines: [
       'customer-orders/run-refill-cycles',
       'dispense-prescriptions/approve-refillsubscription-cycles-pin',
@@ -1270,7 +1270,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['customer-orders/place-orders-customer-see'],
   },
   'pharmacyOrdering.deliveryCommand': {
-    gate: "capabilityProcedure('pharmacy:orders') + branch assignment; a physical return that refunds cash/returns a completed sale also needs pharmacy:manage (actorMayRefund) and the counter drawer decision (actorManagesBranchDrawers) + own approval code; REMIT into a till they do not run needs pharmacy:manage (actorManagesBranchDrawers)",
+    gate: "capabilityProcedure('pharmacy:orders') + branch assignment; refusal, failure and physical return are delivery-only; a physical return that refunds cash/returns a completed sale also needs pharmacy:manage (actorMayRefund) and the counter drawer decision (actorManagesBranchDrawers) + own approval code; REMIT into a till they do not run needs pharmacy:manage (actorManagesBranchDrawers)",
     lines: [
       'customer-orders/work-customer-order-queue',
       'customer-orders/record-failed-returned-deliveries',
@@ -1364,7 +1364,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['customer-orders/create-pause-cancel-repeatrefill'],
   },
   'pharmacyOrdering.transition': {
-    gate: "capabilityProcedure('pharmacy:orders') + branch assignment (accept/pack/ready/dispatch/cancel/expire, assign runner)",
+    gate: "capabilityProcedure('pharmacy:orders') + branch assignment (accept/pack/ready/dispatch/cancel/expire); dispatch requires an active runner with pharmacy:orders assigned to the order's branch",
     lines: ['customer-orders/work-customer-order-queue'],
   },
   'pharmacyOwnerImport.commit': {

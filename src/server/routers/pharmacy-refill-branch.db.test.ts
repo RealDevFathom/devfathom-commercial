@@ -14,7 +14,7 @@
  * security, as the NOSUPERUSER NOBYPASSRLS runtime role. Only the audit-log writer is stubbed,
  * so the refusals it is handed can be checked. Skipped unless TEST_DATABASE_URL is set.
  */
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -226,6 +226,7 @@ async function openCycle() {
       fulfillment: 'COLLECT',
       paymentMode: 'PREPAY',
       firstDueAt: new Date(Date.now() + 2 * DAY),
+      idempotencyKey: randomUUID(),
     })
   );
   const cycle = await as(P.clerk, (api) =>

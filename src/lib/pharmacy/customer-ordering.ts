@@ -3,6 +3,7 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 
 import { Prisma } from '@/generated/prisma/client';
+import { can } from '@/lib/abac';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { blockReasonFor, planAllocation, PharmacyInventoryError } from './inventory';
@@ -842,9 +843,15 @@ export async function transitionCustomerOrder(
         organizationId: scope.organizationId,
         organizationRoleId: { not: null },
         status: 'ACTIVE',
+        pharmacyBranchAssignments: {
+          some: { organizationId: scope.organizationId, branchId: order.branchId, active: true },
+        },
       },
+      select: { id: true, role: true, department: true, status: true },
     });
-    if (!runner) throw new PharmacyCustomerOrderError('RUNNER_REQUIRED');
+    if (!runner || !(await can(runner, 'pharmacy:orders', undefined, { db }))) {
+      throw new PharmacyCustomerOrderError('RUNNER_REQUIRED');
+    }
   }
   if (input.action === 'ready' || input.action === 'dispatch') {
     if (order.reservationExpiresAt.getTime() <= Date.now()) {

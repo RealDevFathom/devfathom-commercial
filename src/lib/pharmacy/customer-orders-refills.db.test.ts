@@ -42,6 +42,9 @@ const describeIfDatabase = TEST_DATABASE_URL ? describe : describe.skip;
 const suffix = randomBytes(6).toString('hex');
 const ORG = `org_p37_${suffix}`;
 const DST_ORG = `org_p37_dst_${suffix}`;
+const OTHER_BRANCH = `branch_p37_other_${suffix}`;
+const OTHER_RUNNER = `user_p37_other_runner_${suffix}`;
+const NO_ORDERS = `user_p37_no_orders_${suffix}`;
 const BRANCH = `branch_p37_${suffix}`;
 const DST_BRANCH = `branch_p37_dst_${suffix}`;
 const STAFF = `user_p37_staff_${suffix}`;
@@ -65,6 +68,7 @@ type Deps = {
 let deps: Deps;
 const item = { medicineId: '', presentationId: '', packLevelId: '' };
 let customerId = '';
+const profiles = new Map<string, string>();
 let rxItem = { medicineId: '', presentationId: '', packLevelId: '' };
 let dstCustomerId = '';
 const dstItem = { medicineId: '', presentationId: '', packLevelId: '' };
@@ -152,6 +156,82 @@ function caller(db: ScopedDb, userId: string) {
   } as never);
 }
 
+async function refillApprovalFixture(name: string) {
+  return inOrg(STAFF, async (db) => {
+    const scope = scopeOf(STAFF);
+    const subscription = await deps.refills.createRefillSubscription(db, scope, {
+      customerId,
+      ...rxItem,
+      packsPerCycle: 1,
+      cycleDays: 30,
+      reminderLeadDays: 3,
+      fulfillment: 'COLLECT',
+      paymentMode: 'PREPAY',
+      firstDueAt: new Date(),
+    });
+    const cycle = await deps.refills.openRefillCycle(db, scope, subscription.id);
+    const customer = await db.pharmacyCustomer.findFirstOrThrow({ where: { id: customerId } });
+    const prescriber = await db.pharmacyPrescriber.create({
+      data: {
+        organizationId: ORG,
+        name: 'Synthetic doctor',
+        registrationNumber: `${name}-${suffix}`,
+      },
+    });
+    const prescription = await db.prescription.create({
+      data: {
+        organizationId: ORG,
+        patientId: customer.patientId!,
+        prescriberId: prescriber.id,
+        capturedByUserId: STAFF,
+        sourceKind: 'PAPER_IMAGE',
+        sourceFileRef: `synthetic-${name}`,
+        validFrom: new Date('2026-01-01T00:00:00Z'),
+        validUntil: new Date('2029-01-01T00:00:00Z'),
+        lines: {
+          create: [1, 2].map((lineNumber) => ({
+            medicineId: rxItem.medicineId,
+            presentationId: rxItem.presentationId,
+            lineNumber,
+            authorizedCanonicalUnits: 30,
+            directions: 'Synthetic directions',
+          })),
+        },
+      },
+      include: { lines: { orderBy: { lineNumber: 'asc' } } },
+    });
+    createdSubscriptions.push({ org: ORG, branch: BRANCH, actor: STAFF, id: subscription.id });
+    return {
+      cycle,
+      prescriptionLineId: prescription.lines[0]!.id,
+      replacementLineId: prescription.lines[1]!.id,
+    };
+  });
+}
+
+function approveCycle(signer: string, cycleId: string, prescriptionLineId: string) {
+  return inOrg(STAFF, (db) =>
+    caller(db, STAFF).approveSubscriptionCycle({
+      branchId: BRANCH,
+      cycleId,
+      prescriptionLineId,
+      pharmacistPin: { staffProfileId: profiles.get(signer)!, pin: PIN },
+    })
+  );
+}
+
+function approvalAuditCount(cycleId: string) {
+  return inOrg(STAFF, (db) =>
+    db.auditLog.count({
+      where: {
+        organizationId: ORG,
+        action: 'pharmacy.refillCycle.pharmacistApproval',
+        targetId: cycleId,
+      },
+    })
+  );
+}
+
 beforeAll(async () => {
   if (!TEST_DATABASE_URL) return;
   const [scoped, ordering, delivery, refills, settlement, clock, routerModule, roleGuard] =
@@ -211,15 +291,23 @@ beforeAll(async () => {
           },
         },
       });
-    const staffRole = await role('staff', ['pharmacy:orders', 'pharmacy:counter']);
+    const staffRole = await role('staff', [
+      'pharmacy:orders',
+      'pharmacy:counter',
+      'pharmacy:dispense',
+    ]);
     const managerRole = await role('manager', [
       'pharmacy:orders',
       'pharmacy:counter',
       'pharmacy:manage',
+      'pharmacy:dispense',
     ]);
+    const nonRunnerRole = await role('no-orders', ['pharmacy:counter']);
     const people = [
       { id: STAFF, roleId: staffRole.id, name: 'Order desk' },
       { id: RUNNER, roleId: staffRole.id, name: 'Runner' },
+      { id: OTHER_RUNNER, roleId: staffRole.id, name: 'Other branch runner' },
+      { id: NO_ORDERS, roleId: nonRunnerRole.id, name: 'Counter only' },
       { id: MANAGER, roleId: managerRole.id, name: 'Manager' },
       { id: DENIED, roleId: managerRole.id, name: 'Manager without counter' },
     ];
@@ -247,10 +335,11 @@ beforeAll(async () => {
         reason: 'Synthetic: counter withdrawn',
       },
     });
-    for (const userId of [MANAGER, DENIED]) {
+    for (const userId of [STAFF, MANAGER, DENIED]) {
       const profile = await db.restaurantStaffProfile.create({
         data: { organizationId: ORG, userId, displayName: userId },
       });
+      profiles.set(userId, profile.id);
       await db.restaurantOperatorCredential.create({
         data: {
           organizationId: ORG,
@@ -271,11 +360,22 @@ beforeAll(async () => {
         provinceCode: 'PB',
       },
     });
+    await db.pharmacyBranch.create({
+      data: {
+        id: OTHER_BRANCH,
+        organizationId: ORG,
+        code: OTHER_BRANCH,
+        name: 'Other branch',
+        addressLine: '2 Synthetic Road',
+        city: 'Lahore',
+        provinceCode: 'PB',
+      },
+    });
     await db.pharmacyBranchAssignment.createMany({
       data: people.map((person) => ({
         organizationId: ORG,
         userId: person.id,
-        branchId: BRANCH,
+        branchId: person.id === OTHER_RUNNER ? OTHER_BRANCH : BRANCH,
         active: true,
       })),
     });
@@ -561,6 +661,161 @@ describeIfDatabase('P37 customer orders and refills — PostgreSQL, runtime role
     await expect(
       inOrg(STAFF, (db) => deps.ordering.startCustomerOrderCheckout(db, scopeOf(STAFF), order!.id))
     ).resolves.toMatchObject({ replayed: false });
+  });
+
+  it('R19.9 dispatches only with an orders-capable runner assigned to the order branch', async () => {
+    const order = await place({
+      ...orderInput(`runner-${suffix}`),
+      fulfillment: 'DELIVER',
+      addressLine: '9 Synthetic Lane',
+      city: 'Lahore',
+    });
+    const orderId = order!.id;
+    await transition(orderId, 'accept');
+    await transition(orderId, 'pack');
+
+    for (const runnerUserId of [OTHER_RUNNER, NO_ORDERS]) {
+      await expect(transition(orderId, 'dispatch', { runnerUserId })).rejects.toMatchObject({
+        reason: 'RUNNER_REQUIRED',
+      });
+      await inOrg(STAFF, async (db) => {
+        await bindBranch(db);
+        expect(
+          await db.pharmacyCustomerOrder.findFirstOrThrow({ where: { id: orderId } })
+        ).toMatchObject({ status: 'PACKING', runnerUserId: null });
+      });
+    }
+    await expect(transition(orderId, 'dispatch', { runnerUserId: RUNNER })).resolves.toMatchObject({
+      status: 'OUT_FOR_DELIVERY',
+      runner: { id: RUNNER },
+    });
+  });
+
+  it('R19.11 requires the independent pharmacist shown by the picker', async () => {
+    const { cycle, prescriptionLineId } = await refillApprovalFixture('independent');
+    const available = await inOrg(STAFF, (db) =>
+      deps.refills.listRefillCyclePharmacists(db, scopeOf(STAFF))
+    );
+    expect(available).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: profiles.get(MANAGER) })])
+    );
+    expect(available.map((profile) => profile.id)).not.toContain(profiles.get(STAFF));
+
+    await expect(approveCycle(STAFF, cycle.id, prescriptionLineId)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(await approvalAuditCount(cycle.id)).toBe(0);
+    await expect(approveCycle(MANAGER, cycle.id, prescriptionLineId)).resolves.toMatchObject({
+      approvedByUserId: MANAGER,
+      status: 'RESERVED',
+      selfApproved: false,
+    });
+    expect(await approvalAuditCount(cycle.id)).toBe(1);
+  });
+
+  it('R19.11 keeps the original approval and one audit when the same prescription approval is replayed', async () => {
+    const { cycle, prescriptionLineId } = await refillApprovalFixture('replay');
+    const first = await approveCycle(MANAGER, cycle.id, prescriptionLineId);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 1000);
+    const replay = await approveCycle(MANAGER, cycle.id, prescriptionLineId);
+    expect(replay).toMatchObject({
+      id: first.id,
+      approvedAt: first.approvedAt,
+      approvedByUserId: MANAGER,
+      prescriptionLineId,
+    });
+    expect(await approvalAuditCount(cycle.id)).toBe(1);
+  });
+
+  it('R19.11 preserves a replacement approval if a prior prescription selection is retried', async () => {
+    const { cycle, prescriptionLineId, replacementLineId } =
+      await refillApprovalFixture('replacement');
+    await approveCycle(MANAGER, cycle.id, prescriptionLineId);
+    await expect(approveCycle(DENIED, cycle.id, prescriptionLineId)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'INVALID_STATE',
+    });
+    const replacement = await approveCycle(DENIED, cycle.id, replacementLineId);
+    expect(replacement).toMatchObject({
+      approvedByUserId: DENIED,
+      prescriptionLineId: replacementLineId,
+    });
+    await expect(approveCycle(MANAGER, cycle.id, prescriptionLineId)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'INVALID_STATE',
+    });
+    await inOrg(STAFF, async (db) => {
+      await bindBranch(db);
+      expect(
+        await db.pharmacyRefillSubscriptionCycle.findFirstOrThrow({ where: { id: cycle.id } })
+      ).toMatchObject({ approvedByUserId: DENIED, prescriptionLineId: replacementLineId });
+    });
+    expect(await approvalAuditCount(cycle.id)).toBe(2);
+  });
+
+  it('R19.13 refuses failed delivery and physical return for collection orders without changing stock', async () => {
+    const order = await place(orderInput(`collection-${suffix}`));
+    const orderId = order!.id;
+    for (const action of ['accept', 'pack', 'ready'] as const) await transition(orderId, action);
+
+    const snapshot = () =>
+      inOrg(STAFF, async (db) => {
+        await bindBranch(db);
+        return {
+          order: await db.pharmacyCustomerOrder.findFirstOrThrow({ where: { id: orderId } }),
+          holds: await db.pharmacyRestockReservation.findMany({
+            where: { interest: { orderLine: { orderId } } },
+            orderBy: { id: 'asc' },
+          }),
+          balances: await db.pharmacyStockBalance.findMany({
+            where: { branchId: BRANCH },
+            orderBy: [{ inventoryLotId: 'asc' }, { disposition: 'asc' }],
+          }),
+        };
+      });
+    const before = await snapshot();
+    expect(before.holds).toHaveLength(1);
+    const command = (action: 'FAILED' | 'REFUSED' | 'PHYSICAL_RETURN') =>
+      inOrg(STAFF, (db) =>
+        deps.delivery.recordDeliveryCommand(db, scopeOf(STAFF), {
+          branchId: BRANCH,
+          orderId,
+          action,
+          reference: 'Synthetic delivery evidence',
+          requestKey: action,
+        })
+      );
+    for (const action of ['FAILED', 'REFUSED'] as const) {
+      await expect(command(action)).rejects.toThrow('INVALID_FULFILLMENT');
+    }
+    // A historical failure row must not make an in-store collection eligible for a physical return.
+    await inOrg(STAFF, async (db) => {
+      await bindBranch(db);
+      await db.pharmacyOrderDeliveryEvidence.create({
+        data: {
+          organizationId: ORG,
+          branchId: BRANCH,
+          orderId,
+          actorUserId: STAFF,
+          action: 'FAILED',
+          reference: 'Synthetic historical row',
+          requestKey: 'legacy',
+          fingerprint: 'legacy',
+        },
+      });
+    });
+    await expect(command('PHYSICAL_RETURN')).rejects.toThrow('INVALID_FULFILLMENT');
+    expect(await snapshot()).toEqual(before);
+    await inOrg(STAFF, async (db) => {
+      await bindBranch(db);
+      expect(
+        await db.pharmacyOrderDeliveryEvidence.findMany({
+          where: { orderId },
+          select: { action: true },
+        })
+      ).toEqual([{ action: 'FAILED' }]);
+    });
   });
 
   describe('failed-delivery refund', () => {
