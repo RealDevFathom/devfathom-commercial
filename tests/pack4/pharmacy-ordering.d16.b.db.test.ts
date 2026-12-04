@@ -248,6 +248,20 @@ describe.skipIf(!databaseUrl)('D16 pharmacyOrdering with PostgreSQL runtime RLS'
     );
   });
 
+  for (const name of ['branches', 'catalog', 'mine', 'cancelMine', 'place']) {
+    // The published storefront gate has no staff assignment requirement for self-service.
+    it.fails(`${name}: D16 requires branch assignment even for storefront self-service`, () => {
+      const source = readFileSync('src/server/routers/pharmacy-ordering.ts', 'utf8');
+      const definition =
+        source.split(new RegExp(`^  ${name}:`, 'm'))[1]?.split(/^  \w+:/m)[0] ?? '';
+      if (name === 'place') {
+        expect(definition).not.toMatch(/:\s*await scopeFor\(ctx, input.branchId\)/);
+      } else {
+        expect(definition).toMatch(/staff(?:ScopeFor|BranchIds)\(ctx/);
+      }
+    });
+  }
+
   for (const [name, entry] of Object.entries<Case>(procedures)) {
     it(`${name}: another tenant cannot see or change this tenant's data`, () =>
       fixtures(async (db) => {
