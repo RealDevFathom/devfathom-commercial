@@ -26,7 +26,6 @@ describe('counter prescription calendar validity', () => {
       phone: null,
       dateOfBirth: null,
       address: null,
-      consents: [],
       prescriptions: [
         {
           id: 'rx-a',
@@ -43,6 +42,7 @@ describe('counter prescription calendar validity', () => {
     const findUnique = vi.fn().mockResolvedValue({ timezone });
     const db = {
       pharmacyPatient: { findFirst },
+      patientConsent: { findMany: vi.fn().mockResolvedValue([]) },
       organization: { findUnique },
     } as unknown as ScopedDb;
 
@@ -62,5 +62,55 @@ describe('counter prescription calendar validity', () => {
       where: { id: 'org-a' },
       select: { timezone: true },
     });
+  });
+});
+
+describe('counter prescription panel dispensing consent', () => {
+  const patient = {
+    id: 'patient-a',
+    displayName: 'Synthetic patient',
+    cnic: null,
+    phone: null,
+    dateOfBirth: null,
+    address: null,
+    prescriptions: [],
+  };
+  const at = (minutes: number) => new Date(Date.UTC(2026, 10, 1, 12, minutes));
+
+  it.each([
+    [
+      'a newer refusal on another channel blocks, as the server dispensing gate does',
+      [
+        { granted: false, revokedAt: at(4), recordedAt: at(4) },
+        { granted: true, revokedAt: null, recordedAt: at(3) },
+      ],
+      false,
+    ],
+    [
+      'an older refusal on another channel does not',
+      [
+        { granted: false, revokedAt: at(2), recordedAt: at(2) },
+        { granted: true, revokedAt: null, recordedAt: at(3) },
+      ],
+      true,
+    ],
+    ['no decision at all', [], false],
+  ])('%s', async (_name, current, expected) => {
+    const findMany = vi.fn().mockResolvedValue(current);
+    const db = {
+      pharmacyPatient: { findFirst: vi.fn().mockResolvedValue(patient) },
+      patientConsent: { findMany },
+      organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
+    } as unknown as ScopedDb;
+
+    const panel = await readCounterPatientPanel(db, 'org-a', 'patient-a', at(10));
+
+    expect(panel.dispensingConsent).toBe(expected);
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org-a', patientId: 'patient-a', purpose: 'DISPENSING' },
+        distinct: ['channel'],
+      })
+    );
   });
 });

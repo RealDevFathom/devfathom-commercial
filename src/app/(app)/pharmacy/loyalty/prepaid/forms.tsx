@@ -5,6 +5,7 @@ import { formatUtcInstant } from '@/lib/utc-instant';
 import { useActionState, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useOwnApprovalInput } from '@/components/pharmacy/own-approval-copy';
 import { SectionCard } from '@/components/ui/section-card';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { amountInputError, amountInputToMinor } from '@/lib/money-input';
@@ -172,6 +173,8 @@ export function PrepaidPaymentForm({
   branches: { id: string; name: string }[];
   customerId?: string;
 }) {
+  const approval = useOwnApprovalInput();
+  const secret = approval.secret === 'staff PIN' ? 'PIN' : approval.secret;
   const [state, action, pending] = useActionState(recordPrepaid, initial);
   const [key] = useState(paymentReference);
   const [kind, setKind] = useState('PAYMENT');
@@ -283,13 +286,15 @@ export function PrepaidPaymentForm({
           )}
           {kind === 'REFUND' && (
             <label className="grid gap-2 text-sm">
-              Your owner PIN
+              Your owner {secret}
               <Input
                 className="min-h-11"
                 name="pin"
                 type="password"
                 inputMode="numeric"
-                pattern="[0-9]{4,8}"
+                pattern={approval.pattern}
+                maxLength={approval.maxLength}
+                title={approval.description}
                 required
                 autoComplete="off"
                 disabled={pending}
@@ -304,8 +309,8 @@ export function PrepaidPaymentForm({
         )}
         <p className="text-sm text-text-muted">
           Confirm cash received before recording an upfront payment. The customer enters their own
-          prepaid PIN at the counter to spend this balance. Refunds use the signed-in owner’s fresh
-          PIN, including for a solo owner.
+          prepaid PIN at the counter to spend this balance. Refunds use the signed-in owner’s{' '}
+          {secret}, including for a solo owner.
         </p>
         <Button
           className="min-h-11"
