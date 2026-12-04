@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: vi.fn(async () => null) }));
 vi.mock('@/lib/abac', async () => {
@@ -18,7 +18,13 @@ const branchLookup = vi.fn();
 const db = {
   $executeRaw: vi.fn(),
   $transaction: vi.fn(),
-  restaurantBranch: { findUnique: branchLookup, findFirst: branchLookup },
+  restaurantBranch: {
+    findUnique: branchLookup,
+    findFirst: branchLookup,
+    findMany: vi.fn(async () => [{ id: 'branch_1' }]),
+  },
+  restaurantStaffProfile: { findFirst: vi.fn(async () => null) },
+  restaurantBranchAssignment: { findFirst: vi.fn(async () => null) },
   restaurantTaxProfileVersion: {
     findUnique: vi.fn(),
     findFirst: vi.fn(),
@@ -66,7 +72,10 @@ const base = {
 };
 
 describe('restaurant tax activation router', () => {
+  afterEach(() => vi.useRealTimers());
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-01T00:00:00Z'));
     vi.clearAllMocks();
     db.restaurantBranch.findUnique.mockResolvedValue({
       id: 'branch_1',

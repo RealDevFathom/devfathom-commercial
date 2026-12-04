@@ -1,3 +1,5 @@
+import { TRPCError } from '@trpc/server';
+
 import type { Prisma } from '@/generated/prisma/client';
 
 export type PublishTaxRule = {
@@ -49,6 +51,16 @@ export async function publishTaxProfile(tx: Prisma.TransactionClient, input: Pub
     return replay.activationPayloadHash === input.payloadHash
       ? ({ kind: 'replay' as const, profile: replay } as const)
       : ({ kind: 'idempotency-conflict' as const } as const);
+
+  if (
+    input.effectiveFrom < new Date() ||
+    (input.effectiveTo && input.effectiveTo <= input.effectiveFrom)
+  ) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'Use a future start date and an end date after the start.',
+    });
+  }
 
   const current = await tx.restaurantTaxProfileVersion.findFirst({
     where: {
