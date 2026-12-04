@@ -283,32 +283,38 @@ describe.skipIf(!databaseUrl)('D16 pharmacyOrdering with PostgreSQL runtime RLS'
         if (ownBefore) expect(await snapshot(db, actors.foreign)).toEqual(ownBefore);
       }));
 
-    it(`${name}: unassigned member is scoped by the published gate`, () =>
-      fixtures(async (db) => {
-        if (noBranchInput.has(name)) return readOwnDirectory(db, actors.south, name);
-        if (name === 'catalog') {
-          // Storefront customers need no staff assignment, and the active branch was already
-          // advertised by branches. A marked item makes this a positive permission assertion.
-          const result = await call(db, actors.south, (api) => api.catalog(branch));
-          expect(JSON.stringify(result)).toContain(item.medicineId);
-          return;
-        }
-        const before = entry.kind === 'mutation' ? await snapshot(db, actors.north) : null;
-        const refused = await signature(call(db, actors.south, (api) => entry.run(api, north)));
-        if (name === 'cancelMine') {
-          expect(refused).toEqual({ code: 'NOT_FOUND', message: 'ORDER_NOT_FOUND' });
-          expect(refused).toEqual(
-            await signature(
-              call(db, actors.south, (api) =>
-                api.cancelMine({ ...branch, orderId: id('missing-order') })
+    // pharmacy-refill-branch.db.test.ts already exercises both refusals through the runtime caller.
+    if (name !== 'approveSubscriptionCycle' && name !== 'refillProgram') {
+      it(`${name}: unassigned member is scoped by the published gate`, () =>
+        fixtures(async (db) => {
+          if (noBranchInput.has(name)) return readOwnDirectory(db, actors.south, name);
+          if (name === 'catalog') {
+            // Storefront customers need no staff assignment, and the active branch was already
+            // advertised by branches. A marked item makes this a positive permission assertion.
+            const result = await call(db, actors.south, (api) => api.catalog(branch));
+            expect(JSON.stringify(result)).toContain(item.medicineId);
+            return;
+          }
+          const before = entry.kind === 'mutation' ? await snapshot(db, actors.north) : null;
+          const refused = await signature(call(db, actors.south, (api) => entry.run(api, north)));
+          if (name === 'cancelMine') {
+            expect(refused).toEqual({ code: 'NOT_FOUND', message: 'ORDER_NOT_FOUND' });
+            expect(refused).toEqual(
+              await signature(
+                call(db, actors.south, (api) =>
+                  api.cancelMine({ ...branch, orderId: id('missing-order') })
+                )
               )
-            )
-          );
-        } else {
-          expect(refused).toEqual({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
-        }
-        if (before) expect(await snapshot(db, actors.north)).toEqual(before);
-      }, name === 'catalog'));
+            );
+          } else {
+            expect(refused).toEqual({
+              code: 'FORBIDDEN',
+              message: 'Branch is outside your scope.',
+            });
+          }
+          if (before) expect(await snapshot(db, actors.north)).toEqual(before);
+        }, name === 'catalog'));
+    }
 
     if (entry.gate !== 'member') {
       it(`${name}: refuses an assigned member without the named capability`, () =>
