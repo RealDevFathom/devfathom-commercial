@@ -1,5 +1,4 @@
 import type { CashCloseFinding } from './cash-close-check';
-import { formatCloseMoney } from './cash-close-check';
 
 export type ShiftHandoverFacts = {
   pendingRx: number;
@@ -17,7 +16,15 @@ export function buildShiftHandover(
   currency: string,
   findings: CashCloseFinding[]
 ) {
-  const money = (value: number) => formatCloseMoney(value, currency);
+  const money = (minor: number) => {
+    if (!Number.isSafeInteger(minor)) {
+      throw new RangeError('Shift handover amounts must be safe integers in minor units.');
+    }
+    const magnitude = BigInt(Math.abs(minor));
+    const whole = magnitude / BigInt(100);
+    const fraction = (magnitude % BigInt(100)).toString().padStart(2, '0');
+    return `${minor < 0 ? '-' : ''}${currency} ${whole}.${fraction}`;
+  };
   return [
     `Shift handover — drawer closed on business date ${businessDate}`,
     'Draft for internal review. Outstanding work is current at preparation time.',
