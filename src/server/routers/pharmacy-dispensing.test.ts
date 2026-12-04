@@ -32,6 +32,16 @@ function caller() {
     db: {
       user: { findUnique: vi.fn(async () => null) },
       $queryRaw: vi.fn(async () => [{ id: 'review-1' }]),
+      pharmacySale: {
+        findMany: vi.fn(async () => [
+          {
+            id: 'bill-1',
+            receiptNumber: 417,
+            visibilityAnchor: { code: 'North' },
+            lines: [{ id: 'sale-line' }],
+          },
+        ]),
+      },
       pharmacySubstitutionRecord: { create: mocks.create },
       pharmacyPharmacistReviewItem: { findMany: mocks.findMany },
     },
@@ -58,6 +68,9 @@ describe('AI-05 pharmacist gate', () => {
       caller().recordSubstitution({
         prescriptionLineId: 'rx-line',
         saleLineId: 'sale-line',
+        saleId: 'bill-1',
+        evidenceReviewItemId: 'review-1',
+        acknowledged: true,
         prescribedPresentationId: 'prescribed',
         suppliedPresentationId: 'supplied',
         equivalenceBasis: 'Exact ingredient, strength, form and route',
@@ -114,6 +127,9 @@ describe('DEV-35 substitution workspace access', () => {
       caller().recordSubstitution({
         prescriptionLineId: 'rx-line',
         saleLineId: 'sale-line',
+        saleId: 'bill-1',
+        evidenceReviewItemId: 'review-1',
+        acknowledged: true,
         prescribedPresentationId: 'prescribed',
         suppliedPresentationId: 'supplied',
         equivalenceBasis: 'Exact ingredient, strength, form and route',

@@ -74,7 +74,10 @@ const SALE_LINES: Record<string, string> = {
   line_north: 'branch_north',
   line_south: 'branch_south',
 };
-const REVIEW_ITEMS: Record<string, string> = { review_south: 'line_south' };
+const REVIEW_ITEMS: Record<string, string> = {
+  review_south: 'line_south',
+  review_north: 'line_north',
+};
 const INCIDENTS: Record<string, string> = { incident_north: 'branch_north' };
 
 type Row = Record<string, unknown> & { id: string; createdAt: Date };
@@ -155,7 +158,13 @@ function makeDb() {
     },
     pharmacySaleLine: {
       findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
-        SALE_LINES[where.id] ? { branchId: SALE_LINES[where.id] } : null
+        SALE_LINES[where.id]
+          ? {
+              branchId: SALE_LINES[where.id],
+              saleId: `bill_${where.id}`,
+              prescriptionLineId: `rx_${where.id}`,
+            }
+          : null
       ),
     },
     pharmacyPharmacistReviewItem: {
@@ -225,6 +234,7 @@ function caller(userId: string) {
 }
 
 const substitution = {
+  acknowledged: true as const,
   prescribedPresentationId: 'prescribed',
   suppliedPresentationId: 'supplied',
   equivalenceBasis: 'Same ingredient, strength, form and route',
@@ -237,6 +247,8 @@ async function recordActions() {
   await pharmacist.pharmacyDispensing.recordSubstitution({
     prescriptionLineId: 'rx_line_north',
     saleLineId: 'line_north',
+    evidenceReviewItemId: 'review_north',
+    saleId: 'bill_line_north',
     ...substitution,
   });
   await pharmacist.pharmacyDispensing.enqueueReview({
@@ -334,6 +346,8 @@ describe('DEV-955 a prescription check is decided only at the decider’s branch
       north.recordSubstitution({
         prescriptionLineId: 'rx_line_south',
         saleLineId: 'line_south',
+        evidenceReviewItemId: 'review_south',
+        saleId: 'bill_line_south',
         ...substitution,
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
@@ -346,6 +360,8 @@ describe('DEV-955 a prescription check is decided only at the decider’s branch
     await caller('northPharmacist').pharmacyDispensing.recordSubstitution({
       prescriptionLineId: 'rx_line_north',
       saleLineId: 'line_north',
+      evidenceReviewItemId: 'review_north',
+      saleId: 'bill_line_north',
       ...substitution,
     });
     await caller('pharmacist').pharmacyDispensing.decideReview({

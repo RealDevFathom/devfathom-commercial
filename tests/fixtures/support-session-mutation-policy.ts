@@ -104,6 +104,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{
       'apiTokens.revoke',
       'organizationAdmin.createScimToken',
       'organizationAdmin.revokeScimToken',
+      'organizationAdmin.scheduleScimRetirement',
     ],
   },
   {

@@ -100,36 +100,40 @@ const lines = {
   controlledRace: '',
 };
 
+function context(db: ScopedDb, userId: string) {
+  return {
+    db,
+    entitlements: {
+      organizationId: ids.org,
+      enabledModules: ['pharmacy-counter'],
+      modules: [],
+      limits: {},
+      seatLimit: 10,
+      activeSeats: 1,
+    },
+    session: {
+      expires: 'later',
+      user: {
+        id: userId,
+        role: 'EMPLOYEE',
+        department: 'LEADERSHIP',
+        status: 'ACTIVE',
+        organizationId: ids.org,
+      },
+    },
+    organization: { id: ids.org, vertical: 'PHARMACY' },
+    support: null,
+    requestMeta: { ip: null, userAgent: null },
+    audit: { detail: {} },
+  };
+}
+
 function act<T>(userId: string, run: (api: SalesCaller, db: ScopedDb) => Promise<T>) {
   return withTenantDb(
     ids.org,
     (db) =>
       run(
-        pharmacySalesRouter.createCaller({
-          db,
-          entitlements: {
-            organizationId: ids.org,
-            enabledModules: ['pharmacy-counter'],
-            modules: [],
-            limits: {},
-            seatLimit: 10,
-            activeSeats: 1,
-          },
-          session: {
-            expires: 'later',
-            user: {
-              id: userId,
-              role: 'EMPLOYEE',
-              department: 'LEADERSHIP',
-              status: 'ACTIVE',
-              organizationId: ids.org,
-            },
-          },
-          organization: { id: ids.org, vertical: 'PHARMACY' },
-          support: null,
-          requestMeta: { ip: null, userAgent: null },
-          audit: { detail: {} },
-        } as never) as unknown as SalesCaller,
+        pharmacySalesRouter.createCaller(context(db, userId) as never) as unknown as SalesCaller,
         db
       ),
     { timeout: 60_000, userId }
@@ -576,7 +580,7 @@ describeIfDatabase('prescription references on counter sale lines (#518)', () =>
     expect(scope).toEqual({ organization_id: ids.org, is_platform_admin: 'false' });
   });
 
-  it('records the saved address and its audited read for the selected patient after independent approval', async () => {
+  it('records the saved address and its audited read after independent approval and binds substitution evidence to that controlled line', async () => {
     const witness = await controlledWitness();
     const saleId = await newSale(ids.pharmacist);
     const result = await act(ids.pharmacist, async (api) =>
@@ -620,6 +624,69 @@ describeIfDatabase('prescription references on counter sale lines (#518)', () =>
       });
       expect(JSON.stringify(reads)).not.toContain(savedAddress);
     });
+
+    // This authorized controlled sale stores its Rx reference on the review and fill.
+    const otherSaleId = await newSale(ids.pharmacist);
+    const other = await act(ids.pharmacist, (api) =>
+      api.addLine(line(otherSaleId, rx, withReference(lines.bilal, patients.bilal)))
+    );
+    const { pharmacyDispensingRouter } = await import('./pharmacy-dispensing');
+    await withTenantDb(
+      ids.org,
+      async (db) => {
+        const target = await db.pharmacySaleLine.findUniqueOrThrow({
+          where: { id: result.line.id },
+        });
+        expect(target.prescriptionLineId).toBeNull();
+        const review = await db.pharmacyPharmacistReviewItem.findFirstOrThrow({
+          where: { saleLineId: target.id },
+        });
+        const otherReview = await db.pharmacyPharmacistReviewItem.findFirstOrThrow({
+          where: { saleLineId: other.line.id },
+        });
+        const alternate = await db.presentation.create({
+          data: { medicineId: controlled.medicineId, presentation: 'Synthetic alternate brand' },
+        });
+        const caller = pharmacyDispensingRouter.createCaller(context(db, ids.pharmacist) as never);
+        const evidence = {
+          evidenceReviewItemId: review.id,
+          saleId,
+          saleLineId: target.id,
+          prescriptionLineId: lines.controlled,
+          prescribedPresentationId: controlled.presentationId,
+          suppliedPresentationId: alternate.id,
+          acknowledged: true as const,
+          equivalenceBasis: 'Synthetic equivalence',
+          jurisdictionRuleRef: 'Synthetic formulary',
+          patientCommunication: 'Synthetic acknowledgement',
+        };
+        await expect(
+          caller.recordSubstitution({ ...evidence, evidenceReviewItemId: otherReview.id })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        await expect(
+          caller.recordSubstitution({ ...evidence, saleId: otherSaleId, saleLineId: other.line.id })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        expect(
+          await db.pharmacySubstitutionRecord.count({
+            where: { saleLineId: { in: [target.id, other.line.id] } },
+          })
+        ).toBe(0);
+        await expect(caller.recordSubstitution(evidence)).resolves.toMatchObject({
+          saleLineId: target.id,
+          suppliedPresentationId: alternate.id,
+          prescriptionLineId: lines.controlled,
+        });
+        const query = readFileSync('docs/pharmacy/substitution-evidence-review.sql', 'utf8');
+        const candidates = await db.$queryRawUnsafe<{ saleLineId: string }[]>(
+          query,
+          ids.branch,
+          '2000-01-01',
+          '2100-01-01'
+        );
+        expect(candidates.map((row) => row.saleLineId)).not.toContain(target.id);
+      },
+      { userId: ids.pharmacist }
+    );
   });
 
   it('refuses an unknown reference', async () => {
