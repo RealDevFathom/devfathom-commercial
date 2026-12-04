@@ -1,9 +1,11 @@
 'use client';
 
+import { useOwnApprovalInput } from '@/components/pharmacy/own-approval-copy';
+import { acceptsApprovalInput, ownerApprovalErrorMessage } from '@/lib/approval-secret-input';
 import { useRouter } from 'next/navigation';
 import { useId, useState, type FormEvent } from 'react';
 
-import { PinAwareMessage } from '@/components/pharmacy/pin-aware-message';
+import { ApprovalCredentialMessage } from '@/components/pharmacy/pin-aware-message';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -198,6 +200,9 @@ function BranchSwitch({
 }) {
   const id = useId();
   const router = useRouter();
+  const approval = useOwnApprovalInput();
+  const codeRequired = approval.secret === 'authenticator code';
+  const pinValid = (value: string) => acceptsApprovalInput(value, approval.pattern);
   const [pin, setPin] = useState('');
   const [accepted, setAccepted] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -214,15 +219,19 @@ function BranchSwitch({
       });
       router.refresh();
     },
-    onError: (error) => setNotice({ tone: 'alert', text: error.message }),
+    onError: (error) =>
+      setNotice({ tone: 'alert', text: ownerApprovalErrorMessage(error.message, codeRequired) }),
   });
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (save.isPending) return;
     setNotice(null);
-    if (!pin) {
-      setNotice({ tone: 'alert', text: 'Enter your own PIN to confirm.' });
+    if (!pinValid(pin)) {
+      setNotice({
+        tone: 'alert',
+        text: codeRequired ? approval.description : 'Enter your own PIN to confirm.',
+      });
       return;
     }
     if (!on && !accepted) {
@@ -259,8 +268,9 @@ function BranchSwitch({
         {on ? (
           <p className="max-w-prose text-sm text-text-body">
             The pharmacist who rang up a prescription line here may sign its check alone, with their
-            own PIN, by declaring they are the only pharmacist on duty now. Each such sign-off is
-            listed below. Controlled medicines still need an independent pharmacist.{changed}
+            own {codeRequired ? approval.secret : 'PIN'}, by declaring they are the only pharmacist
+            on duty now. Each such sign-off is listed below. Controlled medicines still need an
+            independent pharmacist.{changed}
           </p>
         ) : (
           <p className="max-w-prose text-sm text-text-body">
@@ -305,16 +315,19 @@ function BranchSwitch({
               </div>
             )}
             <div className="max-w-xs space-y-1.5">
-              <Label htmlFor={`${id}-pin`}>Your PIN</Label>
+              <Label htmlFor={`${id}-pin`}>{codeRequired ? approval.label : 'Your PIN'}</Label>
               <Input
                 id={`${id}-pin`}
                 className="min-h-11"
                 type="password"
                 inputMode="numeric"
                 autoComplete="off"
+                maxLength={approval.maxLength}
+                pattern={approval.pattern}
+                title={approval.description}
                 value={pin}
                 onChange={(event) => setPin(event.target.value)}
-                aria-invalid={notice?.tone === 'alert' && !pin ? true : undefined}
+                aria-invalid={notice?.tone === 'alert' && !pinValid(pin) ? true : undefined}
               />
             </div>
             <Button
@@ -340,7 +353,7 @@ function BranchSwitch({
               notice.tone === 'alert' ? 'text-sm text-destructive' : 'text-sm text-text-body'
             }
           >
-            <PinAwareMessage message={notice.text} />
+            <ApprovalCredentialMessage message={notice.text} />
           </p>
         ) : null}
       </div>

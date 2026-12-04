@@ -166,12 +166,9 @@ export default async function KhataPage({
       </div>
     );
 
-  const { branches, branchId, accounts, truncated } = data;
+  const { branches, branchId, accounts, truncated, totals } = data;
   const branchName = branches.find((branch) => branch.id === branchId)!.name;
   const notice = notices[text('notice')];
-  const owing = accounts.filter((account) => account.balanceMinor > 0);
-  const totalMinor = owing.reduce((sum, account) => sum + account.balanceMinor, 0);
-  const overdueCount = owing.filter((account) => account.oldestOverdueAt).length;
 
   return (
     <div className="min-w-0 space-y-6">
@@ -205,9 +202,9 @@ export default async function KhataPage({
           </Button>
         </form>
         <div className="mt-5 grid gap-4 sm:grid-cols-3">
-          <Stat label="Total owed" value={money(totalMinor)} />
-          <Stat label="Accounts owing" value={owing.length} />
-          <Stat label="Overdue accounts" value={overdueCount} />
+          <Stat label="Total owed" value={money(totals.owedMinor)} />
+          <Stat label="Accounts owing" value={totals.owingCount} />
+          <Stat label="Overdue accounts" value={totals.overdueCount} />
         </div>
       </SectionCard>
 
@@ -323,7 +320,8 @@ export default async function KhataPage({
         )}
         {truncated && (
           <p role="status" className="mt-3 text-sm">
-            Showing the first 500 accounts by name. Older accounts remain in the ledger.
+            Showing the first 500 accounts by name. The totals above count every account on this
+            branch.
           </p>
         )}
         <p className="mt-3 text-sm text-text-muted">
