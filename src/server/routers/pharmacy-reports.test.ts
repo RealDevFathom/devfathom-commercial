@@ -132,6 +132,7 @@ vi.mock('@/server/audit', () => ({
 
 import { hasModule } from '@/lib/entitlements';
 import type { TRPCContext } from '../trpc';
+import * as ownerTrading from '@/lib/pharmacy/owner-trading';
 import { pharmacyReportsRouter } from './pharmacy-reports';
 
 function context(role = 'ADMIN', audit: TRPCContext['audit'] = { detail: {} }) {
@@ -1927,6 +1928,45 @@ describe('owner dashboard effective access', () => {
       [200, 'AED'],
     ]);
   });
+  it.each(['owner', 'administrator', 'employee'] as const)(
+    'requests whole-business stock only for an unfiltered owner or administrator (%s)',
+    async (role) => {
+      if (role === 'owner') {
+        mocks.userFindFirst.mockResolvedValue({
+          role: 'ADMIN',
+          status: 'ACTIVE',
+          organizationRole: { key: 'owner', isSystem: true, permissions: [] },
+          permissionOverrides: [],
+        });
+      }
+      mocks.can.mockImplementation(
+        async (_subject, action) =>
+          ['reports:operational', 'reports:financial'].includes(action) ||
+          (role === 'administrator' && action === 'admin:access')
+      );
+      const ctx = context(role === 'owner' ? 'ADMIN' : 'EMPLOYEE');
+      const api = pharmacyReportsRouter.createCaller({
+        ...ctx,
+        organization: { ...ctx.organization!, timezone: 'Asia/Karachi' },
+      });
+      const read = vi.spyOn(ownerTrading, 'readOwnerTrading').mockResolvedValue([]);
+      try {
+        await api.ownerTrading({ section: 'stock' });
+        await api.ownerTrading({ section: 'stock', branchId: 'assigned' });
+        const [all, selected] = read.mock.calls;
+        expect(all[2].map((b) => b.id)).toEqual(
+          role === 'employee' ? ['assigned'] : ['assigned', 'other']
+        );
+        expect(all[5]).toEqual(
+          role === 'employee' ? undefined : { timeZone: 'Asia/Karachi', at: expect.any(Date) }
+        );
+        expect(selected[2].map((b) => b.id)).toEqual(['assigned']);
+        expect(selected[5]).toBeUndefined();
+      } finally {
+        read.mockRestore();
+      }
+    }
+  );
   it('admits an effective admin:access holder to all active tenant branches without conferring ownership or finance', async () => {
     mocks.can.mockImplementation(
       async (_subject, action) => action === 'reports:operational' || action === 'admin:access'

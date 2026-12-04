@@ -210,19 +210,27 @@ export async function grossMargin(
 export function grossMarginQuery(
   scope: JournalReportScope,
   /** `where` narrows the journal legs (aliases `line`, `lot`); it must start with AND. */
-  input: { from: Date; to: Date; by: MarginDimension | 'postingLine'; where?: Prisma.Sql }
+  input: {
+    from: Date;
+    to: Date;
+    by: MarginDimension | 'postingLine';
+    where?: Prisma.Sql;
+    dayGrouping?: { key: Prisma.Sql; join: Prisma.Sql };
+  }
 ) {
-  const key = {
-    // Internal chart grain retains the posting and source line for drilldowns.
-    postingLine: Prisma.sql`jsonb_build_array(entry.id, line."branchId",line."productId",line."sourceLineId")`,
-    line: Prisma.sql`line."sourceLineId"`,
-    batch: Prisma.sql`lot."manufacturingBatchId"`,
-    product: Prisma.sql`line."productId"`,
-    branch: Prisma.sql`line."branchId"`,
-    // #718: medicine vs non-drug retail margin, derived from the existing FRONT_SHOP family.
-    // A leg with no catalogue product stays unclassified (NULL) rather than guessed.
-    productClass: Prisma.sql`CASE WHEN product."id" IS NULL THEN NULL WHEN product."productFamily" = 'FRONT_SHOP' THEN 'NON_DRUG_RETAIL' ELSE 'MEDICINE' END`,
-  }[input.by];
+  const key =
+    input.dayGrouping?.key ??
+    {
+      // Internal chart grain retains the posting and source line for drilldowns.
+      postingLine: Prisma.sql`jsonb_build_array(entry.id, line."branchId",line."productId",line."sourceLineId")`,
+      line: Prisma.sql`line."sourceLineId"`,
+      batch: Prisma.sql`lot."manufacturingBatchId"`,
+      product: Prisma.sql`line."productId"`,
+      branch: Prisma.sql`line."branchId"`,
+      // #718: medicine vs non-drug retail margin, derived from the existing FRONT_SHOP family.
+      // A leg with no catalogue product stays unclassified (NULL) rather than guessed.
+      productClass: Prisma.sql`CASE WHEN product."id" IS NULL THEN NULL WHEN product."productFamily" = 'FRONT_SHOP' THEN 'NON_DRUG_RETAIL' ELSE 'MEDICINE' END`,
+    }[input.by];
   const productJoin =
     input.by === 'productClass'
       ? Prisma.sql`LEFT JOIN "pharmacy_medicines" product
@@ -240,6 +248,7 @@ export function grossMarginQuery(
         LEFT JOIN "pharmacy_inventory_lots" lot
           ON lot."organizationId" = line."organizationId" AND lot."id" = line."lotId"
         ${productJoin}
+        ${input.dayGrouping?.join ?? Prisma.empty}
        WHERE line."organizationId" = ${scope.organizationId}
          AND line."accountCode" IN ('SALES_REVENUE', 'SALES_DISCOUNT', 'COST_OF_GOODS_SOLD')
          AND entry."occurredAt" >= ${input.from}
