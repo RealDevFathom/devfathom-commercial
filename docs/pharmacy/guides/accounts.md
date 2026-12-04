@@ -88,21 +88,21 @@ Do not use someone else's sign-in.
 
 ## What the messages mean
 
-| What you see | What to do |
-| --- | --- |
-| **Choose a branch** | Nothing has been read yet. Pick your branch, then select **Show aging** or **Show cheques**. |
-| **Request needs attention** | On the bills page, choose one branch and a day no later than today. Select **Show aging** again. |
-| **Invoice … recorded and posted to accounts payable.** | The bill was saved as money owed. Check **Open invoices** before doing anything else. Do not enter it again. |
-| **Enter an amount above 0 and at most 9,999,999.99, with up to two decimals.** | Check the bill. Enter a positive amount within that limit, using no more than two digits after the decimal point. Try again. |
-| **Nothing outstanding** | No bills matched that branch, day and payee. Clear the payee filter or check the date and branch before relying on this. |
-| **Too many invoices to total** | The page will not show a partial total. Use one payee or an earlier day, then select **Show aging**. |
-| **No posted balances**, or **No cash movements were found for these dates** | Check the branch and dates. A blank report does not prove there was no activity. Some work may not be in the books yet. |
-| **Posted equation gap** or **Classification incomplete** | Do not rely on the balance sheet total yet. Show the owner the report, its date, and the branch you were checking. |
-| **No recorded cheques in this read** or **Unknown recorded due date** | The recent list found no cheques, or the cheque has no usable date. Check the original records. Do not guess. |
-| **No journal entry was found in this exact branch and window.** | Check the entry ID, branch, dates, and times. Try again with the end time after the entry. |
-| **The journal lookup is unavailable. Retry; no stale details are shown.** | Try **Look up exact entry** again once. If it still fails, tell the owner. |
+| What you see                                                                                                          | What to do                                                                                                                                                   |
+| --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Choose a branch**                                                                                                   | Nothing has been read yet. Pick your branch, then select **Show aging** or **Show cheques**.                                                                 |
+| **Request needs attention**                                                                                           | On the bills page, choose one branch and a day no later than today. Select **Show aging** again.                                                             |
+| **Invoice … recorded and posted to accounts payable.**                                                                | The bill was saved as money owed. Check **Open invoices** before doing anything else. Do not enter it again.                                                 |
+| **Enter an amount above 0 and at most 9,999,999.99, with up to two decimals.**                                        | Check the bill. Enter a positive amount within that limit, using no more than two digits after the decimal point. Try again.                                 |
+| **Nothing outstanding**                                                                                               | No bills matched that branch, day and payee. Clear the payee filter or check the date and branch before relying on this.                                     |
+| **Too many invoices to total**                                                                                        | The page will not show a partial total. Use one payee or an earlier day, then select **Show aging**.                                                         |
+| **No posted balances**, or **No cash movements were found for these dates**                                           | Check the branch and dates. A blank report does not prove there was no activity. Some work may not be in the books yet.                                      |
+| **Posted equation gap** or **Classification incomplete**                                                              | Do not rely on the balance sheet total yet. Show the owner the report, its date, and the branch you were checking.                                           |
+| **No recorded cheques in this read** or **Unknown recorded due date**                                                 | The recent list found no cheques, or the cheque has no usable date. Check the original records. Do not guess.                                                |
+| **No journal entry was found in this exact branch and window.**                                                       | Check the entry ID, branch, dates, and times. Try again with the end time after the entry.                                                                   |
+| **The journal lookup is unavailable. Retry; no stale details are shown.**                                             | Try **Look up exact entry** again once. If it still fails, tell the owner.                                                                                   |
 | **Report unavailable**, **Balance sheet unavailable**, **Aging unavailable**, or **Financial report access required** | Read the line below the message. Correct the dates if it asks you to. If it says you cannot open the report, ask the owner to check your sign-in and branch. |
-| **Projection unavailable**, **Aging could not be loaded**, or **Cheques could not load** | Check the details below the message. If the page could not load, try again once. If it still fails, tell the owner. Do not treat missing figures as zero. |
+| **Projection unavailable**, **Aging could not be loaded**, or **Cheques could not load**                              | Check the details below the message. If the page could not load, try again once. If it still fails, tell the owner. Do not treat missing figures as zero.    |
 
 ## What to do when something goes wrong
 
