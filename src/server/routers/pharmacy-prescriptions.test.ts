@@ -68,6 +68,8 @@ function context(
         findMany: mocks.patients,
       },
       pharmacyPrescriber: { findFirst: mocks.prescriber },
+      // The counter panel reads dispensing consent through the shared reader.
+      patientConsent: { findMany: vi.fn().mockResolvedValue([]) },
       prescription: { findFirst: mocks.find, create: mocks.create },
       prescriptionLine: { findFirst: mocks.prescriptionLine },
       medicine: { findMany: mocks.medicines },
@@ -524,7 +526,6 @@ describe('prescription capture and private delivery', () => {
       phone: null,
       address: savedAddress,
       dateOfBirth: null,
-      consents: [],
       prescriptions: [],
     });
 
@@ -533,7 +534,11 @@ describe('prescription capture and private delivery', () => {
       patients: [],
     });
     const panel = await counterCaller.counterPatientPanel({ patientId: 'patient-a' });
-    expect(panel).toMatchObject({ patientId: 'patient-a', prescriptions: [] });
+    expect(panel).toMatchObject({
+      patientId: 'patient-a',
+      dispensingConsent: false,
+      prescriptions: [],
+    });
     expect(panel).not.toHaveProperty('address');
     expect(JSON.stringify(panel)).not.toContain(savedAddress);
     expect(mocks.patient.mock.calls[0]![0].select).not.toHaveProperty('address');

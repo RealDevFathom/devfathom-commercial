@@ -1364,6 +1364,11 @@ describe('DEV-716 khataSignup', () => {
     let consented = false;
     db.patientConsent = {
       findFirst: vi.fn(async () => (consented ? { granted: true, revokedAt: null } : null)),
+      findMany: vi.fn(async () =>
+        consented
+          ? [{ granted: true, revokedAt: null, recordedAt: new Date('2026-01-01T00:00:00.000Z') }]
+          : []
+      ),
       create: vi.fn(async () => {
         consented = true;
         return { id: 'consent-a' };

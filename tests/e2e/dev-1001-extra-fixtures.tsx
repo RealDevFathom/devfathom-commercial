@@ -163,6 +163,7 @@ export const extraScreens: Record<string, ReactNode> = {
       <PageHeader eyebrow="PHARMACY INVENTORY" heading="Receive stock transfer" />
       <SectionCard title="Receive TR-00000001" titleLevel={2}>
         <TransferReceiveForm
+          approvalKind="CODE"
           transfer={transfer}
           branchId="fixture-branch-main"
           witnesses={[
@@ -233,6 +234,7 @@ export const extraScreens: Record<string, ReactNode> = {
         boardHref="#board"
         printHref="#print"
         returnsHref="#returns"
+        canQuarantine
         action={async () => {}}
       />
     </>

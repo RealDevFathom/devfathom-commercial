@@ -7,7 +7,12 @@ import {
   isLockedOut,
   registerFailedAttempt,
 } from '@/lib/restaurant/operator-credentials';
-import { verifyApprovalSecret } from '@/lib/approval-authenticator';
+import {
+  verifyApprovalSecret,
+  verifyApprovalSecretWithSetupStatus,
+  type ApprovalSecretInput,
+} from '@/lib/approval-authenticator';
+import { NO_PIN_SET_MESSAGE } from '@/lib/pharmacy/own-pin-policy';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 
 /**
@@ -89,8 +94,9 @@ export async function verifyRefundPin(
     requestedById?: string;
     administratorApproval?: true;
   },
-  now = new Date()
-): Promise<{ verified: true } | { blocked: string }> {
+  now = new Date(),
+  options?: { reportCredentialState: true }
+): Promise<{ verified: true } | { blocked: string; setupRequired?: true; retryAt?: Date }> {
   const { organizationId, actorId, pin } = input;
   if (!/^\d{4,8}$/.test(pin)) return { blocked: REFUND_PIN_BLOCKED };
   const requester = input.requestedById ?? actorId;
@@ -140,8 +146,20 @@ export async function verifyRefundPin(
         AND u.status='ACTIVE' AND u.role='ADMIN' FOR UPDATE OF a`
       : [];
   const attempts = credential ?? authenticator;
-  if (!attempts || isLockedOut(attempts, now)) return { blocked: REFUND_PIN_BLOCKED };
-  const credentialInput = {
+  if (!attempts) {
+    // Both methods require the live PIN record that carries approval lockout.
+    // Only the signed-in, detailed flow should disclose which prerequisite is missing.
+    return { blocked: options?.reportCredentialState ? NO_PIN_SET_MESSAGE : REFUND_PIN_BLOCKED };
+  }
+  if (isLockedOut(attempts, now)) {
+    return {
+      blocked: REFUND_PIN_BLOCKED,
+      ...(options?.reportCredentialState && attempts.lockedUntil
+        ? { retryAt: attempts.lockedUntil }
+        : {}),
+    };
+  }
+  const credentialInput: Omit<ApprovalSecretInput, 'approverRight' | 'purpose'> = {
     organizationId,
     approverUserId: actorId,
     credentialHash: credential?.credentialHash ?? null,
@@ -156,11 +174,14 @@ export async function verifyRefundPin(
         approverRight: 'OWNER',
         purpose: 'APPROVAL',
       })
-    : await verifyApprovalSecret(db, {
+    : await (
+        options?.reportCredentialState ? verifyApprovalSecretWithSetupStatus : verifyApprovalSecret
+      )(db, {
         ...credentialInput,
         approverRight: 'pharmacy:manage',
         purpose: input.requestedById && input.requestedById !== actorId ? 'APPROVAL' : 'OWN_ACTION',
       });
+  if (verified === 'SETUP_REQUIRED') return { blocked: REFUND_PIN_BLOCKED, setupRequired: true };
   if (verified && budget?.windowStartedAt)
     await refundRateLimit(budgetKey, LOCKOUT_DURATION_MS, budget.windowStartedAt);
   // A delegated attempt cannot add to or clear the named administrator's personal strikes.
@@ -175,7 +196,11 @@ export async function verifyRefundPin(
       data,
       select: { id: true },
     });
-  if (!verified) return { blocked: REFUND_PIN_BLOCKED };
+  if (!verified)
+    return {
+      blocked: REFUND_PIN_BLOCKED,
+      ...(options?.reportCredentialState && data.lockedUntil ? { retryAt: data.lockedUntil } : {}),
+    };
   return { verified: true };
 }
 

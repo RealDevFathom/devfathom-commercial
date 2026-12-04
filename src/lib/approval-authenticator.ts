@@ -116,6 +116,15 @@ export async function verifyApprovalSecret(
   db: ScopedDb,
   input: ApprovalSecretInput
 ): Promise<ApprovalSecretMethod | null> {
+  const result = await verifyApprovalSecretWithSetupStatus(db, input);
+  return result === 'SETUP_REQUIRED' ? null : result;
+}
+
+/** Same verification, with enrollment status for the signed-in approver's own reopen. */
+export async function verifyApprovalSecretWithSetupStatus(
+  db: ScopedDb,
+  input: ApprovalSecretInput
+): Promise<ApprovalSecretMethod | 'SETUP_REQUIRED' | null> {
   const now = input.now ?? new Date();
   const approverUserId = input.approverUserId ?? null;
   // DEV-961: an approval whose right is not in the shared registry is refused, so no route
@@ -161,7 +170,7 @@ export async function verifyApprovalSecret(
     },
     select: { id: true, encryptedSecret: true },
   });
-  if (!authenticator) return null;
+  if (!authenticator) return 'SETUP_REQUIRED';
   return (await consumeApprovalCode(db, input, authenticator, approverUserId, now))
     ? 'AUTHENTICATOR'
     : null;

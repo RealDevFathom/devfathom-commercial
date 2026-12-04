@@ -19,6 +19,7 @@ import {
   readMoneyMinor,
   readPackFactor,
   isStrengthPackLabel,
+  isMeasuredPackLabel,
   readQuantity,
   readText,
   type SourceTable,
@@ -429,7 +430,9 @@ function deriveExceptions(
       }
 
       const packRaw = rawOf(columnMap, cells, 'pack');
-      if (packRaw && row.packFactor === null) {
+      // A strength or volume label is only a problem where packs are converted to units;
+      // the quantity check below raises that case.
+      if (packRaw && row.packFactor === null && !isMeasuredPackLabel(packRaw)) {
         raise(index, 'UNIT_AMBIGUOUS', `Pack "${packRaw}" for ${where} names no countable unit.`);
       }
       const quantityRaw = rawOf(columnMap, cells, 'quantity');
