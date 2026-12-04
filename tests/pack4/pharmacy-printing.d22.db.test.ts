@@ -19,7 +19,6 @@ vi.mock('@/server/audit', async (original) => ({
 }));
 const databaseUrl = process.env.TEST_DATABASE_URL;
 if (databaseUrl) process.env.DATABASE_URL = databaseUrl;
-
 const outside = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
 const forbidden = { code: 'FORBIDDEN', message: 'You do not have permission for this action.' };
 const supportRefusal = { code: 'FORBIDDEN', message: SUPPORT_SESSION_REFUSED_MESSAGE };
@@ -40,7 +39,6 @@ type Fixture = {
   noGrant: Actor;
 };
 type Call = (caller: Caller, target: Target) => Promise<unknown>;
-
 const enroll = ({ branchId }: Target): Inputs['enrollBridge'] => ({
   branchId,
   name: 'D22 Replay Bridge',
@@ -63,7 +61,7 @@ const revoke = ({ branchId, bridgeId }: Target): Inputs['revokeBridge'] => ({
   branchId,
   bridgeId,
 });
-const calls = {
+const calls: Record<keyof Inputs, Call> = {
   printerStatus: (c, { branchId }) => c.printerStatus({ branchId }),
   bridges: (c, { branchId }) => c.bridges({ branchId }),
   enrollBridge: (c, t) => c.enrollBridge(enroll(t)),
@@ -71,11 +69,10 @@ const calls = {
   enqueueReceipt: (c, t) => c.enqueueReceipt(enqueue(t)),
   jobStatus: (c, { branchId, jobId }) => c.jobStatus({ branchId, jobId }),
   retryJob: (c, t) => c.retryJob(retry(t)),
-} satisfies Record<keyof Inputs, Call>;
+};
 let scoped: typeof import('@/lib/tenancy/scoped-db');
 let makeCaller: (ctx: TRPCContext) => Caller;
 let seedDepartments: (typeof import('@/lib/test-support/departments'))['seedDepartments'];
-
 async function inRequest<T>(
   tx: ScopedDb,
   actor: Actor,
@@ -125,6 +122,12 @@ async function inRequest<T>(
           role: 'EMPLOYEE',
           status: 'ACTIVE',
           organizationId: actor.org,
+          organizationSlug: actor.org,
+          organizationStatus: 'ACTIVE',
+          name: 'D22 Synthetic Operator',
+          email: `${actor.id}@example.test`,
+          department: 'LEADERSHIP',
+          title: 'D22 Synthetic Role',
         },
       },
       organization: { id: actor.org, vertical: 'PHARMACY' } as TRPCContext['organization'],
@@ -311,7 +314,6 @@ async function seed(tx: ScopedDb): Promise<Fixture> {
   });
   return { tx, own, missing, allowed, otherBranch, otherBusiness, noGrant };
 }
-
 async function fixture(run: (f: Fixture) => Promise<void>) {
   // Roll back even successful tests. Job, bridge and dispatch deletion is deliberately
   // forbidden. Neither trigger state nor RLS is modified to clean up.
@@ -345,7 +347,6 @@ async function snapshot(f: Fixture) {
     [...dispatches, ...otherDispatches],
   ] as const;
 }
-
 async function refusal(call: Promise<unknown>) {
   try {
     await call;
@@ -356,7 +357,6 @@ async function refusal(call: Promise<unknown>) {
   }
   return null;
 }
-
 describe.skipIf(!databaseUrl)('D22 pharmacy printing caller on PostgreSQL 16', () => {
   beforeAll(async () => {
     scoped = await import('@/lib/tenancy/scoped-db');
