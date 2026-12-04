@@ -15,7 +15,10 @@ import {
   persistProfile,
   recordSource,
 } from '@/lib/pharmacy/migration/workbench';
-import { applyLegacyControlledClass } from '@/lib/pharmacy/migration/legacy-controlled';
+import {
+  applyLegacyControlledClass,
+  lockStagedMedicineCreation,
+} from '@/lib/pharmacy/migration/legacy-controlled';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { adminProcedure, router, type TRPCContext } from '../trpc';
@@ -150,9 +153,17 @@ export const pharmacyStagedReviewRouter = router({
           take: 1,
           select: { id: true, rowCount: true, exceptionCount: true },
         });
+        // Bind every row to the exact uploaded bytes, including repeated product names.
+        for (const row of result.rows) {
+          row.sourceKey = `sha256:${source.contentHash}:row:${row.rowNumber}`;
+          row.rawPayload.__source_sha256 = source.contentHash;
+          row.rawPayload.__source_row = String(row.rowNumber);
+        }
         if (previous) {
           // DEV-854 still applies on a replay: a medicine created since the first stage
-          // must not escape the NARCOTICS rule. The flag only ever tightens.
+          // must not escape the NARCOTICS rule. The flag only ever tightens. R32.4: under the
+          // staged-creation lock, so a creation step running now cannot miss this file.
+          await lockStagedMedicineCreation(tx, org);
           const replayLegacy = await applyLegacyControlledClass(tx, org, result.rows);
           return {
             sourceId: source.id,
@@ -163,14 +174,9 @@ export const pharmacyStagedReviewRouter = router({
             replayed: true,
             controlledFromClass: replayLegacy.controlledRows,
             controlledMedicineIds: replayLegacy.medicineIds,
+            reviewNames: replayLegacy.reviewNames,
             controlledSkippedCorrected: replayLegacy.skippedCorrectedRows,
           };
-        }
-        // Bind every row to the exact uploaded bytes, including repeated product names.
-        for (const row of result.rows) {
-          row.sourceKey = `sha256:${source.contentHash}:row:${row.rowNumber}`;
-          row.rawPayload.__source_sha256 = source.contentHash;
-          row.rawPayload.__source_row = String(row.rowNumber);
         }
         const persisted = await persistProfile(tx, {
           sourceId: source.id,
@@ -179,6 +185,9 @@ export const pharmacyStagedReviewRouter = router({
           result,
         });
         // DEV-854: a NARCOTICS-class row is imported as controlled, with no review hold.
+        // R32.4: taken after the rows are written and held to commit, the staged-creation lock
+        // makes a creation step running now and this file each see the other's work.
+        await lockStagedMedicineCreation(tx, org);
         const legacy = await applyLegacyControlledClass(tx, org, result.rows);
         return {
           sourceId: source.id,
@@ -186,6 +195,7 @@ export const pharmacyStagedReviewRouter = router({
           replayed: false,
           controlledFromClass: legacy.controlledRows,
           controlledMedicineIds: legacy.medicineIds,
+          reviewNames: legacy.reviewNames,
           controlledSkippedCorrected: legacy.skippedCorrectedRows,
         };
       }, STAGE_TRANSACTION);
@@ -203,8 +213,14 @@ export const pharmacyStagedReviewRouter = router({
           controlledSkippedCorrected: saved.controlledSkippedCorrected,
         },
       });
-      const { controlledMedicineIds, ...summary } = saved;
-      return { ...summary, controlledMedicinesFlagged: controlledMedicineIds.length };
+      const { controlledMedicineIds, reviewNames, ...summary } = saved;
+      return {
+        ...summary,
+        controlledMedicinesFlagged: controlledMedicineIds.length,
+        controlledReviewMessage: reviewNames.length
+          ? `${reviewNames.length} medicines flagged for review: ${reviewNames.join(', ')}`
+          : null,
+      };
     }),
     stagedBranches: adminProcedure.query(async ({ ctx }) => {
       const org = organizationId(ctx);
