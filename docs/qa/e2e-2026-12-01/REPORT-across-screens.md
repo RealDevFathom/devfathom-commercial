@@ -2,7 +2,7 @@
 
 This file belongs to [REPORT.md](REPORT.md). Each heading below is one finding from that report; the parts under it are the write-ups of the testers who saw it, with steps, screenshots, file references and the re-check.
 
-## F-076. Several money screens leave today out when they open, so they show nothing or zeros beside screens that show today's sales
+## F-075. Several money screens leave today out when they open, so they show nothing or zeros beside screens that show today's sales
 - Severity: CONFUSES
 - What this is: The default date on the Balance sheet, on Finance's gross-margin comparison and on Finance's stock value ends at last midnight, while the rest of the same pages include today. On a day with sales the owner sees "No posted balances" or 0.00 next to today's real figures. Partly a test-data effect here (all sales in this workspace are dated today); a shop with history would see yesterday's figures with today silently missing.
 
@@ -36,7 +36,7 @@ This file belongs to [REPORT.md](REPORT.md). Each heading below is one finding f
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed, with a correction. Fresh load of Finance: "Ledger gross margin" and "True profit" cover 1 Nov to 2 Dec (True profit PKR 581.75 = 1176.50 - 594.75, matches SELECT: revenue 1177.00, discount 0.50, COGS 594.75), while "Gross-margin comparison" has Until = 12/01/2026 and shows "No matching sales entries in either period. Ledger totals are zero for that period; this does not prove complete source data.", 12 cells of "0.00 (currency not confirmed)" (two of them "-0.00 (currency not confirmed)") and the "Revenue delta ... gross-margin change." sentence, all word for word. Corrections: (a) the all-zero table is partly a test-data effect (every sale in this workspace is dated today; a shop with history would see figures up to yesterday), the product fault is the default period ending a day earlier than the rest of the page plus the "-0.00"/"currency not confirmed" wording; (b) file ref for "ends tomorrow" is finance/page.tsx:320 (ledgerTo = today + 1), not :316; margin-comparison.tsx:159-160 is right.
 
-## F-106. Words and codes a shop owner would not understand, on most screens
+## F-105. Words and codes a shop owner would not understand, on most screens
 - Severity: CONFUSES
 - What this is: Headings, help text, buttons and refusals are written in system, ledger and test-bench language, and several screens print permission keys (for example pharmacy:discount), internal code names (SALES_CLEARING, MANUAL_MERCHANT, GOODS_RECEIVED_ACCRUAL), database record numbers and a file fingerprint. One finding; the parts below list the exact words screen by screen.
 
@@ -184,7 +184,7 @@ This file belongs to [REPORT.md](REPORT.md). Each heading below is one finding f
 - Reproduced twice: yes (sweep plus a second load of each)
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-## F-107. "You cannot open this" is said about thirty different ways; some refused screens show a normal form and say nothing; none offers a way back
+## F-106. "You cannot open this" is said about thirty different ways; some refused screens show a normal form and say nothing; none offers a way back
 - Severity: CONFUSES
 - What this is: A member of staff who opens a screen they may not use gets a different sentence on almost every screen, often in system words, with eleven different names for who to ask. Five Accounts screens show an ordinary form with an empty branch list and never say access is refused. Khata, Loyalty and Marketing offer a retry link that can never work. No refused screen has a button back to the counter or the dashboard.
 
@@ -264,7 +264,7 @@ This file belongs to [REPORT.md](REPORT.md). Each heading below is one finding f
 - Reproduced twice: yes (text captured from all 670 loads)
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-## F-112. Times are shown in UTC on two screens, five hours off the shop's clock
+## F-111. Times are shown in UTC on two screens, five hours off the shop's clock
 - Severity: CONFUSES
 - What this is: Supplier-credit follow-up and Purchasing > Returns & claims print times in UTC computer format while every other screen uses Karachi time.
 
@@ -288,7 +288,7 @@ This file belongs to [REPORT.md](REPORT.md). Each heading below is one finding f
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed. Purchasing > Returns & claims > Gulberg at 00:47 UTC: "As of 1 Dec 2026, 12:47 AM UTC. Age measures time since issue, not a contractual overdue deadline. Read-only priorities; reload for current records." Karachi time was 5:47 AM. follow-up-queue.tsx:24 is the line.
 
-## F-113. Money, dates and quantities are written differently from screen to screen
+## F-112. Money, dates and quantities are written differently from screen to screen
 - Severity: COSMETIC
 - What this is: At least six ways of writing money (PKR, Rs, bare numbers, with and without thousands separators, "(currency not confirmed)"), five ways of writing dates and times, and three ways of writing stock quantities in one table. Large amounts such as 3129564.78 are hard to read.
 
@@ -345,7 +345,7 @@ This file belongs to [REPORT.md](REPORT.md). Each heading below is one finding f
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed, with a correction. Seen: "700 units · 7 sealed + 0 loose", "39 boxes (780 units) · 39 sealed + 0 loose", "4 boxes (20 units) · 4 sealed + 0 loose", "30 units · 30 sealed + 0 loose". The example "3 boxes (240 caps) · 1 sealed + 160 loose" was not on the page text I searched (stock may have moved), so that one line is unverified.
 
-## F-114. The same screen has different names in the menu, the path line and the page title; some path lines show raw address words
+## F-113. The same screen has different names in the menu, the path line and the page title; some path lines show raw address words
 - Severity: COSMETIC
 - What this is: For example "Liquidity-kpi", "Provider-refunds", "Drap-recalls" and "Fbr-tier-1" appear in the path line at the top, and Cameras sits under the Reports menu while its path says Settings.
 
@@ -393,7 +393,7 @@ This file belongs to [REPORT.md](REPORT.md). Each heading below is one finding f
 - Reproduced twice: yes
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-## F-115. Many buttons and boxes are smaller than the 44 px the Studio contract asks for (section 6)
+## F-114. Many buttons and boxes are smaller than the 44 px the Studio contract asks for (section 6)
 - Severity: COSMETIC
 - What this is: Controls of 28 to 36 px on Finance, Inventory, Expiry, Transfers, Regulatory and several settings screens, including main action buttons, and small touch targets in the top bar at phone width.
 
@@ -440,7 +440,7 @@ This file belongs to [REPORT.md](REPORT.md). Each heading below is one finding f
 - Reproduced twice: yes
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
 
-## F-116. Small layout slips against the Studio contract
+## F-115. Small layout slips against the Studio contract
 - Severity: COSMETIC
 - What this is: Minor look-and-feel breaks collected screen by screen.
 
