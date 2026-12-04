@@ -483,6 +483,9 @@ describeIfDatabase('prescription checks are decided only at the signer’s branc
     await expect(
       api((caller) =>
         caller.recordSubstitution({
+          saleId: sale.saleId,
+          evidenceReviewItemId: sale.reviewItemId,
+          acknowledged: true,
           prescriptionLineId,
           saleLineId: sale.saleLineId,
           prescribedPresentationId: rx.presentationId,
