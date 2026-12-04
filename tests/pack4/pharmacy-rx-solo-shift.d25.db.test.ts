@@ -29,7 +29,7 @@ type Actor = { organizationId: string; id: string };
 type Caller = ReturnType<typeof makeCaller>;
 type Procedure = keyof Caller;
 let scoped: typeof import('@/lib/tenancy/scoped-db');
-let router: ReturnType<typeof makeRouter>;
+let router: Awaited<ReturnType<typeof makeRouter>>;
 let seedDepartments: typeof import('@/lib/test-support/departments').seedDepartments;
 let verifyOwnerExportPin: typeof import('@/lib/pharmacy/owner-data-export-pin').verifyOwnerExportPin;
 let writeRxSoloShiftPolicy: typeof import('@/lib/pharmacy/rx-solo-shift-policy').writeRxSoloShiftPolicy;
@@ -60,14 +60,33 @@ function makeCaller(db: ScopedDb, actor: Actor, support = false, requestDb = db)
         role: 'ADMIN',
         status: 'ACTIVE',
         organizationId: actor.organizationId,
+        organizationSlug: actor.organizationId,
+        organizationStatus: 'ACTIVE',
+        name: actor.id,
+        email: `${actor.id}@example.test`,
+        department: 'LEADERSHIP',
+        title: 'Synthetic role',
         ...(support ? { isSupportSession: true, supportSessionId: 'd25-synthetic-support' } : {}),
       },
     },
-    organization: { id: actor.organizationId, vertical: 'PHARMACY' },
+    organization: {
+      id: actor.organizationId,
+      slug: actor.organizationId,
+      displayName: actor.organizationId,
+      legalName: actor.organizationId,
+      vertical: 'PHARMACY',
+      status: 'ACTIVE',
+      deploymentMode: 'SHARED',
+      timezone: 'UTC',
+      locale: 'en',
+      currency: 'PKR',
+      seatLimit: 10,
+      isDemo: false,
+    },
     support: null,
     requestMeta: { ip: null, userAgent: null },
     audit: { detail: {}, db },
-  } as TRPCContext).pharmacyRxSoloShift;
+  } satisfies TRPCContext).pharmacyRxSoloShift;
 }
 
 async function inTenant<T>(db: ScopedDb, actor: Actor, run: () => Promise<T>) {
