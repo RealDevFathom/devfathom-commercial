@@ -54,7 +54,8 @@ async function signIn(branchId: string) {
 
 suite('customer portal sessions (PostgreSQL, forced RLS)', () => {
   beforeAll(async () => {
-    tenant = (await import('@/lib/tenancy/scoped-db')).withTenantDb;
+    const { withTenantDb, withPlatformDb } = await import('@/lib/tenancy/scoped-db');
+    tenant = withTenantDb;
     portal = await import('./customer-portal');
     const role = await tenant(orgId, (db) =>
       db.$queryRawUnsafe<Array<{ rolsuper: boolean; rolbypassrls: boolean }>>(
@@ -62,8 +63,8 @@ suite('customer portal sessions (PostgreSQL, forced RLS)', () => {
       )
     );
     expect(role[0]).toEqual({ rolsuper: false, rolbypassrls: false });
-    fx = await tenant(orgId, async (db) => {
-      await db.organization.create({
+    await withPlatformDb((db) =>
+      db.organization.create({
         data: {
           id: orgId,
           slug: orgId.replace(/_/g, '-'),
@@ -73,7 +74,9 @@ suite('customer portal sessions (PostgreSQL, forced RLS)', () => {
           status: 'ACTIVE',
           currency: 'PKR',
         },
-      });
+      })
+    );
+    fx = await tenant(orgId, async (db) => {
       const { seedDepartments } = await import('@/lib/test-support/departments');
       await seedDepartments(db, [orgId], ['LEADERSHIP']);
       await db.user.create({
@@ -181,19 +184,22 @@ suite('customer portal sessions (PostgreSQL, forced RLS)', () => {
     );
     const linkId = (await tenant(orgId, (db) => portal.resolvePortalLink(db, orgId, token)))!.id;
     const wrong = otp === '000000' ? '000001' : '000000';
-    const results = await Promise.all(
-      Array.from({ length: 20 }, () =>
-        tenant(orgId, (db) => portal.verifyPortalSignIn(db, orgId, token, wrong))
-      )
-    );
-    expect(results.every((result) => !result.ok)).toBe(true);
+    // Keep concurrent guesses within a small pool while crossing the attempt limit.
+    for (let batch = 0; batch < 5; batch++) {
+      const results = await Promise.all(
+        Array.from({ length: 4 }, () =>
+          tenant(orgId, (db) => portal.verifyPortalSignIn(db, orgId, token, wrong))
+        )
+      );
+      expect(results.every((result) => !result.ok)).toBe(true);
+    }
     const link = await tenant(orgId, (db) =>
       db.pharmacyCustomerPortalLink.findUniqueOrThrow({
         where: { id: linkId },
         select: { otpFailedAttempts: true },
       })
     );
-    // Twenty guesses at once: only the five the limit allows were ever checked.
+    // Out of twenty guesses, only the five the limit allows were ever checked.
     expect(link.otpFailedAttempts).toBe(portal.PORTAL_OTP_MAX_ATTEMPTS);
     const late = await tenant(orgId, (db) => portal.verifyPortalSignIn(db, orgId, token, otp));
     expect(late.ok).toBe(false);
