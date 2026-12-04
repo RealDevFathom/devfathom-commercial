@@ -8,6 +8,9 @@ const m = vi.hoisted(() => ({
   audit: vi.fn(),
 }));
 
+vi.mock('@/lib/trpc', () => ({
+  trpc: { approvalAuthenticator: { mode: { useQuery: () => ({ data: { required: false } }) } } },
+}));
 vi.mock('@/server/trpc', () => ({ createTRPCContext: m.createTRPCContext }));
 vi.mock('@/server/audit', () => ({ recordAudit: m.audit }));
 vi.mock('@/lib/pharmacy/owner-data-export', () => ({
