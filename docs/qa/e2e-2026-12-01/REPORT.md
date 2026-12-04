@@ -1,4 +1,108 @@
-# DRAFT
+# Pharmacy end-to-end QA pass, 1 December 2026 (findings only)
+
+Tested: branch `develop` at commit `ccae7a7`, run inside a private container against a private
+PostgreSQL 16 database holding synthetic data only. Nothing in the product, its tests or its
+configuration was changed. The pass started on 1 December and, after two machine restarts and a
+usage limit, was finished on 4 December on the same build and data.
+
+This report has three companion files in the same folder: [REPORT-across-screens.md](REPORT-across-screens.md)
+(the full parts of the findings that repeat on many screens), [REPORT-code-audit.md](REPORT-code-audit.md)
+(findings from reading the code) and [lanes/](lanes/) (each tester's working notes, tables and ledgers).
+
+## Summary
+
+**112 findings reproduced in the running app:** BLOCKS A SALE OR A LEGAL DUTY: 10 / WRONG MONEY OR STOCK: 7 / CONFUSES: 83 / COSMETIC: 12.
+A further 41 were found by reading the code and are listed apart (BLOCKS A SALE OR A LEGAL DUTY: 2 / WRONG MONEY OR STOCK: 5 / CONFUSES: 24 / COSMETIC: 10).
+
+### What works
+
+- **Selling.** Over-the-counter sales by name search and by barcode, single tablets and strips from a
+  box with the right prices, a discount approved by a manager's PIN, cash plus JazzCash on one bill, a
+  khata sale and a khata repayment (the balance on the counter slip and on the Khata screen agree), a
+  part return with cash refund, a void, receipts, and a cash sale made with the keyboard only at
+  desktop and phone width.
+- **Money agrees.** Over six back-to-back readings, sales, refunds, cash, khata, expiry value and
+  profit matched to the paisa between Dashboard, Reports, Compare branches, Finance, Profit and loss,
+  Balance sheet, Trial balance, Cash flow, Day close, Khata, Inventory and the database. Every screen
+  counts "today" by the Karachi day; a bill made at 04:44 in the morning lands on the right date
+  everywhere.
+- **Stock.** Opening stock import into a branch that has not traded yet (187,650 units, exact to the
+  rupee in the books), the supplier register, a purchase order from draft to receiving, goods-in
+  against the order with short and over lines raised as exceptions, a direct purchase, a stock count
+  approved by a second person, hold and release from the expiry board, shelf labels and a supplier
+  price list.
+- **Protection.** Where it could be checked, the server refused what a role may not do, even when the
+  screen offered it. Single-branch cashiers were kept to their branch on the Counter, Khata and
+  Procedures. Staff who are not owners cannot see other staff's contact details.
+- **Layout.** No sideways page scroll on any of the 67 pharmacy addresses at 1440, 1024, 768 and 375
+  wide, light and dark; one main title per screen; the shell matches the Studio contract; dark theme is
+  readable; no emoji icons or gradients.
+
+### The ten most important findings
+
+1. **A shop with one pharmacist and one cashier cannot complete a prescription sale.** The cashier may
+   not add the medicine, the pharmacist may not take the money, and after the pharmacist signs, the
+   cashier's payment is still refused. A signed bill also "forgets" its patient when it is resumed.
+   (F-001, F-002, F-005)
+2. **A patient added today can never be given a controlled medicine.** The server demands a recorded
+   "dispensing consent" and no screen can record one. Other controlled refusals all show one sentence
+   that hides the real reason, such as a missing CNIC or a wrong PIN. (F-003, F-004)
+3. **Controlled medicines cannot be put into stock by Procurement or a Manager.** The screen says no
+   qualified person exists when five do, and a controlled delivery saved without one can never be
+   posted, changed or deleted. (F-033)
+4. **Closing a recall puts the recalled stock straight back on sale**, and while recalled it is still
+   shown and counted as "Available". (F-034)
+5. **Goods-in keeps medicines on sale after their printed expiry.** The expiry box defaults to "Month
+   printed", so a pack printed 8 December is sellable to 31 December and is missing from the 30-day
+   expiry list. (F-035)
+6. **A new pharmacy's approvers are locked out until they set up an authenticator app**, with nothing
+   for staff who have no smartphone; five password entries in 15 minutes then lock the whole account.
+   This is the default for a new pharmacy. (F-022, F-023)
+7. **A second Punjab branch cannot be made able to sell by its owner**, yet stock can be imported into
+   it: 187,650 units now sit at a branch that can neither sell nor send them out. Known cause, PR 1920.
+   (F-057)
+8. **Opening stock is typed twice and can be refused for good.** The medicine import asks for
+   quantity, batch, expiry and cost and uses none of them for stock; the second file is refused once the
+   branch has made one sale, and expired stock cannot be recorded at all. (F-039, F-037,
+   F-036)
+9. **What the shop owes suppliers is wrong or invisible.** The books record a delivery at a different
+   amount from the supplier's invoice (cost is rounded per tablet), the Dashboard says "No data
+   recorded yet" and the aging screen says "Nothing outstanding" while PKR 228,178.68 is owed.
+   (F-063, F-064)
+10. **Day close tells the owner a third of sales were "voided".** Ordinary quantity changes on a bill
+    are counted as voided sales and raise an URGENT warning about staff. (F-006)
+
+Also worth early attention: saving any loyalty setting can silently drop the earning rate to 1%
+(F-066); the "Read profit and loss" button does nothing (F-067); a cashier who works
+only at the second branch cannot open the Refill program (F-088); any member with a branch can
+open the full Inventory screen by typing its address (F-095); the manager is shown Reports and
+then refused (F-090).
+
+### What could not be tested, and why
+
+- **Transfer between branches, and selling at the second branch.** Johar Town could not be licensed:
+  the only Punjab rule set is provisional (PR 1920), and this container has no file storage, so the
+  licence evidence upload fails.
+- **Offline counter.** Two of the repository's offline counter tests failed here. The cause was not
+  established: this container's browser is a newer build than the one the repository pins, so it may be
+  the environment.
+- **Counter approvals with authenticator codes.** In the workspace that keeps the default setting
+  nobody is allowed to sell, so only set-up, recovery and a purchasing approval were tested there. All
+  counter approvals were tested with staff PINs.
+- **Card machines, tax, cash shifts, printers, cameras, WhatsApp and SMS.** No card terminal, tax
+  profile, print bridge, camera gateway or message provider is set up in this workspace, and cash
+  shifts are switched off, so those screens were checked empty or at zero only.
+- **Saving settings.** Testers on the screen-by-screen lanes did not save settings, so for example the
+  loyalty rate fault rests on the screen and the code, not on a live save.
+- **Second look.** Every finding was reproduced twice by its tester. An independent second tester then
+  re-checked 82 findings from the stock, money and screen lanes: 77 were upheld (39 of them with
+  corrections, which are applied here), 3 were already known, 1 was not upheld and 1 needs a save to
+  confirm. A usage limit stopped the re-check of the counter, permissions, second-branch and
+  authenticator lanes (64 findings) and of most code-reading findings; the lead re-ran or read the code
+  for the most serious of those and says so on each ("Lead check").
+- **Not looked at:** reduced-motion mode, the full keyboard order of every screen, Urdu and
+  right-to-left (on hold), and the platform operator's screens.
+
 
 ## Index of findings
 
@@ -162,6 +266,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Likely file and line: src/server/routers/pharmacy-prescriptions.ts:361 (`recordConsent` exists on the server; a search of src/components and src/app finds no screen that calls it) (CONFIRMED by reading the code); consent checks at src/server/routers/pharmacy-sales.ts:3695-3705 and 3789-3798 (CONFIRMED)
 - Reproduced twice: yes (the "no consent" state and the missing control, on two visits; the consent refusal itself was not reached because the next finding stopped the sale first)
 - Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Lead check: the lead searched the code: the server procedure that records consent (src/server/routers/pharmacy-prescriptions.ts:361, recordConsent) is not called from any screen or component.
 
 ### F-004. Controlled medicine is refused with one catch-all sentence that hides the real reason (missing CNIC, wrong PIN, wrong prescription)
 - Severity: BLOCKS A SALE OR A LEGAL DUTY
@@ -1652,3 +1757,43 @@ A separate code-level audit of six areas (missing states, internal words shown t
 | C-31 | COSMETIC | Three counter boxes have no visible label, only grey hint text that disappears when you type |
 | C-32 | COSMETIC | Counter panels skip heading levels and one repeats its own title, which muddles screen-reader navigation |
 
+## What was run
+
+Set-up
+- PostgreSQL 16 in the container on a private port; `bun prisma/prepare-extensions.ts`; `bunx prisma migrate deploy` (339 migrations); `bun run db:seed`; a restricted application role as in `docs/LOCAL_SETUP.md`.
+- The repository's pharmacy counter seed (`scripts/seed-pharmacy-e2e.ts`, run by `bun run test:e2e:pharmacy-counter`) and purchasing seed (`tests/e2e/pharmacy-purchasing-seed.ts`).
+- On top of the counter workspace, using the repository's own role templates: a second branch ("Johar Town QA Branch"), all nine pharmacy modules, and one user for each of the ten built-in roles plus a second-branch cashier. Staff PINs for the approving roles.
+- 300 synthetic medicines loaded through the product's own "Medicine import template" screen (approved by the pharmacist, created by the owner); 189 opening-stock lots (187,650 units) imported at Johar Town through "Import opening stock"; 24 medicines stocked at Gulberg through goods-in.
+- The app was first run with `bun run dev`. With seven testers on it the development server ran out of memory, so from 00:15 UTC on 1 December the same code was served as a production build (`next build`, then `node scripts/start-standalone.mjs`). Nothing captured before that time is used.
+- The main test workspace has the owner switch "authenticator for approvals" OFF (staff PINs), as the repository's counter seed sets it. A new pharmacy has it ON; that was tested in the purchasing seed's workspace.
+
+Playwright (each with `--trace off`)
+- `bun run test:e2e:pharmacy-counter` (counter, offline counter, procedures, first sale): 39 tests, **35 passed, 3 failed, 1 skipped**.
+  - `time-to-first-sale.spec.ts` failed because this run did not set the platform administrator variables it needs. Not a product fault.
+  - `pharmacy-counter-offline.spec.ts` and `pharmacy-counter-offline-sale.spec.ts` failed: after the browser was reopened with no network the counter did not show its offline state. Cause not established (see "What could not be tested").
+  - Side effect: the run overwrote two tracked images under `qa-evidence/dev-957-phase-2/`. They were restored and not committed.
+- `playwright.pharmacy-purchasing.config.ts` (`pharmacy-purchasing.spec.ts`) against the production build: 7 tests, **0 passed, 7 failed**. Tests 1 to 6 never reach a purchasing screen: the seeded user is stopped at "Set up your authenticator app", because the spec's seed neither enrols an authenticator nor switches the requirement off (the counter seed does). This is a stale test fixture, not a purchasing fault; the purchasing journey itself was tested by hand and worked. Test 7 failed because the test runner in this container cannot resolve `ph-pur-e2e.localhost`.
+- `pharmacy-owner-import-visual-qa.spec.ts`: 1 test, **failed in 1.3 s**: it calls `selectOption` on the "Branch" field, which is now a Studio select and not a native one. Stale test.
+- Not run: `pharmacy-finance.spec.ts` (needs the restaurant acceptance fixture and its database roles), `pharmacy-medicine-import-visual-qa.spec.ts` (needs a single-owner pharmacy), and the two `platform-control-plane-pharmacy-*` specs (platform operator sign-in with its own set-up).
+- Environment note: the repository pins a Playwright whose browser build was not in the container, so the pinned Playwright was pointed at the container's pre-installed, newer Chromium.
+
+Hands-on testing in the browser (Chromium through Playwright scripts, synthetic data)
+- Seven test lanes run in parallel, each reproducing its findings twice: trading day; stock; roles and permissions (10 roles x 67 addresses, 670 page loads, twice); money and reports (six timed comparisons of every money screen against the database); and three screen-by-screen lanes covering all 66 pharmacy screens plus the not-found page and the dashboard shell at 1440x900, 1024x768, 768x1024 and 375x812, light and dark (624 owner page loads, plus pharmacist and cashier loads for no-access states).
+- Two gap lanes: licensing and using the second branch; approvals with authenticator codes in a default workspace.
+- Independent re-checks of 82 findings from the stock, money and three screen lanes.
+- A code-level audit of six areas, with worked examples run against the product's own functions and read-only database queries.
+- Lead checks: 18 findings re-run in the app or read in the code by the lead, marked "Lead check" on each.
+- 244 screenshots are kept in `screenshots/`, each backing a finding.
+
+## Needs the owner's decision
+
+1. **Prescription sales with a separate pharmacist and cashier** (F-001). The ready-made roles keep dispensing and taking payment apart on purpose, and the result is that only an "Owner / Operator" or "Pharmacist and cashier" can finish a prescription sale. Should a cashier be able to take payment once a pharmacist has signed?
+2. **Opening stock** (F-039, F-037, F-036). Should the medicine import post the opening stock it already collects? Should an opening import be allowed after the first sale? Should expired stock be recorded (held, not sellable) so it can be returned or destroyed on the books?
+3. **Goods-in expiry** (F-035). Should the default be the full printed date, with "month only" as the exception?
+4. **Recalls** (F-034). Should closing a recall ever return stock to sale by itself, and should recalled stock be shown as held from the moment the recall is issued?
+5. **Authenticator codes as the default for approvals** (F-022, F-023). Approvers are shut out of all work until they set one up, there is no path for staff without a smartphone, and the switch is a single tap. Is this the right default for a small shop?
+6. **Who should see what** (F-090, F-094, F-095). Should a Manager read Reports (the menu and the role description say yes, the server says no)? Should the Auditor have the audit log? Should every member with a branch be able to read the whole Inventory screen?
+7. **Cost of a tablet** (F-063). Keep more decimal places for unit cost, or post the invoice total, so the books match the supplier's invoice?
+8. **Yearly statements**. No statement can cover more than 92 days. Is a yearly profit and loss needed?
+9. **From the code audit, not yet tried in the app** (see [REPORT-code-audit.md](REPORT-code-audit.md)): a licence's last valid day ends at 05:00 in the morning; every khata sale is "overdue" the day it is made; bills and change come out in paisa that cannot be paid in cash; a refund of a JazzCash, EasyPaisa or bank payment has no cash option. Each needs a rule from the owner before it is fixed.
+10. **The two offline counter tests** should be re-run on the pinned browser to settle whether offline selling is broken or only this container's browser differs.
