@@ -245,21 +245,6 @@ export async function hasStagedLegacyControlledRow(
 }
 
 /**
- * R15.10: true when a staged NARCOTICS-class row resolves to this medicine (its staged link, or the
- * registration/strength or fallback name candidates). An import checks it before writing "not controlled":
- * a controlled flag the legacy class set is never lowered by an import.
- */
-export async function resolvesToLegacyControlledRow(
-  db: Db,
-  organizationId: string,
-  medicineId: string
-): Promise<boolean> {
-  const rows = await db.$queryRaw<{ found: boolean }[]>`
-    SELECT EXISTS (${resolvedMedicineIds(organizationId, Prisma.sql`ARRAY[${medicineId}]::text[]`)}) AS "found"`;
-  return Boolean(rows[0]?.found);
-}
-
-/**
  * DEV-912: the rule of `applyLegacyControlledToMedicine` for many medicines in one statement, so
  * a bulk import reads the organization's staged rows once per chunk instead of once per medicine.
  * A medicine becomes controlled when a staged NARCOTICS-class row of this organization resolves

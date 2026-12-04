@@ -336,6 +336,23 @@ suite('legacy NARCOTICS identity and controlled flags on PostgreSQL', () => {
     expect(await controlled(twinFive)).toBe(false);
   });
 
+  it('preserves both controlled flags when same-name medicines have no staged evidence', async () => {
+    const productName = 'Synthetic Controlled Twin';
+    const twins = await tenant(async (tx) => {
+      const data = { productName, productFamily: 'PHARMACEUTICAL' as const, controlled: true };
+      return [await tx.medicine.create({ data }), await tx.medicine.create({ data })];
+    });
+    for (const medicine of twins) {
+      await confirmReference(medicine.id, productName, medicine.id);
+      expect(await controlled(medicine.id)).toBe(true);
+      expect(
+        await tenant((tx) =>
+          tx.medicineProvenance.count({ where: { medicineId: medicine.id, field: 'controlled' } })
+        )
+      ).toBe(0);
+    }
+  });
+
   it('a file staged while an approved creation step runs still flags the medicine it creates', async () => {
     const { createStagedMedicinesChunk } = await import('@/lib/pharmacy/migration/staged-creation');
     const product = 'Synthetic Racer 10mg';
