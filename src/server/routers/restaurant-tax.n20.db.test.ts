@@ -56,7 +56,7 @@ const custom = {
 type ScopedDb = import('@/lib/tenancy/scoped-db').ScopedDb;
 let withTenantDb: typeof import('@/lib/tenancy/scoped-db').withTenantDb;
 let router: typeof import('./restaurant-tax').restaurantTaxRouter;
-function caller(db: ScopedDb, actorId = userId) {
+function caller(db: ScopedDb, actorId: string = userId) {
   return router.createCaller({
     db,
     entitlements: {
