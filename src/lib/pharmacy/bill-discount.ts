@@ -23,6 +23,7 @@ import {
   BPS,
   isRegulatedForDiscount,
   lineDiscountRoomMinor,
+  maxDiscountMinorFor,
   minimumPriceForMargin,
 } from './smart-discount';
 
@@ -208,16 +209,15 @@ export function cappedLargestRemainder(
   return shares;
 }
 
-/** The amount, in minor units, a request asks for on `eligibleGrossMinor` of lines. */
+/** Price a percentage on one eligible line, or validate a fixed bill amount. */
 export function billDiscountRequestedMinor(
   request: BillDiscountRequest,
-  eligibleGrossMinor: number
+  grossMinor: number
 ): number {
   if (request.kind === 'PERCENT') {
     if (!Number.isInteger(request.bps) || request.bps < 0 || request.bps > BPS)
       throw new BillDiscountRefused('INVALID_REQUEST');
-    // Rounded down, so a percentage never asks for more than the share the cashier gave.
-    return Number((BigInt(eligibleGrossMinor) * BigInt(request.bps)) / BigInt(BPS));
+    return maxDiscountMinorFor(grossMinor, request.bps);
   }
   if (!Number.isSafeInteger(request.minor) || request.minor < 0)
     throw new BillDiscountRefused('INVALID_REQUEST');
@@ -272,7 +272,17 @@ export function planBillDiscount(
   }
   const eligibleGrossMinor = candidates.reduce((sum, c) => sum + c.line.grossMinor, 0);
   const capacityMinor = candidates.reduce((sum, c) => sum + c.capacity, 0);
-  const requestedMinor = billDiscountRequestedMinor(request, eligibleGrossMinor);
+  // A percentage starts with each line's rounded share. If a margin floor binds,
+  // the allocator moves only what that line cannot take onto the remaining lines.
+  const weights = candidates.map(({ line }) =>
+    request.kind === 'PERCENT'
+      ? billDiscountRequestedMinor(request, line.grossMinor)
+      : line.grossMinor
+  );
+  const requestedMinor =
+    request.kind === 'PERCENT' && weights.length > 0
+      ? weights.reduce((sum, amount) => sum + amount, 0)
+      : billDiscountRequestedMinor(request, eligibleGrossMinor);
   const empty: BillDiscountPlan = {
     requestedMinor,
     totalMinor: 0,
@@ -289,7 +299,7 @@ export function planBillDiscount(
   if (requestedMinor > capacityMinor) throw new BillDiscountRefused('ABOVE_LIMIT', empty);
   const lineShares = cappedLargestRemainder(
     requestedMinor,
-    candidates.map((c) => c.line.grossMinor),
+    weights,
     candidates.map((c) => c.capacity)
   );
   const shares: BillDiscountShare[] = [];
