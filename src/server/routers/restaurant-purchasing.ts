@@ -476,7 +476,7 @@ export const restaurantPurchasingRouter = router({
           locationId: ID.optional(),
           reference: z.string().max(200).optional(),
           receivedAt: z.date().optional(),
-          idempotencyKey: ID.optional(),
+          idempotencyKey: ID,
           lines: z.array(RECEIVE_LINE_INPUT).min(1),
         })
         .strict()
@@ -492,7 +492,6 @@ export const restaurantPurchasingRouter = router({
           locationId: input.locationId,
           reference: input.reference,
           receivedAt: input.receivedAt,
-          deduplicateByPayload: true,
           actor: {
             staffProfileId: actor.staffProfileId,
             idempotencyKey: input.idempotencyKey,
@@ -524,7 +523,7 @@ export const restaurantPurchasingRouter = router({
           locationId: ID,
           reference: z.string().max(200).optional(),
           occurredAt: z.date().optional(),
-          idempotencyKey: ID.optional(),
+          idempotencyKey: ID,
           lines: z.array(RETURN_LINE_INPUT).min(1),
         })
         .strict()
@@ -543,7 +542,6 @@ export const restaurantPurchasingRouter = router({
           locationId: input.locationId,
           reference: input.reference,
           occurredAt: input.occurredAt,
-          deduplicateByPayload: true,
           actor: {
             staffProfileId: actor.staffProfileId,
             idempotencyKey: input.idempotencyKey,

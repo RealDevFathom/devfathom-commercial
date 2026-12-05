@@ -2,6 +2,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
 
+import { assertRlsEnforcingRole } from '@/lib/testing/rls-role-guard';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import type { ReceiveLineInput } from './purchasing';
 
@@ -19,6 +20,15 @@ beforeAll(async () => {
     import('./purchasing'),
     import('./inventory-ledger'),
   ]);
+  await assertRlsEnforcingRole(scope.withPlatformDb);
+  const owner = await scope.withPlatformDb(
+    (tx) =>
+      tx.$queryRaw<{ rolsuper: boolean; rolbypassrls: boolean }[]>`
+      SELECT role.rolsuper, role.rolbypassrls
+      FROM pg_database db JOIN pg_roles role ON role.oid = db.datdba
+      WHERE db.datname = current_database()`
+  );
+  expect(owner).toEqual([{ rolsuper: false, rolbypassrls: false }]);
 });
 
 async function fixture(cartonCost = '48') {
@@ -114,31 +124,54 @@ describe.skipIf(!url)('N15 purchasing stock postings', () => {
     expect(received.movements[0]!.unitCost?.toString()).toBe('0.05125');
   });
 
-  it('replays a keyless console retry and accepts separately identified identical deliveries', async () => {
+  it('posts two identical deliveries and returns with distinct keys', async () => {
     const f = await fixture();
-    const receive = (key?: string) =>
-      f.tenant((tx) =>
-        purchasing.receivePurchaseOrder(tx, {
-          purchaseOrderId: f.order.id,
-          deduplicateByPayload: true,
-          actor: { idempotencyKey: key },
-          lines: [{ purchaseOrderLineId: f.order.lines[0]!.id, receivedQuantity: 1 }],
-        })
-      );
-    const first = await receive();
-    expect(await receive()).toMatchObject({ receiptId: first.receiptId, replayed: true });
-    expect((await receive('next-delivery')).receiptId).not.toBe(first.receiptId);
-    const postReturn = () =>
+    const first = await f.receive({}, 'first-delivery');
+    expect((await f.receive({}, 'next-delivery')).receiptId).not.toBe(first.receiptId);
+    const postReturn = (idempotencyKey: string) =>
       f.tenant((tx) =>
         purchasing.createSupplierReturn(tx, {
           locationId: f.location.id,
-          deduplicateByPayload: true,
+          actor: { idempotencyKey },
           lines: [{ stockItemId: f.item.id, quantity: 1 }],
         })
       );
-    const returned = await postReturn();
-    expect(await postReturn()).toMatchObject({ movements: returned.movements, replayed: true });
-    expect(await f.tenant((tx) => tx.restaurantStockMovement.count())).toBe(3);
+    const returned = await postReturn('first-return');
+    expect((await postReturn('next-return')).movements[0]?.id).not.toBe(returned.movements[0]?.id);
+    expect(await f.tenant((tx) => tx.restaurantStockMovement.count())).toBe(4);
+  });
+
+  it('isolates the same operation key across organizations', async () => {
+    const first = await fixture();
+    const second = await fixture();
+    const a = await first.receive({}, 'delivery');
+    const b = await second.receive({}, 'delivery');
+    expect(a.replayed).toBe(false);
+    expect(b.replayed).toBe(false);
+    expect(b.receiptId).not.toBe(a.receiptId);
+    expect(await first.receive({}, 'delivery')).toMatchObject({
+      receiptId: a.receiptId,
+      replayed: true,
+    });
+    expect(await second.receive({}, 'delivery')).toMatchObject({
+      receiptId: b.receiptId,
+      replayed: true,
+    });
+    expect(await first.tenant((tx) => tx.restaurantStockMovement.count())).toBe(1);
+    expect(await second.tenant((tx) => tx.restaurantStockMovement.count())).toBe(1);
+  });
+
+  it('commits only one payload when different receipts compete for one key', async () => {
+    const f = await fixture();
+    const attempts = await Promise.allSettled([
+      f.receive({ receivedQuantity: 1 }, 'delivery'),
+      f.receive({ receivedQuantity: 2 }, 'delivery'),
+    ]);
+    expect(attempts.filter((attempt) => attempt.status === 'fulfilled')).toHaveLength(1);
+    expect(attempts.find((attempt) => attempt.status === 'rejected')).toMatchObject({
+      reason: { reason: 'IDEMPOTENCY_CONFLICT' },
+    });
+    expect(await f.tenant((tx) => tx.restaurantStockMovement.count())).toBe(1);
   });
 
   it('refuses to apply a pre-upgrade key with an unverifiable payload a second time', async () => {
@@ -164,11 +197,13 @@ describe.skipIf(!url)('N15 purchasing stock postings', () => {
     expect(await f.tenant((tx) => tx.restaurantStockMovement.count())).toBe(1);
   });
 
-  it('distinguishes different deliveries and returns under the same client key', async () => {
+  it('rejects changed payloads and keeps operation claims separate', async () => {
     const f = await fixture();
-    const first = await f.receive({}, 'post');
-    const second = await f.receive({ receivedQuantity: 2 }, 'post');
-    expect(second.receiptId).not.toBe(first.receiptId);
+    await f.receive({}, 'post');
+    await expect(f.receive({ receivedQuantity: 2 }, 'post')).rejects.toMatchObject({
+      reason: 'IDEMPOTENCY_CONFLICT',
+    });
+    expect(await f.tenant((tx) => tx.restaurantStockMovement.count())).toBe(1);
     const postReturn = (quantity: string) =>
       f.tenant((tx) =>
         purchasing.createSupplierReturn(tx, {
@@ -180,7 +215,8 @@ describe.skipIf(!url)('N15 purchasing stock postings', () => {
     const returned = await postReturn('1');
     expect(returned.replayed).toBe(false);
     expect((await postReturn('1.00')).movements[0]!.id).toBe(returned.movements[0]!.id);
-    expect((await postReturn('2')).movements[0]!.id).not.toBe(returned.movements[0]!.id);
+    await expect(postReturn('2')).rejects.toMatchObject({ reason: 'IDEMPOTENCY_CONFLICT' });
+    expect(await f.tenant((tx) => tx.restaurantStockMovement.count())).toBe(2);
   });
 
   it('returns only available units of the named lot at the named location', async () => {
@@ -239,24 +275,72 @@ describe.skipIf(!url)('N15 purchasing stock postings', () => {
     expect(order.lines[0]!.receivedQuantityCanonical.toString()).toBe(balance.toString());
   });
 
-  it('rejects consumption that would persist as zero', async () => {
+  it('skips sub-precision recipe leaves while writing other consumption', async () => {
     const f = await fixture();
-    await expect(
+    const tiny = {
+      stockItemId: f.item.id,
+      locationId: f.location.id,
+      quantity: '-0.000001',
+      unitId: f.scoop.id,
+      reason: 'RECIPE_CONSUMPTION' as const,
+    };
+    const post = (extra: boolean) =>
       f.tenant((tx) =>
         ledger.postStockMovements(tx, {
-          movements: [
-            {
-              stockItemId: f.item.id,
-              locationId: f.location.id,
-              quantity: '-0.000001',
-              unitId: f.scoop.id,
-              reason: 'RECIPE_CONSUMPTION',
-            },
-          ],
+          commandType: 'stock.recipe_consumption',
+          movements: extra ? [tiny, { ...tiny, quantity: '-1', unitId: f.each.id }] : [tiny],
+        })
+      );
+    expect((await post(false)).movements).toEqual([]);
+    expect((await post(true)).movements.map((row) => row.quantity.toString())).toEqual(['-1']);
+    expect(await f.tenant((tx) => tx.restaurantStockMovement.count())).toBe(1);
+  });
+
+  it('refuses receipts and returns below ledger precision', async () => {
+    const f = await fixture();
+    await expect(
+      f.receive({ receivedQuantity: '0.000001', unitId: f.scoop.id })
+    ).rejects.toMatchObject({ reason: 'INVALID' });
+    await expect(
+      f.tenant((tx) =>
+        purchasing.createSupplierReturn(tx, {
+          locationId: f.location.id,
+          lines: [{ stockItemId: f.item.id, quantity: '0.000001', unitId: f.scoop.id }],
         })
       )
     ).rejects.toMatchObject({ reason: 'INVALID' });
     expect(await f.tenant((tx) => tx.restaurantStockMovement.count())).toBe(0);
+  });
+
+  it('allows stock out while refusing stock in at inactive locations and items', async () => {
+    const f = await fixture();
+    await f.receive({ receivedQuantity: 8 });
+    await f.tenant(async (tx) => {
+      await tx.restaurantStockLocation.update({
+        where: { id: f.location.id },
+        data: { isActive: false },
+      });
+      await tx.restaurantStockItem.update({ where: { id: f.item.id }, data: { isActive: false } });
+    });
+    const movement = { stockItemId: f.item.id, locationId: f.location.id };
+    const posted = await f.tenant((tx) =>
+      ledger.postStockMovements(tx, {
+        movements: [
+          { ...movement, quantity: -1, reason: 'WASTAGE' },
+          { ...movement, quantity: -1, reason: 'TRANSFER' },
+          { ...movement, quantity: -1, reason: 'PHYSICAL_COUNT_ADJUSTMENT' },
+        ],
+      })
+    );
+    expect(posted.movements.map((row) => row.quantity.toString())).toEqual(['-1', '-1', '-1']);
+    await expect(
+      f.tenant((tx) =>
+        ledger.postStockMovements(tx, {
+          movements: [{ ...movement, quantity: 1, reason: 'TRANSFER' }],
+        })
+      )
+    ).rejects.toMatchObject({ reason: 'INVALID' });
+    expect(await f.tenant((tx) => tx.restaurantStockMovement.count())).toBe(4);
   });
 
   it.each(['supplier', 'location', 'branch', 'item'])(

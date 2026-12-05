@@ -224,7 +224,8 @@ export async function postStockMovements(
     }
 
     await lockActiveLocations(tx, input.movements);
-    const factorFor = await loadPostingFactors(tx, input.movements);
+    const incomingItems = incomingIds(input.movements, 'stockItemId');
+    const factorFor = await loadPostingFactors(tx, input.movements, incomingItems);
 
     // Serialize lot debits before reading any balance. Sorted acquisition also
     // handles overlapping multi-lot returns in opposite input order.
@@ -252,7 +253,10 @@ export async function postStockMovements(
       const sourceQuantity = new StockDecimal(movement.quantity);
       const quantity = roundStock(sourceQuantity.times(factor));
       if (!sourceQuantity.isZero() && quantity.isZero()) {
-        throw new StockLedgerError('Movement quantity is below the ledger precision.', 'INVALID');
+        if (movement.reason === 'PURCHASE_RECEIPT' || movement.reason === 'SUPPLIER_RETURN') {
+          throw new StockLedgerError('Movement quantity is below the ledger precision.', 'INVALID');
+        }
+        continue;
       }
       if (movement.reason === 'SUPPLIER_RETURN' && movement.batchId) {
         const balance = await tx.restaurantStockMovement.aggregate({
@@ -373,31 +377,50 @@ export async function deriveBalance(
   return aggregate._sum.quantity ?? ZERO;
 }
 
+function incomingIds(
+  movements: readonly StockMovementInput[],
+  field: 'stockItemId' | 'locationId'
+): string[] {
+  return [
+    ...new Set(
+      movements.filter((row) => new Prisma.Decimal(row.quantity).gt(0)).map((row) => row[field])
+    ),
+  ];
+}
+
 /** Hold shared locks through posting so a concurrent deactivation cannot
  * invalidate a successful check before the ledger rows commit. */
 async function lockActiveLocations(tx: ScopedDb, movements: readonly StockMovementInput[]) {
   const ids = [...new Set(movements.map((movement) => movement.locationId))];
-  const active = await tx.$executeRaw(Prisma.sql`
+  const incoming = incomingIds(movements, 'locationId');
+  const mayPost = await tx.$executeRaw(Prisma.sql`
     SELECT l.id FROM restaurant_stock_locations l
     JOIN restaurant_branches b ON b.id = l."branchId"
-    WHERE l.id IN (${Prisma.join(ids)}) AND l."isActive" AND b.active
+    WHERE l.id IN (${Prisma.join(ids)})
+      AND (NOT (l.id = ANY(${incoming}::text[])) OR (l."isActive" AND b.active))
     ORDER BY b.id, l.id FOR SHARE OF b, l`);
-  if (active !== ids.length) {
-    throw new StockLedgerError('An active stock location and branch are required.', 'INVALID');
+  if (mayPost !== ids.length) {
+    throw new StockLedgerError(
+      'Stock coming in requires an active location and branch.',
+      'INVALID'
+    );
   }
 }
 
 /** Read and lock the exact factors used for both pricing and posting. */
 export async function loadPostingFactors(
   tx: ScopedDb,
-  units: readonly Pick<StockMovementInput, 'stockItemId' | 'unitId'>[]
+  units: readonly Pick<StockMovementInput, 'stockItemId' | 'unitId'>[],
+  incoming?: readonly string[]
 ) {
   const ids = [...new Set(units.map((unit) => unit.stockItemId))];
   // Locks are acquired in a stable order. Keep model reads on the same
   // transaction so their canonical unit and factor stay valid until commit.
   const active = await tx.$executeRaw(Prisma.sql`
     SELECT id FROM restaurant_stock_items
-    WHERE id IN (${Prisma.join(ids)}) AND "isActive" ORDER BY id FOR SHARE`);
+    WHERE id IN (${Prisma.join(ids)})
+      AND (NOT (id = ANY(${incoming ?? ids}::text[])) OR "isActive")
+    ORDER BY id FOR SHARE`);
   if (active !== ids.length) {
     throw new StockLedgerError('An active stock item is required.', 'STOCK_ITEM_NOT_FOUND');
   }
@@ -446,13 +469,14 @@ export async function replayStockMovements(
   tx: ScopedDb,
   resultRef: string | null
 ): Promise<PostStockMovementsResult> {
-  if (!resultRef) {
+  if (resultRef === null) {
     throw new StockLedgerError(
       'The idempotent result reference is missing.',
       'IDEMPOTENT_REPLAY_MISSING'
     );
   }
-  const ids = resultRef.split(',').filter(Boolean);
+  if (resultRef === '') return { movements: [], replayed: true };
+  const ids = resultRef.split(',');
   const rows = await tx.restaurantStockMovement.findMany({
     where: { id: { in: ids } },
     select: {

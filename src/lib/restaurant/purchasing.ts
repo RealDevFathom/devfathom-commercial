@@ -32,7 +32,7 @@ import {
  *     never stored on the line.
  *
  *   - Receiving and returns are idempotent. A receive/return retry carrying the
- *     same operation, client key and normalized payload applies EXACTLY once:
+ *     same operation and client key applies EXACTLY once for a matching payload:
  *     the first call records the key and creates the receipt/movement rows; a
  *     replay short-circuits before any write and returns the original result.
  *     Because a receipt creates several rows (receipt + lines + batches +
@@ -469,8 +469,6 @@ export type ReceivePurchaseOrderInput = {
     deviceId?: string | null;
     idempotencyKey?: string | null;
   };
-  /** Public commands without a client key replay by normalized content. */
-  deduplicateByPayload?: boolean;
   lines: readonly ReceiveLineInput[];
   now?: Date;
 };
@@ -521,37 +519,42 @@ export async function receivePurchaseOrder(
   const at = input.now ?? input.receivedAt ?? new Date();
   const commandType = 'purchasing.receive';
   const clientKey = input.actor?.idempotencyKey;
-  const key =
-    clientKey || input.deduplicateByPayload
-      ? purchasingKey(commandType, clientKey, [
-          input.purchaseOrderId,
-          input.locationId ?? null,
-          input.reference ?? null,
-          input.receivedAt ?? null,
-          input.lines.map((line) => [
-            line.purchaseOrderLineId,
-            new Prisma.Decimal(line.receivedQuantity).toString(),
-            line.unitId ?? null,
-            line.unitCost == null ? null : new Prisma.Decimal(line.unitCost).toString(),
-            line.batch
-              ? [
-                  line.batch.code,
-                  line.batch.expiryDate === undefined ? 'unspecified' : line.batch.expiryDate,
-                ]
-              : null,
-            (line.discrepancies ?? []).map((d) => [
-              d.kind,
-              new Prisma.Decimal(d.expectedQuantity).toString(),
-              new Prisma.Decimal(d.receivedQuantity).toString(),
-              d.note ?? null,
-            ]),
+  const key = clientKey
+    ? purchasingKey(commandType, clientKey, [
+        input.purchaseOrderId,
+        input.locationId ?? null,
+        input.reference ?? null,
+        input.receivedAt ?? null,
+        input.lines.map((line) => [
+          line.purchaseOrderLineId,
+          new Prisma.Decimal(line.receivedQuantity).toString(),
+          line.unitId ?? null,
+          line.unitCost == null ? null : new Prisma.Decimal(line.unitCost).toString(),
+          line.batch
+            ? [
+                line.batch.code,
+                line.batch.expiryDate === undefined ? 'unspecified' : line.batch.expiryDate,
+              ]
+            : null,
+          (line.discrepancies ?? []).map((d) => [
+            d.kind,
+            new Prisma.Decimal(d.expectedQuantity).toString(),
+            new Prisma.Decimal(d.receivedQuantity).toString(),
+            d.note ?? null,
           ]),
-        ])
-      : null;
+        ]),
+      ])
+    : null;
 
   return runStockTransaction(db, async (tx) => {
-    if (key) {
-      const previous = await claimPurchasingKey(tx, key, commandType, input.actor);
+    if (key && clientKey) {
+      const previous = await claimPurchasingKey(
+        tx,
+        key,
+        commandType,
+        clientKey,
+        input.actor?.deviceId
+      );
       if (previous) return buildReceiveResult(tx, previous, true);
     }
 
@@ -767,7 +770,6 @@ export type CreateSupplierReturnInput = {
     deviceId?: string | null;
     idempotencyKey?: string | null;
   };
-  deduplicateByPayload?: boolean;
   lines: readonly SupplierReturnLineInput[];
   now?: Date;
 };
@@ -806,25 +808,30 @@ export async function createSupplierReturn(
 
   const commandType = 'purchasing.supplierReturn';
   const clientKey = input.actor?.idempotencyKey;
-  const key =
-    clientKey || input.deduplicateByPayload
-      ? purchasingKey(commandType, clientKey, [
-          input.locationId,
-          input.reference ?? null,
-          input.occurredAt ?? null,
-          movements.map((line) => [
-            line.stockItemId,
-            line.quantity.toString(),
-            line.unitId,
-            line.unitCost?.toString() ?? null,
-            line.batchId,
-          ]),
-        ])
-      : null;
+  const key = clientKey
+    ? purchasingKey(commandType, clientKey, [
+        input.locationId,
+        input.reference ?? null,
+        input.occurredAt ?? null,
+        movements.map((line) => [
+          line.stockItemId,
+          line.quantity.toString(),
+          line.unitId,
+          line.unitCost?.toString() ?? null,
+          line.batchId,
+        ]),
+      ])
+    : null;
 
   const result = await runStockTransaction(db, async (tx) => {
-    if (key) {
-      const previous = await claimPurchasingKey(tx, key, commandType, input.actor);
+    if (key && clientKey) {
+      const previous = await claimPurchasingKey(
+        tx,
+        key,
+        commandType,
+        clientKey,
+        input.actor?.deviceId
+      );
       if (previous) return replayStockMovements(tx, previous);
     }
     const posted = await postStockMovements(tx, {
@@ -1068,49 +1075,49 @@ export async function getPurchaseReceipt(db: ScopedDb, id: string) {
 
 // ── Internals ────────────────────────────────────────────────────────────────────
 
-function purchasingKey(
-  commandType: string,
-  clientKey: string | null | undefined,
-  payload: unknown[]
-): string {
-  const digest = createHash('sha256')
-    .update(JSON.stringify([commandType, clientKey ?? null, payload]))
+function purchasingKey(commandType: string, clientKey: string, payload: unknown[]): string {
+  const claim = createHash('sha256')
+    .update(JSON.stringify([commandType, clientKey]))
     .digest('hex');
-  return `purchasing:v2:${digest}`;
+  const payloadHash = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+  return `purchasing:v2:${claim}:${payloadHash}`;
 }
 
-/** The unique tenant key makes simultaneous retries wait for the winner's
- * commit. The following SELECT sees its completed result at READ COMMITTED. */
 async function claimPurchasingKey(
   tx: ScopedDb,
   key: string,
   commandType: string,
-  actor: ReceivePurchaseOrderInput['actor']
+  clientKey: string,
+  deviceId?: string | null
 ): Promise<string | null> {
-  if (actor?.idempotencyKey) {
-    const legacy = await tx.restaurantInventoryIdempotencyKey.findFirst({
-      where: { key: actor.idempotencyKey, commandType },
-      select: { id: true },
-    });
-    if (legacy) {
+  const prefix = key.slice(0, key.lastIndexOf(':') + 1);
+  // Include the tenant in the transaction lock. The storage uniqueness is on
+  // the full key, so concurrent requests with different payload hashes must
+  // serialize on the prefix before either can claim it.
+  await tx.$executeRaw`
+    SELECT pg_advisory_xact_lock(hashtextextended(
+      current_setting('app.current_organization_id', true) || ':' || ${prefix}, 0
+    ))`;
+  const existing = await tx.restaurantInventoryIdempotencyKey.findFirst({
+    where: { commandType, OR: [{ key: { startsWith: prefix } }, { key: clientKey }] },
+    select: { key: true, resultRef: true },
+  });
+  if (existing) {
+    if (existing.key !== key) {
       throw new PurchasingError(
-        'This key predates payload verification. Check the original posting before retrying.',
+        'This idempotency key is already bound to a different or unverifiable posting.',
         'IDEMPOTENCY_CONFLICT'
       );
     }
+    if (!existing.resultRef) {
+      throw new PurchasingError('The idempotent result reference is missing.', 'INVALID');
+    }
+    return existing.resultRef;
   }
-  const claimed = await tx.restaurantInventoryIdempotencyKey.createMany({
-    data: { key, commandType, deviceId: actor?.deviceId ?? null },
-    skipDuplicates: true,
+  await tx.restaurantInventoryIdempotencyKey.create({
+    data: { key, commandType, deviceId: deviceId ?? null },
   });
-  if (claimed.count === 1) return null;
-  const existing = await tx.restaurantInventoryIdempotencyKey.findFirst({
-    where: { key, commandType },
-    select: { resultRef: true },
-  });
-  if (!existing?.resultRef)
-    throw new PurchasingError('The idempotent result reference is missing.', 'INVALID');
-  return existing.resultRef;
+  return null;
 }
 
 /**
