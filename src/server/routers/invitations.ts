@@ -8,6 +8,7 @@ import { hashInviteToken } from '@/lib/invite-token';
 import { INVITATION_GENERIC_MESSAGE } from '@/lib/auth/anonymous-access';
 import { RESET_PARTY_SELECT } from '@/lib/auth/admin-password-reset';
 import { canGrantRole, loadRoleGrantIssuer } from '@/lib/role-grant-authority';
+import { supportsStaffConsoleInvitations } from '@/lib/vertical-catalog';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
   AccessChangeError,
@@ -127,7 +128,7 @@ export const invitationsRouter = router({
               : undefined;
           if (
             !(await canGrantRole(
-              { ...issuer, restaurantInvitation: vertical === 'RESTAURANT' },
+              { ...issuer, restaurantInvitation: supportsStaffConsoleInvitations(vertical) },
               {
                 id: invitation.userId,
                 role: target.role,
