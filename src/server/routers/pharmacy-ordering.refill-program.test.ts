@@ -126,6 +126,7 @@ const paths: Array<{ name: string; run: (caller: Caller) => Promise<unknown>; co
       run: (caller) =>
         caller.createSubscription({
           branchId,
+          idempotencyKey: 'subscribe-1',
           customerId: 'customer-1',
           medicineId: 'medicine-1',
           presentationId: 'presentation-1',

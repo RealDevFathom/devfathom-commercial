@@ -235,6 +235,7 @@ function fakeDb(
         where.userId === 'pharmacist' && where.branchId === 'branch' ? { branchId: 'branch' } : null
       ),
     },
+    restaurantStaffProfile: { findMany: async () => [] },
     restaurantOperatorCredential: {
       findFirst: vi.fn(async () => ({
         id: 'cred-1',
@@ -246,7 +247,7 @@ function fakeDb(
       })),
       update: record('credential.update'),
     },
-    auditLog: { create: record('audit.create') },
+    auditLog: { create: record('audit.create'), findFirst: async () => null },
   };
   return { db, writes };
 }

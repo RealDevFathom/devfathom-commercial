@@ -2549,6 +2549,10 @@ model PharmacyRefillSubscription {
   nextDueAt        DateTime
   status           PharmacyRefillSubscriptionStatus  @default(ACTIVE)
   createdByUserId  String
+  /// P37: the subscribe request's client key; a retry with the same key creates nothing new.
+  idempotencyKey   String?
+  /// P37: SHA-256 of the subscribe request, so a reused key with other details is refused.
+  requestHash      String?
   cancelledAt      DateTime?
   createdAt        DateTime                          @default(now())
   updatedAt        DateTime                          @updatedAt
@@ -2557,6 +2561,7 @@ model PharmacyRefillSubscription {
 
   @@unique([organizationId, id])
   @@unique([organizationId, branchId, id])
+  @@unique([organizationId, createdByUserId, idempotencyKey], map: "pharmacy_refill_subscriptions_idempotency_key")
   @@index([organizationId, branchId, status, nextDueAt])
   @@map("pharmacy_refill_subscriptions")
 }
@@ -2617,6 +2622,10 @@ model PharmacyCustomerOrder {
   completedAt            DateTime?
   cancelledAt            DateTime?
   expiredAt              DateTime?
+  /// P37: the place-order request's client key; a retry with the same key places nothing new.
+  idempotencyKey         String?
+  /// P37: SHA-256 of the place-order request, so a reused key with other details is refused.
+  requestHash            String?
   createdAt              DateTime                         @default(now())
   updatedAt              DateTime                         @updatedAt
 
@@ -2635,6 +2644,7 @@ model PharmacyCustomerOrder {
   @@unique([organizationId, branchId, counterSaleId])
   @@index([organizationId, customerId, createdAt])
   @@index([organizationId, branchId, status, createdAt])
+  @@unique([organizationId, placedByUserId, idempotencyKey], map: "pharmacy_customer_orders_idempotency_key")
   @@index([organizationId, reservationExpiresAt, status])
   @@map("pharmacy_customer_orders")
 }

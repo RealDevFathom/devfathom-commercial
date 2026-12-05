@@ -12,7 +12,12 @@ import { verifyApprovalSecret } from '@/lib/approval-authenticator';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { workspaceTimezone } from '@/lib/timezone';
 
-import { activateBranchScope, reservationCandidates } from './customer-ordering';
+import {
+  activateBranchScope,
+  lockRequestKey,
+  requestFingerprint,
+  reservationCandidates,
+} from './customer-ordering';
 import { planAllocation, PharmacyInventoryError } from './inventory';
 import { prescriptionIsCurrent } from './prescription-calendar';
 import {
@@ -82,6 +87,7 @@ export class RefillSubscriptionError extends Error {
       | 'PRESCRIPTION_PATIENT_MISMATCH'
       | 'PRESCRIPTION_NOT_IN_DATE'
       | 'PRESCRIPTION_EXHAUSTED'
+      | 'IDEMPOTENCY_CONFLICT'
   ) {
     super(reason);
     this.name = 'RefillSubscriptionError';
@@ -89,6 +95,7 @@ export class RefillSubscriptionError extends Error {
 }
 
 const REFILL_CYCLE_APPROVAL_MESSAGES = {
+  INDEPENDENT: 'Choose another eligible pharmacist to approve this refill.',
   PIN: 'A prescription refill cycle needs a pharmacist to approve it with their PIN.',
   BRANCH:
     'This pharmacist is not assigned to this branch. Only a pharmacist assigned to this branch can approve its refills.',
@@ -124,6 +131,11 @@ export type CreateRefillSubscriptionInput = {
   fulfillment: 'COLLECT' | 'DELIVER';
   paymentMode: 'PREPAY' | 'KHATA';
   firstDueAt: Date;
+  /**
+   * P37: the client's key for this subscribe. A retry with the same key returns the
+   * subscription the first attempt created; the same key with other details is refused.
+   */
+  idempotencyKey?: string;
 };
 
 async function subscribableMedicine(
@@ -156,6 +168,30 @@ export async function createRefillSubscription(
   input: CreateRefillSubscriptionInput
 ) {
   await activateBranchScope(db, scope);
+  const { idempotencyKey, ...request } = input;
+  const requestHash =
+    idempotencyKey === undefined
+      ? undefined
+      : requestFingerprint({
+          branchId: scope.branchId,
+          ...request,
+          firstDueAt: input.firstDueAt.getTime(),
+        });
+  if (idempotencyKey !== undefined) {
+    await lockRequestKey(db, 'refill-subscription', scope, idempotencyKey);
+    const created = await db.pharmacyRefillSubscription.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        createdByUserId: scope.actorId,
+        idempotencyKey,
+      },
+    });
+    if (created) {
+      if (created.requestHash !== requestHash)
+        throw new RefillSubscriptionError('IDEMPOTENCY_CONFLICT');
+      return created;
+    }
+  }
   const cycleDays = input.cycleDays ?? REFILL_SUBSCRIPTION_DEFAULTS.cycleDays;
   const reminderLeadDays = input.reminderLeadDays ?? REFILL_SUBSCRIPTION_DEFAULTS.reminderLeadDays;
   if (
@@ -192,6 +228,7 @@ export async function createRefillSubscription(
       paymentMode: input.paymentMode,
       nextDueAt: input.firstDueAt,
       createdByUserId: scope.actorId,
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey, requestHash }),
     },
   });
 }
@@ -630,6 +667,47 @@ export async function approveRefillCycle(
     select: { id: true },
   });
   if (!credential) throw new RefillCycleApprovalDenied();
+
+  const selfApproved = approval.approvedByUserId === cycle.openedByUserId;
+  // Apply the picker's solo fallback to both the requester and the cycle opener.
+  if (selfApproved || approval.approvedByUserId === scope.actorId) {
+    const eligible = await listRefillCyclePharmacists(db, {
+      ...scope,
+      actorId: approval.approvedByUserId,
+    });
+    if (eligible.some((profile) => !profile.self)) {
+      throw new RefillCycleApprovalDenied('INDEPENDENT');
+    }
+  }
+
+  if (replacing && cycle.approvalPolicy === REFILL_CYCLE_APPROVAL_POLICY) {
+    if (cycle.prescriptionLineId === prescription.prescriptionLineId) {
+      if (
+        cycle.approvedByUserId !== approval.approvedByUserId ||
+        cycle.approvalCredentialId !== approval.credentialId
+      ) {
+        throw new RefillSubscriptionError('INVALID_STATE');
+      }
+      // Same signed selection. The row lock makes this safe even for simultaneous submissions.
+      return db.pharmacyRefillSubscriptionCycle.findUniqueOrThrow({
+        where: { organizationId_id: { organizationId: scope.organizationId, id: cycle.id } },
+      });
+    }
+    // A genuinely different prescription can still replace one before checkout. A delayed
+    // replay of a previously approved selection must not undo a later replacement.
+    const previouslyApproved = await db.auditLog.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        action: 'pharmacy.refillCycle.pharmacistApproval',
+        targetType: 'PharmacyRefillSubscriptionCycle',
+        targetId: cycle.id,
+        metadata: { path: ['prescriptionLineId'], equals: prescription.prescriptionLineId },
+      },
+      select: { id: true },
+    });
+    if (previouslyApproved) throw new RefillSubscriptionError('INVALID_STATE');
+  }
+
   // The owner's launch rule: no prescription covering this cycle, no release.
   const covering = await assertPrescriptionCoversCycle(
     db,
@@ -637,7 +715,6 @@ export async function approveRefillCycle(
     cycle,
     prescription.prescriptionLineId
   );
-  const selfApproved = approval.approvedByUserId === cycle.openedByUserId;
   const approvedAt = new Date();
   const updated = await db.pharmacyRefillSubscriptionCycle.update({
     where: { organizationId_id: { organizationId: scope.organizationId, id: cycle.id } },
