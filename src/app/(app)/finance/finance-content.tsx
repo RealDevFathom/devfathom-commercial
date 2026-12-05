@@ -832,7 +832,13 @@ function RecurringTab() {
                         b.overBudget ? 'text-red-500 font-semibold' : 'text-muted-foreground'
                       )}
                     >
-                      {b.totalSpent.toLocaleString()} / {b.budget.toLocaleString()} ({b.pct}%)
+                      {/* Spend stays per currency; currencies are never added (N9.4). */}
+                      {b.spent.length > 1
+                        ? b.spent
+                            .map((s) => `${moneyLabel(s.amount, s.currency)} (${s.pct}%)`)
+                            .join(' · ')
+                        : `${(b.totalSpent ?? 0).toLocaleString()} (${b.pct ?? 0}%)`}{' '}
+                      of {b.budget.toLocaleString()}
                     </span>
                   </div>
                   <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-secondary">
@@ -841,7 +847,9 @@ function RecurringTab() {
                         'h-full rounded-full',
                         b.overBudget ? 'bg-red-500' : 'bg-primary'
                       )}
-                      style={{ width: `${Math.min(100, b.pct)}%` }}
+                      style={{
+                        width: `${Math.min(100, b.pct ?? Math.max(0, ...b.spent.map((s) => s.pct)))}%`,
+                      }}
                     />
                   </div>
                 </div>
@@ -1322,6 +1330,14 @@ function AddPaymentForm({
   const [note, setNote] = useState('');
   const timeZone = useWorkspaceTimeZone();
   const [paidAt, setPaidAt] = useState(() => workspaceToday(timeZone));
+  // One key per payment attempt: resending an unchanged form (a retry after a lost
+  // response, a double click) reuses it so the server records the payment once.
+  // Any edit, or a recorded payment, starts a new attempt.
+  const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
+  const edit = (setter: (value: string) => void) => (value: string) => {
+    setter(value);
+    setIdempotencyKey(crypto.randomUUID());
+  };
 
   const addPayment = trpc.finance.addPayment.useMutation({
     onSuccess: () => {
@@ -1329,11 +1345,13 @@ function AddPaymentForm({
       setAmount('');
       setMethod('');
       setNote('');
+      setIdempotencyKey(crypto.randomUUID());
     },
   });
 
   const amountNum = parseFloat(amount);
-  const amountValid = amount !== '' && amountNum > 0 && amountNum <= MAX_MONEY;
+  const wholeCents = /^\d+(\.\d{1,2})?$/.test(amount.trim());
+  const amountValid = amount !== '' && wholeCents && amountNum > 0 && amountNum <= MAX_MONEY;
   // Flag overpayment client-side using the same half-cent tolerance the server uses.
   const overpay = amountValid && amountNum > balance + PAYMENT_EPSILON;
 
@@ -1345,6 +1363,7 @@ function AddPaymentForm({
       method: method.trim() || undefined,
       note: note.trim() || undefined,
       paidAt: paidAt ? workspaceDateRange(paidAt, paidAt, timeZone).from : undefined,
+      idempotencyKey,
     });
   };
 
@@ -1365,7 +1384,7 @@ function AddPaymentForm({
             min="0"
             max={MAX_MONEY}
             value={amount}
-            onChange={(e) => setAmount(e.target.value)}
+            onChange={(e) => edit(setAmount)(e.target.value)}
             placeholder="0.00"
             className={cn(
               'w-full rounded-lg border bg-background px-2.5 py-1.5 text-right text-sm text-foreground focus:outline-none focus:ring-2',
@@ -1379,7 +1398,7 @@ function AddPaymentForm({
           <label className="mb-1 block text-[11px] font-medium text-muted-foreground">Method</label>
           <input
             value={method}
-            onChange={(e) => setMethod(e.target.value)}
+            onChange={(e) => edit(setMethod)(e.target.value)}
             placeholder="Bank transfer"
             className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
           />
@@ -1389,7 +1408,7 @@ function AddPaymentForm({
           <input
             type="date"
             value={paidAt}
-            onChange={(e) => setPaidAt(e.target.value)}
+            onChange={(e) => edit(setPaidAt)(e.target.value)}
             className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
           />
         </div>
@@ -1407,11 +1426,14 @@ function AddPaymentForm({
       <div className="mt-2">
         <input
           value={note}
-          onChange={(e) => setNote(e.target.value)}
+          onChange={(e) => edit(setNote)(e.target.value)}
           placeholder="Note (optional)"
           className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
         />
       </div>
+      {amount !== '' && !wholeCents && (
+        <p className="mt-1.5 text-xs text-destructive">Enter the amount in whole cents.</p>
+      )}
       {overpay && (
         <p className="mt-1.5 text-xs text-red-500">
           Amount exceeds the {moneyLabel(balance, currency)} balance.
