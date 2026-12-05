@@ -220,7 +220,9 @@ describe('handleInboundWhatsAppMessage consent gate', () => {
       expect(await marketingEligibility()).toBeNull();
 
       const reply = message(keyword);
-      await expect(handleInboundWhatsAppMessage('org_a', provider, reply)).resolves.toBe('OPTED_OUT');
+      await expect(handleInboundWhatsAppMessage('org_a', provider, reply)).resolves.toBe(
+        'OPTED_OUT'
+      );
       expect(store.consents.at(-1)).toMatchObject({
         purpose: 'MARKETING',
         channel: 'WHATSAPP',
