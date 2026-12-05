@@ -196,7 +196,10 @@ async function readOverview(ctx: TRPCContext) {
         // DEV-298: a profile dated today is current from the workspace's local midnight.
         ...regulatoryProfileInForceWhere(now, organization?.timezone),
       },
-      select: { licenceValidTo: true },
+      select: {
+        licenceValidTo: true,
+        branch: { select: { businessDayEndsAtHistory: true } },
+      },
       orderBy: { effectiveFrom: 'desc' },
     }),
   ]);
@@ -204,6 +207,10 @@ async function readOverview(ctx: TRPCContext) {
   const checklist = pharmacyOnboardingChecklist(readiness, {
     at: now,
     licenceValidTo: currentProfile?.licenceValidTo,
+    clock: {
+      timeZone: organization?.timezone,
+      dayEnd: currentProfile?.branch?.businessDayEndsAtHistory,
+    },
   });
   return {
     organization: {
