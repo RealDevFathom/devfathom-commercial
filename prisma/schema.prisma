@@ -14125,7 +14125,7 @@ model PharmacyPharmacistReviewItem {
   @@map("pharmacy_pharmacist_review_items")
 }
 
-/// RX-03: append-only clinical decisions. SIGN is the sole sale-release event.
+/// RX-03: append-only decisions. A signed override can overturn an explicit refusal.
 model PharmacyPharmacistReviewDecision {
   id               String                          @id @default(cuid())
   organizationId   String                          @default(dbgenerated("current_setting('app.current_organization_id', true)"))
@@ -14137,6 +14137,11 @@ model PharmacyPharmacistReviewDecision {
   /// DEV-950: the audit entry of a solo self-signature (the requester signs with a fresh own
   /// PIN). The database admits a requester's SIGN only with this marker (20261118124600).
   selfApprovalAuditId String?
+  /// Present only on an independent pharmacist’s signed override of the latest refusal.
+  overrideSignedAt DateTime?
+  /// DEV-1071: on an OVERRIDE, the refusal the server approved overturning (null when none was in
+  /// force). The database refuses an OVERRIDE whose named refusal is not the one in force.
+  overturnedRefusalId String?
   createdAt        DateTime                        @default(now())
   reviewItem       PharmacyPharmacistReviewItem    @relation(fields: [organizationId, reviewItemId], references: [organizationId, id], onDelete: Restrict)
   reminderCaptures PharmacyRefillReminderCapture[]

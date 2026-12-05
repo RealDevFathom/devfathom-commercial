@@ -230,6 +230,28 @@ describe('PH-RPT aggregate corrections', () => {
     expect(safetyQuery.values).toEqual([]);
   });
 
+  it('counts pharmacist reviews with the same pending rule as the dashboard tile (DEV-1071)', async () => {
+    const queryRaw = vi.fn().mockResolvedValue([]);
+    const count = vi.fn().mockResolvedValue(0);
+    await readPharmacyOwnerCommandCentre(
+      {
+        $queryRaw: queryRaw,
+        pharmacyRecallNotice: { count },
+        pharmacySupplierClaim: { count },
+        pharmacyReceivingException: { count },
+        branchRegulatoryProfile: { count },
+      } as never,
+      { branchIds: ['branch_1'], from: '2026-09-04', to: '2026-09-04' }
+    );
+    const safetyQuery = queryRaw.mock.calls
+      .map(([query]) => (query as { strings: readonly string[] }).strings.join('?'))
+      .find((text) => text.includes('pharmacy_pharmacist_review_items'));
+    // Refused or overridden reviews on removed or finished bills are not pending; the same
+    // function decides the dashboard approvals tile (clinicalReviewScope).
+    expect(safetyQuery).toContain('pharmacy_rx_review_pending(i."organizationId", i."id")');
+    expect(safetyQuery).not.toContain(`d."kind"='SIGN'`);
+  });
+
   async function captureQueries() {
     const queryRaw = vi.fn().mockResolvedValue([]);
     const count = vi.fn().mockResolvedValue(0);

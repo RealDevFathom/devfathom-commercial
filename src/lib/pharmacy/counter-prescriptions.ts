@@ -18,6 +18,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { hasEffectiveConsent } from './consent-writer';
 import { maskedPatient } from './patient-prescriptions';
 import { prescriptionIsCurrent } from './prescription-calendar';
+import { latestGatingOf } from './review-release';
 
 export type CounterPrescriptionLine = {
   prescriptionLineId: string;
@@ -143,7 +144,14 @@ export async function readCounterPatientPanel(
                 select: {
                   decisions: {
                     orderBy: { createdAt: 'desc' },
-                    select: { kind: true, signedAt: true },
+                    select: {
+                      id: true,
+                      kind: true,
+                      actorUserId: true,
+                      signedAt: true,
+                      overrideSignedAt: true,
+                      createdAt: true,
+                    },
                   },
                 },
               },
@@ -204,9 +212,9 @@ export async function readCounterPatientPanel(
             0,
             line.authorizedCanonicalUnits - filledCanonicalUnits
           ),
-          verified: decisions.some(
-            (decision) => decision.kind === 'SIGN' && decision.signedAt !== null
-          ),
+          // DEV-1071: verified while the prescription line's decision in force, across every
+          // fill and bill, is a signature (a SIGN or a signed override); a later refusal clears it.
+          verified: ['SIGN', 'OVERRIDE'].includes(latestGatingOf(decisions)?.kind ?? 'REFUSE'),
           latestDecision: decisions[0]?.kind ?? null,
         };
       }),

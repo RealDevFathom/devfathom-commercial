@@ -243,7 +243,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'check-query-refuse-sign',
-        text: 'Check, query, refuse and sign prescription lines in the pharmacist queue at their branch, and record substitution evidence',
+        text: 'Check, query, refuse and sign prescription lines in the pharmacist queue at their branch, and record substitution evidence (overriding a refusal also needs Controlled medicines and safety)',
         sites: {
           'src/server/routers/pharmacy-dispensing.ts': 1,
           'src/lib/pharmacy/rx-review-self-sign.ts': 1,
@@ -1209,6 +1209,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'open-substitution-workspace-review',
         text: 'Open the substitution workspace to review substitutions',
+        sites: { 'src/server/routers/pharmacy-dispensing.ts': 1 },
+      },
+      {
+        id: 'override-refused-prescription-line',
+        text: "With Dispense prescriptions, override another pharmacist's refusal of a prescription line at their branch, with a reason, so it can be sold again (never by anyone who opened, rang up or completed a refused bill of that line, or refused it, since its last override)",
         sites: { 'src/server/routers/pharmacy-dispensing.ts': 1 },
       },
       {

@@ -1,4 +1,5 @@
 import 'server-only';
+import { readReviewRelease } from './review-release';
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import type { CounterReceipt } from './counter-receipt';
@@ -43,13 +44,20 @@ export async function readDispensingLabelSources(
   if (!profile?.licenceNumber.trim() || !profile.qualifiedPersonRegistration.trim()) return [];
   const sources: DispensingLabelSource[] = [];
   for (const line of lines) {
+    const { signature } = await readReviewRelease(db, {
+      organizationId,
+      reviewItem: { saleLineId: line.id },
+    });
+    if (!signature) continue;
     const captures = await db.pharmacyRefillReminderCapture.findMany({
       where: {
         ...scope,
         pharmacistDecision: {
           organizationId: scope.organizationId,
-          kind: 'SIGN',
-          signedAt: { not: null },
+          id: signature.id,
+          ...(signature.kind === 'OVERRIDE'
+            ? { kind: 'OVERRIDE', overrideSignedAt: { not: null } }
+            : { kind: 'SIGN', signedAt: { not: null } }),
           reviewItem: {
             organizationId: scope.organizationId,
             saleLineId: line.id,

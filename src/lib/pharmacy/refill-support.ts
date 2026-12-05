@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { readReviewRelease } from './review-release';
+
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { assertClinicalDetailPurpose } from './patient-prescriptions';
@@ -158,17 +160,16 @@ export async function captureRefillReminder(
   });
   if (!consent?.granted) throw new RefillSupportError('REMINDER_CONSENT_REQUIRED');
 
+  // POS fills identify their precise sale line. A later fill of the same
+  // prescription must never supply the release for this one.
+  const saleLineId = /^(?:rx-reference|controlled):(.*)$/.exec(fill.idempotencyKey)?.[1];
   const pharmacistDecision = fill.line.medicine.rx
-    ? await db.pharmacyPharmacistReviewDecision.findFirst({
-        where: {
+    ? (
+        await readReviewRelease(db, {
           organizationId: scope.organizationId,
-          kind: 'SIGN',
-          signedAt: { not: null },
-          reviewItem: { prescriptionLineId: fill.prescriptionLineId },
-        },
-        orderBy: { createdAt: 'desc' },
-        include: { reviewItem: { select: { saleLineId: true } } },
-      })
+          reviewItem: { prescriptionLineId: fill.prescriptionLineId, saleLineId },
+        })
+      ).signature
     : null;
   const reviewedSaleLine = pharmacistDecision
     ? await db.pharmacySaleLine.findFirst({

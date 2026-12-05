@@ -134,8 +134,10 @@ export function PharmacistQueueConsole() {
             title={active.line.medicine.productName}
             titleLevel={2}
             actions={
+              // DEV-1071: the decision in force, so a signed line refused later reads refused.
               <StatusPill
-                status={active.decisions.some((d) => d.kind === 'SIGN') ? 'signed' : 'in review'}
+                status={active.release}
+                tone={active.release === 'refused' ? 'danger' : undefined}
               />
             }
           >

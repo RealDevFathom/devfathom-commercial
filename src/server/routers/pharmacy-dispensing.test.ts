@@ -23,8 +23,9 @@ vi.mock('@/server/audit', () => ({
   recordTrpcAudit: vi.fn(),
 }));
 
+import { SUPPORT_SESSION_CLINICAL_REFUSED_MESSAGE } from '@/lib/tenancy/support-session-rule';
 import type { TRPCContext } from '../trpc';
-import { pharmacyDispensingRouter } from './pharmacy-dispensing';
+import { clinicalReviewScope, pharmacyDispensingRouter } from './pharmacy-dispensing';
 
 function caller() {
   return pharmacyDispensingRouter.createCaller({
@@ -296,5 +297,106 @@ describe('QA-7 substitution workspace patient records', () => {
     expect(result.canViewPatients).toBe(true);
     expect(result.lines[0]!.line.prescription.patient).toEqual(patient);
     expect(query()).toContain('"patient":{"select":{"id":true,"displayName":true}}');
+  });
+});
+
+describe('DEV-1071 a support session never decides a prescription review', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.can.mockResolvedValue(true);
+  });
+
+  const supportDb = () => ({
+    $queryRaw: vi.fn(async () => []),
+    $executeRaw: vi.fn(async () => 0),
+    user: { findFirst: vi.fn(), findUnique: vi.fn() },
+    pharmacySaleLine: { findFirst: vi.fn() },
+    pharmacyPharmacistReviewItem: { findFirst: vi.fn() },
+    pharmacyPharmacistReviewDecision: { findFirst: vi.fn(), create: vi.fn() },
+  });
+  const expectNothingTouched = (db: ReturnType<typeof supportDb>) => {
+    expect(db.$queryRaw).not.toHaveBeenCalled();
+    expect(db.$executeRaw).not.toHaveBeenCalled();
+    expect(db.user.findFirst).not.toHaveBeenCalled();
+    expect(db.user.findUnique).not.toHaveBeenCalled();
+    expect(db.pharmacyPharmacistReviewItem.findFirst).not.toHaveBeenCalled();
+    expect(db.pharmacySaleLine.findFirst).not.toHaveBeenCalled();
+    expect(db.pharmacyPharmacistReviewDecision.findFirst).not.toHaveBeenCalled();
+    expect(db.pharmacyPharmacistReviewDecision.create).not.toHaveBeenCalled();
+  };
+  const CLINICAL_REFUSAL = { code: 'FORBIDDEN', message: SUPPORT_SESSION_CLINICAL_REFUSED_MESSAGE };
+
+  it('says the refusal is a clinical decision a support session cannot make', () => {
+    expect(SUPPORT_SESSION_CLINICAL_REFUSED_MESSAGE).toMatch(/clinical decision/);
+    expect(SUPPORT_SESSION_CLINICAL_REFUSED_MESSAGE).toMatch(/support session cannot make/);
+  });
+
+  it('refuses a self-signature before anything is read or written', async () => {
+    const db = supportDb();
+    await expect(
+      supportCaller(db).selfSignReview({ reviewItemId: 'review-1', pin: '4826' })
+    ).rejects.toMatchObject(CLINICAL_REFUSAL);
+    expectNothingTouched(db);
+  });
+
+  function supportCaller(db: ReturnType<typeof supportDb>) {
+    return pharmacyDispensingRouter.createCaller({
+      db,
+      entitlements: { organizationId: 'org-a', enabledModules: ['pharmacy-core'] },
+      session: {
+        expires: 'later',
+        user: {
+          id: 'pharmacist-acted-as',
+          role: 'EMPLOYEE',
+          status: 'ACTIVE',
+          organizationId: 'org-a',
+          isSupportSession: true,
+        },
+      },
+      organization: null,
+      support: { supportSessionId: 'support-1', platformUserId: 'operator-1' },
+      requestMeta: { ip: null, userAgent: null },
+      audit: { detail: {} },
+    } as unknown as TRPCContext);
+  }
+
+  it.each(['SIGN', 'REFUSE', 'OVERRIDE'] as const)(
+    'refuses a %s decision before anything is read or written',
+    async (kind) => {
+      const db = supportDb();
+      await expect(
+        supportCaller(db).decideReview({
+          reviewItemId: 'review-1',
+          kind,
+          reason: 'Dose confirmed with the prescriber.',
+        })
+      ).rejects.toMatchObject(CLINICAL_REFUSAL);
+      expectNothingTouched(db);
+    }
+  );
+});
+
+describe('DEV-1071 the dashboard tile counts what is still awaiting review', () => {
+  it('uses the shared pending rule for the branches it reads', async () => {
+    const $queryRaw = vi.fn(async () => [{ id: 'review-1' }]);
+    const ctx = {
+      db: { user: { findUnique: vi.fn(async () => null) }, $queryRaw },
+      entitlements: { organizationId: 'org-a' },
+      session: { user: { id: 'pharmacist-1' } },
+    } as unknown as TRPCContext;
+    await expect(clinicalReviewScope(ctx, ['branch-1'])).resolves.toEqual({
+      organizationId: 'org-a',
+      id: { in: ['review-1'] },
+    });
+    // A tagged template: the branch filter is a nested fragment among the values.
+    const [, ...values] = $queryRaw.mock.calls[0] as unknown as [unknown, ...unknown[]];
+    const pending = values.find((value): value is { sql: string; values: unknown[] } =>
+      Boolean((value as { sql?: string } | null)?.sql?.includes('pharmacy_rx_review_pending'))
+    );
+    // The same definition the owner command centre counts with (src/lib/pharmacy/reports.ts).
+    expect(pending?.sql).toContain(
+      'pharmacy_rx_review_pending(review."organizationId", review.id)'
+    );
+    expect(pending?.values).toContain('branch-1');
   });
 });

@@ -1,6 +1,8 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+const queue = vi.hoisted(() => ({ items: [] as unknown[] }));
+
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({ pharmacyDispensing: { reviewQueue: { invalidate: vi.fn() } } }),
@@ -9,7 +11,7 @@ vi.mock('@/lib/trpc', () => ({
         useQuery: () => ({
           isLoading: false,
           error: null,
-          data: { items: [], currentUserId: 'user' },
+          data: { items: queue.items, currentUserId: 'user' },
         }),
       },
       decideReview: { useMutation: () => ({ mutateAsync: vi.fn() }) },
@@ -19,7 +21,10 @@ vi.mock('@/lib/trpc', () => ({
 
 import { PharmacistQueueConsole } from './pharmacist-queue-console';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  queue.items = [];
+});
 
 describe('pharmacist queue empty state', () => {
   it('explains what appears in the queue and links to the Counter', () => {
@@ -33,5 +38,36 @@ describe('pharmacist queue empty state', () => {
       'href',
       '/pharmacy/counter'
     );
+  });
+});
+
+describe('pharmacist queue status (DEV-1071)', () => {
+  it('shows the decision in force: a line signed and then refused reads refused', () => {
+    queue.items = [
+      {
+        id: 'review-1',
+        requestedByUserId: 'seller',
+        release: 'refused',
+        line: {
+          directions: 'One capsule three times a day',
+          medicine: { productName: 'Amoxicillin' },
+          prescription: {
+            prescriber: { id: 'prescriber-1', name: 'Dr Synthetic' },
+            patient: { displayName: 'Synthetic patient' },
+          },
+        },
+        decisions: [
+          { id: 'decision-1', kind: 'SIGN', reason: null },
+          { id: 'decision-2', kind: 'REFUSE', reason: 'Interacts with current medicines.' },
+        ],
+      },
+    ];
+    render(<PharmacistQueueConsole />);
+
+    const pill = screen
+      .getAllByText('refused')
+      .find((node) => node.getAttribute('data-slot') === 'status-pill');
+    expect(pill).toHaveAttribute('data-tone', 'danger');
+    expect(screen.queryByText('signed')).not.toBeInTheDocument();
   });
 });

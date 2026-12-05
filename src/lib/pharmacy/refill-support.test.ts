@@ -22,6 +22,7 @@ function mockDb(
     prescriptionFill: {
       findFirst: vi.fn().mockResolvedValue({
         id: 'fill_1',
+        idempotencyKey: 'rx-reference:sale_line_1',
         prescriptionLineId: 'line_1',
         quantityCanonicalUnits: 30,
         dispensedAt,
@@ -50,6 +51,7 @@ function mockDb(
           ? null
           : {
               id: 'decision_1',
+              kind: 'SIGN',
               signedAt: dispensedAt,
               reviewItem: { saleLineId: 'sale_line_1' },
             }
@@ -123,6 +125,14 @@ describe('RX-07 capture-only reminder gate', () => {
       directionsUrdu: 'روزانہ ایک گولی لیں',
       idempotencyKey: 'refill-fill-1',
     });
+    expect(db.pharmacyPharmacistReviewDecision.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          organizationId: scope.organizationId,
+          reviewItem: { prescriptionLineId: 'line_1', saleLineId: 'sale_line_1' },
+        }),
+      })
+    );
     expect(result).toMatchObject({ status: 'CAPTURED', medicineName: 'Metformin' });
     expect(db.pharmacyRefillReminderCapture.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -152,6 +162,22 @@ describe('RX-07 capture-only reminder gate', () => {
     expect(db.pharmacyRefillReminderCapture.create).not.toHaveBeenCalled();
   });
 
+  it('refuses capture when the latest decision on this fill is a refusal', async () => {
+    const db = mockDb();
+    db.pharmacyPharmacistReviewDecision.findFirst.mockResolvedValue({
+      id: 'refusal',
+      kind: 'REFUSE',
+    });
+    await expect(
+      captureRefillReminder(db as never, scope, {
+        fillId: 'fill_1',
+        channel: 'SMS',
+        directionsUrdu: 'روزانہ ایک گولی لیں',
+        idempotencyKey: 'synthetic-refusal',
+      })
+    ).rejects.toMatchObject({ reason: 'PHARMACIST_APPROVAL_REQUIRED' });
+    expect(db.pharmacyRefillReminderCapture.create).not.toHaveBeenCalled();
+  });
   it('NEGATIVE: refuses pharmacist evidence from a sale in another branch', async () => {
     const db = mockDb({ reviewedInBranch: false });
     await expect(

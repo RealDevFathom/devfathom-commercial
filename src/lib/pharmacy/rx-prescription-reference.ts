@@ -3,6 +3,11 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { workspaceTimezone } from '@/lib/timezone';
 
 import type { LedgerScope } from './stock-ledger';
+import {
+  holdPrescriptionLines,
+  readPrescriptionLineRefusals,
+  readSaleLineReviews,
+} from './review-release';
 import { prescriptionIsCurrent } from './prescription-calendar';
 import { assertPharmacistApproved, PharmacyDispensingError } from './dispensing';
 import { PHARMACIST_CHECK_OFF_SIGNATURE_PREFIX } from './pharmacist-check';
@@ -46,15 +51,14 @@ export class PharmacyRxReferenceError extends Error {
  * non-controlled line unless a pharmacist attached a prescription reference to it AND a
  * pharmacist signed the RX-03 review of that sale line. A reference is only ever attached by a
  * pharmacist through `resolvePrescriptionReference`, which checks it is real, current and not
- * exhausted; attaching queues the review, and SIGN is the sole sale-release event. The review is
+ * exhausted; attaching queues the review, and its latest gating decision must carry a signature. The review is
  * queued with the pharmacist who rang up the line as its requester, and the database refuses a
  * decision by the requester (`pharmacy_review_no_self_approval`), so a different pharmacist signs
  * it from the pharmacist queue. DEV-950: only under the solo rule (nobody else at the branch could
  * sign it) may the requester sign it themselves, at the counter, by re-entering their own PIN;
  * that signature names its self-approved audit entry, without which the database refuses it
  * (`src/lib/pharmacy/rx-review-self-sign.ts`). Controlled lines
- * keep their own register gate (prescription or witnessed emergency supply), so they are not
- * judged here.
+ * keep their own register gate (prescription or witnessed emergency supply), and an explicit review refusal still holds.
  *
  * DEV-911: when the owner has switched the pharmacist check at each sale off, neither the
  * prescription nor the signed review is demanded. The setting is read only when this gate is
@@ -71,18 +75,48 @@ export async function assertRxLinesPrescribed(
   scope?: { organizationId: string }
 ): Promise<void> {
   await assertControlledLinesCheckedWhileOn(db, lines, scope);
+  // Controlled lines keep their register or emergency authorization. If a
+  // pharmacist explicitly refused their review, that refusal also holds.
+  // DEV-1071: a refusal binds the prescription line, so one given on any other bill or branch
+  // holds here too, whatever the owner's check setting, until a reasoned override clears it.
+  // The lines are held while they are read, so a refusal being written now is seen. Every
+  // prescription line of the bill is held in one pass, in id order, after the bill (the caller
+  // holds it): the order the decision trigger and controlled dispensing take them in.
+  const controlledLineIds = lines
+    .filter((line) => line.medicine?.controlled)
+    .map((line) => line.id);
+  const referenced = lines
+    .map((line) => line.prescriptionLineId)
+    .filter((id): id is string => Boolean(id));
+  const controlledItems = controlledLineIds.length
+    ? await db.pharmacyPharmacistReviewItem.findMany({
+        where: { organizationId: scope?.organizationId, saleLineId: { in: controlledLineIds } },
+        select: { prescriptionLineId: true },
+      })
+    : [];
+  await holdPrescriptionLines(db, scope?.organizationId, [
+    ...controlledItems.map((item) => item.prescriptionLineId),
+    ...referenced,
+  ]);
+  const controlledReviews = await readSaleLineReviews(db, scope?.organizationId, controlledLineIds);
+  if (controlledReviews.some((review) => review.refusal))
+    throw new PharmacyDispensingError('PHARMACIST_APPROVAL_REQUIRED', true);
+  const lineRefusals = await readPrescriptionLineRefusals(db, scope?.organizationId, referenced);
+  if (lineRefusals.size) throw new PharmacyDispensingError('PHARMACIST_APPROVAL_REQUIRED', true);
   const regulated = lines.filter((line) => needsRxSaleGrant(line.medicine));
-  try {
-    if (regulated.some((line) => !line.prescriptionLineId))
-      throw new PharmacyRxReferenceError('PRESCRIPTION_REQUIRED');
-    for (const line of regulated) await assertPharmacistApproved(db, line.id);
-  } catch (error) {
-    if (
-      (error instanceof PharmacyRxReferenceError || error instanceof PharmacyDispensingError) &&
-      !(await pharmacistCheckAtSaleEnabled(db, scope?.organizationId))
-    )
-      return;
-    throw error;
+  let checkEnabled: boolean | undefined;
+  for (const line of regulated) {
+    try {
+      if (!line.prescriptionLineId) {
+        checkEnabled ??= await pharmacistCheckAtSaleEnabled(db, scope?.organizationId);
+        if (checkEnabled) throw new PharmacyRxReferenceError('PRESCRIPTION_REQUIRED');
+      }
+      await assertPharmacistApproved(db, line.id);
+    } catch (error) {
+      if (!(error instanceof PharmacyDispensingError) || error.refused) throw error;
+      checkEnabled ??= await pharmacistCheckAtSaleEnabled(db, scope?.organizationId);
+      if (checkEnabled) throw error;
+    }
   }
 }
 

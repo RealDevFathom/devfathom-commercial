@@ -30,6 +30,10 @@ import { readPharmacistCheckPolicy } from '@/lib/pharmacy/pharmacist-check-polic
 import { pharmacistCheckOffSignature } from '@/lib/pharmacy/pharmacist-check';
 import { PharmacyDispensingError } from '@/lib/pharmacy/dispensing';
 import {
+  PRESCRIPTION_LINE_REFUSED,
+  readPrescriptionLineRefusals,
+} from '@/lib/pharmacy/review-release';
+import {
   PharmacyRxReferenceError,
   attachPrescriptionReference,
   resolvePrescriptionReference,
@@ -3833,9 +3837,12 @@ export const pharmacySalesRouter = router({
             return result;
           }
           if (!authorization.prescriptionLineId) return blocked();
-          // Lock prescription and branch before stock allocation, fill numbering and register numbering.
-          await db.$queryRaw`SELECT id FROM pharmacy_prescription_lines WHERE "organizationId"=${scope.organizationId} AND id=${authorization.prescriptionLineId} FOR UPDATE`;
+          // Lock the bill, then the prescription line, then the branch register, before stock
+          // allocation, fill numbering and register numbering. DEV-1071: the bill before the
+          // prescription line, the order payment and every pharmacist decision take them in
+          // (review-release.ts, the decision trigger), so none of them can deadlock another.
           await lockSaleForControlledLine(db, scope, input.saleId);
+          await db.$queryRaw`SELECT id FROM pharmacy_prescription_lines WHERE "organizationId"=${scope.organizationId} AND id=${authorization.prescriptionLineId} FOR UPDATE`;
           await lockRegister(db, scope.organizationId, scope.branchId);
           const rx = await db.prescriptionLine.findFirst({
             where: {
@@ -3874,6 +3881,10 @@ export const pharmacySalesRouter = router({
             rx.fills.length > rx.prescription.authorizedRepeats
           )
             return { blocked: 'Prescription quantity or repeat allowance is exhausted.' };
+          // DEV-1071: a refusal binds the prescription line (locked above), so the witnessed
+          // signature below cannot release it. Only a reasoned override in the queue clears it.
+          if ((await readPrescriptionLineRefusals(db, scope.organizationId, [rx.id])).size)
+            return { blocked: PRESCRIPTION_LINE_REFUSED };
           if (
             !(await hasEffectiveConsent(
               db,

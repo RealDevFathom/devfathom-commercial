@@ -234,8 +234,11 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['dispense-prescriptions/sign-own-line-alone'],
   },
   'pharmacyDispensing.decideReview': {
-    gate: "capabilityProcedure('pharmacy:dispense') + rxReviewSignerDenial (active, assigned to the sale's branch or org ADMIN)",
-    lines: ['dispense-prescriptions/check-query-refuse-sign'],
+    gate: "capabilityProcedure('pharmacy:dispense') + rxReviewSignerDenial (active, assigned to the sale's branch or org ADMIN); overriding a refusal also needs pharmacy:safety, a reason, and someone who did not open, ring up or complete any refused bill of the line or refuse it since its last override; no support session",
+    lines: [
+      'dispense-prescriptions/check-query-refuse-sign',
+      'controlled-medicines/override-refused-prescription-line',
+    ],
   },
   'pharmacyDispensing.enqueueReview': {
     gate: "capabilityProcedure('pharmacy:dispense') + sale-line branch check",
@@ -254,7 +257,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['dispense-prescriptions/check-query-refuse-sign'],
   },
   'pharmacyDispensing.selfSignReview': {
-    gate: "capabilityProcedure('pharmacy:dispense') + solo rule (assertRxSelfSignAllowed) + own fresh approval code",
+    gate: "capabilityProcedure('pharmacy:dispense') + solo rule (assertRxSelfSignAllowed) + own fresh approval code; no support session",
     lines: ['dispense-prescriptions/sign-own-line-alone'],
   },
   'pharmacyDispensing.substitutionWorkspace': {

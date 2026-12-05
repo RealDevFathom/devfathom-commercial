@@ -107,9 +107,16 @@ describe('prescription reference validity in the organization timezone', () => {
 describe('assertRxLinesPrescribed (DEV-629)', () => {
   const otc = { rx: false, restricted: false, controlled: false };
   const reviewDb = (signed: boolean) => {
-    const findFirst = vi.fn().mockResolvedValue(signed ? { id: 'decision-1' } : null);
+    const findFirst = vi
+      .fn()
+      .mockResolvedValue(signed ? { id: 'decision-1', kind: 'SIGN', signedAt: new Date() } : null);
     return {
-      db: { pharmacyPharmacistReviewDecision: { findFirst } } as unknown as ScopedDb,
+      db: {
+        // DEV-1071: no prescription line is refused on another bill.
+        pharmacyPharmacistReviewDecision: { findFirst, findMany: vi.fn(async () => []) },
+        pharmacyPharmacistReviewItem: { findMany: vi.fn(async () => []) },
+        $executeRaw: vi.fn(async () => 1),
+      } as unknown as ScopedDb,
       findFirst,
     };
   };
@@ -142,8 +149,24 @@ describe('assertRxLinesPrescribed (DEV-629)', () => {
       code: 'PHARMACIST_APPROVAL_REQUIRED',
     });
     expect(findFirst).toHaveBeenCalledExactlyOnceWith({
-      where: { reviewItem: { saleLineId: 'rx-line' }, kind: 'SIGN', signedAt: { not: null } },
-      select: { id: true },
+      where: {
+        reviewItem: { saleLineId: 'rx-line' },
+        OR: [
+          { kind: 'REFUSE' },
+          { kind: 'SIGN', signedAt: { not: null } },
+          { kind: 'OVERRIDE', overrideSignedAt: { not: null } },
+        ],
+      },
+      orderBy: [{ createdAt: 'desc' }, { kind: 'asc' }, { id: 'desc' }],
+      take: 1,
+      select: {
+        id: true,
+        kind: true,
+        signedAt: true,
+        overrideSignedAt: true,
+        actorUserId: true,
+        reviewItem: { select: { saleLineId: true } },
+      },
     });
   });
 
