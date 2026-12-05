@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FiscalExceptionRegister } from '@/lib/pharmacy/accounts/fiscal-exceptions';
 
 const mocks = vi.hoisted(() => ({ load: vi.fn() }));
-vi.mock('./access', () => ({
-  loadFiscalExceptionRegister: mocks.load,
+vi.mock('./access', () => ({ loadFiscalExceptionRegister: mocks.load }));
+vi.mock('./page-access', () => ({
   loadFiscalExceptionBranches: async () => [{ id: 'branch-1', name: 'Main' }],
 }));
 import Page from './page';

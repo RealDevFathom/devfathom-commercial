@@ -12,7 +12,8 @@ import {
   type FiscalExceptionRegister,
 } from '@/lib/pharmacy/accounts/fiscal-exceptions';
 import { BranchSelect, type BranchOption } from '../branch-picker';
-import { loadFiscalExceptionBranches, loadFiscalExceptionRegister } from './access';
+import { loadFiscalExceptionRegister } from './access';
+import { loadFiscalExceptionBranches } from './page-access';
 import {
   FISCAL_BRANCH_ERROR,
   fiscalExceptionError,

@@ -3,10 +3,8 @@ import { TRPCError } from '@trpc/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ read: vi.fn(), branches: vi.fn() }));
-vi.mock('./access', () => ({
-  loadFiscalExceptionBranches: mocks.branches,
-  loadFiscalExceptionRegister: mocks.read,
-}));
+vi.mock('./access', () => ({ loadFiscalExceptionRegister: mocks.read }));
+vi.mock('./page-access', () => ({ loadFiscalExceptionBranches: mocks.branches }));
 import Page from './page';
 
 beforeEach(() => {
