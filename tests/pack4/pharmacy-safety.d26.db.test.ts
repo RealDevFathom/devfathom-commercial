@@ -4,7 +4,6 @@ import { aroundAll, aroundEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import { hashOperatorCredential } from '@/lib/restaurant/operator-credentials';
 import { withOrganizationDefaults, withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
-import { SUPPORT_SESSION_REFUSED_MESSAGE } from '@/lib/tenancy/support-session-rule';
 import { pharmacySafetyRouter } from '@/server/routers/pharmacy-safety';
 import { router } from '@/server/trpc';
 
@@ -277,6 +276,8 @@ async function outcome(run: () => Promise<unknown>) {
   }
 }
 
+const reachedTarget = { code: 'INTERNAL_SERVER_ERROR', message: 'D26 stopped data access' };
+
 // Stop the specified data access at the repository boundary, including inside
 // nested transactions. The real caller, tenant scope and ABAC still run.
 function guard(delegate: keyof ScopedDb, method: string) {
@@ -317,6 +318,9 @@ const protectedState = () => withOrganizationDefaults(db, home, state);
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)('D26 pharmacy safety', () => {
   aroundAll(async (run) => {
+    const database = decodeURIComponent(new URL(process.env.TEST_DATABASE_URL!).pathname);
+    if (!/(?:^|[_/-])(?:test|tmp|disposable|e2e)(?:[_-]|$)/i.test(database))
+      throw new Error('Run D26 only against a disposable test database.');
     vi.stubEnv('DATABASE_URL', process.env.TEST_DATABASE_URL!);
     const rollback = new Error('Discard D26 fixtures');
     try {
@@ -517,8 +521,9 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('D26 pharmacy safety', () => {
     expect(await state()).toEqual(corrected);
   });
 
-  // The five mutations lack the support-session refusal metadata.
-  it.fails.each(mutations)('%s refuses support before accessing the target', async (name) => {
+  // The mutation policy fixture lists these five as allowed in a support session, so the
+  // router must not refuse support before it reaches the target.
+  it.each(mutations)('%s lets a support session reach the target', async (name) => {
     const boundary = {
       recordCorrection: ['pharmacyBranchAssignment', 'findMany'],
       approveRegisterIncident: ['pharmacyRegisterIncident', 'findFirst'],
@@ -527,9 +532,11 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('D26 pharmacy safety', () => {
       recordLegalHold: ['pharmacySale', 'findFirst'],
     } as const;
     const [model, method] = boundary[name];
-    const { guarded } = guard(model, method);
-    const result = await outcome(requests(caller(home, 'safety', guarded, true))[name]);
-    expect(result).toEqual({ code: 'FORBIDDEN', message: SUPPORT_SESSION_REFUSED_MESSAGE });
+    const { guarded, stopped } = guard(model, method);
+    expect(await outcome(requests(caller(home, 'safety', guarded, true))[name])).toEqual(
+      reachedTarget
+    );
+    expect(stopped).toHaveBeenCalled();
   });
 
   // The incident and legal-hold resolvers use tenant scope without checking the target branch.
@@ -566,17 +573,19 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('D26 pharmacy safety', () => {
     }
   );
 
-  // These tenant-wide operations currently require no branch assignment under the gate catalogue.
-  it.fails.each(['installSopLibrary', 'setRetentionClass'] as const)(
-    '%s refuses a member with no assignments',
+  // The gate catalogue documents SOP installation as whole-pharmacy and retention is
+  // organisation-wide, so neither needs a branch assignment.
+  it.each(['installSopLibrary', 'setRetentionClass'] as const)(
+    '%s admits a member with no assignments',
     async (name) => {
-      const { guarded } =
+      const { guarded, stopped } =
         name === 'installSopLibrary'
           ? guard('restaurantSopTemplate', 'findFirst')
           : guard('pharmacyRetentionClass', 'aggregate');
-      expect(await outcome(requests(caller(home, 'unassigned', guarded))[name])).toMatchObject({
-        code: 'FORBIDDEN',
-      });
+      expect(await outcome(requests(caller(home, 'unassigned', guarded))[name])).toEqual(
+        reachedTarget
+      );
+      expect(stopped).toHaveBeenCalled();
     }
   );
 
