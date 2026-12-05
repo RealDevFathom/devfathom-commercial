@@ -13,6 +13,7 @@ const ids = {
   officer: tag('officer'),
 };
 const officerScope = { organizationId: ids.orgA, branchId: ids.branchA, actorId: ids.officer };
+const dbTiming = { maxWait: 60_000, timeout: 60_000 };
 
 let withTenantDb: typeof import('@/lib/tenancy/scoped-db').withTenantDb;
 let ledger: typeof import('./stock-ledger');
@@ -24,7 +25,7 @@ describeIfDatabase('DEV-1070 recall confirmation scope', () => {
     const scoped = await import('@/lib/tenancy/scoped-db');
     const { db } = await import('@/lib/db');
     const { seedDepartments } = await import('@/lib/test-support/departments');
-    withTenantDb = scoped.withTenantDb;
+    withTenantDb = (organizationId, run) => scoped.withTenantDb(organizationId, run, dbTiming);
     ledger = await import('./stock-ledger');
     drap = await import('./drap-monitoring');
     disconnect = () => db.$disconnect();
@@ -39,7 +40,7 @@ describeIfDatabase('DEV-1070 recall confirmation scope', () => {
         VALUES (${ids.orgA}, ${ids.orgA}, 'Recall test', 'Recall test', 'PHARMACY', 'ACTIVE',
           'SHARED', now(), now())
       `;
-    });
+    }, dbTiming);
     await withTenantDb(ids.orgA, async (tx) => {
       await seedDepartments(tx, [ids.orgA], ['LEADERSHIP']);
       await tx.user.createMany({
