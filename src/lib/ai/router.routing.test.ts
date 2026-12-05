@@ -14,8 +14,10 @@ import { AIUnavailableError, createAIModel } from './provider';
 import {
   CIRCUIT_LONG_OPEN_MS,
   CIRCUIT_OPEN_MS,
+  RESERVED_OUTPUT_TOKENS,
   __setRouterDependenciesForTests,
   candidateChain,
+  estimateCallTokens,
   karachiMonthBounds,
   readRoutedAvailability,
   resolveRoutingSettings,
@@ -146,6 +148,8 @@ function setup(
     stored?: StoredAISettings | null;
     keys?: Partial<Record<'anthropic' | 'openai', string | null>>;
     spendFails?: boolean;
+    /** The saved-settings read throws (database down, permission error). */
+    settingsFail?: boolean;
     deepStrategy?: boolean | 'fails';
     /** Use the router's real (timer-based) sleep, for fake-timer tests. */
     realSleep?: boolean;
@@ -165,7 +169,10 @@ function setup(
   const clock = { now: new Date('2026-11-02T12:00:00Z') };
   const deps: Partial<RouterDependencies> = {
     now: () => clock.now,
-    storedSettings: async () => options.stored ?? null,
+    storedSettings: async () => {
+      if (options.settingsFail) throw new Error('settings db down');
+      return options.stored ?? null;
+    },
     spend: async (provider) => {
       if (options.spendFails) throw new Error('db down');
       return options.spend?.[provider] ?? 0;
@@ -236,6 +243,7 @@ function setup(
     behaviours,
     timers,
     fireTimer,
+    deps,
   };
 }
 
@@ -373,6 +381,31 @@ describe('routing policy', () => {
 });
 
 describe('fallback chain', () => {
+  it('caps the provider call at the output tokens it reserved when the caller sets none', async () => {
+    const { log } = setup();
+    await generate();
+    expect(log[0].options.maxOutputTokens).toBe(RESERVED_OUTPUT_TOKENS);
+
+    const own = setup();
+    await generateText({
+      model: createAIModel(ENV, { feature: 'ask-fathom', organizationId: 'org-1' }).model,
+      prompt: 'hello',
+      maxOutputTokens: 300,
+      maxRetries: 0,
+    });
+    expect(own.log[0].options.maxOutputTokens).toBe(300);
+  });
+
+  it('reserves input at no fewer tokens than the prompt has UTF-8 bytes', () => {
+    // Byte-level tokenizers never produce more tokens than bytes, whatever the script.
+    const text = 'دواؤں کی فہرست 薬のリスト';
+    const estimate = estimateCallTokens({
+      prompt: [{ role: 'user', content: [{ type: 'text', text }] }],
+    });
+    expect(estimate.inputTokens).toBeGreaterThanOrEqual(new TextEncoder().encode(text).length);
+    expect(estimate.outputTokens).toBe(RESERVED_OUTPUT_TOKENS);
+  });
+
   it('answers from the first provider and records its priced usage', async () => {
     const { calls, recorded, alerts } = setup();
     const result = await generate();
@@ -574,6 +607,66 @@ describe('fallback chain', () => {
     const { calls } = setup({ spendFails: true });
     await expect(generate()).rejects.toThrow();
     expect(calls).toEqual([]);
+  });
+
+  it('refuses paid calls when the saved settings cannot be read (N1.2)', async () => {
+    quiet();
+    const { calls } = setup({ settingsFail: true });
+    await expect(generate()).rejects.toMatchObject({
+      name: 'AIUnavailableError',
+      reason: 'SETTINGS_UNAVAILABLE',
+    });
+    let streamError: unknown;
+    await streamText({
+      model: createAIModel(ENV, { feature: 'ask-fathom', organizationId: 'org-1' }).model,
+      prompt: 'hello',
+      maxRetries: 0,
+      onError: ({ error }) => {
+        streamError = error;
+      },
+    }).consumeStream();
+    expect(streamError).toMatchObject({ reason: 'SETTINGS_UNAVAILABLE' });
+    expect(calls).toEqual([]);
+    await expect(readRoutedAvailability(ENV)).resolves.toEqual({
+      available: false,
+      reason: 'SETTINGS_UNAVAILABLE',
+    });
+  });
+
+  it('never lifts a saved restriction when a later settings read fails', async () => {
+    quiet();
+    // A saved Disabled switch and a zero cap are both read once, then the read fails
+    // after the cache expires: neither may fall back to the permissive environment.
+    let fail = false;
+    const disabled = setup({ stored: stored({ mode: 'Disabled' }) });
+    __setRouterDependenciesForTests({
+      ...disabled.deps,
+      storedSettings: async () => {
+        if (fail) throw new Error('settings db down');
+        return stored({ mode: 'Disabled' });
+      },
+    });
+    await expect(generate()).rejects.toMatchObject({ reason: 'DISABLED' });
+    fail = true;
+    disabled.advance(31_000);
+    await expect(generate()).rejects.toMatchObject({ name: 'AIUnavailableError' });
+    expect(disabled.calls).toEqual([]);
+  });
+
+  it('reads the settings again after a failed read instead of caching the failure', async () => {
+    quiet();
+    let fail = true;
+    const env = setup();
+    __setRouterDependenciesForTests({
+      ...env.deps,
+      storedSettings: async () => {
+        if (fail) throw new Error('settings db down');
+        return null;
+      },
+    });
+    await expect(generate()).rejects.toMatchObject({ reason: 'SETTINGS_UNAVAILABLE' });
+    fail = false;
+    await expect(generate()).resolves.toMatchObject({ text: 'answer from anthropic' });
   });
 
   it('is unavailable (PROVIDERS_FAILED) when every attempt fails', async () => {

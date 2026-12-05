@@ -11,6 +11,10 @@ vi.mock('./spend', () => ({
   readStoredAISettings: vi.fn(),
   readProviderSpend: vi.fn(),
   recordProviderUsage: vi.fn(),
+  reserveProviderSpend: vi.fn(),
+  settleProviderSpend: vi.fn(),
+  releaseProviderSpend: vi.fn(),
+  computeAIUsageCost: vi.fn(),
 }));
 
 import { routeAI } from './router';

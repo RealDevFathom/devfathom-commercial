@@ -111,7 +111,9 @@ export type AIUnavailableReason =
   /** The turn has no model calls or time left. A partial answer may already have streamed. */
   | 'TURN_LIMIT'
   /** Every remaining candidate's circuit breaker is open after repeated failures. */
-  | 'CIRCUIT_OPEN';
+  | 'CIRCUIT_OPEN'
+  /** The saved platform AI settings could not be read, so no paid call is made. */
+  | 'SETTINGS_UNAVAILABLE';
 
 export class AIUnavailableError extends Error {
   constructor(
