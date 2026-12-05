@@ -1,6 +1,7 @@
 import 'server-only';
 
 import type { Prisma } from '@/generated/prisma/client';
+import { nextFloorPlanVersion, versionedFloorPlanWrite } from './floor';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 /**
@@ -27,10 +28,7 @@ export type SectionErrorReason =
   | 'SECTION_NOT_FOUND'
   | 'SECTION_REFERENCED'
   | 'TABLE_NOT_FOUND'
-  | 'TABLE_WRONG_BRANCH'
-  | 'STAFF_NOT_FOUND'
-  | 'STAFF_INACTIVE'
-  | 'STAFF_WRONG_BRANCH';
+  | 'STAFF_NOT_FOUND';
 
 export class SectionError extends Error {
   constructor(
@@ -86,16 +84,21 @@ export async function createSection(db: ScopedDb, input: CreateSectionInput) {
 }
 
 export type UpdateSectionInput = {
+  expectedUpdatedAt: Date;
   name?: string;
   active?: boolean;
 };
 
 export async function updateSection(db: ScopedDb, id: string, patch: UpdateSectionInput) {
   await requireSection(db, id);
-  const data: Prisma.RestaurantServerSectionUncheckedUpdateInput = {};
+  const data: Prisma.RestaurantServerSectionUncheckedUpdateInput = {
+    updatedAt: nextFloorPlanVersion(patch.expectedUpdatedAt),
+  };
   if (patch.name !== undefined) data.name = requireName(patch.name, 'section name');
   if (patch.active !== undefined) data.active = patch.active;
-  return db.restaurantServerSection.update({ where: { id }, data });
+  return versionedFloorPlanWrite(
+    db.restaurantServerSection.update({ where: { id, updatedAt: patch.expectedUpdatedAt }, data })
+  );
 }
 
 /**
@@ -103,16 +106,23 @@ export async function updateSection(db: ScopedDb, id: string, patch: UpdateSecti
  * link is `SetNull`, so a delete would silently drop that attribution);
  * deactivate the section instead. Memberships and assignments cascade away.
  */
-export async function deleteSection(db: ScopedDb, id: string) {
-  await requireSection(db, id);
-  const referencingOrders = await db.restaurantOrder.count({ where: { sectionId: id } });
-  if (referencingOrders > 0) {
-    throw new SectionError(
-      'This section is referenced by orders; deactivate it instead of deleting.',
-      'SECTION_REFERENCED'
+export async function deleteSection(db: ScopedDb, id: string, expectedUpdatedAt: Date) {
+  return db.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<
+      Array<{ id: string }>
+    >`SELECT id FROM restaurant_server_sections WHERE id = ${id} FOR UPDATE`;
+    if (!locked.length) throw new SectionError('Section not found.', 'SECTION_NOT_FOUND');
+    const referencingOrders = await tx.restaurantOrder.count({ where: { sectionId: id } });
+    if (referencingOrders > 0) {
+      throw new SectionError(
+        'This section is referenced by orders; deactivate it instead of deleting.',
+        'SECTION_REFERENCED'
+      );
+    }
+    return versionedFloorPlanWrite(
+      tx.restaurantServerSection.delete({ where: { id, updatedAt: expectedUpdatedAt } })
     );
-  }
-  return db.restaurantServerSection.delete({ where: { id } });
+  });
 }
 
 // ── Table membership ─────────────────────────────────────────────────────────
@@ -122,27 +132,27 @@ export async function deleteSection(db: ScopedDb, id: string) {
  * must exist in scope and belong to the SAME branch as the section. The swap runs
  * in one transaction so the membership never observes a partial state.
  */
-export async function setSectionTables(db: ScopedDb, sectionId: string, tableIds: string[]) {
-  const section = await requireSection(db, sectionId);
+export async function setSectionTables(
+  db: ScopedDb,
+  sectionId: string,
+  tableIds: string[],
+  expectedUpdatedAt: Date
+) {
   const uniqueTableIds = [...new Set(tableIds)];
-
-  for (const tableId of uniqueTableIds) {
-    const table = await db.restaurantTable.findUnique({
-      where: { id: tableId },
-      select: { id: true, floor: { select: { branchId: true } } },
-    });
-    if (!table) {
-      throw new SectionError(`Table ${tableId} does not exist.`, 'TABLE_NOT_FOUND');
-    }
-    if (table.floor.branchId !== section.branchId) {
-      throw new SectionError(
-        `Table ${tableId} belongs to a different branch than this section.`,
-        'TABLE_WRONG_BRANCH'
-      );
-    }
-  }
-
   return db.$transaction(async (tx) => {
+    const section = await versionedFloorPlanWrite(
+      tx.restaurantServerSection.update({
+        where: { id: sectionId, updatedAt: expectedUpdatedAt },
+        data: { updatedAt: nextFloorPlanVersion(expectedUpdatedAt) },
+        select: { branchId: true },
+      })
+    );
+    const tableCount = await tx.restaurantTable.count({
+      where: { id: { in: uniqueTableIds }, floor: { branchId: section.branchId } },
+    });
+    if (tableCount !== uniqueTableIds.length) {
+      throw new SectionError('Table not found.', 'TABLE_NOT_FOUND');
+    }
     await tx.restaurantServerSectionTable.deleteMany({ where: { sectionId } });
     if (uniqueTableIds.length > 0) {
       await tx.restaurantServerSectionTable.createMany({
@@ -175,21 +185,10 @@ export type AssignServerInput = {
 export async function assignServer(db: ScopedDb, input: AssignServerInput) {
   const section = await requireSection(db, input.sectionId);
   const staff = await db.restaurantStaffProfile.findUnique({
-    where: { id: input.staffProfileId },
-    select: { id: true, status: true, primaryBranchId: true },
+    where: { id: input.staffProfileId, primaryBranchId: section.branchId, status: 'ACTIVE' },
+    select: { id: true },
   });
-  if (!staff) {
-    throw new SectionError('Staff profile not found.', 'STAFF_NOT_FOUND');
-  }
-  if (staff.status !== 'ACTIVE') {
-    throw new SectionError('The staff profile is not active.', 'STAFF_INACTIVE');
-  }
-  if (staff.primaryBranchId !== section.branchId) {
-    throw new SectionError(
-      'The staff profile is not assigned to the branch of this section.',
-      'STAFF_WRONG_BRANCH'
-    );
-  }
+  if (!staff) throw new SectionError('Staff profile not found.', 'STAFF_NOT_FOUND');
 
   return db.restaurantServerSectionAssignment.upsert({
     where: {
@@ -239,6 +238,7 @@ export type SectionView = {
   branchId: string;
   name: string;
   active: boolean;
+  updatedAt: Date;
   tables: Array<{ id: string; code: string; floorId: string }>;
   assignments: SectionAssignmentView[];
 };
@@ -263,6 +263,7 @@ export async function listSections(db: ScopedDb, input: ListSectionsInput): Prom
       branchId: true,
       name: true,
       active: true,
+      updatedAt: true,
       tableLinks: {
         select: { table: { select: { id: true, code: true, floorId: true } } },
       },
@@ -288,6 +289,7 @@ export async function listSections(db: ScopedDb, input: ListSectionsInput): Prom
       branchId: section.branchId,
       name: section.name,
       active: section.active,
+      updatedAt: section.updatedAt,
       tables: [...tables.values()].sort((a, b) => a.code.localeCompare(b.code)),
       assignments: section.assignments.map((assignment) => ({
         id: assignment.id,

@@ -161,6 +161,15 @@ describeIfDatabase('catering authenticated endpoints', () => {
           data: { userId: user, capability, effect: 'ALLOW', reason: 'Synthetic acceptance' },
         });
       }
+      // Terminal requests revalidate POS access independently of catering permission (#2342).
+      await tx.restaurantStaffCapabilityGrant.create({
+        data: {
+          staffProfileId: staff,
+          branchId: branch,
+          capability: 'pos:operate',
+          effect: 'ALLOW',
+        },
+      });
       const enrolled = await enrollDevice(tx, { branchId: branch, name: 'Synthetic terminal' });
       secret = enrolled.secret;
       deviceId = enrolled.device.id;
@@ -282,13 +291,25 @@ describeIfDatabase('catering authenticated endpoints', () => {
         data: { effect: 'DENY' },
       })
     );
-    expect((await POST(request())).status).toBe(403);
-    await tenant((tx) =>
-      tx.restaurantStaffCapabilityGrant.updateMany({
-        where: { staffProfileId: staff, capability: 'catering:manage' },
-        data: { effect: 'ALLOW' },
-      })
-    );
+    try {
+      // Losing a capability ends the existing binding (#2342). A fresh session can
+      // still operate POS, but it must independently fail catering authorization.
+      expect((await POST(request())).status).toBe(401);
+      token = await tenant(async (tx) => {
+        const now = new Date();
+        const established = await establishSession(tx, deviceId, now);
+        await bindOperator(tx, established.session.id, staff, now);
+        return established.token;
+      });
+      expect((await POST(request())).status).toBe(403);
+    } finally {
+      await tenant((tx) =>
+        tx.restaurantStaffCapabilityGrant.updateMany({
+          where: { staffProfileId: staff, capability: 'catering:manage' },
+          data: { effect: 'ALLOW' },
+        })
+      );
+    }
     expect(await tenant((tx) => tx.cateringMoneyEvidence.count())).toBe(before);
   });
   it('rejects disabled core package through actual terminal and tRPC guards', async () => {
