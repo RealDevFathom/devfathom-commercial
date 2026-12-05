@@ -34,7 +34,10 @@ const mocks = vi.hoisted(() => ({
   orderTableCount: vi.fn(),
 }));
 
+const version = new Date(0);
 const db = {
+  $transaction: (run: (tx: ScopedDb) => unknown) => run(db),
+  $queryRaw: vi.fn(async () => [{ id: 'locked' }]),
   restaurantBranch: { findUnique: mocks.branchFindUnique },
   restaurantFloor: {
     findUnique: mocks.floorFindUnique,
@@ -122,16 +125,18 @@ describe('createFloor', () => {
 describe('updateFloor', () => {
   it('maps a missing floor to FLOOR_NOT_FOUND', async () => {
     mocks.floorFindUnique.mockResolvedValue(null);
-    await expect(updateFloor(db, 'gone', { name: 'x' })).rejects.toMatchObject({
+    await expect(
+      updateFloor(db, 'gone', { expectedUpdatedAt: version, name: 'x' })
+    ).rejects.toMatchObject({
       reason: 'FLOOR_NOT_FOUND',
     });
   });
 
   it('applies only the fields present in the patch', async () => {
-    await updateFloor(db, 'floor_1', { active: false });
+    await updateFloor(db, 'floor_1', { expectedUpdatedAt: version, active: false });
     expect(mocks.floorUpdate).toHaveBeenCalledWith({
-      where: { id: 'floor_1' },
-      data: { active: false },
+      where: { id: 'floor_1', updatedAt: version },
+      data: { active: false, updatedAt: expect.any(Date) },
     });
   });
 });
@@ -139,13 +144,17 @@ describe('updateFloor', () => {
 describe('deleteFloor (deactivate-not-delete once referenced)', () => {
   it('refuses to delete a floor whose tables have order history', async () => {
     mocks.orderTableCount.mockResolvedValue(2);
-    await expect(deleteFloor(db, 'floor_1')).rejects.toMatchObject({ reason: 'REFERENCED' });
+    await expect(deleteFloor(db, 'floor_1', version)).rejects.toMatchObject({
+      reason: 'REFERENCED',
+    });
     expect(mocks.floorDelete).not.toHaveBeenCalled();
   });
 
   it('deletes an unreferenced floor', async () => {
-    await deleteFloor(db, 'floor_1');
-    expect(mocks.floorDelete).toHaveBeenCalledWith({ where: { id: 'floor_1' } });
+    await deleteFloor(db, 'floor_1', version);
+    expect(mocks.floorDelete).toHaveBeenCalledWith({
+      where: { id: 'floor_1', updatedAt: version },
+    });
   });
 });
 
@@ -185,13 +194,15 @@ describe('createTable', () => {
 describe('updateTable', () => {
   it('maps a missing table to TABLE_NOT_FOUND', async () => {
     mocks.tableFindUnique.mockResolvedValue(null);
-    await expect(updateTable(db, 'gone', { capacity: 6 })).rejects.toMatchObject({
+    await expect(
+      updateTable(db, 'gone', { expectedUpdatedAt: version, capacity: 6 })
+    ).rejects.toMatchObject({
       reason: 'TABLE_NOT_FOUND',
     });
   });
 
   it('excludes its own row from the code-uniqueness check', async () => {
-    await updateTable(db, 'table_1', { code: 'B2' });
+    await updateTable(db, 'table_1', { expectedUpdatedAt: version, code: 'B2' });
     expect(mocks.tableFindFirst).toHaveBeenCalledWith({
       where: { floorId: 'floor_1', code: 'B2', id: { not: 'table_1' } },
       select: { id: true },
@@ -199,10 +210,10 @@ describe('updateTable', () => {
   });
 
   it('deactivates a table (soft removal)', async () => {
-    await updateTable(db, 'table_1', { active: false });
+    await updateTable(db, 'table_1', { expectedUpdatedAt: version, active: false });
     expect(mocks.tableUpdate).toHaveBeenCalledWith({
-      where: { id: 'table_1' },
-      data: { active: false },
+      where: { id: 'table_1', updatedAt: version },
+      data: { active: false, updatedAt: expect.any(Date) },
     });
   });
 });
@@ -210,13 +221,17 @@ describe('updateTable', () => {
 describe('deleteTable (deactivate-not-delete once referenced)', () => {
   it('refuses to delete a table with order history', async () => {
     mocks.orderTableCount.mockResolvedValue(1);
-    await expect(deleteTable(db, 'table_1')).rejects.toMatchObject({ reason: 'REFERENCED' });
+    await expect(deleteTable(db, 'table_1', version)).rejects.toMatchObject({
+      reason: 'REFERENCED',
+    });
     expect(mocks.tableDelete).not.toHaveBeenCalled();
   });
 
   it('deletes an unreferenced table', async () => {
-    await deleteTable(db, 'table_1');
-    expect(mocks.tableDelete).toHaveBeenCalledWith({ where: { id: 'table_1' } });
+    await deleteTable(db, 'table_1', version);
+    expect(mocks.tableDelete).toHaveBeenCalledWith({
+      where: { id: 'table_1', updatedAt: version },
+    });
   });
 });
 
@@ -230,8 +245,15 @@ describe('listFloors (occupancy read model)', () => {
         sortOrder: 0,
         active: true,
         tables: [
-          { id: 't1', code: 'A1', capacity: 4, active: true, orderLinks: [{ orderId: 'o1' }] },
-          { id: 't2', code: 'A2', capacity: 2, active: true, orderLinks: [] },
+          {
+            id: 't1',
+            code: 'A1',
+            capacity: 4,
+            active: true,
+            updatedAt: version,
+            orderLinks: [{ orderId: 'o1' }],
+          },
+          { id: 't2', code: 'A2', capacity: 2, active: true, updatedAt: version, orderLinks: [] },
         ],
       },
     ]);
@@ -245,8 +267,24 @@ describe('listFloors (occupancy read model)', () => {
       order: { status: { notIn: ['CLOSED', 'CANCELLED'] } },
     });
     expect(floors[0].tables).toEqual([
-      { id: 't1', code: 'A1', capacity: 4, active: true, occupied: true, activeOrderIds: ['o1'] },
-      { id: 't2', code: 'A2', capacity: 2, active: true, occupied: false, activeOrderIds: [] },
+      {
+        id: 't1',
+        code: 'A1',
+        capacity: 4,
+        active: true,
+        updatedAt: version,
+        occupied: true,
+        activeOrderIds: ['o1'],
+      },
+      {
+        id: 't2',
+        code: 'A2',
+        capacity: 2,
+        active: true,
+        updatedAt: version,
+        occupied: false,
+        activeOrderIds: [],
+      },
     ]);
   });
 

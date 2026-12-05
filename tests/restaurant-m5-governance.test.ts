@@ -121,6 +121,8 @@ const M5_COLUMNS = {
     'serviceChargeRefundAmount',
     'taxRefundAmount',
     'deliveryFeeRefundAmount',
+    'roundingRefundAmount', // #2053
+    'cardMachineRefundReference', // #1996
   ],
   restaurant_drawer_sessions: [
     'id',
@@ -177,6 +179,7 @@ const M5_COLUMNS = {
     'createdAt',
     'deliveryFeeSales',
     'deliveryFeeRefunds',
+    'manualCardSummary', // #1996
   ],
   restaurant_daily_close_tender_totals: [
     'id',
@@ -357,7 +360,7 @@ const M5_ENUMS = [
   ['RestaurantBillSplitKind', ['NONE', 'BY_ITEM', 'BY_SEAT', 'FRACTIONAL']],
   ['RestaurantTenderType', ['CASH', 'CARD', 'OTHER']],
   // WHA-238 added the TERMINAL provider for card payments taken on a terminal.
-  ['RestaurantPaymentProvider', ['MOCK', 'TERMINAL']],
+  ['RestaurantPaymentProvider', ['MOCK', 'TERMINAL', 'MANUAL']], // #1856
   ['RestaurantPaymentCapability', ['SALE', 'AUTH', 'CAPTURE', 'ADJUST', 'VOID', 'REFUND']],
   [
     'RestaurantPaymentStatus',

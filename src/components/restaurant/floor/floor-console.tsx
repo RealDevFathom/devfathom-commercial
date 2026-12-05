@@ -248,6 +248,7 @@ export function FloorConsole() {
       case 'floor':
         if (editor.item) {
           updateFloor.mutate({
+            expectedUpdatedAt: editor.item.updatedAt,
             id: editor.item.id,
             name: text(data, 'name'),
             sortOrder: integer(data, 'sortOrder'),
@@ -264,6 +265,7 @@ export function FloorConsole() {
       case 'table':
         if (editor.item) {
           updateTable.mutate({
+            expectedUpdatedAt: editor.item.updatedAt,
             id: editor.item.id,
             code: text(data, 'code'),
             capacity: integer(data, 'capacity', 1),
@@ -280,6 +282,7 @@ export function FloorConsole() {
       case 'section':
         if (editor.item) {
           updateSection.mutate({
+            expectedUpdatedAt: editor.item.updatedAt,
             id: editor.item.id,
             name: text(data, 'name'),
             active: data.has('active'),
@@ -290,6 +293,7 @@ export function FloorConsole() {
         break;
       case 'membership':
         setSectionTables.mutate({
+          expectedUpdatedAt: editor.section.updatedAt,
           sectionId: editor.section.id,
           tableIds: data.getAll('tableIds').map(String),
         });
@@ -343,7 +347,7 @@ export function FloorConsole() {
       description: 'Floors with order-table history cannot be deleted. Deactivate them instead.',
       label: 'Delete floor',
       destructive: true,
-      run: () => deleteFloor.mutate({ id: floor.id }),
+      run: () => deleteFloor.mutate({ id: floor.id, expectedUpdatedAt: floor.updatedAt }),
     });
   const confirmDeleteTable = (table: Table) =>
     confirm({
@@ -351,7 +355,7 @@ export function FloorConsole() {
       description: 'Tables with order history cannot be deleted. Deactivate them instead.',
       label: 'Delete table',
       destructive: true,
-      run: () => deleteTable.mutate({ id: table.id }),
+      run: () => deleteTable.mutate({ id: table.id, expectedUpdatedAt: table.updatedAt }),
     });
   const confirmDeleteSection = (section: Section) =>
     confirm({
@@ -359,7 +363,7 @@ export function FloorConsole() {
       description: 'Sections referenced by orders cannot be deleted. Deactivate them instead.',
       label: 'Delete section',
       destructive: true,
-      run: () => deleteSection.mutate({ id: section.id }),
+      run: () => deleteSection.mutate({ id: section.id, expectedUpdatedAt: section.updatedAt }),
     });
   const confirmUnassign = (section: Section, assignment: Assignment) =>
     confirm({
