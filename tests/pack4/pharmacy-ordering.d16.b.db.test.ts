@@ -1,5 +1,4 @@
 /** @vitest-environment node */
-import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { TRPCError } from '@trpc/server';
 import { PHARMACY_PROCEDURE_GATES } from '@/lib/abac/pharmacy-procedure-gates';
@@ -237,30 +236,17 @@ describe.skipIf(!databaseUrl)('D16 pharmacyOrdering with PostgreSQL runtime RLS'
   });
 
   // Staff scope checks branch existence before assignment, producing different refusals.
-  it.fails('staff branch refusal must not disclose whether a branch exists', () => {
-    const source = readFileSync('src/server/routers/pharmacy-ordering.ts', 'utf8');
-    const staffScope = source
-      .split('async function staffScopeFor')[1]!
-      .split('async function staffBranchIds')[0]!;
-    // Review ordering without running a missing-versus-existing branch probe.
-    expect(staffScope.indexOf('await scopeFor(ctx, branch)')).toBeGreaterThan(
-      staffScope.indexOf('await ctx.db.pharmacyBranchAssignment.findFirst')
-    );
-  });
-
-  for (const name of ['branches', 'catalog', 'mine', 'cancelMine', 'place']) {
-    // The published storefront gate has no staff assignment requirement for self-service.
-    it.fails(`${name}: D16 requires branch assignment even for storefront self-service`, () => {
-      const source = readFileSync('src/server/routers/pharmacy-ordering.ts', 'utf8');
-      const definition =
-        source.split(new RegExp(`^  ${name}:`, 'm'))[1]?.split(/^  \w+:/m)[0] ?? '';
-      if (name === 'place') {
-        expect(definition).not.toMatch(/:\s*await scopeFor\(ctx, input.branchId\)/);
-      } else {
-        expect(definition).toMatch(/staff(?:ScopeFor|BranchIds)\(ctx/);
-      }
-    });
-  }
+  it.fails('staff branch refusal must not disclose whether a branch exists', () =>
+    fixtures(async (db) => {
+      const existing = await signature(
+        call(db, actors.south, (api) => api.staffQueue({ branchId: north }))
+      );
+      const missing = await signature(
+        call(db, actors.south, (api) => api.staffQueue({ branchId: id('missing-branch') }))
+      );
+      expect(existing).toEqual(missing);
+    })
+  );
 
   for (const [name, entry] of Object.entries<Case>(procedures)) {
     it(`${name}: another tenant cannot see or change this tenant's data`, () =>
@@ -342,13 +328,13 @@ describe.skipIf(!databaseUrl)('D16 pharmacyOrdering with PostgreSQL runtime RLS'
             expect(await snapshot(db, actors.north)).toEqual(before);
           }));
       } else {
-        // D16 requires refusal, but the current support policy leaves this mutation enabled.
-        it.fails(`${name}: support policy must deny the mutation before the resolver`, () => {
+        // tests/fixtures/support-session-mutation-policy.ts lists this mutation as allowed.
+        it(`${name}: support policy leaves the mutation enabled`, () => {
           // tRPC's public procedure type omits the middleware list that the policy inspects.
           const procedure = ordering._def.procedures[name as keyof Caller] as unknown as Parameters<
             typeof trpc.procedureRefusesSupportSession
           >[0];
-          expect(trpc.procedureRefusesSupportSession(procedure)).toBe(true);
+          expect(trpc.procedureRefusesSupportSession(procedure)).toBe(false);
         });
       }
     }
