@@ -6,6 +6,7 @@ import LoyaltyPage from './page';
 
 const caller = vi.hoisted(() => ({
   branches: vi.fn(),
+  managerAssignment: vi.fn(),
   customers: vi.fn(),
   earnRate: vi.fn(),
   liability: vi.fn(),
@@ -29,6 +30,7 @@ const deactivatedNotice = 'This member is deactivated.';
 
 function signIn(role: 'ADMIN' | 'EMPLOYEE') {
   vi.mocked(createTRPCContext).mockResolvedValue({
+    db: { pharmacyBranchAssignment: { findFirst: caller.managerAssignment } },
     session: { user: { id: 'g1-user', role, organizationId } },
     organization: { id: organizationId },
     entitlements: { organizationId, enabledModules: ['pharmacy-crm'] },
@@ -75,9 +77,25 @@ async function show() {
 describe('G1 loyalty administration and deactivated members', () => {
   it('shows a branch manager one notice and no administration actions after the admin read is refused', async () => {
     signIn('EMPLOYEE');
+    caller.managerAssignment.mockResolvedValue({ id: 'g1-assignment' });
     caller.branches.mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
     await show();
 
+    expect(caller.managerAssignment).toHaveBeenCalledWith({
+      where: {
+        organizationId,
+        userId: 'g1-user',
+        active: true,
+        branch: { organizationId, active: true },
+        user: {
+          organizationId,
+          status: { in: ['ACTIVE', 'ON_LEAVE'] },
+          organizationRole: { organizationId, isSystem: true, key: 'manager' },
+        },
+      },
+      select: { id: true },
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('Ask an owner to change points.');
     expect(screen.getAllByText(settingsNotice)).toHaveLength(1);
     expect(screen.queryByRole('link', { name: 'Manage prepaid tiers' })).not.toBeInTheDocument();
     expect(
@@ -93,9 +111,21 @@ describe('G1 loyalty administration and deactivated members', () => {
     expect(caller.history).not.toHaveBeenCalled();
   });
 
+  it('gives other staff a plain refusal without loading loyalty data', async () => {
+    signIn('EMPLOYEE');
+    caller.managerAssignment.mockResolvedValue(null);
+    caller.branches.mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
+    await show();
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/^You cannot change points\.$/);
+    expect(caller.customers).not.toHaveBeenCalled();
+    expect(caller.history).not.toHaveBeenCalled();
+  });
+
   it('hides card issuance for a deactivated member and keeps the administration and re-enrolment actions', async () => {
     await show();
 
+    expect(screen.getByText(/^Owners and administrators\. Re-enrolling/)).toBeInTheDocument();
     expect(screen.getByText(deactivatedNotice)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Issue card' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Re-enrol member' })).toBeInTheDocument();
