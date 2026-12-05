@@ -51,7 +51,7 @@ const ACCOUNTS_SECTIONS: ReadonlyArray<{ title: string; links: readonly Accounts
       {
         href: '/pharmacy/accounts/general-journal',
         title: 'General journal vouchers',
-        detail: 'Non-trade operating accrual vouchers for one branch.',
+        detail: 'Review manual non-trade accrual vouchers by branch.',
       },
       {
         href: '/pharmacy/accounts/journal-entry-lookup',
