@@ -10,7 +10,7 @@ export default function MedicinePricesPage() {
       <PageHeader
         eyebrow="Pharmacy / medicines"
         heading="Price intelligence"
-        description="Review DRAP notices against organization pack prices. All amounts are PKR; batch printed MRP remains historical evidence."
+        description="Find current pack prices and review DRAP price notices. All prices are in Pakistani rupees. Notices do not change the price printed on a pack."
       />
       <PriceNotices />
     </div>
