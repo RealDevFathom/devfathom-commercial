@@ -96,12 +96,12 @@ export const invitationsRouter = router({
       // already rejects missing, accepted, and expired tokens without hashing,
       // so the work moved here is only ever spent on a token that looked usable.
       return ctx.db.$transaction(async (tx) => {
-        // Fresh, and read once: the same instant decides whether the invitation
-        // is still live and stamps the acceptance.
-        const now = new Date();
-
         // Issuance and directory changes take this lock before writing the invitation.
         await tx.$queryRaw`SELECT "id" FROM "organizations" WHERE "id" = ${invitation.organizationId} FOR UPDATE`;
+
+        // Read the clock after waiting for the lock. Use that instant for both
+        // the expiration check and the acceptance timestamp.
+        const now = new Date();
         const target = await tx.user.findUnique({
           where: { id: invitation.userId },
           select: { ...RESET_PARTY_SELECT, organizationRoleId: true, email: true },
