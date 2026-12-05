@@ -208,6 +208,20 @@ describe('pharmacy report catalog filters', () => {
     extraCatalog.metrics = [];
   });
 
+  it('keeps repeated branch parameters from widening Category Growth to every branch', async () => {
+    render(
+      await PharmacyReportsPage({
+        searchParams: Promise.resolve({ section: 'category-growth', branch: ['b1', 'b2'] }),
+      })
+    );
+    expect(screen.getByRole('heading', { name: 'Category Growth' })).toBeVisible();
+    expect(
+      screen.getByText('Choose an available branch and a valid period in Reports.')
+    ).toBeVisible();
+    expect(reportBranches).toHaveBeenCalledTimes(1);
+    expect(commandCentre).not.toHaveBeenCalled();
+  });
+
   it('DEV-61 puts summary figures before caveats and supporting reports', async () => {
     render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
     const summary = screen.getByRole('heading', { name: 'Selected period at a glance' });
@@ -794,6 +808,7 @@ describe('pharmacy report catalog filters', () => {
       'Replenishment',
       'Repeat purchasing',
       'Supplier-credit follow-up',
+      'Category Growth',
       'Compare branches',
     ]);
     expect(links[0]).toHaveAttribute('href', '/pharmacy/reports/replenishment?branch=b1');
