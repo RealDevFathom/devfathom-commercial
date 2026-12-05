@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { Prisma } from '@/generated/prisma/client';
 import { can, subjectFromSession } from '@/lib/abac';
+import { verticalForModuleKey } from '@/lib/module-catalog';
 import { isBranchOwner } from '@/lib/pharmacy/branch-admission';
 import { router, protectedProcedure, type TRPCContext } from '../trpc';
 import { logActivity } from '../activity';
@@ -189,7 +190,7 @@ export async function resolveNoteAccess(ctx: TRPCContext) {
     case 'PHARMACY':
       teamWide = await isBranchOwner(ctx.db, { organizationId: orgId, actorId: user.id });
       break;
-    case 'RESTAURANT':
+    case verticalForModuleKey('restaurant-core'):
       teamWide = await can(subjectFromSession(user), 'restaurant:configure', undefined, {
         db: ctx.db,
         source: 'TRPC',

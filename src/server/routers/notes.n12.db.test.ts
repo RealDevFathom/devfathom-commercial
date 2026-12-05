@@ -11,6 +11,7 @@ vi.mock('@/server/audit', () => ({
   recordTrpcAudit: vi.fn(),
 }));
 
+import { verticalForModuleKey } from '@/lib/module-catalog';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import { dashboardRouter } from './dashboard';
 import { notesRouter, resolveNoteAccess } from './notes';
@@ -112,9 +113,10 @@ describe.skipIf(!url)('N12 note visibility and versions', () => {
     }
   });
 
-  it.each(['PHARMACY', 'RESTAURANT'] as const)(
+  it.each(['PHARMACY', verticalForModuleKey('restaurant-core')] as const)(
     'refuses TEAM-only notes to branch-restricted %s staff',
     async (vertical) => {
+      if (!vertical) throw new Error('Restaurant Core must have an owning vertical');
       await sql.query('UPDATE organizations SET vertical=$1 WHERE id=$2', [vertical, org]);
       const branchId = org + '_branch_' + vertical;
       try {
