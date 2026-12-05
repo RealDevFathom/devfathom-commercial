@@ -187,7 +187,7 @@ describe.skipIf(!databaseUrl)('branch transfer licence refusals against PostgreS
 
           await withOrganizationDefaults(db, organizationId, async (db) => {
             const { user, input } = await fixture(db, organizationId, unlicensed);
-            const caller = pharmacyInventoryRouter.createCaller({
+            const context: TRPCContext = {
               db,
               organization,
               entitlements: {
@@ -198,11 +198,26 @@ describe.skipIf(!databaseUrl)('branch transfer licence refusals against PostgreS
                 activeSeats: 1,
                 seatLimit: 2,
               },
-              session: { expires: 'later', user },
+              session: {
+                expires: 'later',
+                user: {
+                  id: user.id,
+                  organizationId,
+                  organizationSlug: organization.slug,
+                  organizationStatus: organization.status,
+                  name: user.name,
+                  email: user.email,
+                  role: user.role,
+                  department: user.department,
+                  title: user.title,
+                  status: user.status,
+                },
+              },
               support: null,
               requestMeta: { ip: null, userAgent: null },
               audit: { db, detail: {} },
-            } as TRPCContext);
+            };
+            const caller = pharmacyInventoryRouter.createCaller(context);
             const movements = await db.pharmacyStockMovement.count({ where: { organizationId } });
             expect(movements).toBeGreaterThan(0);
 
