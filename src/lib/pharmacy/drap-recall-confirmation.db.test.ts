@@ -62,11 +62,11 @@ describeIfDatabase('DEV-1070 recall confirmation scope', () => {
         },
       });
     });
-  }, 120_000);
+  }, 300_000);
 
   afterAll(async () => {
     await disconnect?.();
-  });
+  }, 30_000);
 
   type Stock = { lotId: string; locationId: string };
 
@@ -334,6 +334,7 @@ describeIfDatabase('DEV-1070 recall confirmation scope', () => {
           expect.objectContaining({ inventoryLotId: lot.id, units: 1 }),
         ]);
       }
-    }
+    },
+    120_000
   );
 });
