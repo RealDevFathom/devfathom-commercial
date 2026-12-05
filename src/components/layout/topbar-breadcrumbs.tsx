@@ -51,9 +51,6 @@ export const routeLabels: Record<string, string> = {
   '/pharmacy/settings/receipts': 'Receipt design',
 };
 
-const pharmacyMenuLabels = new Map(
-  navigation.filter(({ group }) => group === 'Pharmacy').map(({ href, label }) => [href, label])
-);
 const idSegment =
   /^(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{24,32}|c[a-z0-9]{24}|[0-9a-hjkmnp-tv-z]{26})$/i;
 
@@ -72,10 +69,10 @@ function formatSegment(segment: string) {
 const linkableDetailRoute = /^\/(projects|clients|notes|team|meetings)\/[^/]+$/;
 const subscribeToHydration = () => () => {};
 
-function isLinkableBreadcrumb(href: string) {
+function isLinkableBreadcrumb(href: string, isPharmacyDestination: boolean) {
   return (
     href in routeLabels ||
-    (href !== '/pharmacy' && pharmacyMenuLabels.has(href)) ||
+    (href !== '/pharmacy' && isPharmacyDestination) ||
     linkableDetailRoute.test(href)
   );
 }
@@ -95,6 +92,14 @@ export function TopbarBreadcrumbs() {
   if (!mounted) return null;
 
   const segments = pathname.split('/').filter(Boolean);
+  const pharmacyMenuLabels =
+    segments[0] === 'pharmacy'
+      ? new Map(
+          navigation
+            .filter(({ group }) => group === 'Pharmacy')
+            .map(({ href, label }) => [href, label])
+        )
+      : undefined;
 
   const breadcrumbs = segments.map((segment, index) => {
     const href = `/${segments.slice(0, index + 1).join('/')}`;
@@ -105,7 +110,7 @@ export function TopbarBreadcrumbs() {
     const menuLabel =
       href === '/pharmacy' && index !== segments.length - 1
         ? 'Pharmacy'
-        : pharmacyMenuLabels.get(href);
+        : pharmacyMenuLabels?.get(href);
     return {
       label:
         (registeredLabel && !looksLikeId(registeredLabel) && registeredLabel) ||
@@ -113,7 +118,7 @@ export function TopbarBreadcrumbs() {
           ? 'Details'
           : menuLabel || routeLabels[href] || formatSegment(segment)),
       href,
-      linkable: isLinkableBreadcrumb(href),
+      linkable: isLinkableBreadcrumb(href, pharmacyMenuLabels?.has(href) ?? false),
     };
   });
 
