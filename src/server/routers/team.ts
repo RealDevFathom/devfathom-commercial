@@ -25,7 +25,12 @@ import type { NotificationPrefs } from '@/lib/notifications';
 import { emailSchema } from '@/lib/email-address';
 import { assertInOrganization, workspaceId } from '../org-refs';
 import { passwordSchema } from '@/lib/password-policy';
-import { adminPasswordResetData, passwordResetDenial } from '@/lib/auth/admin-password-reset';
+import {
+  adminPasswordResetData,
+  passwordResetDenial,
+  RESET_PARTY_SELECT,
+} from '@/lib/auth/admin-password-reset';
+import { canGrantRole, loadRoleGrantIssuer } from '@/lib/role-grant-authority';
 import {
   applyMemberEmailChangeEffects,
   emailChangeDenial,
@@ -125,6 +130,20 @@ async function assertCanSetRole(
       code: 'FORBIDDEN',
       message: 'You do not have permission to change member roles.',
     });
+  }
+}
+
+async function assertRoleGrant(
+  tx: Prisma.TransactionClient,
+  issuerId: string,
+  role: Parameters<typeof canGrantRole>[1],
+  pharmacyEmailChange = false
+) {
+  const issuer = await loadRoleGrantIssuer(tx, issuerId);
+  if (!issuer || !(await canGrantRole(issuer, role))) {
+    const message = 'You do not have permission to grant this member access.';
+    if (pharmacyEmailChange) throw new AccessChangeError({ code: 'FORBIDDEN', message });
+    throw new TRPCError({ code: 'FORBIDDEN', message });
   }
 }
 
@@ -277,14 +296,6 @@ export const teamRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      // Inviting a new member at the baseline EMPLOYEE role with no role template
-      // grants no privilege; any other role or a role template is a role grant.
-      // A baseline re-invite of a pending member is checked below, in the
-      // transaction, because it can still revoke that member's role.
-      const grantsRole = input.role !== 'EMPLOYEE' || input.organizationRoleId !== null;
-      if (grantsRole) {
-        await assertCanSetRole(ctx.session.user, ctx.db, { type: 'User', targetRole: input.role });
-      }
       const email = input.email;
       const department = await ctx.db.organizationDepartment.findFirst({
         where: { key: input.department, active: true },
@@ -361,20 +372,39 @@ export const teamRouter = router({
               seatLimit: ctx.entitlements.seatLimit,
               invitedById: ctx.session.user.id,
               profile,
-              // Re-inviting overwrites the pending member's role and role template.
-              onRefresh: async (existing) => {
-                if (grantsRole) return;
-                const current = await tx.user.findUnique({
-                  where: { id: existing.id },
-                  select: { role: true, organizationRoleId: true },
-                });
-                if (current?.role !== input.role || current.organizationRoleId !== null) {
-                  await assertCanSetRole(ctx.session.user, tx, {
-                    type: 'User',
-                    id: existing.id,
-                    targetRole: input.role,
-                  });
+              authorize: async (existing) => {
+                const selectedRole =
+                  organizationRole &&
+                  (await tx.organizationRole.findUnique({
+                    where: { id: organizationRole.id },
+                    select: { permissions: { select: { capability: true, effect: true } } },
+                  }));
+                if (organizationRole && !selectedRole) {
+                  throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid role template.' });
                 }
+                const current =
+                  existing &&
+                  (await tx.user.findUnique({
+                    where: { id: existing.id },
+                    select: { ...RESET_PARTY_SELECT, organizationRoleId: true },
+                  }));
+                if (existing && !current) {
+                  throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found.' });
+                }
+                const template = selectedRole ?? current?.organizationRole;
+                const overrides = current?.permissionOverrides ?? [];
+                await assertRoleGrant(tx, ctx.session.user.id, {
+                  id: existing?.id,
+                  role: input.role,
+                  changesRole:
+                    !!current &&
+                    (current.role !== input.role ||
+                      (!selectedRole && current.organizationRoleId !== null)),
+                  permissions:
+                    template || overrides.length
+                      ? [...(template?.permissions ?? []), ...overrides]
+                      : undefined,
+                });
               },
             });
             if (isPharmacyContext(ctx))
@@ -1107,7 +1137,7 @@ export const teamRouter = router({
       const { before, updated, emailChange } = await withPharmacyEmailRefusal(
         reissuingInvitation && !roleOrStatusChanging && isPharmacyContext(ctx),
         () =>
-          withAdminRosterLock(ctx.db, organizationId, rosterChange, async (tx) =>
+          withAdminRosterLock(ctx.db, organizationId, rosterChange || emailMayChange, async (tx) =>
             guardMemberEdit(
               ctx,
               tx as unknown as ScopedDb,
@@ -1164,6 +1194,29 @@ export const teamRouter = router({
             throw new TRPCError({ code: 'NOT_FOUND', message: denial });
           }
           if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: denial });
+          if (
+            id !== actorId &&
+            ['ACTIVE', 'ON_LEAVE', 'INVITED'].includes(input.status ?? before.status)
+          ) {
+            const target = await tx.user.findUnique({ where: { id }, select: RESET_PARTY_SELECT });
+            if (!target) throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found.' });
+            await assertRoleGrant(
+              tx,
+              actorId,
+              {
+                id,
+                role: input.role ?? target.role,
+                permissions:
+                  target.organizationRole || target.permissionOverrides.length
+                    ? [
+                        ...(target.organizationRole?.permissions ?? []),
+                        ...target.permissionOverrides,
+                      ]
+                    : undefined,
+              },
+              isPharmacyContext(ctx)
+            );
+          }
           const clash = await tx.user.findFirst({
             where: { email: input.email, id: { not: id } },
             select: { id: true },
@@ -1277,20 +1330,36 @@ export const teamRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const denial = await passwordResetDenial(ctx.db, {
-        actorId: ctx.session.user.id,
-        targetId: input.id,
-      });
-      if (denial === 'Member not found.') {
-        throw new TRPCError({ code: 'NOT_FOUND', message: denial });
-      }
-      if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: denial });
-      const hashed = await hash(input.newPassword, 12);
-      // AUTH-01: an admin reset must also revoke the member's existing sessions.
-      const user = await ctx.db.user.update({
-        where: { id: input.id },
-        data: adminPasswordResetData(hashed),
-        select: { name: true },
+      const user = await withAdminRosterLock(ctx.db, workspaceId(ctx), true, async (tx) => {
+        const denial = await passwordResetDenial(tx as ScopedDb, {
+          actorId: ctx.session.user.id,
+          targetId: input.id,
+        });
+        if (denial === 'Member not found.') {
+          throw new TRPCError({ code: 'NOT_FOUND', message: denial });
+        }
+        if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: denial });
+        const target = await tx.user.findUnique({
+          where: { id: input.id },
+          select: RESET_PARTY_SELECT,
+        });
+        if (!target) throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found.' });
+        await assertRoleGrant(tx, ctx.session.user.id, {
+          id: input.id,
+          role: target.role,
+          changesRole: true,
+          permissions: [
+            ...(target.organizationRole?.permissions ?? []),
+            ...target.permissionOverrides,
+          ],
+        });
+        const hashed = await hash(input.newPassword, 12);
+        // AUTH-01: an admin reset must also revoke the member's existing sessions.
+        return tx.user.update({
+          where: { id: input.id },
+          data: adminPasswordResetData(hashed),
+          select: { name: true },
+        });
       });
       // The new password is redacted by the audit layer; record only that a
       // reset happened, by whom, and for whom.

@@ -87,13 +87,22 @@ const db = {
       user: {
         findFirst: mocks.findFirst,
         findUnique: (args: { select?: Record<string, unknown> }) =>
-          args.select && 'permissionOverrides' in args.select
+          args.select &&
+          'permissionOverrides' in args.select &&
+          !('organizationRoleId' in args.select)
             ? mocks.partyFindUnique(args)
-            : mocks.findUnique(args),
+            : Promise.resolve(mocks.findUnique(args)).then((value: object | null | undefined) => ({
+                organizationRole: null,
+                organizationRoleId: null,
+                permissionOverrides: [],
+                role: 'EMPLOYEE',
+                ...value,
+              })),
         create: mocks.create,
         update: mocks.update,
         count: mocks.count,
       },
+      organizationRole: { findUnique: async () => ({ permissions: [] }) },
       invitation: {
         upsert: mocks.invitationUpsert,
         // DEV-959B: a pharmacy invite reads back when this issue of the invitation was made.

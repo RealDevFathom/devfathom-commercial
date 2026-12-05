@@ -365,6 +365,11 @@ export function inviteCopyForVertical(
   };
 }
 
+/** Whether the vertical's staff console can issue invitations independently of Team. */
+export function supportsStaffConsoleInvitations(vertical: OrganizationVertical): boolean {
+  return vertical === RESTAURANT;
+}
+
 /** SEC-I (DEV-827): why an invite's base role and role template do not agree. */
 export const INVITE_ROLE_NOT_OFFERED =
   'This role cannot be granted by invite. Invite the member, then assign it in Organization settings.';

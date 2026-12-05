@@ -19,6 +19,8 @@ import { invitationsRouter } from './invitations';
 const pendingInvitation = {
   id: 'invitation_a',
   userId: 'user_a',
+  invitedById: 'issuer_a',
+  email: 'invitee@example.test',
   tokenHash: hashInviteToken('raw-token'),
   acceptedAt: null,
   expiresAt: new Date(Date.now() + 60_000),
@@ -39,7 +41,17 @@ const transactionDb = {
     findUnique: mocks.invitationFindUnique,
     updateMany: mocks.invitationUpdateMany,
   },
-  user: { updateMany: mocks.userUpdateMany },
+  user: {
+    findUnique: async ({ where }: { where: { id: string } }) => ({
+      role: where.id === 'issuer_a' ? 'ADMIN' : 'EMPLOYEE',
+      status: where.id === 'issuer_a' ? 'ACTIVE' : 'INVITED',
+      email: pendingInvitation.email,
+      organizationRole: null,
+      permissionOverrides: [],
+    }),
+    updateMany: mocks.userUpdateMany,
+  },
+  $queryRaw: async () => [],
 };
 
 const db = {
