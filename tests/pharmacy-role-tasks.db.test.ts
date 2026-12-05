@@ -144,10 +144,13 @@ describe.skipIf(!databaseUrl)('built-in pharmacy roles', () => {
     const [connection] = await withPlatformDb(
       (db) =>
         db.$queryRaw<
-          { major: number; rolcreaterole: boolean }[]
-        >`SELECT current_setting('server_version_num')::int/10000 AS major,rolcreaterole FROM pg_roles WHERE rolname=current_user`
+          { major: number; rolcreatedb: boolean; rolcreaterole: boolean }[]
+        >`SELECT current_setting('server_version_num')::int / 10000 AS major,
+                 rolcreatedb, rolcreaterole FROM pg_roles WHERE rolname = current_user`
     );
-    expect(connection).toEqual({ major: 16, rolcreaterole: false });
+    expect(connection).toMatchObject({ rolcreatedb: false, rolcreaterole: false });
+    // The local pharmacy runner uses PostgreSQL 16. The staging gate uses 17.
+    expect(connection.major).toBeGreaterThanOrEqual(16);
   });
   it('covers every shipped template', () =>
     expect(roles.toSorted()).toEqual(PHARMACY_ROLE_TEMPLATES.map((t) => t.key).sort()));
