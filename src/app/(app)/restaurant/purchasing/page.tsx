@@ -546,6 +546,17 @@ export default async function PurchasingPage({
       if (error instanceof TRPCError && ['FORBIDDEN', 'UNAUTHORIZED'].includes(error.code)) {
         return failure('denied', 'Receiving access was denied. Your entries are preserved.', false);
       }
+      if (error instanceof TRPCError && error.code === 'CONFLICT') {
+        return {
+          status: 'rejected',
+          values,
+          errors,
+          idempotencyKey,
+          message:
+            'This delivery was already saved with different details. Check the saved delivery before you try again.',
+          retryAllowed: false,
+        };
+      }
       // PurchasingError is mapped to BAD_REQUEST/NOT_FOUND by the existing
       // router. Its transaction rolls back the receipt AND its key. A corrected
       // draft therefore gets a fresh key; an earlier uncertain intent never does.
