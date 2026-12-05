@@ -4,12 +4,14 @@ import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
 import { renewalKindLabel, type RenewalReminder } from '@/lib/pharmacy/licence-renewal';
 
-const dayFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium' });
+const branchDateFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeZone: 'UTC' });
+const supplierDateFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium' });
 
 const linkClass = 'font-medium text-primary underline underline-offset-4 hover:text-accent-brand';
 
-function dueLabel(daysLeft: number): string {
-  if (daysLeft <= 0) return 'Expired';
+function dueLabel({ daysLeft, stage }: Pick<RenewalReminder, 'daysLeft' | 'stage'>): string {
+  if (stage === 0) return 'Expired';
+  if (daysLeft === 0) return 'Last day today';
   return daysLeft === 1 ? '1 day left' : `${daysLeft} days left`;
 }
 
@@ -34,7 +36,7 @@ export function LicenceRenewalBanner({
       actions={
         <StatusPill
           status={soonest.daysLeft <= 7 ? 'URGENT' : 'DUE'}
-          label={dueLabel(soonest.daysLeft)}
+          label={dueLabel(soonest)}
           tone={soonest.daysLeft <= 7 ? 'danger' : 'warning'}
         />
       }
@@ -48,8 +50,12 @@ export function LicenceRenewalBanner({
             <p>
               <span className="font-medium">{renewalKindLabel(reminder.kind)}</span> ·{' '}
               {reminder.holder} · {reminder.reference} —{' '}
-              {reminder.daysLeft <= 0 ? 'expired' : 'expires'}{' '}
-              {dayFormat.format(new Date(reminder.validTo))} ({dueLabel(reminder.daysLeft)})
+              {reminder.stage === 0 ? 'expired' : 'expires'}{' '}
+              {(reminder.kind === 'SUPPLIER_LICENCE'
+                ? supplierDateFormat
+                : branchDateFormat
+              ).format(new Date(reminder.validTo))}{' '}
+              ({dueLabel(reminder)})
             </p>
             <details>
               <summary className="cursor-pointer font-medium">

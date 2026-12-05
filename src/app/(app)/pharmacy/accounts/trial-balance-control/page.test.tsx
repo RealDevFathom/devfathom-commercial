@@ -30,7 +30,7 @@ function report(accounts: Array<Record<string, string>> = []) {
     accounts,
     scope: { organizationId: 'org-1', branchId: 'branch-1' },
     from: new Date('2026-01-01T00:00:00.000Z'),
-    to: new Date('2026-02-01T00:00:00.000Z'),
+    to: new Date('2026-02-02T00:00:00.000Z'),
     freshness: { retrievedAt: new Date('2026-02-02T03:04:05.000Z') },
     get journal(): never {
       throw new Error('journal must not be consumed');
@@ -82,7 +82,7 @@ describe('TrialBalanceControlPage', () => {
     const output = await html({});
     expect(output).toContain('No financial source has been read');
     expect(output).toContain('name="branch"');
-    expect(output).toContain('To, exclusive (workspace timezone)');
+    expect(output).toContain('To, inclusive (workspace timezone)');
     expectOnlyTheBranchList();
   });
 
@@ -93,7 +93,7 @@ describe('TrialBalanceControlPage', () => {
     { branch: '   ', from: '2026-01-01', to: '2026-02-01' },
     { branch: 'branch-1', from: '2026-02-30', to: '2026-03-02' },
     { branch: 'branch-1', from: '2026-01-01', to: '2026-04-04' },
-    { branch: 'branch-1', from: '2026-02-01', to: '2026-02-01' },
+    { branch: 'branch-1', from: '2026-02-02', to: '2026-02-01' },
   ])(
     'rejects partial, repeated, empty, invalid or over-92-day controls before reading',
     async (query: Record<string, string | string[] | undefined>) => {
@@ -124,7 +124,7 @@ describe('TrialBalanceControlPage', () => {
     expect(mocks.financialStatements).toHaveBeenCalledWith({
       branchId: 'branch-1',
       from: '2026-01-01T00:00:00.000Z',
-      to: '2026-02-01T00:00:00.000Z',
+      to: '2026-02-02T00:00:00.000Z',
       page: 1,
     });
     expect(mocks.financialStatements).toHaveBeenCalledTimes(1);
@@ -257,7 +257,7 @@ describe('TrialBalanceControlPage', () => {
     mocks.financialStatements.mockResolvedValue(
       Object.assign(report(), {
         from: new Date('2025-12-31T19:00:00.000Z'),
-        to: new Date('2026-01-31T19:00:00.000Z'),
+        to: new Date('2026-02-01T19:00:00.000Z'),
       })
     );
     const output = await html({ branch: 'branch-1', from: '2026-01-01', to: '2026-02-01' });
@@ -265,11 +265,11 @@ describe('TrialBalanceControlPage', () => {
     expect(mocks.financialStatements).toHaveBeenCalledWith({
       branchId: 'branch-1',
       from: '2025-12-31T19:00:00.000Z',
-      to: '2026-01-31T19:00:00.000Z',
+      to: '2026-02-01T19:00:00.000Z',
       page: 1,
     });
     expect(output).toContain('From (PKT)');
-    expect(output).toContain('To, exclusive (PKT)');
+    expect(output).toContain('To, inclusive (PKT)');
     expect(output).toContain('Retrieved 2 Feb 2026, 8:04 AM PKT');
   });
 
