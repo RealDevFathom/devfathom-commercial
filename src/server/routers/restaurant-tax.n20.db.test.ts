@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { PAKISTAN_TAX_PROFILE_CATALOG } from '@/lib/restaurant/pakistan-tax-profiles';
+
 import { assertDisposableRlsDatabase } from '../../../tests/disposable-rls-database';
 
 const ownerUrl = process.env.M8_TEST_OWNER_DATABASE_URL;
@@ -27,9 +29,14 @@ vi.mock('@/server/audit', async (importOriginal) => {
   };
 });
 
+const ictRestaurant = PAKISTAN_TAX_PROFILE_CATALOG.find(
+  (profile) => profile.name === 'ICT restaurant'
+);
+if (!ictRestaurant) throw new Error('ICT restaurant preset is required for this fixture.');
+
 const preset = {
   branchId,
-  profileId: 'PK-ICT-RESTAURANT',
+  profileId: ictRestaurant.id,
   effectiveFrom: '2040-07-01',
   accountantConfirmation: true,
   approvalReference: 'Fixture review',
