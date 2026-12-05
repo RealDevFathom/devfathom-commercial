@@ -75,9 +75,54 @@ function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+const ISO_INSTANT =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
+
+/**
+ * Strict zoned ISO-8601 instant. Every field is range-checked against the real
+ * calendar (no Feb 30, no 24:00, no leap second) and a zone is mandatory, so the
+ * engine's lenient `Date.parse` never decides consent order.
+ */
+function isoInstant(value: string): number | null {
+  const match = ISO_INSTANT.exec(value);
+  if (!match) return null;
+  const [, y, mo, d, h, mi, sec, frac = '', sign, oh, om] = match;
+  const [year, month, day, hour, minute, second] = [y, mo, d, h, mi, sec].map(Number);
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth) return null;
+  if (hour > 23 || minute > 59 || second > 59) return null;
+  let offsetMinutes = 0;
+  if (sign) {
+    if (Number(oh) > 23 || Number(om) > 59) return null;
+    offsetMinutes = (sign === '-' ? -1 : 1) * (Number(oh) * 60 + Number(om));
+  }
+  const utc = new Date(0);
+  utc.setUTCFullYear(year, month - 1, day);
+  utc.setUTCHours(hour, minute, second, Number(frac.padEnd(3, '0')));
+  return utc.getTime() - offsetMinutes * 60_000;
+}
+
+/**
+ * Consent ordering depends on this instant, so only a positive whole number of
+ * Unix seconds (number or digit string) or a strict zoned ISO-8601 instant is
+ * accepted. Booleans, arrays and other values `Number()` would coerce are refused.
+ */
+function smsTimestamp(value: unknown): Date | null {
+  let ms: number | null;
+  if (typeof value === 'number' || (typeof value === 'string' && /^\d{1,16}$/.test(value))) {
+    const seconds = Number(value);
+    if (!Number.isSafeInteger(seconds) || seconds <= 0 || seconds > 8_640_000_000_000) return null;
+    ms = seconds * 1000;
+  } else if (typeof value === 'string') {
+    ms = isoInstant(value);
+    if (ms === null || !Number.isFinite(ms) || ms <= 0) return null;
+  } else return null;
+  return new Date(ms);
+}
+
 /**
  * Gateway-neutral inbound shape: `{ "messages": [{ "id", "from", "text",
- * "timestamp" }] }` with a unix-seconds timestamp. An aggregator adapter maps
+ * "timestamp" }] }` with a unix-seconds (or zoned ISO-8601) timestamp. An aggregator adapter maps
  * its own callback onto this; malformed entries are ignored.
  */
 export function parseSmsInbound(payload: unknown): SmsInboundMessage[] {
@@ -96,13 +141,13 @@ export function parseSmsInbound(payload: unknown): SmsInboundMessage[] {
       typeof message.text !== 'string'
     )
       continue;
-    const seconds = Number(message.timestamp);
-    if (!Number.isSafeInteger(seconds) || seconds <= 0 || seconds > 8_640_000_000_000) continue;
+    const receivedAt = smsTimestamp(message.timestamp);
+    if (!receivedAt) continue;
     messages.push({
       providerMessageId: message.id,
       from: message.from,
       text: message.text.slice(0, 1000),
-      receivedAt: new Date(seconds * 1000),
+      receivedAt,
     });
   }
   return messages;

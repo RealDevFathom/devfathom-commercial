@@ -41,6 +41,7 @@ const mocks = vi.hoisted(() => ({
   findUniqueUser: vi.fn(),
   updateUser: vi.fn(),
   findRecoveryCode: vi.fn(),
+  consumeRecoveryCode: vi.fn(),
 }));
 
 vi.mock('next-auth', () => {
@@ -166,6 +167,7 @@ beforeEach(async () => {
   mocks.verifyTotp.mockReturnValue(false);
   mocks.resolveForRequest.mockResolvedValue(organization);
   mocks.findRecoveryCode.mockResolvedValue(null);
+  mocks.consumeRecoveryCode.mockResolvedValue({ count: 0 });
   useUser(tenantUser());
   mocks.withTenantDb.mockImplementation(
     async (_organizationId: string, run: (db: unknown) => unknown) =>
@@ -178,7 +180,7 @@ beforeEach(async () => {
         organizationIdentityConnection: { findFirst: vi.fn().mockResolvedValue(null) },
         twoFactorRecoveryCode: {
           findFirst: mocks.findRecoveryCode,
-          updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+          updateMany: mocks.consumeRecoveryCode,
         },
       })
   );
@@ -301,6 +303,26 @@ describe('tenant login rate limiting', () => {
     expect(
       (await rateLimit(OTHER_ORGANIZATION_ACCOUNT_KEY, ACCOUNT_LIMIT, 5 * 60_000)).remaining
     ).toBe(ACCOUNT_LIMIT - 1);
+  });
+
+  it('keeps lost-device sign-in on the password and single-use recovery-code path', async () => {
+    useUser(tenantUser({ twoFactorEnabledAt: new Date(), twoFactorSecret: 'synthetic-test-key' }));
+    const recovery = 'abcde-f0123';
+    mocks.findRecoveryCode.mockResolvedValue({ id: 'synthetic-code-id' });
+    mocks.consumeRecoveryCode.mockResolvedValueOnce({ count: 1 });
+    expect(await attempt('synthetic-wrong', recovery)).toBeNull();
+    expect(mocks.findRecoveryCode).not.toHaveBeenCalled();
+    expect(await attempt(PASSWORD, recovery)).toMatchObject({ id: 'user_alex' });
+    expect(mocks.findRecoveryCode).toHaveBeenCalledWith({
+      where: { userId: 'user_alex', usedAt: null, codeHash: 'recovery-hash' },
+      select: { id: true },
+    });
+    expect(mocks.consumeRecoveryCode).toHaveBeenCalledWith({
+      where: { id: 'synthetic-code-id', usedAt: null },
+      data: { usedAt: expect.any(Date) },
+    });
+    expect(await attempt(PASSWORD, recovery)).toBeInstanceOf(Error);
+    expect(lastAuditReason()).toBe('Invalid 2FA code');
   });
 
   it('does not clear the budget when the password is right but the second factor is wrong', async () => {
