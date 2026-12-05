@@ -256,7 +256,14 @@ export async function postStockMovements(
         if (movement.reason === 'PURCHASE_RECEIPT' || movement.reason === 'SUPPLIER_RETURN') {
           throw new StockLedgerError('Movement quantity is below the ledger precision.', 'INVALID');
         }
-        continue;
+        // Order close posts recipe leaves as a batch and can omit zero rows.
+        // Standalone inventory commands still return their rounded movement.
+        if (
+          movement.reason === 'RECIPE_CONSUMPTION' ||
+          (movement.reason === 'WASTAGE' && movement.orderId)
+        ) {
+          continue;
+        }
       }
       if (movement.reason === 'SUPPLIER_RETURN' && movement.batchId) {
         const balance = await tx.restaurantStockMovement.aggregate({

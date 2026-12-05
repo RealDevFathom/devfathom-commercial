@@ -296,6 +296,22 @@ describe.skipIf(!url)('N15 purchasing stock postings', () => {
     expect(await f.tenant((tx) => tx.restaurantStockMovement.count())).toBe(1);
   });
 
+  it('preserves the movement result for explicit wastage below ledger precision', async () => {
+    const f = await fixture();
+    const { postWastage } = await import('./inventory');
+    const result = await f.tenant((tx) =>
+      postWastage(tx, {
+        stockItemId: f.item.id,
+        locationId: f.location.id,
+        reason: 'WASTAGE',
+        quantity: '0.000001',
+        unitId: f.scoop.id,
+      })
+    );
+    expect(result.quantity.toString()).toBe('0');
+    expect(await f.tenant((tx) => tx.restaurantStockMovement.count())).toBe(1);
+  });
+
   it('refuses receipts and returns below ledger precision', async () => {
     const f = await fixture();
     await expect(
