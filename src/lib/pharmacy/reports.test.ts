@@ -624,7 +624,8 @@ describe('pharmacist coverage on the last business day (Q1b)', () => {
             expiry &&
             typeof expiry === 'object' &&
             'gte' in expiry &&
-            validTo >= new Date(expiry.gte!)
+            expiry.gte instanceof Date &&
+            validTo >= expiry.gte
           );
         }).length
       );
