@@ -20,12 +20,14 @@ const app = router({ pharmacySales: pharmacySalesRouter });
 function fixture(role = 'EMPLOYEE', preset = 'legacySpeed', overrides = {}) {
   const db = {
     user: {
-      findUnique: vi.fn().mockResolvedValue({
-        status: 'ACTIVE',
-        organizationId: 'org-1',
-        organizationRole: { permissions: [] },
-        permissionOverrides: [],
-      }),
+      findUnique: vi
+        .fn()
+        .mockResolvedValue({
+          status: 'ACTIVE',
+          organizationId: 'org-1',
+          organizationRole: { permissions: [] },
+          permissionOverrides: [],
+        }),
     },
     pharmacyCounterKeymapPreference: {
       findFirst: vi.fn().mockResolvedValue({ preset, overrides }),
