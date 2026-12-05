@@ -273,13 +273,13 @@ describe.skipIf(!url)('offline preparation on PostgreSQL', () => {
         expect(
           await offlinePreparationPlan(db, foreign, { now, deviceId: counter.device.id })
         ).toEqual([]);
-        expect(
-          await offlinePreparationPlan(
+        await expect(
+          offlinePreparationPlan(
             db,
             { ...scope, branchId: '' },
             { now, deviceId: counter.device.id }
           )
-        ).toEqual([]);
+        ).rejects.toThrow('A branch ID is required to read counter stock reservations.');
       },
       { timeout: 60_000 }
     );
