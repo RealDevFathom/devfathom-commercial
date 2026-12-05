@@ -205,10 +205,10 @@ function openCancellationWithItems(...statuses: OrderItemStatus[]) {
 
 describe('OrdersConsole', () => {
   beforeEach(() => {
+    mocks.order.data.items = [];
     vi.clearAllMocks();
     mocks.listCalls.length = 0;
     mocks.detailCalls.length = 0;
-    mocks.order.data.items = [];
   });
 
   it('gates list and detail reads by entitlement, branch, and selection', () => {
