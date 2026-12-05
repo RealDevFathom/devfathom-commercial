@@ -1644,7 +1644,13 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
               id: true,
               productName: true,
               presentations: {
-                select: { id: true, presentation: true, dosageForm: true, packLevels: true },
+                where: { organizationId: ctx.scope.organizationId },
+                select: {
+                  id: true,
+                  presentation: true,
+                  dosageForm: true,
+                  packLevels: { where: { organizationId: ctx.scope.organizationId } },
+                },
               },
             },
             take: 1000,
