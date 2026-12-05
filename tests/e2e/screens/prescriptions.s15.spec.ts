@@ -12,6 +12,8 @@ test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy co
 // Run with the default config's chromium-desktop project against the locally seeded app.
 test.describe.configure({ mode: 'default', timeout: 75_000 });
 
+const ownerUserId = 'user_prescriptions_s15_owner';
+const ownerRoleId = 'role_prescriptions_s15_owner';
 const ownerEmail = 'owner.s15@pharmacy-counter-e2e.devfathom.invalid';
 const route = '/pharmacy/prescriptions';
 const menuName = 'Prescriptions';
@@ -28,13 +30,15 @@ function localOrigin(baseURL: string | undefined) {
   return origin;
 }
 
-async function seedOwner(baseURL: string | undefined) {
+async function withOwnerFixture<T>(
+  baseURL: string | undefined,
+  run: (db: Client) => Promise<T>
+): Promise<T> {
   localOrigin(baseURL);
   const url = new URL(resolvePharmacyE2eDatabaseUrl());
   expect(url.hostname, 'use the local disposable pharmacy database').toMatch(
     /^(?:127\.0\.0\.1|localhost|\[::1\])$/
   );
-  const { organizationId, adminId } = PHARMACY_E2E;
   const db = new Client({ connectionString: url.href });
   await db.connect();
   try {
@@ -43,32 +47,60 @@ async function seedOwner(baseURL: string | undefined) {
     );
     expect(role.rows).toEqual([{ rolsuper: false, rolbypassrls: false }]);
     await db.query('BEGIN');
-    await db.query("SELECT set_config('app.current_organization_id', $1, true)", [organizationId]);
-    // The counter seed's ADMIN is not the system Owner. Add only a synthetic
-    // actor on the existing owner role, without changing anyone's grants.
-    await db.query(
+    await db.query("SELECT set_config('app.current_organization_id', $1, true)", [
+      PHARMACY_E2E.organizationId,
+    ]);
+    const result = await run(db);
+    await db.query('COMMIT');
+    return result;
+  } finally {
+    await db.end();
+  }
+}
+
+async function seedOwner(baseURL: string | undefined) {
+  const { organizationId, adminId } = PHARMACY_E2E;
+  return withOwnerFixture(baseURL, async (db) => {
+    // Keep any existing owner role and record ownership only when we insert one.
+    const role = await db.query(
       `INSERT INTO organization_roles (id, "organizationId", key, name, "isSystem", "updatedAt")
-       VALUES ('role_prescriptions_s15_owner', $1, 'owner', 'Owner', true, now())
-       ON CONFLICT ("organizationId", key) DO NOTHING`,
-      [organizationId]
+       VALUES ($1, $2, 'owner', 'Owner', true, now())
+       ON CONFLICT ("organizationId", key) DO NOTHING
+       RETURNING id`,
+      [ownerRoleId, organizationId]
     );
     const owner = await db.query(
       `INSERT INTO users
          (id, "organizationId", "organizationRoleId", name, email, password, role, department,
           title, "updatedAt")
-       SELECT 'user_prescriptions_s15_owner', u."organizationId", r.id, 'Synthetic S15 Owner',
-              $1, u.password, 'ADMIN', u.department, 'Owner', now()
+       SELECT $1, u."organizationId", r.id, 'Synthetic S15 Owner',
+              $2, u.password, 'ADMIN', u.department, 'Owner', now()
        FROM users u JOIN organization_roles r USING ("organizationId")
-       WHERE u."organizationId" = $2 AND u.id = $3 AND r.key = 'owner' AND r."isSystem"
-       ON CONFLICT (id) DO UPDATE SET password = EXCLUDED.password
+       WHERE u."organizationId" = $3 AND u.id = $4 AND r.key = 'owner' AND r."isSystem"
        RETURNING id`,
-      [ownerEmail, organizationId, adminId]
+      [ownerUserId, ownerEmail, organizationId, adminId]
     );
     expect(owner.rowCount).toBe(1);
-    await db.query('COMMIT');
-  } finally {
-    await db.end();
-  }
+    return role.rowCount === 1;
+  });
+}
+
+async function removeOwner(baseURL: string | undefined, createdRole: boolean) {
+  await withOwnerFixture(baseURL, async (db) => {
+    const owner = await db.query(
+      'DELETE FROM users WHERE "organizationId" = $1 AND id = $2 AND email = $3',
+      [PHARMACY_E2E.organizationId, ownerUserId, ownerEmail]
+    );
+    expect(owner.rowCount).toBe(1);
+    if (createdRole) {
+      const role = await db.query(
+        `DELETE FROM organization_roles
+         WHERE "organizationId" = $1 AND id = $2 AND key = 'owner'`,
+        [PHARMACY_E2E.organizationId, ownerRoleId]
+      );
+      expect(role.rowCount).toBe(1);
+    }
+  });
 }
 
 async function signIn(page: Page, baseURL: string | undefined, email: string | undefined) {
@@ -253,8 +285,10 @@ async function reachCaptureByTab(page: Page) {
 test.describe('seeded owner', () => {
   let ownerState: Awaited<ReturnType<BrowserContext['storageState']>>;
 
+  let createdOwnerRole: boolean | undefined;
+
   test.beforeAll(async ({ browser, baseURL }) => {
-    await seedOwner(baseURL);
+    createdOwnerRole = await seedOwner(baseURL);
     const context = await browser.newContext();
     try {
       await signIn(await context.newPage(), baseURL, ownerEmail);
@@ -263,6 +297,10 @@ test.describe('seeded owner', () => {
       await context.close();
     }
   });
+  test.afterAll(async ({ baseURL }) => {
+    if (createdOwnerRole !== undefined) await removeOwner(baseURL, createdOwnerRole);
+  });
+
   test.use({ storageState: async ({}, provide) => provide(ownerState) });
 
   for (const width of widths) {
