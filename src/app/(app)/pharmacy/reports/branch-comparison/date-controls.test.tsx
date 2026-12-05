@@ -94,7 +94,7 @@ describe('branch comparison date controls', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(message);
     expect(screen.getByLabelText('From')).toHaveValue('2026-10-14');
     expect(screen.getByLabelText('To (included)')).toHaveValue('2026-10-08');
-    for (const label of ['From', 'To']) {
+    for (const label of ['From', 'To (included)']) {
       expect(screen.getByLabelText(label)).toHaveAttribute('aria-invalid', 'true');
       expect(screen.getByLabelText(label)).toHaveAccessibleDescription(message);
     }
