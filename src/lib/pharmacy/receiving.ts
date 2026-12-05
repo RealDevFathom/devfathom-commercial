@@ -37,10 +37,10 @@ export const WHOLE_RECEIPT_REVERSAL_ONLY =
   'Only a full receipt can be reversed. To send stock back, open Purchasing, then Returns & claims, and create a supplier return.';
 
 export const receiptReversalRefusals = {
-  REVERSAL_RECALL_HOLD:
-    'A recall holds stock from this receipt. The receipt cannot be reversed while those units are held. Ask pharmacy safety to review the recall.',
   REVERSAL_STOCK_MOVED: `Some of the stock this receipt brought in has since been sold, transferred, quarantined or written off. ${WHOLE_RECEIPT_REVERSAL_ONLY}`,
   REVERSAL_PACKS_OPENED: `Sealed packs from this receipt have since been opened into loose units. ${WHOLE_RECEIPT_REVERSAL_ONLY}`,
+  REVERSAL_RECALL_HOLD:
+    'A recall holds stock from this receipt. The receipt cannot be reversed while those units are held. Ask pharmacy safety to review the recall.',
 } as const;
 
 export class PharmacyReceivingError extends Error {
