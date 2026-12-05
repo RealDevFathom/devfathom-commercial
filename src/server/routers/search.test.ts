@@ -54,7 +54,11 @@ function fixture(
       task: { findMany: queries.tasks },
       client: { findMany: queries.clients },
       note: { findMany: queries.notes },
-      user: { findMany: queries.team, findUnique: vi.fn(async () => rules) },
+      user: {
+        findMany: queries.team,
+        findUnique: vi.fn(async () => rules),
+        findFirst: vi.fn(async () => null),
+      },
     },
     entitlements: {
       organizationId: 'org-1',
@@ -100,6 +104,26 @@ describe('search.global category authorization', () => {
       }
     }
   );
+
+  it('uses the restricted note visibility predicate for branch staff', async () => {
+    const { caller, queries } = fixture(['notes'], 'PHARMACY');
+    await caller.global({ query: 'fixture' });
+    expect(queries.notes).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          AND: [
+            expect.any(Object),
+            {
+              OR: [
+                { authorId: 'user-1' },
+                { visibility: { in: ['SHARED', 'TEAM'] }, shares: { some: { userId: 'user-1' } } },
+              ],
+            },
+          ],
+        },
+      })
+    );
+  });
 
   it('does not load client records through projects without a clients license', async () => {
     const { caller, queries } = fixture(['projects']);
