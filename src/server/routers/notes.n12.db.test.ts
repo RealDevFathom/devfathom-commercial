@@ -14,6 +14,7 @@ vi.mock('@/server/audit', () => ({
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import { dashboardRouter } from './dashboard';
 import { notesRouter, resolveNoteAccess } from './notes';
+import { searchRouter } from './search';
 import type { TRPCContext } from '../trpc';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -53,7 +54,7 @@ function asUser<T>(
           },
         },
         organization,
-        entitlements: { organizationId: org, enabledModules: [], modules: [], limits: {} },
+        entitlements: { organizationId: org, enabledModules: ['notes'], modules: [], limits: {} },
         support: null,
         audit: { detail: {} },
         requestMeta: { ip: null, userAgent: null },
@@ -165,6 +166,9 @@ describe.skipIf(!url)('N12 note visibility and versions', () => {
         ).rejects.toMatchObject(missing);
         expect((await asUser(viewer, (n) => n.list())).map((row) => row.id)).not.toContain(team.id);
         expect(await asUser(viewer, (n) => n.search({ query: title }))).toEqual([]);
+        const globalSearch = (userId: string, query: string) =>
+          asUser(userId, (_n, _d, _tx, ctx) => searchRouter.createCaller(ctx).global({ query }));
+        expect((await globalSearch(viewer, title)).notes).toEqual([]);
         expect(
           (await asUser(viewer, (_n, d) => d.getRecentActivity())).map((row) => row.entityId)
         ).not.toContain(team.id);
@@ -182,6 +186,7 @@ describe.skipIf(!url)('N12 note visibility and versions', () => {
           id: team.id,
           editable: false,
         });
+        expect((await globalSearch(viewer, title)).notes).toMatchObject([{ id: team.id }]);
       } finally {
         await sql.query("UPDATE organizations SET vertical='AGENCY' WHERE id=$1", [org]);
       }

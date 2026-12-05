@@ -203,7 +203,10 @@ export async function resolveNoteAccess(ctx: TRPCContext) {
     OR: [
       { authorId: user.id },
       ...(teamWide ? [{ visibility: 'TEAM' as const }] : []),
-      { visibility: { in: ['SHARED', 'TEAM'] }, shares: { some: { userId: user.id } } },
+      {
+        visibility: teamWide ? 'SHARED' : { in: ['SHARED', 'TEAM'] },
+        shares: { some: { userId: user.id } },
+      },
     ],
   };
   return { teamWide, where };
