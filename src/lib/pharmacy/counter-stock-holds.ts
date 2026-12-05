@@ -206,10 +206,13 @@ export async function releaseCounterQuotasForSafety(
  * an unscoped transaction only while reading branch-protected restock reservations.
  */
 export async function counterStockReservationReader(db: ScopedDb, branchId: string) {
+  if (typeof branchId !== 'string' || branchId.trim() === '') {
+    throw new Error('A branch ID is required to read counter stock reservations.');
+  }
   const [context] = await db.$queryRaw<Array<{ branchId: string | null }>>(
     Prisma.sql`SELECT NULLIF(current_setting('app.current_branch_id', true), '') AS "branchId"`
   );
-  const previousBranchId = context!.branchId ?? '';
+  const previousBranchId = context?.branchId ?? '';
   if (previousBranchId && previousBranchId !== branchId) {
     throw new PharmacyInventoryError(
       'CROSS_BRANCH_REFERENCE',
