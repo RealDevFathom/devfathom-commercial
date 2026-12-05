@@ -70,7 +70,7 @@ async function seed(organizationId: string) {
       });
       for (const branch of ['a', 'b', 'c', 'inactive']) {
         await tx.restaurantBranch.create({
-          data: { id: key(branch), name: branch, active: branch !== 'inactive' },
+          data: { id: key(branch), name: branch },
         });
         await tx.restaurantStockLocation.create({
           data: { id: key(`location_${branch}`), branchId: key(branch), name: branch },
@@ -98,6 +98,11 @@ async function seed(organizationId: string) {
           threshold: '20',
         });
       }
+      // The inactive branch has historical stock posted before deactivation.
+      await tx.restaurantBranch.update({
+        where: { id: key('inactive') },
+        data: { active: false },
+      });
       for (const persona of ['reader', 'owner']) {
         await tx.user.create({
           data: {
