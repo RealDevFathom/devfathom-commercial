@@ -123,21 +123,24 @@ describe('normalizeRxOcrExtraction', () => {
   const boundaryPrefix = 'x'.repeat(199);
   const fittingEmoji = `${'x'.repeat(198)}💊`;
   it.each([
-    { label: 'an emoji that exactly fits', value: fittingEmoji },
-    { label: 'an emoji immediately before discarded text', value: `${fittingEmoji}tail` },
-  ])('keeps $label intact', ({ value }) => {
+    { label: 'a complete emoji', value: fittingEmoji, expected: fittingEmoji },
+    {
+      label: 'the emoji and first trailing character before discarded text',
+      value: `${fittingEmoji}tail`,
+      expected: `${fittingEmoji}t`,
+    },
+  ])('keeps $label intact', ({ value, expected }) => {
     const raw = [{ drugName, strength: { value, confidence: 0.8 } }];
     expect(normalizeRxOcrExtraction('VISION', 'synthetic-v1', raw).lines[0]?.strength).toEqual({
-      value: fittingEmoji,
+      value: expected,
       confidence: 0.8,
     });
   });
 
-  // UTF-16 truncation leaves a lone high surrogate at the text limit.
-  it.fails('does not cut an emoji in half at the 200-code-unit boundary', () => {
+  it('keeps a complete emoji as the 200th code point', () => {
     const raw = [{ drugName, strength: { value: `${boundaryPrefix}💊`, confidence: 0.8 } }];
     expect(normalizeRxOcrExtraction('VISION', 'synthetic-v1', raw).lines[0]?.strength).toEqual({
-      value: boundaryPrefix,
+      value: `${boundaryPrefix}💊`,
       confidence: 0.8,
     });
   });
