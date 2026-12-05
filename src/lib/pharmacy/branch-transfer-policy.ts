@@ -9,6 +9,7 @@
  */
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
+import { pharmacyBusinessDate } from './business-day';
 import { regulatoryProfileBindingDenial } from './regulatory';
 import { regulatoryProfileInForceWhere, regulatoryStartInstant } from './regulatory-start';
 
@@ -57,7 +58,14 @@ async function licensedPremises(
 ): Promise<Premises> {
   const branch = await db.pharmacyBranch.findFirst({
     where: { id: branchId, organizationId },
-    select: { id: true, active: true, provinceCode: true, addressLine: true, city: true },
+    select: {
+      id: true,
+      active: true,
+      provinceCode: true,
+      addressLine: true,
+      city: true,
+      businessDayEndsAtHistory: true,
+    },
   });
   if (!branch || !branch.active) throw new BranchTransferPolicyError('BRANCH_NOT_SAME_OWNER');
   const profile = await db.branchRegulatoryProfile.findFirst({
@@ -74,6 +82,10 @@ async function licensedPremises(
     },
   });
   const startedAt = regulatoryStartInstant(at, timeZone);
+  const businessDate = pharmacyBusinessDate(
+    { timeZone, dayEnd: branch.businessDayEndsAtHistory },
+    at
+  );
   if (
     !profile ||
     profile.isPlaceholder ||
@@ -81,7 +93,7 @@ async function licensedPremises(
     !profile.licenceNumber.trim() ||
     !profile.licenceEvidenceFileRef.trim() ||
     startedAt < profile.licenceValidFrom ||
-    at >= profile.licenceValidTo
+    businessDate > profile.licenceValidTo
   )
     throw new BranchTransferPolicyError('PREMISES_NOT_LICENSED');
   return { branchId, licenceNumber: profile.licenceNumber.trim() };

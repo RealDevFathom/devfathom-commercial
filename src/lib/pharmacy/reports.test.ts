@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { Prisma } from '@/generated/prisma/client';
 import {
   PHARMACY_METRIC_CONTRACT,
   pharmacyReportCatalog,
@@ -102,7 +103,7 @@ describe('PH-RPT metric contract', () => {
             { effectiveTo: { gt: new Date('2026-10-29T12:00:00.000Z') } },
           ],
           qualifiedPersonValidFrom: { lte: new Date('2026-10-29T12:00:00.000Z') },
-          qualifiedPersonValidTo: { gt: new Date('2026-10-29T12:00:00.000Z') },
+          qualifiedPersonValidTo: { gte: new Date('2026-10-29T00:00:00.000Z') },
         },
       });
     } finally {
@@ -555,11 +556,21 @@ describe('DEV-256 supplier, ingredient and batch report filters', () => {
 
 describe('pharmacist coverage count on a profile start day (DEV-298)', () => {
   it.each([
-    ['00:30 PKT on the start day', '2026-10-20T19:30:00.000Z', '2026-10-21T00:00:00.000Z'],
-    ['23:59 PKT the day before', '2026-10-20T18:59:00.000Z', '2026-10-20T18:59:00.000Z'],
+    [
+      '00:30 PKT on the start day',
+      '2026-10-20T19:30:00.000Z',
+      '2026-10-21T00:00:00.000Z',
+      '2026-10-21',
+    ],
+    [
+      '23:59 PKT the day before',
+      '2026-10-20T18:59:00.000Z',
+      '2026-10-20T18:59:00.000Z',
+      '2026-10-20',
+    ],
   ])(
-    'starts profile and coverage on the workspace day at %s; expiry stays at the instant',
-    async (_label, now, asOf) => {
+    'starts profile and coverage on the workspace day at %s, with an inclusive business end date',
+    async (_label, now, asOf, businessDay) => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(new Date(now));
       try {
@@ -588,11 +599,68 @@ describe('pharmacist coverage count on a profile start day (DEV-298)', () => {
           effectiveFrom: { lte: new Date(asOf) },
           OR: [{ effectiveTo: null }, { effectiveTo: { gt: new Date(asOf) } }],
           qualifiedPersonValidFrom: { lte: new Date(asOf) },
-          qualifiedPersonValidTo: { gt: new Date(now) },
+          qualifiedPersonValidTo: { gte: new Date(`${businessDay}T00:00:00.000Z`) },
         });
       } finally {
         vi.useRealTimers();
       }
     }
   );
+});
+
+describe('pharmacist coverage on the last business day (Q1b)', () => {
+  it.each([
+    ['04:59', '2026-10-21T23:59:00.000Z', '2026-10-21', 1],
+    ['05:00', '2026-10-22T00:00:00.000Z', '2026-10-22', 0],
+  ])('uses each branch clock at %s PKT', async (_label, at, businessDay, expected) => {
+    const validTo = new Date('2026-10-21T00:00:00.000Z');
+    const count = vi.fn((input: { where: Prisma.BranchRegulatoryProfileWhereInput }) => {
+      const where = input.where;
+      const windows = where.AND && Array.isArray(where.AND) ? where.AND[0].OR! : [where];
+      return Promise.resolve(
+        windows.filter((window) => {
+          const expiry = window.qualifiedPersonValidTo;
+          return (
+            expiry &&
+            typeof expiry === 'object' &&
+            'gte' in expiry &&
+            validTo >= new Date(expiry.gte!)
+          );
+        }).length
+      );
+    });
+    const result = await readPharmacyOwnerCommandCentre(
+      {
+        $queryRaw: vi.fn(async (query: unknown) => (Array.isArray(query) ? [{ events: 0 }] : [])),
+        pharmacyRecallNotice: { count: vi.fn().mockResolvedValue(0) },
+        pharmacySupplierClaim: { count: vi.fn().mockResolvedValue(0) },
+        pharmacyReceivingException: { count: vi.fn().mockResolvedValue(0) },
+        branchRegulatoryProfile: { count },
+      } as never,
+      {
+        branchIds: ['late', 'midnight'],
+        from: '2026-10-21',
+        to: '2026-10-22',
+        timeZone: 'Asia/Karachi',
+        dayEnds: { late: [{ from: '2026-10-01', hour: 5 }] },
+      },
+      new Date(at)
+    );
+    const where = count.mock.lastCall![0].where;
+    const midnightCutoff = { gte: new Date('2026-10-22T00:00:00.000Z') };
+    if (businessDay === '2026-10-21') {
+      expect(where.AND).toEqual([
+        {
+          OR: [
+            { branchId: { in: ['late'] }, qualifiedPersonValidTo: { gte: validTo } },
+            { branchId: { in: ['midnight'] }, qualifiedPersonValidTo: midnightCutoff },
+          ],
+        },
+      ]);
+    } else {
+      expect(where.branchId).toEqual({ in: ['late', 'midnight'] });
+      expect(where.qualifiedPersonValidTo).toEqual(midnightCutoff);
+    }
+    expect(result.metrics.pharmacistCoverage).toBe(expected);
+  });
 });
