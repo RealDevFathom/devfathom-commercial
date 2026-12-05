@@ -37,6 +37,12 @@ import {
  * the paper are the operator's.
  */
 
+const formatLabels: Record<ShelfLabelFormat, string> = {
+  '38x25': '38 × 25 mm',
+  '50x25': '50 × 25 mm',
+  A4: 'A4 sheet (33 labels)',
+};
+
 const selectClass =
   'mt-1 min-h-11 w-full rounded-[var(--radius-sm)] border border-border-default bg-surface-raised px-3 text-sm text-text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
 
@@ -94,7 +100,7 @@ export function ShelfLabelPrintPanel({
       <SectionCard title={title}>
         <p className="rounded-[var(--radius-sm)] bg-surface-sunken p-5 text-sm text-text-muted">
           No lot with stock on hand in this branch matches. Search for another medicine, or open a
-          posted goods receipt.
+          delivery receipt.
         </p>
       </SectionCard>
     );
@@ -114,10 +120,10 @@ export function ShelfLabelPrintPanel({
           <TableHeader>
             <TableRow>
               <TableHead>Medicine</TableHead>
-              <TableHead>Batch · expiry</TableHead>
-              <TableHead className="text-right">MRP / pack</TableHead>
-              <TableHead className="text-right">MRP / strip</TableHead>
-              <TableHead>Lot code</TableHead>
+              <TableHead>Batch and expiry</TableHead>
+              <TableHead className="text-right">Price per pack</TableHead>
+              <TableHead className="text-right">Price per strip</TableHead>
+              <TableHead>Barcode</TableHead>
               <TableHead className="text-right">Labels</TableHead>
             </TableRow>
           </TableHeader>
@@ -177,37 +183,39 @@ export function ShelfLabelPrintPanel({
         </Table>
       </div>
 
-      <div className="mt-5 flex flex-wrap items-end gap-3 border-t border-border-subtle pt-5">
-        <label className="min-w-64 text-sm font-medium text-text-strong">
-          Label size
-          <StudioSelect
-            className={selectClass}
-            value={format}
-            onChange={(event) => setFormat(event.target.value as ShelfLabelFormat)}
+      <div className="mt-5 border-t border-border-subtle pt-5">
+        <div className="grid max-w-md grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
+          <label className="min-w-0 text-sm font-medium text-text-strong">
+            Label size
+            <StudioSelect
+              className={selectClass}
+              value={format}
+              onChange={(event) => setFormat(event.target.value as ShelfLabelFormat)}
+            >
+              {SHELF_LABEL_FORMATS.map((entry) => (
+                <option key={entry.value} value={entry.value}>
+                  {formatLabels[entry.value]}
+                </option>
+              ))}
+            </StudioSelect>
+          </label>
+          <Button
+            type="button"
+            size="touch"
+            className="px-4"
+            disabled={invalid || total < 1 || tooMany}
+            onClick={print}
           >
-            {SHELF_LABEL_FORMATS.map((entry) => (
-              <option key={entry.value} value={entry.value}>
-                {entry.label}
-              </option>
-            ))}
-          </StudioSelect>
-        </label>
-        <Button
-          type="button"
-          size="touch"
-          className="px-4"
-          disabled={invalid || total < 1 || tooMany}
-          onClick={print}
-        >
-          Print {total} label{total === 1 ? '' : 's'}
-        </Button>
+            Print {total} label{total === 1 ? '' : 's'}
+          </Button>
+        </div>
       </div>
       <p className="mt-2 text-xs text-text-muted" role={invalid || tooMany ? 'alert' : undefined}>
         {invalid
           ? 'Each label count must be a whole number.'
           : tooMany
             ? `Print at most ${MAX_SHELF_LABELS_PER_PRINT} labels at a time; lower some counts.`
-            : 'Each label shows the medicine, strength, MRP per pack and strip, expiry, and a lot code the counter scans to sell that batch.'}
+            : 'Each label shows the medicine, strength, prices per pack and strip, expiry, and a barcode to scan at checkout.'}
       </p>
       {message ? (
         <p
