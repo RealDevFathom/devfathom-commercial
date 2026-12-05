@@ -38,8 +38,8 @@ describe('DEV-66 discount policy', () => {
     expect(parseDiscountPolicy({ minMarginBps: 'x' }).minMarginBps).toBe(0);
   });
 
-  it("caps a discount at the owner's maximum, rounded down, and fails closed", () => {
-    expect(maxDiscountMinorFor(1_199, 1_000)).toBe(119);
+  it("caps a discount at the owner's maximum, rounded half up, and fails closed", () => {
+    expect(maxDiscountMinorFor(1_199, 1_000)).toBe(120);
     expect(maxDiscountMinorFor(1_000, 10_000)).toBe(1_000);
     expect(maxDiscountMinorFor(1_000, 0)).toBe(0);
     expect(maxDiscountMinorFor(1_000, Number.NaN)).toBe(0);

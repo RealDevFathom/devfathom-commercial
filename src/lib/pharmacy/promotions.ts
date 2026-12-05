@@ -129,6 +129,7 @@ export function evaluatePharmacyPromotion(input: {
   regulated: boolean;
   grossMinor: number;
   costMinor: number;
+  maxDiscountBps?: number;
   at: Date;
   promotions: readonly PharmacyPromotionRule[];
 }): PharmacyPromotionResult | null {
@@ -147,6 +148,13 @@ export function evaluatePharmacyPromotion(input: {
     )
     .sort((a, b) => b.priority - a.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   for (const promotion of candidates) {
+    // Different rates can round to the same paisa on a low-priced line.
+    if (
+      promotion.benefitBasisPoints !== null &&
+      input.maxDiscountBps !== undefined &&
+      promotion.benefitBasisPoints > input.maxDiscountBps
+    )
+      continue;
     const result = evaluatePromotions({
       context: {
         evaluatedAt: input.at,
@@ -186,7 +194,14 @@ export function evaluatePharmacyPromotion(input: {
 export async function priceCounterPromotion(
   db: ScopedDb,
   scope: LedgerScope,
-  input: { medicineId: string; regulated: boolean; grossMinor: number; costMinor: number; at: Date }
+  input: {
+    medicineId: string;
+    regulated: boolean;
+    grossMinor: number;
+    costMinor: number;
+    maxDiscountBps?: number;
+    at: Date;
+  }
 ): Promise<PharmacyPromotionResult | null> {
   if (input.regulated) return null;
   const promotions = await db.pharmacyPromotion.findMany({
