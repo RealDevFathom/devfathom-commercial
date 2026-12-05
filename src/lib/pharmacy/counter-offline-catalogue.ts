@@ -20,6 +20,7 @@
 import type { CounterQuota } from './counter-command-queue';
 import {
   lotSaleUnitOptions,
+  markUnsellableSaleUnits,
   saleUnitOptions,
   type PackLevelNode,
   type SaleUnitOption,
@@ -271,7 +272,14 @@ function signedLotRows(
       packPriceMinor: lot.printedMrpMinor,
       roundingIncrementMinor:
         Number.isSafeInteger(rounding) && (rounding as number) > 0 ? (rounding as number) : null,
-      saleUnits: offlineSaleUnits(listed.presentation, lot),
+      saleUnits:
+        Number.isSafeInteger(rounding) && (rounding as number) > 0
+          ? markUnsellableSaleUnits(offlineSaleUnits(listed.presentation, lot), {
+              printedMrpMinor: lot.printedMrpMinor,
+              unitsPerPack: lot.unitsPerPack,
+              roundingIncrementMinor: rounding as number,
+            })
+          : offlineSaleUnits(listed.presentation, lot),
       batchNumber: typeof lot.batchNumber === 'string' && lot.batchNumber ? lot.batchNumber : null,
       unitsLeft,
       expiresAt: lot.receivedExpiresAt!,

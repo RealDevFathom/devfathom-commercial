@@ -11,6 +11,8 @@ import { ControlledRestorationDenied } from '@/lib/pharmacy/controlled-restorati
 import { hasEffectiveConsent } from '@/lib/pharmacy/consent-writer';
 import { pharmacyPromotionInput, promotionCreatorMayManage } from '@/lib/pharmacy/promotions';
 import { counterLabel } from '@/lib/pharmacy/counter-label';
+import { PharmacyMedicineError } from '@/lib/pharmacy/medicine';
+import { ZERO_PRICE_UNIT_REASON } from '@/lib/pharmacy/counter-pricing';
 import { HostedReceiptError } from '@/lib/pharmacy/hosted-receipt';
 import { sendWhatsAppReceiptLink } from '@/lib/pharmacy/hosted-receipt-service';
 import {
@@ -1003,6 +1005,16 @@ async function refuseUnusableRegisteredCounter(
 }
 
 function fail(error: unknown): never {
+  // A sale unit whose price cannot be derived (it would be zero) is a plain refusal for that
+  // one line, not a server fault.
+  if (error instanceof PharmacyMedicineError)
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message:
+        error.reason === 'INVALID_PRICE' && error.message === error.reason
+          ? ZERO_PRICE_UNIT_REASON
+          : error.message,
+    });
   if (error instanceof PrepaidPinError)
     throw new TRPCError({ code: 'FORBIDDEN', message: error.message });
   if (error instanceof PrepaidError)

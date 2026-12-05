@@ -935,3 +935,63 @@ describe('DEV-957 phase 2 (review B3): a quota the server released stops selling
     expect(rowsOf(runtime).map((row) => row.inventoryLotId)).toEqual(['lot_panadol_a']);
   });
 });
+
+describe('a stored line whose unit price would be zero', () => {
+  const row = {
+    inventoryLotId: 'lot-z',
+    stockLocationId: 'shelf',
+    medicineId: 'med-z',
+    medicineName: 'Zero tablets',
+    presentation: 'Box of 10',
+    unitsPerPack: 10,
+    packPriceMinor: 1234,
+    unitsLeft: 50,
+    expiresAt: '2028-01-01T00:00:00.000Z',
+    presentationId: 'pres-z',
+    packLevelId: 'box',
+    dosageForm: 'Tablet',
+    roundingIncrementMinor: 500,
+    batchNumber: 'B-1',
+    saleUnits: [
+      { kind: 'PACK' as const, packLevelId: 'box', levelLabel: 'BOX', canonicalUnitsPerSaleUnit: 10 },
+      { kind: 'UNIT' as const, packLevelId: 'tab', levelLabel: 'TABLET', canonicalUnitsPerSaleUnit: 1 },
+    ],
+  };
+  const line = (saleUnit: 'PACK' | 'UNIT', packLevelId: string, units: number) => ({
+    inventoryLotId: 'lot-z',
+    stockLocationId: 'shelf',
+    medicineId: 'med-z',
+    presentationId: 'pres-z',
+    packLevelId,
+    saleUnit,
+    canonicalUnitsPerSaleUnit: units,
+    quantity: 1,
+  });
+
+  it('is reported as a problem and never throws, while the pack still prices', () => {
+    const draft = {
+      draftId: 'd',
+      operatorUserId: null,
+      updatedAt: '2026-11-15T00:00:00.000Z',
+      lines: [line('PACK', 'box', 10), line('UNIT', 'tab', 1)],
+    };
+    const bill = priceOfflineBill(draft, [row]);
+    expect(bill.lines).toHaveLength(1);
+    expect(bill.lines[0]!.unitPriceMinor).toBe(1234);
+    expect(bill.problems).toHaveLength(1);
+    expect(bill.problems[0]).toContain('its price would be zero');
+    expect(bill.totalMinor).toBe(1234);
+  });
+
+  it('reports every line when the printed MRP is zero', () => {
+    const draft = {
+      draftId: 'd',
+      operatorUserId: null,
+      updatedAt: '2026-11-15T00:00:00.000Z',
+      lines: [line('PACK', 'box', 10), line('UNIT', 'tab', 1)],
+    };
+    const bill = priceOfflineBill(draft, [{ ...row, packPriceMinor: 0 }]);
+    expect(bill.lines).toEqual([]);
+    expect(bill.problems).toHaveLength(2);
+  });
+});

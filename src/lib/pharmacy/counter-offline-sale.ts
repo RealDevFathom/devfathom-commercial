@@ -29,7 +29,12 @@ import type {
 import { MAX_OFFLINE_DRAFT_LINES } from './counter-offline-runtime';
 import type { OfflineSaleRow } from './counter-offline-catalogue';
 import { OFFLINE_SALE_SNAPSHOT_KINDS } from './counter-offline-catalogue';
-import { saleUnitLabel, type SaleUnitKind, type SaleUnitOption } from './counter-pricing';
+import {
+  saleUnitLabel,
+  ZERO_PRICE_UNIT_REASON,
+  type SaleUnitKind,
+  type SaleUnitOption,
+} from './counter-pricing';
 import type { CounterReceipt } from './counter-receipt';
 import { priceFromLot } from './medicine';
 
@@ -131,13 +136,22 @@ export function priceOfflineBill(
       );
       continue;
     }
-    const price = offlineLinePrice({
-      printedMrpMinor: row.packPriceMinor,
-      unitsPerPack: row.unitsPerPack,
-      canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
-      roundingIncrementMinor: row.roundingIncrementMinor,
-      quantity: line.quantity,
-    });
+    let price: ReturnType<typeof offlineLinePrice>;
+    try {
+      price = offlineLinePrice({
+        printedMrpMinor: row.packPriceMinor,
+        unitsPerPack: row.unitsPerPack,
+        canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
+        roundingIncrementMinor: row.roundingIncrementMinor,
+        quantity: line.quantity,
+      });
+    } catch {
+      // Never throw while a screen renders: a unit that cannot be priced is a problem line.
+      problems.push(
+        `${row.medicineName}: ${ZERO_PRICE_UNIT_REASON} Take it off to pay for the rest.`
+      );
+      continue;
+    }
     const canonicalUnits = line.quantity * option.canonicalUnitsPerSaleUnit;
     used.set(bucketKey(row), (used.get(bucketKey(row)) ?? 0) + canonicalUnits);
     lines.push({
@@ -251,7 +265,9 @@ export type ComposedOfflineSale =
   | { ok: false; message: string };
 
 function snapshotOf(state: CounterRuntimeState, kind: string): StoredCounterSnapshot | undefined {
-  return state.catalog?.snapshots.find((stored) => stored.envelope.kind === kind && stored.verified);
+  return state.catalog?.snapshots.find(
+    (stored) => stored.envelope.kind === kind && stored.verified
+  );
 }
 
 /** What the counter says while offline cash selling is switched off (review B1). */
@@ -302,7 +318,10 @@ export function composeOfflineCashSale(input: {
   if (!Number.isSafeInteger(input.cashReceivedMinor) || input.cashReceivedMinor <= 0)
     return { ok: false, message: 'Enter the cash the customer handed over.' };
   if (input.cashReceivedMinor < bill.totalMinor)
-    return { ok: false, message: 'The cash received is less than the total. Take the full amount.' };
+    return {
+      ok: false,
+      message: 'The cash received is less than the total. Take the full amount.',
+    };
   const snapshots = OFFLINE_SALE_SNAPSHOT_KINDS.map((kind) => snapshotOf(state, kind));
   if (snapshots.some((snapshot) => !snapshot))
     return {

@@ -202,14 +202,30 @@ export function CounterOfflineSale({
                           type="button"
                           variant="outline"
                           className="min-h-11"
-                          disabled={option.canonicalUnitsPerSaleUnit > row.unitsLeft}
-                          onClick={() => void change(addToOfflineDraft(draft, row, option, new Date()))}
+                          disabled={
+                            option.canonicalUnitsPerSaleUnit > row.unitsLeft ||
+                            Boolean(option.notSellableReason)
+                          }
+                          title={option.notSellableReason}
+                          onClick={() =>
+                            void change(addToOfflineDraft(draft, row, option, new Date()))
+                          }
                         >
                           Add {saleUnitLabel(option, row.dosageForm).toLowerCase()}
                         </Button>
                       ))
                     )}
                   </div>
+                  {row.saleUnits
+                    .filter((option) => option.notSellableReason)
+                    .map((option) => (
+                      <p
+                        key={`reason:${option.kind}:${option.packLevelId}:${option.canonicalUnitsPerSaleUnit}`}
+                        className="basis-full text-xs text-text-muted"
+                      >
+                        {saleUnitLabel(option, row.dosageForm)}: {option.notSellableReason}
+                      </p>
+                    ))}
                 </li>
               ))}
             </ul>
@@ -326,12 +342,7 @@ export function CounterOfflineSale({
           </p>
         ) : null}
         {draft.lines.length > 0 ? (
-          <Button
-            type="button"
-            variant="ghost"
-            className="min-h-11"
-            onClick={() => void discard()}
-          >
+          <Button type="button" variant="ghost" className="min-h-11" onClick={() => void discard()}>
             Discard this bill
           </Button>
         ) : null}

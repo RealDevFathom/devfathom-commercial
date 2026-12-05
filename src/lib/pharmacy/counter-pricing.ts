@@ -36,7 +36,50 @@ export type SaleUnitOption = {
   levelLabel: string;
   /** Canonical base units contained in one of this sale unit. */
   canonicalUnitsPerSaleUnit: number;
+  /**
+   * Set when this unit cannot be sold, in plain words (its price would round to zero).
+   * The unit stays listed so the cashier sees why, but it is never selectable.
+   */
+  notSellableReason?: string;
 };
+
+/** The first unit of a row that can be sold, or null when none can. */
+export function firstSellableSaleUnit<T extends Pick<SaleUnitOption, 'notSellableReason'>>(
+  options: readonly T[]
+): T | null {
+  return options.find((option) => !option.notSellableReason) ?? null;
+}
+
+/** The plain reason shown when a sale unit's price would be zero. */
+export const ZERO_PRICE_UNIT_REASON =
+  'This pack size cannot be sold: its price would be zero. Check the printed MRP and rounding.';
+
+/**
+ * Mark each sale unit of a lot whose price cannot be derived (it would round to zero, or
+ * the printed MRP is zero). Never throws for a price: the unit stays listed with its
+ * plain reason so the search, the bill and the screen keep working for every other unit.
+ */
+export function markUnsellableSaleUnits(
+  options: readonly SaleUnitOption[],
+  lot: { printedMrpMinor: number; unitsPerPack: number; roundingIncrementMinor?: number }
+): SaleUnitOption[] {
+  return options.map((option) => {
+    try {
+      priceFromLot({
+        printedMrpMinor: lot.printedMrpMinor,
+        canonicalUnitsInPack: lot.unitsPerPack,
+        canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
+        roundingIncrementMinor: lot.roundingIncrementMinor,
+      });
+      return option;
+    } catch (error) {
+      if (error instanceof PharmacyMedicineError && error.reason === 'INVALID_PRICE') {
+        return { ...option, notSellableReason: ZERO_PRICE_UNIT_REASON };
+      }
+      throw error;
+    }
+  });
+}
 
 function assertPositiveInteger(value: number): void {
   if (!Number.isSafeInteger(value) || value <= 0) {
@@ -336,11 +379,12 @@ export function preferredSaleUnitOption<T extends SaleUnitOption>(
   options: readonly T[],
   dosageForm: string | null
 ): T | null {
+  const sellable = options.filter((option) => !option.notSellableReason);
   return (
     (['tablet', 'capsule'].includes(counterUnitNoun(dosageForm))
-      ? (looseSaleUnitOption(options) ?? options.find((option) => option.levelLabel === 'STRIP'))
+      ? (looseSaleUnitOption(sellable) ?? sellable.find((option) => option.levelLabel === 'STRIP'))
       : null) ??
-    options[0] ??
+    sellable[0] ??
     null
   );
 }
@@ -544,11 +588,11 @@ export function lotSaleUnitOptions(input: {
  * canonical unit. `null` means no loose unit is sellable for this lot.
  */
 export function looseSaleUnitOption<
-  T extends Pick<SaleUnitOption, 'kind' | 'canonicalUnitsPerSaleUnit'>,
+  T extends Pick<SaleUnitOption, 'kind' | 'canonicalUnitsPerSaleUnit' | 'notSellableReason'>,
 >(options: readonly T[]): T | null {
   return (
-    options.find((option) => option.kind === 'UNIT') ??
-    options.find((option) => option.canonicalUnitsPerSaleUnit === 1) ??
+    options.find((option) => option.kind === 'UNIT' && !option.notSellableReason) ??
+    options.find((option) => option.canonicalUnitsPerSaleUnit === 1 && !option.notSellableReason) ??
     null
   );
 }
