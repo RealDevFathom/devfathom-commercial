@@ -13,7 +13,8 @@ vi.mock('@/server/audit', () => ({
 
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import { dashboardRouter } from './dashboard';
-import { notesRouter } from './notes';
+import { notesRouter, resolveNoteAccess } from './notes';
+import type { TRPCContext } from '../trpc';
 
 const url = process.env.TEST_DATABASE_URL;
 const org = 'n12_' + randomUUID();
@@ -27,12 +28,17 @@ function asUser<T>(
   run: (
     notes: ReturnType<typeof notesRouter.createCaller>,
     dashboard: ReturnType<typeof dashboardRouter.createCaller>,
-    tx: ScopedDb
+    tx: ScopedDb,
+    ctx: TRPCContext
   ) => Promise<T>
 ) {
   return withTenantDb(
     org,
-    (tx) => {
+    async (tx) => {
+      const organization = await tx.organization.findUniqueOrThrow({
+        where: { id: org },
+        select: { id: true, vertical: true },
+      });
       const ctx = {
         db: tx,
         session: {
@@ -46,13 +52,13 @@ function asUser<T>(
             organizationId: org,
           },
         },
-        organization: { id: org },
+        organization,
         entitlements: { organizationId: org, enabledModules: [], modules: [], limits: {} },
         support: null,
         audit: { detail: {} },
         requestMeta: { ip: null, userAgent: null },
       } as never;
-      return run(notesRouter.createCaller(ctx), dashboardRouter.createCaller(ctx), tx);
+      return run(notesRouter.createCaller(ctx), dashboardRouter.createCaller(ctx), tx, ctx);
     },
     { userId }
   );
@@ -104,6 +110,83 @@ describe.skipIf(!url)('N12 note visibility and versions', () => {
       await sql?.end();
     }
   });
+
+  it.each(['PHARMACY', 'RESTAURANT'] as const)(
+    'refuses TEAM-only notes to branch-restricted %s staff',
+    async (vertical) => {
+      await sql.query('UPDATE organizations SET vertical=$1 WHERE id=$2', [vertical, org]);
+      const branchId = org + '_branch_' + vertical;
+      try {
+        await asUser(author, async (_n, _d, tx) => {
+          if (vertical === 'PHARMACY') {
+            await tx.pharmacyBranch.create({
+              data: {
+                id: branchId,
+                name: 'Test branch',
+                code: 'N12',
+                city: 'Fixture',
+                addressLine: 'Test street',
+                provinceCode: 'PB',
+              },
+            });
+            await tx.pharmacyBranchAssignment.create({ data: { branchId, userId: viewer } });
+          } else {
+            await tx.restaurantBranch.create({ data: { id: branchId, name: 'Test branch' } });
+            await tx.restaurantBranchAssignment.create({ data: { branchId, userId: viewer } });
+          }
+        });
+        // Check the admission decision before attempting a read of any protected record.
+        const access = await asUser(viewer, (_n, _d, _tx, ctx) => resolveNoteAccess(ctx));
+        expect(access.teamWide).toBe(false);
+        const team = await createNote('TEAM');
+        const title = `Published ${vertical} fixture`;
+        const edit = await asUser(author, (n) => n.update({ id: team.id, title }));
+        const [rev] = await asUser(author, (n) => n.getNoteRevisions({ noteId: team.id }));
+        const missing = { code: 'NOT_FOUND', message: 'NOT_FOUND' };
+        await expect(asUser(viewer, (n) => n.getById({ id: team.id }))).rejects.toMatchObject(
+          missing
+        );
+        await expect(asUser(viewer, (n) => n.getById({ id: 'absent' }))).rejects.toMatchObject(
+          missing
+        );
+        await expect(asUser(viewer, (n) => n.getRevision({ id: rev!.id }))).rejects.toMatchObject(
+          missing
+        );
+        await expect(
+          asUser(viewer, (n) => n.getNoteRevisions({ noteId: team.id }))
+        ).rejects.toMatchObject(missing);
+        await expect(
+          asUser(viewer, (n) =>
+            n.restoreRevision({ id: rev!.id, expectedUpdatedAt: edit.updatedAt })
+          )
+        ).rejects.toMatchObject(missing);
+        await expect(
+          asUser(viewer, (n) => n.update({ id: team.id, title: 'Second edit' }))
+        ).rejects.toMatchObject(missing);
+        expect((await asUser(viewer, (n) => n.list())).map((row) => row.id)).not.toContain(team.id);
+        expect(await asUser(viewer, (n) => n.search({ query: title }))).toEqual([]);
+        expect(
+          (await asUser(viewer, (_n, d) => d.getRecentActivity())).map((row) => row.entityId)
+        ).not.toContain(team.id);
+        expect(await asUser(author, (n) => n.getById({ id: team.id }))).toMatchObject({
+          id: team.id,
+        });
+        await asUser(author, (n) =>
+          n.setShares({
+            id: team.id,
+            expectedUpdatedAt: edit.updatedAt,
+            shares: [{ userId: viewer, permission: 'VIEW' }],
+          })
+        );
+        expect(await asUser(viewer, (n) => n.getById({ id: team.id }))).toMatchObject({
+          id: team.id,
+          editable: false,
+        });
+      } finally {
+        await sql.query("UPDATE organizations SET vertical='AGENCY' WHERE id=$1", [org]);
+      }
+    }
+  );
 
   it('advances the note version on an accepted share-list replacement', async () => {
     const note = await createNote('SHARED');

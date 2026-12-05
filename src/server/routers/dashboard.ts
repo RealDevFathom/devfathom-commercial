@@ -1,6 +1,6 @@
 import { workspaceMonthRange, workspaceTimezone } from '@/lib/timezone';
 import { z } from 'zod';
-import { noteVisibilityWhere } from './notes';
+import { resolveNoteAccess } from './notes';
 import { router, protectedProcedure, adminProcedure } from '../trpc';
 import { fromCurrencyGroups, currenciesPresent, type CurrencyAmount } from '@/lib/finance/currency';
 
@@ -215,7 +215,7 @@ export const dashboardRouter = router({
     );
     const accessibleNotes = recentNoteIds.length
       ? await ctx.db.note.findMany({
-          where: { id: { in: recentNoteIds }, ...noteVisibilityWhere(userId) },
+          where: { id: { in: recentNoteIds }, ...(await resolveNoteAccess(ctx)).where },
           select: { id: true },
         })
       : [];
