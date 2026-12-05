@@ -144,7 +144,7 @@ describe('staged review authorization and reads', () => {
   });
   it('rejects branch substitution before reading source or batch', async () => {
     db.pharmacyBranch.findFirst.mockResolvedValue(null);
-    await expect(caller().stagedRows(scope)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(caller().stagedRows(scope)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(db.pharmacyBranch.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { organizationId: 'org_a', id: 'branch_a', active: true } })
     );
@@ -457,7 +457,7 @@ describe('production batch staging', () => {
   );
   it('rejects a foreign branch before any writes', async () => {
     db.pharmacyBranch.findFirst.mockResolvedValue(null);
-    await expect(caller().stageBatch(staging)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(caller().stageBatch(staging)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(db.pharmacyMigrationBatch.create).not.toHaveBeenCalled();
   });
   it.each([

@@ -1573,8 +1573,8 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
         kind: 'STORE',
       })
     ).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: 'That record is not in this workspace.',
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(db.pharmacyStockLocation.create).not.toHaveBeenCalled();
   });
@@ -1594,7 +1594,8 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
 
 // ── DEV-211 — an active assignment to the branch, not only tenant membership ──
 
-const OUTSIDE_SCOPE = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
+// One refusal for a branch the caller may not reach and one the workspace does not have.
+const OUTSIDE_SCOPE = { code: 'NOT_FOUND', message: 'NOT_FOUND' };
 
 /** The one assignment the session actor must hold for the requested branch. */
 const ASSIGNMENT_QUERY = {
@@ -2148,10 +2149,8 @@ async function expectIdempotentReinsert() {
  * Either is a refusal, so the read-side assertions accept both.
  */
 const READ_REFUSAL = {
-  code: 'FORBIDDEN',
-  message: expect.stringMatching(
-    /^(Branch is outside your scope\.|You do not have permission for this action\.)$/
-  ),
+  code: expect.stringMatching(/^(NOT_FOUND|FORBIDDEN)$/),
+  message: expect.stringMatching(/^(NOT_FOUND|You do not have permission for this action\.)$/),
 };
 
 const READS = new Set([
@@ -2194,8 +2193,9 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
         (error: { message?: string }) => error
       );
 
-      // Past the branch rule; whatever the mocked ledger answers next is not a refusal of scope.
-      expect(outcome?.message).not.toBe(OUTSIDE_SCOPE.message);
+      // Past the branch rule: the exception audit below is written only after admission.
+      // (An absent record is now refused with the same NOT_FOUND, so the message cannot tell.)
+      void outcome;
       expect(db.user.findFirst).toHaveBeenCalledWith(ADMIN_RECORD_QUERY);
       // Written on the request's own client, awaited, exactly once per use ...
       expect(db.auditLog.create).toHaveBeenCalledExactlyOnceWith({ data: ADMIN_EXCEPTION_AUDIT });
@@ -2302,8 +2302,8 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
       confirmAdmin();
 
       await expect(invoke()).rejects.toMatchObject({
-        code: 'BAD_REQUEST',
-        message: 'That record is not in this workspace.',
+        code: 'NOT_FOUND',
+        message: 'NOT_FOUND',
       });
       expect(db.pharmacyBranchAssignment.findFirst).not.toHaveBeenCalled();
       expect(asksForAdminRecord()).toBe(false);
@@ -2773,8 +2773,8 @@ describe('manual quarantine resolution authorization', () => {
     db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
     heldBy({ SAFETY: 20 });
     await expect(caller().releaseSafetyQuarantine(input)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: 'Branch is outside your scope.',
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
   });
@@ -2786,8 +2786,8 @@ describe('manual quarantine resolution authorization', () => {
     confirmAdmin();
     heldBy({ SAFETY: 20 });
     await expect(caller().releaseSafetyQuarantine(input)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: 'Branch is outside your scope.',
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(db.auditLog.create).not.toHaveBeenCalled();
     expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
@@ -2977,8 +2977,8 @@ describe('manual quarantine resolution authorization', () => {
   it('rejects an out-of-tenant branch before looking up stock', async () => {
     db.pharmacyBranch.findMany.mockResolvedValue([]);
     await expect(caller().releaseQuarantinedPart(input)).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: 'That record is not in this workspace.',
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(db.pharmacyInventoryLot.findFirst).not.toHaveBeenCalled();
     expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();

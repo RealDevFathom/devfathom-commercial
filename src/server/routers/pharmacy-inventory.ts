@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { TRPCError } from '@trpc/server';
+import { absentWhenOutOfScope, RECORD_NOT_FOUND, recordNotFound } from '../record-refusal';
 import { z } from 'zod';
 
 import { Prisma } from '@/generated/prisma/client';
@@ -457,7 +458,11 @@ async function assertTransferRowAllowed(
 }
 
 async function admittedScopeFor(ctx: TRPCContext, branch: string): Promise<LedgerScope> {
-  const scope = await scopeFor(ctx, branch);
+  // A branch the workspace does not have and one the caller is not admitted to are
+  // refused alike, so the refusal cannot be used to probe which branch ids exist.
+  const scope = await absentWhenOutOfScope(() => scopeFor(ctx, branch), RECORD_NOT_FOUND, [
+    'BAD_REQUEST',
+  ]);
   const assignment = await ctx.db.pharmacyBranchAssignment.findFirst({
     where: { ...activeAssignmentOf(scope.organizationId, scope.actorId), branchId: branch },
     select: { id: true },
@@ -467,7 +472,7 @@ async function admittedScopeFor(ctx: TRPCContext, branch: string): Promise<Ledge
     await recordAdminBranchException(ctx, scope, branch);
     return scope;
   }
-  throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+  throw recordNotFound();
 }
 
 const quarantineReleaseInput = z

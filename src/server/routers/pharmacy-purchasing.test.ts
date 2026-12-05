@@ -1137,7 +1137,7 @@ describe('PUR-02 tenant boundaries', () => {
         quoteId: 'quote_from_supplier_b',
         lines: [ORDER_LINE],
       })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(db.pharmacyPurchaseOrder.create).not.toHaveBeenCalled();
   });
 
@@ -1345,7 +1345,7 @@ describe('PUR-02 receiving / PUR-05 — drafting a goods receipt', () => {
       supplierId: 'supplier_a',
       branchId: 'branch_b',
     });
-    await expect(caller().createGoodsReceipt(RECEIPT)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(caller().createGoodsReceipt(RECEIPT)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(db.pharmacyGoodsReceipt.create).not.toHaveBeenCalled();
   });
 
@@ -1372,8 +1372,8 @@ describe('PUR-02 receiving / PUR-05 — drafting a goods receipt', () => {
         ...placement,
       });
       await expect(caller().createGoodsReceipt(RECEIPT)).rejects.toMatchObject({
-        code: 'FORBIDDEN',
-        message: 'Branch is outside your scope.',
+        code: 'NOT_FOUND',
+        message: 'NOT_FOUND',
       });
       const locked = db.$queryRaw.mock.calls.some(([sql]) =>
         String((sql as TemplateStringsArray).join?.('?') ?? '').includes('pharmacy_purchase_orders')
@@ -1437,7 +1437,7 @@ describe('PUR-02 receiving / PUR-05 — drafting a goods receipt', () => {
         staffProfileId: 'staff_a',
         pin: '1234',
       })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     // Supplied PINs change nothing: the branch refusal comes before the witness
     // PIN transaction and the posting transaction.
     expect(db.$transaction).not.toHaveBeenCalled();
@@ -2169,8 +2169,8 @@ describe('PUR-02 receiving / PUR-05 — drafting a goods receipt', () => {
     // #991: a buyer without reach at the order's branch is refused by the branch
     // boundary, before the order is locked or compared with the receipt.
     await expect(caller().createGoodsReceipt(RECEIPT)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: 'Branch is outside your scope.',
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(db.pharmacyGoodsReceipt.create).not.toHaveBeenCalled();
   });
@@ -3289,7 +3289,7 @@ describe('stored procurement branch boundaries', () => {
     'refuses %s on another branch order',
     async (name) => {
       await expect(caller()[name]({ purchaseOrderId: 'po' })).rejects.toMatchObject({
-        code: 'FORBIDDEN',
+        code: 'NOT_FOUND',
       });
       expect(db.pharmacyPurchaseOrder.update).not.toHaveBeenCalled();
     }
@@ -3297,13 +3297,13 @@ describe('stored procurement branch boundaries', () => {
   it('refuses approval before recording an approval event', async () => {
     await expect(
       caller().approvePurchaseOrder({ purchaseOrderId: 'po', decision: 'APPROVED' })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(db.pharmacyPurchaseOrderApproval.create).not.toHaveBeenCalled();
     expect(db.pharmacyPurchaseOrder.update).not.toHaveBeenCalled();
   });
   it('refuses submission of another branch requisition', async () => {
     await expect(caller().submitRequisition({ requisitionId: 'req' })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
+      code: 'NOT_FOUND',
     });
     expect(db.pharmacyRequisition.update).not.toHaveBeenCalled();
   });
@@ -3313,7 +3313,7 @@ describe('stored procurement branch boundaries', () => {
       requisition: { branchId: 'branch_b' },
     });
     await expect(caller().compareQuotes({ requisitionLineId: 'line' })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
+      code: 'NOT_FOUND',
     });
     expect(db.pharmacyQuoteLine.findMany).not.toHaveBeenCalled();
   });
@@ -3402,7 +3402,10 @@ describe('organization-wide (branchless) procurement records', () => {
   it.each(Object.keys(actions) as (keyof typeof actions)[])(
     'refuses %s for a branch-scoped buyer',
     async (name) => {
-      await expect(actions[name]()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      // A create names no stored record, so it keeps the scope refusal; an action on a
+      // stored record is refused as an absent one is.
+      const code = name.startsWith('create') ? 'FORBIDDEN' : 'NOT_FOUND';
+      await expect(actions[name]()).rejects.toMatchObject({ code });
       expect(db.pharmacyPurchaseOrder.update).not.toHaveBeenCalled();
       expect(db.pharmacyPurchaseOrder.create).not.toHaveBeenCalled();
       expect(db.pharmacyPurchaseOrderApproval.create).not.toHaveBeenCalled();
@@ -3779,7 +3782,7 @@ describe('purchasing list branch boundaries', () => {
       db.pharmacyPurchaseOrder.findFirst.mockResolvedValue({ branchId });
       await expect(
         caller().receivedAgainstOrder({ purchaseOrderId: 'foreign' })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
       expect(db.pharmacyGoodsReceiptLine.findMany).not.toHaveBeenCalled();
     }
   );
