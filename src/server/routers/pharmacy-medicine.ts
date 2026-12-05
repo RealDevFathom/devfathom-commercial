@@ -2195,11 +2195,15 @@ export const pharmacyMedicineRouter = router({
     .query(async ({ ctx, input }) => {
       const mrp = await ctx.db.medicinePackMrp.findFirst({ where: { id: input.mrpId } });
       if (!mrp) throw new TRPCError({ code: 'NOT_FOUND', message: 'Printed MRP not found.' });
-      return deriveLooseUnitPrice({
-        printedMrpMinor: mrp.printedMrpMinor,
-        canonicalUnitsInPack: input.canonicalUnitsInPack,
-        roundingIncrementMinor: mrp.roundingIncrementMinor,
-      });
+      try {
+        return deriveLooseUnitPrice({
+          printedMrpMinor: mrp.printedMrpMinor,
+          canonicalUnitsInPack: input.canonicalUnitsInPack,
+          roundingIncrementMinor: mrp.roundingIncrementMinor,
+        });
+      } catch (error) {
+        domainError(error);
+      }
     }),
 
   addBarcode: catalogueCommandProcedure

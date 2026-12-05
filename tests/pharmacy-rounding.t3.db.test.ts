@@ -147,6 +147,18 @@ describe.runIf(ownerUrl && runtimeUrl)('printed MRP on a 100-tablet box', () => 
       expect(
         await db.pharmacyCatalogueEdit.findUniqueOrThrow({ where: { id: pending.id } })
       ).toMatchObject({ status: 'PENDING' });
+
+      // A rule saved before the new guard can still be queried.
+      const legacyRule = await db.medicinePackMrp.create({
+        data: { ...input, batchReference: 'legacy-fixture', roundingIncrementMinor: 100 },
+      });
+      await expect(
+        caller(editor).deriveLooseUnitPrice({ mrpId: legacyRule.id, canonicalUnitsInPack: 100 })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message:
+          'The price for one sale unit would be zero. Check the printed MRP and rounding increment.',
+      });
     } finally {
       await owner.end();
     }

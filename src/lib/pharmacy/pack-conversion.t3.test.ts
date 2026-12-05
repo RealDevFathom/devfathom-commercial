@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { packConversions } from './pack-conversion';
+import { packConversions, salePackUnits } from './pack-conversion';
 import { packLevelCanonicalUnits } from './counter-pricing';
 
 const at = new Date('2026-12-01');
@@ -29,17 +29,79 @@ it.fails(
   }
 );
 
-it('uses the counter conversion at every level of an explicit BOX → STRIP → UNIT setup', () => {
+// These counts and chains match develop's receiving behavior at cf3ac38f.
+it.each([
+  [
+    'BOX1 > STRIP10 > UNIT10',
+    [
+      ['BOX', 1],
+      ['STRIP', 10],
+      ['UNIT', 10],
+    ],
+    [100, 100, 10],
+  ],
+  [
+    'CARTON5 > BOX4 > STRIP10 > UNIT10',
+    [
+      ['CARTON', 5],
+      ['BOX', 4],
+      ['STRIP', 10],
+      ['UNIT', 10],
+    ],
+    [2000, 400, 100, 10],
+  ],
+  [
+    'BOX10 > STRIP10 > UNIT1',
+    [
+      ['BOX', 10],
+      ['STRIP', 10],
+      ['UNIT', 1],
+    ],
+    [100, 10, 1],
+  ],
+  [
+    'CARTON5 > BOX4 > STRIP10',
+    [
+      ['CARTON', 5],
+      ['BOX', 4],
+      ['STRIP', 10],
+    ],
+    [200, 40, 10],
+  ],
+] as const)('preserves develop receiving conversions for %s', (_name, layout, expectedCounts) => {
+  const chain = layout.map(([level, unitsPerParent]) => ({
+    packLevelId: level,
+    level,
+    unitsPerParent,
+  }));
+  const setup = chain.map(({ packLevelId: id, level, unitsPerParent }, index) => ({
+    id,
+    level,
+    unitsPerParent,
+    parentPackLevelId: chain[index - 1]?.packLevelId ?? null,
+    effectiveFrom: at,
+    effectiveTo: null,
+  }));
+  expect(packConversions(setup, at)).toEqual(
+    chain.map(({ packLevelId, level }, index) => ({
+      packLevelId,
+      level,
+      canonicalUnitsPerPack: expectedCounts[index],
+      chain: chain.slice(index),
+    }))
+  );
+});
+
+it('keeps explicit sale conversions aligned with the counter', () => {
   const setup = [
     { id: 'box', level: 'BOX', unitsPerParent: 1, parentPackLevelId: null },
     { id: 'strip', level: 'STRIP', unitsPerParent: 10, parentPackLevelId: 'box' },
     { id: 'unit', level: 'UNIT', unitsPerParent: 10, parentPackLevelId: 'strip' },
-  ].map((level) => ({ ...level, effectiveFrom: at, effectiveTo: null }));
-  const conversions = packConversions(setup, at);
-  expect(conversions.map((row) => row.canonicalUnitsPerPack)).toEqual([100, 10, 1]);
-  for (const row of conversions) {
-    expect(
-      packLevelCanonicalUnits({ packLevels: setup, packLevelId: row.packLevelId, at })
-    ).toEqual([row.canonicalUnitsPerPack]);
+  ];
+  expect(setup.map(({ id }) => salePackUnits(setup, id, at))).toEqual([100, 10, 1]);
+  for (const { id } of setup) {
+    expect(packLevelCanonicalUnits({ packLevels: setup, packLevelId: id, at })).toEqual([
+      salePackUnits(setup, id, at),
+    ]);
   }
 });

@@ -12,7 +12,10 @@ import { ensurePlatformModule, seedDepartments } from '@/lib/test-support/depart
 import { ensureRestaurantTaxProfile } from '@/lib/test-support/restaurant-tax-profile';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
-if (TEST_DATABASE_URL) process.env.DATABASE_URL = TEST_DATABASE_URL;
+if (TEST_DATABASE_URL) {
+  process.env.DATABASE_URL = TEST_DATABASE_URL;
+  process.env.AUTH_SECRET ??= randomBytes(32).toString('hex');
+}
 process.env.PLATFORM_ENCRYPTION_KEY ??= randomBytes(32).toString('base64');
 
 const describeIfDatabase = TEST_DATABASE_URL ? describe : describe.skip;
@@ -262,6 +265,8 @@ beforeAll(async () => {
         legalName: 'WHA-62 Acceptance Test',
         displayName: 'WHA-62 Acceptance',
         status: 'ACTIVE',
+        // Exercise the supported PIN approval mode (#2240) in this money-flow fixture.
+        requireApprovalAuthenticator: false,
       },
     });
     await seedDepartments(tx, [orgId], ['LEADERSHIP']);
