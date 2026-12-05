@@ -19,6 +19,11 @@ const reason = 'Second count confirmed three damaged units missing from the shel
 const execFileAsync = promisify(execFile);
 const expect = playwrightExpect.configure({ timeout: 15_000 });
 
+test.skip(
+  !process.env.PHARMACY_JOURNEY_17_DATABASE_URL,
+  'Requires the disposable Journey 17 database (PHARMACY_JOURNEY_17_DATABASE_URL).'
+);
+
 function card(page: Page, name: string) {
   return page.locator('[data-slot="section-card"]').filter({
     has: page.getByRole('heading', { name, exact: true }),
@@ -81,7 +86,7 @@ test('Journey 17 | a second stock worker must sign before a variance moves stock
   page,
 }, testInfo) => {
   test.setTimeout(180_000);
-  expect(browserName).toBe('chromium');
+  test.skip(browserName !== 'chromium', 'Journey 17 runs on Chromium projects only.');
   const viewport =
     testInfo.project.name === 'mobile-chromium'
       ? { width: 375, height: 812 }
