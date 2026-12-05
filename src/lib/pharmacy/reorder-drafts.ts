@@ -24,7 +24,6 @@ export const REORDER_DEFAULT_LEAD_TIME_DAYS = 7;
 export const REORDER_MAX_PACKS = 100_000;
 /** Most medicines one reorder plan (and so one supplier draft) can hold. */
 export const REORDER_MAX_DRAFT_LINES = 5_000;
-const MAX_FACT_ROWS = REORDER_MAX_DRAFT_LINES;
 
 export type ReorderPolicy = {
   /** Sales history the daily rate is measured over. */
@@ -33,10 +32,11 @@ export type ReorderPolicy = {
   coverDays: number;
 };
 
-/** One medicine sold at the branch, with its supply facts. Read by SQL. */
+/** One medicine considered for reorder at the branch, with its supply facts. Read by SQL. */
 export type ReorderFact = {
   medicineId: string;
   medicineName: string;
+  reorderLevelUnits?: number | null;
   soldUnits: number;
   onHandUnits: number;
   inboundUnits: number;
@@ -88,6 +88,7 @@ export type UnassignedReorder = {
   medicineId: string;
   medicineName: string;
   shortfallUnits: number;
+  stockReason?: string;
   reason: 'NO_DISTRIBUTOR' | 'SUPPLIER_INACTIVE';
 };
 
@@ -95,6 +96,7 @@ export type ReorderPlan = {
   policy: ReorderPolicy;
   drafts: ReorderDraft[];
   unassigned: UnassignedReorder[];
+  truncated?: true;
 };
 
 function ceilDiv(numerator: number, denominator: number): number {
@@ -128,11 +130,9 @@ const LEAD_TIME_WORDING: Record<LeadTimeSource, string> = {
 };
 
 /**
- * Deterministic: target = ⌈sold × (lead time + cover) ÷ history days⌉, the
- * shortfall is the target less available stock and units still on order, and
- * the suggestion is that shortfall rounded up to whole packs. Medicines with no
- * shortfall are left out; one with a shortfall but no orderable distributor is
- * listed separately so it is never silently dropped.
+ * Target the higher of the approved branch level and demand over the lead-time
+ * and cover horizon. Subtract sellable stock and open orders, then round any
+ * positive shortfall up to whole packs.
  */
 export function planReorderDrafts(
   facts: readonly ReorderFact[],
@@ -141,18 +141,33 @@ export function planReorderDrafts(
   assertPolicy(policy);
   const drafts = new Map<string, ReorderDraft>();
   const unassigned: UnassignedReorder[] = [];
+  let included = 0;
+  let truncated = false;
   for (const fact of facts) {
     for (const value of [fact.soldUnits, fact.onHandUnits, fact.inboundUnits])
       if (!Number.isSafeInteger(value) || value < 0)
         throw new RangeError('Reorder facts must be whole, non-negative units.');
-    if (fact.soldUnits === 0) continue;
+    const level = fact.reorderLevelUnits ?? 0;
+    if (!Number.isSafeInteger(level) || level < 0)
+      throw new RangeError('Reorder levels must be whole, non-negative units.');
     const lead = leadTimeFor(fact);
-    const horizonDays = lead.days + policy.coverDays;
-    const demand = fact.soldUnits * horizonDays;
+    const demand = fact.soldUnits * (lead.days + policy.coverDays);
     if (!Number.isSafeInteger(demand)) throw new RangeError('Reorder demand is out of range.');
-    const targetUnits = ceilDiv(demand, policy.windowDays);
+    const salesTargetUnits = ceilDiv(demand, policy.windowDays);
+    const targetUnits = Math.max(level, salesTargetUnits);
     const shortfallUnits = targetUnits - fact.onHandUnits - fact.inboundUnits;
     if (shortfallUnits <= 0) continue;
+    if (included === REORDER_MAX_DRAFT_LINES) {
+      truncated = true;
+      break;
+    }
+    included += 1;
+    const stockReason =
+      fact.onHandUnits === 0
+        ? 'Out of stock'
+        : fact.onHandUnits < level
+          ? 'Below reorder level'
+          : undefined;
     if (
       !fact.supplierId ||
       !fact.supplierName ||
@@ -165,6 +180,7 @@ export function planReorderDrafts(
         medicineId: fact.medicineId,
         medicineName: fact.medicineName,
         shortfallUnits,
+        ...(fact.reorderLevelUnits != null && stockReason && { stockReason }),
         reason: 'NO_DISTRIBUTOR',
       });
       continue;
@@ -174,6 +190,7 @@ export function planReorderDrafts(
         medicineId: fact.medicineId,
         medicineName: fact.medicineName,
         shortfallUnits,
+        ...(fact.reorderLevelUnits != null && stockReason && { stockReason }),
         reason: 'SUPPLIER_INACTIVE',
       });
       continue;
@@ -200,8 +217,11 @@ export function planReorderDrafts(
       targetUnits,
       shortfallUnits,
       explanation:
-        `Sold ${fact.soldUnits} units in ${policy.windowDays} days. ` +
-        `Lead time ${lead.days} days (${LEAD_TIME_WORDING[lead.source]}) plus ${policy.coverDays} days of cover needs ${targetUnits} units. ` +
+        (stockReason ? `${stockReason}. ` : '') +
+        (level >= salesTargetUnits
+          ? `Reorder level ${level} units. `
+          : `Sold ${fact.soldUnits} units in ${policy.windowDays} days. ` +
+            `Lead time ${lead.days} days (${LEAD_TIME_WORDING[lead.source]}) plus ${policy.coverDays} days of cover needs ${targetUnits} units. `) +
         `Available ${fact.onHandUnits}, on order ${fact.inboundUnits}: short ${shortfallUnits} units, ` +
         `${suggestedPacks} pack${suggestedPacks === 1 ? '' : 's'} of ${fact.canonicalUnitsPerPack}.`,
     };
@@ -215,17 +235,16 @@ export function planReorderDrafts(
     draft.listValueMinor += suggestedPacks * fact.listPricePerPackMinor;
     drafts.set(fact.supplierId, draft);
   }
-  const ordered = [...drafts.values()]
-    .map((draft) => ({
-      ...draft,
-      lines: draft.lines.sort((a, b) => a.medicineName.localeCompare(b.medicineName)),
-    }))
-    .sort((a, b) => a.supplierName.localeCompare(b.supplierName));
-  return {
-    policy,
-    drafts: ordered,
-    unassigned: unassigned.sort((a, b) => a.medicineName.localeCompare(b.medicineName)),
-  };
+  const result = { policy, drafts: [...drafts.values()], unassigned };
+  // The bounded query returns the lowest cover first. Keep that order within
+  // the distributor groups and the unassigned list when a cap is visible.
+  if (truncated) return { ...result, truncated: true };
+  result.drafts.sort((a, b) => a.supplierName.localeCompare(b.supplierName));
+  for (const draft of result.drafts) {
+    draft.lines.sort((a, b) => a.medicineName.localeCompare(b.medicineName));
+  }
+  unassigned.sort((a, b) => a.medicineName.localeCompare(b.medicineName));
+  return result;
 }
 
 export type ConfirmedReorderLine = {
@@ -298,7 +317,8 @@ export function confirmedReorderLines(
 type FactRow = {
   medicineId: string;
   medicineName: string;
-  soldUnits: bigint | number;
+  reorderLevelUnits: number | null;
+  soldUnits: bigint | number | null;
   onHandUnits: bigint | number | null;
   inboundUnits: bigint | number | null;
   supplierId: string | null;
@@ -317,8 +337,9 @@ type FactRow = {
 const count = (value: bigint | number | null) => Number(value ?? 0);
 
 /**
- * One read of the branch's recorded facts for every medicine with completed
- * sales in the window. Caller must enforce procurement access and branch scope.
+ * Read shortages ordered by the fraction of their target covered by sellable
+ * stock. Read one extra to detect truncation. The caller must enforce procurement
+ * access and branch scope.
  */
 export async function readReorderFacts(
   db: ScopedDb,
@@ -338,6 +359,13 @@ export async function readReorderFacts(
         AND s.status='COMPLETED' AND s."completedAt">=${since} AND s."completedAt"<${readAt}
       GROUP BY l."medicineId"
       HAVING SUM(l."canonicalUnits")>0
+    ), levels AS (
+      SELECT "medicineId", "safetyStockUnits" AS "reorderLevelUnits"
+      FROM pharmacy_safety_stocks
+      WHERE "organizationId"=${organizationId} AND "branchId"=${branchId} AND "approvedAt"<=${readAt}
+    ), candidates AS (
+      SELECT "medicineId", sold."soldUnits", levels."reorderLevelUnits"
+      FROM sold FULL JOIN levels USING ("medicineId")
     ), on_hand AS (
       -- Sellable cover only, by the same rules the counter allocates with
       -- (stock-ledger + inventory.blockReasonFor): AVAILABLE bucket of an ACTIVE,
@@ -360,7 +388,7 @@ export async function readReorderFacts(
         AND sb.disposition='AVAILABLE' AND sb."onHandUnits">0
         AND b.state='ACTIVE' AND (b."expiresAt" IS NULL OR b."expiresAt">${readAt})
         AND lot."receivedAt" IS NOT NULL AND lot."receivedAt"<=${readAt}
-        AND b."medicineId" IN (SELECT "medicineId" FROM sold)
+        AND b."medicineId" IN (SELECT "medicineId" FROM candidates)
       GROUP BY b."medicineId"
     ), inbound AS (
       SELECT ol."medicineId", SUM(GREATEST(
@@ -374,7 +402,7 @@ export async function readReorderFacts(
       JOIN pharmacy_purchase_orders po ON po."organizationId"=ol."organizationId" AND po.id=ol."purchaseOrderId"
       WHERE ol."organizationId"=${organizationId} AND po."branchId"=${branchId}
         AND po.status IN ('DRAFT','SUBMITTED','APPROVED','SENT','RECEIVING')
-        AND ol."medicineId" IN (SELECT "medicineId" FROM sold)
+        AND ol."medicineId" IN (SELECT "medicineId" FROM candidates)
       GROUP BY ol."medicineId"
     ), last_line AS (
       SELECT DISTINCT ON (ol."medicineId") ol."medicineId", po."supplierId", ol."packLevelId",
@@ -384,7 +412,7 @@ export async function readReorderFacts(
       JOIN pharmacy_purchase_orders po ON po."organizationId"=ol."organizationId" AND po.id=ol."purchaseOrderId"
       WHERE ol."organizationId"=${organizationId} AND (po."branchId"=${branchId} OR po."branchId" IS NULL)
         AND po.status IN ('APPROVED','SENT','RECEIVING')
-        AND ol."medicineId" IN (SELECT "medicineId" FROM sold)
+        AND ol."medicineId" IN (SELECT "medicineId" FROM candidates)
       ORDER BY ol."medicineId", COALESCE(po."approvedAt", po."createdAt") DESC, po.id DESC, ol."lineNumber"
     ), deliveries AS (
       SELECT po."supplierId", po."sentAt", (
@@ -399,26 +427,39 @@ export async function readReorderFacts(
       FROM deliveries WHERE "firstReceivedAt" IS NOT NULL AND "firstReceivedAt">="sentAt"
       GROUP BY "supplierId"
     )
-    SELECT s."medicineId", m."productName" AS "medicineName", s."soldUnits",
+    SELECT s."medicineId", m."productName" AS "medicineName", s."soldUnits", s."reorderLevelUnits",
       oh."onHandUnits", ib."inboundUnits", ll."supplierId", sup.name AS "supplierName",
       sup.active AS "supplierActive", ll."packLevelId", ll."canonicalUnitsPerPack",
       ll."listPricePerPackMinor", ll."discountBps", ll."taxBps", ll."taxCreditable",
       ll."lineLeadTimeDays", sl."observedLeadTimeDays"
-    FROM sold s
+    FROM candidates s
     JOIN pharmacy_medicines m ON m."organizationId"=${organizationId} AND m.id=s."medicineId"
     LEFT JOIN on_hand oh ON oh."medicineId"=s."medicineId"
     LEFT JOIN inbound ib ON ib."medicineId"=s."medicineId"
     LEFT JOIN last_line ll ON ll."medicineId"=s."medicineId"
     LEFT JOIN pharmacy_suppliers sup ON sup."organizationId"=${organizationId} AND sup.id=ll."supplierId"
     LEFT JOIN supplier_lead sl ON sl."supplierId"=ll."supplierId"
-    ORDER BY m."productName", s."medicineId"
-    LIMIT ${MAX_FACT_ROWS + 1}
+    -- Match planReorderDrafts' lead-time fallback and rounded sales target.
+    CROSS JOIN LATERAL (
+      SELECT GREATEST(
+        COALESCE(s."reorderLevelUnits", 0),
+        CEIL(COALESCE(s."soldUnits", 0)::numeric * (
+          COALESCE(
+            CASE WHEN ll."lineLeadTimeDays" >= 0 THEN ll."lineLeadTimeDays" END,
+            sl."observedLeadTimeDays", ${REORDER_DEFAULT_LEAD_TIME_DAYS}
+          ) + ${policy.coverDays}
+        ) / ${policy.windowDays})
+      ) AS "targetUnits"
+    ) target
+    WHERE target."targetUnits" > COALESCE(oh."onHandUnits", 0) + COALESCE(ib."inboundUnits", 0)
+    ORDER BY COALESCE(oh."onHandUnits", 0) / NULLIF(target."targetUnits", 0),
+      m."productName", s."medicineId"
+    LIMIT ${REORDER_MAX_DRAFT_LINES + 1}
   `);
-  if (rows.length > MAX_FACT_ROWS)
-    throw new RangeError('Too many medicines to plan at once; shorten the history.');
   return rows.map((row) => ({
     medicineId: row.medicineId,
     medicineName: row.medicineName,
+    reorderLevelUnits: row.reorderLevelUnits,
     soldUnits: count(row.soldUnits),
     // A negative recorded balance cannot cover demand; treat it as nothing available.
     onHandUnits: Math.max(0, count(row.onHandUnits)),

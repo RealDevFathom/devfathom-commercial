@@ -451,7 +451,7 @@ export const restaurantOrdersRouter = router({
           itemId: input.itemId,
           quantity: input.quantity,
           course: input.course,
-          seatNumber: input.seatNumber ?? null,
+          seatNumber: input.seatNumber,
           modifierOptionIds: input.modifierOptionIds,
           actor,
         })
@@ -689,7 +689,11 @@ export const restaurantOrdersRouter = router({
       annotateAudit(ctx, {
         targetType: 'RestaurantOrder',
         targetId: input.orderId,
-        description: 'Closed an order',
+        description: result.replayed
+          ? 'Replayed an order close request'
+          : result.enteredPaymentPending
+            ? 'Order awaiting payment'
+            : 'Closed an order',
         metadata: { replayed: result.replayed },
       });
       return result;
@@ -956,6 +960,7 @@ async function getOrder(db: ScopedDb, orderId: string) {
       bills: {
         where: { status: { not: 'VOID' } },
         select: {
+          taxTotal: true,
           serviceChargeTotal: true,
           splitKind: true,
           lines: { select: { orderItemId: true } },
@@ -1041,7 +1046,7 @@ async function getOrder(db: ScopedDb, orderId: string) {
     })),
     totals: {
       subtotal: money(deriveSubtotal(purchasedItems)),
-      tax: money(new Prisma.Decimal(0)),
+      tax: sumMoney(order.bills.map((bill) => bill.taxTotal)).toString(),
       serviceCharge: serviceCharge.toString(),
     },
   };
