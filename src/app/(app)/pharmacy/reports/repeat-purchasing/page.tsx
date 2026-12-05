@@ -80,8 +80,15 @@ export default async function RepeatPurchasingPage({
             <Input className="mt-1 min-h-11" type="date" name="from" defaultValue={from} required />
           </label>
           <label className="text-sm text-text-body">
-            To (included) ({zone})
-            <Input className="mt-1 min-h-11" type="date" name="to" defaultValue={to} required />
+            To (included)
+            <Input
+              className="mt-1 min-h-11"
+              type="date"
+              name="to"
+              defaultValue={to}
+              aria-describedby="repeat-window-help"
+              required
+            />
           </label>
           <label className="text-sm text-text-body">
             As-of cutoff ({zone})
@@ -113,9 +120,9 @@ export default async function RepeatPurchasingPage({
             </StudioSelect>
           </label>
           <p id="repeat-window-help" className="text-sm text-text-muted md:col-span-2">
-            Up to 90 inclusive enrollment days. Cutoff stays fixed when filters change. Today is
-            included only through that instant. Item and supplier filters do not apply to person
-            cohorts.
+            Enrollment dates use {zone}. Up to 90 inclusive enrollment days. Cutoff stays fixed when
+            filters change. Today is included only through that instant. Item and supplier filters
+            do not apply to person cohorts.
           </p>
           <Button type="submit" className="min-h-11">
             Apply cohort window
