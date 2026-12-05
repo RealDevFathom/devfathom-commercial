@@ -1925,12 +1925,16 @@ model PharmacyDrawerMovement {
   /// the drawer's closing count).
   shiftId            String?
   lateArrivalShiftId String?
+  /// X1: the client's key for a paid-in or paid-out, unique within its drawer (so within its
+  /// organisation, branch and shift). Null on movements the system wrote itself.
+  idempotencyKey     String?
   createdAt       DateTime                   @default(now())
   drawerSession   PharmacyDrawerSession      @relation(fields: [organizationId, drawerSessionId], references: [organizationId, id], onDelete: Restrict)
   shift              PharmacyCashShift?         @relation("PharmacyDrawerMovementShift", fields: [organizationId, shiftId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "pharmacy_drawer_movements_shift_fkey")
   lateArrivalShift   PharmacyCashShift?         @relation("PharmacyDrawerMovementLateShift", fields: [organizationId, lateArrivalShiftId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "pharmacy_drawer_movements_late_shift_fkey")
 
   @@unique([organizationId, id])
+  @@unique([organizationId, drawerSessionId, idempotencyKey], map: "pharmacy_drawer_movements_idempotency_key")
   @@index([organizationId, drawerSessionId, createdAt])
   @@index([organizationId, shiftId])
   @@map("pharmacy_drawer_movements")

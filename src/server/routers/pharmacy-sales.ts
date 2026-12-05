@@ -1075,6 +1075,7 @@ function fail(error: unknown): never {
     throw new TRPCError({
       code:
         error.reason === 'OPEN_DRAWER' ||
+        error.reason === 'IDEMPOTENCY_CONFLICT' ||
         error.reason === 'CARD_TERMINAL_PAYMENT_OPEN' ||
         SHIFT_CONFLICTS.has(error.reason)
           ? 'CONFLICT'
@@ -2342,6 +2343,8 @@ export const pharmacySalesRouter = router({
           kind: z.enum(['PAID_IN', 'PAID_OUT']),
           amountMinor: z.number().int().positive(),
           reason: z.string().trim().min(1),
+          // X1: one key per submission (generated once per dialog); a retry reuses it.
+          idempotencyKey: z.string().trim().min(8).max(128),
         })
         .strict()
     )
