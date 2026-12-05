@@ -29,16 +29,22 @@ let foreignDb: ScopedDb;
 let mounted: Awaited<ReturnType<typeof loadRouter>>;
 
 function caller(role: 'ADMIN' | 'EMPLOYEE', isSupportSession = false) {
+  const id = role === 'ADMIN' ? adminId : managerId;
   const ctx = {
     db,
     session: {
       expires: 'later',
       user: {
-        id: role === 'ADMIN' ? adminId : managerId,
+        id,
+        organizationId,
+        organizationSlug: organizationId,
+        organizationStatus: 'ACTIVE',
+        name: role,
+        email: `${id}@example.test`,
         role,
         status: 'ACTIVE',
         department: 'OPERATIONS',
-        organizationId,
+        title: role,
         isSupportSession,
       },
     },
