@@ -407,9 +407,11 @@ describe('branch authorization', () => {
       await expect(caller().getReceipt({ receiptId: 'receipt2' })).resolves.toMatchObject({
         branchId: 'b2',
       });
-      await expect(caller().cancelPurchaseOrder({ purchaseOrderId: 'po2' })).resolves.toMatchObject({
-        status: 'CANCELLED',
-      });
+      await expect(caller().cancelPurchaseOrder({ purchaseOrderId: 'po2' })).resolves.toMatchObject(
+        {
+          status: 'CANCELLED',
+        }
+      );
       await expect(caller().closePurchaseOrder({ purchaseOrderId: 'po2' })).resolves.toMatchObject({
         status: 'CLOSED',
       });
@@ -543,9 +545,9 @@ describe('branch authorization', () => {
     mocks.findPurchaseOrder.mockResolvedValue({ branchId: 'b2', locationId: 'loc2' });
     mocks.submitPurchaseOrder.mockResolvedValue({ ...minimalOrder(), branchId: 'b2' });
 
-    await expect(
-      caller().submitPurchaseOrder({ purchaseOrderId: 'po2' })
-    ).resolves.toMatchObject({ branchId: 'b2' });
+    await expect(caller().submitPurchaseOrder({ purchaseOrderId: 'po2' })).resolves.toMatchObject({
+      branchId: 'b2',
+    });
 
     expect(usedActions()).toContain('restaurant:configure');
     expect(mocks.submitPurchaseOrder).toHaveBeenCalledWith(expect.anything(), 'po2');
@@ -565,9 +567,9 @@ describe('branch authorization', () => {
     await expect(caller().getPurchaseOrder({ purchaseOrderId: 'po2' })).resolves.toMatchObject({
       branchId: 'b2',
     });
-    await expect(
-      caller().submitPurchaseOrder({ purchaseOrderId: 'po2' })
-    ).resolves.toMatchObject({ branchId: 'b2' });
+    await expect(caller().submitPurchaseOrder({ purchaseOrderId: 'po2' })).resolves.toMatchObject({
+      branchId: 'b2',
+    });
 
     expect(usedActions()).not.toContain('restaurant:configure');
     expect(mocks.getPurchaseOrder).toHaveBeenCalledWith(expect.anything(), 'po2');
@@ -667,9 +669,9 @@ describe('branch authorization', () => {
       code: 'NOT_FOUND',
       message: 'Purchase receipt not found.',
     });
-    await expect(caller().submitPurchaseOrder({ purchaseOrderId: 'missing' })).rejects.toMatchObject(
-      { code: 'NOT_FOUND' }
-    );
+    await expect(
+      caller().submitPurchaseOrder({ purchaseOrderId: 'missing' })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
     expect(mocks.findStaffProfiles).not.toHaveBeenCalled();
     expect(mocks.getPurchaseOrder).not.toHaveBeenCalled();

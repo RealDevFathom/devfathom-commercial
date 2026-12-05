@@ -51,7 +51,9 @@ const LEAVE = id('leave');
 const RESIGNATION = id('resignation');
 
 type DecisionCaller = {
-  team: { updateLeaveStatus(input: { id: string; status: 'APPROVED' | 'REJECTED' }): Promise<unknown> };
+  team: {
+    updateLeaveStatus(input: { id: string; status: 'APPROVED' | 'REJECTED' }): Promise<unknown>;
+  };
   resignations: {
     review(input: { id: string; decision: 'APPROVED' | 'DECLINED' }): Promise<unknown>;
   };

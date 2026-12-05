@@ -363,6 +363,7 @@ const placeFor = (caller: Caller, customerId?: string) =>
     ...(customerId ? { customerId } : {}),
     fulfillment: 'COLLECT',
     intendedPaymentMethod: 'CASH',
+    clientRequestKey: 'request-key-0001',
     lines: [ORDER_LINE],
   });
 

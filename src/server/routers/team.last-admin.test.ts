@@ -190,8 +190,7 @@ describe('team last-admin serialization', () => {
           })),
           count: vi.fn(
             async () =>
-              [...users.values()].filter((u) => u.role === 'ADMIN' && u.status === 'ACTIVE')
-                .length
+              [...users.values()].filter((u) => u.role === 'ADMIN' && u.status === 'ACTIVE').length
           ),
           update: vi.fn(async ({ where, data }) => {
             const updated = { ...users.get(where.id)!, ...data };
