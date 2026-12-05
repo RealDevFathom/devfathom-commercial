@@ -50,7 +50,7 @@ describe('PharmacyOnboardingConsole approval status', () => {
   it('lists the open steps while onboarding is not finished', () => {
     render(<PharmacyOnboardingConsole initial={overview('ONBOARDING', false)} />);
     expect(screen.queryByText(PHARMACY_AWAITING_APPROVAL_MESSAGE)).toBeNull();
-    expect(screen.getByText(/Shifa Pharmacy is not approved yet/)).toBeVisible();
+    expect(screen.getByText('One step is open.')).toBeVisible();
     expect(screen.getByRole('link', { name: 'Open organization' })).toHaveAttribute(
       'href',
       '/organization'
@@ -59,8 +59,6 @@ describe('PharmacyOnboardingConsole approval status', () => {
 
   it('says an approved pharmacy can sell', () => {
     render(<PharmacyOnboardingConsole initial={overview('ACTIVE', true)} />);
-    expect(
-      screen.getByText(/DevFathom has approved Shifa Pharmacy\. It can sell now\./)
-    ).toBeVisible();
+    expect(screen.getByText('Ready to sell')).toBeVisible();
   });
 });

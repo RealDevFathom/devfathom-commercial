@@ -25,8 +25,8 @@ function money(amountMinor: number): string {
   return `Rs ${formatMinor(amountMinor)}`;
 }
 
-function download(sales: readonly ReconcileSale[]) {
-  const blob = new Blob([reconcileSalesCsv(sales)], { type: 'text/csv;charset=utf-8' });
+function download(csv: string, sales: readonly ReconcileSale[]) {
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -191,6 +191,7 @@ export function CounterSalesToReconcileList({
   className?: string;
 }) {
   const [notice, setNotice] = useState<string | null>(null);
+  const [exportError, setExportError] = useState(false);
   if (!view.sales.length && !notice) return null;
   return (
     <section
@@ -204,10 +205,10 @@ export function CounterSalesToReconcileList({
             Sales to reconcile ({view.sales.length})
           </h2>
           <p className="max-w-prose text-text-body">
-            Offline sales taken on a counter that was later revoked or removed from this
-            computer, and never sent to the server. The cash was taken, but these sales are not
-            booked. They are kept here read-only: they cannot be sold again, changed or sent. A
-            manager exports them and records what was done with each one.
+            Offline sales taken on a counter that was later revoked or removed from this computer,
+            and never sent to the server. The cash was taken, but these sales are not booked. They
+            are kept here read-only: they cannot be sold again, changed or sent. A manager exports
+            them and records what was done with each one.
           </p>
         </div>
         {view.sales.length ? (
@@ -215,12 +216,32 @@ export function CounterSalesToReconcileList({
             type="button"
             variant="outline"
             className="min-h-11"
-            onClick={() => download(view.sales)}
+            onClick={() => {
+              let csv: string;
+              try {
+                csv = reconcileSalesCsv(view.sales);
+              } catch (error) {
+                if (!(error instanceof RangeError)) throw error;
+                setExportError(true);
+                return;
+              }
+              setExportError(false);
+              download(csv, view.sales);
+            }}
           >
             Export (CSV)
           </Button>
         ) : null}
       </div>
+      {exportError && view.sales.length ? (
+        <p
+          role="alert"
+          className="rounded-control border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+        >
+          This download could not be made because one sale has an amount that cannot be read. Tell
+          your manager.
+        </p>
+      ) : null}
       {!online && view.sales.length ? (
         <p className="text-text-muted">Recording what was done needs the connection.</p>
       ) : null}
