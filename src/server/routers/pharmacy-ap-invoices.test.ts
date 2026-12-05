@@ -85,7 +85,22 @@ import { moduleForPath, moduleForProcedure } from '@/lib/module-catalog';
 import type { TRPCContext } from '../trpc';
 import { pharmacyApInvoicesRouter } from './pharmacy-ap-invoices';
 
-const TX = { tx: true };
+const TX = {
+  tx: true,
+  $queryRaw: async (query: TemplateStringsArray | { strings: readonly string[] }) => {
+    const parts = 'strings' in query ? query.strings : query;
+    if (parts.join('?').includes('FROM pharmacy_suppliers')) return [{ id: 'supplier_1' }];
+    return [{ limitMinor: null, currency: 'PKR', timezone: 'UTC', pettyCashAllowanceMinor: 0 }];
+  },
+  pharmacyApInvoiceSettlement: { findFirst: async () => null },
+  pharmacyApInvoice: {
+    findFirst: async () => ({
+      createdByUserId: 'another-maker',
+      currency: 'PKR',
+      payeeName: 'Synthetic supplier',
+    }),
+  },
+};
 /** The command a reversal reaches: everything but the PIN, which the router checks. */
 const withoutPin = (input: object) =>
   Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'pin'));
@@ -94,6 +109,7 @@ function caller(context: Partial<TRPCContext> = {}) {
   return pharmacyApInvoicesRouter.createCaller({
     db: {
       $transaction: mocks.transaction,
+      pharmacyBranchAssignment: { findMany: vi.fn().mockResolvedValue([]) },
       pharmacyBranch: { findFirst: mocks.branchFindFirst },
       pharmacySupplierCredit: { findMany: mocks.creditFindMany },
       pharmacyApCreditSetOff: { groupBy: mocks.setOffGroupBy },
@@ -328,7 +344,11 @@ describe('pharmacyApInvoices router — atomic audit', () => {
           expect.objectContaining({ soleApprover: expect.any(Function) })
         );
       } else {
-        expect(domain).toHaveBeenCalledWith(TX, scope, input);
+        const evidence =
+          domain === mocks.pay
+            ? [expect.any(Date), { postedAt: expect.any(Date), supplierId: 'supplier_1' }]
+            : [];
+        expect(domain).toHaveBeenCalledWith(TX, scope, input, ...evidence);
       }
       expect(mocks.recordAudit).toHaveBeenCalledWith(
         expect.objectContaining({ operation: 'EXECUTE', action, targetId, outcome: 'SUCCESS' }),

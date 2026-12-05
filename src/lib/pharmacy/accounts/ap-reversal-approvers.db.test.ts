@@ -10,10 +10,10 @@
  * owner of another organization. The card-terminal rule itself is unchanged: with its counter gate
  * it still leaves out the owners without counter access. Skips without a database URL.
  */
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import pg from 'pg';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { PHARMACY_MODULES, PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
 import type { TRPCContext } from '@/server/trpc';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
@@ -21,6 +21,18 @@ vi.mock('@/server/audit', async () => {
   const actual = await vi.importActual<typeof import('@/server/audit')>('@/server/audit');
   return { ...actual, recordTrpcAudit: vi.fn() };
 });
+
+function codeAt(secretB32: string, at: Date): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = '';
+  for (const ch of secretB32) bits += alphabet.indexOf(ch).toString(2).padStart(5, '0');
+  const key = Buffer.from(bits.match(/.{8}/g)!.map((byte) => parseInt(byte, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(at.getTime() / 30_000)));
+  const hmac = createHmac('sha1', key).update(counter).digest();
+  const value = hmac.readUInt32BE(hmac[hmac.length - 1] & 0xf) & 0x7fffffff;
+  return String(value % 1_000_000).padStart(6, '0');
+}
 
 const runtimeUrl = process.env.M8_TEST_RUNTIME_DATABASE_URL ?? process.env.TEST_DATABASE_URL;
 const ownerUrl = process.env.M8_TEST_OWNER_DATABASE_URL;
@@ -43,7 +55,16 @@ type Candidate = {
   organizationId: string;
   role: 'ADMIN' | 'EMPLOYEE';
   /** The manager and finance roles differ only in the finance grant. */
-  orgRole: 'owner' | 'finance' | 'manager' | 'system_finance' | 'owner-operator' | null;
+  orgRole:
+    | 'owner'
+    | 'finance'
+    | 'manager'
+    | 'system_finance'
+    | 'owner-operator'
+    | 'cashier'
+    | 'inventory'
+    | 'pharmacist'
+    | null;
   status: 'ACTIVE' | 'INACTIVE' | 'ON_LEAVE';
   pin: boolean;
   deny?: string;
@@ -185,6 +206,45 @@ const financeScenarios = (['finance', 'owner-operator'] as const).map((roleKey, 
   const signer: Candidate = { ...maker, key: `${roleKey}_signer` };
   return { roleKey, maker, signer, branch: id(`finance_branch_${index}`) };
 });
+const financeEmployee: Candidate = {
+  ...administratorWithoutFinance,
+  key: 'finance_employee',
+  role: 'EMPLOYEE',
+  orgRole: 'system_finance',
+  pin: false,
+  assignedTo: branchId,
+};
+const readOnlyEmployee: Candidate = {
+  ...financeEmployee,
+  key: 'finance_read_only',
+  deny: 'finance:manage',
+};
+const comparisonEmployee: Candidate = { ...financeEmployee, key: 'comparison_employee' };
+const comparisonWithoutMoney: Candidate = {
+  ...comparisonEmployee,
+  key: 'comparison_without_money',
+  deny: 'reports:financial',
+};
+const employeeJobBranch = id('employee_jobs_branch');
+const financePayer: Candidate = { ...financeEmployee, key: 'finance_payer' };
+const employeeJobPayer = {
+  ...financePayer,
+  key: 'employee_job_payer',
+  assignedTo: employeeJobBranch,
+};
+const employeeJobMaker = {
+  ...financeEmployee,
+  key: 'employee_jobs_maker',
+  assignedTo: employeeJobBranch,
+};
+const excludedRoles = ['cashier', 'pharmacist', 'inventory', 'manager'] as const;
+const excludedEmployees = excludedRoles.map((orgRole): Candidate => ({
+  ...financeEmployee,
+  key: orgRole,
+  orgRole,
+  organizationId: pairOrganizationId,
+  assignedTo: pairBranchId,
+}));
 const userId = (candidate: Candidate) => id(candidate.key);
 const pairRecorder: Candidate = {
   key: 'pair_recorder',
@@ -252,9 +312,16 @@ beforeAll(async () => {
       // DEV-961: these reversals are approved with fixed PINs, which apply while the owner has
       // the authenticator for approvals turned off.
       await client.query(
-        `INSERT INTO organizations (id,slug,"legalName","displayName",vertical,status,"deploymentMode","requireApprovalAuthenticator","createdAt","updatedAt") VALUES ($1,$2,'AP approver fixture','AP approver fixture','PHARMACY','ACTIVE','SHARED',false,now(),now())`,
+        `INSERT INTO organizations (id,slug,"legalName","displayName",vertical,status,currency,"deploymentMode","requireApprovalAuthenticator","createdAt","updatedAt") VALUES ($1,$2,'AP approver fixture','AP approver fixture','PHARMACY','ACTIVE','PKR','SHARED',false,now(),now())`,
         [org, slug]
       );
+      // The shared scenarios exercise a business that disabled both defaults. The separate
+      // newly provisioned organization retains the database defaults for its regression.
+      if (org === organizationId)
+        await client.query(
+          'UPDATE organizations SET "supplierPaymentApprovalLimitMinor"=NULL,"pettyCashAllowanceMinor"=0 WHERE id=$1',
+          [org]
+        );
       await client.query(
         `INSERT INTO organization_departments (id,"organizationId",key,name,"updatedAt") VALUES ($1,$2,'Pharmacy','Pharmacy',now())`,
         [`${org}_department`, org]
@@ -320,6 +387,7 @@ beforeAll(async () => {
     }
     for (const [branch, org, code] of [
       [branchId, organizationId, `AA-${suffix}`],
+      [employeeJobBranch, organizationId, `AJ-${suffix}`],
       [otherBranchId, organizationId, `AB-${suffix}`],
       [id('branch_b'), otherOrganizationId, `AC-${suffix}`],
       [pairBranchId, pairOrganizationId, `AD-${suffix}`],
@@ -334,6 +402,20 @@ beforeAll(async () => {
         [branch, org, code]
       );
     }
+    for (const key of excludedRoles) {
+      const roleId = pairOrganizationId + '_' + key;
+      const template = PHARMACY_ROLE_TEMPLATES.find((role) => role.key === key)!;
+      await client.query(
+        'INSERT INTO organization_roles (id,"organizationId",key,name,"isSystem","updatedAt") VALUES ($1,$2,$3,$4,true,now())',
+        [roleId, pairOrganizationId, key, template.name]
+      );
+      for (const capability of template.capabilities) {
+        await client.query(
+          `INSERT INTO organization_role_permissions (id,"organizationId","organizationRoleId",capability,effect) VALUES ($1,$2,$3,$4,'ALLOW')`,
+          [roleId + '_' + capability, pairOrganizationId, roleId, capability]
+        );
+      }
+    }
     const pinHash = await credentials.hashOperatorCredential('PIN', PIN);
     const people: Candidate[] = [
       {
@@ -345,6 +427,14 @@ beforeAll(async () => {
         pin: true,
       },
       ...candidates,
+      financeEmployee,
+      employeeJobMaker,
+      readOnlyEmployee,
+      comparisonEmployee,
+      comparisonWithoutMoney,
+      financePayer,
+      employeeJobPayer,
+      ...excludedEmployees,
       rolelessAdministrator,
       readOnlyAdministrator,
       ownerWithManageDeny,
@@ -415,6 +505,11 @@ beforeAll(async () => {
           [`${user}_assignment`, org, person.assignedTo, user]
         );
       }
+      if (person === comparisonEmployee)
+        await client.query(
+          `INSERT INTO pharmacy_branch_assignments (id,"organizationId","branchId","userId",active,"updatedAt") VALUES ($1,$2,$3,$4,true,now())`,
+          [id('comparison-second'), org, employeeJobBranch, user]
+        );
     }
   } finally {
     await client.end();
@@ -673,108 +768,117 @@ describeDb('DEV-969 pharmacy accounts require a live finance grant', () => {
     branch: branchId,
   };
   const testId = id;
-  describe.each([originalScenario, ...financeScenarios])(
-    '$roleKey',
-    ({ roleKey, maker, signer: otherSigner, branch: branchId }) => {
-      const id = (label: string) => testId(`${roleKey.replaceAll(' ', '-')}_${label}`);
-      it('reads, pays, offsets and reverses a supplier invoice through the AP procedures', async () => {
-        type Caller = ReturnType<typeof callerFor>;
-        const checked = <T>(
-          access: 'read' | 'manage',
-          call: (api: Caller) => Promise<T>,
-          signer?: Candidate
-        ) => checkFinance((ctx) => call(deps.router.createCaller(ctx)), signer ?? maker, access);
-        const amountMinor = 500;
-        const reason = 'Duplicate';
-        const invoice = await checked('manage', (api) =>
-          api.record({
+  describe.each([
+    originalScenario,
+    ...financeScenarios,
+    {
+      roleKey: 'employee Finance',
+      maker: employeeJobMaker,
+      signer: originalScenario.signer,
+      branch: employeeJobBranch,
+    },
+  ])('$roleKey', ({ roleKey, maker, signer: otherSigner, branch: branchId }) => {
+    const id = (label: string) => testId(`${roleKey.replaceAll(' ', '-')}_${label}`);
+    it('reads, pays, offsets and reverses a supplier invoice through the AP procedures', async () => {
+      type Caller = ReturnType<typeof callerFor>;
+      const checked = <T>(
+        access: 'read' | 'manage',
+        call: (api: Caller) => Promise<T>,
+        signer?: Candidate
+      ) => checkFinance((ctx) => call(deps.router.createCaller(ctx)), signer ?? maker, access);
+      const amountMinor = 500;
+      const reason = 'Duplicate';
+      const invoice = await checked('manage', (api) =>
+        api.record({
+          branchId,
+          createKey: id('record'),
+          reference: id('bill'),
+          payeeName: `Test supplier ${roleKey}`,
+          supplierInvoiceRef: id('supplier-invoice'),
+          invoiceDate: day(-5),
+          dueDate: day(-1),
+          amountMinor: 5_000,
+          currency: 'PKR',
+          description: 'Supplies',
+          evidenceReference: 'Slip',
+        })
+      );
+      const invoiceId = invoice.id;
+      await checked('read', (api) => api.list({ branchId }));
+      await checked('read', (api) => api.aging({ branchId, asOf: day(0) }));
+      await checked('read', (api) => api.payablesDrafts({ branchId, asOf: day(0) }));
+      await checked('read', (api) => api.creditSetOffs({ branchId }));
+      await checked('read', (api) => api.reversalAccess({ branchId }));
+      const matches = await checked('read', (api) =>
+        api.reversalSearch({ branchId, reference: invoice.reference })
+      );
+      expect(matches.invoices.map((row) => row.id)).toContain(invoiceId);
+      const supplierCreditId = await inTenant(async (db) => {
+        const supplier = await db.pharmacySupplier.create({
+          data: { organizationId, name: `Test supplier ${roleKey}` },
+        });
+        const credit = await db.pharmacySupplierCredit.create({
+          data: {
+            organizationId,
             branchId,
-            createKey: id('record'),
-            reference: id('bill'),
-            payeeName: `Test supplier ${roleKey}`,
-            supplierInvoiceRef: id('supplier-invoice'),
-            invoiceDate: day(-5),
-            dueDate: day(-1),
-            amountMinor: 5_000,
-            currency: 'PKR',
-            description: 'Supplies',
-            evidenceReference: 'Slip',
+            supplierId: supplier.id,
+            reference: id('credit'),
+            amountMinor,
+            receivedAt: new Date(),
+            recordedByUserId: recorderId,
+          },
+        });
+        return credit.id;
+      });
+      const request = (key: string) =>
+        checked('manage', (api) =>
+          api.requestCreditSetOff({
+            branchId,
+            invoiceId,
+            supplierCreditId,
+            amountMinor,
+            requestKey: id(key),
           })
         );
-        const invoiceId = invoice.id;
-        await checked('read', (api) => api.list({ branchId }));
-        await checked('read', (api) => api.aging({ branchId, asOf: day(0) }));
-        await checked('read', (api) => api.payablesDrafts({ branchId, asOf: day(0) }));
-        await checked('read', (api) => api.creditSetOffs({ branchId }));
-        await checked('read', (api) => api.reversalAccess({ branchId }));
-        const matches = await checked('read', (api) =>
-          api.reversalSearch({ branchId, reference: invoice.reference })
-        );
-        expect(matches.invoices.map((row) => row.id)).toContain(invoiceId);
-        const supplierCreditId = await inTenant(async (db) => {
-          const supplier = await db.pharmacySupplier.create({
-            data: { organizationId, name: `Test supplier ${roleKey}` },
-          });
-          const credit = await db.pharmacySupplierCredit.create({
-            data: {
-              organizationId,
-              branchId,
-              supplierId: supplier.id,
-              reference: id('credit'),
-              amountMinor,
-              receivedAt: new Date(),
-              recordedByUserId: recorderId,
-            },
-          });
-          return credit.id;
-        });
-        const request = (key: string) =>
-          checked('manage', (api) =>
-            api.requestCreditSetOff({
-              branchId,
-              invoiceId,
-              supplierCreditId,
-              amountMinor,
-              requestKey: id(key),
-            })
-          );
-        const first = await request('request1');
-        await checked(
-          'manage',
-          (api) =>
-            api.rejectCreditSetOff({
-              branchId,
-              setOffId: first.id,
-              decisionKey: id('reject'),
-              reason,
-            }),
-          otherSigner
-        );
-        const second = await request('request2');
-        await checked(
-          'manage',
-          (api) =>
-            api.approveCreditSetOff({
-              branchId,
-              setOffId: second.id,
-              decisionKey: id('approve'),
-              pin: PIN,
-            }),
-          otherSigner
-        );
-        await checked(
-          'manage',
-          (api) =>
-            api.reverseCreditSetOff({
-              branchId,
-              setOffId: second.id,
-              commandKey: id('undo'),
-              reason,
-              pin: PIN,
-            }),
-          otherSigner
-        );
-        const payment = await checked('manage', (api) =>
+      const first = await request('request1');
+      await checked(
+        'manage',
+        (api) =>
+          api.rejectCreditSetOff({
+            branchId,
+            setOffId: first.id,
+            decisionKey: id('reject'),
+            reason,
+          }),
+        otherSigner
+      );
+      const second = await request('request2');
+      await checked(
+        'manage',
+        (api) =>
+          api.approveCreditSetOff({
+            branchId,
+            setOffId: second.id,
+            decisionKey: id('approve'),
+            pin: PIN,
+          }),
+        otherSigner
+      );
+      await checked(
+        'manage',
+        (api) =>
+          api.reverseCreditSetOff({
+            branchId,
+            setOffId: second.id,
+            commandKey: id('undo'),
+            reason,
+            pin: PIN,
+          }),
+        otherSigner
+      );
+      const payment = await checked(
+        'manage',
+        (api) =>
           api.pay({
             branchId,
             invoiceId,
@@ -783,188 +887,228 @@ describeDb('DEV-969 pharmacy accounts require a live finance grant', () => {
             amountMinor,
             paidAt: new Date().toISOString(),
             fundingAccount: 'BANK',
-          })
-        );
-        await checked(
-          'manage',
-          (api) =>
-            api.reverseSettlement({
-              branchId,
-              settlementId: payment.id,
-              commandKey: id('reversepay'),
-              reason,
-              pin: PIN,
-            }),
-          otherSigner
-        );
-        const reversed = await checked(
-          'manage',
-          (api) =>
-            api.reverseInvoice({
-              branchId,
-              invoiceId,
-              commandKey: id('reversebill'),
-              reason,
-              pin: PIN,
-            }),
-          otherSigner
-        );
-        expect(reversed.status).toBe('REVERSED');
-      }, 60_000);
-
-      it('reads, drafts, cancels, posts and reverses through the general journal procedures', async () => {
-        const { pharmacyGeneralJournalRouter: router } =
-          await import('@/server/routers/pharmacy-general-journal');
-        const checked = <T>(
-          access: 'read' | 'manage',
-          call: (api: ReturnType<typeof router.createCaller>) => Promise<T>
-        ) => checkFinance((ctx) => call(router.createCaller(ctx)), maker, access);
-        const reason = 'Rent accrual';
-        const fields = {
-          branchId,
-          reference: id('journal'),
-          purpose: 'NONTRADE_OPERATING_ACCRUAL' as const,
-          occurredAt: new Date().toISOString(),
-          reason,
-          evidenceReference: 'Lease',
-          lines: [
-            { accountCode: 'OPERATING_EXPENSE', side: 'DEBIT' as const, amountMinor: 200 },
-            { accountCode: 'MANUAL_NONTRADE_ACCRUAL', side: 'CREDIT' as const, amountMinor: 200 },
-          ],
-        };
-        await checked('read', (api) => api.catalog({ branchId }));
-        const draft = await checked('manage', (api) =>
-          api.createDraft({ ...fields, createKey: id('draft') })
-        );
-        await checked('read', (api) => api.list({ branchId }));
-        await checked('read', (api) => api.get({ branchId, voucherId: draft.id }));
-        const edit = await checked('manage', (api) =>
-          api.updateDraft({
-            ...fields,
-            voucherId: draft.id,
-            expectedVersion: draft.version,
-            reason: 'Updated accrual',
-          })
-        );
-        await checked('manage', (api) =>
-          api.cancelDraft({ branchId, voucherId: draft.id, expectedVersion: edit.version, reason })
-        );
-        const next = await checked('manage', (api) =>
-          api.createDraft({ ...fields, reference: id('nextjournal'), createKey: id('nextdraft') })
-        );
-        await checked('manage', (api) =>
-          api.post({
+            ...(maker.role === 'ADMIN' ? { pin: PIN } : {}),
+          }),
+        maker.role === 'ADMIN' ? maker : employeeJobPayer
+      );
+      await checked(
+        'manage',
+        (api) =>
+          api.reverseSettlement({
             branchId,
-            voucherId: next.id,
-            expectedVersion: next.version,
-            commandKey: id('postjournal'),
-          })
-        );
-        const reversal = await checked('manage', (api) =>
-          api.reverse({
-            branchId,
-            voucherId: next.id,
-            commandKey: id('reversejournal'),
-            at: new Date().toISOString(),
+            settlementId: payment.id,
+            commandKey: id('reversepay'),
             reason,
-          })
-        );
-        expect(reversal.status).toBe('REVERSED');
-      }, 60_000);
+            pin: PIN,
+          }),
+        otherSigner
+      );
+      const reversed = await checked(
+        'manage',
+        (api) =>
+          api.reverseInvoice({
+            branchId,
+            invoiceId,
+            commandKey: id('reversebill'),
+            reason,
+            pin: PIN,
+          }),
+        otherSigner
+      );
+      expect(reversed.status).toBe('REVERSED');
+    }, 60_000);
 
-      it('reads statements and executes the bookkeeping procedures with their other gates intact', async () => {
-        const { pharmacyFinanceRouter: router } = await import('@/server/routers/pharmacy-finance');
-        const checked = <T>(
-          access: 'read' | 'manage',
-          call: (api: ReturnType<typeof router.createCaller>) => Promise<T>
-        ) => checkFinance((ctx) => call(router.createCaller(ctx)), maker, access);
-        const at = new Date();
-        const from = new Date(at.getTime() - 86_400_000);
-        const amountMinor = 100;
-        await checked('read', (api) => api.workspace({ branchId }));
-        await checked('read', (api) =>
-          api.financialStatements({ branchId, from: from.toISOString(), to: at.toISOString() })
-        );
-        const txn = await checked('manage', (api) =>
-          api.post({
-            branchId,
-            reference: id('bpay'),
-            kind: 'SUPPLIER_PAYMENT',
-            amountMinor,
-            occurredAt: at,
-            idempotencyKey: id('bpost'),
-          })
-        );
-        const { journalEntryLookupRouter } = await import('./journal-entry-lookup');
-        const entry = await checkFinance(
-          (ctx) =>
-            journalEntryLookupRouter.createCaller(ctx).lookup({
-              branchId,
-              entryId: txn.journalEntryId!,
-              from: from.toISOString(),
-              to: new Date(at.getTime() + 86_400_000).toISOString(),
-            }),
-          maker,
-          'read'
-        );
-        expect(entry.status).toBe('FOUND');
-        const bank = await checked('manage', (api) =>
-          api.importBankLine({
-            branchId,
-            statementRef: id('line'),
-            lineReference: id('bank'),
-            bookedAt: at,
-            amountMinor: -amountMinor,
-            description: 'Supplier payment',
-          })
-        );
-        await checked('manage', (api) =>
-          api.reconcile({ branchId, statementLineId: bank.id, transactionId: txn.id, amountMinor })
-        );
-        await checked('manage', (api) =>
-          api.reverse({
-            branchId,
-            transactionId: txn.id,
-            at,
-            idempotencyKey: id('breverse'),
-            reason: 'Duplicate',
-          })
-        );
-        const period = await checked('manage', (api) =>
-          api.closePeriod({ branchId, startsAt: from, endsAt: at })
-        );
-        await checked('manage', (api) =>
-          api.reopenPeriod({ branchId, periodId: period.id, reason: 'Review' })
-        );
-        const tender = await inTenant(async (db) => {
-          const sale = await db.pharmacySale.create({
-            data: { organizationId, branchId, createdByUserId: recorderId },
-          });
-          return db.pharmacyTender.create({
-            data: {
+    it('reads, drafts, cancels, posts and reverses through the general journal procedures', async () => {
+      const { pharmacyGeneralJournalRouter: router } =
+        await import('@/server/routers/pharmacy-general-journal');
+      const checked = <T>(
+        access: 'read' | 'manage',
+        call: (api: ReturnType<typeof router.createCaller>) => Promise<T>
+      ) => checkFinance((ctx) => call(router.createCaller(ctx)), maker, access);
+      const reason = 'Rent accrual';
+      const fields = {
+        branchId,
+        reference: id('journal'),
+        purpose: 'NONTRADE_OPERATING_ACCRUAL' as const,
+        occurredAt: new Date().toISOString(),
+        reason,
+        evidenceReference: 'Lease',
+        lines: [
+          { accountCode: 'OPERATING_EXPENSE', side: 'DEBIT' as const, amountMinor: 200 },
+          { accountCode: 'MANUAL_NONTRADE_ACCRUAL', side: 'CREDIT' as const, amountMinor: 200 },
+        ],
+      };
+      await checked('read', (api) => api.catalog({ branchId }));
+      const draft = await checked('manage', (api) =>
+        api.createDraft({ ...fields, createKey: id('draft') })
+      );
+      await checked('read', (api) => api.list({ branchId }));
+      await checked('read', (api) => api.get({ branchId, voucherId: draft.id }));
+      const edit = await checked('manage', (api) =>
+        api.updateDraft({
+          ...fields,
+          voucherId: draft.id,
+          expectedVersion: draft.version,
+          reason: 'Updated accrual',
+        })
+      );
+      await checked('manage', (api) =>
+        api.cancelDraft({ branchId, voucherId: draft.id, expectedVersion: edit.version, reason })
+      );
+      const next = await checked('manage', (api) =>
+        api.createDraft({ ...fields, reference: id('nextjournal'), createKey: id('nextdraft') })
+      );
+      await checked('manage', (api) =>
+        api.post({
+          branchId,
+          voucherId: next.id,
+          expectedVersion: next.version,
+          commandKey: id('postjournal'),
+        })
+      );
+      expect(
+        await inTenant((db) =>
+          db.auditLog.count({
+            where: {
               organizationId,
-              branchId,
-              saleId: sale.id,
-              type: 'BANK_TRANSFER',
-              businessDate: at,
-              actorId: recorderId,
-              deviceId: id('device'),
-              amountMinor,
+              actorId: userId(maker),
+              action: 'pharmacyGeneralJournal.post',
+              outcome: 'SUCCESS',
+              targetId: next.id,
             },
-          });
-        });
-        await checked('manage', (api) =>
-          api.createSettlementBatch({
-            branchId,
-            reference: id('batch'),
-            provider: 'Test Bank',
-            tenderType: 'BANK_TRANSFER',
-            businessDate: at,
-            tenderIds: [tender.id],
           })
-        );
-        await checked('manage', (api) =>
-          api.publishTaxProfile({
+        )
+      ).toBe(1);
+      const reversal = await checked('manage', (api) =>
+        api.reverse({
+          branchId,
+          voucherId: next.id,
+          commandKey: id('reversejournal'),
+          at: new Date().toISOString(),
+          reason,
+        })
+      );
+      expect(reversal.status).toBe('REVERSED');
+    }, 60_000);
+
+    it('reads statements and executes the bookkeeping procedures with their other gates intact', async () => {
+      const { pharmacyFinanceRouter: router } = await import('@/server/routers/pharmacy-finance');
+      const checked = <T>(
+        access: 'read' | 'manage',
+        call: (api: ReturnType<typeof router.createCaller>) => Promise<T>
+      ) => checkFinance((ctx) => call(router.createCaller(ctx)), maker, access);
+      const at = new Date();
+      const from = new Date(at.getTime() - 86_400_000);
+      const amountMinor = 100;
+      await checked('read', (api) => api.workspace({ branchId }));
+      await checked('read', (api) =>
+        api.financialStatements({ branchId, from: from.toISOString(), to: at.toISOString() })
+      );
+      const draft = await checked('manage', (api) =>
+        api.post({
+          branchId,
+          reference: id('bpay'),
+          kind: 'SUPPLIER_PAYMENT',
+          amountMinor,
+          occurredAt: at,
+          idempotencyKey: id('bpost'),
+        })
+      );
+      expect(draft.status).toBe('PENDING');
+      const command = { branchId, draftId: draft.id };
+      const makerApi = router.createCaller(contextFor(maker));
+      if (maker.role !== 'ADMIN')
+        await expect(makerApi.postSupplierPaymentDraft(command)).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Someone else must post a payment you recorded.',
+        });
+      const payer = maker.role === 'ADMIN' ? maker : employeeJobPayer;
+      const pay = () =>
+        router.createCaller(contextFor(payer)).postSupplierPaymentDraft({
+          ...command,
+          ...(payer.role === 'ADMIN' ? { pin: PIN } : {}),
+        });
+      const txn = await pay();
+      expect(txn.status).toBe('POSTED');
+      expect((await pay()).journalEntryId).toBe(txn.journalEntryId);
+      const { journalEntryLookupRouter } = await import('./journal-entry-lookup');
+      const entry = await checkFinance(
+        (ctx) =>
+          journalEntryLookupRouter.createCaller(ctx).lookup({
+            branchId,
+            entryId: txn.journalEntryId!,
+            from: from.toISOString(),
+            to: new Date(at.getTime() + 86_400_000).toISOString(),
+          }),
+        maker,
+        'read'
+      );
+      expect(entry.status).toBe('FOUND');
+      const bank = await checked('manage', (api) =>
+        api.importBankLine({
+          branchId,
+          statementRef: id('line'),
+          lineReference: id('bank'),
+          bookedAt: at,
+          amountMinor: -amountMinor,
+          description: 'Supplier payment',
+        })
+      );
+      await checked('manage', (api) =>
+        api.reconcile({ branchId, statementLineId: bank.id, transactionId: txn.id, amountMinor })
+      );
+      await checked('manage', (api) =>
+        api.reverse({
+          branchId,
+          transactionId: txn.id,
+          at,
+          idempotencyKey: id('breverse'),
+          reason: 'Duplicate',
+        })
+      );
+      const period = await checked('manage', (api) =>
+        api.closePeriod({ branchId, startsAt: from, endsAt: at })
+      );
+      // Reopening is a separate administrator job, including when the employee closed the period.
+      const reopener = maker.role === 'ADMIN' ? maker : otherSigner;
+      await checkFinance(
+        (ctx) =>
+          router
+            .createCaller(ctx)
+            .reopenPeriod({ branchId, periodId: period.id, reason: 'Review' }),
+        reopener,
+        'manage'
+      );
+      const tender = await inTenant(async (db) => {
+        const sale = await db.pharmacySale.create({
+          data: { organizationId, branchId, createdByUserId: recorderId },
+        });
+        return db.pharmacyTender.create({
+          data: {
+            organizationId,
+            branchId,
+            saleId: sale.id,
+            type: 'BANK_TRANSFER',
+            businessDate: at,
+            actorId: recorderId,
+            deviceId: id('device'),
+            amountMinor,
+          },
+        });
+      });
+      await checked('manage', (api) =>
+        api.createSettlementBatch({
+          branchId,
+          reference: id('batch'),
+          provider: 'Test Bank',
+          tenderType: 'BANK_TRANSFER',
+          businessDate: at,
+          tenderIds: [tender.id],
+        })
+      );
+      await checkFinance(
+        (ctx) =>
+          router.createCaller(ctx).publishTaxProfile({
             branchId,
             name: 'Test tax',
             effectiveFrom: at,
@@ -973,9 +1117,1015 @@ describeDb('DEV-969 pharmacy accounts require a live finance grant', () => {
             rules: [
               { productClass: 'FRONT_SHOP', pctHsCode: '1234', priceMode: 'EXCLUSIVE', rate: '0' },
             ],
+          }),
+        reopener,
+        'manage'
+      );
+    }, 60_000);
+  });
+});
+
+describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
+  it('records and pays a supplier bill and reads the branch ledger through the pharmacy routers', async () => {
+    const api = callerFor(financeEmployee);
+    const invoice = await api.record({
+      branchId,
+      createKey: id('employee-bill'),
+      reference: id('employee-bill'),
+      payeeName: 'Synthetic supplier',
+      supplierInvoiceRef: id('invoice'),
+      invoiceDate: day(-2),
+      dueDate: day(1),
+      amountMinor: 2000,
+      currency: 'PKR',
+      description: 'Office supplies',
+      evidenceReference: 'Slip',
+    });
+    const command = {
+      branchId,
+      invoiceId: invoice.id,
+      commandKey: id('employee-payment'),
+      reference: id('employee-payment'),
+      amountMinor: 1000,
+      paidAt: new Date().toISOString(),
+      fundingAccount: 'BANK' as const,
+    };
+    await expect(api.pay(command)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Someone else must post a payment you recorded.',
+    });
+    const payer = callerFor(financePayer);
+    const payment = await payer.pay(command);
+    expect((await payer.pay(command)).id).toBe(payment.id);
+    expect(payment.invoiceId).toBe(invoice.id);
+    const { pharmacyFinanceRouter } = await import('@/server/routers/pharmacy-finance');
+    const finance = pharmacyFinanceRouter.createCaller(contextFor(financeEmployee));
+    const report = await finance.financialStatements({
+      branchId,
+      from: day(-3) + 'T00:00:00Z',
+      to: day(2) + 'T00:00:00Z',
+    });
+    expect(report.scope).toEqual({ organizationId, branchId });
+    expect(
+      (await finance.workspace({ branchId })).transactions.some(
+        (row) => row.id === payment.transactionId
+      )
+    ).toBe(true);
+    await expect(api.list({ branchId: otherBranchId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Branch is outside your finance scope.',
+    });
+    await expect(
+      finance.reopenPeriod({ branchId, periodId: id('locked'), reason: 'Review' })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Administrator access is required to reopen a locked period.',
+    });
+  });
+  it('gives a new business the 50,000 and 5,000 rupee payment defaults', async () => {
+    const { withTenantDb } = await import('@/lib/tenancy/scoped-db');
+    expect(
+      await withTenantDb(otherOrganizationId, (db) =>
+        db.organization.findUniqueOrThrow({
+          where: { id: otherOrganizationId },
+          select: { supplierPaymentApprovalLimitMinor: true, pettyCashAllowanceMinor: true },
+        })
+      )
+    ).toEqual({ supplierPaymentApprovalLimitMinor: 5_000_000, pettyCashAllowanceMinor: 500_000 });
+  });
+  describe('supplier payment approval limit', () => {
+    let pharmacyFinanceRouter: (typeof import('@/server/routers/pharmacy-finance'))['pharmacyFinanceRouter'];
+    beforeAll(async () => {
+      ({ pharmacyFinanceRouter } = await import('@/server/routers/pharmacy-finance'));
+    });
+    const api = (p: Candidate) => pharmacyFinanceRouter.createCaller(contextFor(p));
+    const owner = candidates.find((person) => person.key === 'owner_counter')!;
+    const set = (limitMinor: number | null) =>
+      api(owner).setSupplierPaymentLimit({ branchId, limitMinor });
+    const create = async (amountMinor: number, key: string) =>
+      api(financeEmployee).post({
+        branchId,
+        reference: id(key),
+        counterpartyName: id(key + '-payee'),
+        kind: 'SUPPLIER_PAYMENT',
+        amountMinor,
+        occurredAt: new Date(),
+        idempotencyKey: id(key),
+      });
+    const pay = (draftId: string, approval: { pin?: string; approverEmail?: string } = {}) =>
+      api(financePayer).postSupplierPaymentDraft({ branchId, draftId, ...approval });
+
+    afterEach(async () => {
+      await api(owner).setSupplierPaymentLimit({
+        branchId,
+        limitMinor: null,
+        pettyCashAllowanceMinor: 0,
+      });
+    });
+
+    const recordBill = (key: string) =>
+      callerFor(financeEmployee).record({
+        branchId,
+        createKey: id(key),
+        reference: id(key),
+        payeeName: id(key + '-payee'),
+        supplierInvoiceRef: id(key + '-invoice'),
+        invoiceDate: day(-1),
+        dueDate: day(1),
+        amountMinor: 3000,
+        currency: 'PKR',
+        description: 'Supplies',
+        evidenceReference: 'Slip',
+      });
+    const billPayment = (invoiceId: string, amountMinor: number, key: string) => ({
+      branchId,
+      invoiceId,
+      amountMinor,
+      commandKey: id(key),
+      reference: id(key),
+      fundingAccount: 'BANK' as const,
+      paidAt: new Date().toISOString(),
+    });
+
+    it('restricts changes to administrators and audits the previous and new amount', async () => {
+      await expect(
+        api(financeEmployee).setSupplierPaymentLimit({ branchId, limitMinor: 100 })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Only an administrator can change the supplier payment approval limit.',
+      });
+
+      await set(null);
+      await set(100);
+      expect(
+        await inTenant((db) =>
+          db.auditLog.findFirst({
+            where: {
+              organizationId,
+              actorId: userId(owner),
+              action: 'pharmacyFinance.setSupplierPaymentLimit',
+            },
+            orderBy: { createdAt: 'desc' },
+          })
+        )
+      ).toMatchObject({ metadata: { previousLimitMinor: null, limitMinor: 100 } });
+    });
+
+    it.each([
+      { label: 'unset', limit: null, amount: 101 },
+      { label: 'below', limit: 100, amount: 99 },
+      { label: 'at', limit: 100, amount: 100 },
+    ])(
+      'permits independent direct and invoice payments with the amount $label the limit',
+      async ({ label, limit, amount }) => {
+        await set(limit);
+        expect((await pay((await create(amount, 'draft-' + label)).id)).status).toBe('POSTED');
+        const invoice = await recordBill('limit-bill-' + label);
+        await expect(
+          callerFor(financePayer).pay(billPayment(invoice.id, amount, 'ap-' + label))
+        ).resolves.toMatchObject({
+          amountMinor: amount,
+        });
+      }
+    );
+
+    it('requires administrator approval for an above-limit invoice payment and recognizes its replay', async () => {
+      await set(100);
+      const invoice = await recordBill('above-limit-bill');
+      const ap = callerFor(financePayer);
+      const above = billPayment(invoice.id, 101, 'ap-above');
+      await expect(ap.pay(above)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Enter the approving administrator’s PIN or authenticator code.',
+      });
+      const approved = await ap.pay({
+        ...above,
+        approverEmail: userId(owner) + '@ap-approvers.test',
+        pin: PIN,
+      });
+      expect((await ap.pay(above)).id).toBe(approved.id);
+    });
+
+    it.each([false, true])(
+      'keeps the daily total when the payee acquires a new supplier ID (previously linked: %s)',
+      async (previouslyLinked) => {
+        await set(100);
+        const name = id('directory-transition-' + previouslyLinked);
+        const draft = (reference: string) =>
+          api(financeEmployee).post({
+            branchId,
+            kind: 'SUPPLIER_PAYMENT',
+            counterpartyName: name,
+            amountMinor: 60,
+            occurredAt: new Date(),
+            reference: id(reference),
+            idempotencyKey: id(reference),
+          });
+        const supplier = () =>
+          inTenant((db) => db.pharmacySupplier.create({ data: { organizationId, name } }));
+        const firstSupplier = previouslyLinked ? await supplier() : null;
+        const first = await draft('directory-first-' + previouslyLinked);
+        expect(first.outflowSupplierId).toBe(firstSupplier?.id ?? null);
+        expect((await pay(first.id)).status).toBe('POSTED');
+        // A second supplier can take the old trading name after a directory rename.
+        if (firstSupplier)
+          await inTenant((db) =>
+            db.pharmacySupplier.update({
+              where: { id: firstSupplier.id },
+              data: { name: name + ' Distribution' },
+            })
+          );
+        const newSupplier = await supplier();
+        const next = await draft('directory-second-' + previouslyLinked);
+        expect(next.outflowSupplierId).toBe(newSupplier.id);
+        expect(next.outflowSupplierId).not.toBe(first.outflowSupplierId);
+        await expect(pay(next.id)).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Enter the approving administrator’s PIN or authenticator code.',
+        });
+      }
+    );
+    it('serializes concurrent postings for one supplier across admitted branches and directory name changes', async () => {
+      await set(100);
+      const supplier = await inTenant((db) =>
+        db.pharmacySupplier.create({ data: { organizationId, name: id('supplier-first') } })
+      );
+      const createAt = (maker: Candidate, branch: string, name: string, key: string) =>
+        api(maker).post({
+          branchId: branch,
+          kind: 'VOUCHER',
+          reference: id(key),
+          idempotencyKey: id(key),
+          counterpartyName: name,
+          amountMinor: 51,
+          occurredAt: new Date(),
+        });
+      const first = await createAt(financeEmployee, branchId, supplier.name, 'parallel-first');
+      const renamed = await inTenant((db) =>
+        db.pharmacySupplier.update({
+          where: { id: supplier.id },
+          data: { name: id('supplier-second') },
+        })
+      );
+      const second = await createAt(
+        employeeJobMaker,
+        employeeJobBranch,
+        renamed.name,
+        'parallel-second'
+      );
+      expect([first.outflowSupplierId, second.outflowSupplierId]).toEqual([
+        supplier.id,
+        supplier.id,
+      ]);
+      const results = await Promise.allSettled([
+        pay(first.id),
+        api(employeeJobPayer).postSupplierPaymentDraft({
+          branchId: employeeJobBranch,
+          draftId: second.id,
+        }),
+      ]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(results.filter((r) => r.status === 'rejected')).toEqual([
+        {
+          status: 'rejected',
+          reason: expect.objectContaining({
+            code: 'FORBIDDEN',
+            message: 'Enter the approving administrator’s PIN or authenticator code.',
+          }),
+        },
+      ]);
+    });
+    it('starts a new payee total at the local branch day end', async () => {
+      await set(100);
+      const testDay = day(10);
+      await inTenant(async (db) => {
+        await db.organization.update({
+          where: { id: organizationId },
+          data: { timezone: 'Asia/Karachi' },
+        });
+        await db.pharmacyBranch.update({
+          where: { id: branchId },
+          data: {
+            businessDayEndsAtHistory: [
+              { from: day(8), hour: 4 },
+              { from: day(13), hour: 0 },
+            ],
+          },
+        });
+      });
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        // Karachi midnight is 19:00 UTC. The configured 04:00 boundary is 23:00 UTC.
+        vi.setSystemTime(new Date(testDay + 'T18:45:00.000Z'));
+        const entry = async (key: string, amountMinor: number) =>
+          api(financeEmployee).post({
+            branchId,
+            kind: 'EXPENSE',
+            reference: id(key),
+            counterpartyName: id('boundary-payee'),
+            occurredAt: new Date(),
+            idempotencyKey: id(key),
+            amountMinor,
+          });
+        const first = await entry('boundary-1', 90);
+        expect((await pay(first.id)).status).toBe('POSTED');
+        vi.setSystemTime(new Date(testDay + 'T22:59:59.999Z'));
+        const next = await entry('boundary-2', 11);
+        await expect(pay(next.id)).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Enter the approving administrator’s PIN or authenticator code.',
+        });
+        vi.setSystemTime(new Date(testDay + 'T23:00:00.000Z'));
+        expect(await pay(next.id)).toMatchObject({
+          status: 'POSTED',
+          postedAt: new Date(testDay + 'T23:00:00.000Z'),
+        });
+      } finally {
+        vi.useRealTimers();
+        await inTenant(async (db) => {
+          await db.organization.update({
+            where: { id: organizationId },
+            data: { timezone: 'UTC' },
+          });
+        });
+      }
+    });
+    it('allows only small domestic expenses and petty cash under the daily limit to post immediately', async () => {
+      const settings = { branchId, limitMinor: 100, pettyCashAllowanceMinor: 50 };
+      await expect(api(financeEmployee).setSupplierPaymentLimit(settings)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      await api(owner).setSupplierPaymentLimit(settings);
+      const post = (
+        kind: 'EXPENSE' | 'PETTY_CASH' | 'SUPPLIER_PAYMENT' | 'VOUCHER' | 'CHEQUE',
+        amountMinor: number,
+        key: string,
+        currency: 'PKR' | 'USD' = 'PKR'
+      ) =>
+        api(financeEmployee).post({
+          branchId,
+          kind,
+          amountMinor,
+          currency,
+          occurredAt: new Date(),
+          reference: id(key),
+          idempotencyKey: id(key),
+          counterpartyName: id('petty-payee'),
+          ...(kind === 'CHEQUE' ? { chequeNumber: '44' } : {}),
+        });
+      expect((await post('EXPENSE', 49, 'petty-below')).status).toBe('POSTED');
+      expect((await post('PETTY_CASH', 1, 'petty-at')).status).toBe('POSTED');
+      expect((await post('EXPENSE', 51, 'petty-over')).status).toBe('PENDING');
+      expect((await post('EXPENSE', 2, 'petty-total')).status).toBe('PENDING');
+      expect((await post('EXPENSE', 1, 'petty-fx', 'USD')).status).toBe('PENDING');
+      for (const kind of ['SUPPLIER_PAYMENT', 'VOUCHER', 'CHEQUE'] as const)
+        expect((await post(kind, 1, 'petty-' + kind)).status).toBe('PENDING');
+      expect(
+        await inTenant((db) =>
+          db.auditLog.findFirst({
+            where: {
+              organizationId,
+              action: 'pharmacyFinance.setSupplierPaymentLimit',
+              actorId: userId(owner),
+            },
+            orderBy: { createdAt: 'desc' },
+          })
+        )
+      ).toMatchObject({
+        metadata: { previousPettyCashAllowanceMinor: 0, pettyCashAllowanceMinor: 50 },
+      });
+    });
+
+    it('shares one daily allowance across concurrent expense kinds for the same recorder and branch', async () => {
+      const branch = employeeJobBranch;
+      await api(owner).setSupplierPaymentLimit({
+        branchId: branch,
+        limitMinor: null,
+        pettyCashAllowanceMinor: 100,
+      });
+      const post = (who: Candidate, kind: 'EXPENSE' | 'PETTY_CASH', label: string) =>
+        api(who).post({
+          branchId: branch,
+          kind,
+          amountMinor: 60,
+          occurredAt: new Date(),
+          counterpartyName: id(label),
+          reference: id(label),
+          idempotencyKey: id(label),
+        });
+      const entries = await Promise.all([
+        post(employeeJobMaker, 'EXPENSE', 'parallel-cash-1'),
+        post(employeeJobMaker, 'PETTY_CASH', 'parallel-cash-2'),
+      ]);
+      expect(entries.map((t) => t.status).sort()).toEqual(['PENDING', 'POSTED']);
+      const pending = entries.find((t) => t.status === 'PENDING')!;
+      await expect(
+        api(employeeJobMaker).postSupplierPaymentDraft({ branchId: branch, draftId: pending.id })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Someone else must post a payment you recorded.',
+      });
+      expect(
+        (
+          await api(employeeJobPayer).postSupplierPaymentDraft({
+            branchId: branch,
+            draftId: pending.id,
+          })
+        ).status
+      ).toBe('POSTED');
+      expect((await post(employeeJobPayer, 'EXPENSE', 'parallel-cash-3')).status).toBe('POSTED');
+    });
+
+    it('permits the maker or administrator to cancel a pending draft exactly once', async () => {
+      for (const person of [financeEmployee, owner]) {
+        const draft = await create(12, 'cancel-' + person.key);
+        const command = { branchId, draftId: draft.id };
+        await expect(api(financePayer).cancelOutflowDraft(command)).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+        });
+        expect((await api(person).cancelOutflowDraft(command)).status).toBe('CANCELLED');
+        expect((await api(person).cancelOutflowDraft(command)).status).toBe('CANCELLED');
+        await expect(pay(draft.id)).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message: 'INVALID_STATE',
+        });
+        expect(
+          await inTenant((db) =>
+            db.auditLog.count({
+              where: {
+                organizationId,
+                actorId: userId(person),
+                action: 'pharmacyFinance.cancelOutflowDraft',
+                targetId: draft.id,
+              },
+            })
+          )
+        ).toBe(1);
+      }
+    });
+
+    it('keeps the recorder immutable on a bookkeeping row', async () => {
+      const draft = await create(100, 'fixed-recorder');
+      await expect(
+        inTenant((db) =>
+          db.pharmacyBookkeepingTransaction.update({
+            where: { id: draft.id },
+            data: { createdByUserId: userId(financePayer) },
+          })
+        )
+      ).rejects.toThrow(/bookkeeping recorder is immutable/);
+      expect(
+        await inTenant((db) =>
+          db.pharmacyBookkeepingTransaction.findUniqueOrThrow({ where: { id: draft.id } })
+        )
+      ).toMatchObject({ createdByUserId: userId(financeEmployee) });
+    });
+    it('requires the recording administrator’s own fresh PIN and audits self-approval', async () => {
+      const draft = await api(owner).post({
+        branchId,
+        kind: 'VOUCHER',
+        reference: id('own'),
+        occurredAt: new Date(),
+        amountMinor: 9,
+        idempotencyKey: id('own'),
+      });
+      const command = { branchId, draftId: draft.id };
+      for (const pin of [undefined, '1111'])
+        await expect(
+          api(owner).postSupplierPaymentDraft({ ...command, pin })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Enter the approving administrator’s PIN or authenticator code.',
+        });
+      expect((await api(owner).postSupplierPaymentDraft({ ...command, pin: PIN })).status).toBe(
+        'POSTED'
+      );
+      expect(
+        await inTenant((db) =>
+          db.auditLog.findFirst({
+            where: {
+              organizationId,
+              action: 'pharmacyFinance.postSupplierPaymentDraft.approved',
+              actorId: userId(owner),
+            },
+            orderBy: { createdAt: 'desc' },
+          })
+        )
+      ).toMatchObject({
+        metadata: { selfApproval: true, recordedBy: userId(owner), approverId: userId(owner) },
+      });
+    });
+    it('requires the recording administrator’s own PIN for an AP invoice and audits self-approval once', async () => {
+      const ap = callerFor(owner);
+      const invoice = await ap.record({
+        branchId,
+        createKey: id('admin-bill'),
+        reference: id('admin-bill'),
+        payeeName: id('admin-supplier'),
+        supplierInvoiceRef: id('admin-invoice'),
+        invoiceDate: day(-1),
+        dueDate: day(1),
+        amountMinor: 80,
+        currency: 'PKR',
+        description: 'Supplies',
+        evidenceReference: 'Slip',
+      });
+      const command = billPayment(invoice.id, 60, 'owner-ap');
+      for (const pin of [undefined, '1111'])
+        await expect(ap.pay({ ...command, pin })).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Enter the approving administrator’s PIN or authenticator code.',
+        });
+      const paid = await ap.pay({ ...command, pin: PIN });
+      expect((await ap.pay(command)).id).toBe(paid.id);
+      const approvals = await inTenant((db) =>
+        db.auditLog.findMany({
+          where: {
+            organizationId,
+            actorId: userId(owner),
+            action: 'pharmacyApInvoices.pay.approved',
+            metadata: { path: ['reference'], equals: command.reference },
+          },
+        })
+      );
+      expect(approvals).toHaveLength(1);
+      expect(approvals[0].metadata).toMatchObject({
+        selfApproval: true,
+        approverId: userId(owner),
+        recordedBy: userId(owner),
+      });
+    });
+    it('accepts the enrolled administrator’s fresh authenticator without a staff PIN credential', async () => {
+      const person = candidates.find((p) => p.key === 'owner_no_pin')!;
+      const { encryptSecret } = await import('@/lib/secret-crypto');
+      const { generateTotpSecret } = await import('@/lib/totp');
+      const secret = generateTotpSecret();
+      process.env.PLATFORM_ENCRYPTION_KEY ??= randomBytes(32).toString('base64');
+      await inTenant(async (db) => {
+        await db.approvalAuthenticator.create({
+          data: {
+            organizationId,
+            userId: userId(person),
+            encryptedSecret: encryptSecret(secret),
+            enabledAt: new Date(),
+          },
+        });
+        await db.organization.update({
+          where: { id: organizationId },
+          data: { requireApprovalAuthenticator: true },
+        });
+      });
+      try {
+        await set(10);
+        const record = (key: string) =>
+          api(financePayer).post({
+            branchId,
+            kind: 'SUPPLIER_PAYMENT',
+            amountMinor: 11,
+            reference: id(key),
+            idempotencyKey: id(key),
+            occurredAt: new Date(),
+          });
+        const draft = await record('auth-only');
+        const credentials = {
+          approverEmail: userId(person) + '@ap-approvers.test',
+          pin: codeAt(secret, new Date()),
+        };
+        expect(
+          (
+            await api(financeEmployee).postSupplierPaymentDraft({
+              branchId,
+              draftId: draft.id,
+              ...credentials,
+            })
+          ).status
+        ).toBe('POSTED');
+        const other = await record('auth-replay');
+        await expect(
+          api(financeEmployee).postSupplierPaymentDraft({
+            branchId,
+            draftId: other.id,
+            ...credentials,
+          })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      } finally {
+        await inTenant((db) =>
+          db.organization.update({
+            where: { id: organizationId },
+            data: { requireApprovalAuthenticator: false },
           })
         );
-      }, 60_000);
-    }
-  );
+      }
+    });
+    it('requires fresh administrator approval for a foreign-currency payment even with no limit', async () => {
+      await set(null);
+      const draft = await api(financeEmployee).post({
+        branchId,
+        kind: 'EXPENSE',
+        reference: id('fx'),
+        occurredAt: new Date(),
+        currency: 'USD',
+        amountMinor: 1,
+        idempotencyKey: id('fx'),
+      });
+      expect(draft.currency).toBe('USD');
+      await expect(pay(draft.id)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Enter the approving administrator’s PIN or authenticator code.',
+      });
+      const approver = api(owner);
+      await expect(
+        approver.postSupplierPaymentDraft({ branchId, draftId: draft.id })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(
+        (await approver.postSupplierPaymentDraft({ branchId, draftId: draft.id, pin: PIN })).status
+      ).toBe('POSTED');
+    });
+
+    it('refuses control and format characters in submitted payee names', async () => {
+      const notice = 'Remove invisible or control characters from the payee name.';
+      for (const char of ['\u200B', '\u200C', '\u200D', '\u2060', '\u00AD', '\n']) {
+        const name = 'Ali Traders' + char;
+        await expect(
+          api(financeEmployee).post({
+            branchId,
+            kind: 'VOUCHER',
+            amountMinor: 90000,
+            occurredAt: new Date(),
+            idempotencyKey: id('bad-name'),
+            reference: id('bad-name'),
+            counterpartyName: name,
+          })
+        ).rejects.toThrow(notice);
+        await expect(
+          callerFor(financeEmployee).record({
+            branchId,
+            createKey: id('bad-ap'),
+            reference: id('bad-ap'),
+            payeeName: name,
+            supplierInvoiceRef: id('bad-invoice'),
+            invoiceDate: day(-1),
+            dueDate: day(1),
+            amountMinor: 90000,
+            currency: 'PKR',
+            description: 'Supplies',
+            evidenceReference: 'Slip',
+          })
+        ).rejects.toThrow(notice);
+      }
+    });
+    it.each(['\u200c', '\u200d'])(
+      'accepts Arabic-script join controls and matches the spelling without them (%s)',
+      async (joiner) => {
+        await set(100);
+        const suffix = joiner === '\u200c' ? 'اول' : 'دوم';
+        const name = 'گل' + suffix;
+        const reference = joiner === '\u200c' ? 'urdu-zwnj' : 'urdu-zwj';
+        const invoice = await callerFor(financeEmployee).record({
+          branchId,
+          createKey: id(reference),
+          reference: id(reference),
+          payeeName: 'گ' + joiner + 'ل' + suffix,
+          supplierInvoiceRef: id(reference),
+          invoiceDate: day(-1),
+          dueDate: day(1),
+          amountMinor: 60,
+          currency: 'PKR',
+          description: 'Supplies',
+          evidenceReference: 'Slip',
+        });
+        await callerFor(financePayer).pay(billPayment(invoice.id, 60, reference + '-ap'));
+        const draft = await api(financeEmployee).post({
+          branchId,
+          kind: 'VOUCHER',
+          counterpartyName: name,
+          amountMinor: 50,
+          occurredAt: new Date(),
+          reference: id(reference),
+          idempotencyKey: id(reference),
+        });
+        await expect(pay(draft.id)).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Enter the approving administrator’s PIN or authenticator code.',
+        });
+      }
+    );
+    it('includes a historical free-text draft with invisible characters in the daily payee total', async () => {
+      await set(100000);
+      const first = await api(financeEmployee).post({
+        branchId,
+        kind: 'VOUCHER',
+        amountMinor: 90000,
+        occurredAt: new Date(),
+        idempotencyKey: id('ali-first'),
+        reference: id('ali-first'),
+        counterpartyName: 'Ali Traders',
+      });
+      expect((await pay(first.id)).status).toBe('POSTED');
+      const legacy = await inTenant((db) =>
+        db.pharmacyBookkeepingTransaction.create({
+          data: {
+            organizationId,
+            branchId,
+            kind: 'VOUCHER',
+            counterpartyName: 'Ali\u200B Tra-ders',
+            amountMinor: 90000,
+            occurredAt: new Date(),
+            reference: id('ali-legacy'),
+            idempotencyKey: id('ali-legacy'),
+            supplierDraftFunding: 'BANK',
+            createdByUserId: userId(financeEmployee),
+          },
+        })
+      );
+      await expect(pay(legacy.id)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Enter the approving administrator’s PIN or authenticator code.',
+      });
+    });
+    it('combines an invoice and a direct outflow to the same normalized payee on the posting business day', async () => {
+      await set(100);
+      const invoice = await recordBill('split');
+      const ap = callerFor(financePayer);
+      await ap.pay(billPayment(invoice.id, 60, 'split-1'));
+      const draft = await api(financeEmployee).post({
+        branchId,
+        kind: 'VOUCHER',
+        reference: id('split'),
+        occurredAt: new Date(day(-3)),
+        amountMinor: 41,
+        counterpartyName: invoice.payeeName.toUpperCase(),
+        idempotencyKey: id('split-2'),
+      });
+      await expect(pay(draft.id)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Enter the approving administrator’s PIN or authenticator code.',
+      });
+    });
+
+    it('requires verified administrator approval and audits an above-limit direct posting once', async () => {
+      await set(100);
+      const draft = await create(101, 'above-limit');
+      await expect(pay(draft.id)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Enter the approving administrator’s PIN or authenticator code.',
+      });
+      await expect(
+        pay(draft.id, { approverEmail: userId(financeEmployee) + '@ap-approvers.test', pin: PIN })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(
+        pay(draft.id, { approverEmail: userId(owner) + '@ap-approvers.test', pin: '1111' })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Enter the approving administrator’s PIN or authenticator code.',
+      });
+      const credentials = { approverEmail: userId(owner) + '@ap-approvers.test', pin: PIN };
+      expect((await pay(draft.id, credentials)).status).toBe('POSTED');
+      expect((await pay(draft.id)).id).toBe(draft.id);
+      const approvals = await inTenant((db) =>
+        db.auditLog.findMany({
+          where: {
+            organizationId,
+            action: 'pharmacyFinance.postSupplierPaymentDraft.approved',
+            actorId: userId(financePayer),
+          },
+        })
+      );
+      expect(approvals).toHaveLength(1);
+      expect(approvals[0]?.metadata).toMatchObject({
+        approverId: userId(owner),
+        amountMinor: 101,
+        selfApproval: false,
+      });
+      expect(JSON.stringify(approvals[0]?.metadata)).not.toContain(PIN);
+    });
+    it.each(['VOUCHER', 'CHEQUE', 'EXPENSE', 'PETTY_CASH'] as const)(
+      'records %s as a draft and verifies the maker, payer and administrator',
+      async (kind) => {
+        await set(null);
+        const command = {
+          branchId,
+          reference: id(kind),
+          kind,
+          amountMinor: 101,
+          occurredAt: new Date(),
+          counterpartyName: id('payee-' + kind),
+          idempotencyKey: id(kind),
+          ...(kind === 'CHEQUE' ? { chequeNumber: '123', chequeDueAt: new Date() } : {}),
+        };
+        const draft = await api(financeEmployee).post(command);
+        expect(draft.status).toBe('PENDING');
+        expect((await api(financeEmployee).post(command)).id).toBe(draft.id);
+        if (kind === 'CHEQUE')
+          expect(draft).toMatchObject({
+            chequeNumber: '123',
+            chequeStatus: 'PDC',
+            chequeDueAt: command.chequeDueAt,
+          });
+        await expect(
+          api(financeEmployee).postSupplierPaymentDraft({ branchId, draftId: draft.id })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Someone else must post a payment you recorded.',
+        });
+        expect((await pay(draft.id)).status).toBe('POSTED');
+        await set(100);
+        const above = await api(financeEmployee).post({
+          ...command,
+          idempotencyKey: id('above-' + kind),
+          reference: id('above-' + kind),
+        });
+        await expect(pay(above.id)).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Enter the approving administrator’s PIN or authenticator code.',
+        });
+        expect(
+          (await pay(above.id, { approverEmail: userId(owner) + '@ap-approvers.test', pin: PIN }))
+            .status
+        ).toBe('POSTED');
+      }
+    );
+  });
+  it('compares assigned branches for Finance and reserves the whole-business view for the owner', async () => {
+    const { pharmacyReportsRouter } = await import('@/server/routers/pharmacy-reports');
+    const reports = (person: Candidate) => {
+      const ctx = contextFor(person);
+      ctx.entitlements.enabledModules = PHARMACY_MODULES.map((module) => module.key);
+      return pharmacyReportsRouter.createCaller(ctx);
+    };
+    const range = { from: day(-1), to: day(-1) };
+    const assigned = [branchId, employeeJobBranch].sort();
+    const employee = reports(comparisonEmployee);
+    const result = await employee.branchComparison({ ...range, branchIds: assigned });
+    expect(result.rows.map((row) => row.branchId).sort()).toEqual(assigned);
+    for (const input of [
+      { ...range, branchIds: [otherBranchId] },
+      { ...range, dashboard: true as const },
+    ])
+      await expect(employee.branchComparison(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(reports(comparisonWithoutMoney).branchComparison(range)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    const owner = candidates.find((candidate) => candidate.key === 'owner_counter')!;
+    const all = await reports(owner).branchComparison({ ...range, dashboard: true });
+    expect(all.rows.map((row) => row.branchId)).toEqual(
+      expect.arrayContaining([...assigned, otherBranchId])
+    );
+  });
+  it('reserves all five AP approval and reversal commands and refuses payment to a read-only employee', async () => {
+    const api = callerFor(financeEmployee);
+    expect((await api.reversalAccess({ branchId })).mayReverse).toBe(false);
+    const denied = { code: 'FORBIDDEN', message: 'You do not have permission for this action.' };
+    const target = { branchId, setOffId: id('credit'), reason: 'Duplicate', pin: PIN };
+    await expect(
+      api.approveCreditSetOff({
+        branchId,
+        setOffId: target.setOffId,
+        decisionKey: id('approve'),
+        pin: PIN,
+      })
+    ).rejects.toMatchObject(denied);
+    await expect(
+      api.rejectCreditSetOff({
+        branchId,
+        setOffId: target.setOffId,
+        decisionKey: id('reject'),
+        reason: target.reason,
+      })
+    ).rejects.toMatchObject(denied);
+    await expect(
+      api.reverseCreditSetOff({ ...target, commandKey: id('reverse-credit') })
+    ).rejects.toMatchObject(denied);
+    await expect(
+      api.reverseSettlement({
+        branchId,
+        settlementId: id('settlement'),
+        commandKey: id('reverse-pay'),
+        reason: target.reason,
+        pin: PIN,
+      })
+    ).rejects.toMatchObject(denied);
+    await expect(
+      api.reverseInvoice({
+        branchId,
+        invoiceId: id('invoice'),
+        commandKey: id('reverse-invoice'),
+        reason: target.reason,
+        pin: PIN,
+      })
+    ).rejects.toMatchObject(denied);
+    const reader = callerFor(readOnlyEmployee);
+    await expect(reader.list({ branchId })).resolves.toBeDefined();
+    await expect(
+      reader.pay({
+        branchId,
+        invoiceId: id('invoice'),
+        commandKey: id('readonly-pay'),
+        reference: 'Payment',
+        amountMinor: 100,
+        paidAt: new Date().toISOString(),
+        fundingAccount: 'BANK',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Finance permission is required.' });
+  });
+  it('refuses staff, settings, catalogue, stock and counter actions to the Finance employee', async () => {
+    const ctx = contextFor(financeEmployee);
+    ctx.entitlements.enabledModules = PHARMACY_MODULES.map((module) => module.key);
+    const { organizationAdminRouter } = await import('@/server/routers/organization-admin');
+    const { pharmacyInventoryRouter } = await import('@/server/routers/pharmacy-inventory');
+    const { pharmacyMedicineRouter } = await import('@/server/routers/pharmacy-medicine');
+    const { pharmacySalesRouter } = await import('@/server/routers/pharmacy-sales');
+    const organization = organizationAdminRouter.createCaller(ctx);
+    const forbidden = { code: 'FORBIDDEN', message: 'You do not have permission for this action.' };
+    await expect(
+      organization.updateMember({
+        id: userId(financeEmployee),
+        status: 'ACTIVE',
+        role: 'EMPLOYEE',
+        department: 'Pharmacy',
+        title: 'Accountant',
+        organizationRoleId: organizationId + '_system_finance',
+      })
+    ).rejects.toMatchObject(forbidden);
+    await expect(
+      organization.updateBrand({
+        logoUrl: '',
+        markUrl: '',
+        faviconUrl: '',
+        primaryColor: '#000000',
+        accentColor: '#ffffff',
+        supportEmail: '',
+        fromName: null,
+      })
+    ).rejects.toMatchObject(forbidden);
+    await expect(
+      pharmacyInventoryRouter.createCaller(ctx).createCount({
+        branchId,
+        varianceThreshold: 0,
+        readings: [
+          {
+            inventoryLotId: id('lot'),
+            stockLocationId: id('location'),
+            countedSealedPacks: 1,
+            countedLooseUnits: 0,
+          },
+        ],
+      })
+    ).rejects.toMatchObject(forbidden);
+    await expect(pharmacyMedicineRouter.createCaller(ctx).catalogueEdits()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message:
+        'Your role cannot open the catalogue queue. Ask a catalogue editor to submit the change or a catalogue reviewer to decide it.',
+    });
+    await expect(
+      pharmacySalesRouter.createCaller(ctx).openDrawer({
+        branchId,
+        deviceId: id('device'),
+        businessDate: new Date(),
+        openingFloatMinor: 0,
+      })
+    ).rejects.toMatchObject(forbidden);
+  });
+  it.each(excludedEmployees)('refuses $orgRole at their assigned branch', async (candidate) => {
+    const { pharmacyFinanceRouter } = await import('@/server/routers/pharmacy-finance');
+    const finance = pharmacyFinanceRouter.createCaller(contextFor(candidate));
+    const forbidden = { code: 'FORBIDDEN', message: 'Finance permission is required.' };
+    await expect(finance.workspace({ branchId: pairBranchId })).rejects.toMatchObject(forbidden);
+    await expect(
+      finance.post({
+        branchId: pairBranchId,
+        kind: 'EXPENSE',
+        reference: 'Supplies',
+        amountMinor: 200,
+        occurredAt: new Date(),
+        idempotencyKey: id('denied-entry'),
+      })
+    ).rejects.toMatchObject(forbidden);
+    await expect(
+      finance.financialStatements({
+        branchId: pairBranchId,
+        from: day(-2) + 'T00:00:00Z',
+        to: day(1) + 'T00:00:00Z',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Financial report permission is required.',
+    });
+    const api = callerFor(candidate);
+    await expect(api.list({ branchId: pairBranchId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Finance permission is required.',
+    });
+    await expect(
+      api.pay({
+        branchId: pairBranchId,
+        invoiceId: id('bill'),
+        commandKey: id('denied'),
+        reference: 'Payment',
+        amountMinor: 1000,
+        paidAt: new Date().toISOString(),
+        fundingAccount: 'BANK',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Finance permission is required.' });
+  });
 });
