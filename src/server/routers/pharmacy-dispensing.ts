@@ -36,13 +36,22 @@ const dispense = capabilityProcedure('pharmacy:dispense');
  * to act there (the counter's branch rule: an active assignment, or an organization
  * ADMIN). A pharmacist of another branch of this organization is refused.
  */
-async function assertSaleLineBranch(ctx: TRPCContext, saleLineId: string) {
+async function assertSaleLineBranch(
+  ctx: TRPCContext,
+  saleLineId: string,
+  options: { mustExist?: boolean } = {}
+) {
   const line = await ctx.db.pharmacySaleLine.findFirst({
-    where: { id: saleLineId },
+    where: { id: saleLineId, organizationId: ctx.entitlements?.organizationId },
     select: { branchId: true, saleId: true, prescriptionLineId: true },
   });
   annotateAuditBranch(ctx, line?.branchId);
-  if (!line) return;
+  if (!line) {
+    // X7: queueing a review needs the line; a missing or foreign line is never queued.
+    if (options.mustExist)
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'This sale line was not found.' });
+    return;
+  }
   const organizationId = ctx.entitlements?.organizationId;
   if (!organizationId) throw new TRPCError({ code: 'UNAUTHORIZED' });
   if (
@@ -302,7 +311,7 @@ export const pharmacyDispensingRouter = router({
       z.object({ prescriptionLineId: z.string().min(1), saleLineId: z.string().min(1) }).strict()
     )
     .mutation(async ({ ctx, input }) => {
-      await assertSaleLineBranch(ctx, input.saleLineId);
+      await assertSaleLineBranch(ctx, input.saleLineId, { mustExist: true });
       return ctx.db.pharmacyPharmacistReviewItem.create({
         data: { ...input, requestedByUserId: ctx.session!.user.id },
       });
@@ -346,6 +355,19 @@ export const pharmacyDispensingRouter = router({
       });
       if (denial)
         throw new TRPCError({ code: 'FORBIDDEN', message: RX_REVIEW_SIGNER_MESSAGES[denial] });
+      // X7: a retried request (same actor, same decision, same review) returns the decision
+      // already recorded instead of appending a second one.
+      const existing = await ctx.db.pharmacyPharmacistReviewDecision.findFirst({
+        where: {
+          organizationId,
+          reviewItemId: input.reviewItemId,
+          actorUserId: ctx.session!.user.id,
+          kind: input.kind,
+          reason: input.reason ?? null,
+        },
+        orderBy: { createdAt: 'asc' },
+      });
+      if (existing) return existing;
       return ctx.db.pharmacyPharmacistReviewDecision.create({
         data: {
           ...input,
