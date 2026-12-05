@@ -153,6 +153,7 @@ describe('prescription capture and private delivery', () => {
     const lock = vi.fn().mockResolvedValue([{ id: 'patient-a' }]);
     const create = vi.fn(async ({ data }) => data);
     const tx = {
+      pharmacyPatient: { findFirst: vi.fn().mockResolvedValue({ id: 'patient-a' }) },
       $queryRaw: lock,
       patientConsent: {
         findFirst: vi.fn().mockResolvedValue({ id: 'previous', version: 3 }),
@@ -184,6 +185,7 @@ describe('prescription capture and private delivery', () => {
     const ctx = context();
     const create = vi.fn(async ({ data }) => data);
     const tx = {
+      pharmacyPatient: { findFirst: vi.fn().mockResolvedValue({ id: 'patient-a' }) },
       $queryRaw: vi.fn().mockResolvedValue([{ id: 'patient-a' }]),
       patientConsent: { findFirst: vi.fn().mockResolvedValue(null), create },
     };
@@ -855,6 +857,7 @@ describe('protected patient operations', () => {
       lock.mockResolvedValue([{ id: patient.id }]);
       transaction.mockImplementation(async (run) =>
         run({
+          pharmacyPatient: { findFirst: vi.fn().mockResolvedValue({ id: patient.id }) },
           $queryRaw: lock,
           patientConsent: { findFirst: vi.fn().mockResolvedValue(null), create: createConsent },
         })
@@ -958,6 +961,7 @@ describe('protected patient operations', () => {
       createConsent.mockImplementation(async ({ data }) => data);
       transaction.mockImplementation(async (run) =>
         run({
+          pharmacyPatient: { findFirst: vi.fn().mockResolvedValue({ id: patient.id }) },
           $queryRaw: vi.fn().mockResolvedValue([{ id: patient.id }]),
           patientConsent: { findFirst: vi.fn().mockResolvedValue(null), create: createConsent },
         })

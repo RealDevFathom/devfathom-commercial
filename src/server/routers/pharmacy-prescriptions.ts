@@ -299,13 +299,18 @@ export const pharmacyPrescriptionsRouter = router({
           lines: prescription.lines.map((line) => ({
             ...line,
             // DEV-941: another branch's reminder record is not shown.
-            fills: line.fills.map((fill) => ({
-              ...fill,
-              reminderCapture:
-                fill.reminderCapture && visibleBranchIds.has(fill.reminderCapture.branchId)
-                  ? fill.reminderCapture
-                  : null,
-            })),
+            // X12: a fill is branch-owned; only the caller's visible branches' fills are
+            // returned (none visible, none returned). The remaining balance below still
+            // counts every fill, so hiding one never offers units already dispensed.
+            fills: line.fills
+              .filter((fill) => fill.branchId !== null && visibleBranchIds.has(fill.branchId))
+              .map((fill) => ({
+                ...fill,
+                reminderCapture:
+                  fill.reminderCapture && visibleBranchIds.has(fill.reminderCapture.branchId)
+                    ? fill.reminderCapture
+                    : null,
+              })),
             remainingAuthorizedUnits: Math.max(
               0,
               line.authorizedCanonicalUnits * (prescription.authorizedRepeats + 1) -
@@ -373,16 +378,22 @@ export const pharmacyPrescriptionsRouter = router({
         .strict()
     )
     .mutation(({ ctx, input }) =>
-      ctx.db.$transaction((db) =>
-        writePatientConsent(
+      ctx.db.$transaction(async (db) => {
+        // X12: a missing or other-organisation patient is NOT_FOUND, not a 500.
+        const patient = await (db as typeof ctx.db).pharmacyPatient.findFirst({
+          where: { id: input.patientId, organizationId: ctx.entitlements.organizationId },
+          select: { id: true },
+        });
+        if (!patient) throw new TRPCError({ code: 'NOT_FOUND', message: 'Patient not found.' });
+        return writePatientConsent(
           db as typeof ctx.db,
           ctx.entitlements.organizationId,
           ctx.session.user.id,
           // Source is client-labelled, so an authenticated staff session always
           // stays attributable as the capturing staff member, QR included.
           { ...input, staffId: ctx.session.user.id }
-        )
-      )
+        );
+      })
     ),
 
   uploadSource: fileProcedure.input(prescriptionUploadSchema).mutation(async ({ ctx, input }) => {
