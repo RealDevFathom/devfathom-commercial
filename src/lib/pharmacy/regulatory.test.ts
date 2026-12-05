@@ -114,7 +114,7 @@ describe('assertBranchMayOperate', () => {
 
   it('fails closed and audits an expired licence', () => {
     const state = validState();
-    state.licenceValidTo = at;
+    state.licenceValidTo = new Date('2026-09-01');
     expectDenied(state, 'LICENCE_INVALID');
   });
 
@@ -433,7 +433,7 @@ describe('assertStoredPharmacyMayOperate', () => {
       },
     ],
     ['PROFILE_PREMISES_MISMATCH', { premises: { addressLine: '99 Other Road', city: 'Lahore' } }],
-    ['LICENCE_INVALID', { licenceValidTo: at }],
+    ['LICENCE_INVALID', { licenceValidTo: new Date('2026-09-01') }],
     ['QUALIFIED_PERSON_COVERAGE_MISSING', { qualifiedPersonCoverageRosterRef: '' }],
   ] as const)(
     'refuses sale settlement with %s despite an ACTIVE organization',
@@ -498,10 +498,10 @@ describe('evaluateBranchRegulatoryStatus', () => {
     const { auditDenied: _auditDenied, ...profile } = state;
 
     expect(
-      evaluateBranchRegulatoryStatus(profile, true, new Date('2026-10-20T23:59:59.999Z'))
+      evaluateBranchRegulatoryStatus(profile, true, new Date('2026-10-21T23:59:59.999Z'))
     ).toMatchObject({ effective: true, inForce: true, licenceExpired: false });
     expect(
-      evaluateBranchRegulatoryStatus(profile, true, new Date('2026-10-21T00:00:00.000Z'))
+      evaluateBranchRegulatoryStatus(profile, true, new Date('2026-10-22T00:00:00.000Z'))
     ).toMatchObject({ effective: true, inForce: false, licenceExpired: true });
   });
 
@@ -613,7 +613,7 @@ describe('DEV-298 start dates begin at the workspace’s local midnight', () => 
     ).not.toThrow();
   });
 
-  it('keeps the licence expiry boundary at the stored instant', () => {
+  it('expires the licence at the next PKT midnight', () => {
     const state = validState();
     state.licenceValidTo = new Date('2026-10-21T00:00:00.000Z');
     expect(() =>
@@ -627,7 +627,7 @@ describe('DEV-298 start dates begin at the workspace’s local midnight', () => 
     expect(() =>
       assertBranchMayOperate(state, {
         name: 'DISPENSE',
-        at: new Date('2026-10-21T00:00:00.000Z'),
+        at: new Date('2026-10-21T19:00:00.000Z'),
         requiresQualifiedPerson: true,
         timeZone: KARACHI,
       })

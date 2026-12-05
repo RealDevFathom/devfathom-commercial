@@ -65,6 +65,19 @@ export type CreatePurchaseReturnInput = {
   }>;
 };
 
+type ReturnSupplier = { id: string; name: string };
+
+function lotFromSupplier(supplier: ReturnSupplier): Prisma.PharmacyInventoryLotWhereInput {
+  // Native receipts identify suppliers across renames. Direct ledger receipts
+  // carry only the supplier name captured when the lot arrived.
+  return {
+    OR: [
+      { receiptLines: { some: {}, every: { goodsReceipt: { supplierId: supplier.id } } } },
+      { receiptLines: { none: {} }, supplierName: supplier.name },
+    ],
+  };
+}
+
 /**
  * Open a DRAFT return or expiry claim. Deliberately does not reserve: a draft is
  * a statement of intent, and PUR-07 must be able to produce one without touching
@@ -91,7 +104,9 @@ export async function createPurchaseReturn(
           id: line.inventoryLotId,
           organizationId: scope.organizationId,
           branchId: scope.branchId,
+          ...lotFromSupplier(supplier),
         },
+        select: { id: true },
       }),
       db.pharmacyStockLocation.findFirst({
         where: {
@@ -135,12 +150,18 @@ export async function createPurchaseReturn(
   });
 }
 
-async function loadReturn(db: ScopedDb, scope: LedgerScope, purchaseReturnId: string) {
+async function loadReturn(
+  db: ScopedDb,
+  scope: LedgerScope,
+  purchaseReturnId: string,
+  supplier?: ReturnSupplier
+) {
   const found = await db.pharmacyPurchaseReturn.findFirst({
     where: {
       id: purchaseReturnId,
       organizationId: scope.organizationId,
       branchId: scope.branchId,
+      ...(supplier && { lines: { every: { lot: lotFromSupplier(supplier) } } }),
     },
     include: { lines: { orderBy: { lineNumber: 'asc' } } },
   });
@@ -214,7 +235,14 @@ export async function submitPurchaseReturn(
   scope: LedgerScope,
   input: { purchaseReturnId: string; at: Date }
 ) {
-  const found = await loadReturn(db, scope, input.purchaseReturnId);
+  const [supplier] = await db.$queryRaw<ReturnSupplier[]>`
+    SELECT supplier.id, supplier.name FROM pharmacy_purchase_returns ret
+    JOIN pharmacy_suppliers supplier ON supplier."organizationId" = ret."organizationId"
+      AND supplier.id = ret."supplierId"
+    WHERE ret."organizationId" = ${scope.organizationId} AND ret."branchId" = ${scope.branchId}
+      AND ret.id = ${input.purchaseReturnId} FOR UPDATE OF ret`;
+  if (!supplier) throw new PharmacySupplierReturnError('CROSS_BRANCH_REFERENCE');
+  const found = await loadReturn(db, scope, input.purchaseReturnId, supplier);
   assertPurchaseReturnTransition(found.status as PurchaseReturnStatus, 'SUBMITTED');
 
   // DEV-825: lock every line's lot balances in the global key order first, so
@@ -621,6 +649,7 @@ async function lockAllocationPair(
       SELECT credit."id"
       FROM "pharmacy_supplier_credits" credit
       WHERE credit."organizationId" = ${scope.organizationId}
+        AND credit."branchId" = ${scope.branchId}
         AND credit."id" = ${input.supplierCreditId}
       FOR UPDATE`
   );
@@ -649,7 +678,11 @@ export async function allocateSupplierCredit(
   await lockAllocationPair(db, scope, input);
   const [credit, note] = await Promise.all([
     db.pharmacySupplierCredit.findFirst({
-      where: { id: input.supplierCreditId, organizationId: scope.organizationId },
+      where: {
+        id: input.supplierCreditId,
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+      },
     }),
     db.pharmacyDebitNote.findFirst({
       where: {

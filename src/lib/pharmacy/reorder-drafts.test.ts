@@ -6,6 +6,7 @@ import {
   readReorderFacts,
   ReorderConfirmationError,
   REORDER_DEFAULT_LEAD_TIME_DAYS,
+  REORDER_MAX_DRAFT_LINES,
   type ReorderFact,
 } from './reorder-drafts';
 
@@ -56,6 +57,40 @@ describe('planReorderDrafts (DEV-678)', () => {
     // 10 sold over 28 days, 21-day horizon → ⌈210/28⌉ = 8; short 8 → 1 pack of 20.
     const plan = planReorderDrafts([fact({ soldUnits: 10, onHandUnits: 0 })], policy);
     expect(plan.drafts[0]!.lines[0]).toMatchObject({ targetUnits: 8, suggestedPacks: 1 });
+  });
+
+  it('uses the sales target when it exceeds the reorder level', () => {
+    const plan = planReorderDrafts(
+      [fact({ reorderLevelUnits: 50, soldUnits: 600, onHandUnits: 60 })],
+      policy
+    );
+    expect(plan.drafts[0]?.lines[0]).toMatchObject({
+      targetUnits: 450,
+      shortfallUnits: 390,
+      suggestedPacks: 20,
+    });
+  });
+
+  it('subtracts open orders from a reorder-level shortfall before rounding to packs', () => {
+    const levelOnly = fact({ reorderLevelUnits: 21, soldUnits: 0, onHandUnits: 0 });
+    const plan = planReorderDrafts([{ ...levelOnly, inboundUnits: 1 }], policy);
+    expect(plan.drafts[0]?.lines[0]).toMatchObject({
+      targetUnits: 21,
+      shortfallUnits: 20,
+      suggestedPacks: 1,
+    });
+  });
+
+  it.each([
+    { onHandUnits: 0, inboundUnits: 100 },
+    { onHandUnits: 10, inboundUnits: 0 },
+  ])('omits covered stock with $onHandUnits available and $inboundUnits inbound', (stock) => {
+    const plan = planReorderDrafts(
+      [fact({ reorderLevelUnits: 10, soldUnits: 0, ...stock })],
+      policy
+    );
+    expect(plan.drafts).toEqual([]);
+    expect(plan.unassigned).toEqual([]);
   });
 
   it('drafts one order per distributor and leaves covered medicines out', () => {
@@ -248,14 +283,27 @@ describe('readReorderFacts (DEV-678)', () => {
     expect(sql.sql).not.toMatch(/\b(INSERT|UPDATE|DELETE)\b/i);
   });
 
-  it('refuses an unbounded read', async () => {
-    const queryRaw = vi.fn().mockResolvedValue(new Array(5_001).fill({}));
-    await expect(
-      readReorderFacts(
-        { $queryRaw: queryRaw } as unknown as ScopedDb,
-        { organizationId: 'org_a', branchId: 'branch_a' },
-        policy
-      )
-    ).rejects.toThrow(RangeError);
+  it('bounds the read and keeps the first 5,000 shortages in stock-cover order', async () => {
+    const rows = Array.from({ length: REORDER_MAX_DRAFT_LINES + 1 }, (_, i) =>
+      fact({
+        medicineId: `med_${i}`,
+        medicineName: `Medicine ${REORDER_MAX_DRAFT_LINES - i}`,
+        soldUnits: 0,
+        reorderLevelUnits: REORDER_MAX_DRAFT_LINES + 1,
+        onHandUnits: i,
+      })
+    );
+    const queryRaw = vi.fn().mockResolvedValue(rows);
+    const facts = await readReorderFacts(
+      { $queryRaw: queryRaw } as unknown as ScopedDb,
+      { organizationId: 'org_a', branchId: 'branch_a' },
+      policy
+    );
+    expect(queryRaw.mock.calls[0]![0].values.at(-1)).toBe(REORDER_MAX_DRAFT_LINES + 1);
+    const plan = planReorderDrafts(facts, policy);
+    expect(plan.truncated).toBe(true);
+    expect(plan.drafts[0]?.lines.map(({ medicineId }) => medicineId)).toEqual(
+      rows.slice(0, REORDER_MAX_DRAFT_LINES).map(({ medicineId }) => medicineId)
+    );
   });
 });

@@ -9,7 +9,7 @@ import { StatusPill } from '@/components/ui/status-pill';
 import { hasModule } from '@/lib/entitlements';
 import { readPharmacyAdviceAccess } from '@/lib/pharmacy/advice-access';
 import { actorCanProcure } from '@/lib/pharmacy/procurement-access';
-import { resolveBranch } from './_components/branch-scope';
+import { ChooseBranchState, resolveBranch } from './_components/branch-scope';
 import {
   AccessState,
   EmptyState,
@@ -37,8 +37,7 @@ const HEADING = 'Purchasing & receiving';
 const DESCRIPTION =
   'Suppliers, requisitions, orders, the goods-in bench and supplier returns. Everything a pharmacy buys passes through here on its way to being saleable stock.';
 
-type ReadState =
-  { kind: 'known'; value: number } | { kind: 'unavailable' | 'denied' | 'unselected' };
+type ReadState = { kind: 'known'; value: number } | { kind: 'unavailable' | 'denied' };
 
 function isAccessDenied(error: unknown): boolean {
   return (
@@ -62,8 +61,6 @@ function readLabel(state: ReadState) {
       return 'Unavailable';
     case 'denied':
       return 'Access denied';
-    case 'unselected':
-      return 'Unselected';
   }
 }
 
@@ -144,21 +141,21 @@ export default async function PharmacyPurchasingPage({
     );
   }
 
-  const scope = resolveBranch(workspace.branches, requestedBranch);
-  // Never fall back to a different single branch when an explicit selection is unavailable.
+  const reachable = workspace.reachableBranchIds;
+  const branches = reachable
+    ? workspace.branches.filter((branch) => reachable.includes(branch.id))
+    : workspace.branches;
   const invalidBranch = Boolean(
-    requestedBranch && !workspace.branches.some((branch) => branch.id === requestedBranch)
+    requestedBranch && !branches.some(({ id }) => id === requestedBranch)
   );
-  const branchId = !invalidBranch && scope.kind === 'resolved' ? scope.branch.id : null;
-  const scopeLabel =
-    branchId && scope.kind === 'resolved'
-      ? scope.branch.name
-      : invalidBranch
-        ? 'The requested branch is not available in this workspace.'
-        : 'Choose a branch on the goods-in bench';
+  // An unavailable selection must never resolve to a different branch.
+  const scope = invalidBranch ? null : resolveBranch(branches, requestedBranch);
+  const branch = scope?.kind === 'resolved' ? scope.branch : null;
+  const branchId = branch?.id;
+  const branchOrders = branchId ? orders.filter((order) => order.branchId === branchId) : [];
 
-  let openExceptions: ReadState = { kind: invalidBranch ? 'denied' : 'unselected' };
-  let creditOutstanding: ReadState = { kind: invalidBranch ? 'denied' : 'unselected' };
+  let openExceptions: ReadState = { kind: 'denied' };
+  let creditOutstanding: ReadState = { kind: 'denied' };
   if (branchId) {
     // Each read settles independently, retaining the successful sibling's value.
     [openExceptions, creditOutstanding] = await Promise.all([
@@ -283,57 +280,79 @@ export default async function PharmacyPurchasingPage({
         </SectionCard>
       ) : null}
 
-      <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+      {!branch ? (
+        <ChooseBranchState
+          branches={branches}
+          route={PURCHASING_ROUTE}
+          surface={HEADING}
+          title="Choose a branch to see its orders"
+          detail={
+            invalidBranch
+              ? 'The requested branch is not available in this workspace.'
+              : branches.length > 0
+                ? 'Select a branch below to see orders, open exceptions and outstanding credit.'
+                : workspace.branches.length > 0
+                  ? 'No branches are available to you. Ask a workspace administrator to check your branch assignments.'
+                  : 'There are no active branches yet. Set up a branch before viewing its orders.'
+          }
+        />
+      ) : null}
+
+      <div className={branch ? 'grid gap-6 sm:grid-cols-2 lg:grid-cols-4' : undefined}>
         <Stat
           label="Suppliers ready to order from"
           value={`${orderable.length} of ${workspace.suppliers.length}`}
           sub={checksOff ? 'Supplier checks off: not checked' : 'Authorized and licensed'}
         />
-        <Stat
-          label="Awaiting approval"
-          value={orders.filter((order) => order.status === 'SUBMITTED').length}
-          sub="Needs a second person"
-        />
-        <Stat
-          label="Open match exceptions"
-          value={readLabel(openExceptions)}
-          valueClassName="break-words"
-          sub={
-            <>
-              {scopeLabel}
-              {openExceptions.kind === 'denied'
-                ? ' Ask a workspace administrator to check your branch access and session.'
-                : openExceptions.kind === 'known'
-                  ? ' · Current open receiving exceptions, read on this page load.'
-                  : openExceptions.kind === 'unavailable'
-                    ? ' · Exception count could not be read.'
-                    : ''}
-            </>
-          }
-        />
-        <Stat
-          label="Credit outstanding"
-          value={creditValue}
-          valueClassName="break-words"
-          sub={
-            <>
-              {scopeLabel} · Expected, not yet received.
-              {creditOutstanding.kind === 'denied'
-                ? ' Ask a workspace administrator to check your branch access and session.'
-                : creditOutstanding.kind === 'known'
-                  ? ` Current debit-note outstanding positions across all returns for this branch; read on this page load.${knownCurrency ? '' : ' Credit read succeeded; workspace currency is unavailable.'}`
-                  : creditOutstanding.kind === 'unavailable'
-                    ? ' Credit balance could not be read; this is not a confirmed zero.'
-                    : ''}
-            </>
-          }
-        />
+        {branch ? (
+          <>
+            <Stat
+              label="Awaiting approval"
+              value={branchOrders.filter((order) => order.status === 'SUBMITTED').length}
+              sub="Needs a second person"
+            />
+            <Stat
+              label="Open match exceptions"
+              value={readLabel(openExceptions)}
+              valueClassName="break-words"
+              sub={
+                <>
+                  {branch.name}
+                  {openExceptions.kind === 'denied'
+                    ? ' Ask a workspace administrator to check your branch access and session.'
+                    : openExceptions.kind === 'known'
+                      ? ' · Current open receiving exceptions, read on this page load.'
+                      : openExceptions.kind === 'unavailable'
+                        ? ' · Exception count could not be read.'
+                        : ''}
+                </>
+              }
+            />
+            <Stat
+              label="Credit outstanding"
+              value={creditValue}
+              valueClassName="break-words"
+              sub={
+                <>
+                  {branch.name} · Expected, not yet received.
+                  {creditOutstanding.kind === 'denied'
+                    ? ' Ask a workspace administrator to check your branch access and session.'
+                    : creditOutstanding.kind === 'known'
+                      ? ` Current debit-note outstanding positions across all returns for this branch; read on this page load.${knownCurrency ? '' : ' Credit read succeeded; workspace currency is unavailable.'}`
+                      : creditOutstanding.kind === 'unavailable'
+                        ? ' Credit balance could not be read; this is not a confirmed zero.'
+                        : ''}
+                </>
+              }
+            />
+          </>
+        ) : null}
       </div>
 
       {hasUnavailable && branchId ? (
         <SectionCard title="Some branch totals could not load" titleLevel={2}>
           <p className="text-sm text-text-muted" role="status">
-            Available totals remain visible for {scopeLabel}. Retry keeps this branch selected and
+            Available totals remain visible for {branch?.name}. Retry keeps this branch selected and
             reloads purchasing records; it does not submit orders, returns or credits.
           </p>
           <ReadRetry branchId={branchId} />
@@ -408,10 +427,10 @@ export default async function PharmacyPurchasingPage({
         </div>
       </SectionCard>
 
-      {orders.length === 0 ? (
+      {branch && branchOrders.length === 0 ? (
         <SectionCard title="Nothing has been ordered yet" titleLevel={2}>
           <EmptyState
-            title="No purchase orders"
+            title={`No purchase orders for ${branch.name}`}
             detail="Once the checks above are met, draft a requisition, compare the quotes you were given, and raise the order from the one you award."
             steps={[
               { label: 'Draft a requisition', href: `${PURCHASING_ROUTE}/orders` },

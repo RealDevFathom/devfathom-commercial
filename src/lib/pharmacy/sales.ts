@@ -958,15 +958,18 @@ async function addSaleLineWithAllocation(
         grossMinor - maxDiscountMinorFor(grossMinor, promotionLimits.maxDiscountBps)
       )
     : costMinor;
-  const pricePromotion = (floorMinor: number) =>
+  const pricePromotion = (floorMinor: number, maxDiscountBps?: number) =>
     priceCounterPromotion(db, scope, {
       medicineId: input.medicineId,
       regulated,
       grossMinor,
       costMinor: floorMinor,
+      maxDiscountBps,
       at: promotionEvaluatedAt,
     });
-  const promotion = promotionLimits ? await pricePromotion(promotionFloorMinor) : null;
+  const promotion = promotionLimits
+    ? await pricePromotion(promotionFloorMinor, promotionLimits.maxDiscountBps)
+    : null;
   // DEV-66: a promotion skipped only because of the owner's maximum is never silent: the
   // counter tells the cashier why the line sold at full price.
   const promotionNotice: PharmacyDiscountNotice | undefined =

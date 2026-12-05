@@ -160,7 +160,7 @@ describe('journal lookup page', () => {
     expect(output).toContain('&lt;source&gt;');
     expect(output).not.toContain('href="&lt;source&gt;"');
     expect(output).toContain('not a complete journal or global-balance assertion');
-    expect(output).toContain('10 / 0 / 10');
+    expect(output).toContain('Rs 0.10 / Rs 0.00 / Rs 0.10');
   });
 
   it('renders the canonical IDs used by the lookup rather than padded query values', async () => {

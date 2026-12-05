@@ -99,5 +99,5 @@ export async function readLicenceRenewalReminders(
       validTo: licence.expiresAt,
     });
   }
-  return licenceRenewalReminders(subjects, at);
+  return licenceRenewalReminders(subjects, at, input.timeZone);
 }

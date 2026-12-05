@@ -377,7 +377,7 @@ describe('supplier-credit Reports preparation', () => {
     expect(
       screen.getAllByText('Incomplete coverage: more source records are available.')
     ).toHaveLength(2);
-    expect(screen.getAllByText(/Observed: 2026-09-12T07:00:00.000Z/)).toHaveLength(2);
+    expect(screen.getAllByText(/Observed: 12 Sept 2026, 07:00\./)).toHaveLength(2);
     const next = new URL(
       screen.getByRole('link', { name: 'Next returns page' }).getAttribute('href')!,
       'https://example.test'

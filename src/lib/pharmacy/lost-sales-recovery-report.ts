@@ -15,6 +15,51 @@ import { pharmacyBranchWindowWhere } from './business-day-sql';
 /** Upper bound on demand events read for one report; a larger scope is reported as truncated. */
 export const LOST_SALES_RECOVERY_EVENT_LIMIT = 20_000;
 
+/** Attribute linked lines before applying the report dates so adjacent reports agree. */
+async function readRecoveryValues(
+  db: ScopedDb,
+  organizationId: string,
+  branchIds: string[],
+  lineIds: string[],
+  visibleIds: Set<string>
+) {
+  const values = new Map<string, number>();
+  if (!lineIds.length) return values;
+
+  const oldest = await db.unfulfilledDemandEvent.findMany({
+    where: { organizationId, branchId: { in: branchIds }, recoveredSaleLineId: { in: lineIds } },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    distinct: ['branchId', 'recoveredSaleLineId'],
+    select: { id: true, branchId: true, recoveredSaleLineId: true, createdAt: true },
+  });
+  const claims = oldest.filter((event) => visibleIds.has(event.id) && event.recoveredSaleLineId);
+  for (const branchId of new Set(claims.map((event) => event.branchId))) {
+    const branchClaims = claims.filter((event) => event.branchId === branchId);
+    // Bound the number of per-line timestamp predicates sent in one query.
+    for (let offset = 0; offset < branchClaims.length; offset += 256) {
+      const batch = branchClaims.slice(offset, offset + 256);
+      const owners = new Map(batch.map((event) => [event.recoveredSaleLineId!, event]));
+      const lines = await db.pharmacySaleLine.findMany({
+        where: {
+          organizationId,
+          branchId,
+          sale: { status: 'COMPLETED' },
+          OR: Array.from(owners, ([id, event]) => ({
+            id,
+            sale: { completedAt: { gt: event.createdAt } },
+          })),
+        },
+        select: { id: true, grossMinor: true, discountMinor: true },
+      });
+      for (const line of lines) {
+        const owner = owners.get(line.id);
+        if (owner) values.set(owner.id, line.grossMinor - line.discountMinor);
+      }
+    }
+  }
+  return values;
+}
+
 /**
  * The picked dates are the organisation's days (inclusive): demand is read from the start of
  * `from` to the start of the day after `to`, both on the organisation's clock. For a UTC
@@ -75,13 +120,14 @@ export async function readLostSalesRecovery(
       scoped.flatMap((event) => (event.requestedMedicineId ? [event.requestedMedicineId] : []))
     ),
   ];
-  const [lines, receipts] = await Promise.all([
-    lineIds.length
-      ? db.pharmacySaleLine.findMany({
-          where: { organizationId, id: { in: lineIds }, sale: { status: 'COMPLETED' } },
-          select: { id: true, grossMinor: true, discountMinor: true },
-        })
-      : [],
+  const [recoveryValues, receipts] = await Promise.all([
+    readRecoveryValues(
+      db,
+      organizationId,
+      filters.branchIds,
+      lineIds,
+      new Set(scoped.map((event) => event.id))
+    ),
     medicineIds.length
       ? db.pharmacyGoodsReceiptLine.findMany({
           where: {
@@ -98,7 +144,6 @@ export async function readLostSalesRecovery(
         })
       : [],
   ]);
-  const lineValue = new Map(lines.map((line) => [line.id, line.grossMinor - line.discountMinor]));
   const distributor = new Map<string, { at: number; name: string }>();
   for (const receipt of receipts) {
     const key = `${receipt.branchId}:${receipt.medicineId}`;
@@ -120,7 +165,7 @@ export async function readLostSalesRecovery(
       ? (distributor.get(`${event.branchId}:${event.requestedMedicineId}`)?.name ?? null)
       : null,
     estimatedLostMinor: event.estimatedValueMinor,
-    recoveredMinor: event.recoveredSaleLineId ? (lineValue.get(event.recoveredSaleLineId) ?? 0) : 0,
+    recoveredMinor: recoveryValues.get(event.id) ?? 0,
   }));
   const policy = readBackInStockPolicy();
   return {

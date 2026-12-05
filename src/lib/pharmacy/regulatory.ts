@@ -2,7 +2,11 @@ import type { PrismaClient } from '@/generated/prisma/client';
 import { recordAudit } from '@/server/audit';
 import { platformApprovalInEffect, platformApprovalWaivesBranchGate } from './platform-approval';
 import { normalizeRegulatoryProvince } from './regulatory-profile-form';
-import { regulatoryProfileInForceWhere, regulatoryStartInstant } from './regulatory-start';
+import {
+  regulatoryCalendarDate,
+  regulatoryProfileInForceWhere,
+  regulatoryStartInstant,
+} from './regulatory-start';
 
 export type BranchOperationDenialReason =
   | 'ORGANIZATION_NOT_ACTIVE'
@@ -238,6 +242,7 @@ export function assertBranchMayOperate(
   action: BranchOperationAction
 ): void {
   const at = action.at ?? new Date();
+  const today = regulatoryCalendarDate(at, action.timeZone);
   const startedAt = regulatoryStartInstant(at, action.timeZone);
   const deny = (reason: BranchOperationDenialReason): never => {
     branch.auditDenied(reason, action);
@@ -258,7 +263,7 @@ export function assertBranchMayOperate(
     !branch.licenceEvidenceFileRef.trim() ||
     !permits(stringValues(branch.ruleSet.licenceCategories), branch.licenceCategory) ||
     startedAt < branch.licenceValidFrom ||
-    at >= branch.licenceValidTo
+    branch.licenceValidTo < today
   ) {
     deny('LICENCE_INVALID');
   }
@@ -268,7 +273,7 @@ export function assertBranchMayOperate(
     (!branch.qualifiedPersonRegistration.trim() ||
       !branch.qualifiedPersonCoverageRosterRef.trim() ||
       startedAt < branch.qualifiedPersonValidFrom ||
-      at >= branch.qualifiedPersonValidTo)
+      branch.qualifiedPersonValidTo < today)
   ) {
     deny('QUALIFIED_PERSON_COVERAGE_MISSING');
   }
@@ -319,11 +324,12 @@ export function evaluateBranchRegulatoryStatus(
     }
   }
 
+  const today = regulatoryCalendarDate(at, timeZone);
   return {
     effective,
     inForce,
-    licenceExpired: effective && at >= branch.licenceValidTo,
-    qualifiedPersonCoverageExpired: effective && at >= branch.qualifiedPersonValidTo,
+    licenceExpired: effective && branch.licenceValidTo < today,
+    qualifiedPersonCoverageExpired: effective && branch.qualifiedPersonValidTo < today,
   };
 }
 

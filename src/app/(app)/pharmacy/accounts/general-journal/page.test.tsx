@@ -143,7 +143,9 @@ describe('GeneralJournalPage', () => {
       vouchers: [],
       retrievedAt: new Date(),
     });
-    expect(await html({ branch: 'branch_1' })).toContain('No journal vouchers exist');
+    expect(await html({ branch: 'branch_1' })).toContain(
+      'No manual vouchers yet. Sales, supplier bills and payments are recorded separately in the ledger.'
+    );
   });
 
   it('shows the denial state without data when there is no tenant actor', async () => {

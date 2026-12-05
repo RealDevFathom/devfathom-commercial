@@ -95,7 +95,8 @@ export function counterDeviceCookieOptions(request: Request, maxAge: number) {
 export function counterDeviceCookieSecure(request: Request): boolean {
   if (process.env.NODE_ENV === 'production') return true;
   try {
-    return trustedRequestOrigin(request).startsWith('https:');
+    const { protocol, hostname } = new URL(trustedRequestOrigin(request));
+    return protocol !== 'http:' || (hostname !== 'localhost' && hostname !== '127.0.0.1');
   } catch {
     return true;
   }

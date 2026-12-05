@@ -101,8 +101,15 @@ const abs = (value: number) => Math.abs(value);
 const rateBps = (part: number, total: number) =>
   total <= 0 ? 0 : Math.round((abs(part) * 10_000) / abs(total));
 const pct = (bps: number) => `${(bps / 100).toFixed(2)}%`;
-export const formatCloseMoney = (minor: number, currency = 'PKR') =>
-  `${minor < 0 ? '-' : ''}${currency} ${(abs(minor) / 100).toFixed(2)}`;
+export function formatCloseMoney(minor: number, currency = 'PKR') {
+  if (!Number.isSafeInteger(minor)) {
+    throw new RangeError('Shift handover amounts must be safe integers in minor units.');
+  }
+  const magnitude = BigInt(abs(minor));
+  const whole = magnitude / BigInt(100);
+  const fraction = (magnitude % BigInt(100)).toString().padStart(2, '0');
+  return `${minor < 0 ? '-' : ''}${currency} ${whole}.${fraction}`;
+}
 /** Binds the money formatters to one organization currency. */
 function moneyIn(currency: string) {
   const money = (minor: number) => formatCloseMoney(minor, currency);

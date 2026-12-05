@@ -48,10 +48,10 @@ This screen is for pharmacists and pharmacy administrators who have been given a
 1. Go to **Refill support**. Choose the branch that handed out the medicine under **Dispensing branch**.
 2. Find the right patient and medicine. Check the date, quantity handed out, and directions. **Needs capture** is where you start, but first confirm that you are on the right branch.
 3. Choose **Reminder channel**. The choices are **WhatsApp**, **SMS**, **Phone**, and **Email**. Use only a choice the patient has agreed to for refill reminders.
-4. Enter the wording checked by the pharmacist under **Urdu directions**. Click **Capture reminder**. The card shows English and Urdu directions, the quantity handed out, and the refill date. **Captured · not sent** means no one was contacted.
+4. Enter the wording checked by the pharmacist under **Urdu directions**. Click **Capture reminder**. Look for **Refill reminder captured. Nothing has been sent.** directly above the new medication card. The card shows English and Urdu directions, the quantity handed out, and the refill date. **Captured · not sent** means no one was contacted.
 5. Check the card before using it. Click **Print card** to open the print dialog or **Download card** to save a copy.
 
-![A saved English and Urdu medication card marked Captured, not sent, with Print card and Download card buttons](img/prescriptions-refill-card.png)
+![The refill confirmation above a saved English and Urdu medication card with Print card and Download card buttons](img/prescriptions-refill-card.png)
 
 ## What the messages mean
 
@@ -102,4 +102,3 @@ This screen is for pharmacists and pharmacy administrators who have been given a
 ## Problems found
 
 - **The wrong branch can show a reminder as needing capture.** As a pharmacist who works at two branches, save a reminder at the branch that handed out the medicine. Switch **Dispensing branch** to the other branch. The same handout shows **Needs capture**, even though the card already exists. Fill the form and click **Capture reminder**. The screen refuses it because another branch handed out the medicine. Switch back to see the card.
-- **The saved message appears by the prescription form.** Save a refill reminder in **Refill support**. The new card appears there, but **Refill reminder captured. Nothing has been sent.** appears higher up, under **Capture prescription**. Look for **Captured · not sent** on the card instead.

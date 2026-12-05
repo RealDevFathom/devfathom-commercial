@@ -23,7 +23,10 @@ import {
   type ReadinessChecklistRow,
 } from '@/components/onboarding/readiness-checklist';
 import { Button, buttonVariants } from '@/components/ui/button';
-import { PHARMACY_AWAITING_APPROVAL_MESSAGE } from '@/lib/pharmacy/approval-status';
+import {
+  PHARMACY_AWAITING_APPROVAL_MESSAGE,
+  pharmacyApprovalStatus,
+} from '@/lib/pharmacy/approval-status';
 import type { PharmacyOnboardingGate } from '@/lib/pharmacy/onboarding';
 import { Input } from '@/components/ui/input';
 import { SectionCard } from '@/components/ui/section-card';
@@ -34,10 +37,49 @@ import type { AppRouter } from '@/server/routers/_app';
 
 type Overview = inferRouterOutputs<AppRouter>['pharmacyOnboarding']['overview'];
 
+function activationStatus(overview: Overview) {
+  const approval = pharmacyApprovalStatus({
+    status: overview.organization.status,
+    readiness: { ready: overview.ready, openSteps: overview.blocking.map((item) => item.label) },
+  });
+
+  switch (approval.state) {
+    case 'APPROVED':
+      return {
+        state: approval.state,
+        label: 'Ready to sell',
+        tone: 'success',
+        reason: null,
+      } as const;
+    case 'AWAITING_APPROVAL':
+      return {
+        state: approval.state,
+        label: 'Pending approval',
+        tone: 'warning',
+        reason: PHARMACY_AWAITING_APPROVAL_MESSAGE,
+      } as const;
+    case 'ONBOARDING_OPEN':
+      return {
+        state: approval.state,
+        label: 'Blocked',
+        tone: 'warning',
+        reason: overview.activationSummary,
+      } as const;
+    case 'NOT_ACTIVE':
+      return {
+        state: approval.state,
+        label: 'Not active',
+        tone: 'warning',
+        reason: `This pharmacy cannot sell because its status is ${overview.organization.status.toLowerCase()}.`,
+      } as const;
+  }
+}
+
 const labelClass = 'block font-mono text-xs font-semibold uppercase tracking-wide text-text-muted';
 
 export function PharmacyOnboardingConsole({ initial }: { initial: Overview }) {
   const [overview, setOverview] = useState<Overview>(initial);
+  const activation = activationStatus(overview);
   const [openGate, setOpenGate] = useState<string | null>(null);
   const [evidenceRef, setEvidenceRef] = useState('');
   const [savingGate, setSavingGate] = useState<string | null>(null);
@@ -181,22 +223,10 @@ export function PharmacyOnboardingConsole({ initial }: { initial: Overview }) {
         eyebrow="Activation"
         title="Activation status"
         titleLevel={2}
-        actions={
-          <StatusPill
-            status={overview.ready ? 'Ready' : 'Blocked'}
-            tone={overview.ready ? 'success' : 'warning'}
-          />
-        }
+        actions={<StatusPill status={activation.label} tone={activation.tone} />}
       >
-        <p className="text-sm text-text-body">{overview.activationSummary}</p>
-        <p className="mt-2 text-sm text-text-muted">
-          {overview.organization.status === 'ACTIVE'
-            ? `DevFathom has approved ${overview.organization.displayName}. It can sell now. These steps stay visible so you can see what your approval rests on.`
-            : overview.organization.status === 'ONBOARDING' && overview.ready
-              ? PHARMACY_AWAITING_APPROVAL_MESSAGE
-              : `${overview.organization.displayName} is not approved yet. DevFathom approves a pharmacy by hand once every step below is done — nobody can wave it through.`}
-        </p>
-        {overview.blocking.length > 0 ? (
+        {activation.reason && <p className="text-sm text-text-body">{activation.reason}</p>}
+        {activation.state === 'ONBOARDING_OPEN' && overview.blocking.length > 0 ? (
           <ul className="mt-4 space-y-2">
             {overview.blocking.map((item) => (
               <li className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm" key={item.key}>

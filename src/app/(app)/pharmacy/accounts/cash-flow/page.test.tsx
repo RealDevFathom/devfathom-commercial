@@ -91,20 +91,20 @@ describe('cash-flow page', () => {
     expect(mocks.projection).toHaveBeenCalledExactlyOnceWith(
       tx,
       scope,
-      { from: new Date('2026-10-01T00:00:00Z'), to: new Date('2026-10-31T00:00:00Z') },
+      { from: new Date('2026-10-01T00:00:00Z'), to: new Date('2026-11-01T00:00:00Z') },
       accounts
     );
     expect(screen.getByText(/No cash movements were found/)).toBeVisible();
   });
 
-  it('defaults the exclusive upper bound to tomorrow so today is included', async () => {
+  it('defaults the last included date to today', async () => {
     vi.useFakeTimers({ now: new Date('2026-10-31T15:00:00Z'), toFake: ['Date'] });
     try {
       await show({ branch: scope.branchId } as typeof filters);
     } finally {
       vi.useRealTimers();
     }
-    expect(screen.getByLabelText('To, exclusive (UTC)')).toHaveValue('2026-11-01');
+    expect(screen.getByLabelText('To (included)')).toHaveValue('2026-10-31');
     expect(mocks.projection.mock.calls[0][2]).toEqual({
       from: new Date('2026-10-01T00:00:00Z'),
       to: new Date('2026-11-01T00:00:00Z'),
@@ -232,10 +232,10 @@ describe('cash-flow page', () => {
     // 1 Oct 00:00 PKT is 30 Sep 19:00 UTC.
     expect(mocks.projection.mock.calls[0][2]).toEqual({
       from: new Date('2026-09-30T19:00:00Z'),
-      to: new Date('2026-10-30T19:00:00Z'),
+      to: new Date('2026-10-31T19:00:00Z'),
     });
     expect(screen.getByText('Scope and period (PKT)')).toBeVisible();
     expect(screen.getByLabelText('From (PKT)')).toBeVisible();
-    expect(screen.getByLabelText('To, exclusive (PKT)')).toBeVisible();
+    expect(screen.getByLabelText('To (included)')).toBeVisible();
   });
 });

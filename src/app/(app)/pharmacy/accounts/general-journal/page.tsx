@@ -171,8 +171,8 @@ function Register({
       </p>
       {state.vouchers.length === 0 ? (
         <p className="mt-4 text-sm">
-          No journal vouchers exist for this branch yet. Drafts saved through the voucher commands
-          appear here.
+          No manual vouchers yet. Sales, supplier bills and payments are recorded separately in the
+          ledger.
         </p>
       ) : (
         <div className="overflow-x-auto">

@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { packConversions, type PackLevelNode } from './pack-conversion';
 
 export type PriceScope = { organizationId: string; actorId: string };
 const invalid = (message: string): never => {
@@ -43,6 +44,53 @@ export function priceVariance(selling: number | null, mrp: number | null, units:
     sellingUnitMinor: selling === null ? null : selling / units,
     mrpUnitMinor: mrp === null ? null : mrp / units,
   };
+}
+
+function pricedPackConversion(
+  levels: readonly PackLevelNode[],
+  id: string,
+  dosageForm: string | null,
+  at: Date
+) {
+  const conversion = packConversions(levels, at).find((pack) => pack.packLevelId === id);
+  if (!conversion) return;
+  const { chain } = conversion;
+  const last = chain.at(-1)!;
+  // The receiving helper picks a path even at a branch point. Don't use a guessed
+  // path for a price preview, or treat a stopped cycle as a complete chain.
+  if (
+    chain.some(
+      (level, index) =>
+        levels.filter((node) => node.parentPackLevelId === level.packLevelId).length !==
+        (index === chain.length - 1 ? 0 : 1)
+    )
+  )
+    return;
+
+  // Older catalogues end in an explicit UNIT node and store the multiplier on
+  // the child. Keep the same denominator for prices already using that format.
+  const explicitUnit = last.level === 'UNIT';
+  const units = explicitUnit ? packUnits(levels, id) : conversion.canonicalUnitsPerPack;
+  if (!Number.isSafeInteger(units) || units < 1 || (!explicitUnit && units === 1)) return;
+  const form = dosageForm
+    ?.trim()
+    .toLowerCase()
+    .match(/\b(tablet|capsule|sachet|vial|ampoule)s?\b/);
+  const item = form?.[1] ?? 'item';
+  const count = (quantity: number, name: string) =>
+    `${quantity} ${name}${quantity === 1 ? '' : name === 'box' ? 'es' : 's'}`;
+  if (conversion.level === 'UNIT') return { units, item, label: count(units, item) };
+
+  let quantity = 1;
+  const steps = [count(1, conversion.level.toLowerCase())];
+  for (let index = 1; index < chain.length; index++) {
+    const step = chain[index]!;
+    if (step.level === 'UNIT') break;
+    quantity *= chain[explicitUnit ? index : index - 1]!.unitsPerParent;
+    steps.push(count(quantity, step.level.toLowerCase()));
+  }
+  steps.push(count(units, item));
+  return { units, item, label: steps.join(' = ') };
 }
 
 export async function currentPackPrice(
@@ -304,18 +352,27 @@ export async function priceIntelligence(db: ScopedDb, scope: PriceScope) {
   for (const policy of policies) {
     if (!currentPolicies.has(policy.packLevelId)) currentPolicies.set(policy.packLevelId, policy);
   }
+  const levelsByPresentation = new Map<string, PackLevelNode[]>();
+  for (const pack of packs) {
+    const levels = levelsByPresentation.get(pack.presentationId) ?? [];
+    levels.push(pack);
+    levelsByPresentation.set(pack.presentationId, levels);
+  }
   const packRows = packs.flatMap((pack) => {
     const policy = currentPolicies.get(pack.id);
     if (!policy) return [];
-    let units: number | null = null;
+    let conversion: ReturnType<typeof pricedPackConversion>;
     try {
-      units = packUnits(
-        packs.filter((p) => p.presentationId === pack.presentationId),
-        pack.id
+      conversion = pricedPackConversion(
+        levelsByPresentation.get(pack.presentationId) ?? [],
+        pack.id,
+        pack.presentation.dosageForm,
+        now
       );
     } catch {
       // Keep same-pack variance available; ambiguous conversions have no unit preview.
     }
+    const units = conversion?.units ?? null;
     const variance = priceVariance(policy.sellingPriceMinor, policy.mrpMinor, units ?? 1);
     return [
       {
@@ -326,6 +383,7 @@ export async function priceIntelligence(db: ScopedDb, scope: PriceScope) {
         presentation: pack.presentation.presentation,
         packLevel: pack.level,
         units,
+        ...(conversion && { packConversion: { label: conversion.label, item: conversion.item } }),
         effectiveDate: policy.effectiveFrom,
         source: policy.source,
         confirmedMrpMinor: policy.mrpMinor,

@@ -72,7 +72,10 @@ type RawField = { value?: unknown; confidence?: unknown } | null | undefined;
 type RawLine = { drugName?: RawField; strength?: RawField; dose?: RawField } | null | undefined;
 
 function field(raw: RawField): RxOcrField {
-  const value = sanitizeExtractedText(raw?.value, MAX_TEXT);
+  // Let the shared sanitizer clean the text without truncating UTF-16 code units.
+  const sanitized = sanitizeExtractedText(raw?.value, Infinity);
+  const value =
+    sanitized === null ? null : Array.from(sanitized).slice(0, MAX_TEXT).join('').trimEnd();
   // A field the page does not state carries no confidence, whatever was claimed.
   return { value, confidence: value === null ? 0 : clampConfidence(raw?.confidence) };
 }

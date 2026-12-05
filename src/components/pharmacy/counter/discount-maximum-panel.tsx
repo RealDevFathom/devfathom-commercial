@@ -72,10 +72,20 @@ export function DiscountMaximumPanel({ branchId }: { branchId: string }) {
         Once you set a maximum, no discount on a line can be more than this share of its price,
         whoever gives or approves it. A discount also never takes a line below its cost or the
         branch&apos;s minimum margin, and prescription, restricted and controlled medicines are
-        never discounted. By default a manager approves each discount with their {method}. To let a
-        role give discounts up to your maximum without one, give that role the permission &ldquo;
-        {DISCOUNT_RIGHT_LABEL}&rdquo; (pharmacy:discount) in a custom role.
+        never discounted.
       </p>
+      {query.data && !unset && !query.isLoading && !query.isError ? (
+        <p className="mb-4 text-sm text-text-muted">
+          No one can give more than {loaded}%. If your discount needs approval, ask a manager for
+          their {method}.
+        </p>
+      ) : null}
+      {canChange ? (
+        <p className="mb-4 text-sm text-text-muted">
+          To let a role give discounts without a manager&apos;s {method}, enable &ldquo;
+          {DISCOUNT_RIGHT_LABEL}&rdquo; in its custom role settings.
+        </p>
+      ) : null}
       {query.isLoading ? <p role="status">Loading maximum discount…</p> : null}
       {query.isError ? (
         <div role="alert" className="space-y-2">
