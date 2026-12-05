@@ -195,6 +195,7 @@ async function respond(req: Request) {
 
   const hint = recentUserText(messages);
   const assembled = buildAssistantTools(ctx, {
+    req,
     ...(isApprovalContinuation ? {} : { hint }),
     ledger,
   });
