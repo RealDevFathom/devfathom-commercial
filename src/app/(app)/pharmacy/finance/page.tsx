@@ -849,20 +849,27 @@ export default async function PharmacyFinancePage({
                             <input type="hidden" name="action" value="postSupplierDraft" />
                             <input type="hidden" name="branchId" value={branch.id} />
                             <input type="hidden" name="draftId" value={item.id} />
-                            <label className="text-sm">
-                              Approving administrator’s email (when required)
-                              <Input name="approverEmail" type="email" autoComplete="off" />
-                            </label>
-                            <label className="text-sm">
-                              Administrator approval PIN or code (when required)
-                              <Input
-                                name="pin"
-                                type="password"
-                                autoComplete="off"
-                                inputMode="numeric"
-                                maxLength={8}
-                              />
-                            </label>
+                            {!(
+                              item.kind === 'SUPPLIER_PAYMENT' &&
+                              workspace.maySelfApproveSupplierPayment
+                            ) && (
+                              <>
+                                <label className="text-sm">
+                                  Approving administrator’s email (when required)
+                                  <Input name="approverEmail" type="email" autoComplete="off" />
+                                </label>
+                                <label className="text-sm">
+                                  Administrator approval PIN or code (when required)
+                                  <Input
+                                    name="pin"
+                                    type="password"
+                                    autoComplete="off"
+                                    inputMode="numeric"
+                                    maxLength={8}
+                                  />
+                                </label>
+                              </>
+                            )}
                             <Button type="submit" disabled={!workspace.mayManageAccounts}>
                               Post payment
                             </Button>

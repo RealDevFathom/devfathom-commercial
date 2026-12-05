@@ -2,7 +2,10 @@ import {
   identifyOutflowSupplier,
   type OutflowPosting,
 } from '@/lib/pharmacy/accounts/outflow-policy';
-import { authorizeSupplierPayment } from '@/lib/pharmacy/accounts/supplier-payment-approval';
+import {
+  authorizeSupplierPayment,
+  canSelfApproveSupplierPayment,
+} from '@/lib/pharmacy/accounts/supplier-payment-approval';
 import { lockPharmacyLedgerScope } from '@/lib/pharmacy/ledger-lock';
 import {
   pharmacyFinanceMemberProcedure,
@@ -279,9 +282,13 @@ export const pharmacyApInvoicesRouter = router({
   aging: pharmacyFinanceMemberProcedure.input(apAgingSchema).query(async ({ ctx, input }) => {
     const scope = await authorizeGeneralJournal(ctx, input.branchId);
     try {
+      const mayManageAccounts = await canManagePharmacyAccounts(ctx);
       return {
         scope: { organizationId: scope.organizationId, branchId: scope.branchId },
-        mayManageAccounts: await canManagePharmacyAccounts(ctx),
+        mayManageAccounts,
+        maySelfApproveSupplierPayment:
+          mayManageAccounts &&
+          (await canSelfApproveSupplierPayment(ctx.db, scope.organizationId, scope.actorId)),
         view: await readApAging(
           ctx.db,
           scope,

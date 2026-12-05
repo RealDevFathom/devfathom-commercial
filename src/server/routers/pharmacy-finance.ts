@@ -1,6 +1,7 @@
 import { paymentPayeeName } from '@/lib/pharmacy/accounts/payment-payee';
 import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { isPaymentOutflow, outflowKinds } from '@/lib/pharmacy/accounts/outflow-policy';
+import { canSelfApproveSupplierPayment } from '@/lib/pharmacy/accounts/supplier-payment-approval';
 import { workspaceTimezone } from '@/lib/timezone';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -510,11 +511,15 @@ export const pharmacyFinanceRouter = router({
               select: { supplierPaymentApprovalLimitMinor: true, pettyCashAllowanceMinor: true },
             })
           : null;
+      const mayManageAccounts = await canManagePharmacyAccounts(ctx);
       return {
         supplierPaymentApprovalLimitMinor:
           paymentSettings?.supplierPaymentApprovalLimitMinor ?? null,
         pettyCashAllowanceMinor: paymentSettings?.pettyCashAllowanceMinor ?? null,
-        mayManageAccounts: await canManagePharmacyAccounts(ctx),
+        mayManageAccounts,
+        maySelfApproveSupplierPayment:
+          mayManageAccounts &&
+          (await canSelfApproveSupplierPayment(ctx.db, organizationId, ctx.session.user.id)),
         branch,
         transactions,
         periods,

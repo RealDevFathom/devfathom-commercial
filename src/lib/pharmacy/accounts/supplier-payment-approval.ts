@@ -6,6 +6,45 @@ import type { BookkeepingScope } from '../bookkeeping';
 import { SupplierPaymentRefusal } from '../action-error-message';
 import { authenticateRefundPin } from '../refund-authorization';
 
+async function activePaymentActor(db: ScopedDb, organizationId: string, actorId: string) {
+  return db.user.findFirst({
+    where: { id: actorId, organizationId, status: 'ACTIVE' },
+    select: {
+      id: true,
+      role: true,
+      status: true,
+      department: true,
+      organizationRole: { select: { key: true, isSystem: true, organizationId: true } },
+    },
+  });
+}
+
+async function mayApproveOwnSupplierPayment(
+  db: ScopedDb,
+  organizationId: string,
+  actor: Awaited<ReturnType<typeof activePaymentActor>>
+) {
+  if (!actor) return false;
+  const role = actor.organizationRole;
+  const owner = role?.isSystem && role.key === 'owner' && role.organizationId === organizationId;
+  return (
+    (actor.role === 'ADMIN' || owner === true) &&
+    (await can(subjectFromSession(actor), 'admin:access', undefined, { db }))
+  );
+}
+
+export async function canSelfApproveSupplierPayment(
+  db: ScopedDb,
+  organizationId: string,
+  actorId: string
+) {
+  return mayApproveOwnSupplierPayment(
+    db,
+    organizationId,
+    await activePaymentActor(db, organizationId, actorId)
+  );
+}
+
 export async function authorizeSupplierPayment(
   db: ScopedDb,
   scope: BookkeepingScope,
@@ -23,12 +62,48 @@ export async function authorizeSupplierPayment(
   const aboveLimit = business.aboveLimit;
   const foreignCurrency = payment.currency !== business.currency.trim().toUpperCase();
   const allowance = business.withinAllowance;
+  const supplierPayment = payment.kind === 'SUPPLIER_PAYMENT';
+  const actor =
+    supplierPayment || (payingOwn && !allowance) || aboveLimit || foreignCurrency
+      ? await activePaymentActor(db, scope.organizationId, scope.actorId)
+      : null;
+
+  async function recordPaymentApproval(approverId: string, selfApproved: boolean) {
+    await db.auditLog.create({
+      data: {
+        organizationId: scope.organizationId,
+        actorId: scope.actorId,
+        source: 'TRPC',
+        category: 'PHARMACY',
+        operation: 'EXECUTE',
+        action: payment.action + '.approved',
+        outcome: 'SUCCESS',
+        metadata: {
+          branchId: scope.branchId,
+          approverId,
+          selfApproval: supplierPayment ? selfApproved : payment.recordedBy === approverId,
+          selfApproved,
+          currency: payment.currency,
+          foreignCurrency,
+          aboveLimit,
+          limitMinor: business.limitMinor,
+          recordedBy: payment.recordedBy,
+          amountMinor: payment.amountMinor,
+          reference: payment.reference,
+        },
+      },
+    });
+  }
+
+  // An admitted owner or administrator may post a supplier payment without a
+  // second credential. This audit is in the same transaction as the posting.
+  if (supplierPayment && (await mayApproveOwnSupplierPayment(db, scope.organizationId, actor))) {
+    await recordPaymentApproval(scope.actorId, true);
+    return posting;
+  }
   if ((!payingOwn || allowance) && !aboveLimit && !foreignCurrency) return posting;
-  const actor = await db.user.findFirst({
-    where: { id: scope.actorId, organizationId: scope.organizationId, status: 'ACTIVE' },
-    select: { id: true, role: true, status: true, department: true },
-  });
   const isAdministrator =
+    !supplierPayment &&
     actor?.role === 'ADMIN' &&
     (await can(subjectFromSession(actor), 'admin:access', undefined, { db }));
   if (payingOwn && !allowance && !isAdministrator)
@@ -40,9 +115,25 @@ export async function authorizeSupplierPayment(
       (await db.user.findFirst({
         where: {
           organizationId: scope.organizationId,
+          id: { not: scope.actorId },
           email: { equals: approval.approverEmail, mode: 'insensitive' },
           role: 'ADMIN',
           status: 'ACTIVE',
+          // Administrators without branch assignments are tenant-wide. A
+          // branch-assigned administrator must be active at the paying branch.
+          OR: [
+            { pharmacyBranchAssignments: { none: { organizationId: scope.organizationId } } },
+            {
+              pharmacyBranchAssignments: {
+                some: {
+                  organizationId: scope.organizationId,
+                  branchId: scope.branchId,
+                  active: true,
+                  branch: { organizationId: scope.organizationId, active: true },
+                },
+              },
+            },
+          ],
         },
         select: { id: true, role: true, status: true, department: true },
       }));
@@ -67,28 +158,6 @@ export async function authorizeSupplierPayment(
     administratorApproval: true,
   });
   if ('blocked' in verified) throw new SupplierPaymentRefusal('APPROVAL_REQUIRED');
-  await db.auditLog.create({
-    data: {
-      organizationId: scope.organizationId,
-      actorId: scope.actorId,
-      source: 'TRPC',
-      category: 'PHARMACY',
-      operation: 'EXECUTE',
-      action: payment.action + '.approved',
-      outcome: 'SUCCESS',
-      metadata: {
-        branchId: scope.branchId,
-        approverId: administrator.id,
-        selfApproval,
-        currency: payment.currency,
-        foreignCurrency,
-        aboveLimit,
-        limitMinor: business.limitMinor,
-        recordedBy: payment.recordedBy,
-        amountMinor: payment.amountMinor,
-        reference: payment.reference,
-      },
-    },
-  });
+  await recordPaymentApproval(administrator.id, administrator.id === scope.actorId);
   return posting;
 }

@@ -50,6 +50,7 @@ vi.mock('@/server/trpc', async () => ({
   ...(await vi.importActual<typeof import('@/server/trpc')>('@/server/trpc')),
   createTRPCContext: vi.fn(async ({ session, organization }) => ({
     db: {
+      user: { findFirst: async () => session.user },
       pharmacyBranch: { findMany: mocks.branchFindMany, findFirst: mocks.branchFindFirst },
     },
     entitlements: { organizationId: 'org_1', enabledModules: ['pharmacy-finance'], modules: [] },

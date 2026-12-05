@@ -227,6 +227,11 @@ const comparisonWithoutMoney: Candidate = {
 };
 const employeeJobBranch = id('employee_jobs_branch');
 const financePayer: Candidate = { ...financeEmployee, key: 'finance_payer' };
+const financePayerWithPin: Candidate = {
+  ...financePayer,
+  key: 'finance_payer_with_pin',
+  pin: true,
+};
 const employeeJobPayer = {
   ...financePayer,
   key: 'employee_job_payer',
@@ -433,6 +438,7 @@ beforeAll(async () => {
       comparisonEmployee,
       comparisonWithoutMoney,
       financePayer,
+      financePayerWithPin,
       employeeJobPayer,
       ...excludedEmployees,
       rolelessAdministrator,
@@ -1246,6 +1252,36 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
       fundingAccount: 'BANK' as const,
       paidAt: new Date().toISOString(),
     });
+    const apPaymentRows = (command: ReturnType<typeof billPayment>) =>
+      inTenant(async (db) => ({
+        settlements: await db.pharmacyApInvoiceSettlement.findMany({
+          where: { organizationId, branchId, invoiceId: command.invoiceId },
+          select: { id: true, amountMinor: true, transactionId: true },
+        }),
+        transactions: await db.pharmacyBookkeepingTransaction.findMany({
+          where: { organizationId, branchId, reference: command.reference },
+          select: { id: true, status: true, journalEntryId: true },
+        }),
+        journals: await db.financeJournalEntry.findMany({
+          where: {
+            organizationId,
+            branchId,
+            sourceKind: 'PHARMACY_BOOKKEEPING_TRANSACTION',
+            idempotencyKey: `bookkeeping:ap-invoice-payment:${command.commandKey}`,
+          },
+          select: { id: true, actorId: true },
+        }),
+        approvals: await db.auditLog.findMany({
+          where: {
+            organizationId,
+            action: 'pharmacyApInvoices.pay.approved',
+            outcome: 'SUCCESS',
+            metadata: { path: ['reference'], equals: command.reference },
+          },
+          select: { actorId: true, metadata: true },
+        }),
+      }));
+    const emptyApPayment = { settlements: [], transactions: [], journals: [], approvals: [] };
 
     it('restricts changes to administrators and audits the previous and new amount', async () => {
       await expect(
@@ -1304,6 +1340,115 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
         pin: PIN,
       });
       expect((await ap.pay(above)).id).toBe(approved.id);
+    });
+
+    it('posts an above-limit owner payment without a credential and audits it as self-approved', async () => {
+      await set(100);
+      const bill = await recordBill('owner-above-limit-bill');
+      const command = billPayment(bill.id, 101, 'ap-owner-over-limit');
+      const payment = await callerFor(owner).pay(command);
+      expect((await callerFor(owner).pay(command)).id).toBe(payment.id);
+      const rows = await apPaymentRows(command);
+      expect(rows.settlements).toEqual([
+        { id: payment.id, amountMinor: 101, transactionId: payment.transactionId },
+      ]);
+      expect(rows.journals).toEqual([
+        { id: rows.transactions[0]?.journalEntryId, actorId: userId(owner) },
+      ]);
+      expect(rows.approvals).toEqual([
+        {
+          actorId: userId(owner),
+          metadata: expect.objectContaining({
+            approverId: userId(owner),
+            recordedBy: userId(financeEmployee),
+            selfApproved: true,
+            aboveLimit: true,
+          }),
+        },
+      ]);
+
+      const draft = await create(101, 'owner-above-limit-direct');
+      const direct = { branchId, draftId: draft.id };
+      expect((await api(owner).postSupplierPaymentDraft(direct)).status).toBe('POSTED');
+      expect((await api(owner).postSupplierPaymentDraft(direct)).id).toBe(draft.id);
+      const directApprovals = await inTenant((db) =>
+        db.auditLog.findMany({
+          where: {
+            organizationId,
+            action: 'pharmacyFinance.postSupplierPaymentDraft.approved',
+            outcome: 'SUCCESS',
+            metadata: { path: ['reference'], equals: draft.reference },
+          },
+          select: { actorId: true, metadata: true },
+        })
+      );
+      expect(directApprovals).toEqual([
+        {
+          actorId: userId(owner),
+          metadata: expect.objectContaining({
+            approverId: userId(owner),
+            selfApproved: true,
+            aboveLimit: true,
+          }),
+        },
+      ]);
+    });
+
+    it('refuses an above-limit non-administrator payment without approval and posts nothing', async () => {
+      await set(100);
+      const bill = await recordBill('refused-above-limit-bill');
+      const command = billPayment(bill.id, 101, 'ap-refused-above-limit');
+      await expect(callerFor(financePayer).pay(command)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Enter the approving administrator’s PIN or authenticator code.',
+      });
+      expect(await apPaymentRows(command)).toEqual(emptyApPayment);
+    });
+
+    it('posts an approved above-limit non-administrator payment once and names the approver', async () => {
+      await set(100);
+      const bill = await recordBill('approved-above-limit-bill');
+      const command = billPayment(bill.id, 101, 'ap-approved-above-limit');
+      const payer = callerFor(financePayer);
+      const payment = await payer.pay({
+        ...command,
+        approverEmail: userId(owner) + '@ap-approvers.test',
+        pin: PIN,
+      });
+      expect((await payer.pay(command)).id).toBe(payment.id);
+      const rows = await apPaymentRows(command);
+      expect(rows.settlements).toEqual([
+        { id: payment.id, amountMinor: 101, transactionId: payment.transactionId },
+      ]);
+      expect(rows.transactions).toEqual([
+        { id: payment.transactionId, status: 'POSTED', journalEntryId: expect.any(String) },
+      ]);
+      expect(rows.journals).toEqual([
+        { id: rows.transactions[0].journalEntryId, actorId: userId(financePayer) },
+      ]);
+      expect(rows.approvals).toEqual([
+        {
+          actorId: userId(financePayer),
+          metadata: expect.objectContaining({ approverId: userId(owner), selfApproved: false }),
+        },
+      ]);
+    });
+
+    it('refuses the payer’s own credential and a valid administrator credential from another branch', async () => {
+      await set(100);
+      const bill = await recordBill('branch-approval-bill');
+      const command = billPayment(bill.id, 101, 'ap-branch-approval');
+      const payer = callerFor(financePayerWithPin);
+      const otherBranchAdmin = candidates.find((person) => person.key === 'owner_other_branch')!;
+      for (const person of [financePayerWithPin, otherBranchAdmin]) {
+        await expect(
+          payer.pay({ ...command, approverEmail: userId(person) + '@ap-approvers.test', pin: PIN })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Enter the approving administrator’s PIN or authenticator code.',
+        });
+        expect(await apPaymentRows(command)).toEqual(emptyApPayment);
+      }
     });
 
     it.each([false, true])(
@@ -1615,7 +1760,7 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
         metadata: { selfApproval: true, recordedBy: userId(owner), approverId: userId(owner) },
       });
     });
-    it('requires the recording administrator’s own PIN for an AP invoice and audits self-approval once', async () => {
+    it('lets the recording administrator pay an AP invoice without a credential and audits self-approval once', async () => {
       const ap = callerFor(owner);
       const invoice = await ap.record({
         branchId,
@@ -1631,12 +1776,7 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
         evidenceReference: 'Slip',
       });
       const command = billPayment(invoice.id, 60, 'owner-ap');
-      for (const pin of [undefined, '1111'])
-        await expect(ap.pay({ ...command, pin })).rejects.toMatchObject({
-          code: 'FORBIDDEN',
-          message: 'Enter the approving administrator’s PIN or authenticator code.',
-        });
-      const paid = await ap.pay({ ...command, pin: PIN });
+      const paid = await ap.pay(command);
       expect((await ap.pay(command)).id).toBe(paid.id);
       const approvals = await inTenant((db) =>
         db.auditLog.findMany({
@@ -1651,6 +1791,7 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
       expect(approvals).toHaveLength(1);
       expect(approvals[0].metadata).toMatchObject({
         selfApproval: true,
+        selfApproved: true,
         approverId: userId(owner),
         recordedBy: userId(owner),
       });

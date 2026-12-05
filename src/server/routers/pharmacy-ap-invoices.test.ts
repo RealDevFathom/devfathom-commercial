@@ -87,6 +87,8 @@ import { pharmacyApInvoicesRouter } from './pharmacy-ap-invoices';
 
 const TX = {
   tx: true,
+  user: { findFirst: async () => ({ id: 'owner_1', role: 'ADMIN', status: 'ACTIVE' }) },
+  auditLog: { create: async () => ({}) },
   $queryRaw: async (query: TemplateStringsArray | { strings: readonly string[] }) => {
     const parts = 'strings' in query ? query.strings : query;
     if (parts.join('?').includes('FROM pharmacy_suppliers')) return [{ id: 'supplier_1' }];
@@ -109,6 +111,7 @@ function caller(context: Partial<TRPCContext> = {}) {
   return pharmacyApInvoicesRouter.createCaller({
     db: {
       $transaction: mocks.transaction,
+      user: TX.user,
       pharmacyBranchAssignment: { findMany: vi.fn().mockResolvedValue([]) },
       pharmacyBranch: { findFirst: mocks.branchFindFirst },
       pharmacySupplierCredit: { findMany: mocks.creditFindMany },
