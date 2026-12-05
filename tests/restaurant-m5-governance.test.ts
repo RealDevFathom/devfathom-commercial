@@ -360,7 +360,7 @@ const M5_ENUMS = [
   ['RestaurantBillSplitKind', ['NONE', 'BY_ITEM', 'BY_SEAT', 'FRACTIONAL']],
   ['RestaurantTenderType', ['CASH', 'CARD', 'OTHER']],
   // WHA-238 added the TERMINAL provider for card payments taken on a terminal.
-  ['RestaurantPaymentProvider', ['MOCK', 'TERMINAL', 'MANUAL']], // #1856
+  ['RestaurantPaymentProvider', ['MOCK', 'TERMINAL', 'MANUAL']], // 416c66b14
   ['RestaurantPaymentCapability', ['SALE', 'AUTH', 'CAPTURE', 'ADJUST', 'VOID', 'REFUND']],
   [
     'RestaurantPaymentStatus',

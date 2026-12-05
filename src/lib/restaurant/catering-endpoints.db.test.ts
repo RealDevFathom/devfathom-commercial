@@ -301,7 +301,9 @@ describeIfDatabase('catering authenticated endpoints', () => {
         await bindOperator(tx, established.session.id, staff, now);
         return established.token;
       });
-      expect((await POST(request())).status).toBe(403);
+      const response = await POST(request());
+      expect(response.status).toBe(403);
+      expect(response.headers.has('X-Terminal-Access')).toBe(false);
     } finally {
       await tenant((tx) =>
         tx.restaurantStaffCapabilityGrant.updateMany({
