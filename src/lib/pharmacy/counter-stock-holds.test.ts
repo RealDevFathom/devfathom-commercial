@@ -1,10 +1,12 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
   assertNotHeldForCounter,
   counterHoldsOn,
+  counterStockReservationReader,
   heldForCounterMessage,
   releaseCounterQuotasAffectedBy,
   releaseCounterQuotasForSafety,
@@ -51,6 +53,40 @@ function doubles() {
 
 beforeEach(() => {
   vi.mocked(counterSetAsidesInForce).mockReset().mockResolvedValue(true);
+});
+
+describe('branch context for counter stock reservations', () => {
+  it.each([undefined, '', '   '])('refuses missing branch %j before querying', async (branch) => {
+    const { db, query } = doubles();
+    await expect(counterStockReservationReader(db, branch as string)).rejects.toThrow(
+      'A branch ID is required to read counter stock reservations.'
+    );
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('binds the supplied branch and clears it when the settings lookup returns no row', async () => {
+    const { db, query } = doubles();
+    const stock = Prisma.sql`SELECT 5 AS "freeUnits"`;
+    query
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ freeUnits: 5 }])
+      .mockResolvedValueOnce([]);
+
+    const read = await counterStockReservationReader(db, scope.branchId);
+    await expect(read(stock)).resolves.toEqual([{ freeUnits: 5 }]);
+    expect(query).toHaveBeenCalledTimes(4);
+    expect(query.mock.calls[0]![0].sql).toContain("current_setting('app.current_branch_id'");
+    expect(query.mock.calls[1]![0]).toMatchObject({
+      sql: "SELECT set_config('app.current_branch_id', ?, true)",
+      values: [scope.branchId],
+    });
+    expect(query.mock.calls[2]![0]).toBe(stock);
+    expect(query.mock.calls[3]![0]).toMatchObject({
+      sql: "SELECT set_config('app.current_branch_id', ?, true)",
+      values: [''],
+    });
+  });
 });
 
 describe('counter hold reads and ordinary removals', () => {
