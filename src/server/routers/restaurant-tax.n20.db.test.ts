@@ -56,7 +56,7 @@ const custom = {
 type ScopedDb = import('@/lib/tenancy/scoped-db').ScopedDb;
 let withTenantDb: typeof import('@/lib/tenancy/scoped-db').withTenantDb;
 let router: typeof import('./restaurant-tax').restaurantTaxRouter;
-function caller(db: ScopedDb) {
+function caller(db: ScopedDb, actorId = userId) {
   return router.createCaller({
     db,
     entitlements: {
@@ -70,7 +70,7 @@ function caller(db: ScopedDb) {
     session: {
       expires: 'later',
       user: {
-        id: userId,
+        id: actorId,
         role: 'ADMIN',
         department: 'LEADERSHIP',
         status: 'ACTIVE',
@@ -264,6 +264,119 @@ describe.runIf(ownerUrl && runtimeUrl)('N20 restaurant tax publication', () => {
         })
       ).toBe(0);
       expect(await db.auditLog.count({ where: { targetId } })).toBe(0);
+    });
+  });
+
+  it('refuses today after branch-local midnight through both publication routes for a system owner', async () => {
+    const { can } = await import('@/lib/abac');
+    const actual = await vi.importActual<typeof import('@/lib/abac')>('@/lib/abac');
+    await vi.mocked(can).withImplementation(actual.can, async () => {
+      await withTenantDb(organizationId, async (db) => {
+        const role = await db.organizationRole.create({
+          data: {
+            name: 'Owner',
+            key: 'owner',
+            isSystem: true,
+            permissions: { create: { capability: '*', effect: 'ALLOW' } },
+          },
+        });
+        const actor = await db.user.create({
+          data: {
+            name: 'Fixture owner',
+            email: randomUUID() + '@example.invalid',
+            role: 'ADMIN',
+            organizationRoleId: role.id,
+            department: 'LEADERSHIP',
+            title: 'Owner',
+          },
+        });
+        const branch = await db.restaurantBranch.create({
+          data: { name: 'Owner branch', timezone: 'Asia/Karachi' },
+        });
+        const api = caller(db, actor.id);
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+          // 00:01 on July 2 at the branch, while the UTC date is still July 1.
+          vi.setSystemTime(new Date('2035-07-01T19:01:00Z'));
+          const command = {
+            branchId: branch.id,
+            effectiveFrom: '2035-07-02',
+            idempotencyKey: randomUUID(),
+          };
+          const refusal = {
+            code: 'BAD_REQUEST',
+            message: expect.stringMatching(/tomorrow.*branch/i),
+          };
+          await expect(api.activate({ ...preset, ...command })).rejects.toMatchObject(refusal);
+          await expect(api.publishCustom({ ...custom, ...command })).rejects.toMatchObject(refusal);
+          expect(
+            await db.restaurantTaxProfileVersion.count({ where: { branchId: branch.id } })
+          ).toBe(0);
+          await expect(
+            api.activate({ ...preset, ...command, effectiveFrom: '2035-07-03' })
+          ).resolves.toMatchObject({ effectiveFrom: new Date('2035-07-02T19:00:00Z') });
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+    });
+  });
+
+  it('initializes the first historical profile through the verified demo history seed', async () => {
+    const { seedDemoRestaurantHistory } = await import('@/lib/demo/seed-history');
+    const { buildDemoRestaurantSeed } = await import('@/lib/demo/seed-data');
+    const seed = buildDemoRestaurantSeed(new Date('2024-04-01T12:00:00Z'));
+    const demoOrg = randomUUID();
+    seed.identity = { ...seed.identity, organizationId: demoOrg };
+    const first = seed.branches[0]!;
+    await owner.query(
+      `INSERT INTO organizations (id, slug, "legalName", "displayName",status,"deploymentMode","isDemo","createdAt","updatedAt")
+      VALUES ($1,$1,$1,$1,'ACTIVE','SHARED',true,now(),now())`,
+      [demoOrg]
+    );
+    await withTenantDb(demoOrg, async (db) => {
+      const branch = await db.restaurantBranch.create({
+        data: { name: first.name, timezone: 'Asia/Karachi' },
+      });
+      const run = () =>
+        seedDemoRestaurantHistory(
+          db,
+          seed,
+          { branch: { [first.id]: branch.id } } as Parameters<typeof seedDemoRestaurantHistory>[2],
+          {
+            db,
+            organization: { id: demoOrg, isDemo: true },
+            entitlements: { limits: {} },
+          } as Parameters<typeof seedDemoRestaurantHistory>[3],
+          {
+            managerStaffProfileId: 'fixture-manager',
+            approverStaffProfileId: 'fixture-approver',
+          } as Parameters<typeof seedDemoRestaurantHistory>[4]
+        );
+      // The isolated fixture ends at the next seed stage (menu publication).
+      await expect(run()).rejects.toThrow('Missing published demo menu');
+      await expect(run()).rejects.toThrow('Missing published demo menu');
+      const profiles = await db.restaurantTaxProfileVersion.findMany({
+        where: { branchId: branch.id },
+        include: { rules: true },
+      });
+      expect(profiles).toHaveLength(1);
+      const effectiveFrom = new Date(seed.historicalBusinessDates[0] + 'T00:00:00+05:00');
+      expect(profiles[0]).toMatchObject({
+        organizationId: demoOrg,
+        versionNumber: 1,
+        effectiveFrom,
+        status: 'PUBLISHED',
+        eligibilityEvidence: { kind: 'DEMO_SYNTHETIC' },
+      });
+      expect(profiles[0]!.rules.map((rule) => rule.effectiveFrom)).toEqual(
+        Array(3).fill(effectiveFrom)
+      );
+      seed.identity = { ...seed.identity, seatNumber: seed.identity.seatNumber + 1 };
+      await expect(run()).rejects.toThrow('Synthetic demo tax profile publication is occupied');
+      expect(await db.restaurantTaxProfileVersion.count({ where: { branchId: branch.id } })).toBe(
+        1
+      );
     });
   });
 });

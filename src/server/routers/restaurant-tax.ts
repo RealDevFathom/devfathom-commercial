@@ -399,7 +399,8 @@ export const restaurantTaxRouter = router({
       if (effectiveTo <= new Date())
         throw new TRPCError({
           code: 'BAD_REQUEST',
-          message: 'A profile end cannot be retroactive.',
+          message:
+            'The selected end is already past. Choose tomorrow or a later date in the branch’s time zone.',
         });
       const profile = await tx.restaurantTaxProfileVersion.findFirst({
         where: {
