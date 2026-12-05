@@ -173,11 +173,13 @@ export function LoyaltyCardPanel({
   branchId,
   customerId,
   activeCard,
+  loyaltyActive = true,
   timeZone,
 }: {
   branchId: string;
   customerId: string;
   activeCard: { issuedAt: string } | null;
+  loyaltyActive?: boolean;
   /** Workspace IANA zone: the issue date shows on the organisation's clock (UTC when absent). */
   timeZone?: string | null;
 }) {
@@ -211,58 +213,67 @@ export function LoyaltyCardPanel({
           <StatusPill status="none" label="No card" />
         )}
       </div>
-      <form action={action} className="space-y-3" aria-describedby="loyalty-card-status">
-        <input type="hidden" name="branchId" value={branchId} />
-        <input type="hidden" name="customerId" value={customerId} />
-        <div className="flex flex-wrap items-end gap-3">
-          {activeCard ? (
-            <label className="grid w-full min-w-0 gap-2 text-sm sm:flex-1">
-              Reason for replacing or revoking the card
-              <Input
-                name="reason"
-                required
-                minLength={3}
-                maxLength={200}
-                placeholder="e.g. Card lost"
-                aria-invalid={invalid || undefined}
+      {!loyaltyActive && <p className="text-sm text-text-muted">This member is deactivated.</p>}
+      {(loyaltyActive || activeCard) && (
+        <form action={action} className="space-y-3" aria-describedby="loyalty-card-status">
+          <input type="hidden" name="branchId" value={branchId} />
+          <input type="hidden" name="customerId" value={customerId} />
+          <div className="flex flex-wrap items-end gap-3">
+            {activeCard ? (
+              <label className="grid w-full min-w-0 gap-2 text-sm sm:flex-1">
+                {loyaltyActive
+                  ? 'Reason for replacing or revoking the card'
+                  : 'Reason for revoking the card'}
+                <Input
+                  name="reason"
+                  required
+                  minLength={3}
+                  maxLength={200}
+                  placeholder="e.g. Card lost"
+                  aria-invalid={invalid || undefined}
+                  className="min-h-11"
+                />
+              </label>
+            ) : null}
+            {loyaltyActive && (
+              <Button
+                type="submit"
+                name="intent"
+                value="issue"
+                size="touch"
                 className="min-h-11"
-              />
-            </label>
-          ) : null}
-          <Button
-            type="submit"
-            name="intent"
-            value="issue"
-            size="touch"
-            className="min-h-11"
-            disabled={pending}
-          >
-            {pending ? 'Saving…' : activeCard ? 'Replace card' : 'Issue card'}
-          </Button>
-          {activeCard ? (
-            <Button
-              type="submit"
-              name="intent"
-              value="revoke"
-              variant="destructive"
-              size="touch"
-              className="min-h-11"
-              disabled={pending}
-            >
-              Revoke without replacing
-            </Button>
-          ) : null}
-        </div>
-      </form>
+                disabled={pending}
+              >
+                {pending ? 'Saving…' : activeCard ? 'Replace card' : 'Issue card'}
+              </Button>
+            )}
+            {activeCard ? (
+              <Button
+                type="submit"
+                name="intent"
+                value="revoke"
+                variant="destructive"
+                size="touch"
+                className="min-h-11"
+                disabled={pending}
+              >
+                Revoke without replacing
+              </Button>
+            ) : null}
+          </div>
+        </form>
+      )}
       <p
         id="loyalty-card-status"
         aria-live="polite"
         className={`text-sm ${invalid ? 'text-destructive' : 'text-text-muted'}`}
       >
         {state.message ||
-          'The card’s QR holds only a random code, never the customer’s name, phone or balance. The cashier scans it at any branch to link the customer to the bill. Replacing or revoking a card stops the old one at once and keeps the points.'}
+          (loyaltyActive
+            ? 'The card’s QR holds only a random code, never the customer’s name, phone or balance. The cashier scans it at any branch to link the customer to the bill. Replacing or revoking a card stops the old one at once and keeps the points.'
+            : null)}
       </p>
-      {issuedCode && preview ? (
+      {loyaltyActive && issuedCode && preview ? (
         <div className="space-y-3 rounded-md border border-border-subtle bg-surface-card p-4">
           <p className="text-sm text-text-body">
             Print the card now. The code is shown only once; if the card or the phone holding its
