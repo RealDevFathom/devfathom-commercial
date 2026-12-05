@@ -975,7 +975,20 @@ export function recordTrpcAudit(args: {
       input:
         detail.skipInput || SECRET_INPUT_PATHS.has(args.path)
           ? '[skipped]'
-          : toAuditJson(args.input),
+          : args.path === 'hotelProperty.update' &&
+              args.outcome === 'SUCCESS' &&
+              args.input !== null &&
+              typeof args.input === 'object' &&
+              'name' in args.input &&
+              typeof args.input.name === 'string' &&
+              'city' in args.input &&
+              typeof args.input.city === 'string'
+            ? {
+                ...(toAuditJson(args.input) as Record<string, unknown>),
+                name: toAuditJson(args.input.name),
+                city: toAuditJson(args.input.city),
+              }
+            : toAuditJson(args.input),
       changes: detail.changes ? toAuditJson(detail.changes) : undefined,
       result: detail.result !== undefined ? toAuditJson(detail.result) : undefined,
       metadata: toAuditMetadataJson({
