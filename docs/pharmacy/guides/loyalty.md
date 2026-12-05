@@ -8,7 +8,7 @@ A customer has one balance across all branches. **Redemption history** shows poi
 
 ## Who can use it
 
-The owner or an authorised shop administrator can open this screen if loyalty is included in the shop's package. Open **Sell** and choose **Loyalty points**. If you work at the counter and cannot see it, ask the owner to look up the account or make the change. Use your own sign-in.
+The owner or an authorised shop administrator can open this screen if loyalty is included in the shop's package. Open **Sell** and choose **Loyalty points**. Branch managers who are not shop administrators do not see administration actions. If you open the page as a branch manager, it says **Only the owner or an administrator can change loyalty settings.** Ask the owner or an administrator to look up the account or make the change. Use your own sign-in.
 
 ## Five things people do here
 
@@ -36,7 +36,7 @@ The owner or an authorised shop administrator can open this screen if loyalty is
 
 1. Find the customer and check their balance. In **Adjust points**, choose **Add points** or **Remove points**.
 2. Enter a whole, positive number in **Number of points**, even when removing points. Write why in **Reason**. Include the receipt number if it helps explain the change.
-3. If you are the owner, leave **Your manager PIN** or **Your manager authenticator code** blank. The form asks managers for their own credential each time, but ordinary branch manager accounts cannot open this screen. See **Problems found**.
+3. If you are the owner, leave **Your manager PIN** or **Your manager authenticator code** blank. Branch manager accounts without administrator access cannot use this screen.
 4. Click **Record adjustment** once. Check the new balance and look for **Points adjusted** in the history.
 
 ### 4. Pause or restart membership
@@ -48,7 +48,7 @@ The owner or an authorised shop administrator can open this screen if loyalty is
 
 ### 5. Issue, replace or stop a card
 
-1. Find the customer and scroll to **Loyalty card**. For an active member who has agreed to join, click **Issue card** if it says **No card**.
+1. Find the customer and scroll to **Loyalty card**. For an active member who has agreed to join, click **Issue card** if it says **No card**. If you see **This member is deactivated.**, re-enrol the customer with their agreement before issuing or replacing a card. You can still revoke an existing card.
 2. Click **Print card** while the square code is still on screen. It only appears when the card is issued or replaced. The cashier can scan it at any branch to link the customer to a bill.
 3. If the card is lost and the customer wants a new one, fill in **Reason for replacing or revoking the card**. Click **Replace card** and print the new one. The old card stops working at once. The customer's points stay the same.
 4. If the customer does not want another card, fill in the same reason box and click **Revoke without replacing**. Check that the screen says **No card**. This stops the card, not the membership.
@@ -95,17 +95,3 @@ The owner or an authorised shop administrator can open this screen if loyalty is
 - It cannot send a WhatsApp reminder. It only saves the language choice.
 - It cannot give customers a working Apple Wallet or Google Wallet pass. The two download buttons are for tests only.
 - It cannot change prepaid balances here. **Manage prepaid tiers** and **Prepaid balance and ledger** open a separate screen.
-
-## Problems found
-
-### Branch managers are told they can make changes, but cannot open the screen
-
-1. As the owner, select a customer. Read the manager instructions under **Adjust points**. After deactivation, **Membership** also says branch managers can re-enrol a member.
-2. Sign in as a branch manager who is not a shop administrator. Open the **Loyalty points** address.
-3. The page shows **Loyalty access required** instead of the forms. Ask the owner to make the change.
-
-### A deactivated member is still offered a card
-
-1. As the owner, find a member who has agreed to join and has no card. Fill in **Reason for deactivating** and click **Deactivate member**.
-2. **Issue card** is still shown. Click it. The message says the customer has not given loyalty consent, even though they had agreed before. No card is issued.
-3. Check **Membership** first. Do not issue a card unless the member has rejoined and their agreement is on record.
