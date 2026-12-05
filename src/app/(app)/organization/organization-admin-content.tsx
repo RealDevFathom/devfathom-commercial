@@ -248,7 +248,7 @@ function AskFathomSettingsForm({ organizationId }: { organizationId: string }) {
 }
 
 export function OrganizationAdminContent() {
-  const { data: session } = useSession();
+  const { data: session, status: sessionStatus } = useSession();
   const utils = trpc.useUtils();
   const overview = trpc.organizationAdmin.overview.useQuery();
   const [revealedScimToken, setRevealedScimToken] = useState<string | null>(null);
@@ -693,7 +693,12 @@ export function OrganizationAdminContent() {
                   </div>
                   <Status value={user.status} />
                 </summary>
-                {session?.user.id && (
+                {sessionStatus === 'loading' && (
+                  <p role="status" className="py-4 text-sm text-text-muted">
+                    Loading…
+                  </p>
+                )}
+                {sessionStatus !== 'loading' && session?.user.id && (
                   <div className="grid gap-5 rounded-xl bg-muted/35 p-4 lg:grid-cols-2">
                     <form
                       key={`${user.role}:${user.status}:${user.department}:${user.organizationRoleId ?? ''}:${user.title}`}
