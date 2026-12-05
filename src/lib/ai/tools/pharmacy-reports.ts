@@ -1,3 +1,4 @@
+import { operationalReportsHref } from '@/lib/pharmacy/operational-reports-href';
 import { tool } from 'ai';
 import { z } from 'zod';
 import {
@@ -830,7 +831,7 @@ function pharmacyWorkPackTool(h: AssistantHelpers) {
               : 'unknown',
             source: 'readPharmacyDailyWorkPack',
             workPack,
-            drillThrough: `/pharmacy/reports?${new URLSearchParams({ branch: branchId, from, to })}`,
+            drillThrough: operationalReportsHref({ branch: branchId, from, to }),
             drillThroughLimitation:
               'The report retains branch and date filters but prepares a fresh work pack; the link does not restore this asOf or source state.',
             instruction,

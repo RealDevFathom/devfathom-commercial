@@ -1,3 +1,4 @@
+import { operationalReportsHref } from '@/lib/pharmacy/operational-reports-href';
 import 'server-only';
 import { PHARMACY_COPY as copy } from './plain-language';
 
@@ -192,7 +193,7 @@ export async function readPharmacyDailyWorkPack(
               href:
                 group === 'supplier-credit-review'
                   ? `/pharmacy/purchasing/returns?${new URLSearchParams({ branch: branchId })}`
-                  : `/pharmacy/reports?${new URLSearchParams({ branch: branchId, from: input.from, to: input.to })}`,
+                  : operationalReportsHref({ branch: branchId, from: input.from, to: input.to }),
               createsAction: false,
             },
           ],

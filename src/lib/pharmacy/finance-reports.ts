@@ -213,7 +213,7 @@ export function grossMarginQuery(
   input: {
     from: Date;
     to: Date;
-    by: MarginDimension;
+    by: MarginDimension | 'postingLine';
     where?: Prisma.Sql;
     dayGrouping?: { key: Prisma.Sql; join: Prisma.Sql };
   }
@@ -221,6 +221,8 @@ export function grossMarginQuery(
   const key =
     input.dayGrouping?.key ??
     {
+      // Internal chart grain retains the posting and source line for drilldowns.
+      postingLine: Prisma.sql`jsonb_build_array(entry.id, line."branchId",line."productId",line."sourceLineId")`,
       line: Prisma.sql`line."sourceLineId"`,
       batch: Prisma.sql`lot."manufacturingBatchId"`,
       product: Prisma.sql`line."productId"`,

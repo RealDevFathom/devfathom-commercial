@@ -393,6 +393,7 @@ export const PHARMACY_PROCEDURE_ENFORCED_GATES: Readonly<Record<string, readonly
   'pharmacyReports.ownerWatch': ['signed-in'],
   'pharmacyReports.dailyTrade': ['signed-in'],
   'pharmacyReports.ownerTrading': ['signed-in'],
+  'pharmacyReports.visualChart': ['reports:operational'],
   'pharmacyReports.commandCentre': ['signed-in'],
   'pharmacyReports.createPharmacovigilanceReport': ['signed-in'],
   'pharmacyReports.dailyWorkPack': ['signed-in'],
