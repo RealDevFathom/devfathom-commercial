@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useMemo, useState, type ChangeEvent } from 'react';
+import { memo, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useSession } from 'next-auth/react';
 import {
   X,
@@ -1150,8 +1150,11 @@ function TimeSection({
     utils.projects.listTaskTime.invalidate({ taskId });
     onMutated();
   };
+  const submission = useRef<{ draft: string; key: string } | null>(null);
   const logTime = trpc.projects.logTime.useMutation({
-    onSuccess: () => {
+    onSuccess: (_entry, input) => {
+      if (submission.current?.key !== input.idempotencyKey) return;
+      submission.current = null;
       setHours('');
       setDescription('');
       setError(null);
@@ -1177,7 +1180,11 @@ function TimeSection({
       setError('Enter a positive number of hours.');
       return;
     }
+    const draft = JSON.stringify([taskId, projectId, h, description.trim(), date]);
+    if (submission.current?.draft !== draft)
+      submission.current = { draft, key: crypto.randomUUID() };
     logTime.mutate({
+      idempotencyKey: submission.current.key,
       taskId,
       projectId,
       hours: h,
