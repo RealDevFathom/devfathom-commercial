@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import { seedDepartments } from '@/lib/test-support/departments';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
-import type { TRPCContext } from '../trpc';
+import type { TRPCContext } from '@/server/trpc';
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const organizationId = `n1b-${randomUUID()}`;
@@ -19,8 +19,8 @@ const stationData = { branchId, name: 'Archived station' };
 const notFound = { code: 'NOT_FOUND', message: 'Record not found.' };
 
 async function loadRouter() {
-  const { router } = await import('../trpc');
-  const { restaurantFloorRouter } = await import('./restaurant-floor');
+  const { router } = await import('@/server/trpc');
+  const { restaurantFloorRouter } = await import('@/server/routers/restaurant-floor');
   return router({ restaurantFloor: restaurantFloorRouter });
 }
 
