@@ -80,6 +80,16 @@ export function growthPeriods(from: Date, cutoff: Date, now = new Date(), timeZo
     comparison: { from: comparisonFrom.toISOString(), cutoff: from.toISOString() },
   };
 }
+/** Current WhatsApp permission for a pharmacy_customers row aliased as c. */
+function hasMarketingConsent(now: Date) {
+  return Prisma.sql`c."whatsappOptIn"=true AND (
+    SELECT p.granted AND p."revokedAt" IS NULL AND p."recordedAt"<=${now}
+    FROM pharmacy_patient_consents p
+    WHERE p."organizationId"=c."organizationId" AND p."patientId"=c."patientId"
+      AND p.purpose='MARKETING' AND p.channel='WHATSAPP'
+    ORDER BY p.version DESC,p.id ASC LIMIT 1
+  )`;
+}
 /** Aggregate only. Exact signed Finance amounts; no customer/item/clinical fields leave this function. */
 export async function buildPharmacyGrowthInput(
   db: ScopedDb,
@@ -135,11 +145,7 @@ export async function buildPharmacyGrowthInput(
     // Audience is current consent among this period's customer-linked receipt cohort, not historical permission.
     const audience = await db.$queryRaw<Array<{ count: number }>>(Prisma.sql`
       SELECT COUNT(*)::integer AS count FROM pharmacy_customers c
-      JOIN LATERAL (SELECT granted,"revokedAt","recordedAt" FROM pharmacy_patient_consents p
-        WHERE p."organizationId"=c."organizationId" AND p."patientId"=c."patientId" AND p.purpose='MARKETING' AND p.channel='WHATSAPP'
-        ORDER BY p.version DESC,p.id ASC LIMIT 1) consent ON true
-      WHERE c."organizationId"=${scope.organizationId} AND c.active AND c."whatsappOptIn"=true
-        AND consent.granted AND consent."revokedAt" IS NULL AND consent."recordedAt"<=${now}
+      WHERE c."organizationId"=${scope.organizationId} AND c.active AND ${hasMarketingConsent(now)}
         AND EXISTS (SELECT 1 FROM pharmacy_sales s WHERE s."organizationId"=c."organizationId" AND s."branchId"=${scope.branchId}
           AND s."customerId"=c.id AND s.status='COMPLETED' AND s."receiptNumber" IS NOT NULL AND s."completedAt">=${new Date(p.from)} AND s."completedAt"<${new Date(p.cutoff)})
     `);
@@ -259,13 +265,13 @@ export async function pharmacyLoyaltyAndInventoryFacts(
       freshAt: now.toISOString(),
     });
   // Loyalty cohort: active customers who earned points in this branch during the period and whose
-  // latest LOYALTY consent is currently granted. Current consent, not historical permission.
+  // current permissions cover both loyalty participation and WhatsApp marketing.
   const loyalty = await db.$queryRaw<Array<{ count: number }>>(Prisma.sql`
     SELECT COUNT(DISTINCT c.id)::integer AS count FROM pharmacy_customers c
     JOIN LATERAL (SELECT granted,"revokedAt","recordedAt" FROM pharmacy_patient_consents pc
       WHERE pc."organizationId"=c."organizationId" AND pc."patientId"=c."patientId" AND pc.purpose='LOYALTY'
       ORDER BY pc.version DESC,pc."recordedAt" DESC,pc.id ASC LIMIT 1) consent ON true
-    WHERE c."organizationId"=${scope.organizationId} AND c.active
+    WHERE c."organizationId"=${scope.organizationId} AND c.active AND ${hasMarketingConsent(now)}
       AND consent.granted AND consent."revokedAt" IS NULL AND consent."recordedAt"<=${now}
       AND EXISTS (SELECT 1 FROM pharmacy_loyalty_points_entries l WHERE l."organizationId"=c."organizationId"
         AND l."branchId"=${scope.branchId} AND l."customerId"=c.id AND l.kind IN ('EARN','KHATA_EARN')

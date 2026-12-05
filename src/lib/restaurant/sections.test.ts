@@ -26,7 +26,7 @@ const mocks = vi.hoisted(() => ({
   sectionUpdate: vi.fn(),
   sectionDelete: vi.fn(),
   sectionFindMany: vi.fn(),
-  tableFindUnique: vi.fn(),
+  tableCount: vi.fn(),
   staffFindUnique: vi.fn(),
   orderCount: vi.fn(),
   membershipDeleteMany: vi.fn(),
@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 const db = {
+  $queryRaw: vi.fn(async () => [{ id: 'locked' }]),
   restaurantBranch: { findUnique: mocks.branchFindUnique },
   restaurantServerSection: {
     findUnique: mocks.sectionFindUnique,
@@ -46,8 +47,17 @@ const db = {
     delete: mocks.sectionDelete,
     findMany: mocks.sectionFindMany,
   },
-  restaurantTable: { findUnique: mocks.tableFindUnique },
-  restaurantStaffProfile: { findUnique: mocks.staffFindUnique },
+  restaurantTable: { count: mocks.tableCount },
+  restaurantStaffProfile: {
+    findUnique: async ({ where }: { where: { primaryBranchId: string; status: string } }) => {
+      const staff = await mocks.staffFindUnique();
+      return staff &&
+        staff.primaryBranchId === where.primaryBranchId &&
+        staff.status === where.status
+        ? staff
+        : null;
+    },
+  },
   restaurantOrder: { count: mocks.orderCount },
   restaurantServerSectionTable: {
     deleteMany: mocks.membershipDeleteMany,
@@ -75,6 +85,7 @@ beforeEach(() => {
     async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => ({
       id: where.id,
       name: 'Existing',
+      branchId: 'branch_1',
       ...data,
     })
   );
@@ -82,7 +93,9 @@ beforeEach(() => {
     id: where.id,
     name: 'Deleted',
   }));
-  mocks.tableFindUnique.mockResolvedValue({ id: 'table_1', floor: { branchId: 'branch_1' } });
+  mocks.tableCount.mockImplementation(async ({ where }) =>
+    where.floor.branchId === 'branch_1' ? where.id.in.length : 0
+  );
   mocks.staffFindUnique.mockResolvedValue({
     id: 'staff_1',
     status: 'ACTIVE',
@@ -120,7 +133,9 @@ describe('createSection / updateSection', () => {
 
   it('maps a missing section on update to SECTION_NOT_FOUND', async () => {
     mocks.sectionFindUnique.mockResolvedValue(null);
-    await expect(updateSection(db, 'gone', { name: 'x' })).rejects.toMatchObject({
+    await expect(
+      updateSection(db, 'gone', { expectedUpdatedAt: DATE, name: 'x' })
+    ).rejects.toMatchObject({
       reason: 'SECTION_NOT_FOUND',
     });
   });
@@ -129,21 +144,23 @@ describe('createSection / updateSection', () => {
 describe('deleteSection', () => {
   it('refuses to delete a section referenced by orders', async () => {
     mocks.orderCount.mockResolvedValue(3);
-    await expect(deleteSection(db, 'section_1')).rejects.toMatchObject({
+    await expect(deleteSection(db, 'section_1', DATE)).rejects.toMatchObject({
       reason: 'SECTION_REFERENCED',
     });
     expect(mocks.sectionDelete).not.toHaveBeenCalled();
   });
 
   it('deletes an unreferenced section', async () => {
-    await deleteSection(db, 'section_1');
-    expect(mocks.sectionDelete).toHaveBeenCalledWith({ where: { id: 'section_1' } });
+    await deleteSection(db, 'section_1', DATE);
+    expect(mocks.sectionDelete).toHaveBeenCalledWith({
+      where: { id: 'section_1', updatedAt: DATE },
+    });
   });
 });
 
 describe('setSectionTables', () => {
   it('dedupes the table ids and re-seeds membership in a transaction', async () => {
-    await setSectionTables(db, 'section_1', ['t1', 't2', 't1']);
+    await setSectionTables(db, 'section_1', ['t1', 't2', 't1'], DATE);
     expect(mocks.membershipDeleteMany).toHaveBeenCalledWith({ where: { sectionId: 'section_1' } });
     expect(mocks.membershipCreateMany).toHaveBeenCalledWith({
       data: [
@@ -154,22 +171,24 @@ describe('setSectionTables', () => {
   });
 
   it('clears membership when given an empty set (no createMany)', async () => {
-    await setSectionTables(db, 'section_1', []);
+    await setSectionTables(db, 'section_1', [], DATE);
     expect(mocks.membershipDeleteMany).toHaveBeenCalled();
     expect(mocks.membershipCreateMany).not.toHaveBeenCalled();
   });
 
   it('rejects a table from a different branch', async () => {
-    mocks.tableFindUnique.mockResolvedValue({ id: 't1', floor: { branchId: 'branch_other' } });
-    await expect(setSectionTables(db, 'section_1', ['t1'])).rejects.toMatchObject({
-      reason: 'TABLE_WRONG_BRANCH',
+    mocks.tableCount.mockImplementation(async ({ where }) =>
+      where.floor.branchId === 'branch_other' ? 1 : 0
+    );
+    await expect(setSectionTables(db, 'section_1', ['t1'], DATE)).rejects.toMatchObject({
+      reason: 'TABLE_NOT_FOUND',
     });
     expect(mocks.membershipDeleteMany).not.toHaveBeenCalled();
   });
 
   it('rejects an out-of-tenant table', async () => {
-    mocks.tableFindUnique.mockResolvedValue(null);
-    await expect(setSectionTables(db, 'section_1', ['gone'])).rejects.toMatchObject({
+    mocks.tableCount.mockResolvedValue(0);
+    await expect(setSectionTables(db, 'section_1', ['gone'], DATE)).rejects.toMatchObject({
       reason: 'TABLE_NOT_FOUND',
     });
   });
@@ -203,7 +222,7 @@ describe('assignServer (ACTIVE + branch-pinned)', () => {
     });
     await expect(
       assignServer(db, { sectionId: 'section_1', staffProfileId: 'staff_1', businessDate: DATE })
-    ).rejects.toMatchObject({ reason: 'STAFF_INACTIVE' });
+    ).rejects.toMatchObject({ reason: 'STAFF_NOT_FOUND' });
     expect(mocks.assignmentUpsert).not.toHaveBeenCalled();
   });
 
@@ -215,7 +234,7 @@ describe('assignServer (ACTIVE + branch-pinned)', () => {
     });
     await expect(
       assignServer(db, { sectionId: 'section_1', staffProfileId: 'staff_1', businessDate: DATE })
-    ).rejects.toMatchObject({ reason: 'STAFF_WRONG_BRANCH' });
+    ).rejects.toMatchObject({ reason: 'STAFF_NOT_FOUND' });
   });
 
   it('rejects an out-of-tenant staff profile', async () => {
