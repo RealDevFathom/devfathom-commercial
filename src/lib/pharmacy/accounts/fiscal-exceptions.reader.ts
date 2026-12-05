@@ -82,10 +82,21 @@ async function requireActiveFiscalExceptionOrganization(
   if (!organization) throw denied();
 }
 
+async function requireFiscalExceptionMode(ctx: FiscalExceptionContext, organizationId: string) {
+  const config = await ctx.db.pharmacyFiscalConfiguration.findFirst({
+    where: { organizationId },
+    select: { integratorMode: true },
+  });
+  const configuredMode = config?.integratorMode ?? 'OFF';
+  if (configuredMode !== 'OFF' && configuredMode !== 'SANDBOX') throw denied();
+  return configuredMode;
+}
+
 /** List branch names after the same session, workspace and report checks as evidence reads. */
 export async function readFiscalExceptionBranches(ctx: FiscalExceptionContext) {
   const organizationId = await requireFiscalExceptionReportAccess(ctx);
   await requireActiveFiscalExceptionOrganization(ctx, organizationId);
+  await requireFiscalExceptionMode(ctx, organizationId);
   return ctx.db.pharmacyBranch.findMany({
     where: { organizationId, active: true },
     orderBy: [{ name: 'asc' }, { id: 'asc' }],
@@ -119,12 +130,7 @@ export async function readFiscalExceptions(
       message: 'Branch is outside your active report scope.',
     });
 
-  const config = await ctx.db.pharmacyFiscalConfiguration.findFirst({
-    where: { organizationId },
-    select: { integratorMode: true },
-  });
-  const configuredMode = config?.integratorMode ?? 'OFF';
-  if (configuredMode !== 'OFF' && configuredMode !== 'SANDBOX') throw denied();
+  const configuredMode = await requireFiscalExceptionMode(ctx, organizationId);
   const readAt = new Date().toISOString();
   // The picked days are the organisation's days: shop midnight to shop midnight. For a UTC
   // organisation (or none) these are the same UTC midnights as before. DEV-958A: each day ends

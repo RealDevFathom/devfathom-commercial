@@ -42,9 +42,10 @@ export default async function FiscalExceptionsPage({
     error = fiscalExceptionError(cause);
   }
   try {
-    branches = await loadFiscalExceptionBranches();
+    // If the selected evidence read already refused the visit, it recorded the refusal.
+    const evidenceRefused = input !== null && query.branchId !== undefined && error !== null;
+    branches = await loadFiscalExceptionBranches({ auditRefusal: !evidenceRefused });
   } catch (cause) {
-    // The evidence attempt above still passes through its existing audited gate.
     register = null;
     error = fiscalExceptionError(cause);
   }
