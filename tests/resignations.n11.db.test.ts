@@ -45,8 +45,13 @@ function session(name: Person): Session {
   };
 }
 
+const request = new Request('https://workspace.example.invalid/api/assistant', { method: 'POST' });
+
 vi.mock('@/lib/tenancy/tenant-actor', () => ({
-  resolveTenantActor: async () => ({ session: session('Reviewer'), organization, support: null }),
+  resolveTenantActor: async (opts?: { request?: Request }) =>
+    opts?.request === request
+      ? { session: session('Reviewer'), organization, support: null }
+      : null,
 }));
 vi.mock('@/server/audit', async (original) => ({
   ...(await original<typeof import('@/server/audit')>()),
@@ -284,21 +289,24 @@ describe.skipIf(!runtime)('N11 resignation transitions on PostgreSQL', () => {
     ).toEqual(expected.map((id) => id + '@example.invalid'));
   });
 
-  async function assistantTools() {
-    const { createAssistantHelpers } = await import('@/lib/ai/context');
-    const { buildResignationsTools } = await import('@/lib/ai/tools/resignations');
-    const h = createAssistantHelpers({
-      organizationId: orgId,
-      userId: memberId('Reviewer'),
-      role: 'ADMIN',
-      status: 'ACTIVE',
-      name: 'Reviewer',
-    });
-    return buildResignationsTools(h);
+  async function assistantTools(req?: Request) {
+    const { buildAssistantTools } = await import('@/lib/ai/tools');
+    return buildAssistantTools(
+      {
+        organizationId: orgId,
+        userId: memberId('Reviewer'),
+        role: 'ADMIN',
+        status: 'ACTIVE',
+        name: 'Reviewer',
+        vertical: 'AGENCY',
+        enabledModules: ['hr'],
+      },
+      { hint: 'resignation', req }
+    );
   }
 
   it('submits and withdraws through the same member workflow on both surfaces', async () => {
-    const tools = await assistantTools();
+    const tools = await assistantTools(request);
     const reviewer = await routerCall('Reviewer');
     const options = { toolCallId: 'n11', messages: [], context: {} };
     await expect(
@@ -311,16 +319,48 @@ describe.skipIf(!runtime)('N11 resignation transitions on PostgreSQL', () => {
     await expect(reviewer.mine()).resolves.toMatchObject([{ status: 'WITHDRAWN' }]);
   }, 30_000);
 
-  it('applies the same immediate offboarding when reviewed through the assistant', async () => {
-    await pending();
-    const tool = (await assistantTools()).reviewResignation;
-    const result = await tool.execute!(
-      { person: 'Employee', decision: 'APPROVED', note: null, lastWorkingDay: null },
-      { toolCallId: 'n11', messages: [], context: {} }
-    );
-    expect(result).toMatchObject({ decision: 'APPROVED', person: 'Employee' });
-    expect(
-      (await client.query('SELECT status FROM users WHERE id=$1', [memberId('Employee')])).rows
-    ).toEqual([{ status: 'INACTIVE' }]);
+  it('refuses assistant self-service writes without a request', async () => {
+    const tools = await assistantTools();
+    const options = { toolCallId: 'n11', messages: [], context: {} };
+    await expect(
+      tools.submitResignation.execute!({ ...input, proposedLastDay: '2099-01-01' }, options)
+    ).resolves.toEqual({ error: 'An authenticated request is required.' });
+    await expect(tools.withdrawResignation.execute!({}, options)).resolves.toEqual({
+      error: 'An authenticated request is required.',
+    });
+    const caller = await routerCall('Reviewer');
+    await expect(caller.mine()).resolves.toEqual([]);
   });
+
+  it.each(['APPROVED', 'DECLINED'] as const)(
+    'prepares a proposed %s decision for HR without recording it',
+    async (decision) => {
+      const notice = await pending();
+      const tool = (await assistantTools()).reviewResignation;
+      const result = await tool.execute!(
+        { person: 'Employee', decision, note: null, lastWorkingDay: null },
+        { toolCallId: 'n11', messages: [], context: {} }
+      );
+      expect(result).toMatchObject({
+        person: 'Employee',
+        proposedDecision: decision,
+        proposedLastWorkingDay: decision === 'APPROVED' ? due : null,
+        reviewUrl: '/hr',
+      });
+      expect(
+        (
+          await client.query('SELECT status, "reviewedById" FROM resignations WHERE id=$1', [
+            notice.id,
+          ])
+        ).rows
+      ).toEqual([{ status: 'PENDING', reviewedById: null }]);
+      expect(
+        (await client.query('SELECT status FROM users WHERE id=$1', [memberId('Employee')])).rows
+      ).toEqual([{ status: 'ACTIVE' }]);
+      expect(
+        (await client.query('SELECT id FROM outbound_effects WHERE "organizationId"=$1', [orgId]))
+          .rows
+      ).toEqual([]);
+    }
+  );
 });

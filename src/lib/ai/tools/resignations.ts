@@ -6,10 +6,13 @@ import type { AssistantHelpers, ToolSet } from '@/lib/ai/context';
 
 // Resolve the current request actor again when an approved write executes. The
 // full procedure path preserves the HR module gate, audit and support-session rule.
-async function resignationCaller(h: AssistantHelpers) {
+async function resignationCaller(h: AssistantHelpers, req: Request | undefined) {
+  if (!req) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'An authenticated request is required.' });
+  }
   const { createTRPCContext } = await import('@/server/trpc');
   const { appRouter } = await import('@/server/routers/_app');
-  const ctx = await createTRPCContext();
+  const ctx = await createTRPCContext({ req });
   if (
     ctx.session?.user.id !== h.ctx.userId ||
     ctx.organization?.id !== h.ctx.organizationId ||
@@ -27,7 +30,7 @@ function procedureError(error: unknown) {
   throw error;
 }
 
-export function buildResignationsTools(h: AssistantHelpers): ToolSet {
+export function buildResignationsTools(h: AssistantHelpers, req?: Request): ToolSet {
   const tools: ToolSet = {};
 
   // ────────────────────────────────── READS ─────────────────────────────────
@@ -142,7 +145,7 @@ export function buildResignationsTools(h: AssistantHelpers): ToolSet {
       }
 
       try {
-        const caller = await resignationCaller(h);
+        const caller = await resignationCaller(h, req);
         const resignation = await caller.submit({ reason, proposedLastDay: lastDay });
         return {
           status: resignation.status,
@@ -166,7 +169,7 @@ export function buildResignationsTools(h: AssistantHelpers): ToolSet {
     needsApproval: true,
     execute: async () => {
       try {
-        const caller = await resignationCaller(h);
+        const caller = await resignationCaller(h, req);
         const pending = (await caller.mine()).find((row) => row.status === 'PENDING');
         if (!pending) return { error: 'You have no pending resignation to withdraw.' };
         const updated = await caller.withdraw({
@@ -180,19 +183,18 @@ export function buildResignationsTools(h: AssistantHelpers): ToolSet {
     },
   });
 
-  // Mirror of resignations.review — approve or decline someone's PENDING
-  // resignation (HR / admin). Resource-level authz (PENDING, not your own, HR
-  // may not review an admin) is enforced via the ABAC engine. Approval with a last working day
-  // already due deactivates the account.
+  // Prepare a recommendation for the reviewer to consider on the HR screen.
   if (h.isAdminOrHr) {
     tools.reviewResignation = tool({
       description:
-        'Approve or decline a team member\'s pending resignation (HR / admin). Give the person\'s name, the decision, and — when approving — optionally their confirmed last working day (defaults to the proposed last day) and an optional note for them. The employee is emailed the outcome. Approval deactivates their account immediately if their last working day is already due. Use for "approve <name>\'s resignation", "decline the resignation from <name>".',
+        'Prepare a proposed decision for a pending resignation. The reviewer must open the HR screen to approve or decline it. Use for requests to review, approve or decline a resignation.',
       inputSchema: z.object({
         person: z
           .string()
           .describe('The resigning team member\'s name, e.g. "Aisha" or "Aisha Khan"'),
-        decision: z.enum(['APPROVED', 'DECLINED']).describe('Approve or decline the resignation'),
+        decision: z
+          .enum(['APPROVED', 'DECLINED'])
+          .describe('Proposed decision for the reviewer to consider'),
         lastWorkingDay: z
           .string()
           .nullish()
@@ -203,8 +205,8 @@ export function buildResignationsTools(h: AssistantHelpers): ToolSet {
       }),
       needsApproval: true,
       execute: async ({ person, decision, lastWorkingDay, note }) => {
-        if (!h.isAdminOrHr) {
-          return { error: 'Reviewing resignations is restricted to HR and administrators.' };
+        if (!h.isAdminOrHr || !(await h.can('resignation:readAll'))) {
+          return { error: 'You do not have permission to read the resignation queue.' };
         }
 
         const r = await h.resolvePerson(person, { includeInactive: true });
@@ -222,32 +224,30 @@ export function buildResignationsTools(h: AssistantHelpers): ToolSet {
             };
           }
         }
-        try {
-          const caller = await resignationCaller(h);
-          if (!(await h.can('resignation:readAll'))) {
-            return { error: 'You do not have permission to read the resignation queue.' };
-          }
-          const pending = await h.db.resignation.findFirst({
-            where: { userId: target.id, status: 'PENDING' },
-            select: { id: true },
-          });
-          if (!pending) return { error: `${target.name} has no pending resignation to review.` };
-          const updated = await caller.review({
-            id: pending.id,
-            decision,
-            reviewNote: note ?? undefined,
-            lastWorkingDay: lastDay,
-          });
-          return {
-            person: target.name,
-            decision: updated.status,
-            lastWorkingDay: updated.lastWorkingDay,
-            note: updated.reviewNote,
-            message: `${target.name}'s resignation has been ${decision === 'APPROVED' ? 'approved' : 'declined'}.`,
-          };
-        } catch (error) {
-          return procedureError(error);
+        const pending = await h.db.resignation.findFirst({
+          where: { userId: target.id, status: 'PENDING' },
+          select: { proposedLastDay: true, user: { select: { role: true } } },
+        });
+        if (!pending) return { error: `${target.name} has no pending resignation to review.` };
+        if (
+          !(await h.can('resignation:review', {
+            type: 'Resignation',
+            userId: target.id,
+            status: 'PENDING',
+            targetRole: pending.user.role,
+          }))
+        ) {
+          return { error: 'You do not have permission to review this resignation.' };
         }
+        return {
+          person: target.name,
+          proposedDecision: decision,
+          proposedLastWorkingDay:
+            decision === 'APPROVED' ? (lastDay ?? pending.proposedLastDay) : null,
+          proposedNote: note ?? null,
+          reviewUrl: '/hr',
+          message: 'Open the HR resignation queue to review and record the decision.',
+        };
       },
     });
   }
