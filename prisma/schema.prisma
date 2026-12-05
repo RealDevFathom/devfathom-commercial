@@ -4475,7 +4475,8 @@ model Board {
   name           String
   description    String?
   projectId      String
-  trelloBoardId  String?  @unique
+  // P42: a Trello export's key is unique within one business, not across businesses.
+  trelloBoardId  String?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -4484,6 +4485,7 @@ model Board {
   columns Column[]
   labels  Label[]
 
+  @@unique([organizationId, trelloBoardId])
   @@index([organizationId])
   @@map("boards")
 }
