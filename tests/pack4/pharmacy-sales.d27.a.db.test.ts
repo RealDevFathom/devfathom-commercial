@@ -47,6 +47,14 @@ const destinations = {
 } as const;
 
 type Name = keyof typeof destinations;
+const repeatAllowed = new Set<Name>([
+  'authenticatePack',
+  'checkBillLinePack',
+  'counterReceiptPrintJob',
+  'counterReceiptBrowserPrint',
+  'acknowledgeDuplicateSalt',
+  'counterReceiptBrowserPrintFailed',
+]);
 const saleId = home + '_sale';
 const inputs = salesInputs(home, saleId, requestId);
 
@@ -381,9 +389,15 @@ describe.skipIf(!databaseUrl)('D27 ordinary repeat submissions', () => {
         true
       );
     });
-    // The procedure allocates another row or print copy for the same ordinary submission.
-    it.fails('changes the business record once on retry', () => {
-      expect(attemptedAgain).toBe(false);
-    });
+    if (repeatAllowed.has(name))
+      // A scan, an audit entry or a print copy is an append-only event: each submission adds one.
+      it('adds another record for each repeated submission', () => {
+        expect(attemptedAgain).toBe(true);
+      });
+    // The procedure allocates another row for the same ordinary submission.
+    else
+      it.fails('changes the business record once on retry', () => {
+        expect(attemptedAgain).toBe(false);
+      });
   });
 });

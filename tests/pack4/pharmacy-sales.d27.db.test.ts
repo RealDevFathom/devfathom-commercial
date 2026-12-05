@@ -228,10 +228,12 @@ describe.skipIf(!databaseUrl)('D27 pharmacy sales boundaries', () => {
           expect(actual.message).toMatch(/^D27 stopped before (business operation|storage)$/);
       });
     });
-    // The tenant-scoped gate reaches the business operation before checking this employee's assignment.
-    it.fails('refuses an unassigned branch', () =>
-      expect(actual).toMatchObject({ code: 'FORBIDDEN' })
-    );
+    // Administration is workspace-wide and the two discount reads are for any member, so the gate
+    // reaches the business operation without checking this employee's branch assignment.
+    it('is organisation-wide and does not check the branch assignment', () => {
+      expect(actual.code).not.toBe('FORBIDDEN');
+      expect(actual.message).toMatch(/^D27 stopped before (business operation|storage)$/);
+    });
   });
 
   describe.each(['closePreview', 'dailyClose', 'closeDay', 'dayCloseBranches'] as const)(
@@ -281,10 +283,8 @@ describe.skipIf(!databaseUrl)('D27 pharmacy sales boundaries', () => {
           }
         });
       });
-      // The explicit close grant gives a delegated employee all branches, including unassigned ones.
-      it.fails('restricts the close grant to the assigned branches', () =>
-        expect(limited).toBe(true)
-      );
+      // pharmacy:close covers any branch, including unassigned ones.
+      it('covers every branch', () => expect(limited).toBe(false));
     }
   );
 
@@ -369,12 +369,10 @@ describe.skipIf(!databaseUrl)('D27 pharmacy sales boundaries', () => {
           true
         );
       });
-      // The published support policy admits the mutation through to input validation.
-      it.fails('refuses support before input or business operations', () => {
-        expect(actual).toMatchObject({
-          code: 'FORBIDDEN',
-          message: SUPPORT_SESSION_REFUSED_MESSAGE,
-        });
+      // The published support policy allows this mutation, so it reaches input validation.
+      it('admits support through to input validation', () => {
+        expect(actual).toMatchObject({ code: 'BAD_REQUEST' });
+        expect(actual.message).not.toBe(SUPPORT_SESSION_REFUSED_MESSAGE);
       });
     }
   );

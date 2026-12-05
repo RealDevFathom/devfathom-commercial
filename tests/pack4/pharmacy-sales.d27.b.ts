@@ -14,7 +14,13 @@ import { refusalReasonOf } from '@/server/refusal-reason';
 import { salesInputs, type Procedure } from './pharmacy-sales.d27.a';
 
 export const databaseUrl = process.env.TEST_DATABASE_URL;
-if (databaseUrl) process.env.DATABASE_URL = databaseUrl;
+if (databaseUrl) {
+  // These tests write synthetic rows: refuse any database that is not a disposable test one.
+  const name = decodeURIComponent(new URL(databaseUrl).pathname.slice(1));
+  if (!/(^|[^a-z0-9])(test|e2e|tmp|disposable)([^a-z0-9]|$)/i.test(name))
+    throw new Error('D27 refuses to run against a database not named as a test database');
+  process.env.DATABASE_URL = databaseUrl;
+}
 const tag = 'd27_' + randomUUID();
 export const org = tag + '_a';
 export const other = tag + '_b';
