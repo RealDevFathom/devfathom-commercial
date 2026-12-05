@@ -60,8 +60,20 @@ export async function resolveRestaurantActor(
   return { staffProfileId: actor.id };
 }
 
-/** Derive the active branches an inventory reader may query. */
-export async function resolveRestaurantReadBranchIds(ctx: TRPCContext): Promise<string[]> {
+/**
+ * Derive the active branches a reader may query. Customer directory, detail,
+ * and export can also use tenant-wide scope (undefined) for authorized readers,
+ * so customers without branch history and records from inactive branches count.
+ */
+export function resolveRestaurantReadBranchIds(ctx: TRPCContext): Promise<string[]>;
+export function resolveRestaurantReadBranchIds(
+  ctx: TRPCContext,
+  purpose: 'customer-records'
+): Promise<string[] | undefined>;
+export async function resolveRestaurantReadBranchIds(
+  ctx: TRPCContext,
+  purpose?: 'customer-records'
+): Promise<string[] | undefined> {
   const user = ctx.session?.user;
   if (!user) throw new TRPCError({ code: 'UNAUTHORIZED' });
 
@@ -71,7 +83,9 @@ export async function resolveRestaurantReadBranchIds(ctx: TRPCContext): Promise<
     orderBy: { id: 'asc' },
     take: 2,
   });
-  if (actors.length !== 1) throw ACTOR_DENIED;
+  if (actors.length !== 1 && !(purpose === 'customer-records' && actors.length === 0)) {
+    throw ACTOR_DENIED;
+  }
 
   const organizationId = ctx.entitlements?.organizationId ?? user.organizationId;
   if (!organizationId) throw new TRPCError({ code: 'UNAUTHORIZED' });
@@ -86,6 +100,23 @@ export async function resolveRestaurantReadBranchIds(ctx: TRPCContext): Promise<
       ip: ctx.requestMeta.ip,
     }
   );
+  if (purpose === 'customer-records') {
+    if (configuresAllBranches && actors.length === 1) return undefined;
+    if (configuresAllBranches && actors.length === 0) {
+      const owner = await ctx.db.user.findFirst({
+        where: {
+          id: user.id,
+          organizationId,
+          status: 'ACTIVE',
+          role: 'ADMIN',
+          organizationRole: { key: 'owner', isSystem: true },
+        },
+        select: { id: true },
+      });
+      if (owner) return undefined;
+    }
+    if (actors.length !== 1) throw ACTOR_DENIED;
+  }
   const assigned = configuresAllBranches
     ? []
     : await ctx.db.restaurantBranchAssignment.findMany({

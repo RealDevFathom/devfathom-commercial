@@ -454,10 +454,10 @@ export async function listCustomers(db: ScopedDb, input: ListCustomersInput = {}
   };
 }
 
-async function requireCustomerForVisit(tx: ScopedDb, customerId: string, branchId: string) {
+async function requireCustomerForInteraction(tx: ScopedDb, customerId: string, branchId: string) {
   const customer = await lockCustomer(tx, customerId);
-  // Customers with no branch history can make their first visit. Locking the
-  // customer serializes concurrent first attachments before checking its history.
+  // A standalone interaction must not make a guest with existing history
+  // visible at a new branch. A local order can establish that relationship.
   const belongsElsewhere = await tx.restaurantCustomer.findFirst({
     where: {
       id: customerId,
@@ -483,7 +483,7 @@ export async function attachCustomerToOrder(
       select: { branchId: true },
     });
     if (!order) throw new CustomerError('Order does not exist.', 'NOT_FOUND');
-    await requireCustomerForVisit(tx, input.customerId, order.branchId);
+    await requireActiveCustomer(tx, input.customerId);
     const attached = await tx.restaurantOrder.updateMany({
       where: {
         id: input.orderId,
@@ -569,7 +569,7 @@ export async function appendCustomerInteraction(
     if (branchIds && !branchIds.includes(input.branchId)) {
       throw new CustomerError('Order does not exist.', 'NOT_FOUND');
     }
-    if (branchIds) await requireCustomerForVisit(tx, input.customerId, input.branchId);
+    if (branchIds) await requireCustomerForInteraction(tx, input.customerId, input.branchId);
     else await requireActiveCustomer(tx, input.customerId);
     const idempotencyKey = required(input.idempotencyKey, 'Idempotency key');
     const type = required(input.type, 'Interaction type');

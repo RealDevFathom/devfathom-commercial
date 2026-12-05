@@ -112,7 +112,7 @@ export const restaurantCustomersRouter = router({
       try {
         return await listCustomers(ctx.db, {
           ...input,
-          branchIds: await resolveRestaurantReadBranchIds(ctx),
+          branchIds: await resolveRestaurantReadBranchIds(ctx, 'customer-records'),
         });
       } catch (error) {
         mapCustomerError(error);
@@ -126,7 +126,7 @@ export const restaurantCustomersRouter = router({
         return await getCustomer(
           ctx.db,
           input.customerId,
-          await resolveRestaurantReadBranchIds(ctx)
+          await resolveRestaurantReadBranchIds(ctx, 'customer-records')
         );
       } catch (error) {
         mapCustomerError(error);
@@ -308,7 +308,7 @@ export const restaurantCustomersRouter = router({
         return await exportCustomerData(
           ctx.db,
           input.customerId,
-          await resolveRestaurantReadBranchIds(ctx)
+          await resolveRestaurantReadBranchIds(ctx, 'customer-records')
         );
       } catch (error) {
         mapCustomerError(error);

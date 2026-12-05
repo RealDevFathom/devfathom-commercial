@@ -4,6 +4,7 @@ import { Client } from 'pg';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import type { TRPCContext } from '@/server/trpc';
 
 const runtimeUrl = process.env.M8_TEST_RUNTIME_DATABASE_URL ?? process.env.TEST_DATABASE_URL;
 const ownerUrl = process.env.M8_TEST_OWNER_DATABASE_URL;
@@ -15,6 +16,10 @@ const local = 'main_' + suffix;
 const remote = 'annex_' + suffix;
 const shared = 'guest_' + suffix;
 const other = 'other_' + suffix;
+const noHistory = 'no_history_' + suffix;
+const actorId = (persona: string) => `n6_${persona}_${suffix}`;
+let createCaller: ReturnType<typeof buildRouter>['createCaller'];
+let terminalCustomers: typeof import('./terminal-customers');
 const at = new Date('2026-12-01T12:00:00Z');
 let scoped: typeof import('@/lib/tenancy/scoped-db');
 let customers: typeof import('./customers');
@@ -22,6 +27,41 @@ let privacy: typeof import('./customer-privacy');
 let delivery: typeof import('./delivery');
 function tenant<T>(work: (tx: ScopedDb) => Promise<T>) {
   return scoped.withTenantDb(orgId, work);
+}
+
+function buildRouter(
+  trpc: typeof import('@/server/trpc'),
+  customersRouter: typeof import('@/server/routers/restaurant-customers')
+) {
+  return trpc.router({ restaurantCustomers: customersRouter.restaurantCustomersRouter });
+}
+
+function caller(db: ScopedDb, persona: 'owner' | 'administrator' | 'manager') {
+  return createCaller({
+    db,
+    session: {
+      expires: 'later',
+      user: {
+        id: actorId(persona),
+        organizationId: orgId,
+        role: persona === 'owner' ? 'ADMIN' : 'EMPLOYEE',
+        department: 'ops',
+        status: 'ACTIVE',
+      },
+    },
+    organization: null,
+    support: null,
+    entitlements: {
+      organizationId: orgId,
+      enabledModules: ['restaurant-core', 'restaurant-loyalty'],
+      modules: [],
+      limits: {},
+      activeSeats: 3,
+      seatLimit: 10,
+    },
+    requestMeta: { ip: null, userAgent: null },
+    audit: { detail: {}, db },
+  } as unknown as TRPCContext).restaurantCustomers;
 }
 
 describe.skipIf(!ownerUrl || !runtimeUrl)('N6 customer privacy and branch scope', () => {
@@ -42,19 +82,31 @@ describe.skipIf(!ownerUrl || !runtimeUrl)('N6 customer privacy and branch scope'
       })
     );
     expect(roles[0]).not.toBe(roles[1]);
-    [scoped, customers, privacy, delivery] = await Promise.all([
-      import('@/lib/tenancy/scoped-db'),
-      import('./customers'),
-      import('./customer-privacy'),
-      import('./delivery'),
-    ]);
+    const [db, customerService, privacyService, deliveryService, router, terminal, trpc] =
+      await Promise.all([
+        import('@/lib/tenancy/scoped-db'),
+        import('./customers'),
+        import('./customer-privacy'),
+        import('./delivery'),
+        import('@/server/routers/restaurant-customers'),
+        import('./terminal-customers'),
+        import('@/server/trpc'),
+      ]);
+    scoped = db;
+    customers = customerService;
+    privacy = privacyService;
+    delivery = deliveryService;
+    terminalCustomers = terminal;
+    createCaller = buildRouter(trpc, router).createCaller;
     await scoped.withPlatformDb((tx) =>
       tx.organization.create({
         data: { id: orgId, slug: 'n6-' + suffix, legalName: 'Fixture', displayName: 'Fixture' },
       })
     );
     await tenant(async (tx) => {
-      await tx.restaurantCustomer.createMany({ data: [{ id: shared }, { id: other }] });
+      await tx.restaurantCustomer.createMany({
+        data: [{ id: shared }, { id: other }, { id: noHistory }],
+      });
       const staff = await tx.restaurantStaffProfile.create({ data: { displayName: 'Fixture' } });
       for (const branchId of [local, remote]) {
         await tx.restaurantBranch.create({ data: { id: branchId, name: branchId } });
@@ -85,6 +137,37 @@ describe.skipIf(!ownerUrl || !runtimeUrl)('N6 customer privacy and branch scope'
             type: 'VISIT',
           },
         });
+      }
+      await tx.organizationDepartment.create({ data: { key: 'ops', name: 'Operations' } });
+      for (const persona of ['owner', 'administrator', 'manager']) {
+        const capabilities = ['customers:read', 'customers:manage'];
+        if (persona !== 'manager') capabilities.push('restaurant:configure');
+        const role = await tx.organizationRole.create({
+          data: {
+            key: persona,
+            name: persona,
+            isSystem: persona === 'owner',
+            permissions: {
+              create: capabilities.map((capability) => ({ capability, effect: 'ALLOW' })),
+            },
+          },
+        });
+        await tx.user.create({
+          data: {
+            id: actorId(persona),
+            name: persona,
+            email: actorId(persona) + '@test.invalid',
+            role: persona === 'owner' ? 'ADMIN' : 'EMPLOYEE',
+            department: 'ops',
+            title: 'Fixture',
+            organizationRoleId: role.id,
+          },
+        });
+        if (persona !== 'owner') {
+          await tx.restaurantStaffProfile.create({
+            data: { userId: actorId(persona), displayName: persona, primaryBranchId: local },
+          });
+        }
       }
       await tx.customerInteraction.create({
         data: {
@@ -229,7 +312,7 @@ describe.skipIf(!ownerUrl || !runtimeUrl)('N6 customer privacy and branch scope'
     expect(order.customerId).toBeNull();
   });
 
-  it('keeps a newly registered guest in its own branch before its first order', async () => {
+  it('attaches a guest registered at another branch to a local terminal order', async () => {
     await tenant(async (tx) => {
       const guest = await customers.createCustomer(tx, {
         displayName: 'Registration fixture',
@@ -240,12 +323,52 @@ describe.skipIf(!ownerUrl || !runtimeUrl)('N6 customer privacy and branch scope'
         reason: 'NOT_FOUND',
       });
       await expect(
-        customers.attachCustomerToOrder(tx, {
+        terminalCustomers.attachCustomerForBranch(tx, {
           customerId: guest.id,
           orderId: 'open_' + local,
-          branchIds: [local],
+          branchId: local,
         })
-      ).rejects.toMatchObject({ reason: 'NOT_FOUND' });
+      ).resolves.toMatchObject({ customerId: guest.id, orderId: 'open_' + local, branchId: local });
+    });
+  });
+
+  it('includes customers with no branch history for an all-branch administrator', async () => {
+    await tenant(async (tx) => {
+      const api = caller(tx, 'administrator');
+      expect((await api.list({})).customers.map((row) => row.id)).toContain(noHistory);
+      expect((await api.detail({ customerId: noHistory })).id).toBe(noHistory);
+      const exported = await api.export({ customerId: noHistory });
+      expect(exported.profile.id).toBe(noHistory);
+      expect(exported).not.toHaveProperty('scopeNotice');
+    });
+  });
+
+  it('gives a tenant owner without a staff profile access to the directory, detail and export', async () => {
+    await tenant(async (tx) => {
+      expect(await tx.restaurantStaffProfile.count({ where: { userId: actorId('owner') } })).toBe(
+        0
+      );
+      const api = caller(tx, 'owner');
+      expect((await api.list({})).customers.map((row) => row.id)).toContain(noHistory);
+      expect((await api.detail({ customerId: noHistory })).id).toBe(noHistory);
+      expect((await api.export({ customerId: noHistory })).profile.id).toBe(noHistory);
+    });
+  });
+
+  it('marks the privacy export as partial for a branch-limited manager', async () => {
+    await tenant(async (tx) => {
+      const api = caller(tx, 'manager');
+      const listed = (await api.list({})).customers.map((row) => row.id);
+      expect(listed).toContain(shared);
+      expect(listed).not.toContain(other);
+      expect(listed).not.toContain(noHistory);
+      await expect(api.detail({ customerId: noHistory })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+      });
+      const exported = await api.export({ customerId: shared });
+      expect(exported.orders.map((row) => row.branchId)).toEqual([local]);
+      expect(exported.interactions.map((row) => row.branchId)).toEqual([local]);
+      expect(exported).toHaveProperty('scopeNotice', 'This export omits data from other branches.');
     });
   });
 

@@ -231,6 +231,7 @@ export async function exportCustomerData(db: ScopedDb, customerId: string, branc
 
   return {
     profile,
+    ...(branchIds && { scopeNotice: 'This export omits data from other branches.' }),
     addresses: addresses.map(({ latitude, longitude, ...address }) => ({
       ...address,
       latitude: latitude?.toString() ?? null,
