@@ -11,6 +11,7 @@ const runtimeUrl = process.env.TEST_DATABASE_URL;
 const ownerUrl = process.env.PHARMACY_TEST_OWNER_DATABASE_URL;
 const main = 'p3_' + randomUUID();
 const other = 'p3_' + randomUUID();
+const noise = 'p3_' + randomUUID();
 const policy = { windowDays: 10, coverDays: 5 };
 const readAt = new Date('2026-04-15T12:00:00Z');
 
@@ -18,7 +19,7 @@ describe.skipIf(!runtimeUrl)('P3 branch reorder suggestions', () => {
   const client = new Client({ connectionString: ownerUrl ?? runtimeUrl });
   let plans: { text: string; ms: number }[] = [];
 
-  async function seed(org: string, count: number, sold: number) {
+  async function seed(org: string, count: number, sold: number, bulk = 0) {
     await scopeAs(client, org, org + '_branch');
     const insert = (sql: string) => client.query(sql, [org]);
     await insert(`INSERT INTO organizations (id,slug,"legalName","displayName",vertical,"updatedAt")
@@ -64,6 +65,28 @@ describe.skipIf(!runtimeUrl)('P3 branch reorder suggestions', () => {
       VALUES ($1||'_store',$1,$1||'_branch','P3','Fixture store','STORE',now())`);
     await insert(`INSERT INTO pharmacy_stock_movements (id,"organizationId","branchId","inventoryLotId","stockLocationId",kind,disposition,"quantityUnits","sealedPackDelta","actorId","idempotencyKey","occurredAt")
       VALUES ($1||'_move',$1,$1||'_branch',$1||'_lot',$1||'_store','RECEIPT','AVAILABLE',10,1,$1||'_actor','P3','2026-04-01')`);
+  
+    // Catalog-scale demand for medicines 3..bulk+2. Each has a completed in-window sale,
+    // a safety stock, an approved order line, a batch, a lot and received stock covering
+    // its target, so the query reads every table but the plan output stays unchanged.
+    if (bulk > 0) {
+      const generate = (sql: string) => client.query(sql, [org, bulk]);
+      await generate(`INSERT INTO pharmacy_sales (id,"organizationId","branchId",status,"createdByUserId","completedAt","updatedAt")
+        SELECT $1||'_bsale'||g,$1,$1||'_branch','COMPLETED',$1||'_actor','2026-04-14',now() FROM generate_series(1,50) AS g WHERE $2::int>0`);
+      await generate(`INSERT INTO pharmacy_sale_lines (id,"organizationId","branchId","saleId","medicineId","presentationId","packLevelId","saleUnit",quantity,"canonicalUnitsPerSaleUnit","canonicalUnits","unitPriceMinor","grossMinor","proRataCeilingMinor","unitCostMinor","idempotencyKey")
+        SELECT $1||'_bsl'||i,$1,$1||'_branch',$1||'_bsale'||(i%50+1),$1||'_m'||(i+2),$1||'_pr1',$1||'_pk1','UNIT',10,1,10,2,20,2,1,$1||'_bsl'||i
+        FROM generate_series(1,$2::int) AS i`);
+      await generate(`INSERT INTO pharmacy_safety_stocks (id,"organizationId","branchId","medicineId","safetyStockUnits","approvedByUserId","approvedAt","updatedAt")
+        SELECT $1||'_bss'||i,$1,$1||'_branch',$1||'_m'||(i+2),3,$1||'_verifier','2026-04-01',now() FROM generate_series(1,$2::int) AS i`);
+      await generate(`INSERT INTO pharmacy_purchase_order_lines (id,"organizationId","purchaseOrderId","lineNumber","medicineId","packLevelId","orderedPacks","canonicalUnitsPerPack","orderedCanonicalUnits","listPricePerPackMinor","leadTimeDays")
+        SELECT $1||'_bpol'||i,$1,$1||'_po',i+1,$1||'_m'||(i+2),$1||'_pk1',1,10,10,200,5 FROM generate_series(1,$2::int) AS i`);
+      await generate(`INSERT INTO pharmacy_manufacturing_batches (id,"organizationId","medicineId","batchNumber","updatedAt")
+        SELECT $1||'_bbatch'||i,$1,$1||'_m'||(i+2),'P3',now() FROM generate_series(1,$2::int) AS i`);
+      await generate(`INSERT INTO pharmacy_inventory_lots (id,"organizationId","branchId","manufacturingBatchId","packLevelId","unitsPerPack","supplierName","supplierInvoiceRef","unitCostMinor","printedMrpMinor","receivedAt","updatedAt")
+        SELECT $1||'_blot'||i,$1,$1||'_branch',$1||'_bbatch'||i,$1||'_pk1',10,'Fixture supplier','P3',1,2,'2026-04-01',now() FROM generate_series(1,$2::int) AS i`);
+      await generate(`INSERT INTO pharmacy_stock_movements (id,"organizationId","branchId","inventoryLotId","stockLocationId",kind,disposition,"quantityUnits","sealedPackDelta","actorId","idempotencyKey","occurredAt")
+        SELECT $1||'_bmove'||i,$1,$1||'_branch',$1||'_blot'||i,$1||'_store','RECEIPT','AVAILABLE',100,10,$1||'_actor','P3b'||i,'2026-04-01' FROM generate_series(1,$2::int) AS i`);
+    }
   }
 
   async function facts(org: string, measure = false) {
@@ -104,11 +127,24 @@ describe.skipIf(!runtimeUrl)('P3 branch reorder suggestions', () => {
     expect(roles.version).toBeGreaterThanOrEqual(160000);
     expect(roles.version).toBeLessThan(170000);
     expect(roles.privileged || roles.privileged_owner).toBe(false);
-    await seed(main, 26000, 41);
-    await seed(other, 1000, 29);
+    await seed(main, 26000, 41, 4000);
+    await seed(other, 1000, 29, 300);
+    // Other businesses' rows, so the tested branch is a small slice of every table.
+    await seed(noise, 30000, 7, 28000);
     // An optional fixture owner can refresh catalog statistics in the same rollback-only transaction.
     if (ownerUrl) {
-      await client.query('ANALYZE pharmacy_medicines');
+      for (const table of [
+        'pharmacy_medicines',
+        'pharmacy_sales',
+        'pharmacy_sale_lines',
+        'pharmacy_safety_stocks',
+        'pharmacy_stock_balances',
+        'pharmacy_inventory_lots',
+        'pharmacy_manufacturing_batches',
+        'pharmacy_purchase_orders',
+        'pharmacy_purchase_order_lines',
+      ])
+        await client.query('ANALYZE ' + table);
       await client.query(
         'SET LOCAL ROLE ' + escapeIdentifier(decodeURIComponent(new URL(runtimeUrl!).username))
       );
@@ -161,8 +197,8 @@ describe.skipIf(!runtimeUrl)('P3 branch reorder suggestions', () => {
   it('reads only the second business catalog and reorder facts in its own scope', async () => {
     const rows = await facts(other);
     expect(rows.map((row) => [row.medicineId, row.soldUnits])).toEqual([
-      [other + '_m1', 29],
       [other + '_m2', 5],
+      [other + '_m1', 29],
     ]);
     const visible = await client.query(
       `SELECT count(*)::int AS total, bool_and("organizationId"=$1) AS own FROM pharmacy_medicines`,
@@ -184,9 +220,11 @@ describe.skipIf(!runtimeUrl)('P3 branch reorder suggestions', () => {
       );
     }, 120000);
 
-    it('avoids a sequential scan of the medicine catalog on every run', () => {
+    it('avoids a sequential scan of the catalog, sales, stock and order tables on every run', () => {
       for (const plan of plans)
-        expect(plan.text).not.toMatch(/Seq Scan on (?:public\.)?pharmacy_medicines\b/);
+        expect(plan.text).not.toMatch(
+          /Seq Scan on (?:public\.)?pharmacy_(?:medicines|sale_lines|stock_balances|inventory_lots|purchase_order_lines)\b/
+        );
     });
     it('keeps median database execution time below 1500 ms', () => {
       expect(plans[2].ms).toBeLessThan(1500);
