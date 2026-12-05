@@ -61,6 +61,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
     reason:
       'Passwords and signed-in sessions. Starting or completing a password reset is public, and is refused when the request carries a support session: the reset link goes to the member\u2019s mailbox, and a session acting as that member could otherwise use it to set a password it knows.',
     mutations: [
+      'invitations.accept',
       'passwordReset.request',
       'passwordReset.reset',
       'organizationAdmin.resetMemberPassword',
@@ -241,7 +242,6 @@ export const SUPPORT_MAY: Readonly<Record<string, string>> = {
   'hotelProperty.spaces': 'create setActive update',
   hotelProperty: 'update',
   'hotelRates.mealPlans': 'create setActive update',
-  invitations: 'accept',
   meetings:
     'cancelOccurrence create delete logJoin logLeave markJoined rescheduleOccurrence update',
   notes: 'create delete restoreRevision setShares update',
@@ -338,8 +338,6 @@ export const SUPPORT_MAY: Readonly<Record<string, string>> = {
 export const SUPPORT_MAY_NOTES: Readonly<Record<string, string>> = {
   'pharmacySales.counterUploadReceiptLogo':
     'Ordinary receipt branding setup, audited with the support operator’s identity.',
-  'invitations.accept':
-    'Public. Needs the one-time invitation link from the invited person\u2019s mailbox, which a support session cannot read; inviting is refused too.',
   'team.markNotificationRead':
     'An ordinary notice. The "support access started" notice is refused in the resolver for a support session.',
   'team.markAllNotificationsRead':

@@ -146,11 +146,24 @@ describeIfDatabase('token single use, against PostgreSQL', () => {
           password: 'not-a-real-hash',
         },
       });
+      await db.user.create({
+        data: {
+          id: id('user_issuer'),
+          organizationId,
+          email: `issuer.${suffix}@example.test`,
+          name: 'Invitation Issuer',
+          title: 'Administrator',
+          department: department.key,
+          role: 'ADMIN',
+          status: 'ACTIVE',
+        },
+      });
       await db.invitation.create({
         data: {
           id: id('inv'),
           organizationId,
           userId: id('user_invitee'),
+          invitedById: id('user_issuer'),
           email: `invitee.${suffix}@example.test`,
           tokenHash: hashToken(inviteToken),
           expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),

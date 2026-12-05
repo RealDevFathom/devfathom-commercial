@@ -1,3 +1,4 @@
+import { hashInviteToken } from '@/lib/invite-token';
 import { z } from 'zod';
 import {
   recordScimEvent,
@@ -69,6 +70,12 @@ async function finishDirectoryEmailChange(
     selfChange: false,
     changedById: null,
   });
+  const confirmation =
+    change.confirmationToken &&
+    (await ctx.db.user.findUniqueOrThrow({
+      where: { id: user.id },
+      select: { role: true, organizationRoleId: true },
+    }));
   // Who (the SCIM token), for whom, old and new address; in the request's transaction.
   await ctx.db.auditLog.create({
     data: {
@@ -85,7 +92,18 @@ async function finishDirectoryEmailChange(
       targetLabel: user.name,
       outcome: 'SUCCESS',
       changes: { email: { before: from, after: user.email } },
-      metadata: { emailChange: emailChangeAudit(ctx, change) },
+      metadata: {
+        emailChange: {
+          ...emailChangeAudit(ctx, change),
+          ...(change.confirmationToken && confirmation
+            ? {
+                invitationBinding: hashInviteToken(hashInviteToken(change.confirmationToken)),
+                role: confirmation.role,
+                organizationRoleId: confirmation.organizationRoleId ?? '',
+              }
+            : {}),
+        },
+      },
     },
   });
   return change;
