@@ -1,3 +1,5 @@
+import { runDeferredSenderJob } from '@/lib/pharmacy/whatsapp/waha-deferred';
+import { runSenderJob } from '@/lib/pharmacy/whatsapp/waha-jobs';
 import { timingSafeEqual } from 'node:crypto';
 
 import { NextResponse } from 'next/server';
@@ -26,5 +28,7 @@ export async function POST(request: Request) {
   }
   const input = (await request.json().catch(() => ({}))) as { limit?: unknown };
   const limit = typeof input.limit === 'number' && Number.isFinite(input.limit) ? input.limit : 100;
-  return NextResponse.json(await processDueWhatsAppKhataReminders({ limit }));
+  const deferred = await runDeferredSenderJob(['KHATA_REMINDER'], limit);
+  const result = await runSenderJob(limit, processDueWhatsAppKhataReminders);
+  return NextResponse.json(deferred ? { ...result, deferred } : result);
 }

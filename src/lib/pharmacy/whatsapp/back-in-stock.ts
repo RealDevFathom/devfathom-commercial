@@ -20,6 +20,8 @@ import { linkRestockRecoveries } from '../sales';
 import { claimMessageLogInTransaction, sendClaimedMessage } from './message-log';
 import { canMessageCustomer, normalizeWhatsAppNumber, phoneLast4 } from './messages';
 import {
+  hasWhatsAppSender,
+  isWhatsAppSenderConnected,
   createWhatsAppProvider,
   readWhatsAppConfig,
   type WhatsAppConfig,
@@ -36,6 +38,7 @@ export type BackInStockRunResult = {
   scanned: number;
   sent: number;
   prepared: number;
+  held?: number;
   unknown: number;
   failed: number;
   duplicate: number;
@@ -82,7 +85,7 @@ export async function processBackInStockNotices(
   const provider = options.provider ?? createWhatsAppProvider(config);
   const policy = options.policy ?? readBackInStockPolicy();
   const result: BackInStockRunResult = {
-    configured: Boolean(config.templates.backInStock && config.phoneNumberId),
+    configured: Boolean(config.templates.backInStock && hasWhatsAppSender(config)),
     scanned: 0,
     sent: 0,
     prepared: 0,
@@ -118,6 +121,8 @@ export async function processBackInStockNotices(
       select: { id: true, name: true },
       orderBy: { id: 'asc' },
     });
+    if (config.provider === 'waha' && !(await isWhatsAppSenderConnected(config, db)))
+      result.configured = false;
     if (!result.configured) return { branches, claims: [] as Claim[] };
     if (
       !hasModule(await resolveOrganizationEntitlements(organizationId, db, now), 'pharmacy-crm')
@@ -132,7 +137,7 @@ export async function processBackInStockNotices(
         hourCycle: 'h23',
       }).format(now)
     );
-    if (hour >= 22 || hour < 8) {
+    if (config.provider !== 'waha' && (hour >= 22 || hour < 8)) {
       result.quietHours = true;
       return { branches, claims: [] as Claim[] };
     }
@@ -313,9 +318,12 @@ export async function processBackInStockNotices(
           to: claim.to,
           template: 'backInStock',
           parameters: claim.parameters,
-        })
+        }),
+      provider.name === 'waha'
     );
     if (outcome === 'SENT') result.sent += 1;
+    else if (outcome === 'DEFERRED') result.held = (result.held ?? 0) + 1;
+    else if (outcome === 'OPTED_OUT') result.skippedNoConsent += 1;
     else if (outcome === 'PREPARED') result.prepared += 1;
     else if (outcome === 'UNKNOWN') result.unknown += 1;
     else result.failed += 1;

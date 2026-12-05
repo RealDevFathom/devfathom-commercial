@@ -31,7 +31,12 @@ import {
   verifyPortalSignIn,
   type PortalSession,
 } from './customer-portal';
-import { portalSyntheticSender, portalWhatsAppReady, reportPortalFailure } from './portal-delivery';
+import {
+  portalSyntheticSender,
+  portalWhatsAppReady,
+  readPortalWhatsAppConfig,
+  reportPortalFailure,
+} from './portal-delivery';
 import { portalSignInMessages } from './portal-sign-in-messages';
 import { MAX_PRESCRIPTION_FILE_BYTES, persistPrescriptionFile } from './prescription-files';
 import { createWhatsAppProvider, readWhatsAppConfig } from './whatsapp/provider';
@@ -234,7 +239,7 @@ export async function portalContext(request: Request) {
           [`start:${fingerprint}`, 5],
         ]);
         if (blocked) return portalResponse.limited(blocked);
-        const config = readWhatsAppConfig();
+        const config = await readPortalWhatsAppConfig(organizationId, readWhatsAppConfig());
         const synthetic = portalSyntheticSender(tenant, requestHost(request), config);
         if (!synthetic && !portalWhatsAppReady(organizationId, config))
           return portalResponse.invalid(portalSignInMessages.setup);

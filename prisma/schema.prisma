@@ -6302,10 +6302,12 @@ enum RestaurantActivationAcknowledgementKind {
 }
 
 model Organization {
+  pharmacyWahaConnected Boolean @default(false)
   pharmacyChurnScoringRuns      PharmacyChurnScoringRun[]
   pharmacyDrapRecallFeedRuns    PharmacyDrapRecallFeedRun[]
   pharmacyMigrationSources      PharmacyMigrationSource[]
   pharmacyMessageLogs           PharmacyMessageLog[]
+  pharmacyWahaSession           PharmacyWahaSession?
   pharmacyHostedReceipts        PharmacyHostedReceipt[]
   pharmacyWhatsAppAccountEvents PharmacyWhatsAppAccountEvent[]
   id                            String                         @id @default(cuid())
@@ -16461,7 +16463,74 @@ model PharmacyCampaignDispatchAttempt {
   @@map("pharmacy_campaign_dispatch_attempts")
 }
 
+// The WAHA migrations own forced RLS, check constraints, and partial indexes.
+model PharmacyWahaSession {
+  organizationId         String    @id
+  sessionName            String    @unique
+  selector               String    @unique
+  encryptedApiKey        String
+  encryptedWebhookSecret String
+  status                 String    @default("DISCONNECTED")
+  connectedNumber        String?
+  statusAt               DateTime? @db.Timestamptz(6)
+  restrictionCode        Int?
+  perMinute              Int       @default(1)
+  perDay                 Int       @default(0)
+  portalCodes            Boolean   @default(false)
+  operationToken         String?   @db.Uuid
+  operationUntil         DateTime? @db.Timestamptz(6)
+
+  organization Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  attempts     PharmacyWahaAttempt[]
+  events       PharmacyWahaEvent[]
+
+  @@map("pharmacy_waha_sessions")
+}
+
+model PharmacyWahaAttempt {
+  id                String   @id @db.Uuid
+  organizationId    String
+  createdAt         DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+  cold              Boolean
+  purpose           String
+  outcome           String   @default("PENDING")
+  providerMessageId        String?
+  deferredLogId            String?  @unique(map: "waha_deferred_log_key")
+  encryptedDeferredPayload String?
+  deferredLease            String?   @db.Uuid
+  deferredLeaseUntil       DateTime? @db.Timestamptz(6)
+
+  deferredLog PharmacyMessageLog? @relation(fields: [deferredLogId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  session PharmacyWahaSession @relation(fields: [organizationId], references: [organizationId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([organizationId, createdAt], map: "waha_attempt_window")
+  @@map("pharmacy_waha_attempts")
+}
+
+model PharmacyWahaEvent {
+  organizationId    String
+  eventKey          String
+  requestKey        String
+  semanticKey       String
+  providerMessageId String?
+  ack               Int?      @db.SmallInt
+  hiddenContactKey  String?
+  hiddenStopAt      DateTime? @db.Timestamptz(6)
+  hiddenStopApplied Boolean   @default(false)
+
+  session PharmacyWahaSession @relation(fields: [organizationId], references: [organizationId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([organizationId, eventKey])
+  @@unique([organizationId, semanticKey])
+  @@unique([organizationId, requestKey])
+  @@map("pharmacy_waha_events")
+}
+
 model PharmacyMessageLog {
+  ownerRequestedKhata Boolean @default(false)
+  wahaAck           Int?     @db.SmallInt
+  earliestSendAt    DateTime? @db.Timestamptz(6)
+  wahaDeferred      PharmacyWahaAttempt?
   id                String   @id @default(cuid())
   organizationId    String   @default(dbgenerated("current_setting('app.current_organization_id', true)"))
   branchId          String?
