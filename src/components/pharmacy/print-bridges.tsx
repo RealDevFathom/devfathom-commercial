@@ -230,9 +230,8 @@ export function PharmacyPrintBridges({
           <details className="max-w-prose text-sm text-text-muted">
             <summary className={detailsClass}>Where to put the key</summary>
             <p>
-              On the printer computer, save it in the file set by{' '}
-              <code>PRINT_BRIDGE_TOKEN_FILE</code>. Only the account running the bridge should be
-              able to read that file.
+              On the printer computer, save the key in the file named in the print bridge settings.
+              Only the account that runs the print bridge should be able to read this file.
             </p>
           </details>
           <Button type="button" className="min-h-11" onClick={() => setCredential(null)}>
