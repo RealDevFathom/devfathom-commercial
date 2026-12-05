@@ -225,6 +225,25 @@ async function lockLotForClaim(
   };
 }
 
+/** Pharmacy branches use the organization's calendar time zone. Read it once for all lines. */
+async function assertReturnWindowsOpen(
+  db: ScopedDb,
+  organizationId: string,
+  lines: readonly { returnWindowEndsAt: Date }[],
+  at: Date
+) {
+  const [organization] = await db.$queryRaw<
+    { timezone: string }[]
+  >`SELECT timezone FROM organizations WHERE id = ${organizationId}`;
+  for (const line of lines) {
+    assertReturnWindowOpen({
+      returnWindowEndsAt: line.returnWindowEndsAt,
+      at,
+      timeZone: organization?.timezone,
+    });
+  }
+}
+
 /**
  * Take the INV-09 reservation for every line and move the return to SUBMITTED.
  * From here the claimed quantity is invisible to sale allocation and to any
@@ -245,6 +264,8 @@ export async function submitPurchaseReturn(
   const found = await loadReturn(db, scope, input.purchaseReturnId, supplier);
   assertPurchaseReturnTransition(found.status as PurchaseReturnStatus, 'SUBMITTED');
 
+  await assertReturnWindowsOpen(db, scope.organizationId, found.lines, input.at);
+
   // DEV-825: lock every line's lot balances in the global key order first, so
   // the per-line claim checks below only re-enter locks this return holds.
   await lockStockRowsFrom(
@@ -262,7 +283,6 @@ export async function submitPurchaseReturn(
     { balance: true }
   );
   for (const line of found.lines) {
-    assertReturnWindowOpen({ returnWindowEndsAt: line.returnWindowEndsAt, at: input.at });
     const locked = await lockLotForClaim(db, scope, line.inventoryLotId);
     if (!locked) throw new PharmacySupplierReturnError('ALREADY_CLAIMED');
     assertClaimable({
@@ -453,6 +473,7 @@ export async function dispatchPurchaseReturn(
   } else {
     if (sent) throw new PharmacySupplierReturnError('ALREADY_DISPATCHED');
     assertPurchaseReturnTransition(found.status as PurchaseReturnStatus, 'DISPATCHED');
+    await assertReturnWindowsOpen(db, scope.organizationId, found.lines, input.at);
   }
   const controlled =
     Boolean(lateLine) || found.lines.some((line) => line.lot.batch.medicine.controlled);
