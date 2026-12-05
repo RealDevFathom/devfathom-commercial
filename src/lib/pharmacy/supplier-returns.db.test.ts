@@ -157,7 +157,9 @@ async function stockLot(db: ScopedDb, fixture: Scenario, units: number, label: s
     packLevelId: fixture.packLevelId,
     stockLocationId: fixture.locationId,
     unitsPerPack: 10,
-    supplierName: 'Distributor Ltd',
+    supplierName: (
+      await db.pharmacySupplier.findUniqueOrThrow({ where: { id: fixture.supplierId } })
+    ).name,
     supplierInvoiceRef: `INV-${tag(label)}`,
     unitCostMinor: 1200,
     printedMrpMinor: 2000,
