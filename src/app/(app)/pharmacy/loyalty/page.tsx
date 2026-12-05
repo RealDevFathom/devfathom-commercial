@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Stat } from '@/components/ui/stat';
 import { StatusPill } from '@/components/ui/status-pill';
 import { createTRPCContext } from '@/server/trpc';
+import { hasModule } from '@/lib/entitlements';
 import { pharmacyLoyaltyRouter } from './loyalty-router';
 import { formatWorkspaceDate, formatWorkspaceDateTime } from '@/lib/timezone';
 import { LoyaltyCustomerSearch } from './customer-search';
@@ -55,7 +56,23 @@ async function loadLoyalty(text: (key: string) => string) {
     const caller = pharmacyLoyaltyRouter.createCaller(ctx);
     // Times show on the organisation's clock (UTC when it has no zone).
     const timeZone = ctx.organization?.timezone ?? null;
-    const branches = await caller.branches();
+    const user = ctx.session?.user;
+    const branches = await caller.branches().catch((error: unknown) => {
+      // Keep the router's refusal authoritative and do not load any ledger data.
+      if (
+        error instanceof TRPCError &&
+        error.code === 'FORBIDDEN' &&
+        user?.organizationId &&
+        user.role !== 'ADMIN' &&
+        user.organizationId === ctx.entitlements.organizationId &&
+        (!ctx.organization || ctx.organization.id === user.organizationId) &&
+        hasModule(ctx.entitlements, 'pharmacy-crm')
+      ) {
+        return null;
+      }
+      throw error;
+    });
+    if (!branches) return { state: 'settings-denied' as const };
     if (!branches.length) return { state: 'empty' as const };
     const branchId = text('branchId') || branches[0]!.id;
     if (!branches.some((branch) => branch.id === branchId))
@@ -121,6 +138,18 @@ export default async function LoyaltyPage({
     />
   );
   const data = await loadLoyalty(text);
+  if (data.state === 'settings-denied') {
+    return (
+      <div className="min-w-0 space-y-6">
+        {header}
+        <SectionCard title="Loyalty access required" titleLevel={2}>
+          <p role="alert" className="text-sm text-text-muted">
+            Only the owner or an administrator can change loyalty settings.
+          </p>
+        </SectionCard>
+      </div>
+    );
+  }
   if (data.state === 'error') {
     const { denied } = data;
     return (
@@ -530,6 +559,7 @@ export default async function LoyaltyPage({
               branchId={branchId}
               customerId={customerId}
               activeCard={card ? { issuedAt: card.issuedAt.toISOString() } : null}
+              loyaltyActive={history.customer.loyaltyActive !== false}
               timeZone={timeZone}
             />
           </div>
