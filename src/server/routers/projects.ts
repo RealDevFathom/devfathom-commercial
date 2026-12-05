@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { Prisma } from '@/generated/prisma/client';
+import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { z } from 'zod';
 import { router, protectedProcedure } from '../trpc';
 import { TRPCError } from '@trpc/server';
@@ -59,9 +62,49 @@ const hoursInput = z
   .max(999.99, 'Hours must be 999.99 or less')
   .refine((n) => Number(n.toFixed(2)) === n, 'Hours can have at most two decimal places');
 
-// Prisma returns Decimal; rollups are computed as Number and rounded back to the
-// same 2-decimal precision the column stores.
-const round2 = (n: number) => Math.round(n * 100) / 100;
+// HTTP requests already own a tenant transaction. Direct callers also need one
+// so that the row locks survive through authorization and the final read/write.
+const transactionalProcedure = protectedProcedure.use(({ ctx, next }) =>
+  ctx.db.$transaction(async (tx) => {
+    const result = await next({ ctx: { ...ctx, db: tx as ScopedDb } });
+    if (!result.ok) throw result.error;
+    return result;
+  })
+);
+
+async function lockTasks(db: ScopedDb, ids: string[]) {
+  await db.$queryRaw`SELECT id FROM tasks WHERE id = ANY(${ids}) ORDER BY id FOR SHARE`;
+}
+
+// Discover the graph, lock tasks in stable order, then resolve membership using
+// their current columns. Edges added during hydration are filtered against the
+// same set, so a new neighbor can never borrow the root's authorization.
+async function visibleGraphTasks(
+  db: ScopedDb,
+  user: { id: string; role?: string | null },
+  roots: Prisma.Sql
+) {
+  const locked = await db.$queryRaw<{ id: string }[]>(Prisma.sql`
+    WITH roots AS (${roots}), neighbors AS (
+      SELECT id FROM roots
+      UNION ALL SELECT "parentId" FROM roots
+      UNION ALL SELECT id FROM tasks WHERE "parentId" IN (SELECT id FROM roots)
+      UNION ALL SELECT "blockingTaskId" FROM task_blockers WHERE "blockedTaskId" IN (SELECT id FROM roots)
+      UNION ALL SELECT "blockedTaskId" FROM task_blockers WHERE "blockingTaskId" IN (SELECT id FROM roots)
+    )
+    SELECT id FROM tasks WHERE id IN (SELECT * FROM neighbors) ORDER BY id FOR SHARE
+  `);
+  const ids = locked.map((row) => row.id);
+  if (user.role === 'ADMIN') return new Set(ids);
+  const visible = await db.task.findMany({
+    where: {
+      id: { in: ids },
+      column: { board: { project: { members: { some: { userId: user.id } } } } },
+    },
+    select: { id: true },
+  });
+  return new Set(visible.map((row) => row.id));
+}
 
 export const projectsRouter = router({
   getAll: protectedProcedure.query(async ({ ctx }) => {
@@ -455,11 +498,18 @@ export const projectsRouter = router({
     });
   }),
 
-  getBoardWithTasks: protectedProcedure
+  getBoardWithTasks: transactionalProcedure
     .input(z.object({ boardId: z.string() }))
     .query(async ({ ctx, input }) => {
       await assertBoardAccess(ctx, input.boardId);
-      return ctx.db.board.findUnique({
+      const visible = await visibleGraphTasks(
+        ctx.db,
+        ctx.session.user,
+        Prisma.sql`
+        SELECT t.id,t."parentId" FROM tasks t JOIN columns c ON c.id=t."columnId" WHERE c."boardId"=${input.boardId}
+      `
+      );
+      const board = await ctx.db.board.findUnique({
         where: { id: input.boardId },
         include: {
           project: {
@@ -498,7 +548,7 @@ export const projectsRouter = router({
                   // open (its blocking task isn't in a done column).
                   blockedBy: {
                     select: {
-                      blockingTask: { select: { column: { select: { name: true } } } },
+                      blockingTask: { select: { id: true, column: { select: { name: true } } } },
                     },
                   },
                   _count: { select: { comments: true, attachments: true, checklists: true } },
@@ -508,6 +558,15 @@ export const projectsRouter = router({
           },
         },
       });
+      if (!board) return null;
+      for (const column of board.columns) {
+        column.tasks = column.tasks.filter((task) => visible.has(task.id));
+        for (const task of column.tasks) {
+          if (task.parentId && !visible.has(task.parentId)) task.parentId = null;
+          task.blockedBy = task.blockedBy.filter((edge) => visible.has(edge.blockingTask.id));
+        }
+      }
+      return board;
     }),
 
   /**
@@ -771,6 +830,8 @@ export const projectsRouter = router({
         // deadlock), then re-check the task has not moved since the access check.
         const lockIds = [...new Set([sourceColumnId, input.targetColumnId])].sort();
         await tx.$queryRaw`SELECT id FROM columns WHERE id = ANY(${lockIds}) ORDER BY id FOR UPDATE`;
+        await tx.$queryRaw`SELECT id FROM tasks WHERE id = ${input.taskId} FOR UPDATE`;
+        await assertTaskAccess({ ...ctx, db: tx }, input.taskId);
         const current = await tx.task.findUnique({
           where: { id: input.taskId },
           select: { columnId: true },
@@ -911,6 +972,10 @@ export const projectsRouter = router({
           ...new Set([input.targetColumnId, ...before.map((row) => row.columnId)]),
         ].sort();
         await tx.$queryRaw`SELECT id FROM columns WHERE id = ANY(${lockIds}) ORDER BY id FOR UPDATE`;
+        await tx.$queryRaw`SELECT id FROM tasks WHERE id = ANY(${input.taskIds}) ORDER BY id FOR UPDATE`;
+        for (const taskId of new Set(input.taskIds)) {
+          await assertTaskAccess({ ...ctx, db: tx }, taskId);
+        }
         const after = await tx.task.findMany({
           where: { id: { in: input.taskIds } },
           select: { id: true, columnId: true },
@@ -994,11 +1059,13 @@ export const projectsRouter = router({
 
   // IMP-PROJ-08: bulk-delete the selected tasks (cascades to comments,
   // checklists, labels and assignees just like the single-task deleteTask).
-  bulkDeleteTasks: protectedProcedure
+  bulkDeleteTasks: transactionalProcedure
     .input(z.object({ taskIds: z.array(z.string()).min(1) }))
     .mutation(async ({ ctx, input }) => {
-      for (const taskId of input.taskIds) {
-        await assertTaskAccess(ctx, taskId);
+      await ctx.db
+        .$queryRaw`SELECT id FROM tasks WHERE id = ANY(${input.taskIds}) ORDER BY id FOR UPDATE`;
+      for (const taskId of new Set(input.taskIds)) {
+        await assertTaskAccess(ctx, taskId, { manage: true });
       }
       await ctx.db.task.deleteMany({ where: { id: { in: input.taskIds } } });
       return { success: true };
@@ -1010,9 +1077,10 @@ export const projectsRouter = router({
   // Validates: both tasks exist, live on the SAME board, parentId !== taskId,
   // and the proposed parent is NOT one of the task's own descendants (which
   // would create a subtask cycle). Access-checks both tasks.
-  setTaskParent: protectedProcedure
+  setTaskParent: transactionalProcedure
     .input(z.object({ taskId: z.string(), parentId: z.string().nullable() }))
     .mutation(async ({ ctx, input }) => {
+      await lockTasks(ctx.db, input.parentId ? [input.taskId, input.parentId] : [input.taskId]);
       await assertTaskAccess(ctx, input.taskId);
 
       // Clearing the parent — no further validation needed.
@@ -1059,6 +1127,10 @@ export const projectsRouter = router({
         }
         if (seen.has(cursor)) break; // defensive: bail on any pre-existing loop
         seen.add(cursor);
+        if (cursor !== input.parentId) {
+          await lockTasks(ctx.db, [cursor]);
+          await assertTaskAccess(ctx, cursor);
+        }
         const ancestor: { parentId: string | null } | null = await ctx.db.task.findUnique({
           where: { id: cursor },
           select: { parentId: true },
@@ -1076,12 +1148,13 @@ export const projectsRouter = router({
   // Add a "blocked-by" dependency edge: blockingTask blocks blockedTask.
   // Rejects self-block, duplicates, and any edge that would close a cycle in the
   // blocking graph. Access-checks both tasks.
-  addBlocker: protectedProcedure
+  addBlocker: transactionalProcedure
     .input(z.object({ blockedTaskId: z.string(), blockingTaskId: z.string() }))
     .mutation(async ({ ctx, input }) => {
       if (input.blockedTaskId === input.blockingTaskId) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'A task cannot block itself.' });
       }
+      await lockTasks(ctx.db, [input.blockedTaskId, input.blockingTaskId]);
       await assertTaskAccess(ctx, input.blockedTaskId);
       await assertTaskAccess(ctx, input.blockingTaskId);
 
@@ -1111,6 +1184,10 @@ export const projectsRouter = router({
             next.push(edge.blockedTaskId);
           }
         }
+        if (next.length) {
+          await lockTasks(ctx.db, next);
+          for (const id of next) await assertTaskAccess(ctx, id);
+        }
         frontier = next;
       }
 
@@ -1135,15 +1212,17 @@ export const projectsRouter = router({
     }),
 
   // Remove a dependency edge by id; access-checks via the blocked task's project.
-  removeBlocker: protectedProcedure
+  removeBlocker: transactionalProcedure
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
       const edge = await ctx.db.taskBlocker.findUnique({
         where: { id: input.id },
-        select: { blockedTaskId: true },
+        select: { blockedTaskId: true, blockingTaskId: true },
       });
       if (!edge) throw new TRPCError({ code: 'NOT_FOUND', message: 'Dependency not found.' });
+      await lockTasks(ctx.db, [edge.blockedTaskId, edge.blockingTaskId]);
       await assertTaskAccess(ctx, edge.blockedTaskId);
+      await assertTaskAccess(ctx, edge.blockingTaskId);
       await ctx.db.taskBlocker.delete({ where: { id: input.id } });
       return { success: true };
     }),
@@ -1300,11 +1379,19 @@ export const projectsRouter = router({
 
   // ============ TASK DETAIL ============
 
-  getTaskDetail: protectedProcedure
+  getTaskDetail: transactionalProcedure
     .input(z.object({ id: z.string() }))
     .query(async ({ ctx, input }) => {
+      const visible = await visibleGraphTasks(
+        ctx.db,
+        ctx.session.user,
+        Prisma.sql`
+        SELECT id,"parentId" FROM tasks WHERE id=${input.id}
+      `
+      );
       await assertTaskAccess(ctx, input.id);
-      return ctx.db.task.findUnique({
+      if (!visible.has(input.id)) throw new TRPCError({ code: 'FORBIDDEN' });
+      const task = await ctx.db.task.findUnique({
         where: { id: input.id },
         include: {
           column: {
@@ -1366,6 +1453,15 @@ export const projectsRouter = router({
           attachments: { orderBy: { createdAt: 'desc' } },
         },
       });
+      if (!task) return null;
+      if (task.parentId && !visible.has(task.parentId)) {
+        task.parentId = null;
+        task.parent = null;
+      }
+      task.subtasks = task.subtasks.filter((child) => visible.has(child.id));
+      task.blockedBy = task.blockedBy.filter((edge) => visible.has(edge.blockingTask.id));
+      task.blocking = task.blocking.filter((edge) => visible.has(edge.blockedTask.id));
+      return task;
     }),
 
   addComment: protectedProcedure
@@ -1925,10 +2021,11 @@ export const projectsRouter = router({
 
   // Log time against a project (optionally a specific task on it). The entry's
   // userId is always the caller; access requires project membership (or admin).
-  logTime: protectedProcedure
+  logTime: transactionalProcedure
     .input(
       z.object({
-        taskId: z.string().optional(),
+        taskId: z.string().min(1).optional(),
+        idempotencyKey: z.uuid(),
         projectId: z.string(),
         hours: hoursInput,
         description: z.string().optional(),
@@ -1939,6 +2036,7 @@ export const projectsRouter = router({
       // If a task is named, derive + validate its project so the entry's taskId
       // and projectId can never drift apart.
       if (input.taskId) {
+        await lockTasks(ctx.db, [input.taskId]);
         const t = await ctx.db.task.findUnique({
           where: { id: input.taskId },
           select: { column: { select: { board: { select: { projectId: true } } } } },
@@ -1954,8 +2052,15 @@ export const projectsRouter = router({
       // Member-or-admin on the project gates both project- and task-level logs.
       await assertProjectAccess(ctx, input.projectId);
 
-      return ctx.db.timeEntry.create({
+      // The primary key is already unique. Scope the submission UUID to its
+      // tenant and actor so independent callers cannot collide or retrieve each other's entry.
+      const id = createHash('sha256')
+        .update(JSON.stringify([workspaceId(ctx), ctx.session.user.id, input.idempotencyKey]))
+        .digest('hex');
+      await ctx.db.timeEntry.createMany({
+        skipDuplicates: true,
         data: {
+          id,
           userId: ctx.session.user.id,
           taskId: input.taskId ?? null,
           projectId: input.projectId,
@@ -1964,10 +2069,21 @@ export const projectsRouter = router({
           date: input.date,
         },
       });
+      const entry = await ctx.db.timeEntry.findUniqueOrThrow({ where: { id } });
+      if (
+        entry.projectId !== input.projectId ||
+        entry.taskId !== (input.taskId ?? null) ||
+        Number(entry.hours) !== input.hours ||
+        entry.date.getTime() !== input.date.getTime() ||
+        entry.description !== (input.description ?? null)
+      ) {
+        throw new TRPCError({ code: 'CONFLICT', message: 'Time entry submission already used.' });
+      }
+      return entry;
     }),
 
   // Edit a time entry — only its owner (or an admin) may do so.
-  updateTimeEntry: protectedProcedure
+  updateTimeEntry: transactionalProcedure
     .input(
       z.object({
         id: z.string(),
@@ -1977,6 +2093,7 @@ export const projectsRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      await ctx.db.$queryRaw`SELECT id FROM time_entries WHERE id=${input.id} FOR UPDATE`;
       const entry = await ctx.db.timeEntry.findUnique({
         where: { id: input.id },
         select: { userId: true, projectId: true },
@@ -1994,9 +2111,10 @@ export const projectsRouter = router({
     }),
 
   // Delete a time entry — only its owner (or an admin) may do so.
-  deleteTimeEntry: protectedProcedure
+  deleteTimeEntry: transactionalProcedure
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
+      await ctx.db.$queryRaw`SELECT id FROM time_entries WHERE id=${input.id} FOR UPDATE`;
       const entry = await ctx.db.timeEntry.findUnique({
         where: { id: input.id },
         select: { userId: true, projectId: true },
@@ -2015,9 +2133,10 @@ export const projectsRouter = router({
 
   // All time entries logged against a task (newest first), with the logger's id +
   // name for display. Access-checked via the task's project.
-  listTaskTime: protectedProcedure
+  listTaskTime: transactionalProcedure
     .input(z.object({ taskId: z.string() }))
     .query(async ({ ctx, input }) => {
+      await lockTasks(ctx.db, [input.taskId]);
       await assertTaskAccess(ctx, input.taskId);
       return ctx.db.timeEntry.findMany({
         where: { taskId: input.taskId },
@@ -2034,53 +2153,57 @@ export const projectsRouter = router({
     .query(async ({ ctx, input }) => {
       await assertProjectAccess(ctx, input.projectId);
 
-      const where = { projectId: input.projectId };
-      const [total, byUserGroups, byTaskGroups] = await Promise.all([
-        ctx.db.timeEntry.aggregate({ where, _sum: { hours: true }, _count: true }),
-        ctx.db.timeEntry.groupBy({ by: ['userId'], where, _sum: { hours: true }, _count: true }),
-        ctx.db.timeEntry.groupBy({ by: ['taskId'], where, _sum: { hours: true }, _count: true }),
-      ]);
-
-      // Resolve display names for the grouped ids (empty `in: []` returns []).
-      const userIds = byUserGroups.map((g) => g.userId);
-      const taskIds = byTaskGroups.map((g) => g.taskId).filter((id): id is string => id !== null);
-      const [users, tasks] = await Promise.all([
-        ctx.db.user.findMany({
-          where: { id: { in: userIds } },
-          select: { id: true, name: true, avatar: true },
-        }),
-        ctx.db.task.findMany({
-          where: { id: { in: taskIds } },
-          select: { id: true, title: true },
-        }),
-      ]);
-      const userMap = new Map(users.map((u) => [u.id, u]));
-      const taskMap = new Map(tasks.map((t) => [t.id, t]));
-
+      // Use one PostgreSQL snapshot for totals and labels. A concurrent move
+      // commits the task and its time records together.
+      const groups = await ctx.db.$queryRaw<
+        {
+          grouping: number;
+          userId: string | null;
+          taskId: string | null;
+          name: string | null;
+          avatar: string | null;
+          title: string | null;
+          hours: number;
+          entries: number;
+        }[]
+      >`
+        WITH totals AS (
+          SELECT GROUPING("userId", "taskId") AS grouping, "userId", "taskId",
+                 COALESCE(sum(hours),0)::float8 AS hours, count(*)::int AS entries
+          FROM time_entries WHERE "projectId" = ${input.projectId}
+          GROUP BY GROUPING SETS ((), ("userId"), ("taskId"))
+        )
+        SELECT totals.*, u.name, u.avatar, t.title FROM totals
+        LEFT JOIN users u ON u.id = totals."userId"
+        LEFT JOIN tasks t ON t.id = totals."taskId"
+        ORDER BY hours DESC
+      `;
+      const total = groups.find((group) => group.grouping === 3)!;
       return {
         projectId: input.projectId,
-        totalHours: round2(Number(total._sum.hours ?? 0)),
-        entryCount: total._count,
-        byUser: byUserGroups
-          .map((g) => ({
-            userId: g.userId,
-            name: userMap.get(g.userId)?.name ?? 'Unknown user',
-            avatar: userMap.get(g.userId)?.avatar ?? null,
-            hours: round2(Number(g._sum.hours ?? 0)),
-            entries: g._count,
-          }))
-          .sort((a, b) => b.hours - a.hours),
-        byTask: byTaskGroups
-          .map((g) => ({
-            taskId: g.taskId,
-            // taskId is nullable: project-level logs, or a task deleted later.
-            title: g.taskId
-              ? (taskMap.get(g.taskId)?.title ?? 'Deleted task')
-              : 'Project-level (no task)',
-            hours: round2(Number(g._sum.hours ?? 0)),
-            entries: g._count,
-          }))
-          .sort((a, b) => b.hours - a.hours),
+        totalHours: total.hours,
+        entryCount: total.entries,
+        byUser: groups.flatMap((group) =>
+          group.userId
+            ? [
+                {
+                  userId: group.userId,
+                  name: group.name ?? 'Unknown user',
+                  avatar: group.avatar,
+                  hours: group.hours,
+                  entries: group.entries,
+                },
+              ]
+            : []
+        ),
+        byTask: groups
+          .filter((group) => group.grouping === 2)
+          .map((group) => ({
+            taskId: group.taskId,
+            title: group.taskId ? (group.title ?? 'Deleted task') : 'Project-level (no task)',
+            hours: group.hours,
+            entries: group.entries,
+          })),
       };
     }),
 });
