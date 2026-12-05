@@ -107,7 +107,8 @@ function context(db: ScopedDb, actor: Actor): TRPCContext {
   } as TRPCContext;
 }
 
-const intercepted = () => new Error('D31 stopped the resolver before restricted data access');
+const stoppedBeforeWrite = 'D31 stopped the resolver before restricted data access';
+const intercepted = () => new Error(stoppedBeforeWrite);
 
 function intercept(
   db: ScopedDb,
@@ -451,5 +452,6 @@ export {
   request,
   snapshot,
   staff,
+  stoppedBeforeWrite,
   tokenCalls,
 };

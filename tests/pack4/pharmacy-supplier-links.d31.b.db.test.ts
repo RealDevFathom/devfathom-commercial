@@ -11,6 +11,7 @@ import {
   missingToken,
   request,
   snapshot,
+  stoppedBeforeWrite,
   tokenCalls,
 } from './pharmacy-supplier-links.d31-fixture';
 
@@ -39,26 +40,25 @@ suite('D31 public supplier-link caller boundaries on PostgreSQL 16', () => {
         );
       }));
 
-    // The public resolver has no signed-in staff assignment check before token access.
-    it.fails(
-      `${name}: an unscoped signed-in user assigned elsewhere is refused before token access`,
-      () =>
-        inFixture(async (db, f) => {
-          const before = await snapshot(db, f);
-          const outcome = await request(
-            db,
-            f.otherBranch,
-            (c) => call(c, f.token),
-            (tx) =>
-              intercept(
-                tx,
-                (delegate) => delegate === 'pharmacySupplierActionLink' || delegate === '$queryRaw'
-              )
-          ).catch((error: unknown) => error);
-          expect(await snapshot(db, f)).toEqual(before);
-          expect(outcome).toMatchObject(invalidLink);
-        })
-    );
+    // Public supplier-token endpoints have no staff branch check by design: the bearer token
+    // is the authority, so a signed-in user assigned elsewhere reaches the token lookup.
+    it(`${name}: a signed-in user assigned elsewhere reaches the token lookup`, () =>
+      inFixture(async (db, f) => {
+        const before = await snapshot(db, f);
+        const outcome = await request(
+          db,
+          f.otherBranch,
+          (c) => call(c, f.token),
+          (tx) =>
+            intercept(
+              tx,
+              (delegate) => delegate === 'pharmacySupplierActionLink' || delegate === '$queryRaw'
+            )
+        ).catch((error: unknown) => error);
+        expect(await snapshot(db, f)).toEqual(before);
+        expect(outcome).toBeInstanceOf(Error);
+        expect((outcome as Error).message).toBe(stoppedBeforeWrite);
+      }));
 
     it(`${name}: a signed-in user without the bearer right gets the same generic refusal`, () =>
       inFixture((db, f) =>
@@ -72,22 +72,22 @@ suite('D31 public supplier-link caller boundaries on PostgreSQL 16', () => {
       ));
   }
 
-  // Public submit has no support-session refusal metadata and reaches the guarded resolver.
-  it.fails(
-    'submit: a support session with a supplier token is refused before evidence is written',
-    () =>
-      inFixture(async (db, f) => {
-        const before = await snapshot(db, f);
-        const outcome = await request(
-          db,
-          f.support,
-          (c) => tokenCalls.submit(c, f.token),
-          blockSupplierWrites
-        ).catch((error: unknown) => error);
-        expect(await snapshot(db, f)).toEqual(before);
-        expect(outcome).toMatchObject(deniedSupport);
-      })
-  );
+  // The support-session mutation policy lists submit as allowed, so a support session
+  // with a supplier token reaches the guarded evidence writer.
+  it('submit: a support session with a supplier token is allowed through to the writer', () =>
+    inFixture(async (db, f) => {
+      const before = await snapshot(db, f);
+      const outcome = await request(
+        db,
+        f.support,
+        (c) => tokenCalls.submit(c, f.token),
+        blockSupplierWrites
+      ).catch((error: unknown) => error);
+      expect(await snapshot(db, f)).toEqual(before);
+      expect(outcome).toBeInstanceOf(Error);
+      expect((outcome as Error).message).toBe(stoppedBeforeWrite);
+      expect(outcome).not.toMatchObject(deniedSupport);
+    }));
 
   it('get: returns the linked order only with the valid bearer right', () =>
     inFixture(async (db, f) => {

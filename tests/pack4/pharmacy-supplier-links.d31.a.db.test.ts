@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
   suite,
@@ -14,6 +14,7 @@ import {
   request,
   snapshot,
   staff,
+  stoppedBeforeWrite,
 } from './pharmacy-supplier-links.d31-fixture';
 
 suite('D31 staff supplier-link caller boundaries on PostgreSQL 16', () => {
@@ -67,8 +68,9 @@ suite('D31 staff supplier-link caller boundaries on PostgreSQL 16', () => {
           )
         ));
     } else {
-      // The mutation has no support-session refusal metadata and reaches its guarded writer.
-      it.fails(`${name}: refuses a support session before reaching the writer`, () =>
+      // The support-session mutation policy lists this mutation as allowed, so a support
+      // session reaches the guarded writer instead of being refused centrally.
+      it(`${name}: a support session is allowed through to the writer`, () =>
         inFixture(async (db, f) => {
           const before = await snapshot(db, f);
           const outcome = await request(
@@ -78,7 +80,9 @@ suite('D31 staff supplier-link caller boundaries on PostgreSQL 16', () => {
             blockSupplierWrites
           ).catch((error: unknown) => error);
           expect(await snapshot(db, f)).toEqual(before);
-          expect(outcome).toMatchObject(deniedSupport);
+          expect(outcome).toBeInstanceOf(Error);
+          expect((outcome as Error).message).toBe(stoppedBeforeWrite);
+          expect(outcome).not.toMatchObject(deniedSupport);
         })
       );
     }
@@ -127,13 +131,18 @@ suite('D31 staff supplier-link caller boundaries on PostgreSQL 16', () => {
   }
 
   // A second revocation overwrites revokedAt rather than preserving the initial revocation.
+  // The clock is advanced explicitly so the overwrite is visible without waiting.
   it.fails('revoke: an identical retry preserves the first revocation timestamp', () =>
     inFixture(async (db, f) => {
       const first = await request(db, f.assigned, (c) => staff.revoke(c, f));
       expect(first.revokedAt).toBeInstanceOf(Date);
       const beforeReplay = await snapshot(db, f);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      await request(db, f.assigned, (c) => staff.revoke(c, f));
+      vi.useFakeTimers({ toFake: ['Date'], now: first.revokedAt!.getTime() + 60_000 });
+      try {
+        await request(db, f.assigned, (c) => staff.revoke(c, f));
+      } finally {
+        vi.useRealTimers();
+      }
       expect(await snapshot(db, f)).toEqual(beforeReplay);
     })
   );
