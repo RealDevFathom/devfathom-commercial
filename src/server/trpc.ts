@@ -449,7 +449,7 @@ export function assertModuleLicensed(
   });
 }
 
-const requireLicensedModule = t.middleware(async ({ ctx, next, path }) => {
+function assertProcedureModuleLicensed(ctx: TRPCContext, path: string) {
   const moduleKey = moduleForProcedure(path);
   if (
     moduleKey &&
@@ -460,6 +460,10 @@ const requireLicensedModule = t.middleware(async ({ ctx, next, path }) => {
   ) {
     assertModuleLicensed(ctx, moduleKey);
   }
+}
+
+const requireLicensedModule = t.middleware(async ({ ctx, next, path }) => {
+  assertProcedureModuleLicensed(ctx, path);
   return next();
 });
 
@@ -520,6 +524,12 @@ async function assertCapabilities(
   // Either-of: no action allowed (an empty list allows nothing).
   if (mode === 'any') throw capabilityRefusal(actions[0] ?? 'admin:access', refusalMessage);
   return session;
+}
+
+/** Use the adminProcedure authorization for a server-rendered query affordance, without running or auditing the query. */
+export async function assertAdminQueryAccess(ctx: TRPCContext, path: string) {
+  await assertCapabilities(ctx, path, 'query', ['admin:access']);
+  assertProcedureModuleLicensed(ctx, path);
 }
 
 // Capability guard — the ABAC engine is the single decision point. The role is

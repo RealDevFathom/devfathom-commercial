@@ -103,6 +103,14 @@ import {
   roleDashboard,
   snoozeSignal,
 } from '@/lib/pharmacy/stock-signals-operations';
+import {
+  canReadPharmacyFinance,
+  canReadPharmacyFinancialReports,
+} from '@/lib/pharmacy/finance-access';
+import {
+  countInventoryProducts,
+  currentInventoryValuation,
+} from '@/lib/pharmacy/inventory-valuation';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
   SOLO_OWNER_POLICY,
@@ -134,10 +142,12 @@ import {
 } from '@/lib/pharmacy/cold-chain-sensors';
 
 import { can, subjectFromSession } from '@/lib/abac';
+import { hasModule } from '@/lib/entitlements';
 import { maskPhone } from '@/lib/pharmacy/patient-prescriptions';
 import { afterTenantTransaction } from '@/lib/side-effects/scope';
 
 import { annotateAudit } from '../audit';
+import { canOpenPharmacyStockValuation } from './pharmacy-finance';
 import {
   anyCapabilityProcedure,
   auditedProtectedProcedure,
@@ -326,7 +336,8 @@ export const ADMIN_BRANCH_EXCEPTION_ACTION = 'pharmacy.inventory.admin_branch_ex
 async function recordAdminBranchException(
   ctx: TRPCContext,
   scope: LedgerScope,
-  branch: string
+  branch: string,
+  rollup?: { branchIds: string[]; unassignedBranchIds: string[] }
 ): Promise<void> {
   const user = ctx.session!.user as {
     name?: string | null;
@@ -358,12 +369,15 @@ async function recordAdminBranchException(
     category: 'PHARMACY',
     operation: 'OTHER' as const,
     action: ADMIN_BRANCH_EXCEPTION_ACTION,
-    description: 'Tenant ADMIN reached an inventory branch without a branch assignment',
-    targetType: 'PharmacyBranch',
-    targetId: branch,
+    description: rollup
+      ? 'Tenant ADMIN opened the all-branches inventory valuation without assignments to every branch'
+      : 'Tenant ADMIN reached an inventory branch without a branch assignment',
+    targetType: rollup ? 'PharmacyInventory' : 'PharmacyBranch',
+    targetId: rollup ? scope.organizationId : branch,
     metadata: {
       branchId: branch,
       reason: 'tenant-admin-inventory-access-without-branch-assignment',
+      ...(rollup ? { scope: 'all-admitted-branches', ...rollup } : {}),
       ...(user.isSupportSession
         ? {
             supportSessionId: user.supportSessionId,
@@ -456,6 +470,19 @@ async function assertTransferRowAllowed(
   });
 }
 
+async function assertAdmittedInventoryScope(ctx: TRPCContext, scope: LedgerScope) {
+  const assignment = await ctx.db.pharmacyBranchAssignment.findFirst({
+    where: { ...activeAssignmentOf(scope.organizationId, scope.actorId), branchId: scope.branchId },
+    select: { id: true },
+  });
+  if (assignment) return;
+  if (await tenantAdminException(ctx, scope.organizationId, scope.actorId)) {
+    await recordAdminBranchException(ctx, scope, scope.branchId);
+    return;
+  }
+  throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+}
+
 async function admittedScopeFor(ctx: TRPCContext, branch: string): Promise<LedgerScope> {
   const scope = await scopeFor(ctx, branch);
   const assignment = await ctx.db.pharmacyBranchAssignment.findFirst({
@@ -518,6 +545,38 @@ async function releaseHeldStock(ctx: TRPCContext, input: z.infer<typeof quaranti
   }
 }
 
+/** The selector can offer the business view without waiting on any valuation data. */
+export function canViewInventoryBusinessTotal(ctx: TRPCContext) {
+  const { organizationId, actorId } = actorFor(ctx);
+  return isActiveTenantAdmin(ctx, organizationId, actorId);
+}
+
+async function readInventoryValuationAccess(ctx: TRPCContext, branchId: string) {
+  if (!ctx.session?.user || !hasModule(ctx.entitlements, 'pharmacy-finance')) {
+    return { canSeeMoney: false, canOpenFinanceReport: false };
+  }
+  const financeCtx = { ...ctx, session: ctx.session };
+  const financeRead = await canReadPharmacyFinance(financeCtx);
+  const canSeeMoney = financeRead || (await canReadPharmacyFinancialReports(financeCtx));
+  return {
+    canSeeMoney,
+    canOpenFinanceReport: financeRead && (await canOpenPharmacyStockValuation(ctx, branchId)),
+  };
+}
+
+// The same access decision sizes the skeleton and controls the actual server
+// read. Only a page-created, read-only context can share it for this branch.
+const inventoryValuationPageReads = new WeakMap<
+  TRPCContext['audit'],
+  { branchId: string; access: ReturnType<typeof readInventoryValuationAccess> }
+>();
+
+export function prepareInventoryValuationAccess(ctx: TRPCContext, branchId: string) {
+  const access = readInventoryValuationAccess(ctx, branchId);
+  inventoryValuationPageReads.set(ctx.audit, { branchId, access });
+  return access;
+}
+
 /**
  * The active branches of the session tenant the session actor is admitted to —
  * the same rule as admittedScopeFor, as a set: every active branch for a
@@ -528,18 +587,52 @@ async function releaseHeldStock(ctx: TRPCContext, input: z.infer<typeof quaranti
  */
 export async function admittedInventoryBranchIds(ctx: TRPCContext): Promise<Set<string>> {
   const { organizationId, actorId } = actorFor(ctx);
-  if (await tenantAdminException(ctx, organizationId, actorId)) {
-    const branches = await ctx.db.pharmacyBranch.findMany({
-      where: { organizationId, active: true },
-      select: { id: true },
-    });
-    return new Set(branches.map((branch) => branch.id));
-  }
+  return new Set(
+    (await tenantAdminException(ctx, organizationId, actorId))
+      ? await activeInventoryBranchIds(ctx, organizationId)
+      : await assignedInventoryBranchIds(ctx, organizationId, actorId)
+  );
+}
+
+async function activeInventoryBranchIds(ctx: TRPCContext, organizationId: string) {
+  const branches = await ctx.db.pharmacyBranch.findMany({
+    where: { organizationId, active: true },
+    select: { id: true },
+  });
+  return branches.map((branch) => branch.id);
+}
+
+async function assignedInventoryBranchIds(
+  ctx: TRPCContext,
+  organizationId: string,
+  actorId: string
+) {
   const rows = await ctx.db.pharmacyBranchAssignment.findMany({
     where: activeAssignmentOf(organizationId, actorId),
     select: { branchId: true },
   });
-  return new Set(rows.map((row) => row.branchId));
+  return rows.map((row) => row.branchId);
+}
+
+async function admittedBusinessValuationBranchIds(ctx: TRPCContext, scope: LedgerScope) {
+  const { organizationId, actorId } = scope;
+  const adminException = await tenantAdminException(ctx, organizationId, actorId);
+  const assigned = new Set(await assignedInventoryBranchIds(ctx, organizationId, actorId));
+  const branchIds = (
+    adminException ? await activeInventoryBranchIds(ctx, organizationId) : [...assigned]
+  ).sort();
+  if (!branchIds.includes(scope.branchId)) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+  }
+  const unassignedBranchIds = branchIds.filter((id) => !assigned.has(id));
+  if (unassignedBranchIds.length) {
+    // There is one view and one exception entry, with its entire admitted scope.
+    await recordAdminBranchException(ctx, scope, scope.branchId, {
+      branchIds,
+      unassignedBranchIds,
+    });
+  }
+  return branchIds;
 }
 
 /**
@@ -2181,23 +2274,81 @@ export const pharmacyInventoryRouter = router({
   /**
    * DEV-965: the units are an operational read; the PKR value at risk is landed cost,
    * so, as on the expiry board (DEV-627), it is released only to a caller holding
-   * financial reports and is null for everyone else.
+   * financial reports on a licensed Finance module and is null for everyone else.
    */
   nearExpiryBoard: auditedProtectedProcedure
     .input(z.object({ branchId }).strict())
     .query(async ({ ctx, input }) => {
       const scope = await admittedScopeFor(ctx, input.branchId);
-      const costVisible = await can(
-        subjectFromSession(ctx.session!.user),
-        'reports:financial',
-        undefined,
-        { db: ctx.db, source: 'TRPC', ip: ctx.requestMeta?.ip ?? null }
-      );
+      const costVisible =
+        hasModule(ctx.entitlements, 'pharmacy-finance') &&
+        (await canReadPharmacyFinancialReports(ctx));
       const buckets = await nearExpiryBoard(ctx.db, scope, new Date());
       return buckets.map((bucket) => ({
         ...bucket,
         valueAtRiskMinor: costVisible ? bucket.valueAtRiskMinor : null,
       }));
+    }),
+
+  /**
+   * The scope of the quantity view is also the scope of the monetary view. An
+   * unprivileged reader never runs a pricing/ledger query or receives a money field.
+   */
+  stockValuation: auditedProtectedProcedure
+    .input(
+      z
+        .object({
+          branchId,
+          allBranches: z.boolean().optional(),
+          missingPage: z.number().int().min(1).max(1_000_000).optional(),
+        })
+        .strict()
+    )
+    .query(async ({ ctx, input }) => {
+      if (!hasModule(ctx.entitlements, 'pharmacy-inventory')) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Pharmacy inventory access is required.',
+        });
+      }
+      const scope = await scopeFor(ctx, input.branchId);
+      const canSeeBusinessTotal = await isActiveTenantAdmin(
+        ctx,
+        scope.organizationId,
+        scope.actorId
+      );
+      const businessTotal = canSeeBusinessTotal && input.allBranches === true;
+      const branchIds = businessTotal
+        ? await admittedBusinessValuationBranchIds(ctx, scope)
+        : [scope.branchId];
+      if (!businessTotal) await assertAdmittedInventoryScope(ctx, scope);
+      const valuationScope = { organizationId: scope.organizationId, branchIds };
+      const at = new Date();
+      const pageRead = inventoryValuationPageReads.get(ctx.audit);
+      const { canSeeMoney, canOpenFinanceReport } = await (pageRead?.branchId === scope.branchId
+        ? pageRead.access
+        : readInventoryValuationAccess(ctx, scope.branchId));
+      if (!canSeeMoney) {
+        const productCount = await countInventoryProducts(ctx.db, valuationScope, at);
+        return { productCount, businessTotal, canSeeBusinessTotal, money: null };
+      }
+
+      const { productCount, ...money } = await currentInventoryValuation(
+        ctx.db,
+        valuationScope,
+        at,
+        {
+          currencySetting:
+            ctx.organization?.id === scope.organizationId ? ctx.organization.currency : null,
+          missingPage: input.missingPage ?? 1,
+        }
+      );
+      return {
+        productCount,
+        businessTotal,
+        canSeeBusinessTotal,
+        money: { ...money, asOf: at.toISOString(), canOpenFinanceReport },
+      };
     }),
 
   onHand: auditedProtectedProcedure

@@ -38,10 +38,15 @@ import {
   PHARMACY_FINANCE_MANAGE,
   PHARMACY_FINANCE_READ,
 } from '@/lib/abac/pharmacy-finance-actions';
-import { canManagePharmacyAccounts } from '@/lib/pharmacy/finance-access';
+import {
+  canManagePharmacyAccounts,
+  canReadPharmacyFinancialReports,
+  canReadPharmacyOperationalReports,
+  requirePharmacyFinance,
+} from '@/lib/pharmacy/finance-access';
 import { pharmacyFinanceGate } from '../pharmacy-finance-gate';
 import { assertInOrganization } from '../org-refs';
-import { adminProcedure, router, type TRPCContext } from '../trpc';
+import { adminProcedure, assertAdminQueryAccess, router, type TRPCContext } from '../trpc';
 
 const id = z.string().trim().min(1).max(128);
 const moneyMinor = z.number().int().positive().max(999_999_999);
@@ -50,15 +55,19 @@ const periodBoundary = z.union([z.iso.date(), at]);
 
 // Server pages also use a standalone caller, where the root router prefix is
 // absent. Enforce bookkeeping licensing here as well as in the module registry.
+function assertBookkeepingLicence(ctx: TRPCContext) {
+  if (
+    !hasModule(ctx.entitlements, 'pharmacy-finance') ||
+    !ctx.organization?.id ||
+    ctx.entitlements.organizationId !== ctx.organization.id
+  ) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Pharmacy Finance access is required.' });
+  }
+}
+
 const bookkeepingProcedure = adminProcedure
   .use(({ ctx, next }) => {
-    if (
-      !hasModule(ctx.entitlements, 'pharmacy-finance') ||
-      !ctx.organization?.id ||
-      ctx.entitlements.organizationId !== ctx.organization.id
-    ) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Pharmacy Finance access is required.' });
-    }
+    assertBookkeepingLicence(ctx);
     return next({ ctx });
   })
   .use(pharmacyFinanceGate(PHARMACY_FINANCE_READ));
@@ -100,6 +109,40 @@ const cashFlowForecastInput = z.object({
   payables: z.array(forecastPayable).max(10_000),
 });
 
+async function requireLedgerReportScope(ctx: TRPCContext, branchId: string) {
+  const session = ctx.session;
+  if (session?.user.role !== 'ADMIN' || !hasModule(ctx.entitlements, 'pharmacy-reports')) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Owner financial reports access is required.',
+    });
+  }
+  const reportCtx = { ...ctx, session };
+  if (
+    !(await canReadPharmacyOperationalReports(reportCtx)) ||
+    !(await canReadPharmacyFinancialReports(reportCtx))
+  ) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Financial report permission is required.',
+    });
+  }
+  const organizationId = ctx.entitlements.organizationId;
+  if (!organizationId || organizationId !== ctx.organization?.id) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization is outside your report scope.',
+    });
+  }
+  const branch = await ctx.db.pharmacyBranch.findFirst({
+    where: { organizationId, id: branchId, active: true },
+    select: { id: true },
+  });
+  if (!branch)
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
+  return { organizationId, branchId: branch.id };
+}
+
 const ledgerReportProcedure = adminProcedure
   .input(z.object({ branchId: id }))
   .use(async ({ ctx, input, next }) => {
@@ -138,6 +181,25 @@ const ledgerReportProcedure = adminProcedure
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
     return next({ ctx: { ...ctx, reportScope: { organizationId, branchId: branch.id } } });
   });
+
+/** The link lands on an active branch's valuation, behind both existing Finance gates. */
+export async function canOpenPharmacyStockValuation(ctx: TRPCContext, branchId: string) {
+  if (ctx.session?.user.role !== 'ADMIN') return false;
+  try {
+    await assertAdminQueryAccess(ctx, 'workspace');
+    assertBookkeepingLicence(ctx);
+    await requirePharmacyFinance({ ...ctx, session: ctx.session });
+    const branch = id.safeParse(branchId);
+    if (!branch.success) return false;
+    await assertAdminQueryAccess(ctx, 'perpetualValuation');
+    await requireLedgerReportScope(ctx, branch.data);
+    return true;
+  } catch (error) {
+    if (error instanceof TRPCError && (error.code === 'FORBIDDEN' || error.code === 'UNAUTHORIZED'))
+      return false;
+    throw error;
+  }
+}
 
 type ReportCurrency = {
   currency: string | null;
