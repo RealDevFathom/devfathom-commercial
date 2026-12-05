@@ -113,7 +113,7 @@ export function TopbarBreadcrumbs() {
         : pharmacyMenuLabels?.get(href);
     return {
       label:
-        (registeredLabel && !looksLikeId(registeredLabel) && registeredLabel) ||
+        registeredLabel ||
         (looksLikeId(segment)
           ? 'Details'
           : menuLabel || routeLabels[href] || formatSegment(segment)),
