@@ -164,7 +164,7 @@ describe('supplier-credit Reports preparation', () => {
       )
     ).toHaveValue('branch-1');
     expect(screen.getByLabelText('From')).toHaveValue(filters.from);
-    expect(screen.getByLabelText('To')).toHaveValue(filters.to);
+    expect(screen.getByLabelText('To (included)')).toHaveValue(filters.to);
     expect(screen.getByRole('button', { name: 'Prepare draft' }).closest('form')).toHaveAttribute(
       'method',
       'get'

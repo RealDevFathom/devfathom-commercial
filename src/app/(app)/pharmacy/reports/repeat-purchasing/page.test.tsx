@@ -170,7 +170,7 @@ describe('repeat purchasing page', () => {
     expect(alert).not.toHaveTextContent(/10,000 receipts|1,000 details|timeout|timed out/i);
     expect(html).not.toContain(message);
     expect(screen.getByLabelText('Enrollment from (UTC)')).toHaveValue(query.from);
-    expect(screen.getByLabelText('Enrollment through (UTC)')).toHaveValue(query.to);
+    expect(screen.getByLabelText('To (included) (UTC)')).toHaveValue(query.to);
     expect(screen.getByLabelText('As-of cutoff (UTC)')).toHaveValue('2026-05-01T00:00');
     expect(screen.getByLabelText('Selected authorized branches')).toHaveValue(query.branch);
     expect(screen.getByRole('option', { hidden: true, name: 'Main' })).toBeInTheDocument();

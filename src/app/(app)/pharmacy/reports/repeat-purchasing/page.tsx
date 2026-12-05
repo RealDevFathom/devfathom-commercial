@@ -80,7 +80,7 @@ export default async function RepeatPurchasingPage({
             <Input className="mt-1 min-h-11" type="date" name="from" defaultValue={from} required />
           </label>
           <label className="text-sm text-text-body">
-            Enrollment through ({zone})
+            To (included) ({zone})
             <Input className="mt-1 min-h-11" type="date" name="to" defaultValue={to} required />
           </label>
           <label className="text-sm text-text-body">

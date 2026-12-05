@@ -34,7 +34,7 @@ describe('branch comparison date controls', () => {
     expect(form).toHaveAttribute('action', '/pharmacy/reports/branch-comparison');
     expect(form).toHaveAttribute('method', 'get');
     const from = within(form).getByLabelText('From');
-    const to = within(form).getByLabelText('To');
+    const to = within(form).getByLabelText('To (included)');
     expect(from).toHaveValue('2026-10-01');
     expect(to).toHaveValue('2026-10-07');
     expect(from).toHaveAttribute('type', 'date');
@@ -58,7 +58,7 @@ describe('branch comparison date controls', () => {
     );
     expect(branchComparison).toHaveBeenLastCalledWith({ from: '2026-10-08', to: '2026-10-14' });
     expect(screen.getByLabelText('From')).toHaveValue('2026-10-08');
-    expect(screen.getByLabelText('To')).toHaveValue('2026-10-14');
+    expect(screen.getByLabelText('To (included)')).toHaveValue('2026-10-14');
   });
 
   it('uses the existing current-day defaults when dates are omitted', async () => {
@@ -66,7 +66,7 @@ describe('branch comparison date controls', () => {
     vi.setSystemTime(new Date('2026-11-02T12:00:00Z'));
     render(await BranchComparisonPage({ searchParams: Promise.resolve({}) }));
     expect(screen.getByLabelText('From')).toHaveValue('2026-11-02');
-    expect(screen.getByLabelText('To')).toHaveValue('2026-11-02');
+    expect(screen.getByLabelText('To (included)')).toHaveValue('2026-11-02');
     expect(branchComparison).toHaveBeenCalledWith({ from: '2026-11-02', to: '2026-11-02' });
   });
 
@@ -93,7 +93,7 @@ describe('branch comparison date controls', () => {
     const message = 'Check that the report dates are valid, then try again.';
     expect(screen.getByRole('alert')).toHaveTextContent(message);
     expect(screen.getByLabelText('From')).toHaveValue('2026-10-14');
-    expect(screen.getByLabelText('To')).toHaveValue('2026-10-08');
+    expect(screen.getByLabelText('To (included)')).toHaveValue('2026-10-08');
     for (const label of ['From', 'To']) {
       expect(screen.getByLabelText(label)).toHaveAttribute('aria-invalid', 'true');
       expect(screen.getByLabelText(label)).toHaveAccessibleDescription(message);
