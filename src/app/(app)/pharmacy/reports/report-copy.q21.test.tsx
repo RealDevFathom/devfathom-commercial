@@ -41,6 +41,7 @@ const demand = () =>
         confidence: 'observed-events-only',
         rows: (['STOCKOUT', 'NOT_CARRIED', 'PRICE_REJECTED'] as const).map((reason) => ({
           requestedMedicineId: 'internal_medicine_42',
+          medicineName: 'Synthetic catalog medicine',
           requestedText: 'private free text',
           reason,
           _count: { _all: 2 },
@@ -63,6 +64,7 @@ const comparison = async () =>
 
 it('describes recorded requests without exposing implementation terms or medicine identifiers', () => {
   const html = demand();
+  expect(html).toContain('Synthetic catalog medicine');
   expect(html).toContain('Asked for but not in stock');
   expect(html).toContain('We do not keep it');
   expect(html).toContain('Customer declined the price');
@@ -75,6 +77,6 @@ it('compares named branches and describes a single recorded request in plain lan
   const html = await comparison();
   expect(html).toContain('>Branch</th>');
   expect(html).toContain('North Market');
-  expect(html).toContain('1 event');
+  expect(html).toContain('(1 request)');
   expect(html).not.toMatch(/non-null|POS unmet-demand|internal_branch_42/);
 });
