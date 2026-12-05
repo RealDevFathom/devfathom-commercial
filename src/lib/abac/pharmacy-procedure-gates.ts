@@ -1906,6 +1906,14 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
       'run-branches/read-reports-centre-replenishment',
     ],
   },
+  'pharmacyReports.dashboardTrade': {
+    gate: 'branchReports + reports:financial + dashboard branch scope',
+    lines: [
+      'financial-reports/see-sales-margin-cash',
+      'operational-reports/open-reports-centre-replenishment',
+      'run-branches/read-reports-centre-replenishment',
+    ],
+  },
   'pharmacyReports.ownerTrading': {
     gate: 'branchReports + active assigned branches (all active tenant branches for a live owner or admin:access holder); amounts require reports:financial',
     lines: [
