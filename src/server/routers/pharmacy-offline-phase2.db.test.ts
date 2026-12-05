@@ -178,7 +178,13 @@ async function fixture(
       unitsPerPack = 10;
     }
     const location = await db.pharmacyStockLocation.create({
-      data: { organizationId: ORG, branchId, code: `MAIN-${tag(label)}`, name: 'Main', kind: 'STORE' },
+      data: {
+        organizationId: ORG,
+        branchId,
+        code: `MAIN-${tag(label)}`,
+        name: 'Main',
+        kind: 'STORE',
+      },
     });
     const batchNumber = `B-${tag(label)}`;
     const batch = await db.pharmacyManufacturingBatch.create({
@@ -361,7 +367,13 @@ type SignedSnapshot = {
 
 function unitCommand(
   made: Fixture,
-  input: { lease: { id: string }; receiptNumber: number; sequence: number; snapshots: SignedSnapshot[]; units?: number }
+  input: {
+    lease: { id: string };
+    receiptNumber: number;
+    sequence: number;
+    snapshots: SignedSnapshot[];
+    units?: number;
+  }
 ): UnsealedReplay {
   const rules = input.snapshots.find((snapshot) => snapshot.envelope.kind === 'RULES')!;
   const units = input.units ?? 1;
@@ -422,7 +434,9 @@ async function refusal(work: () => Promise<unknown>): Promise<string> {
   try {
     await work();
   } catch (error) {
-    return (error as { reason?: string; message?: string }).reason ?? String((error as Error).message);
+    return (
+      (error as { reason?: string; message?: string }).reason ?? String((error as Error).message)
+    );
   }
   return 'NO_ERROR';
 }
@@ -468,7 +482,12 @@ beforeAll(async () => {
       },
     });
     await db.userPermissionOverride.create({
-      data: { userId: ACTOR, capability: 'pharmacy:counter', effect: 'ALLOW', reason: 'Offline counter test' },
+      data: {
+        userId: ACTOR,
+        capability: 'pharmacy:counter',
+        effect: 'ALLOW',
+        reason: 'Offline counter test',
+      },
     });
   });
 }, 180_000);
@@ -492,7 +511,13 @@ describeIfDatabase('DEV-957 phase 2: units set aside for a counter are not sold 
 
     // The counter's offline sale of all ten still replays: its own units are not held from it.
     const response = await client.replay(
-      unitCommand(made, { lease, receiptNumber: lease.blockStart, sequence: 1, snapshots, units: 10 })
+      unitCommand(made, {
+        lease,
+        receiptNumber: lease.blockStart,
+        sequence: 1,
+        snapshots,
+        units: 10,
+      })
     );
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ replayed: false });
@@ -524,62 +549,54 @@ describeIfDatabase('DEV-957 phase 2: units set aside for a counter are not sold 
     );
     const { searchCounterCatalog } = await import('@/lib/pharmacy/counter');
     const sellable = async () =>
-      (
-        await inOrg((db) =>
-          searchCounterCatalog(db, scopeOf(made), { query: name })
-        )
-      ).rows.find((row) => row.medicineId === made.medicineId)?.onHandUnits;
+      (await inOrg((db) => searchCounterCatalog(db, scopeOf(made), { query: name }))).rows.find(
+        (row) => row.medicineId === made.medicineId
+      )?.onHandUnits;
     expect(await sellable()).toBe(12);
     await prepared(made, { leaseSize: 1, quotaUnits: 10 });
     expect(await sellable()).toBe(2);
   });
 
-  it(
-    'never sells a unit twice under 200 parallel online sales and offline replays',
-    async () => {
-      const made = await fixture('race', { units: 12, looseUnits: 12 });
-      await readyForReplay(made);
-      const { client, lease, snapshots } = await prepared(made, { leaseSize: 10, quotaUnits: 10 });
-      const commands = Array.from({ length: 10 }, (_, index) =>
-        unitCommand(made, {
-          lease,
-          receiptNumber: lease.blockStart + index,
-          sequence: index + 1,
-          snapshots,
-        })
-      );
-      // Replays go in their FIFO order (the server refuses a later one first); 190 online
-      // sales of one unit each race them the whole time.
-      const replays = (async () => {
-        const statuses: number[] = [];
-        for (const command of commands) statuses.push((await client.replay(command)).status);
-        return statuses;
-      })();
-      const online = await Promise.allSettled(
-        Array.from({ length: 190 }, () => onlineSale(made, 1))
-      );
-      const replayed = await replays;
-      const onlineSold = online.filter((result) => result.status === 'fulfilled').length;
-      expect(replayed).toEqual(Array(10).fill(200));
-      expect(onlineSold).toBe(2);
-      for (const result of online)
-        if (result.status === 'rejected')
-          expect((result.reason as { reason?: string }).reason).toBe('INSUFFICIENT_STOCK');
-      expect(await onHand(made)).toBe(0);
-      const movements = await inOrg((db) =>
-        db.pharmacyStockMovement.aggregate({
-          where: { inventoryLotId: made.lotId, kind: 'SALE' },
-          _sum: { quantityUnits: true },
-        })
-      );
-      expect(movements._sum.quantityUnits).toBe(-12);
-      const quota = await inOrg((db) =>
-        db.pharmacyDeviceLotQuota.findFirstOrThrow({ where: { deviceId: made.deviceId } })
-      );
-      expect(quota.consumedUnits).toBe(10);
-    },
-    240_000
-  );
+  it('never sells a unit twice under 200 parallel online sales and offline replays', async () => {
+    const made = await fixture('race', { units: 12, looseUnits: 12 });
+    await readyForReplay(made);
+    const { client, lease, snapshots } = await prepared(made, { leaseSize: 10, quotaUnits: 10 });
+    const commands = Array.from({ length: 10 }, (_, index) =>
+      unitCommand(made, {
+        lease,
+        receiptNumber: lease.blockStart + index,
+        sequence: index + 1,
+        snapshots,
+      })
+    );
+    // Replays go in their FIFO order (the server refuses a later one first); 190 online
+    // sales of one unit each race them the whole time.
+    const replays = (async () => {
+      const statuses: number[] = [];
+      for (const command of commands) statuses.push((await client.replay(command)).status);
+      return statuses;
+    })();
+    const online = await Promise.allSettled(Array.from({ length: 190 }, () => onlineSale(made, 1)));
+    const replayed = await replays;
+    const onlineSold = online.filter((result) => result.status === 'fulfilled').length;
+    expect(replayed).toEqual(Array(10).fill(200));
+    expect(onlineSold).toBe(2);
+    for (const result of online)
+      if (result.status === 'rejected')
+        expect((result.reason as { reason?: string }).reason).toBe('INSUFFICIENT_STOCK');
+    expect(await onHand(made)).toBe(0);
+    const movements = await inOrg((db) =>
+      db.pharmacyStockMovement.aggregate({
+        where: { inventoryLotId: made.lotId, kind: 'SALE' },
+        _sum: { quantityUnits: true },
+      })
+    );
+    expect(movements._sum.quantityUnits).toBe(-12);
+    const quota = await inOrg((db) =>
+      db.pharmacyDeviceLotQuota.findFirstOrThrow({ where: { deviceId: made.deviceId } })
+    );
+    expect(quota.consumedUnits).toBe(10);
+  }, 240_000);
 });
 
 describeIfDatabase('DEV-957 phase 2: the device secret expires on the server', () => {
@@ -626,7 +643,10 @@ describeIfDatabase('DEV-957 phase 2: the device secret expires on the server', (
     }
     const replayed = await client.replay(signedWhileValid);
     expect(replayed.status).toBe(200);
-    expect(await replayed.json()).toMatchObject({ replayed: false, receiptNumber: lease.blockStart });
+    expect(await replayed.json()).toMatchObject({
+      replayed: false,
+      receiptNumber: lease.blockStart,
+    });
   });
 
   it('renews its own secret while valid: the old secret stops, the new one works, no secret is audited', async () => {
@@ -701,7 +721,9 @@ describeIfDatabase('DEV-957 phase 2: the device secret expires on the server', (
         device.deviceSecretHash
       );
     });
-    expect((rotated.device.secretExpiresAt.getTime() - Date.now()) / 86_400_000).toBeGreaterThan(29.9);
+    expect((rotated.device.secretExpiresAt.getTime() - Date.now()) / 86_400_000).toBeGreaterThan(
+      29.9
+    );
   });
 });
 
@@ -725,13 +747,21 @@ describeIfDatabase('DEV-957 phase 2: remote revoke and receipt-number gaps', () 
     // A second, still active counter of the same branch, and a third whose credential expired.
     const [active, expired] = await inOrg(async (db) => {
       const one = await deps.devices.enrollPharmacyCounter(db, scopeOf(branch), { name: 'Active' });
-      const two = await deps.devices.enrollPharmacyCounter(db, scopeOf(branch), { name: 'Expired' });
+      const two = await deps.devices.enrollPharmacyCounter(db, scopeOf(branch), {
+        name: 'Expired',
+      });
       return [one.device, two.device];
     });
     const { reserveReceiptNumberBlock } = await import('@/lib/pharmacy/offline-receipt-leases');
     const [activeLease, expiredLease] = await inOrg(async (db) => {
-      const a = await reserveReceiptNumberBlock(db, scopeOf(branch), { deviceId: active.id, size: 5 });
-      const b = await reserveReceiptNumberBlock(db, scopeOf(branch), { deviceId: expired.id, size: 5 });
+      const a = await reserveReceiptNumberBlock(db, scopeOf(branch), {
+        deviceId: active.id,
+        size: 5,
+      });
+      const b = await reserveReceiptNumberBlock(db, scopeOf(branch), {
+        deviceId: expired.id,
+        size: 5,
+      });
       await deps.devices.revokePharmacyCounter(db, scopeOf(branch), revoked.deviceId, revokedAt);
       await db.pharmacyRegisteredDevice.update({
         where: { organizationId_id: { organizationId: ORG, id: expired.id } },
@@ -740,7 +770,11 @@ describeIfDatabase('DEV-957 phase 2: remote revoke and receipt-number gaps', () 
       return [a, b];
     });
     const gaps = await inOrg((db) =>
-      deps.route.receiptNumberGaps(db, { organizationId: ORG, branchId: revoked.branchId }, new Date())
+      deps.route.receiptNumberGaps(
+        db,
+        { organizationId: ORG, branchId: revoked.branchId },
+        new Date()
+      )
     );
     expect(gaps).toHaveLength(2);
     expect(gaps).toEqual(
@@ -765,7 +799,11 @@ describeIfDatabase('DEV-957 phase 2: remote revoke and receipt-number gaps', () 
     expect(gaps.some((gap) => gap.leaseId === activeLease.id)).toBe(false);
     // Another branch's counters are never listed here.
     const other = await inOrg((db) =>
-      deps.route.receiptNumberGaps(db, { organizationId: ORG, branchId: 'branch_absent' }, new Date())
+      deps.route.receiptNumberGaps(
+        db,
+        { organizationId: ORG, branchId: 'branch_absent' },
+        new Date()
+      )
     );
     expect(other).toEqual([]);
   });
@@ -795,108 +833,129 @@ describeIfDatabase('DEV-957 phase 2: who an offline sale is recorded for', () =>
   });
 });
 
-describeIfDatabase('DEV-957 phase 2: the counter code signs exactly what the server charges', () => {
-  it('replays a pack, a strip and loose tablets of an odd 21-tablet box at the signed total', async () => {
-    // Loose tablets for the strip and the tablets; a pack line takes loose units first.
-    const made = await fixture('parity', { units: 63, pack: 'box21', looseUnits: 31 });
-    await readyForReplay(made);
-    const { lease, snapshots, client } = await prepared(made, { leaseSize: 3, quotaUnits: 40 });
+describeIfDatabase(
+  'DEV-957 phase 2: the counter code signs exactly what the server charges',
+  () => {
+    it('replays a pack, a strip and loose tablets of an odd 21-tablet box at the signed total', async () => {
+      // Loose tablets for the strip and the tablets; a pack line takes loose units first.
+      const made = await fixture('parity', { units: 63, pack: 'box21', looseUnits: 31 });
+      await readyForReplay(made);
+      const { lease, snapshots, client } = await prepared(made, { leaseSize: 3, quotaUnits: 40 });
 
-    // The browser runtime, verifier and composer, fed what the server just issued.
-    const [{ PharmacyCounterRuntime, createMemoryDriver }, verifier, catalogue, sale, queue] =
-      await Promise.all([
-        import('@/lib/pharmacy/counter-offline-runtime'),
-        import('@/lib/pharmacy/counter-snapshot-verifier'),
-        import('@/lib/pharmacy/counter-offline-catalogue'),
-        import('@/lib/pharmacy/counter-offline-sale'),
-        import('@/lib/pharmacy/counter-command-queue'),
+      // The browser runtime, verifier and composer, fed what the server just issued.
+      const [{ PharmacyCounterRuntime, createMemoryDriver }, verifier, catalogue, sale, queue] =
+        await Promise.all([
+          import('@/lib/pharmacy/counter-offline-runtime'),
+          import('@/lib/pharmacy/counter-snapshot-verifier'),
+          import('@/lib/pharmacy/counter-offline-catalogue'),
+          import('@/lib/pharmacy/counter-offline-sale'),
+          import('@/lib/pharmacy/counter-command-queue'),
+        ]);
+      const { snapshotPublicKey } = await import('@/lib/pharmacy/offline-snapshots');
+      const runtime = new PharmacyCounterRuntime(
+        { organizationId: ORG, branchId: made.branchId, deviceId: made.deviceId },
+        createMemoryDriver(),
+        verifier.webCryptoSnapshotVerifier(),
+        snapshotPublicKey()
+      );
+      await runtime.hydrate();
+      for (const snapshot of snapshots as SignedSnapshot[]) {
+        const installed = await runtime.installSnapshot({
+          ...snapshot,
+          payloadHash: await verifier.browserSnapshotPayloadHash(snapshot.payload),
+          nowMs: Date.now(),
+        });
+        expect(installed.ok).toBe(true);
+      }
+      await runtime.adoptQuotas(runtime.payloadFor('LOT_BALANCES') as never);
+      await runtime.adoptLeases([
+        {
+          leaseId: lease.id,
+          blockStart: lease.blockStart,
+          blockEnd: lease.blockEnd,
+          nextNumber: lease.nextNumber,
+        },
       ]);
-    const { snapshotPublicKey } = await import('@/lib/pharmacy/offline-snapshots');
-    const runtime = new PharmacyCounterRuntime(
-      { organizationId: ORG, branchId: made.branchId, deviceId: made.deviceId },
-      createMemoryDriver(),
-      verifier.webCryptoSnapshotVerifier(),
-      snapshotPublicKey()
-    );
-    await runtime.hydrate();
-    for (const snapshot of snapshots as SignedSnapshot[]) {
-      const installed = await runtime.installSnapshot({
-        ...snapshot,
-        payloadHash: await verifier.browserSnapshotPayloadHash(snapshot.payload),
+      const rows = catalogue.offlineSaleRows(runtime.snapshot(), Date.now());
+      const row = rows.find((candidate) => candidate.inventoryLotId === made.lotId)!;
+      expect(row.roundingIncrementMinor).toBe(5);
+      expect(row.saleUnits.map((unit) => [unit.kind, unit.canonicalUnitsPerSaleUnit])).toEqual([
+        ['PACK', 21],
+        ['STRIP', 7],
+        ['UNIT', 1],
+      ]);
+      let draft = sale.newOfflineDraft(ACTOR, new Date());
+      for (const [kind, times] of [
+        ['PACK', 1],
+        ['STRIP', 1],
+        ['UNIT', 3],
+      ] as const)
+        for (let index = 0; index < times; index += 1)
+          draft = sale.addToOfflineDraft(
+            draft,
+            row,
+            row.saleUnits.find((unit) => unit.kind === kind)!,
+            new Date()
+          );
+      const composed = sale.composeOfflineCashSale({
+        state: runtime.snapshot(),
+        rows,
+        draft,
+        cashReceivedMinor: 2_000,
         nowMs: Date.now(),
       });
-      expect(installed.ok).toBe(true);
-    }
-    await runtime.adoptQuotas(runtime.payloadFor('LOT_BALANCES') as never);
-    await runtime.adoptLeases([
-      { leaseId: lease.id, blockStart: lease.blockStart, blockEnd: lease.blockEnd, nextNumber: lease.nextNumber },
-    ]);
-    const rows = catalogue.offlineSaleRows(runtime.snapshot(), Date.now());
-    const row = rows.find((candidate) => candidate.inventoryLotId === made.lotId)!;
-    expect(row.roundingIncrementMinor).toBe(5);
-    expect(row.saleUnits.map((unit) => [unit.kind, unit.canonicalUnitsPerSaleUnit])).toEqual([
-      ['PACK', 21],
-      ['STRIP', 7],
-      ['UNIT', 1],
-    ]);
-    let draft = sale.newOfflineDraft(ACTOR, new Date());
-    for (const [kind, times] of [['PACK', 1], ['STRIP', 1], ['UNIT', 3]] as const)
-      for (let index = 0; index < times; index += 1)
-        draft = sale.addToOfflineDraft(
-          draft,
-          row,
-          row.saleUnits.find((unit) => unit.kind === kind)!,
-          new Date()
-        );
-    const composed = sale.composeOfflineCashSale({
-      state: runtime.snapshot(),
-      rows,
-      draft,
-      cashReceivedMinor: 2_000,
-      nowMs: Date.now(),
+      expect(composed.ok).toBe(true);
+      if (!composed.ok) return;
+      // 1000 for the box, floor(1000 x 7 / 21) = 333 -> 330 for a strip, 47 -> 45 a tablet.
+      expect(composed.totalMinor).toBe(1_000 + 330 + 3 * 45);
+      // The counter seals the sale with its non-extractable key at the moment of sale.
+      const { counterSaleSealer, importCounterSigningKey } =
+        await import('@/lib/pharmacy/counter-device-signing');
+      const queued = await runtime.enqueue(composed.input, composed.matrix, {
+        sealer: counterSaleSealer(await importCounterSigningKey(made.secret)),
+        lineTotalsMinor: composed.lineTotalsMinor,
+      });
+      expect(queued.ok).toBe(true);
+      if (!queued.ok) return;
+      const request = await queue.buildCounterReplayRequest(
+        runtime.snapshot().queue!,
+        queued.command,
+        (body, receipt) => ({
+          command: deps.sales.signPharmacyCommand(scopeOf(made), made.deviceId, body, made.secret),
+          receipt: deps.sales.signPharmacyCommand(
+            scopeOf(made),
+            made.deviceId,
+            receipt,
+            made.secret
+          ),
+        })
+      );
+      const response = await client.call('replay', request.body, request.headers);
+      expect({
+        status: response.status,
+        body: response.status === 200 ? null : await response.clone().json(),
+      }).toEqual({ status: 200, body: null });
+      const accepted = await response.json();
+      expect(accepted).toMatchObject({ replayed: false, receiptNumber: lease.blockStart });
+      const tender = await inOrg((db) =>
+        db.pharmacyTender.findFirstOrThrow({ where: { saleId: accepted.saleId } })
+      );
+      expect(tender.amountMinor).toBe(1_465);
+      expect(await onHand(made)).toBe(63 - 31);
     });
-    expect(composed.ok).toBe(true);
-    if (!composed.ok) return;
-    // 1000 for the box, floor(1000 x 7 / 21) = 333 -> 330 for a strip, 47 -> 45 a tablet.
-    expect(composed.totalMinor).toBe(1_000 + 330 + 3 * 45);
-    // The counter seals the sale with its non-extractable key at the moment of sale.
-    const { counterSaleSealer, importCounterSigningKey } = await import(
-      '@/lib/pharmacy/counter-device-signing'
-    );
-    const queued = await runtime.enqueue(composed.input, composed.matrix, {
-      sealer: counterSaleSealer(await importCounterSigningKey(made.secret)),
-      lineTotalsMinor: composed.lineTotalsMinor,
-    });
-    expect(queued.ok).toBe(true);
-    if (!queued.ok) return;
-    const request = await queue.buildCounterReplayRequest(
-      runtime.snapshot().queue!,
-      queued.command,
-      (body, receipt) => ({
-        command: deps.sales.signPharmacyCommand(scopeOf(made), made.deviceId, body, made.secret),
-        receipt: deps.sales.signPharmacyCommand(scopeOf(made), made.deviceId, receipt, made.secret),
-      })
-    );
-    const response = await client.call('replay', request.body, request.headers);
-    expect({ status: response.status, body: response.status === 200 ? null : await response.clone().json() }).toEqual({ status: 200, body: null });
-    const accepted = await response.json();
-    expect(accepted).toMatchObject({ replayed: false, receiptNumber: lease.blockStart });
-    const tender = await inOrg((db) =>
-      db.pharmacyTender.findFirstOrThrow({ where: { saleId: accepted.saleId } })
-    );
-    expect(tender.amountMinor).toBe(1_465);
-    expect(await onHand(made)).toBe(63 - 31);
-  });
-});
+  }
+);
 
 describeIfDatabase('DEV-957 phase 2: prescription-only items never sell offline', () => {
   it('leaves them out of the signed list and refuses them at replay, with the pharmacist check off', async () => {
     // The owner's switch, through the real writer (its trigger stamps the actor and audits).
-    const [{ writePharmacistCheckPolicy, readPharmacistCheckPolicy }, { PHARMACIST_CHECK_DISCLAIMER }] =
-      await Promise.all([
-        import('@/lib/pharmacy/pharmacist-check-policy'),
-        import('@/lib/pharmacy/pharmacist-check'),
-      ]);
+    const [
+      { writePharmacistCheckPolicy, readPharmacistCheckPolicy },
+      { PHARMACIST_CHECK_DISCLAIMER },
+    ] = await Promise.all([
+      import('@/lib/pharmacy/pharmacist-check-policy'),
+      import('@/lib/pharmacy/pharmacist-check'),
+    ]);
     const owner = `user_owner_${suffix}`;
     await inOrg(async (db) => {
       const role = await db.organizationRole.create({
@@ -940,7 +999,9 @@ describeIfDatabase('DEV-957 phase 2: prescription-only items never sell offline'
     await readyForReplay(made);
     const { client, lease, snapshots } = await prepared(made, { leaseSize: 1, quotaUnits: 5 });
     const catalog = (snapshots as SignedSnapshot[]).find((s) => s.envelope.kind === 'CATALOG')!;
-    expect((catalog.payload as Array<{ id: string }>).some((row) => row.id === made.medicineId)).toBe(false);
+    expect(
+      (catalog.payload as Array<{ id: string }>).some((row) => row.id === made.medicineId)
+    ).toBe(false);
     const before = await onHand(made);
     const response = await client.replay(
       unitCommand(made, { lease, receiptNumber: lease.blockStart, sequence: 1, snapshots })
@@ -955,61 +1016,80 @@ describeIfDatabase('DEV-957 phase 2: prescription-only items never sell offline'
   });
 });
 
-describeIfDatabase('DEV-957 phase 2 (hardening 4): the server checks each sale against its seal and the chain', () => {
-  it('refuses and records an edited sale, a sale naming the wrong sale before it, and a dropped sale', async () => {
-    const made = await fixture('chain', { units: 12, looseUnits: 12 });
-    await readyForReplay(made);
-    const { client, lease, snapshots } = await prepared(made, { leaseSize: 5, quotaUnits: 5 });
-    const sale = (sequence: number) =>
-      unitCommand(made, { lease, receiptNumber: lease.blockStart + sequence - 1, sequence, snapshots });
-    const breaks = () =>
-      inOrg((db) =>
-        db.auditLog.findMany({
-          where: { action: 'pharmacyOffline.offlineSaleChainBroken', targetId: made.deviceId },
-          orderBy: { createdAt: 'asc' },
-        })
+describeIfDatabase(
+  'DEV-957 phase 2 (hardening 4): the server checks each sale against its seal and the chain',
+  () => {
+    it('refuses and records an edited sale, a sale naming the wrong sale before it, and a dropped sale', async () => {
+      const made = await fixture('chain', { units: 12, looseUnits: 12 });
+      await readyForReplay(made);
+      const { client, lease, snapshots } = await prepared(made, { leaseSize: 5, quotaUnits: 5 });
+      const sale = (sequence: number) =>
+        unitCommand(made, {
+          lease,
+          receiptNumber: lease.blockStart + sequence - 1,
+          sequence,
+          snapshots,
+        });
+      const breaks = () =>
+        inOrg((db) =>
+          db.auditLog.findMany({
+            where: { action: 'pharmacyOffline.offlineSaleChainBroken', targetId: made.deviceId },
+            orderBy: { createdAt: 'asc' },
+          })
+        );
+      const booked = () =>
+        inOrg((db) => db.pharmacySale.count({ where: { branchId: made.branchId } }));
+
+      expect((await client.replay(sale(1))).status).toBe(200);
+
+      // Changed after it was sealed: more cash written in than the counter took.
+      const second = sale(2);
+      const sealed = chainOf(made).seal(second);
+      const edited = await client.replay({
+        ...sealed,
+        cashReceivedMinor: sealed.cashReceivedMinor! + 500,
+      });
+      expect(edited.status).toBe(409);
+      expect(await edited.json()).toEqual({ error: 'offline_chain_broken' });
+
+      // Sealed with the key, but naming a sale that is not the one recorded before it.
+      const misplaced = await client.replay(
+        chainOf(made).seal({ ...second }, { previousHash: 'f'.repeat(64) })
       );
-    const booked = () => inOrg((db) => db.pharmacySale.count({ where: { branchId: made.branchId } }));
+      expect(misplaced.status).toBe(409);
+      expect(await misplaced.json()).toEqual({ error: 'offline_chain_broken' });
+      expect(await booked()).toBe(1);
+      expect(
+        await inOrg((db) => db.pharmacyOfflineCommand.count({ where: { deviceId: made.deviceId } }))
+      ).toBe(1);
 
-    expect((await client.replay(sale(1))).status).toBe(200);
+      // Each refusal is recorded, with identifiers only.
+      const recorded = await breaks();
+      expect(recorded.map((row) => (row.metadata as { reason: string }).reason)).toEqual([
+        'bad_seal',
+        'edited',
+      ]);
+      expect(recorded[0]).toMatchObject({
+        actorId: ACTOR,
+        metadata: {
+          branchId: made.branchId,
+          deviceId: made.deviceId,
+          sequence: 2,
+          receiptNumber: lease.blockStart + 1,
+        },
+      });
+      expect(JSON.stringify(recorded)).not.toContain(made.secret);
+      expect(JSON.stringify(recorded)).not.toContain(sealed.seal.signature);
 
-    // Changed after it was sealed: more cash written in than the counter took.
-    const second = sale(2);
-    const sealed = chainOf(made).seal(second);
-    const edited = await client.replay({ ...sealed, cashReceivedMinor: sealed.cashReceivedMinor! + 500 });
-    expect(edited.status).toBe(409);
-    expect(await edited.json()).toEqual({ error: 'offline_chain_broken' });
-
-    // Sealed with the key, but naming a sale that is not the one recorded before it.
-    const misplaced = await client.replay(chainOf(made).seal({ ...second }, { previousHash: 'f'.repeat(64) }));
-    expect(misplaced.status).toBe(409);
-    expect(await misplaced.json()).toEqual({ error: 'offline_chain_broken' });
-    expect(await booked()).toBe(1);
-    expect(
-      await inOrg((db) => db.pharmacyOfflineCommand.count({ where: { deviceId: made.deviceId } }))
-    ).toBe(1);
-
-    // Each refusal is recorded, with identifiers only.
-    const recorded = await breaks();
-    expect(recorded.map((row) => (row.metadata as { reason: string }).reason)).toEqual([
-      'bad_seal',
-      'edited',
-    ]);
-    expect(recorded[0]).toMatchObject({
-      actorId: ACTOR,
-      metadata: { branchId: made.branchId, deviceId: made.deviceId, sequence: 2, receiptNumber: lease.blockStart + 1 },
+      // The sale as it was taken goes through.
+      expect((await client.replay(chainOf(made).seal(sale(2)))).status).toBe(200);
+      // A dropped sale: sale 3 never arrives, sale 4 does.
+      const dropped = await client.replay(sale(4));
+      expect(dropped.status).toBe(409);
+      expect(await booked()).toBe(2);
     });
-    expect(JSON.stringify(recorded)).not.toContain(made.secret);
-    expect(JSON.stringify(recorded)).not.toContain(sealed.seal.signature);
-
-    // The sale as it was taken goes through.
-    expect((await client.replay(chainOf(made).seal(sale(2)))).status).toBe(200);
-    // A dropped sale: sale 3 never arrives, sale 4 does.
-    const dropped = await client.replay(sale(4));
-    expect(dropped.status).toBe(409);
-    expect(await booked()).toBe(2);
-  });
-});
+  }
+);
 
 describeIfDatabase('DEV-957 phase 2 (review round 2): with offline cash selling off', () => {
   it('replay and manager reject refuse a sale whose signed rules say off, and nothing is booked', async () => {
@@ -1055,9 +1135,7 @@ describeIfDatabase('DEV-957 phase 2 (review round 2): with offline cash selling 
         await inOrg((db) => db.pharmacyOfflineCommand.count({ where: { deviceId: made.deviceId } }))
       ).toBe(0);
       expect(
-        await inOrg((db) =>
-          db.pharmacySale.count({ where: { branchId: made.branchId } })
-        )
+        await inOrg((db) => db.pharmacySale.count({ where: { branchId: made.branchId } }))
       ).toBe(0);
     } finally {
       selling.on = true;
