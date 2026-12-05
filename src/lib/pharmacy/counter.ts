@@ -24,6 +24,7 @@ import {
   type StockDisposition,
 } from './inventory';
 import {
+  markUnsellableSaleUnits,
   previewSaleLine,
   resolveCounterSaleUnits,
   type CounterPackMismatch,
@@ -926,25 +927,36 @@ async function hydrateCounterRows(
         })
       : 1;
 
+    // A unit whose price would be zero stays listed, marked, and is never quoted.
+    if (priced) {
+      saleUnits = markUnsellableSaleUnits(saleUnits, {
+        printedMrpMinor: priced.printedMrpMinor,
+        unitsPerPack: priced.unitsPerPack,
+        roundingIncrementMinor,
+      });
+    }
+
     const saleableUnits = priced
-      ? saleUnits.map((option) => {
-          const preview = previewSaleLine({
-            option,
-            quantity: 1,
-            printedMrpMinor: priced!.printedMrpMinor,
-            unitsPerPack: priced!.unitsPerPack,
-            roundingIncrementMinor,
-            availableUnits,
-          });
-          return {
-            kind: option.kind,
-            levelLabel: option.levelLabel,
-            canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
-            wholeUnits: Math.floor(availableUnits / option.canonicalUnitsPerSaleUnit),
-            unitPriceMinor: preview.unitPriceMinor,
-            proRataCeilingMinor: preview.proRataCeilingMinor,
-          };
-        })
+      ? saleUnits
+          .filter((option) => !option.notSellableReason)
+          .map((option) => {
+            const preview = previewSaleLine({
+              option,
+              quantity: 1,
+              printedMrpMinor: priced!.printedMrpMinor,
+              unitsPerPack: priced!.unitsPerPack,
+              roundingIncrementMinor,
+              availableUnits,
+            });
+            return {
+              kind: option.kind,
+              levelLabel: option.levelLabel,
+              canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
+              wholeUnits: Math.floor(availableUnits / option.canonicalUnitsPerSaleUnit),
+              unitPriceMinor: preview.unitPriceMinor,
+              proRataCeilingMinor: preview.proRataCeilingMinor,
+            };
+          })
       : [];
 
     // A sellable scanned lot is shown as itself: its batch, expiry and shelf.
