@@ -3,7 +3,11 @@ import {
   requirePasswordReauthentication,
 } from '@/lib/password-reauthentication';
 import { ownPinProblem } from '@/lib/pharmacy/own-pin-policy';
-import { findDuplicateSupplierInvoice } from '@/lib/pharmacy/supplier-invoice-duplicate';
+import {
+  assertSupplierInvoiceUnfiled,
+  DuplicateSupplierInvoiceError,
+  isSupplierInvoiceUniqueViolation,
+} from '@/lib/pharmacy/supplier-invoice-duplicate';
 import { Prisma } from '@/generated/prisma/client';
 import {
   SOLO_OWNER_POLICY,
@@ -180,6 +184,9 @@ const MAX_RECEIPT_LINES = 20_000;
 const MAX_RECEIPT_ALLOCATIONS = MAX_RECEIPT_LINES * 4;
 
 function domainError(error: unknown): never {
+  if (error instanceof DuplicateSupplierInvoiceError) {
+    throw new TRPCError({ code: 'CONFLICT', message: error.message, cause: error });
+  }
   if (error instanceof ControlledRestorationDenied) {
     throw new TRPCError({ code: 'FORBIDDEN', message: error.message, cause: error });
   }
@@ -1656,15 +1663,14 @@ const purchasingRouter = router({
           const db = txDb(tx);
           // DEV-679: one supplier bill, one receipt. Checked before any PIN is
           // spent, and case-insensitively, so a re-typed or photo-read invoice
-          // number cannot file the same bill twice.
-          const duplicate = await findDuplicateSupplierInvoice(db, {
+          // number cannot file the same bill twice. P31a: the check holds a
+          // lock on the bill's number until this transaction ends, so a second
+          // receipt drafted at the same moment waits and is then refused.
+          await assertSupplierInvoiceUnfiled(db, {
             organizationId: scope.organizationId,
             supplierId: input.supplierId,
             supplierInvoiceRef: input.supplierInvoiceRef,
           });
-          if (duplicate) {
-            throw new TRPCError({ code: 'CONFLICT', message: 'DUPLICATE_SUPPLIER_INVOICE' });
-          }
           let costedOrder: { id: string; freightMinor: number; otherChargesMinor: number } | null =
             null;
           if (input.purchaseOrderId) {
@@ -2061,6 +2067,10 @@ const purchasingRouter = router({
           return receipt;
         });
       } catch (error) {
+        // P31a: the case-insensitive key refused a bill another writer filed past the check.
+        if (isSupplierInvoiceUniqueViolation(error)) {
+          domainError(new DuplicateSupplierInvoiceError(input.supplierInvoiceRef.trim(), null));
+        }
         domainError(error);
       }
     }),

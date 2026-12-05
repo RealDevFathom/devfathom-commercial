@@ -2,6 +2,7 @@ import { PharmacySupplierReturnError } from '@/lib/pharmacy/supplier-returns';
 import { ControlledRestorationDenied } from '@/lib/pharmacy/controlled-restoration-authorization';
 import { PharmacyReceivingError, receiptReversalRefusals } from '@/lib/pharmacy/receiving';
 import { APPROVAL_BLOCKED } from '@/lib/pharmacy/purchase-approval';
+import { DuplicateSupplierInvoiceError } from '@/lib/pharmacy/supplier-invoice-duplicate';
 import { ZodError } from 'zod';
 
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
@@ -212,7 +213,9 @@ export function purchasingOutcome() {
     },
     failure(error: unknown, fallback: string): ActionFailure & { outcome: 'rejected' | 'unknown' } {
       const raw =
-        error instanceof Error && error.cause instanceof PharmacyReceivingError
+        error instanceof Error &&
+        (error.cause instanceof PharmacyReceivingError ||
+          error.cause instanceof DuplicateSupplierInvoiceError)
           ? error.cause.reason
           : error instanceof Error
             ? error.message
@@ -272,6 +275,10 @@ export function actionFailure(error: unknown, fallback: string): ActionFailure {
   }
   const zod = zodFailure(error);
   if (zod) return zod;
+  // P31a: the refusal names the bill and the receipt that already holds it.
+  if (error instanceof Error && error.cause instanceof DuplicateSupplierInvoiceError) {
+    return { message: error.cause.message, field: 'supplierInvoiceRef' };
+  }
   const raw = error instanceof Error ? error.message : '';
   const domain = DOMAIN_MESSAGES[raw];
   if (domain) return domain;
