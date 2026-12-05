@@ -34,7 +34,7 @@ function signIn(role: 'ADMIN' | 'EMPLOYEE') {
     session: { user: { id: 'g1-user', role, organizationId } },
     organization: { id: organizationId },
     entitlements: { organizationId, enabledModules: ['pharmacy-crm'] },
-  } as Awaited<ReturnType<typeof createTRPCContext>>);
+  } as unknown as Awaited<ReturnType<typeof createTRPCContext>>);
 }
 
 beforeEach(() => {
