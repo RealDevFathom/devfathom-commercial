@@ -131,6 +131,11 @@ async function gate(keys: Array<[string, number]>): Promise<number | null> {
   return null;
 }
 
+export async function limitPortalRequest(request: Request): Promise<Response | null> {
+  const blocked = await gate([[`request-ip:${clientIp(request)}`, 20]]);
+  return blocked === null ? null : portalResponse.limited(blocked);
+}
+
 /**
  * Resolves the pharmacy tenant from the host. Returns null for a shared host, a
  * cross-origin browser request, an inaccessible tenant or one without pharmacy.
@@ -163,9 +168,6 @@ export async function portalContext(request: Request) {
     try {
       const session = await inTenant(sessionInTenant);
       if (!session) return portalResponse.signedOut();
-      const blocked = await gate([[`request-ip:${ip}`, 20]]);
-      if (blocked) return portalResponse.limited(blocked);
-
       let form: FormData;
       try {
         const result = await readForm(`portal-customer:${session.customerId}`, organizationId);
