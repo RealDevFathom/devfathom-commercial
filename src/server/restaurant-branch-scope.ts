@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 
 import { can, subjectFromSession } from '@/lib/abac';
+import { isSupportSessionActor } from '@/lib/tenancy/support-session-rule';
 import { assertInOrganization } from '@/server/org-refs';
 import type { TRPCContext } from '@/server/trpc';
 
@@ -10,12 +11,14 @@ import type { TRPCContext } from '@/server/trpc';
  * A branch is in scope when the active web user is linked to an ACTIVE staff
  * profile whose primary branch matches, has an explicit branch assignment, or
  * holds the organization-wide `restaurant:configure` capability. The branch row
- * must also exist, be active, and belong to the session organization. No caller
+ * must also exist and belong to the session organization. Inactive branches are
+ * admitted only when the caller opts in for administrator cleanup. No caller
  * supplies an organization id.
  */
 export async function requireRestaurantBranchScope(
   ctx: TRPCContext,
-  branchId: string
+  branchId: string,
+  options?: { allowInactiveForAdmin: true }
 ): Promise<void> {
   const user = ctx.session?.user;
   if (!user) throw new TRPCError({ code: 'UNAUTHORIZED' });
@@ -46,5 +49,19 @@ export async function requireRestaurantBranchScope(
 
   const organizationId = ctx.entitlements?.organizationId ?? user.organizationId;
   if (!organizationId) throw new TRPCError({ code: 'UNAUTHORIZED' });
-  await assertInOrganization(ctx.db.restaurantBranch, organizationId, [branchId], { active: true });
+  const allowInactive =
+    options?.allowInactiveForAdmin &&
+    user.role === 'ADMIN' &&
+    !isSupportSessionActor(ctx) &&
+    (await can(subjectFromSession(user), 'admin:access', undefined, {
+      db: ctx.db,
+      source: 'TRPC',
+      ip: ctx.requestMeta.ip,
+    }));
+  await assertInOrganization(
+    ctx.db.restaurantBranch,
+    organizationId,
+    [branchId],
+    allowInactive ? undefined : { active: true }
+  );
 }
