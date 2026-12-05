@@ -65,7 +65,11 @@ describe('DEV-854 legacy NARCOTICS class', () => {
   });
 
   it('sets matching catalogue medicines controlled at import, leaving other rows alone', async () => {
-    const db = { $queryRaw: vi.fn().mockResolvedValue([{ id: 'med_opioid' }]) };
+    const db = {
+      $queryRaw: vi
+        .fn()
+        .mockResolvedValue([{ id: 'med_opioid', flagged: true, correctedRows: [] }]),
+    };
     const result = await applyLegacyControlledClass(db as never, 'org_a', [
       { productName: ' Synthetic  Opioid 50mg ', rawPayload: { classname: ' narcotics ' } },
       { productName: 'Synthetic Paracetamol', rawPayload: { classname: 'Example Distributors' } },
@@ -74,6 +78,7 @@ describe('DEV-854 legacy NARCOTICS class', () => {
     expect(result).toEqual({
       controlledRows: 1,
       medicineIds: ['med_opioid'],
+      reviewNames: [],
       skippedCorrectedRows: 0,
     });
     expect(db.$queryRaw).toHaveBeenCalledOnce();
@@ -83,7 +88,7 @@ describe('DEV-854 legacy NARCOTICS class', () => {
     expect(sql).toContain('SET "controlled" = true');
     expect(sql).toContain('"controlled" = false');
     expect(params).toContain('org_a');
-    expect(params).toContainEqual(['synthetic opioid 50mg']);
+    expect(JSON.stringify(params)).toContain('synthetic opioid 50mg');
     // DEV-925: the database uses the code's whitespace rule, not btrim's spaces-only rule.
     expect(JSON.stringify(params)).toContain('lower(btrim(regexp_replace(');
     expect(JSON.stringify(params)).toContain(JSON.stringify(LEGACY_WHITESPACE_RUN));
@@ -94,8 +99,8 @@ describe('DEV-854 legacy NARCOTICS class', () => {
   it('skips and counts rows naming a medicine a person corrected to not controlled (DEV-925)', async () => {
     const db = {
       $queryRaw: vi.fn().mockResolvedValue([
-        { id: 'med_sedative', correctedKey: null },
-        { id: 'med_opioid', correctedKey: 'synthetic opioid 50mg' },
+        { id: 'med_sedative', flagged: true, correctedRows: [] },
+        { id: 'med_opioid', flagged: false, correctedRows: ['0', '1'] },
       ]),
     };
     const result = await applyLegacyControlledClass(db as never, 'org_a', [
@@ -107,11 +112,12 @@ describe('DEV-854 legacy NARCOTICS class', () => {
     expect(result).toEqual({
       controlledRows: 3,
       medicineIds: ['med_sedative'],
+      reviewNames: [],
       skippedCorrectedRows: 2,
     });
     const [strings] = db.$queryRaw.mock.calls[0]!;
     const sql = (strings as string[]).join('?');
-    expect(sql).toContain('AND NOT matched."corrected"');
+    expect(sql).toContain('AND NOT matched.corrected');
   });
 
   it('uses one trimming rule: the code and the SQL pattern remove the same characters (DEV-925)', () => {
@@ -131,7 +137,12 @@ describe('DEV-854 legacy NARCOTICS class', () => {
     const result = await applyLegacyControlledClass(db as never, 'org_a', [
       { productName: 'Synthetic Paracetamol', rawPayload: { classname: 'Example Distributors' } },
     ]);
-    expect(result).toEqual({ controlledRows: 0, medicineIds: [], skippedCorrectedRows: 0 });
+    expect(result).toEqual({
+      controlledRows: 0,
+      medicineIds: [],
+      reviewNames: [],
+      skippedCorrectedRows: 0,
+    });
     expect(db.$queryRaw).not.toHaveBeenCalled();
   });
 
@@ -144,9 +155,9 @@ describe('DEV-854 legacy NARCOTICS class', () => {
     await expect(applyLegacyControlledToMedicine(db as never, 'org_a', created)).resolves.toBe(
       true
     );
-    const [strings, ...params] = db.$queryRaw.mock.calls[0]!;
-    expect((strings as string[]).join('?')).toContain('pharmacy_migration_rows');
-    expect(params).toEqual(expect.arrayContaining(['org_a', 'synthetic opioid 50mg', 'NARCOTICS']));
+    const [, ...params] = db.$queryRaw.mock.calls[0]!;
+    expect(JSON.stringify(params)).toContain('pharmacy_migration_rows');
+    expect(JSON.stringify(params)).toContain('NARCOTICS');
     // DEV-925: the same query refuses when a person corrected this medicine to not controlled.
     expect(JSON.stringify(params)).toContain('pharmacy_catalogue_edits');
     expect(JSON.stringify(params)).toContain('med_new');

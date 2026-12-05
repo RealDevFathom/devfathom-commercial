@@ -128,6 +128,7 @@ function store(proposals: Proposal[] = [], medicines: Array<Record<string, unkno
     proposals,
     medicines,
     $transaction: (run: (client: unknown) => unknown) => run(db),
+    $executeRaw: vi.fn(),
     $queryRawUnsafe: vi.fn(async (_sql: string, space: string, key: string) => {
       calls.push(`lock:${space}:${key}`);
       return [];

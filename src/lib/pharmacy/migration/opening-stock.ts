@@ -38,12 +38,14 @@ import type { LedgerScope } from '../stock-ledger';
 import { holdReceivedDrapUnits, recallForIncomingBatch } from '../drap-recall-stock';
 import { lockReceiptRecallScope } from '../drap-recall-lock';
 import { postOpeningLedgerEntry } from '../finance-postings';
+import { OWNER_IMPORT_LOCATION_KINDS } from './owner-import-input';
 
 export class PharmacyOpeningError extends Error {
   constructor(
     readonly reason:
       | 'NOT_FOUND'
       | 'CROSS_BRANCH_REFERENCE'
+      | 'LOCATION_NOT_SELLABLE'
       | 'INVALID_STATE'
       | 'INVALID_UNITS'
       | 'INVALID_AMOUNT'
@@ -253,8 +255,11 @@ export async function draftLine(
         branchId: session.branchId,
         id: input.stockLocationId,
       },
+      select: { kind: true },
     });
     if (!location) throw new PharmacyOpeningError('CROSS_BRANCH_REFERENCE');
+    if (!OWNER_IMPORT_LOCATION_KINDS.some((kind) => kind === location.kind))
+      throw new PharmacyOpeningError('LOCATION_NOT_SELLABLE');
   }
 
   const gaps = missingAttributes(input);

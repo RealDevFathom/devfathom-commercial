@@ -36,6 +36,8 @@ function makeDb() {
   return {
     user: {
       findUnique: vi.fn().mockResolvedValue({ organizationRole: null, permissionOverrides: [] }),
+      // The tenant owner (an ADMIN with no role yet) reaches every branch.
+      findFirst: vi.fn().mockResolvedValue({ organizationRole: null }),
     },
     pharmacyBranch: { findMany: vi.fn().mockResolvedValue([{ id: 'branch_a', name: 'A' }]) },
     pharmacyStockLocation: {
@@ -115,12 +117,20 @@ describe('owner importer authorization and audit', () => {
   });
   it('loads only the active tenant branches and their stock locations', async () => {
     await caller().options();
-    expect(db.pharmacyBranch.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { organizationId: 'org_a', active: true } })
+    // P05a: only branches the person is admitted to; P10: only locations stock is sold from.
+    expect(db.pharmacyBranch.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org_a', active: true, id: { in: ['branch_a'] } },
+      })
     );
     expect(db.pharmacyStockLocation.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { organizationId: 'org_a', active: true, branchId: { in: ['branch_a'] } },
+        where: {
+          organizationId: 'org_a',
+          active: true,
+          branchId: { in: ['branch_a'] },
+          kind: { in: ['STORE', 'RACK_BIN', 'FRIDGE', 'SAFE'] },
+        },
       })
     );
   });

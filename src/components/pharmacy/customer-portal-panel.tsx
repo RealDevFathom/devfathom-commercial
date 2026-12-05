@@ -29,6 +29,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   REQUEST_NOT_FOUND: 'This request was already decided. Refresh the queue.',
   DAY_CLOSED: 'Open the business day before recording a payment.',
   BUSINESS_DATE_NOT_CURRENT: 'Payments use today’s business date only. Refresh and try again.',
+  REFERENCE_ALREADY_RECORDED:
+    'A khata payment with this transfer reference is already recorded. Reject this duplicate request.',
 };
 
 function money(minor: number, currency: string) {

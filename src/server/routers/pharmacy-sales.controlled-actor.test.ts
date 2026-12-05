@@ -189,7 +189,7 @@ function emergencyCallerFor(
   const profile = vi.fn().mockResolvedValue({ provinceCode: 'PB', jurisdictionRuleSet });
   const recentSupplies = vi.fn().mockResolvedValue(0);
   const openFollowUp = vi.fn().mockResolvedValue(null);
-  const consent = vi.fn().mockResolvedValue(null);
+  const consent = vi.fn().mockResolvedValue([]);
   Object.assign(fixture.db.restaurantOperatorCredential, { update: vi.fn() });
   Object.assign(fixture.db.branchRegulatoryProfile, { findFirst: profile });
   Object.assign(fixture.db.pharmacyControlledRegisterEntry, { count: recentSupplies });
@@ -198,7 +198,7 @@ function emergencyCallerFor(
       findFirst: async () => ({ id: 'patient-1', cnic: '35202-1234567-1' }),
     },
     pharmacyEmergencyRxFollowUp: { findFirst: openFollowUp },
-    patientConsent: { findFirst: consent },
+    patientConsent: { findMany: consent },
   });
   return { ...fixture, profile, recentSupplies, openFollowUp, consent };
 }
@@ -503,7 +503,9 @@ describe('pharmacySales.addLine controlled actor', () => {
 
   it('requires a usable saved address for a witnessed emergency supply', async () => {
     const { caller, db, register, consent } = emergencyCallerFor(null);
-    consent.mockResolvedValue({ granted: true, revokedAt: null });
+    consent.mockResolvedValue([
+      { granted: true, revokedAt: null, recordedAt: new Date('2026-01-01T00:00:00.000Z') },
+    ]);
     const findPatient = vi
       .fn()
       .mockResolvedValueOnce({ cnic: '00000-0000000-0' })
@@ -539,7 +541,9 @@ describe('pharmacySales.addLine controlled actor', () => {
 
   it('locks the sale row before the register lock, then dispenses (DEV-825)', async () => {
     const { caller, lock, consent } = emergencyCallerFor(null);
-    consent.mockResolvedValue({ granted: true, revokedAt: null });
+    consent.mockResolvedValue([
+      { granted: true, revokedAt: null, recordedAt: new Date('2026-01-01T00:00:00.000Z') },
+    ]);
     vi.mocked(addSaleLine).mockRejectedValue(new Error('stop after the lock order'));
 
     await expect(caller.addLine(line)).rejects.toBeDefined();
