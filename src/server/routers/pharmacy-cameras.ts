@@ -446,6 +446,7 @@ export const pharmacyCamerasRouter = router({
     .mutation(async ({ ctx, input }) => {
       const organizationId = ctx.session.user.organizationId;
       await branch(ctx.db, organizationId, input.branchId);
+      await configuredModeGuard(ctx, organizationId, input.branchId);
       // The existing retention job reads gateway.retentionDays; nothing else changes here.
       const updated = await ctx.db.cameraGateway.updateMany({
         where: { organizationId, branchId: input.branchId, status: 'ACTIVE', revokedAt: null },
