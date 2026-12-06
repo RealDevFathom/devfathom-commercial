@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { useWorkspaceTimeZone } from '@/components/entitlements-provider';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { inferRouterOutputs } from '@trpc/server';
 import { PackageCheck, Search, ShoppingBasket, Store, Truck } from 'lucide-react';
@@ -237,6 +237,8 @@ export function PharmacyCustomerOrderingConsole() {
   const currency = branchesQuery.data?.currency ?? 'PKR';
 
   const place = trpc.pharmacyOrdering.place.useMutation();
+  // X11a: one key per distinct order payload, reused when the same submit is retried.
+  const placeKey = useRef<{ signature: string; key: string } | null>(null);
   const cancelMine = trpc.pharmacyOrdering.cancelMine.useMutation();
   const transition = trpc.pharmacyOrdering.transition.useMutation();
   const startCheckout = trpc.pharmacyOrdering.startCheckout.useMutation();
@@ -270,7 +272,7 @@ export function PharmacyCustomerOrderingConsole() {
     setPending('place');
     setNotice(null);
     try {
-      await place.mutateAsync({
+      const payload = {
         branchId,
         ...(staff && actingCustomerId ? { customerId: actingCustomerId } : {}),
         fulfillment,
@@ -289,7 +291,13 @@ export function PharmacyCustomerOrderingConsole() {
           saleUnit: 'PACK' as const,
           quantity: line.quantity,
         })),
-      });
+      };
+      const signature = JSON.stringify(payload);
+      if (placeKey.current?.signature !== signature) {
+        placeKey.current = { signature, key: crypto.randomUUID() };
+      }
+      await place.mutateAsync({ ...payload, clientRequestKey: placeKey.current.key });
+      placeKey.current = null;
       setCart([]);
       setNotice({ tone: 'success', message: 'Order proposed and branch stock reserved.' });
       await refresh();
