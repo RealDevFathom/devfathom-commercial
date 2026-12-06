@@ -19,6 +19,7 @@
  * states plainly who delivers the step. Gates whose console has not shipped
  * therefore carry `href: null` and a `why` that names the next action.
  */
+import { pharmacyBusinessDate, type PharmacyDayClock } from './business-day';
 import type { PharmacyGateResult, PharmacyOnboardingGate, PharmacyReadiness } from './onboarding';
 
 /**
@@ -196,6 +197,8 @@ export type PharmacyOnboardingChecklist = {
 export type PharmacyChecklistContext = {
   /** The end of the effective branch licence, when one is currently on file. */
   licenceValidTo?: Date | null;
+  /** The clock of the branch whose licence is shown. */
+  clock?: PharmacyDayClock;
   /** Shared clock for the evaluator and its explanatory copy. */
   at?: Date;
 };
@@ -211,7 +214,7 @@ export function pharmacyOnboardingChecklist(
       gate.gate === 'PREMISES_AND_LICENCES' &&
       gate.status !== 'PASSED' &&
       context.licenceValidTo &&
-      at >= context.licenceValidTo
+      pharmacyBusinessDate(context.clock ?? {}, at) > context.licenceValidTo
     ) {
       return {
         ...item,
