@@ -1,4 +1,4 @@
-import type { LanguageModelV3 } from '@ai-sdk/provider';
+import type { LanguageModelV3, LanguageModelV3CallOptions } from '@ai-sdk/provider';
 import { generateText, streamText } from 'ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -27,7 +27,7 @@ function install(delayMs: number) {
       provider,
       modelId: 'm',
       supportedUrls: {},
-      doGenerate: (options) =>
+      doGenerate: (options: LanguageModelV3CallOptions) =>
         new Promise((resolve, reject) => {
           calls.push(provider);
           const timer = setTimeout(
@@ -45,7 +45,7 @@ function install(delayMs: number) {
             reject(options.abortSignal!.reason);
           });
         }),
-      doStream: (options) =>
+      doStream: (options: LanguageModelV3CallOptions) =>
         new Promise((_resolve, reject) => {
           calls.push(provider);
           options.abortSignal?.addEventListener('abort', () => reject(options.abortSignal!.reason));
@@ -121,7 +121,7 @@ describe('non-streaming deadline is the caller timeout', () => {
   it('still fails a stalled stream over at 20 s', async () => {
     const { calls } = install(1);
     const result = streamText({ model: aiModel(), prompt: 'hello', maxRetries: 0 });
-    void result.text.catch(() => undefined);
+    void Promise.resolve(result.text).catch(() => undefined);
     await vi.advanceTimersByTimeAsync(20_001);
     await vi.advanceTimersByTimeAsync(20_001);
     expect(calls.slice(0, 3)).toEqual(['anthropic', 'anthropic', 'openai']);
