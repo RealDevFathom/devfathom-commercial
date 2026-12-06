@@ -69,6 +69,7 @@ export async function setupRole(role: RoleKey) {
     supervisor: 'manager',
     buyer: 'procurement',
     teammate: 'inventory',
+    accountant: 'finance',
   } as const;
   type Person = keyof typeof people;
   const userRole = (person: Person) =>

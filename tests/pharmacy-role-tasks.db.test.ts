@@ -88,7 +88,7 @@ const duties: Record<RoleKey, readonly Job[]> = {
   cashier: ['sell', 'closeShift', 'discount'],
   procurement: ['raisePurchase', 'receive'],
   inventory: ['adjust'],
-  finance: ['reports'],
+  finance: ['supplierPayment', 'reports'],
   auditor: ['reports'],
 };
 const roles = Object.keys(duties) as RoleKey[];
@@ -130,6 +130,8 @@ function refusal(role: RoleKey, job: Job) {
         : 'Your role cannot open the catalogue queue. Ask a catalogue editor to submit the change or a catalogue reviewer to decide it.';
     case 'closeDay':
       return 'Day-close permission is required to reconcile and close a day.';
+    case 'supplierPayment':
+      return 'Finance permission is required.';
     case 'controlledReturn':
       if (role === 'owner') return 'Permission to change controlled stock is required.';
       break;
@@ -176,8 +178,7 @@ describe.skipIf(!databaseUrl)('built-in pharmacy roles', () => {
         if (gates) {
           const [held, missing] = gates;
           expect(fixture.names(held), held).toBe(true);
-          // Only the built-in finance:* grants themselves require tenant ADMIN.
-          expect(await fixture.holds(held), held).toBe(!held.startsWith('finance:'));
+          expect(await fixture.holds(held), held).toBe(true);
           expect(await fixture.holds(missing), missing).toBe(false);
         }
         const attempt = run[job]();
