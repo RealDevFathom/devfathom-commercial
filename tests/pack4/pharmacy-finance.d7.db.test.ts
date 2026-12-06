@@ -476,14 +476,16 @@ cases('D7 pharmacy finance under runtime RLS', () => {
       });
 
       if (name in mutations) {
-        // D7: the shared bookkeeping mutation does not refuse support sessions.
-        it.fails('refuses support before accessing branch data', async () => {
+        // Intended: support may run every pharmacyFinance mutation (tests/fixtures/support-session-mutation-policy.ts:255-256).
+        it('lets a support session reach the branch data', async () => {
           const { SUPPORT_SESSION_REFUSED_MESSAGE } =
             await import('@/lib/tenancy/support-session-rule');
-          expect(await refusal(call(guardedCaller(true), assigned, missing))).toEqual({
-            code: 'FORBIDDEN',
-            message: SUPPORT_SESSION_REFUSED_MESSAGE,
+          const result = await refusal(call(guardedCaller(true), assigned, missing));
+          expect(result).toEqual({
+            code: 'INTERNAL_SERVER_ERROR',
+            message: 'D7 stopped before the protected branch lookup',
           });
+          expect(result?.message).not.toBe(SUPPORT_SESSION_REFUSED_MESSAGE);
         });
       } else {
         it('serves the assigned actor with the documented grants', async () => {

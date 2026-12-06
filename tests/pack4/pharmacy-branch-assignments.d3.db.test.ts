@@ -462,8 +462,27 @@ describe.skipIf(!url)('D3 pharmacy branch assignments on PostgreSQL 16', () => {
       }
     }, 30_000);
 
+    // Intended: the owner is organisation-wide, so the cash-mode procedures carry no branch-assignment predicate (pharmacy-procedure-gates.ts:112-139).
+    const ownerOrganisationWide: Record<
+      'cashModes' | 'setCashMode',
+      { absent: unknown; present: unknown }
+    > = {
+      cashModes: { absent: 'scoped', present: 'unscoped lookup' },
+      setCashMode: {
+        absent: { code: 'NOT_FOUND', message: 'Choose an active branch in this pharmacy.' },
+        present: 'unscoped lookup',
+      },
+    };
+    it.each(['cashModes', 'setCashMode'] as const)(
+      '%s reads and writes organisation-wide for an unassigned owner',
+      (name) => {
+        expect(observations.get(name)).toEqual(ownerOrganisationWide[name]);
+      }
+    );
+
     // The two listings and three branch-addressed writes reach a tenant-wide lookup with no assignment predicate.
-    it.fails.each(names)(
+    // An unassigned administrator without a `*` grant is not organisation-wide, so list, assign and unassign stay pinned.
+    it.fails.each(['list', 'assign', 'unassign'] as const)(
       '%s hides an unassigned branch as completely as an absent branch',
       (name) => {
         const result = observations.get(name)!;

@@ -299,8 +299,8 @@ describe.skipIf(!databaseUrl)('D12 pharmacy medicine in PostgreSQL', () => {
       })
   );
 
-  // All 24 mutations are missing the support-session refusal; stop below real authorization.
-  it.fails.each(mutations)('%s refuses an otherwise authorized support session', (name) =>
+  // Intended: support may run every pharmacyMedicine mutation (tests/fixtures/support-session-mutation-policy.ts:263-264).
+  it.each(mutations)('%s lets an otherwise authorized support session reach its resolver', (name) =>
     isolated(async (tx, f) => {
       const before = await state(tx, f);
       const refusal = await outcome(
@@ -308,9 +308,10 @@ describe.skipIf(!databaseUrl)('D12 pharmacy medicine in PostgreSQL', () => {
       );
       expect(await state(tx, f)).toEqual(before);
       expect(refusal).toMatchObject({
-        code: 'FORBIDDEN',
-        message: SUPPORT_SESSION_REFUSED_MESSAGE,
+        code: 'PRECONDITION_FAILED',
+        message: 'D12 stopped at the mocked domain boundary',
       });
+      expect(refusal).not.toMatchObject({ message: SUPPORT_SESSION_REFUSED_MESSAGE });
     })
   );
 
