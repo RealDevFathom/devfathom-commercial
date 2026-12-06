@@ -296,7 +296,7 @@ describe('DEV-505 Manager template: purchasing and inventory', () => {
 });
 
 describe('DEV-505 Manager template: inventory mutations', () => {
-  const OUTSIDE_SCOPE = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
+  const OUTSIDE_SCOPE = { code: 'NOT_FOUND', message: 'NOT_FOUND' };
   const mutations = [
     [
       'approveCount',
