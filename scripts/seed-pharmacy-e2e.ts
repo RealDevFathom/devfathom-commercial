@@ -1168,6 +1168,62 @@ async function seedPrescription() {
   });
 }
 
+// These sales are subject to retention. Seed them once in the disposable S22 lane,
+// where they are removed with the database, never by bypassing retention.
+async function seedSubstitutionScreen() {
+  const dbUrl = resolvePharmacyE2eDatabaseUrl();
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(dbUrl).hostname)) {
+    throw new Error('The substitution screen fixtures require loopback PostgreSQL.');
+  }
+  const {
+    branchId,
+    adminId,
+    medicines: { rx },
+  } = PHARMACY_E2E;
+  await asTenant(async (tx) => {
+    for (const [suffix, receiptNumber] of [
+      ['issued', 220022],
+      ['unissued', null],
+    ] as const) {
+      const sale = `sale_s22_${suffix}`;
+      const line = `line_s22_${suffix}`;
+      await tx.$executeRawUnsafe(
+        `INSERT INTO pharmacy_sales (id, "branchId", "createdByUserId", "receiptNumber", "createdAt", "updatedAt")
+       VALUES ($1, $2, $3, $4, '2026-11-01 08:15:00', NOW()) ON CONFLICT (id) DO NOTHING`,
+        sale,
+        branchId,
+        adminId,
+        receiptNumber
+      );
+      await tx.$executeRawUnsafe(
+        `INSERT INTO pharmacy_sale_lines
+         (id, "branchId", "saleId", "medicineId", "presentationId", "packLevelId", "saleUnit", quantity,
+          "canonicalUnitsPerSaleUnit", "canonicalUnits", "unitPriceMinor", "grossMinor", "proRataCeilingMinor",
+          "unitCostMinor", "prescriptionLineId", "prescriptionPatientId", "idempotencyKey")
+       VALUES ($1, $2, $3, $4, $5, $6, 'STRIP', 1, 10, 10, 500, 500, 500, 250, $7, $8, $1)
+       ON CONFLICT (id) DO NOTHING`,
+        line,
+        branchId,
+        sale,
+        rx.id,
+        rx.presentationId,
+        rx.packLevelIds.strip,
+        rx.prescriptionLineId,
+        PHARMACY_E2E.patientId
+      );
+      await tx.$executeRawUnsafe(
+        `INSERT INTO pharmacy_pharmacist_review_items
+         (id, "prescriptionLineId", "saleLineId", "requestedByUserId") VALUES ($1, $2, $3, $4)
+       ON CONFLICT (id) DO NOTHING`,
+        `review_s22_${suffix}`,
+        rx.prescriptionLineId,
+        line,
+        adminId
+      );
+    }
+  });
+}
+
 async function main() {
   try {
     const [role] = await prisma.$queryRaw<
@@ -1203,6 +1259,7 @@ async function main() {
     await seedMedicines();
     await seedStock();
     await seedPrescription();
+    if (!stagingDemo && process.env.PHARMACY_E2E_S22 === '1') await seedSubstitutionScreen();
     if (stagingDemo) await seedStagingDemoSensitiveGrants();
 
     console.log('Pharmacy counter E2E seed complete.');

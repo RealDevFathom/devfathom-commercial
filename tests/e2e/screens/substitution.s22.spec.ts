@@ -1,10 +1,17 @@
+import { randomUUID } from 'node:crypto';
+
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { hashSync } from 'bcryptjs';
 import { Client } from 'pg';
 
 import { resolvePharmacyE2eDatabaseUrl } from '../../../scripts/pharmacy-e2e-environment';
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
 
-// Run the root config against the local workspace from scripts/seed-pharmacy-e2e.ts.
+// Run the root config in two phases on a freshly seeded disposable workspace:
+// 1. Run this file with --grep-invert 'seeded pharmacist|unissued bill'.
+// 2. Rerun scripts/seed-pharmacy-e2e.ts with PHARMACY_E2E_S22=1, then run this file
+//    with --grep 'seeded pharmacist|unissued bill'. Keep the retained rows out of
+//    the empty picker matrix, which checks every option, including timestamp formatting.
 test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy browser seed.');
 test.skip(({ isMobile }) => isMobile, 'The spec sets the four Studio viewports itself.');
 test.describe.configure({ mode: 'default' });
@@ -12,9 +19,7 @@ test.describe.configure({ mode: 'default' });
 const route = '/pharmacy/substitution';
 const menuName = 'Substitution';
 const output = 'qa/pack4/s22';
-const { organizationId, branchId, adminId, cashierEmail, pharmacistEmail, medicines } =
-  PHARMACY_E2E;
-const rx = medicines.rx;
+const { organizationId, cashierEmail, pharmacistEmail } = PHARMACY_E2E;
 const viewports = [
   { width: 375, height: 812 },
   { width: 768, height: 1024 },
@@ -102,17 +107,17 @@ function pageProblems(page: Page) {
 
 const issuedReceipt = 220022;
 
-/** The review is append-only. Keep two deterministic fixtures in the disposable seed only. */
-async function seedReview(receiptNumber: number | null) {
+const ownerId = `user_s22_${randomUUID()}`;
+const ownerEmail = `${ownerId}@example.test`;
+const ownerRoleId = `role_s22_${randomUUID()}`;
+let ownerCreated = false;
+
+async function withTenantFixture(run: (client: Client) => Promise<void>) {
   const dbUrl = resolvePharmacyE2eDatabaseUrl();
   if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(dbUrl).hostname)) {
     throw new Error('The substitution screen fixtures require loopback PostgreSQL.');
   }
   const client = new Client({ connectionString: dbUrl });
-  const suffix = receiptNumber === null ? 'unissued' : 'issued';
-  const sale = `sale_s22_${suffix}`;
-  const line = `line_s22_${suffix}`;
-
   await client.connect();
   try {
     await client.query('BEGIN');
@@ -120,35 +125,7 @@ async function seedReview(receiptNumber: number | null) {
       "SELECT set_config('app.current_organization_id', $1, true), set_config('app.is_platform_admin', 'false', true)",
       [organizationId]
     );
-    await client.query(
-      `INSERT INTO pharmacy_sales (id, "branchId", "createdByUserId", "receiptNumber", "createdAt", "updatedAt")
-       VALUES ($1, $2, $3, $4, '2026-11-01 08:15:00', NOW()) ON CONFLICT (id) DO NOTHING`,
-      [sale, branchId, adminId, receiptNumber]
-    );
-    await client.query(
-      `INSERT INTO pharmacy_sale_lines
-         (id, "branchId", "saleId", "medicineId", "presentationId", "packLevelId", "saleUnit", quantity,
-          "canonicalUnitsPerSaleUnit", "canonicalUnits", "unitPriceMinor", "grossMinor", "proRataCeilingMinor",
-          "unitCostMinor", "prescriptionLineId", "prescriptionPatientId", "idempotencyKey")
-       VALUES ($1, $2, $3, $4, $5, $6, 'STRIP', 1, 10, 10, 500, 500, 500, 250, $7, $8, $1)
-       ON CONFLICT (id) DO NOTHING`,
-      [
-        line,
-        branchId,
-        sale,
-        rx.id,
-        rx.presentationId,
-        rx.packLevelIds.strip,
-        rx.prescriptionLineId,
-        PHARMACY_E2E.patientId,
-      ]
-    );
-    await client.query(
-      `INSERT INTO pharmacy_pharmacist_review_items
-         (id, "prescriptionLineId", "saleLineId", "requestedByUserId") VALUES ($1, $2, $3, $4)
-       ON CONFLICT (id) DO NOTHING`,
-      [`review_s22_${suffix}`, rx.prescriptionLineId, line, adminId]
-    );
+    await run(client);
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');
@@ -157,6 +134,61 @@ async function seedReview(receiptNumber: number | null) {
     await client.end();
   }
 }
+
+async function ensureOwner() {
+  if (ownerCreated) return;
+  const password = process.env.PHARMACY_E2E_ADMIN_PASSWORD;
+  if (!password) throw new Error('The pharmacy seed password is required.');
+  await withTenantFixture(async (client) => {
+    const roles = await client.query<{ id: string }>(
+      `SELECT id FROM organization_roles WHERE "organizationId" = $1 AND key = 'owner'`,
+      [organizationId]
+    );
+    if (!roles.rows.length) {
+      await client.query(
+        `INSERT INTO organization_roles (id, "organizationId", key, name, "isSystem", "updatedAt")
+         VALUES ($1, $2, 'owner', 'Owner', true, NOW())
+         ON CONFLICT ("organizationId", key) DO NOTHING`,
+        [ownerRoleId, organizationId]
+      );
+    }
+    const {
+      rows: [role],
+    } = await client.query<{ id: string }>(
+      `SELECT id FROM organization_roles WHERE "organizationId" = $1 AND key = 'owner'`,
+      [organizationId]
+    );
+    if (!role) throw new Error('The synthetic owner role is missing.');
+    if (role.id === ownerRoleId) {
+      await client.query(
+        `INSERT INTO organization_role_permissions (id, "organizationId", "organizationRoleId", capability)
+         VALUES ($1, $2, $3, 'pharmacy:dispense')`,
+        [`grant_${ownerRoleId}`, organizationId, ownerRoleId]
+      );
+    }
+    await client.query(
+      `INSERT INTO users (id, "organizationId", "organizationRoleId", name, email, password, role, department, title, "updatedAt")
+       VALUES ($1, $2, $3, 'S22 Owner', $4, $5, 'ADMIN', 'LEADERSHIP', 'Pharmacy Owner', NOW())`,
+      [ownerId, organizationId, role.id, ownerEmail, hashSync(password, 10)]
+    );
+  });
+  ownerCreated = true;
+}
+
+test.afterAll(async () => {
+  if (!ownerCreated) return;
+  await withTenantFixture(async (client) => {
+    await client.query('DELETE FROM users WHERE "organizationId" = $1 AND id = $2', [
+      organizationId,
+      ownerId,
+    ]);
+    await client.query(
+      `DELETE FROM organization_roles WHERE "organizationId" = $1 AND id = $2 AND key = 'owner'
+       AND NOT EXISTS (SELECT 1 FROM users WHERE "organizationId" = $1 AND "organizationRoleId" = $2)`,
+      [organizationId, ownerRoleId]
+    );
+  });
+});
 
 const prescriptionLine = (page: Page) =>
   page.getByRole('combobox', { name: 'Prescription line', exact: true });
@@ -234,7 +266,8 @@ for (const viewport of viewports) {
         await page.setViewportSize(viewport);
         await page.emulateMedia({ colorScheme: theme, reducedMotion });
         await page.addInitScript((value) => localStorage.setItem('theme', value), theme);
-        await signIn(page, process.env.PHARMACY_E2E_ADMIN_EMAIL);
+        await ensureOwner();
+        await signIn(page, ownerEmail);
         const problems = pageProblems(page);
         const response = await page.goto(route, { waitUntil: 'load' });
         expect(response?.ok()).toBe(true);
@@ -284,7 +317,6 @@ test('the seeded pharmacist can tab through the populated form to Record substit
 }) => {
   test.slow();
   await signIn(page, pharmacistEmail);
-  await seedReview(issuedReceipt);
   const problems = pageProblems(page);
   await page.goto(route);
   const picker = prescriptionLine(page);
@@ -322,7 +354,6 @@ test('the seeded pharmacist can tab through the populated form to Record substit
 test('an unissued bill shows a user-facing time instead of a UTC timestamp', async ({ page }) => {
   test.slow();
   await signIn(page, pharmacistEmail);
-  await seedReview(null);
   await page.goto(route);
   await prescriptionLine(page).click();
   const option = page
