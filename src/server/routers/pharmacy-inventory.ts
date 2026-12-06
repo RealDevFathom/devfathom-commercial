@@ -49,6 +49,7 @@ import {
   createRecall,
   dispatchTransfer,
   nearExpiryBoard,
+  BatchAlreadyReleasedError,
   OpenRecallConflictError,
   quarantinePart,
   releaseQuarantinedPart,
@@ -149,6 +150,7 @@ import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { assertInOrganization } from '../org-refs';
 import type { TRPCContext } from '../trpc';
 
+const RELEASE_REASON_MIN = 5;
 const branchId = z.string().trim().min(1).max(128);
 const expiryPrecision = z.enum(['DAY', 'MONTH']);
 const regulatory = capabilityProcedure('pharmacy:safety');
@@ -1384,17 +1386,38 @@ export const pharmacyInventoryRouter = router({
           message: 'Blocking a batch requires a reason.',
         });
       }
+      // A release is the one way out of RECALLED, so it carries a written reason (5-500 characters).
+      if (input.state === 'ACTIVE' && (input.reason?.length ?? 0) < RELEASE_REASON_MIN) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `Say why this batch is safe to release, in at least ${RELEASE_REASON_MIN} characters.`,
+        });
+      }
       return ctx.db.$transaction(async (tx) => {
         try {
           const actor = actorFor(ctx);
-          return await setManufacturingBatchState(
+          const updated = await setManufacturingBatchState(
             txDb(tx),
             actor.organizationId,
             input,
             actor.actorId
           );
+          if (input.state === 'ACTIVE') {
+            // The request input stores free text as length and hash only, so the reason a
+            // pharmacist gave is written here, in the entry's own description.
+            annotateAudit(ctx, {
+              operation: 'UPDATE',
+              targetType: 'PharmacyManufacturingBatch',
+              targetId: input.manufacturingBatchId,
+              description: `Released recalled batch. Reason: ${input.reason}`,
+            });
+          }
+          return updated;
         } catch (error) {
-          if (error instanceof OpenRecallConflictError) {
+          if (
+            error instanceof OpenRecallConflictError ||
+            error instanceof BatchAlreadyReleasedError
+          ) {
             throw new TRPCError({ code: 'CONFLICT', message: error.message });
           }
           domainError(error);

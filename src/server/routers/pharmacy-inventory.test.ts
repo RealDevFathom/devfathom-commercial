@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => {
   const postInterbranchTransferLossEntry = vi.fn();
   const afterTenantTransaction = vi.fn<(work: () => void) => void>();
   const withTenantDb = vi.fn();
+  const annotateAudit = vi.fn();
   // DEV-628: a witness PIN matches the stored hash `hash:<pin>`; no bcrypt in unit tests.
   const verifyOperatorCredential = vi.fn(
     async (_type: string, secret: string, credentialHash: string) =>
@@ -29,6 +30,7 @@ const mocks = vi.hoisted(() => {
     postInterbranchTransferLossEntry,
     afterTenantTransaction,
     withTenantDb,
+    annotateAudit,
   };
 });
 // DEV-879: these fixtures model an approver with no approval authenticator, so the PIN is
@@ -62,6 +64,7 @@ vi.mock('@/lib/entitlements', () => ({
   resolveOrganizationEntitlements: vi.fn(async () => ({ enabledModules: [] })),
 }));
 vi.mock('@/server/audit', () => ({
+  annotateAudit: mocks.annotateAudit,
   ipFromHeaders: vi.fn(() => null),
   isAuditExcludedPath: vi.fn(() => true),
   recordTrpcAudit: vi.fn(),
@@ -1387,7 +1390,10 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
   });
 
   it.each([
-    ['setBatchState', { manufacturingBatchId: 'batch_1', state: 'ACTIVE' }],
+    [
+      'setBatchState',
+      { manufacturingBatchId: 'batch_1', state: 'ACTIVE', reason: 'Recall closed and checked' },
+    ],
     ['acknowledgeRecall', { branchId: 'branch_a', recallNoticeId: 'recall_1' }],
     ['closeRecall', { recallNoticeId: 'recall_1' }],
   ] as const)('requires pharmacy:safety for %s', async (procedure, input) => {
@@ -1476,7 +1482,11 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
       });
 
       await expect(
-        caller().setBatchState({ manufacturingBatchId: 'batch_1', state: 'ACTIVE' })
+        caller().setBatchState({
+          manufacturingBatchId: 'batch_1',
+          state: 'ACTIVE',
+          reason: 'Recall closed and checked',
+        })
       ).rejects.toMatchObject(CAPABILITY_REFUSAL);
 
       expect(db.pharmacyManufacturingBatch.findFirst).not.toHaveBeenCalled();
@@ -1499,7 +1509,11 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
       for (const count of counts) db.pharmacyRecallNotice.count.mockResolvedValueOnce(count);
 
       await expect(
-        caller().setBatchState({ manufacturingBatchId: 'batch_1', state: 'ACTIVE' })
+        caller().setBatchState({
+          manufacturingBatchId: 'batch_1',
+          state: 'ACTIVE',
+          reason: 'Recall closed and checked',
+        })
       ).rejects.toMatchObject({
         code: 'CONFLICT',
         message: 'Close the open recall before reactivating this batch.',
@@ -1540,7 +1554,11 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
     ]);
 
     await expect(
-      caller().setBatchState({ manufacturingBatchId: 'batch_c', state: 'ACTIVE' })
+      caller().setBatchState({
+        manufacturingBatchId: 'batch_c',
+        state: 'ACTIVE',
+        reason: 'Recall closed and checked',
+      })
     ).rejects.toMatchObject({
       code: 'CONFLICT',
       message: 'Close the open recall before reactivating this batch.',
@@ -1568,8 +1586,19 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
     db.pharmacyRecallNotice.count.mockResolvedValue(0);
     db.user.findFirst.mockResolvedValue({ name: 'Synthetic Pharmacist' });
 
-    await caller().setBatchState({ manufacturingBatchId: 'batch_1', state: 'ACTIVE' });
+    await caller().setBatchState({
+      manufacturingBatchId: 'batch_1',
+      state: 'ACTIVE',
+      reason: 'Recall closed and checked',
+    });
 
+    expect(mocks.annotateAudit).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        targetId: 'batch_1',
+        description: 'Released recalled batch. Reason: Recall closed and checked',
+      })
+    );
     expect(db.pharmacyManufacturingBatch.update).toHaveBeenCalledWith({
       where: { id: 'batch_1' },
       data: {

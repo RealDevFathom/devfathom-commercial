@@ -6,6 +6,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 
+import { BlockedBatches } from '@/components/pharmacy/inventory/blocked-batches';
 import { BranchAssignmentRequired } from '@/components/pharmacy/inventory/branch-assignment-required';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -32,6 +33,8 @@ import {
   PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE,
   pharmacyActionErrorMessage,
 } from '@/lib/pharmacy/action-error-message';
+import { releaseBatchRefusal } from '@/lib/pharmacy/batch-release';
+import { readBlockedBatches } from '@/lib/pharmacy/blocked-batches';
 import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
 import { PharmacyInventoryError } from '@/lib/pharmacy/inventory';
 import { readInventoryPageLots } from '@/lib/pharmacy/inventory-page-lots';
@@ -44,6 +47,7 @@ import {
 import { lotStockBreakdown } from '@/lib/pharmacy/stock-breakdown';
 import { writeOffWitnessOptions } from '@/lib/pharmacy/write-off-witness';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
+import { workspaceTimezone } from '@/lib/timezone';
 import {
   admittedInventoryBranchIds,
   pharmacyInventoryRouter,
@@ -88,7 +92,12 @@ const tone = (value: string): 'neutral' | 'success' | 'warning' | 'danger' =>
         : 'neutral';
 // These recall procedures are gated by `regulatory` (pharmacy:safety), not pharmacy:inventory,
 // so a refusal on them must not be explained as missing inventory access.
-const SAFETY_GATED_ACTIONS = new Set(['create-recall', 'ack-recall', 'close-recall']);
+const SAFETY_GATED_ACTIONS = new Set([
+  'create-recall',
+  'ack-recall',
+  'close-recall',
+  'release-batch',
+]);
 
 async function tenantContext() {
   const actor = await resolveTenantActor();
@@ -212,7 +221,7 @@ async function inventoryControlAllowed(ctx: InventoryContext): Promise<boolean> 
 export default async function PharmacyInventoryPage({
   searchParams,
 }: {
-  searchParams: Promise<{ branch?: string; notice?: string; kind?: string }>;
+  searchParams: Promise<{ branch?: string; notice?: string; kind?: string; release?: string }>;
 }) {
   const query = await searchParams;
   const ctx = await tenantContext();
@@ -421,6 +430,15 @@ export default async function PharmacyInventoryPage({
   // DEV-1052: who placed each hold, and which of them this person may release. A hold the
   // read cannot account for is shown, and treated, as a safety hold.
   const canReleaseSafety = await safetyReleaseAllowed(ctx);
+  const recalledBatches = await readBlockedBatches(ctx.db, {
+    organizationId,
+    branchId: branch.id,
+  });
+  const releasedAtFormat = new Intl.DateTimeFormat('en-PK', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+    timeZone: workspaceTimezone(ctx.organization?.timezone),
+  });
   const quarantineHolds = quarantined.length
     ? await listQuarantineHolds(ctx.db, { organizationId, branchId: branch.id })
     : new Map<string, QuarantineHoldView>();
@@ -599,6 +617,14 @@ export default async function PharmacyInventoryPage({
         });
       else if (action === 'close-recall')
         await actionCaller.closeRecall({ recallNoticeId: field(data, 'noticeId') });
+      else if (action === 'release-batch')
+        // The server decides: open recalls, permission and an already released batch are
+        // refused there, and the reason (5-500 characters) is audited with the release.
+        await actionCaller.setBatchState({
+          manufacturingBatchId: field(data, 'batchId'),
+          state: 'ACTIVE',
+          reason: field(data, 'reason'),
+        });
       else if (action === 'ack-signal')
         await actionCaller.acknowledgeSignal({ branchId, signalId: field(data, 'signalId') });
       else if (action === 'snooze-signal') {
@@ -629,7 +655,12 @@ export default async function PharmacyInventoryPage({
           quantityPacks: number(data, 'quantityPacks'),
         });
       else throw new Error('Choose a supported inventory action.');
-      destination = url(branchId, 'Inventory action completed.');
+      destination = url(
+        branchId,
+        action === 'release-batch'
+          ? 'Batch released. It is back on sale.'
+          : 'Inventory action completed.'
+      );
     } catch (error) {
       // Keep the thrown value out of the URL entirely: it can contain database, provider,
       // authorization, or validation details that are not safe to return to the browser.
@@ -644,7 +675,8 @@ export default async function PharmacyInventoryPage({
         !(action === 'quarantine-expired' && actionCtx && (await safetyReleaseAllowed(actionCtx)));
       destination = url(
         branchId,
-        (action === 'release-quarantine' ? quarantineReleaseRefusal(error) : null) ??
+        (action === 'release-batch' ? releaseBatchRefusal(error) : null) ??
+          (action === 'release-quarantine' ? quarantineReleaseRefusal(error) : null) ??
           (accessDenied
             ? PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE
             : pharmacyActionErrorMessage('inventory')),
@@ -1720,6 +1752,22 @@ export default async function PharmacyInventoryPage({
           </div>
         </SectionCard>
       </div>
+
+      <BlockedBatches
+        action={perform}
+        blocked={recalledBatches.blocked}
+        branchId={branch.id}
+        branchName={branch.name}
+        canRelease={canReleaseSafety}
+        released={recalledBatches.released.map((row) => ({
+          batchId: row.batchId,
+          medicineName: row.medicineName,
+          batchNumber: row.batchNumber,
+          releasedByName: row.releasedByName,
+          releasedAtLabel: releasedAtFormat.format(row.releasedAt),
+        }))}
+        releasingBatchId={query.release ?? null}
+      />
 
       <SectionCard title="Stock action centre" eyebrow="Ranked by due time">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">

@@ -44,6 +44,12 @@ export class OpenRecallConflictError extends Error {
   }
 }
 
+export class BatchAlreadyReleasedError extends Error {
+  constructor() {
+    super('This batch has already been released. Refresh the page to see who released it.');
+  }
+}
+
 export async function setManufacturingBatchState(
   db: ScopedDb,
   organizationId: string,
@@ -62,6 +68,9 @@ export async function setManufacturingBatchState(
     where: { id: input.manufacturingBatchId, organizationId },
   });
   if (!batch) throw new PharmacyInventoryError('NOT_FOUND');
+
+  // A repeat release never rewrites the first releaser or the time of the first release.
+  if (input.state === 'ACTIVE' && batch.state === 'ACTIVE') throw new BatchAlreadyReleasedError();
 
   if (input.state === 'ACTIVE') {
     const batchRecalls = await db.pharmacyRecallNotice.count({

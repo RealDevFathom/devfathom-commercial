@@ -54,6 +54,11 @@ const SAFETY_HOLD = {
   message:
     'This stock is held by pharmacy safety. Only someone with the safety permission can release it.',
 };
+const ALREADY_RELEASED = {
+  code: 'CONFLICT',
+  message: 'This batch has already been released. Refresh the page to see who released it.',
+};
+const RELEASE_REASON = 'Recall closed and stock reconciled';
 const NO_PERMISSION = { code: 'FORBIDDEN', message: 'You do not have permission for this action.' };
 
 let withTenantDb: typeof import('@/lib/tenancy/scoped-db').withTenantDb;
@@ -1040,7 +1045,11 @@ describeIfDatabase('DEV-1070 a batch received under an open all-batches DRAP rec
 
       // Reactivation needs the safety permission, and only once the notice is closed.
       const reactivate = (api: InventoryCaller) =>
-        api.setBatchState({ manufacturingBatchId: batchId, state: 'ACTIVE' });
+        api.setBatchState({
+          manufacturingBatchId: batchId,
+          state: 'ACTIVE',
+          reason: RELEASE_REASON,
+        });
       expect(await refusal(clerk, reactivate)).toEqual(NO_PERMISSION);
       expect(await refusal(officer, reactivate)).toEqual(OPEN_RECALL);
       expect(await batchState(batchId)).toBe('RECALLED');
@@ -1062,12 +1071,16 @@ describeIfDatabase('DEV-1070 a batch received under an open all-batches DRAP rec
           path: 'setBatchState',
           type: 'mutation',
           outcome: 'SUCCESS',
-          input: { manufacturingBatchId: batchId, state: 'ACTIVE' },
+          input: { manufacturingBatchId: batchId, state: 'ACTIVE', reason: RELEASE_REASON },
         })
       );
       expect(await batchState(batchAId)).toBe('RECALLED');
       await act(officer, (api) =>
-        api.setBatchState({ manufacturingBatchId: batchAId, state: 'ACTIVE' })
+        api.setBatchState({
+          manufacturingBatchId: batchAId,
+          state: 'ACTIVE',
+          reason: RELEASE_REASON,
+        })
       );
       // Batch A's 20 and batch C's released 10 are now on sale; the recall still holds the 100.
       const sale = await sell(medicineId, 30);
@@ -1165,7 +1178,11 @@ describeIfDatabase('DEV-1070 a batch received under an open all-batches DRAP rec
       await expect(sell(medicineId, 1)).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
 
       const reactivate = (api: InventoryCaller) =>
-        api.setBatchState({ manufacturingBatchId: batchId, state: 'ACTIVE' });
+        api.setBatchState({
+          manufacturingBatchId: batchId,
+          state: 'ACTIVE',
+          reason: RELEASE_REASON,
+        });
       expect(await refusal(officer, reactivate)).toEqual(OPEN_RECALL);
       await act(officer, (api) =>
         api.acknowledgeRecall({ branchId: ids.branchA, recallNoticeId: noticeId })
@@ -1284,7 +1301,11 @@ describeIfDatabase('DEV-1070 a batch received under an open all-batches DRAP rec
         });
       };
       const reactivate = (api: InventoryCaller) =>
-        api.setBatchState({ manufacturingBatchId: batchId, state: 'ACTIVE' });
+        api.setBatchState({
+          manufacturingBatchId: batchId,
+          state: 'ACTIVE',
+          reason: RELEASE_REASON,
+        });
       const blocked = await readBatch();
       expect(blocked).toMatchObject({ state: 'RECALLED', releasedAt: null, releasedByName: null });
       const heldStock = await units(at);
@@ -1318,8 +1339,8 @@ describeIfDatabase('DEV-1070 a batch received under an open all-batches DRAP rec
       });
       expect(released.releasedAt!.getTime()).toBeGreaterThanOrEqual(startedAt);
       expect(released.releasedAt!.getTime()).toBeLessThanOrEqual(Date.now());
-      // A second click by a different safety user is not a new release.
-      await act(officer, reactivate);
+      // A second click by a different safety user is refused, not a new release.
+      expect(await refusal(officer, reactivate)).toEqual(ALREADY_RELEASED);
       expect(await readBatch()).toMatchObject({
         releasedById: released.releasedById,
         releasedByName: released.releasedByName,
@@ -1374,7 +1395,11 @@ describeIfDatabase('DEV-1070 a batch received under an open all-batches DRAP rec
           db.pharmacyManufacturingBatch.findUniqueOrThrow({ where: { id: batchId } })
         );
       const reactivate = (api: InventoryCaller) =>
-        api.setBatchState({ manufacturingBatchId: batchId, state: 'ACTIVE' });
+        api.setBatchState({
+          manufacturingBatchId: batchId,
+          state: 'ACTIVE',
+          reason: RELEASE_REASON,
+        });
       const blocked = await readBatch();
       expect(blocked).toMatchObject({
         state: 'RECALLED',
@@ -1454,7 +1479,7 @@ describeIfDatabase('DEV-1070 a batch received under an open all-batches DRAP rec
     );
     // Reactivation is refused, even to a safety user, while the recall is open.
     const reactivate = (api: InventoryCaller) =>
-      api.setBatchState({ manufacturingBatchId: batchId, state: 'ACTIVE' });
+      api.setBatchState({ manufacturingBatchId: batchId, state: 'ACTIVE', reason: RELEASE_REASON });
     expect(await refusal(clerk, reactivate)).toEqual(NO_PERMISSION);
     expect(await refusal(officer, reactivate)).toEqual(OPEN_RECALL);
     expect(await batchState(batchId)).toBe('RECALLED');
@@ -1523,7 +1548,11 @@ describeIfDatabase('DEV-1070 a batch received under an open all-batches DRAP rec
         ).toMatchObject({ status: 'CLOSED' });
       };
       const reactivate = (api: InventoryCaller) =>
-        api.setBatchState({ manufacturingBatchId: batchId, state: 'ACTIVE' });
+        api.setBatchState({
+          manufacturingBatchId: batchId,
+          state: 'ACTIVE',
+          reason: RELEASE_REASON,
+        });
 
       await end(order[0]);
       // The other all-batches notice is still open.
@@ -1570,7 +1599,7 @@ describeIfDatabase('DEV-1070 a batch received under an open all-batches DRAP rec
     expect(await batchState(batchId)).toBe('RECALLED');
     await expect(sell(medicineId, 1)).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
     await act(officer, (api) =>
-      api.setBatchState({ manufacturingBatchId: batchId, state: 'ACTIVE' })
+      api.setBatchState({ manufacturingBatchId: batchId, state: 'ACTIVE', reason: RELEASE_REASON })
     );
     expect(await batchState(batchId)).toBe('ACTIVE');
   });
@@ -1589,5 +1618,154 @@ describeIfDatabase('DEV-1070 a batch received under an open all-batches DRAP rec
     expect(await units(c)).toEqual({ saleable: 110, held: 0 });
     const sale = await sell(medicineId, 110);
     expect(sale.allocations).toEqual([expect.objectContaining({ inventoryLotId: c.lotId })]);
+  });
+});
+
+describeIfDatabase('RC1 a pharmacist releases a recalled batch with a reason', () => {
+  const OPEN = {
+    code: 'CONFLICT',
+    message: 'Close the open recall before reactivating this batch.',
+  };
+  async function recalledBatch(label: string) {
+    const at = await stock(label, 20);
+    const { manufacturingBatchId: batchId, batch } = await withTenantDb(ids.orgA, (db) =>
+      db.pharmacyInventoryLot.findUniqueOrThrow({
+        where: { id: at.lotId },
+        include: { batch: true },
+      })
+    );
+    const open = (target: { batchId: string } | { medicineId: string }) =>
+      act(officer, (api) =>
+        api.createRecall({ ...target, reference: tag('rc1'), reason: 'Synthetic recall' })
+      );
+    const close = async (recallNoticeId: string) => {
+      await act(officer, (api) => api.acknowledgeRecall({ branchId: ids.branchA, recallNoticeId }));
+      await act(officer, (api) => api.closeRecall({ recallNoticeId }));
+    };
+    const read = () =>
+      withTenantDb(ids.orgA, (db) =>
+        db.pharmacyManufacturingBatch.findUniqueOrThrow({ where: { id: batchId } })
+      );
+    const release = (reason?: string) => (api: InventoryCaller) =>
+      api.setBatchState({ manufacturingBatchId: batchId, state: 'ACTIVE', reason });
+    return { at, batchId, medicineId: batch.medicineId, open, close, read, release };
+  }
+
+  it('requires a reason of 5 to 500 characters and leaves the batch blocked without one', async () => {
+    const { batchId, medicineId, open, close, read, release } = await recalledBatch('rc1-reason');
+    await close((await open({ batchId })).id);
+    for (const reason of [undefined, '', '    ', 'no', ' abc ', 'x'.repeat(501)]) {
+      const outcome = await refusal(officer, release(reason));
+      expect(outcome).toMatchObject({ code: 'BAD_REQUEST' });
+    }
+    expect(await read()).toMatchObject({ state: 'RECALLED', releasedAt: null });
+    await expect(
+      withTenantDb(ids.orgA, (db) =>
+        db.pharmacyManufacturingBatch.count({ where: { id: batchId, state: 'RECALLED' } })
+      )
+    ).resolves.toBe(1);
+    expect(medicineId).toBeTruthy();
+  });
+
+  it('writes the trimmed reason and the releaser into the audit entry and the batch', async () => {
+    const { batchId, open, close, read } = await recalledBatch('rc1-audit');
+    await close((await open({ batchId })).id);
+    const detail = await withTenantDb(ids.orgA, async (db) => {
+      const ctx = context(db, officer) as unknown as { audit: { detail: Record<string, unknown> } };
+      await inventory.pharmacyInventoryRouter.createCaller(ctx as never).setBatchState({
+        manufacturingBatchId: batchId,
+        state: 'ACTIVE',
+        reason: '   Supplier cleared the batch in writing   ',
+      });
+      return ctx.audit.detail;
+    });
+    expect(detail).toMatchObject({
+      operation: 'UPDATE',
+      targetType: 'PharmacyManufacturingBatch',
+      targetId: batchId,
+      description: 'Released recalled batch. Reason: Supplier cleared the batch in writing',
+    });
+    expect(await read()).toMatchObject({
+      state: 'ACTIVE',
+      releasedById: ids.officer,
+      releasedByName: `Person ${ids.officer}`,
+      releasedAt: expect.any(Date),
+    });
+  });
+
+  it('refuses the release while a second recall is open, and names no state change', async () => {
+    const { batchId, medicineId, open, close, read, release } = await recalledBatch('rc1-second');
+    const first = await open({ batchId });
+    const second = await open({ medicineId });
+    await close(first.id);
+    expect(await refusal(officer, release('Reconciled and checked'))).toEqual(OPEN);
+    expect(await read()).toMatchObject({ state: 'RECALLED', releasedAt: null });
+    await close(second.id);
+    await act(officer, release('Reconciled and checked'));
+    expect(await read()).toMatchObject({ state: 'ACTIVE' });
+  });
+
+  it('keeps the first releaser when the release is repeated', async () => {
+    const { batchId, open, close, read, release } = await recalledBatch('rc1-repeat');
+    await close((await open({ batchId })).id);
+    await act(officer, release('First release by the safety officer'));
+    const first = await read();
+    expect(await refusal(both, release('A second person clicks later'))).toEqual(ALREADY_RELEASED);
+    expect(await refusal(officer, release('The same person again'))).toEqual(ALREADY_RELEASED);
+    const after = await read();
+    expect(after).toMatchObject({
+      releasedById: ids.officer,
+      releasedByName: first.releasedByName,
+    });
+    expect(after.releasedAt).toEqual(first.releasedAt);
+  });
+
+  it('refuses a person without the safety permission and another business', async () => {
+    const { batchId, open, close, read, release } = await recalledBatch('rc1-denied');
+    await close((await open({ batchId })).id);
+    expect(await refusal(clerk, release('The clerk tries to release'))).toEqual(NO_PERMISSION);
+    expect(await refusal(outsider, release('Another business tries'))).toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(await read()).toMatchObject({ state: 'RECALLED', releasedAt: null });
+  });
+
+  it('lists a blocked batch with its recalls, only at a branch that holds it', async () => {
+    const { batchId, medicineId, open, close } = await recalledBatch('rc1-list');
+    const first = await open({ batchId });
+    const second = await open({ medicineId });
+    const { readBlockedBatches } = await import('@/lib/pharmacy/blocked-batches');
+    const view = (branchId: string, organizationId = ids.orgA) =>
+      withTenantDb(organizationId, (db) => readBlockedBatches(db, { organizationId, branchId }));
+    const find = async (branchId: string) =>
+      (await view(branchId)).blocked.find((row) => row.batchId === batchId);
+
+    const covered = await find(ids.branchA);
+    expect(covered).toMatchObject({ onHandUnits: 20 });
+    expect(covered!.recalls.map((recall) => recall.open)).toEqual([true, true]);
+    await close(first.id);
+    expect((await find(ids.branchA))!.openRecalls).toEqual([
+      { reference: expect.any(String), open: true },
+    ]);
+    await close(second.id);
+    const closed = await find(ids.branchA);
+    expect(closed!.openRecalls).toEqual([]);
+    expect(closed!.recalls).toHaveLength(2);
+
+    expect(await find(ids.branchB)).toBeUndefined();
+    expect((await view(ids.branchOther, ids.orgB)).blocked).toEqual([]);
+
+    await act(officer, (api) =>
+      api.setBatchState({
+        manufacturingBatchId: batchId,
+        state: 'ACTIVE',
+        reason: 'Closed and reconciled',
+      })
+    );
+    expect(await find(ids.branchA)).toBeUndefined();
+    expect((await view(ids.branchA)).released[0]).toMatchObject({
+      batchId,
+      releasedByName: `Person ${ids.officer}`,
+    });
   });
 });
