@@ -217,6 +217,20 @@ export async function postBookkeepingTransaction(
   if (replay) {
     if (replay.branchId !== scope.branchId || !samePostingPayload(replay, input))
       throw new PharmacyBookkeepingError('IDEMPOTENCY_CONFLICT');
+    // The funding account decides the journal lines but is not stored on the transaction,
+    // so compare the stored journal legs with the legs this request would post.
+    if (replay.journalEntryId) {
+      const storedLines = await db.financeJournalLine.findMany({
+        where: { organizationId: scope.organizationId, entryId: replay.journalEntryId },
+        select: { accountCode: true, side: true, amountMinor: true },
+      });
+      const legKey = (l: { accountCode: string; side: string; amountMinor: number }) =>
+        `${l.accountCode}\u0000${l.side}\u0000${l.amountMinor}`;
+      const stored = storedLines.map(legKey).sort();
+      const requested = bookkeepingJournalLines(input).map(legKey).sort();
+      if (stored.length !== requested.length || stored.some((v, i) => v !== requested[i]))
+        throw new PharmacyBookkeepingError('IDEMPOTENCY_CONFLICT');
+    }
     return replay;
   }
 

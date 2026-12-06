@@ -90,6 +90,24 @@ describeDb('X6 idempotent replay scope', () => {
     expect(journal).toBe(1);
   });
 
+  it('rejects the same key replayed with a different funding account and posts nothing', async () => {
+    const key = `fund-${suffix}`;
+    const first = await post(scopeA, posting(key, { fundingAccount: 'CASH' }));
+    await expect(post(scopeA, posting(key, { fundingAccount: 'BANK' }))).rejects.toMatchObject({
+      reason: 'IDEMPOTENCY_CONFLICT',
+    });
+    expect(await countTransactions(key)).toBe(1);
+    const lines = await inTenant((db) =>
+      db.financeJournalLine.findMany({
+        where: { organizationId, entry: { sourceId: first.id } },
+        select: { accountCode: true },
+      })
+    );
+    expect(lines.map((l) => l.accountCode).sort()).toEqual(['CASH', 'OPERATING_EXPENSE']);
+    const again = await post(scopeA, posting(key, { fundingAccount: 'CASH' }));
+    expect(again.id).toBe(first.id);
+  });
+
   it('does not return another branch’s bookkeeping record for a reused key', async () => {
     const key = `cross-${suffix}`;
     const first = await post(scopeA, posting(key));
