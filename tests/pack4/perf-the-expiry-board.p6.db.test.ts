@@ -311,61 +311,34 @@ describe.skipIf(!runtimeUrl)('P6 branch expiry board at 60,000 batches', () => {
     for (const kind of ['unrecorded', 'buckets'])
       expect(plans.filter((p) => p.kind === kind)).toHaveLength(1);
   });
-  it('keeps the detail queries below the five-run median budget', () => {
-    for (const { label, median, kind } of plans) {
-      if (kind !== 'buckets') expect.soft(median, label).toBeLessThan(800);
-    }
+  // Budgets are about three times the highest five-run median measured on five fresh databases
+  // (other statements 0.177 ms, cumulative buckets 0.268 ms, unrecorded group 10.2 ms).
+  const budgetMs = { other: 0.5, buckets: 0.8, unrecorded: 30 };
+  it('keeps every statement below about three times its measured five-run median', () => {
+    expect(plans.length).toBeGreaterThan(0);
+    for (const { label, median, kind } of plans) expect(median, label).toBeLessThan(budgetMs[kind]);
   });
-  // Report-only: wall-clock time varies by machine, so the median is logged, never asserted.
-  it('reports the cumulative bucket median and plan without a time limit', () => {
-    const buckets = plans.filter((p) => p.kind === 'buckets');
-    expect(buckets).toHaveLength(1);
-    console.info(
-      'Cumulative bucket median ' +
-        buckets[0]!.median +
-        ' ms; scans: ' +
-        buckets[0]!.scans.join(', ')
-    );
-    expect(Number.isFinite(buckets[0]!.median)).toBe(true);
-    expect(results[0]!.buckets.map((b) => b.bucketDays)).toEqual([30, 60, 90, 180]);
+  it('plans no sequential scan on the large relations outside the unrecorded group', () => {
+    for (const { label, scans } of plans.filter((p) => p.kind !== 'unrecorded'))
+      expect(scans, label).toEqual([]);
   });
-  it('avoids sequential scans outside the known affected relations', () => {
-    // The unrecorded group is report-only below: its plan flips between runs.
-    for (const { label, kind, scans } of plans.filter((p) => p.kind !== 'unrecorded')) {
-      const known =
-        kind === 'buckets'
-          ? ['pharmacy_manufacturing_batches', 'pharmacy_inventory_lots', 'pharmacy_stock_balances']
-          : [];
-      expect
-        .soft(
-          scans.filter((table) => !known.includes(table)),
-          label
-        )
-        .toEqual([]);
-    }
-  });
-  // Report-only: with the same data and statistics the planner alternates between scanning
-  // manufacturing batches and scanning stock balances for the missing-expiry-or-number group,
-  // so neither outcome is asserted. The measured scans and median are logged.
-  it('reports the unrecorded batch plan without asserting a scan', () => {
+  // After ANALYZE the missing-expiry-or-number group scans manufacturing batches only, on every
+  // fresh-database run (five of five); it never scans the lots or the stock balances.
+  it('scans only manufacturing batches for the unrecorded batches', () => {
     const unrecorded = plans.filter((p) => p.kind === 'unrecorded');
     expect(unrecorded).toHaveLength(1);
-    console.info(
-      'Unrecorded group median ' +
-        unrecorded[0]!.median +
-        ' ms; scans: ' +
-        (unrecorded[0]!.scans.join(', ') || 'none')
-    );
-    expect(Number.isFinite(unrecorded[0]!.median)).toBe(true);
+    expect(unrecorded[0]!.scans).toEqual(['pharmacy_manufacturing_batches']);
+    expect(results[0]!.lots.unrecordedExpiryRows.map((row) => row.inventoryLotId)).toEqual([
+      businesses[0] + '-b6',
+    ]);
   });
   // The cumulative window join no longer scans any of the three inventory relations: the plan
   // reached an indexed path on every fresh-database run (three of three), so the old
   // full-scan defect does not reproduce and the plan is asserted scan-free.
-  it.each([
-    'pharmacy_manufacturing_batches',
-    'pharmacy_stock_balances',
-    'pharmacy_inventory_lots',
-  ])('uses an indexed path to %s in the cumulative buckets', (table) => {
-    expect(plans.find((p) => p.kind === 'buckets')!.scans).not.toContain(table);
-  });
+  it.each(['pharmacy_manufacturing_batches', 'pharmacy_stock_balances', 'pharmacy_inventory_lots'])(
+    'uses an indexed path to %s in the cumulative buckets',
+    (table) => {
+      expect(plans.find((p) => p.kind === 'buckets')!.scans).not.toContain(table);
+    }
+  );
 });
