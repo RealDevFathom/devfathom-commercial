@@ -62,7 +62,7 @@ export function SopReportsView({
               onChange={(event) => setDraft({ ...draft, from: event.target.value })}
             />
           </Field>
-          <Field label="To">
+          <Field label="To (included)">
             <input
               type="date"
               className={fieldClass}
