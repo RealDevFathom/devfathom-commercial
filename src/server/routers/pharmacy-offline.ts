@@ -71,7 +71,11 @@ import {
   counterBranchAssignmentDenial,
   counterOperatorDenial,
 } from '@/lib/pharmacy/counter-capability';
-import { lockSaleCandidates, type LedgerScope } from '@/lib/pharmacy/stock-ledger';
+import {
+  assertLotServesSaleLine,
+  lockSaleCandidates,
+  type LedgerScope,
+} from '@/lib/pharmacy/stock-ledger';
 import { lockStockRowsFrom } from '@/lib/pharmacy/stock-lock-order';
 import { pharmacyBusinessDate } from '@/lib/pharmacy/business-day';
 import { isPharmacistCheckPolicyOwner } from '@/lib/pharmacy/pharmacist-check-policy';
@@ -1070,6 +1074,10 @@ export async function replayCounterCommand(
       if (error instanceof PharmacySaleError) throw new CounterTransportError('invalid_pack', 403);
       throw error;
     }
+    // T3e review 3: a sale sealed before the mis-sized lot check (loose units from a lot
+    // received at the wrong pack size) is refused as MIS_SIZED_LOT before any quota or
+    // stock is consumed; the counter sets it aside for a manager (counter-replay-transport).
+    await assertLotServesSaleLine(db, scope, line, new Date());
     const units = line.quantity * line.canonicalUnitsPerSaleUnit;
     const quota = await openDeviceLotQuota(db, scope, { ...line, deviceId });
     if (!quota || quota.quotaUnits - quota.consumedUnits < units)

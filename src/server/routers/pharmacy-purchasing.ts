@@ -1844,6 +1844,7 @@ const purchasingRouter = router({
                 parentPackLevelId: true,
                 effectiveFrom: true,
                 effectiveTo: true,
+                versionGroupId: true,
               },
             });
             const selected = levels.find((level) => level.id === pack.id);

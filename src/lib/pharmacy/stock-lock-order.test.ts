@@ -375,6 +375,8 @@ describe('sales, voids and returns take stock locks in the global order', () => 
           return { ...data, id: data.idempotencyKey };
         }),
       },
+      // T3e review 3: the sale-line lot rule reads the stored levels; none are stored here.
+      packLevel: { findMany: vi.fn(async () => []) },
     };
     await allocateReservedForSale(
       db as never,

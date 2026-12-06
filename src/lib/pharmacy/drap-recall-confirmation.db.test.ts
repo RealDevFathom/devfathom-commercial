@@ -89,7 +89,7 @@ describeIfDatabase('DEV-1070 recall confirmation scope', () => {
           versionGroupId: tag('strip'),
           version: 1,
           level: 'STRIP',
-          unitsPerParent: 1,
+          unitsPerParent: 6,
           effectiveFrom: new Date('2026-01-01T00:00:00.000Z'),
         },
       });
@@ -118,7 +118,7 @@ describeIfDatabase('DEV-1070 recall confirmation scope', () => {
           manufacturingBatchId: batch.id,
           packLevelId: pack.id,
           stockLocationId: location.id,
-          unitsPerPack: 1,
+          unitsPerPack: 6,
           supplierName: 'Distributor Ltd',
           supplierInvoiceRef: tag('invoice'),
           unitCostMinor: 1200,

@@ -27,6 +27,8 @@ import {
   markUnsellableSaleUnits,
   previewSaleLine,
   resolveCounterSaleUnits,
+  saleLineLotFits,
+  saleLineServableUnits,
   type CounterPackMismatch,
   type SaleUnitKind,
   type SaleUnitOption,
@@ -175,6 +177,7 @@ type BalanceRow = {
   stockLocationId: string;
   disposition: StockDisposition;
   onHandUnits: number;
+  sealedPacks: number;
 };
 
 const DEFAULT_LIMIT = 20;
@@ -776,6 +779,7 @@ async function hydrateCounterRows(
           stockLocationId: true,
           disposition: true,
           onHandUnits: true,
+          sealedPacks: true,
         },
       })
     : [];
@@ -857,6 +861,8 @@ async function hydrateCounterRows(
     let labelLotRow: LotRow | null = null;
     let labelLotLocationId: string | null = null;
     const sellableLots = new Map<string, LotRow>();
+    /** Every sellable bucket, so each sale unit counts only the lots that may serve it. */
+    const sellableBuckets: { lot: LotRow; balance: BalanceRow }[] = [];
 
     for (const lot of medicineLots) {
       if (lot.id === labelLotId) {
@@ -886,6 +892,7 @@ async function hydrateCounterRows(
         }
         onHandUnits += balance.onHandUnits;
         sellableLots.set(lot.id, lot);
+        sellableBuckets.push({ lot, balance });
         const better = best === null || fefoBefore(lot, best.lot);
         if (better) best = { lot, locationId: balance.stockLocationId };
       }
@@ -951,6 +958,44 @@ async function hydrateCounterRows(
       });
     }
 
+    // T3e review 3: a sale unit's count comes only from the lots the sale allocator lets
+    // it take (`saleLineLotFits`): never a mis-sized lot's loose units, never a lot at
+    // another level for a pack accepted through its own lot, whole sealed packs only there.
+    const medicineLevels = packLevels.filter((level) =>
+      medicine.presentations.some((entry) => entry.id === level.presentationId)
+    );
+    const servingBuckets = labelLot
+      ? sellableBuckets.filter((bucket) => bucket.lot.id === labelLot!.inventoryLotId)
+      : sellableBuckets;
+    const servableUnits = (option: SaleUnitOption) => {
+      const fits = saleLineLotFits({
+        packLevels: medicineLevels,
+        presentations: new Map(
+          medicine.presentations.map((entry) => [
+            entry.id,
+            { presentation: entry.presentation, dosageForm: entry.dosageForm },
+          ])
+        ),
+        line: {
+          packLevelId: option.packLevelId,
+          canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
+          saleUnit: option.kind,
+        },
+        lots: servingBuckets.map((bucket) => bucket.lot),
+        at,
+      });
+      return servingBuckets.reduce(
+        (total, bucket, index) =>
+          total +
+          saleLineServableUnits(fits[index]!.fit, {
+            unitsPerPack: bucket.lot.unitsPerPack,
+            sealedPacks: bucket.balance.sealedPacks,
+            availableUnits: bucket.balance.onHandUnits,
+          }),
+        0
+      );
+    };
+
     const saleableUnits = priced
       ? saleUnits
           .filter((option) => !option.notSellableReason)
@@ -967,7 +1012,7 @@ async function hydrateCounterRows(
               kind: option.kind,
               levelLabel: option.levelLabel,
               canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
-              wholeUnits: Math.floor(availableUnits / option.canonicalUnitsPerSaleUnit),
+              wholeUnits: Math.floor(servableUnits(option) / option.canonicalUnitsPerSaleUnit),
               unitPriceMinor: preview.unitPriceMinor,
               proRataCeilingMinor: preview.proRataCeilingMinor,
             };

@@ -221,6 +221,8 @@ function fakeDb(
       ],
     },
     pharmacySale: { update: record('sale.update') },
+    // T3e review 3: the sale-line lot rule reads the stored levels; none are stored here.
+    packLevel: { findMany: vi.fn(async () => []) },
     user: {
       findFirst: async () => ({ id: 'pharmacist', organizationId: 'org', status: 'ACTIVE' }),
     },

@@ -177,6 +177,7 @@ async function lineContexts(
                   parentPackLevelId: true,
                   effectiveFrom: true,
                   effectiveTo: true,
+                  versionGroupId: true,
                 },
               },
             },

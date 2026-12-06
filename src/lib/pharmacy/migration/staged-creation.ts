@@ -37,6 +37,7 @@ import { deriveLooseUnitPrice, normalizeMedicineText, parseDefaultPackSize } fro
 import { applyLegacyControlledToMedicines, lockStagedMedicineCreation } from './legacy-controlled';
 import { isLegacyControlledRow } from './legacy-class';
 import { MIGRATION_TARGET_KEYS } from './mapping-targets';
+import { basePackUnitsDownChain } from '../pack-conversion';
 import { isStrengthPackLabel } from './source-values';
 
 /**
@@ -268,13 +269,14 @@ export function stagedLevelPrices(plan: Pick<StagedMedicinePlan, 'mrpMinor' | 'p
       canonicalUnitsInPack: count,
       roundingIncrementMinor: 1,
     }).unitPriceMinor;
-  // How many packs of each level one outer pack holds: 1 for the outer, then the running product.
-  let inside = 1;
-  const levels = plan.packLevels.map((level, index) => {
-    if (index > 0) inside *= plan.packLevels[index - 1]!.unitsPerParent;
-    return { level: level.level, priceMinor: share(inside) };
-  });
-  const units = plan.packLevels.reduce((total, level) => total * level.unitsPerParent, 1);
+  // Base units per pack at each level, by the rule receiving and the counter use;
+  // the outer pack holds outer/inner packs of each level (1 for the outer itself).
+  const sizes = basePackUnitsDownChain(plan.packLevels, false);
+  const units = sizes[0]!;
+  const levels = plan.packLevels.map((level, index) => ({
+    level: level.level,
+    priceMinor: share(units / sizes[index]!),
+  }));
   return { levels, unitPriceMinor: share(units) };
 }
 

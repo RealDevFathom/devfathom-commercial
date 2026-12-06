@@ -518,11 +518,28 @@ function counterSelectionPreview(
       printedMrpMinor: row.printedMrpMinor,
       unitsPerPack: row.unitsPerPack,
       roundingIncrementMinor: row.roundingIncrementMinor,
-      availableUnits: row.onHandUnits,
+      availableUnits: saleUnitAvailableUnits(row, option),
     });
   } catch {
     return null;
   }
+}
+
+/**
+ * T3e review 3: the units the server will sell of this unit, counted from the lots it may
+ * take them from (`wholeUnits`, `saleLineLotFits`), so a mis-sized lot's stock is never
+ * shown as loose units. A unit the row does not count falls back to its on-hand units.
+ */
+export function saleUnitAvailableUnits(
+  row: Pick<CounterSearchRow, 'onHandUnits' | 'saleableUnits'>,
+  option: Pick<CounterSearchRow['saleUnits'][number], 'kind' | 'canonicalUnitsPerSaleUnit'>
+): number {
+  const counted = row.saleableUnits.find(
+    (unit) =>
+      unit.kind === option.kind &&
+      unit.canonicalUnitsPerSaleUnit === option.canonicalUnitsPerSaleUnit
+  );
+  return counted ? counted.wholeUnits * counted.canonicalUnitsPerSaleUnit : row.onHandUnits;
 }
 
 /**

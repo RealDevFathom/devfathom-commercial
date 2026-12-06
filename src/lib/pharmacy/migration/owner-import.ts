@@ -9,7 +9,11 @@ import { postOpeningStockEntry } from '../finance-postings';
 import { openReceiptRecall } from '../drap-recall-stock';
 import { lockReceiptRecallScope } from '../drap-recall-lock';
 import { lockStockRowsFrom } from '../stock-lock-order';
-import { isEffective, type PackLevelNode } from '../pack-conversion';
+import {
+  basePackUnitsDownChain,
+  effectivePackLevels,
+  type PackLevelNode,
+} from '../pack-conversion';
 import { draftLine, explainVariance, postOpeningSession } from './opening-stock';
 import {
   IMPORT_FIELDS,
@@ -36,28 +40,29 @@ function exactInteger(value: bigint | null): number | null {
 }
 
 function conversion(levels: PackLevelNode[], packId: string, at: Date): number | null {
-  const active = levels.filter((level) => isEffective(level, at));
+  const active = effectivePackLevels(levels, at);
   let cursor = active.find((level) => level.id === packId);
-  const seen = new Set<string>();
-  let units = 1;
   if (!cursor) return null;
   if (cursor.parentPackLevelId && !active.some((level) => level.id === cursor!.parentPackLevelId))
     return null;
+  const underParent = cursor.parentPackLevelId !== null;
+  const chain: PackLevelNode[] = [];
+  const seen = new Set<string>();
   while (cursor) {
-    if (
-      seen.has(cursor.id) ||
-      !Number.isInteger(cursor.unitsPerParent) ||
-      cursor.unitsPerParent <= 0
-    )
-      return null;
+    if (seen.has(cursor.id)) return null;
     seen.add(cursor.id);
-    units *= cursor.unitsPerParent;
-    if (!Number.isSafeInteger(units) || units > INT_MAX) return null;
+    chain.push(cursor);
     const children = active.filter((child) => child.parentPackLevelId === cursor!.id);
     if (children.length > 1) return null;
     cursor = children[0];
   }
-  return units;
+  try {
+    // The same rule receiving and the counter use (T3e).
+    const units = basePackUnitsDownChain(chain, underParent)[0]!;
+    return units > INT_MAX ? null : units;
+  } catch {
+    return null;
+  }
 }
 
 /** The opening line and recall action prove which two adjustments were part
