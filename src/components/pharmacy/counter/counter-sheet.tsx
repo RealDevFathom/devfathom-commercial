@@ -37,7 +37,7 @@ export function counterSheetClassName(variant: CounterSheetVariant, className?: 
 
 /** The design's dimmed backdrop: black at 45% in both themes, no blur. */
 export const COUNTER_SHEET_BACKDROP =
-  'bg-black/45 backdrop-blur-none supports-backdrop-filter:backdrop-blur-none';
+  'bg-(--overlay-backdrop) backdrop-blur-none supports-backdrop-filter:backdrop-blur-none';
 
 /** Eyebrow, title and one-line subtitle, with the close control as a 44px icon button. */
 export function CounterSheetHeader({

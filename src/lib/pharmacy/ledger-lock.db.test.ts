@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -8,7 +8,6 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { lockPharmacyLedgerScope } from './ledger-lock';
 
 const url = process.env.TEST_DATABASE_URL;
-if (url) process.env.DATABASE_URL = url;
 
 type LedgerScope = Parameters<typeof lockPharmacyLedgerScope>[1];
 
@@ -23,6 +22,18 @@ function tryLock(db: ScopedDb, scope: LedgerScope, mode: 'shared' | 'exclusive')
 }
 
 describe.skipIf(!url)('pharmacy ledger locks on restricted PostgreSQL', () => {
+  let previousDatabaseUrl: string | undefined;
+
+  beforeAll(() => {
+    previousDatabaseUrl = process.env.DATABASE_URL;
+    if (url) process.env.DATABASE_URL = url;
+  });
+
+  afterAll(() => {
+    if (previousDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = previousDatabaseUrl;
+  });
+
   it.each([
     { holder: 'exclusive', contender: 'exclusive', available: false },
     { holder: 'exclusive', contender: 'shared', available: false },
