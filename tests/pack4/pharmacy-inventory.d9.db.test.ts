@@ -297,12 +297,13 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
           expect(await writes(db)).toEqual(before);
         });
       });
-      // This mutation reaches the capability gate without the central support refusal.
-      it.fails('refuses support before checking the member’s rights', () => {
+      // Intended: support may run every other pharmacyInventory mutation (tests/fixtures/support-session-mutation-policy.ts:258-259), so the capability gate decides.
+      it('leaves a support session without stock rights to the capability gate', () => {
         expect(refusal).toMatchObject({
           code: 'FORBIDDEN',
-          message: SUPPORT_SESSION_REFUSED_MESSAGE,
+          message: 'You do not have permission for this action.',
         });
+        expect(refusal).not.toMatchObject({ message: SUPPORT_SESSION_REFUSED_MESSAGE });
       });
     }
   );

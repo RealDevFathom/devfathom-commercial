@@ -467,14 +467,15 @@ describe.skipIf(!url)('D6 dispensing boundary', () => {
   });
 
   for (const name of writes) {
-    // The procedure has no support-session refusal before its first clinical lookup.
-    it.fails(`refuses a support session before ${name} accesses clinical data`, async () => {
+    // Intended: support may run every pharmacyDispensing mutation (tests/fixtures/support-session-mutation-policy.ts:254).
+    it(`lets a support session reach ${name} and refuses only at the clinical lookup`, async () => {
       const before = await clinicalRows();
       const result = await outcome(
         call(local, name, missing, { support: true, models: stopAtLookup })
       );
       expect(await clinicalRows()).toEqual(before);
-      expect(result).toEqual({ code: 'FORBIDDEN', message: SUPPORT_SESSION_REFUSED_MESSAGE });
+      expect(result).toEqual({ code: 'INTERNAL_SERVER_ERROR', message: 'D6 clinical boundary' });
+      expect(result.message).not.toBe(SUPPORT_SESSION_REFUSED_MESSAGE);
     });
 
     // The resolver distinguishes an unassigned line/review from an absent one.

@@ -8,6 +8,7 @@
  * holds that, and each line to the sub-role's own description.
  */
 export const PHARMACY_WEIGHTY_SUB_ROLES: Readonly<Record<string, string>> = {
+  'all-branches': 'Works at every branch, like the owner, including branches added later.',
   'give-discounts':
     "Gives counter discounts without a manager's PIN, within your maximum discount and minimum margin.",
   'dispense-prescriptions':
@@ -37,3 +38,6 @@ export const PHARMACY_WEIGHTY_SUB_ROLES: Readonly<Record<string, string>> = {
 export function isWeightyPharmacySubRole(key: string): boolean {
   return Object.hasOwn(PHARMACY_WEIGHTY_SUB_ROLES, key);
 }
+
+/** OW1: the sub-role that gives work at every branch; given to a person, never to a role. */
+export const ALL_BRANCHES_SUB_ROLE_KEY = 'all-branches';

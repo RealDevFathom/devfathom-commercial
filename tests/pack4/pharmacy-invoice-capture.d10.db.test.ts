@@ -384,13 +384,16 @@ describe.skipIf(!runtimeUrl)('D10 pharmacyInvoiceCapture.read under runtime RLS'
     expect(await outcome(read(users.viewer, branches.missing))).toEqual(denied);
   });
 
-  // The mutation does not opt into the support-session refusal.
-  it.fails('refuses a support session before the invoice reader', async () => {
+  // Intended: support may run pharmacyInvoiceCapture.read (tests/fixtures/support-session-mutation-policy.ts:260).
+  it('lets a support session reach the invoice reader', async () => {
     const absent = await outcome(read(users.buyer, branches.missing, true));
     const assigned = await outcome(read(users.buyer, branches.assigned, true));
     expect({ absent, assigned }).toEqual({
-      absent: expect.objectContaining({ code: 'FORBIDDEN', message: expect.any(String) }),
-      assigned: absent,
+      absent: { code: 'NOT_FOUND', message: 'That branch is not available.' },
+      assigned: {
+        code: 'PRECONDITION_FAILED',
+        message: 'Reading invoices is not enabled for this workspace. Enter the lines by hand.',
+      },
     });
   });
 

@@ -20,7 +20,10 @@ function mutationFor(key: string) {
 }
 
 vi.mock('next-auth/react', () => ({
-  useSession: () => ({ status: 'unauthenticated', data: null }),
+  useSession: () => ({
+    status: 'authenticated',
+    data: { user: { id: 'other_admin', role: 'ADMIN', organizationId: 'org_ph' } },
+  }),
 }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/trpc', () => ({
@@ -31,6 +34,7 @@ vi.mock('@/lib/trpc', () => ({
       {},
       {
         get: (_target, key: string) => {
+          if (key === 'askFathomSettings') return { useQuery: () => ({ data: undefined }) };
           if (key === 'overview') {
             return {
               useQuery: () => ({ data: overviewData.current, isLoading: false, error: null }),

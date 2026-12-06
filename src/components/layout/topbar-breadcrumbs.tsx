@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 import { ChevronRight } from 'lucide-react';
 import { useBreadcrumbStore } from '@/lib/breadcrumb-store';
 import { cn } from '@/lib/utils';
+import { navigation } from './sidebar';
 
 export const routeLabels: Record<string, string> = {
   '/dashboard': 'Dashboard',
@@ -42,43 +43,38 @@ export const routeLabels: Record<string, string> = {
   '/pharmacy/accounts/general-journal': 'General journal vouchers',
   '/pharmacy/accounts/journal-entry-lookup': 'Journal entry lookup',
   '/pharmacy/accounts/journal-evidence-export': 'Journal evidence export',
+  '/pharmacy/accounts/liquidity-kpi': 'Posted cash coverage',
   '/pharmacy/accounts/profit-loss': 'Profit and loss',
   '/pharmacy/accounts/tax-profile-review': 'Tax profile review',
   '/pharmacy/accounts/trial-balance-control': 'Trial-balance control',
-  // DEV-751: the pharmacy SOP workspace is named "Procedures" in the UI.
-  '/pharmacy/sop': 'Procedures',
-  // DEV-111: the slug is hyphenated; the breadcrumb uses the page heading.
-  '/pharmacy/pharmacist-queue': 'Pharmacist queue',
-  // DEV-960: the owner's per-branch setting, named by its page heading.
   '/pharmacy/settings/one-pharmacist-per-shift': 'One pharmacist per shift',
-  // DEV-44: the other pharmacy destinations, named as the pharmacy menu names them.
-  '/pharmacy/medicines': 'Medicine catalog',
-  '/pharmacy/counter': 'Counter',
-  '/pharmacy/counter/close': 'Day close',
-  '/pharmacy/inventory': 'Inventory',
-  '/pharmacy/purchasing': 'Purchasing',
-  '/pharmacy/finance': 'Finance',
-  '/pharmacy/reports': 'Reports & Insights',
-  '/pharmacy/cameras': 'Cameras',
-  '/pharmacy/khata': 'Khata',
-  '/pharmacy/loyalty': 'Loyalty points',
-  '/pharmacy/marketing': 'Marketing & growth',
-  '/pharmacy/prescriptions': 'Prescriptions',
-  '/pharmacy/substitution': 'Substitution',
-  '/pharmacy/controlled-register': 'Controlled register',
-  '/pharmacy/regulatory': 'Regulatory profile',
-  '/pharmacy/settings/branches': 'Branch assignments',
-  '/pharmacy/settings/pin': 'Your PIN',
   '/pharmacy/settings/receipts': 'Receipt design',
-  '/pharmacy/settings/printers': 'Printer settings',
-  '/pharmacy/settings/counters': 'Counter computers',
 };
+
+const idSegment =
+  /^(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{24,32}|c[a-z0-9]{24}|[0-9a-hjkmnp-tv-z]{26})$/i;
+
+function looksLikeId(value: string) {
+  return !/^\d{4}$/.test(value) && idSegment.test(value);
+}
+
+function formatSegment(segment: string) {
+  return segment
+    .split('-')
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
 
 const linkableDetailRoute = /^\/(projects|clients|notes|team|meetings)\/[^/]+$/;
 const subscribeToHydration = () => () => {};
 
-function isLinkableBreadcrumb(href: string) {
-  return href in routeLabels || linkableDetailRoute.test(href);
+function isLinkableBreadcrumb(href: string, isPharmacyDestination: boolean) {
+  return (
+    href in routeLabels ||
+    (href !== '/pharmacy' && isPharmacyDestination) ||
+    linkableDetailRoute.test(href)
+  );
 }
 
 export function TopbarBreadcrumbs() {
@@ -96,19 +92,33 @@ export function TopbarBreadcrumbs() {
   if (!mounted) return null;
 
   const segments = pathname.split('/').filter(Boolean);
+  const pharmacyMenuLabels =
+    segments[0] === 'pharmacy'
+      ? new Map(
+          navigation
+            .filter(({ group }) => group === 'Pharmacy')
+            .map(({ href, label }) => [href, label])
+        )
+      : undefined;
 
   const breadcrumbs = segments.map((segment, index) => {
     const href = `/${segments.slice(0, index + 1).join('/')}`;
+    const registeredLabel = Object.hasOwn(breadcrumbLabels, segment)
+      ? breadcrumbLabels[segment]?.trim()
+      : undefined;
+    // On a deeper page, Pharmacy is the workspace, not the Onboarding destination.
+    const menuLabel =
+      href === '/pharmacy' && index !== segments.length - 1
+        ? 'Pharmacy'
+        : pharmacyMenuLabels?.get(href);
     return {
       label:
-        routeLabels[href] ||
-        // DEV-44: `/pharmacy` is the Onboarding page only when it is the current
-        // page; above another pharmacy page it is the workspace, "Pharmacy".
-        (href === '/pharmacy' && index === segments.length - 1 ? 'Onboarding' : undefined) ||
-        breadcrumbLabels[segment] ||
-        segment.charAt(0).toUpperCase() + segment.slice(1),
+        registeredLabel ||
+        (looksLikeId(segment)
+          ? 'Details'
+          : menuLabel || routeLabels[href] || formatSegment(segment)),
       href,
-      linkable: isLinkableBreadcrumb(href),
+      linkable: isLinkableBreadcrumb(href, pharmacyMenuLabels?.has(href) ?? false),
     };
   });
 

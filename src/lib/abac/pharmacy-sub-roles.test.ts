@@ -102,8 +102,9 @@ describe('pharmacy sub-role catalogue', () => {
     }
   });
 
-  it('marks the five sensitive actions as carrying extra weight, and nothing else', () => {
+  it('marks the six sensitive actions as carrying extra weight, and nothing else', () => {
     expect([...EXACT_GRANT_ONLY_ACTIONS].sort()).toEqual([
+      'pharmacy:all-branches',
       'pharmacy:catalogue-review',
       'pharmacy:discount',
       'pharmacy:dispense',

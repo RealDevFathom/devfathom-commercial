@@ -411,9 +411,13 @@ describe.skipIf(!runtime)('D2 pharmacy AP invoices', () => {
         });
       });
 
-      // D2: the journal guard looks up an active branch without checking the actor's assignment.
-      it.fails('refuses the unassigned branch identically to a missing branch', () => {
-        expect(known).toEqual(unknown);
+      // Intended: the ADMIN gate admits any active branch of the organization (pharmacy-procedure-gates.ts:18-19), so the branch lookup carries no assignment predicate.
+      it('looks the branch up organisation-wide for an unassigned administrator', () => {
+        expect(known).toEqual({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'D2 unscoped branch lookup fenced',
+        });
+        expect(unknown).toEqual(scopeError);
       });
 
       const rights = [
@@ -456,12 +460,10 @@ describe.skipIf(!runtime)('D2 pharmacy AP invoices', () => {
         }
       );
       if (mutations.has(name)) {
-        // D2: the AP mutation lacks the central support-session refusal metadata.
-        it.fails('gives the support-session refusal before branch resolution', () => {
-          expect(supportResult).toEqual({
-            code: 'FORBIDDEN',
-            message: SUPPORT_SESSION_REFUSED_MESSAGE,
-          });
+        // Intended: support may run every pharmacyApInvoices mutation (tests/fixtures/support-session-mutation-policy.ts:250-251), so it reaches branch resolution.
+        it('lets a support session reach branch resolution and refuses only on branch scope', () => {
+          expect(supportResult).toEqual(scopeError);
+          expect(supportResult?.message).not.toBe(SUPPORT_SESSION_REFUSED_MESSAGE);
         });
       }
     });

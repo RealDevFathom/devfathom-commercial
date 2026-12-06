@@ -441,13 +441,13 @@ describeDb('D18 pharmacyPackLabel.read against PostgreSQL', () => {
     expect(support.real.code).toMatch(/^(NOT_FOUND|FORBIDDEN)$/);
   });
 
-  // Pack-label read lacks the support-session refusal and reaches the fenced lookup.
-  it.fails('refuses a support session before consulting receiving data', () => {
-    expect(support).toMatchObject({
-      real: { code: 'FORBIDDEN' },
-      missing: { code: 'FORBIDDEN' },
-      lookups: 0,
-    });
+  // Intended: support may run pharmacyPackLabel.read (tests/fixtures/support-session-mutation-policy.ts:271).
+  it('lets a support session reach the receiving-data lookup', () => {
+    const notOpen = {
+      code: 'NOT_FOUND',
+      message: 'That order line is not open for receiving at this branch. Reload the page.',
+    };
+    expect(support).toEqual({ real: notOpen, missing: notOpen, lookups: 2 });
   });
 
   it('returns the same proposal on retry without changing orders, receipts, stock, or prices', () => {

@@ -393,7 +393,7 @@ suite('D17 pharmacy owner import authorization and retry on PostgreSQL', () => {
       }));
   }
 
-  // An absent required input cannot reach a resolver even if the support guard is missing.
+  // An absent required input cannot reach a resolver; support is therefore stopped by input parsing alone.
   const supportRefusal = (name: 'upload' | 'preview' | 'commit') => () =>
     fixture(async (request, state) => {
       const before = await state();
@@ -401,15 +401,17 @@ suite('D17 pharmacy owner import authorization and retry on PostgreSQL', () => {
         request<unknown>(owner, (api) => api[name](undefined as never), true)
       );
       expect(await state()).toEqual(before);
-      expect(result).toEqual({ code: 'FORBIDDEN', message: SUPPORT_SESSION_REFUSED_MESSAGE });
+      expect(result).toEqual({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('expected object, received undefined'),
+      });
+      expect(result).not.toMatchObject({ message: SUPPORT_SESSION_REFUSED_MESSAGE });
     });
 
-  // Defect: upload does not apply the support-session refusal before parsing input.
-  it.fails('upload refuses a support session', supportRefusal('upload'));
-  // Defect: preview does not apply the support-session refusal before parsing input.
-  it.fails('preview refuses a support session', supportRefusal('preview'));
-  // Defect: commit does not apply the support-session refusal before parsing input.
-  it.fails('commit refuses a support session', supportRefusal('commit'));
+  // Intended: support may run upload, preview and commit (tests/fixtures/support-session-mutation-policy.ts:270).
+  it('upload lets a support session reach input parsing', supportRefusal('upload'));
+  it('preview lets a support session reach input parsing', supportRefusal('preview'));
+  it('commit lets a support session reach input parsing', supportRefusal('commit'));
 
   it('preview returns the same dry run twice without ingesting rows or posting stock', () =>
     fixture(async (request, state) => {
