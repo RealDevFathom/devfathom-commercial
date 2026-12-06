@@ -67,10 +67,11 @@ export default async function CashFlowPage({
       if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) {
         throw new TRPCError({ code: 'BAD_REQUEST' });
       }
-      if (
-        !Number.isFinite(Date.parse(`${from}T00:00:00Z`)) ||
-        !Number.isFinite(Date.parse(`${to}T00:00:00Z`))
-      ) {
+      const realDay = (day: string) => {
+        const parsed = new Date(`${day}T00:00:00.000Z`);
+        return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === day;
+      };
+      if (!realDay(from) || !realDay(to)) {
         throw new TRPCError({ code: 'BAD_REQUEST' });
       }
       // Include both picked days on the organization clock. The readers take a

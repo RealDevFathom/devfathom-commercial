@@ -40,6 +40,7 @@ const report: CashShiftReport = {
 
 const mocks = vi.hoisted(() => ({
   closeMutate: vi.fn(),
+  invalidateReport: vi.fn(),
   openMutate: vi.fn(),
   requireCode: false,
   approvers: [{ id: 'manager-b', name: 'Bilal', isYou: false }],
@@ -50,6 +51,9 @@ vi.mock('@/lib/trpc', () => ({
     approvalAuthenticator: {
       mode: { useQuery: () => ({ data: { required: mocks.requireCode } }) },
     },
+    useUtils: () => ({
+      pharmacySales: { shiftReport: { invalidate: mocks.invalidateReport } },
+    }),
     pharmacySales: {
       shiftReport: {
         useQuery: (_input: unknown, options: { enabled?: boolean }) => ({
@@ -121,6 +125,35 @@ describe('DEV-958B counter cash shift panel', () => {
       { branchId: 'branch-a', shiftId: 'shift-1', countedCashMinor: 11_500 },
       expect.anything()
     );
+  });
+
+  it('drops the cached open report of the shift once it closes, short or not', () => {
+    const onChanged = vi.fn();
+    render(
+      <CounterCashShiftPanel
+        branchId="branch-a"
+        drawerSessionId="drawer-1"
+        status={{ openShift, lastClosedShift: null, currency: 'PKR' }}
+        currency="PKR"
+        timeZone="Asia/Karachi"
+        actorIsManager={false}
+        currentUserId="cashier-a"
+        onChanged={onChanged}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Close shift' }));
+    fireEvent.change(screen.getByLabelText('Cash counted (PKR)'), { target: { value: '114' } });
+    fireEvent.change(screen.getByLabelText('Why the count differs'), {
+      target: { value: 'Short change' },
+    });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close shift' }).at(-1)!);
+    const options = mocks.closeMutate.mock.calls[0]![1] as { onSuccess: () => void };
+    options.onSuccess();
+    expect(mocks.invalidateReport).toHaveBeenCalledWith({
+      branchId: 'branch-a',
+      shiftId: 'shift-1',
+    });
+    expect(onChanged).toHaveBeenCalled();
   });
 
   it('asks for a note within the tolerance, and a manager and PIN above it', () => {

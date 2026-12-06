@@ -188,6 +188,17 @@ describe('cash-flow page', () => {
     expect(mocks.projection).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { from: '2026-04-31' },
+    { to: '2026-02-30' },
+    { from: '2025-02-29', to: '2026-02-28' },
+  ])('shows date guidance for the impossible calendar day %o', async (override) => {
+    await show({ ...filters, ...override });
+    expect(screen.getByRole('alert')).toHaveTextContent(/valid date window of at most 92 days/);
+    expect(mocks.financialStatements).not.toHaveBeenCalled();
+    expect(mocks.projection).not.toHaveBeenCalled();
+  });
+
   it('shows date guidance for a rejected report window', async () => {
     mocks.financialStatements.mockRejectedValue(new TRPCError({ code: 'BAD_REQUEST' }));
     await show();
