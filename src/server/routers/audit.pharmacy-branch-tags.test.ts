@@ -171,7 +171,12 @@ function makeDb() {
       ),
       create: vi.fn(async () => ({ id: 'review_new' })),
     },
-    pharmacyPharmacistReviewDecision: { create: vi.fn(async () => ({ id: 'decision_1' })) },
+    // decideReview takes a transaction-scoped advisory lock before its lookup.
+    $executeRaw: vi.fn(async () => 1),
+    pharmacyPharmacistReviewDecision: {
+      findFirst: vi.fn(async () => null),
+      create: vi.fn(async () => ({ id: 'decision_1' })),
+    },
     pharmacySubstitutionRecord: { create: vi.fn(async () => ({ id: 'substitution_1' })) },
     pharmacyRegisterIncident: {
       findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
@@ -307,13 +312,16 @@ describe('DEV-913 newly branch-tagged pharmacy entries', () => {
     ]);
   });
 
-  it('leaves the entry workspace-wide when the record has no branch', async () => {
-    await caller('pharmacist').pharmacyDispensing.enqueueReview({
-      prescriptionLineId: 'rx_line_x',
-      saleLineId: 'line_unknown',
-    });
-    expect(rows).toHaveLength(1);
-    expect((rows[0]!.metadata as Record<string, unknown>).branchId).toBeUndefined();
+  it('refuses to queue a review for a line that does not resolve, leaving no branch on the entry', async () => {
+    await expect(
+      caller('pharmacist').pharmacyDispensing.enqueueReview({
+        prescriptionLineId: 'rx_line_x',
+        saleLineId: 'line_unknown',
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(db.pharmacyPharmacistReviewItem.create).not.toHaveBeenCalled();
+    for (const row of rows)
+      expect((row.metadata as Record<string, unknown>).branchId).toBeUndefined();
     expect((await caller('northAdmin').audit.list({})).items).toEqual([]);
   });
 });

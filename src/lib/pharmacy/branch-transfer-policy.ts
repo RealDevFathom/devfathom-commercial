@@ -20,8 +20,10 @@ export type BranchTransferRefusal =
   | 'CONTROLLED_DRUG_TRANSFER'
   /** A branch is not an active branch of this owner (organization). */
   | 'BRANCH_NOT_SAME_OWNER'
-  /** A branch has no real, in-force premises licence. */
-  | 'PREMISES_NOT_LICENSED';
+  /** The sending branch has no real, in-force premises licence. */
+  | 'SENDING_PREMISES_NOT_LICENSED'
+  /** The receiving branch has no real, in-force premises licence. */
+  | 'RECEIVING_PREMISES_NOT_LICENSED';
 
 export class BranchTransferPolicyError extends Error {
   constructor(readonly reason: BranchTransferRefusal) {
@@ -54,7 +56,8 @@ async function licensedPremises(
   organizationId: string,
   branchId: string,
   at: Date,
-  timeZone: string | null
+  timeZone: string | null,
+  side: 'sending' | 'receiving'
 ): Promise<Premises> {
   const branch = await db.pharmacyBranch.findFirst({
     where: { id: branchId, organizationId },
@@ -95,7 +98,9 @@ async function licensedPremises(
     startedAt < profile.licenceValidFrom ||
     businessDate > profile.licenceValidTo
   )
-    throw new BranchTransferPolicyError('PREMISES_NOT_LICENSED');
+    throw new BranchTransferPolicyError(
+      side === 'sending' ? 'SENDING_PREMISES_NOT_LICENSED' : 'RECEIVING_PREMISES_NOT_LICENSED'
+    );
   return { branchId, licenceNumber: profile.licenceNumber.trim() };
 }
 
@@ -145,7 +150,21 @@ export async function assertBranchTransferAllowed(
     throw new BranchTransferPolicyError('CONTROLLED_DRUG_TRANSFER');
 
   const timeZone = organization.timezone ?? null;
-  const from = await licensedPremises(db, input.organizationId, input.fromBranchId, at, timeZone);
-  const to = await licensedPremises(db, input.organizationId, input.toBranchId, at, timeZone);
+  const from = await licensedPremises(
+    db,
+    input.organizationId,
+    input.fromBranchId,
+    at,
+    timeZone,
+    'sending'
+  );
+  const to = await licensedPremises(
+    db,
+    input.organizationId,
+    input.toBranchId,
+    at,
+    timeZone,
+    'receiving'
+  );
   return { from, to };
 }

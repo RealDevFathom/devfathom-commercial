@@ -24,6 +24,9 @@ export async function withJourneyDb<T>(run: (db: Client) => Promise<T>) {
   ) {
     throw new Error('Journey 21 requires an explicitly opted-in disposable loopback database.');
   }
+  if (!/(?:^|[-_])(?:e2e|test)(?:[-_]|$)/i.test(database.pathname.slice(1))) {
+    throw new Error('Journey 21 requires a database name containing a test or e2e marker.');
+  }
   const db = new Client({ connectionString });
   await db.connect();
   try {

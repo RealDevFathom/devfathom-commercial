@@ -1,39 +1,23 @@
 import { TRPCError } from '@trpc/server';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
-import { packConversions, type PackLevelNode } from './pack-conversion';
+import { packConversions, salePackUnits, type PackLevelNode } from './pack-conversion';
 
 export type PriceScope = { organizationId: string; actorId: string };
 const invalid = (message: string): never => {
   throw new TRPCError({ code: 'BAD_REQUEST', message });
 };
 
-/** Canonical units are derived only from an unambiguous BOX/STRIP/UNIT chain. */
 export function packUnits(
-  nodes: readonly {
-    id: string;
-    parentPackLevelId: string | null;
-    unitsPerParent: number;
-    level: string;
-  }[],
-  id: string
+  nodes: readonly Pick<PackLevelNode, 'id' | 'level' | 'parentPackLevelId' | 'unitsPerParent'>[],
+  id: string,
+  at = new Date()
 ): number {
-  let node = nodes.find((n) => n.id === id);
-  const seen = new Set<string>();
-  let units = 1;
-  while (node) {
-    if (seen.has(node.id)) return invalid('Cyclic pack conversion');
-    seen.add(node.id);
-    const children = nodes.filter((n) => n.parentPackLevelId === node!.id);
-    if (node.level === 'UNIT' && children.length === 0) return units;
-    if (children.length !== 1) return invalid('Missing or ambiguous pack conversion');
-    node = children[0];
-    if (!Number.isSafeInteger(node.unitsPerParent) || node.unitsPerParent <= 0)
-      return invalid('Invalid pack conversion');
-    units *= node.unitsPerParent;
-    if (!Number.isSafeInteger(units)) return invalid('Invalid pack conversion');
+  try {
+    return salePackUnits(nodes, id, at);
+  } catch {
+    return invalid('Missing or ambiguous pack conversion');
   }
-  return invalid('Missing pack conversion');
 }
 
 export function priceVariance(selling: number | null, mrp: number | null, units: number) {
@@ -41,8 +25,8 @@ export function priceVariance(selling: number | null, mrp: number | null, units:
   return {
     amountMinor,
     percent: amountMinor === null || mrp === 0 ? null : (amountMinor / mrp!) * 100,
-    sellingUnitMinor: selling === null ? null : selling / units,
-    mrpUnitMinor: mrp === null ? null : mrp / units,
+    sellingUnitMinor: selling === null || selling < units ? null : Math.floor(selling / units),
+    mrpUnitMinor: mrp === null || mrp < units ? null : Math.floor(mrp / units),
   };
 }
 
@@ -70,7 +54,7 @@ function pricedPackConversion(
   // Older catalogues end in an explicit UNIT node and store the multiplier on
   // the child. Keep the same denominator for prices already using that format.
   const explicitUnit = last.level === 'UNIT';
-  const units = explicitUnit ? packUnits(levels, id) : conversion.canonicalUnitsPerPack;
+  const units = explicitUnit ? packUnits(levels, id, at) : conversion.canonicalUnitsPerPack;
   if (!Number.isSafeInteger(units) || units < 1 || (!explicitUnit && units === 1)) return;
   const form = dosageForm
     ?.trim()
@@ -136,7 +120,7 @@ export async function resolveNoticePack(
     },
   });
   try {
-    packUnits(nodes, pack.id);
+    packUnits(nodes, pack.id, at);
   } catch {
     return null;
   }
@@ -308,7 +292,7 @@ export async function priceIntelligence(db: ScopedDb, scope: PriceScope) {
           },
         })
       : [];
-    const units = mapped ? packUnits(nodes, pack!.id) : null;
+    const units = mapped ? packUnits(nodes, pack!.id, proposal!.effectiveDate) : null;
     rows.push({
       id: ingest.id,
       proposalId: proposal?.id ?? null,

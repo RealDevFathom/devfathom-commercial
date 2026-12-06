@@ -72,6 +72,7 @@ const db = {
   // configured catalog before writing.
   organizationDepartment: { findFirst: mocks.departmentFindFirst },
   organizationRole: { findFirst: mocks.roleFindFirst, findMany: mocks.roleFindMany },
+  organizationRolePermission: { findMany: vi.fn(async () => []) },
   invitation: { upsert: mocks.invitationUpsert },
   organization: { findUnique: vi.fn(async () => null) },
   $transaction: async (run: (tx: unknown) => Promise<unknown>) =>
