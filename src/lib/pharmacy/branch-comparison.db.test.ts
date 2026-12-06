@@ -68,6 +68,42 @@ beforeAll(async () => {
 }, 30_000);
 
 suite('branch comparison demand aggregate under forced PostgreSQL RLS', () => {
+  it('names the requested medicine and counts the last instant of the selected day once', async () => {
+    const { demandAggregate } = await import('./sales');
+    await withTenantDb(org, async (db) => {
+      const medicine = await db.medicine.create({
+        data: {
+          organizationId: org,
+          productName: 'Synthetic catalog medicine',
+          productFamily: 'PHARMACEUTICAL',
+        },
+      });
+      const from = new Date('2026-11-08T19:00:00Z');
+      const to = new Date('2026-11-09T19:00:00Z');
+      await db.unfulfilledDemandEvent.createMany({
+        data: [new Date(to.getTime() - 1), to].map((createdAt) => ({
+          organizationId: org,
+          branchId: branch,
+          requestedMedicineId: medicine.id,
+          saleUnit: 'PACK' as const,
+          quantity: 1,
+          reason: 'STOCKOUT' as const,
+          inventoryRuleSnapshot: {},
+          capturedByUserId: 'fixture-user',
+          createdAt,
+        })),
+      });
+
+      const result = await demandAggregate(db, { organizationId: org, branchId: branch }, from, to);
+      expect(result.rows).toHaveLength(1);
+      expect(result.rows[0]).toMatchObject({
+        requestedMedicineId: medicine.id,
+        medicineName: 'Synthetic catalog medicine',
+        _count: { _all: 1 },
+      });
+    });
+  });
+
   it('does not expose a requested branch row from another tenant', async () => {
     const result = await withTenantDb(org, (db: ScopedDb) =>
       readPharmacyBranchComparison(db, {
