@@ -270,6 +270,7 @@ describe('TrialBalanceControlPage', () => {
     });
     expect(output).toContain('From (PKT)');
     expect(output).toContain('To, inclusive (PKT)');
+    expect(output).toContain('1 Jan 2026 to 1 Feb 2026 (inclusive)');
     expect(output).toContain('Retrieved 2 Feb 2026, 8:04 AM PKT');
   });
 
