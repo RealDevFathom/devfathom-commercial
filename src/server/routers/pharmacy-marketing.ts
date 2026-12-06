@@ -72,6 +72,7 @@ import {
   voucherIssueInput,
   voucherRevokeInput,
 } from '@/lib/pharmacy/vouchers';
+import { mayIssueVoucher } from '@/lib/pharmacy/voucher-controls';
 import { listCounterApprovers } from '@/lib/pharmacy/counter-line-approval';
 import { protectedProcedure, router, type TRPCContext } from '../trpc';
 
@@ -391,7 +392,14 @@ export const pharmacyMarketingRouter = router({
     return execute(
       ctx,
       input.branchId,
-      (db, scope) => issueVoucher(db, scope, input, approval),
+      async (db, scope) => {
+        if (!(await mayIssueVoucher(db, scope.organizationId, scope.branchId, scope.actorId)))
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'An active workspace owner is required to issue vouchers.',
+          });
+        return issueVoucher(db, scope, input, approval);
+      },
       async (scope) => {
         approval = await authorizeVoucherIssue(ctx.db as unknown as ScopedDb, scope, input);
       }
