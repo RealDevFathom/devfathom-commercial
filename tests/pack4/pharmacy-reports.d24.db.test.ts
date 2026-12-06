@@ -183,6 +183,11 @@ const matrix = {
     mode: 'explicit',
     run: (api, e) => api.dailyTrade({ days: 1, branchId: e.branchId }),
   },
+  dashboardTrade: {
+    gate: 'financial',
+    mode: 'explicit',
+    run: (api, e) => api.dashboardTrade({ view: 'live', preset: 'today', branchId: e.branchId }),
+  },
   ownerTrading: {
     gate: 'operational',
     mode: 'explicit',

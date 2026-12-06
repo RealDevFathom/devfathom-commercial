@@ -10,6 +10,8 @@ export type PharmacyBranchComparisonInput = {
   /** DEV-958A: each branch's own day-end hours bound its days (midnight when absent). */
   branches: readonly { id: string; name: string; businessDayEndsAtHistory?: unknown }[];
   dashboardAt?: Date;
+  /** Use selected dates for demand only; current-position reports keep their branch day. */
+  dashboardDemandPeriod?: true;
   from: string;
   to: string;
   /** Workspace zone: demand-event timestamps are bounded by its midnights (UTC when absent). */
@@ -32,7 +34,11 @@ export async function readPharmacyBranchComparison(
     const current = input.dashboardAt ? pharmacyBusinessDay(clock, input.dashboardAt) : null;
     const from = current ?? input.from,
       to = current ?? input.to;
-    const eventWindow = pharmacyBusinessDayRange(from, to, clock);
+    const eventWindow = pharmacyBusinessDayRange(
+      input.dashboardAt && input.dashboardDemandPeriod ? input.from : from,
+      input.dashboardAt && input.dashboardDemandPeriod ? input.to : to,
+      clock
+    );
     const report = await readPharmacyOwnerCommandCentre(db, {
       branchIds: [branch.id],
       from,

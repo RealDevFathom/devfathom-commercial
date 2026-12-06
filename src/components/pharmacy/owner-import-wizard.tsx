@@ -136,6 +136,16 @@ export function OwnerImportWizard() {
               {receipt.totalUnits} single units posted · Opening valuation{' '}
               {money(receipt.totalValueMinor)}.
             </p>
+            {!!receipt.recallHolds?.length && (
+              <ul className="list-disc space-y-1 break-words pl-5">
+                {receipt.recallHolds.map((hold) => (
+                  <li key={hold.sourceRef}>
+                    {hold.sourceRef} · {hold.units} units quarantined at posting under recall{' '}
+                    {hold.reference}.
+                  </li>
+                ))}
+              </ul>
+            )}
             <p className="break-all font-mono text-xs">Session: {receipt.sessionId}</p>
             <p>
               The counted quantities are now in inventory. Variance explanations were recorded with

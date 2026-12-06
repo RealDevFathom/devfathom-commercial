@@ -133,6 +133,7 @@ vi.mock('@/server/audit', () => ({
 import { hasModule } from '@/lib/entitlements';
 import type { TRPCContext } from '../trpc';
 import * as ownerTrading from '@/lib/pharmacy/owner-trading';
+import * as dashboardTrade from '@/lib/pharmacy/dashboard-trade';
 import { pharmacyReportsRouter } from './pharmacy-reports';
 
 function context(role = 'ADMIN', audit: TRPCContext['audit'] = { detail: {} }) {
@@ -283,6 +284,7 @@ describe('normal Reports daily work pack', () => {
   );
 
   it.each([
+    { from: '2026-10-01', to: '2026-10-07', dashboardDemandPeriod: true },
     { from: '2026-02-30' },
     { from: '2026-09-12' },
     { asOf: '2099-01-01T00:00:00Z' },
@@ -513,6 +515,33 @@ describe('pharmacy owner digest capability boundary', () => {
       })
     );
     expect(mocks.transaction).toHaveBeenCalledOnce();
+  });
+
+  it('uses dashboard branch scope for selected demand dates', async () => {
+    mocks.can.mockImplementation(async (_subject, action) => action !== 'admin:access');
+    mocks.branchFindMany.mockResolvedValue([
+      { id: 'branch_1', name: 'Main' },
+      { id: 'branch_2', name: 'Other' },
+    ]);
+    mocks.userFindFirst.mockResolvedValue(null);
+    mocks.assignmentFindMany.mockResolvedValue([{ branchId: 'branch_1' }]);
+    mocks.comparisonRead.mockResolvedValue({ rows: [] });
+    await caller().branchComparison({
+      from: '2026-10-01',
+      to: '2026-10-07',
+      dashboard: true,
+      dashboardDemandPeriod: true,
+    });
+    expect(mocks.comparisonRead).toHaveBeenCalledWith(
+      mocks.comparisonTx,
+      expect.objectContaining({
+        branches: [expect.objectContaining({ id: 'branch_1' })],
+        from: '2026-10-01',
+        to: '2026-10-07',
+        dashboardAt: expect.any(Date),
+        dashboardDemandPeriod: true,
+      })
+    );
   });
 
   it('returns the empty comparison for an authorized owner with no active branches', async () => {
@@ -2018,5 +2047,73 @@ describe('owner dashboard effective access', () => {
     expect(await employee.ownerTrading({ section: 'profits', branchId: 'assigned' })).toEqual([
       { label: 'Medicine', value: 250 },
     ]);
+  });
+});
+
+describe('dashboard sales authorization', () => {
+  beforeEach(() => {
+    mocks.can.mockResolvedValue(true);
+    vi.mocked(hasModule).mockReturnValue(true);
+    mocks.branchFindMany.mockResolvedValue([{ id: 'assigned', name: 'Main' }]);
+    mocks.userFindUnique.mockResolvedValue({ id: 'user_admin' });
+  });
+  it('denies financial access before any dashboard or imported trade reader', async () => {
+    mocks.can.mockImplementation(async (_subject, action) => action !== 'reports:financial');
+    const read = vi.spyOn(dashboardTrade, 'readDashboardTrade');
+    await expect(caller().dashboardTrade({ view: 'all-time' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(mocks.branchFindMany).not.toHaveBeenCalled();
+    read.mockRestore();
+  });
+  it('denies an outside branch before the financial reader', async () => {
+    const read = vi.spyOn(dashboardTrade, 'readDashboardTrade');
+    await expect(caller().dashboardTrade({ branchId: 'outside' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(read).not.toHaveBeenCalled();
+    read.mockRestore();
+  });
+  it('does not read data when the module is unavailable', async () => {
+    vi.mocked(hasModule).mockReturnValue(false);
+    const read = vi.spyOn(dashboardTrade, 'readDashboardTrade');
+    await expect(caller().dashboardTrade({})).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(read).not.toHaveBeenCalled();
+    read.mockRestore();
+  });
+  it('limits non-administrators to assigned dashboard branches', async () => {
+    mocks.can.mockImplementation(
+      async (_subject, action) => action === 'reports:operational' || action === 'reports:financial'
+    );
+    mocks.userFindFirst.mockResolvedValue({
+      role: 'EMPLOYEE',
+      status: 'ACTIVE',
+      organizationRole: null,
+      permissionOverrides: [],
+    });
+    mocks.assignmentFindMany.mockResolvedValue([{ branchId: 'assigned' }]);
+    mocks.branchFindMany.mockResolvedValue([
+      { id: 'assigned', name: 'Main' },
+      { id: 'other', name: 'Other' },
+    ]);
+    const read = vi.spyOn(dashboardTrade, 'readDashboardTrade').mockResolvedValue({} as never);
+    await caller('EMPLOYEE').dashboardTrade({});
+    expect(read.mock.calls[0][2].map((branch) => branch.id)).toEqual(['assigned']);
+    await expect(caller('EMPLOYEE').dashboardTrade({ branchId: 'other' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    read.mockRestore();
+  });
+  it('passes only admitted tenant branches to the financial reader', async () => {
+    const read = vi.spyOn(dashboardTrade, 'readDashboardTrade').mockResolvedValue({} as never);
+    await caller().dashboardTrade({ view: 'live', from: '2026-11-01', to: '2026-11-30' });
+    expect(read).toHaveBeenCalledWith(
+      expect.anything(),
+      'org_1',
+      [expect.objectContaining({ id: 'assigned' })],
+      expect.objectContaining({ view: 'live' })
+    );
+    read.mockRestore();
   });
 });
