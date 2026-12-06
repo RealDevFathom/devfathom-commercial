@@ -55,6 +55,7 @@ export class PharmacyBookkeepingError extends Error {
       | 'INVALID_CHEQUE'
       | 'COUNTER_KHATA_RECEIPT'
       | 'NATIVE_AP_SETTLEMENT'
+      | 'IDEMPOTENCY_CONFLICT'
   ) {
     super(reason);
     this.name = 'PharmacyBookkeepingError';
@@ -138,6 +139,52 @@ export type NativeApSettlementCapability = { nativeApSettlement?: true };
  */
 export type OperationalPostingOption = { sharedLedgerLock?: true };
 
+type StoredPosting = {
+  reference: string;
+  kind: string;
+  amountMinor: number;
+  currency: string;
+  occurredAt: Date;
+  counterpartyName: string | null;
+  memo: string | null;
+  bankReference: string | null;
+  chequeNumber: string | null;
+  chequeDueAt: Date | null;
+  chequeStatus: string;
+  allocations: {
+    sourceKind: string;
+    sourceId: string;
+    sourceReference: string;
+    amountMinor: number;
+  }[];
+};
+
+function samePostingPayload(stored: StoredPosting, input: PostBookkeepingInput) {
+  const allocationKey = (a: {
+    sourceKind: string;
+    sourceId: string;
+    sourceReference: string;
+    amountMinor: number;
+  }) => `${a.sourceKind}\u0000${a.sourceId}\u0000${a.sourceReference}\u0000${a.amountMinor}`;
+  const left = stored.allocations.map(allocationKey).sort();
+  const right = (input.allocations ?? []).map(allocationKey).sort();
+  return (
+    stored.reference === input.reference &&
+    stored.kind === input.kind &&
+    stored.amountMinor === input.amountMinor &&
+    stored.currency === (input.currency ?? 'PKR') &&
+    stored.occurredAt.getTime() === input.occurredAt.getTime() &&
+    stored.counterpartyName === (input.counterpartyName ?? null) &&
+    stored.memo === (input.memo ?? null) &&
+    stored.bankReference === (input.bankReference ?? null) &&
+    stored.chequeNumber === (input.chequeNumber ?? null) &&
+    (stored.chequeDueAt?.getTime() ?? null) === (input.chequeDueAt?.getTime() ?? null) &&
+    stored.chequeStatus === (input.kind === 'CHEQUE' ? (input.chequeStatus ?? 'PDC') : 'NONE') &&
+    left.length === right.length &&
+    left.every((value, index) => value === right[index])
+  );
+}
+
 export async function postBookkeepingTransaction(
   db: ScopedDb,
   scope: BookkeepingScope,
@@ -161,11 +208,17 @@ export async function postBookkeepingTransaction(
   }
   if (allocated > input.amountMinor) throw new PharmacyBookkeepingError('INVALID_ALLOCATION');
 
+  // The key is unique per organisation, so look it up organisation-wide: a record at
+  // another branch, or one posted with a different payload, is a conflict and posts nothing.
   const replay = await db.pharmacyBookkeepingTransaction.findFirst({
     where: { organizationId: scope.organizationId, idempotencyKey: input.idempotencyKey },
     include: { allocations: true },
   });
-  if (replay) return replay;
+  if (replay) {
+    if (replay.branchId !== scope.branchId || !samePostingPayload(replay, input))
+      throw new PharmacyBookkeepingError('IDEMPOTENCY_CONFLICT');
+    return replay;
+  }
 
   const transaction = await db.pharmacyBookkeepingTransaction.create({
     data: {
