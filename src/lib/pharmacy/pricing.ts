@@ -397,11 +397,17 @@ export async function priceIntelligence(db: ScopedDb, scope: PriceScope) {
   return { asOf: now, rows, packRows };
 }
 
-export async function priceOverrides(db: ScopedDb, scope: PriceScope, branchId?: string) {
+export async function priceOverrides(
+  db: ScopedDb,
+  scope: PriceScope,
+  branchId?: string,
+  /** Limit to these branches; omitted means every branch. */
+  branchIds?: readonly string[]
+) {
   const prices = await db.pharmacyPackPrice.findMany({
     where: {
       organizationId: scope.organizationId,
-      branchId: branchId ?? { not: null },
+      branchId: branchId ?? (branchIds ? { in: [...branchIds] } : { not: null }),
       isOverride: true,
     },
     orderBy: { effectiveFrom: 'desc' },
