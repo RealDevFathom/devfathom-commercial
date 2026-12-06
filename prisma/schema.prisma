@@ -3735,6 +3735,7 @@ enum PharmacyBookkeepingStatus {
   PENDING
   POSTED
   REVERSED
+  CANCELLED
 }
 
 enum PharmacyAllocationSourceKind {
@@ -4947,6 +4948,8 @@ model PharmacyBookkeepingTransaction {
   chequeStatus     PharmacyChequeStatus      @default(NONE)
   bankReference    String?
   idempotencyKey   String
+  supplierDraftFunding String?
+  outflowSupplierId String?
   createdByUserId  String
   postedAt         DateTime?
   reversedAt       DateTime?
@@ -4964,6 +4967,7 @@ model PharmacyBookkeepingTransaction {
   @@unique([organizationId, idempotencyKey])
   @@index([organizationId, branchId, occurredAt])
   @@index([organizationId, status, kind])
+  @@index([organizationId, postedAt], map: "pharmacy_outflow_posted_at_idx")
   @@map("pharmacy_bookkeeping_transactions")
 }
 
@@ -6090,6 +6094,8 @@ model ApprovalAuthenticator {
   encryptedSecret String
   enabledAt       DateTime?
   lastUsedStep    Int?
+  failedAttempts  Int @default(0)
+  lockedUntil     DateTime?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
@@ -6323,6 +6329,8 @@ model Organization {
   isDemo                        Boolean                        @default(false)
   askFathomEnabled              Boolean                        @default(true)
   aiDeepStrategyEnabled         Boolean                        @default(false)
+  supplierPaymentApprovalLimitMinor Int? @default(5000000)
+  pettyCashAllowanceMinor Int @default(500000)
   /// DEV-879: when true, no member's fixed PIN is accepted for an approval; every approver
   /// must enter a code from their enrolled approval authenticator.
   /// DEV-961: on by default for every organization. While on, a member who can approve

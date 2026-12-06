@@ -4,6 +4,7 @@
  * router (wire validation) and the domain module (which re-checks the business
  * rules on the server).
  */
+import { paymentPayeeName } from './payment-payee';
 import { z } from 'zod';
 
 /** Largest invoice or payment; keeps every amount inside Int32. */
@@ -27,7 +28,7 @@ export const recordApInvoiceSchema = z
     branchId: id,
     createKey: commandKey,
     reference: z.string().trim().min(1).max(80),
-    payeeName: z.string().trim().min(1).max(160),
+    payeeName: paymentPayeeName.min(1),
     supplierInvoiceRef: z.string().trim().min(1).max(80),
     invoiceDate: calendarDate,
     dueDate: calendarDate,
@@ -42,6 +43,11 @@ export const payApInvoiceSchema = z
   .object({
     branchId: id,
     invoiceId: id,
+    approverEmail: z.email().max(254).optional(),
+    pin: z
+      .string()
+      .regex(/^\d{4,8}$/)
+      .optional(),
     commandKey,
     reference: z.string().trim().min(1).max(80),
     amountMinor,
