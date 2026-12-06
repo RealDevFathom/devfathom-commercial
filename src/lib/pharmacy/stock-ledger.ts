@@ -620,7 +620,7 @@ export async function saleLineLotFitsFor(
   line: SaleLineSize,
   lots: readonly { inventoryLotId: string; packLevelId?: string | null; unitsPerPack: number }[],
   at: Date
-): Promise<Map<string, { fit: SaleLineLotFit; misSized: boolean }>> {
+): Promise<Map<string, { fit: SaleLineLotFit; misSized: boolean; samePresentation: boolean }>> {
   const ids = [
     ...new Set(
       [line.packLevelId, ...lots.map((lot) => lot.packLevelId)].filter((id): id is string =>
@@ -657,7 +657,23 @@ export async function saleLineLotFitsFor(
     lots,
     at,
   });
-  return new Map(lots.map((lot, index) => [lot.inventoryLotId, fits[index]!]));
+  // T3g: a mis-sized lot of ANOTHER presentation of the medicine (e.g. syrup, for a tablet
+  // line) says nothing about this line's shortfall, so it is not offered as the reason.
+  const linePresentation = levels.find((level) => level.id === line.packLevelId)?.presentationId;
+  const presentationOf = (id?: string | null) =>
+    levels.find((level) => level.id === id)?.presentationId;
+  return new Map(
+    lots.map((lot, index) => [
+      lot.inventoryLotId,
+      {
+        ...fits[index]!,
+        samePresentation:
+          linePresentation === undefined ||
+          presentationOf(lot.packLevelId) === undefined ||
+          presentationOf(lot.packLevelId) === linePresentation,
+      },
+    ])
+  );
 }
 
 /**
@@ -706,8 +722,8 @@ export async function saleLineBuckets<
       kept.push(row);
       continue;
     }
-    const { fit, misSized: lotMisSized } = fits.get(row.inventoryLotId)!;
-    if (lotMisSized) misSized = true;
+    const { fit, misSized: lotMisSized, samePresentation } = fits.get(row.inventoryLotId)!;
+    if (lotMisSized && samePresentation) misSized = true;
     if (fit === null) {
       skipped.add(row.inventoryLotId);
     } else if (fit === 'WHOLE_PACKS') {
@@ -1120,6 +1136,14 @@ async function postSaleMovements(
     // Maximize loose depletion subject to the remainder being whole sealed packs.
     // Partial dispensing still requires explicit BREAK_PACK; never open one here.
     // A whole-packs-only lot gives sealed packs alone, never its loose units.
+    // T3g: a lot that may give this line only whole sealed packs never gives a part pack
+    // (another lot took the rest of the line): that is the typed refusal, not an arrangement fault.
+    if (
+      wholePacks.has(allocation.inventoryLotId) &&
+      (allocation.units % row.unitsPerPack !== 0 ||
+        allocation.units / row.unitsPerPack > row.sealedPacks)
+    )
+      throw misSizedLotError();
     const remainder = allocation.units % row.unitsPerPack;
     const maxLoose = wholePacks.has(allocation.inventoryLotId)
       ? 0
