@@ -11,6 +11,11 @@ import {
 } from '@/lib/ai/ask-fathom-settings';
 import { readDeepStrategySettings } from '@/lib/ai/deep-strategy-settings';
 import { readAIProviderReadiness } from '@/lib/ai/provider';
+import {
+  allowedCapabilities,
+  assertCanSetRole,
+  assertHoldsCapabilities,
+} from '@/lib/team/role-grant-authority';
 import { passwordSchema } from '@/lib/password-policy';
 import { adminPasswordResetData, passwordResetDenial } from '@/lib/auth/admin-password-reset';
 import { organizationRolePermissionsSchema, replaceRolePermissions } from '@/lib/organization-role';
@@ -127,6 +132,26 @@ function organizationId(ctx: { session: { user: { organizationId?: string } } })
   const id = ctx.session.user.organizationId;
   if (!id) throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace not found.' });
   return id;
+}
+
+// Assigning a custom role hands out everything it allows: the assigner must hold
+// every capability the role grants, on top of `team:setRole`.
+// A pharmacy runs the stricter access guard (guardMemberEdit), which states its own
+// reason, so it is left to that guard.
+async function assertMayAssignRole(
+  ctx: Parameters<typeof isPharmacyContext>[0] & {
+    session: { user: Parameters<typeof assertCanSetRole>[0] };
+    db: ScopedDb;
+  },
+  organizationId: string,
+  roleId: string
+) {
+  if (isPharmacyContext(ctx)) return;
+  const permissions = await ctx.db.organizationRolePermission.findMany({
+    where: { organizationId, organizationRoleId: roleId },
+    select: { capability: true, effect: true },
+  });
+  await assertHoldsCapabilities(ctx.session.user, ctx.db, allowedCapabilities(permissions));
 }
 
 export const organizationAdminRouter = router({
@@ -634,6 +659,7 @@ export const organizationAdminRouter = router({
     .mutation(async ({ ctx, input }) => {
       const id = organizationId(ctx);
       const { id: roleId, permissions, pin, ...values } = input;
+      await assertCanSetRole(ctx.session.user, ctx.db, { type: 'User' });
       const pinVerified = await verifyMemberEditPin(ctx, id, pin, 'organizationAdmin.upsertRole');
       const role = await ctx.db.$transaction(async (tx) => {
         // DEV-959B: in a pharmacy, everyone who holds the role passes the access rules.
@@ -719,6 +745,13 @@ export const organizationAdminRouter = router({
               });
           }
         }
+        // Nobody may add a permission they do not hold themselves.
+        const held = new Set(allowedCapabilities(existingPermissions));
+        await assertHoldsCapabilities(
+          ctx.session.user,
+          tx as unknown as ScopedDb,
+          allowedCapabilities(permissions).filter((capability) => !held.has(capability))
+        );
         const saved = roleId
           ? await tx.organizationRole.update({ where: { id: roleId }, data: values })
           : await tx.organizationRole.create({ data: { organizationId: id, ...values } });
@@ -786,7 +819,7 @@ export const organizationAdminRouter = router({
       const id = organizationId(ctx);
       const before = await ctx.db.user.findFirst({
         where: { id: input.id, organizationId: id },
-        select: { id: true, status: true, role: true, email: true },
+        select: { id: true, status: true, role: true, email: true, organizationRoleId: true },
       });
       if (!before) throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found.' });
       const department = await ctx.db.organizationDepartment.findFirst({
@@ -801,6 +834,18 @@ export const organizationAdminRouter = router({
           select: { id: true },
         });
         if (!role) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid custom role.' });
+      }
+      // The edit form always resends the current roles; only an actual grant,
+      // change or revoke needs `team:setRole` (same rule as team.adminUpdateMember).
+      if (input.role !== before.role || input.organizationRoleId !== before.organizationRoleId) {
+        await assertCanSetRole(ctx.session.user, ctx.db, {
+          type: 'User',
+          id: before.id,
+          targetRole: input.role,
+        });
+        if (input.organizationRoleId && input.organizationRoleId !== before.organizationRoleId) {
+          await assertMayAssignRole(ctx, id, input.organizationRoleId);
+        }
       }
       if (before.id === ctx.session.user.id && input.status === 'INACTIVE') {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'You cannot deactivate yourself.' });
@@ -896,6 +941,7 @@ export const organizationAdminRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const id = organizationId(ctx);
+      await assertCanSetRole(ctx.session.user, ctx.db, { type: 'User', targetRole: input.role });
       const department = await ctx.db.organizationDepartment.findFirst({
         where: { organizationId: id, key: input.department, active: true },
         select: { id: true },
@@ -907,6 +953,7 @@ export const organizationAdminRouter = router({
           select: { id: true },
         });
         if (!role) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid custom role.' });
+        await assertMayAssignRole(ctx, id, input.organizationRoleId);
       }
       const existing = await ctx.db.user.findFirst({
         where: { organizationId: id, email: input.email },

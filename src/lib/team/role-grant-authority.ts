@@ -1,0 +1,75 @@
+import { TRPCError } from '@trpc/server';
+import { can, subjectFromSession } from '@/lib/abac';
+import { ALL_ACTIONS, type Action } from '@/lib/abac/policies';
+import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { isAccessOwner, loadAccessParty } from '@/lib/team/pharmacy-access-guard';
+
+type CanDb = NonNullable<Parameters<typeof can>[3]>['db'];
+type SessionUser = Parameters<typeof subjectFromSession>[0];
+
+const ACTION_NAMES: ReadonlySet<string> = new Set(ALL_ACTIONS);
+
+/**
+ * #435: `admin:access` lets a member into the admin procedures, but granting or
+ * revoking a role is its own `team:setRole` capability. Every server path that
+ * assigns, changes or creates a member's role, or edits a role's permission
+ * set, goes through this one check so a custom role or DENY override is
+ * enforced before any role is written.
+ */
+export async function assertCanSetRole(
+  user: SessionUser,
+  db: CanDb,
+  resource: { type: 'User'; id?: string; targetRole?: string } = { type: 'User' }
+) {
+  const allowed = await can(subjectFromSession(user), 'team:setRole', resource, {
+    source: 'TRPC',
+    db,
+  });
+  if (!allowed) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'You do not have permission to change member roles.',
+    });
+  }
+}
+
+/** The capabilities a role grants (ALLOW) that the actor would be handing out. */
+export function allowedCapabilities(
+  permissions: readonly { capability: string; effect: string }[]
+): string[] {
+  return permissions.filter((row) => row.effect === 'ALLOW').map((row) => row.capability);
+}
+
+/**
+ * Nobody may grant a permission they do not hold themselves. The workspace
+ * owner holds every capability by definition (the same rule the pharmacy access
+ * guard applies), so only a non-owner is checked. Capabilities that are not
+ * known ABAC actions (legacy or pharmacy-specific keys) are not evaluable here
+ * and are left to their own guards.
+ */
+export async function assertHoldsCapabilities(
+  user: SessionUser & { organizationId?: string },
+  db: CanDb,
+  capabilities: readonly string[]
+) {
+  const evaluable = [...new Set(capabilities)].filter((capability) => ACTION_NAMES.has(capability));
+  if (evaluable.length === 0) return;
+  if (user.organizationId) {
+    const scoped = db as unknown as ScopedDb;
+    const now = new Date();
+    // A lookup that fails only means the actor is not proven to be the owner.
+    const owner = await loadAccessParty(scoped, user.organizationId, user.id, now)
+      .then((party) => (party ? isAccessOwner(scoped, party, now) : false))
+      .catch(() => false);
+    if (owner) return;
+  }
+  const subject = subjectFromSession(user);
+  for (const capability of evaluable) {
+    if (!(await can(subject, capability as Action, undefined, { source: 'TRPC', db }))) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'You cannot grant a permission you do not hold yourself.',
+      });
+    }
+  }
+}

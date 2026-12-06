@@ -887,6 +887,10 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         skills,
       }) => {
         if (!h.isAdmin) return { error: 'Only admins can invite members.' };
+        // An invite assigns a role: same `team:setRole` gate as team.inviteMember.
+        if (!(await h.can('team:setRole', { type: 'User', targetRole: role ?? 'EMPLOYEE' }))) {
+          return { error: 'You do not have permission to change member roles.' };
+        }
         // D10: normalize BEFORE validating, so a padded or upper-cased address
         // the model echoed back from a chat message is accepted and stored in the
         // one canonical form used by the guard, the create, and the invitation.
@@ -1108,6 +1112,12 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         const data: Prisma.UserUncheckedUpdateInput = {};
         const changes: Record<string, { before: unknown; after: unknown }> = {};
         if (role != null && role !== before.role) {
+          // Same `team:setRole` gate as team.adminUpdateMember, before any write.
+          if (
+            !(await h.can('team:setRole', { type: 'User', id: before.id, targetRole: role }))
+          ) {
+            return { error: 'You do not have permission to change member roles.' };
+          }
           // Changing a role is privilege escalation/de-escalation: never demote
           // the last active admin out of the ADMIN role.
           if (before.role === 'ADMIN' && role !== 'ADMIN') {

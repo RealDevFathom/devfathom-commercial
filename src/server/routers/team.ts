@@ -17,6 +17,7 @@ import {
   SUPPORT_SESSION_STARTED_NOTIFICATION_TYPE,
 } from '@/lib/tenancy/support-session-rule';
 import { can, subjectFromSession } from '@/lib/abac';
+import { assertCanSetRole } from '@/lib/team/role-grant-authority';
 import { assertNotificationOwner } from '../authz';
 import { annotateAudit, diffChanges } from '../audit';
 import { appUrl, templates, sendEmail } from '@/lib/email';
@@ -104,27 +105,6 @@ async function withPharmacyEmailRefusal<T>(active: boolean, run: () => Promise<T
       });
     }
     throw error;
-  }
-}
-
-// #435: admin:access lets a member into the admin procedures, but granting or
-// revoking a role is its own `team:setRole` capability. Evaluate it through the
-// ABAC engine so a custom role or DENY override on an admin is enforced before
-// any role is written.
-async function assertCanSetRole(
-  user: Parameters<typeof subjectFromSession>[0],
-  db: NonNullable<Parameters<typeof can>[3]>['db'],
-  resource: { type: 'User'; id?: string; targetRole: string }
-) {
-  const allowed = await can(subjectFromSession(user), 'team:setRole', resource, {
-    source: 'TRPC',
-    db,
-  });
-  if (!allowed) {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'You do not have permission to change member roles.',
-    });
   }
 }
 
