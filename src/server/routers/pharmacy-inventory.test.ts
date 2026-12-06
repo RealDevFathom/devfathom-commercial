@@ -1708,6 +1708,11 @@ const ASSIGNMENT_GATED: ReadonlyArray<{
     invoke: () => caller().nearExpiryBoard({ branchId: 'branch_a' }),
   },
   {
+    name: 'stockValuation',
+    capability: 'pharmacy:inventory',
+    invoke: () => caller().stockValuation({ branchId: 'branch_a' }),
+  },
+  {
     name: 'onHand',
     capability: 'pharmacy:inventory',
     invoke: () => caller().onHand({ branchId: 'branch_a', medicineId: 'medicine_1' }),
@@ -2156,6 +2161,7 @@ const READ_REFUSAL = {
 
 const READS = new Set([
   'nearExpiryBoard',
+  'stockValuation',
   'onHand',
   'temperatureZoneStatuses',
   'expiryBoardLots',
@@ -2584,7 +2590,7 @@ describe('DEV-660 — every branch-scoped procedure is classified', () => {
 
     expect(new Set(classified).size).toBe(classified.length);
     expect(branchScoped).toEqual(classified);
-    expect(ASSIGNMENT_GATED).toHaveLength(44);
+    expect(ASSIGNMENT_GATED).toHaveLength(45);
   });
 });
 
@@ -3639,24 +3645,32 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
       sessionRole = 'EMPLOYEE';
       grant([allow('pharmacy:counter')]);
       db.$queryRaw.mockResolvedValue([BUCKET]);
-      await expect(caller().nearExpiryBoard({ branchId: 'branch_a' })).resolves.toEqual([
-        { ...BUCKET, valueAtRiskMinor: null },
-      ]);
+      await expect(
+        caller({ enabledModules: ['pharmacy-inventory', 'pharmacy-finance'] }).nearExpiryBoard({
+          branchId: 'branch_a',
+        })
+      ).resolves.toEqual([{ ...BUCKET, valueAtRiskMinor: null }]);
     });
 
     it('withholds it from an ADMIN whose financial reports are explicitly denied', async () => {
       grant([allow('pharmacy:inventory'), allow('reports:financial')], [deny('reports:financial')]);
       db.$queryRaw.mockResolvedValue([BUCKET]);
-      await expect(caller().nearExpiryBoard({ branchId: 'branch_a' })).resolves.toEqual([
-        { ...BUCKET, valueAtRiskMinor: null },
-      ]);
+      await expect(
+        caller({ enabledModules: ['pharmacy-inventory', 'pharmacy-finance'] }).nearExpiryBoard({
+          branchId: 'branch_a',
+        })
+      ).resolves.toEqual([{ ...BUCKET, valueAtRiskMinor: null }]);
     });
 
     it('still shows it to a member holding financial reports', async () => {
       sessionRole = 'EMPLOYEE';
       grant([allow('reports:financial')]);
       db.$queryRaw.mockResolvedValue([BUCKET]);
-      await expect(caller().nearExpiryBoard({ branchId: 'branch_a' })).resolves.toEqual([BUCKET]);
+      await expect(
+        caller({ enabledModules: ['pharmacy-inventory', 'pharmacy-finance'] }).nearExpiryBoard({
+          branchId: 'branch_a',
+        })
+      ).resolves.toEqual([BUCKET]);
     });
   });
 
@@ -3706,5 +3720,73 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
       await caller().stockSignalDigest({ branchId: 'branch_a', ownerUserId: 'user_b' });
       expect(db.pharmacyStockSignal.findMany).toHaveBeenCalledTimes(1);
     });
+  });
+});
+
+describe('DEV-1044 stock valuation', () => {
+  it('returns just product counts for a staff member without financial permissions', async () => {
+    sessionRole = 'EMPLOYEE';
+    grant([]);
+    const read = vi.fn().mockResolvedValue([{ productCount: BigInt(4) }]);
+    Object.assign(db, { $queryRaw: read });
+
+    const result = await caller().stockValuation({ branchId: 'branch_a', allBranches: true });
+    expect(result).toEqual({
+      productCount: 4,
+      businessTotal: false,
+      canSeeBusinessTotal: false,
+      money: null,
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    const query = read.mock.calls[0]![0] as Prisma.Sql;
+    expect(query.values).toContain('branch_a');
+    expect(query.sql).not.toMatch(/unitCostMinor|printedMrpMinor|finance_journal/);
+  });
+});
+
+describe('DEV-1044 November follow-up', () => {
+  it.each(['reports:financial', 'finance:read'])(
+    'requires a Finance licence in addition to %s',
+    async (permission) => {
+      sessionRole = 'EMPLOYEE';
+      grant([allow(permission)]);
+      db.$queryRaw.mockResolvedValue([{ productCount: BigInt(3) }]);
+      const result = await caller().stockValuation({ branchId: 'branch_a' });
+      expect(result).toMatchObject({ productCount: 3, money: null });
+      expect(db.$queryRaw).toHaveBeenCalledTimes(1);
+      expect((db.$queryRaw.mock.lastCall?.[0] as Prisma.Sql).text).not.toMatch(
+        /finance_journal|unitCostMinor|printedMrpMinor/
+      );
+    }
+  );
+
+  it('records one branch-exception audit for the whole admitted all-branches valuation', async () => {
+    grant([allow('pharmacy:inventory')]);
+    confirmAdmin();
+    db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+    db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+    db.pharmacyBranch.findMany.mockImplementation(async ({ where }) =>
+      (where.id?.in ?? ['branch_a', 'branch_b']).map((id) => ({ id }))
+    );
+    db.$queryRaw.mockResolvedValue([{ productCount: BigInt(4) }]);
+
+    const result = await caller().stockValuation({ branchId: 'branch_a', allBranches: true });
+    expect(result).toMatchObject({ businessTotal: true, productCount: 4 });
+    expect((db.$queryRaw.mock.lastCall?.[0] as Prisma.Sql).values).toEqual(
+      expect.arrayContaining(['branch_a', 'branch_b'])
+    );
+    expect(db.auditLog.create).toHaveBeenCalledExactlyOnceWith({
+      data: expect.objectContaining({
+        action: 'pharmacy.inventory.admin_branch_exception',
+        metadata: expect.objectContaining({
+          branchIds: ['branch_a', 'branch_b'],
+          unassignedBranchIds: ['branch_a', 'branch_b'],
+        }),
+      }),
+    });
+    expect(db.auditLog.create.mock.invocationCallOrder[0]).toBeLessThan(
+      db.$queryRaw.mock.invocationCallOrder[0]!
+    );
+    await expectIdempotentReinsert();
   });
 });

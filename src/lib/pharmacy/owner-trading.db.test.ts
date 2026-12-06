@@ -12,7 +12,12 @@ import { cutPharmacyDailyClose } from './settlement';
 import { aggregateTenderTotals } from './manual-payments';
 import { readKhataAgingMinor, readPharmacyOwnerCommandCentre } from './reports';
 import { allocateForSale, receiveLot } from './stock-ledger';
-import { grossMargin, perpetualValuation, unallocatedInventoryValue } from './finance-reports';
+import {
+  grossMargin,
+  perpetualValuation,
+  postedInventoryValue,
+  unallocatedInventoryValue,
+} from './finance-reports';
 
 const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
@@ -659,6 +664,10 @@ describe.skipIf(!url)('owner dashboard and reports on the same completed sale', 
         );
       expect(await financeTotal(at)).toBe(2545);
       expect(whole.at(-1)?.value).toBe(await financeTotal(at));
+      const wholeScope = { organizationId: org };
+      const inventoryRows = await perpetualValuation(db, wholeScope, at, { splitTransit: true });
+      const opening = await unallocatedInventoryValue(db, wholeScope, at);
+      expect(postedInventoryValue(inventoryRows, opening)).toBe(BigInt(2545));
       expect(whole.at(-2)?.value).toBe(480);
       expect((await readOwnerTrading(db, org, days, 'stock', true)).at(-1)?.value).toBe(510);
       expect(await readOwnerTrading(db, org, days, 'stock', false, unrestricted)).toEqual([]);

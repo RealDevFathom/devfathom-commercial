@@ -20,33 +20,69 @@ export function canAccessPharmacyFinance(
   });
 }
 
-type FinanceContext = Pick<TRPCContext, 'db' | 'requestMeta'> & {
-  session: NonNullable<TRPCContext['session']>;
-};
+type FinanceReadContext = Pick<TRPCContext, 'db' | 'requestMeta'> &
+  Partial<Pick<TRPCContext, 'audit'>> & {
+    session: NonNullable<TRPCContext['session']>;
+  };
 
-export function canManagePharmacyAccounts(ctx: FinanceContext) {
-  return canAccessPharmacyFinance(
-    ctx.session.user,
-    { db: ctx.db, source: 'TRPC', ip: ctx.requestMeta?.ip ?? null },
-    PHARMACY_FINANCE_MANAGE
+/** Only read-only Inventory renders opt in. API requests and writes still check live grants. */
+type ReadPermission = 'finance:read' | 'reports:financial' | 'reports:operational';
+const financePageReads = new WeakMap<TRPCContext['audit'], Map<ReadPermission, Promise<boolean>>>();
+
+export function sharePharmacyFinancePageReads(ctx: TRPCContext) {
+  financePageReads.set(ctx.audit, new Map());
+}
+
+function financePageRead(
+  ctx: FinanceReadContext,
+  permission: ReadPermission,
+  check: () => Promise<boolean>
+) {
+  // The per-request audit holder is stable across tRPC's context copies.
+  const reads = ctx.audit && financePageReads.get(ctx.audit);
+  if (!reads) return check();
+  const existing = reads.get(permission);
+  if (existing) return existing;
+  const pending = check();
+  reads.set(permission, pending);
+  return pending;
+}
+
+function accessOptions(ctx: FinanceReadContext) {
+  return { db: ctx.db, source: 'TRPC', ip: ctx.requestMeta?.ip ?? null } as const;
+}
+
+export function canReadPharmacyFinance(ctx: FinanceReadContext) {
+  return financePageRead(ctx, 'finance:read', () =>
+    canAccessPharmacyFinance(ctx.session.user, accessOptions(ctx))
   );
 }
 
+export function canReadPharmacyFinancialReports(ctx: FinanceReadContext) {
+  return financePageRead(ctx, 'reports:financial', () =>
+    can(subjectFromSession(ctx.session.user), 'reports:financial', undefined, accessOptions(ctx))
+  );
+}
+
+export function canReadPharmacyOperationalReports(ctx: FinanceReadContext) {
+  return financePageRead(ctx, 'reports:operational', () =>
+    can(subjectFromSession(ctx.session.user), 'reports:operational', undefined, accessOptions(ctx))
+  );
+}
+
+export function canManagePharmacyAccounts(ctx: FinanceReadContext) {
+  return canAccessPharmacyFinance(ctx.session.user, accessOptions(ctx), PHARMACY_FINANCE_MANAGE);
+}
+
 export async function requirePharmacyFinance(
-  ctx: FinanceContext,
+  ctx: FinanceReadContext,
   action: PharmacyFinanceAction = PHARMACY_FINANCE_READ
 ) {
-  if (
-    !(await canAccessPharmacyFinance(
-      ctx.session.user,
-      {
-        db: ctx.db,
-        source: 'TRPC',
-        ip: ctx.requestMeta?.ip ?? null,
-      },
-      action
-    ))
-  )
+  const allowed =
+    action === PHARMACY_FINANCE_READ
+      ? await canReadPharmacyFinance(ctx)
+      : await canAccessPharmacyFinance(ctx.session.user, accessOptions(ctx), action);
+  if (!allowed)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Finance permission is required.' });
 }
 

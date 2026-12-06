@@ -52,6 +52,9 @@ export type ValuationRow = {
   manufacturingBatchId: string | null;
   unitCostMinor: number | null;
   valueMinor: number;
+  inTransitValueMinor?: bigint;
+  unreceivedProductName?: string | null;
+  unreceivedBatchNumber?: string | null;
 };
 
 /**
@@ -67,7 +70,8 @@ export type ValuationRow = {
 export async function perpetualValuation(
   db: ScopedDb,
   scope: ReportScope,
-  at: Date
+  at: Date,
+  options: { splitTransit?: boolean } = {}
 ): Promise<ValuationRow[]> {
   return db.$queryRaw<ValuationRow[]>(Prisma.sql`
     SELECT line."branchId",
@@ -77,6 +81,15 @@ export async function perpetualValuation(
            lot."manufacturingBatchId",
            lot."unitCostMinor",
            SUM(${inventoryChange})::int AS "valueMinor"
+           ${
+             options.splitTransit
+               ? Prisma.sql`,
+             COALESCE(SUM(${inventoryChange})
+               FILTER (WHERE line."accountCode" = 'INVENTORY_IN_TRANSIT'), 0)::bigint AS "inTransitValueMinor",
+             unreceived_product."productName" AS "unreceivedProductName",
+             CASE WHEN unreceived_product.id IS NOT NULL THEN batch."batchNumber" END AS "unreceivedBatchNumber"`
+               : Prisma.empty
+           }
       FROM "finance_journal_lines" line
       JOIN "finance_journal_entries" entry
         ON entry."organizationId" = line."organizationId" AND entry."id" = line."entryId"
@@ -84,6 +97,14 @@ export async function perpetualValuation(
         ON lot."organizationId" = line."organizationId" AND lot."id" = line."lotId"
       LEFT JOIN "pharmacy_manufacturing_batches" batch
         ON batch."organizationId" = lot."organizationId" AND batch."id" = lot."manufacturingBatchId"
+      ${
+        options.splitTransit
+          ? Prisma.sql`
+      LEFT JOIN "pharmacy_medicines" unreceived_product
+        ON unreceived_product."organizationId" = lot."organizationId"
+       AND unreceived_product.id = batch."medicineId" AND lot."receivedAt" IS NULL`
+          : Prisma.empty
+      }
      WHERE line."organizationId" = ${scope.organizationId}
        AND ${inventoryAccounts}
        AND line."lotId" IS NOT NULL
@@ -91,6 +112,7 @@ export async function perpetualValuation(
        ${branchFilter(scope)}
      GROUP BY line."branchId", line."lotId", line."locationId",
               batch."medicineId", lot."manufacturingBatchId", lot."unitCostMinor"
+              ${options.splitTransit ? Prisma.sql`, unreceived_product.id, unreceived_product."productName", batch."batchNumber"` : Prisma.empty}
     HAVING SUM(${inventoryChange}) <> 0
      ORDER BY line."branchId", line."lotId", line."locationId"`);
 }
