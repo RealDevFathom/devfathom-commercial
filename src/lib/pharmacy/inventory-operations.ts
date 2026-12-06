@@ -108,6 +108,32 @@ export async function setManufacturingBatchState(
       ...release,
     },
   });
+  // The release reason, releaser and time are stored in this same transaction, so a release can
+  // never commit without them (the request audit entry is written after commit, outside it).
+  if (release)
+    await db.auditLog.create({
+      data: {
+        organizationId,
+        actorId: release.releasedById,
+        actorType: 'USER',
+        source: 'TRPC',
+        category: 'PHARMACY',
+        operation: 'UPDATE',
+        action: 'pharmacy.batch.release',
+        targetType: 'PharmacyManufacturingBatch',
+        targetId: batch.id,
+        outcome: 'SUCCESS',
+        description: `Released recalled batch. Reason: ${input.reason ?? ''}`,
+        metadata: {
+          manufacturingBatchId: batch.id,
+          previousState: batch.state,
+          reason: input.reason ?? null,
+          releasedById: release.releasedById,
+          releasedByName: release.releasedByName,
+          releasedAt: release.releasedAt.toISOString(),
+        },
+      },
+    });
   // DEV-957: a recalled or quarantined batch is off sale everywhere, so no counter may
   // keep selling it offline. Safety wins: its open quotas go, never the other way round.
   if (input.state !== 'ACTIVE')

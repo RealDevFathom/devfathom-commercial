@@ -16,6 +16,13 @@ import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
 import { pharmacyBranchAdminKind } from '@/lib/pharmacy/branch-admission';
 import { arrangementFor, PharmacyInventoryError } from '@/lib/pharmacy/inventory';
+import {
+  INVENTORY_LOT_MAX_PAGE,
+  INVENTORY_LOT_PAGE_MAX,
+  INVENTORY_LOT_SORTS,
+  INVENTORY_LOT_STATUSES,
+  readInventoryLotPage,
+} from '@/lib/pharmacy/inventory-lot-page';
 import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import {
   assertBranchTransferAllowed,
@@ -140,6 +147,7 @@ import { maskPhone } from '@/lib/pharmacy/patient-prescriptions';
 import { afterTenantTransaction } from '@/lib/side-effects/scope';
 
 import { annotateAudit } from '../audit';
+import { RELEASE_REASON_MAX, RELEASE_REASON_MIN } from '@/lib/pharmacy/batch-release';
 import {
   anyCapabilityProcedure,
   auditedProtectedProcedure,
@@ -150,7 +158,6 @@ import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { assertInOrganization } from '../org-refs';
 import type { TRPCContext } from '../trpc';
 
-const RELEASE_REASON_MIN = 5;
 const branchId = z.string().trim().min(1).max(128);
 const expiryPrecision = z.enum(['DAY', 'MONTH']);
 const regulatory = capabilityProcedure('pharmacy:safety');
@@ -1375,7 +1382,7 @@ export const pharmacyInventoryRouter = router({
         .object({
           manufacturingBatchId: z.string().min(1),
           state: z.enum(['ACTIVE', 'RECALLED', 'QUARANTINED']),
-          reason: z.string().trim().max(500).optional(),
+          reason: z.string().trim().max(RELEASE_REASON_MAX).optional(),
         })
         .strict()
     )
@@ -1386,7 +1393,7 @@ export const pharmacyInventoryRouter = router({
           message: 'Blocking a batch requires a reason.',
         });
       }
-      // A release is the one way out of RECALLED, so it carries a written reason (5-500 characters).
+      // A release is the one way out of RECALLED, so it carries a written reason (see RELEASE_REASON_MIN / MAX).
       if (input.state === 'ACTIVE' && (input.reason?.length ?? 0) < RELEASE_REASON_MIN) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
@@ -1402,16 +1409,6 @@ export const pharmacyInventoryRouter = router({
             input,
             actor.actorId
           );
-          if (input.state === 'ACTIVE') {
-            // The request input stores free text as length and hash only, so the reason a
-            // pharmacist gave is written here, in the entry's own description.
-            annotateAudit(ctx, {
-              operation: 'UPDATE',
-              targetType: 'PharmacyManufacturingBatch',
-              targetId: input.manufacturingBatchId,
-              description: `Released recalled batch. Reason: ${input.reason}`,
-            });
-          }
           return updated;
         } catch (error) {
           if (
@@ -2228,6 +2225,38 @@ export const pharmacyInventoryRouter = router({
         ...bucket,
         valueAtRiskMinor: costVisible ? bucket.valueAtRiskMinor : null,
       }));
+    }),
+
+  /**
+   * One page of the branch's lots, filtered and ordered in the database. The branch rule is the
+   * one `onHand` and `nearExpiryBoard` apply; organisation and branch come from the session scope,
+   * never the payload, and a branch the caller cannot work in is refused as not found.
+   */
+  inventoryLotPage: auditedProtectedProcedure
+    .input(
+      z
+        .object({
+          branchId,
+          page: z.number().int().min(1).max(INVENTORY_LOT_MAX_PAGE).default(1),
+          pageSize: z.number().int().min(1).max(INVENTORY_LOT_PAGE_MAX).optional(),
+          search: z.string().trim().max(100).optional(),
+          status: z.enum(INVENTORY_LOT_STATUSES).default('all'),
+          sort: z.enum(INVENTORY_LOT_SORTS).default('expiry'),
+          locationId: z.string().trim().min(1).max(128).optional(),
+          medicineId: z.string().trim().min(1).max(128).optional(),
+        })
+        .strict()
+    )
+    .query(async ({ ctx, input }) => {
+      const scope = await admittedScopeFor(ctx, input.branchId);
+      const { branchId: _branch, ...rest } = input;
+      void _branch;
+      return readInventoryLotPage(
+        ctx.db,
+        { organizationId: scope.organizationId, branchId: scope.branchId },
+        rest,
+        new Date()
+      );
     }),
 
   onHand: auditedProtectedProcedure

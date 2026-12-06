@@ -1670,20 +1670,33 @@ describeIfDatabase('RC1 a pharmacist releases a recalled batch with a reason', (
   it('writes the trimmed reason and the releaser into the audit entry and the batch', async () => {
     const { batchId, open, close, read } = await recalledBatch('rc1-audit');
     await close((await open({ batchId })).id);
-    const detail = await withTenantDb(ids.orgA, async (db) => {
-      const ctx = context(db, officer) as unknown as { audit: { detail: Record<string, unknown> } };
-      await inventory.pharmacyInventoryRouter.createCaller(ctx as never).setBatchState({
+    await act(officer, (api) =>
+      api.setBatchState({
         manufacturingBatchId: batchId,
         state: 'ACTIVE',
         reason: '   Supplier cleared the batch in writing   ',
-      });
-      return ctx.audit.detail;
-    });
-    expect(detail).toMatchObject({
+      })
+    );
+    // Read the STORED audit row: it is written in the release's own transaction.
+    const rows = await withTenantDb(ids.orgA, (db) =>
+      db.auditLog.findMany({
+        where: { action: 'pharmacy.batch.release', targetId: batchId },
+      })
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      actorId: ids.officer,
       operation: 'UPDATE',
       targetType: 'PharmacyManufacturingBatch',
       targetId: batchId,
+      outcome: 'SUCCESS',
       description: 'Released recalled batch. Reason: Supplier cleared the batch in writing',
+      metadata: expect.objectContaining({
+        manufacturingBatchId: batchId,
+        reason: 'Supplier cleared the batch in writing',
+        releasedById: ids.officer,
+        releasedByName: `Person ${ids.officer}`,
+      }),
     });
     expect(await read()).toMatchObject({
       state: 'ACTIVE',
@@ -1767,5 +1780,108 @@ describeIfDatabase('RC1 a pharmacist releases a recalled batch with a reason', (
       batchId,
       releasedByName: `Person ${ids.officer}`,
     });
+  });
+
+  it('lists a batch covered only by an all-batches DRAP root recall, naming that recall', async () => {
+    const { batchId, medicineId, at, close } = await recalledBatch('rc1-list-drap');
+    const reference = tag('rc1-drap-root');
+    const lotA = await withTenantDb(ids.orgA, (db) =>
+      db.pharmacyInventoryLot.findUniqueOrThrow({
+        where: { id: at.lotId },
+        include: { batch: true },
+      })
+    );
+    // The legacy all-batches root: a one-batch notice (for batch A) made from a DRAP recall that
+    // named no batch. It covers every batch of the medicine, including one that arrives later.
+    const root = await withTenantDb(ids.orgA, async (db) => {
+      const notice = await operations.createRecall(
+        db,
+        { organizationId: ids.orgA, actorId: ids.officer },
+        { batchId, reference, reason: 'Synthetic quality investigation' }
+      );
+      await db.pharmacyDrapIngest.create({
+        data: {
+          organizationId: ids.orgA,
+          sourceReference: reference,
+          adapter: 'MANUAL',
+          kind: 'RECALL',
+          payloadHash: tag('rc1-drap-payload'),
+          matchStatus: 'MATCHED',
+          matchDetails: { medicineId, batchesNamed: false },
+          recallNoticeId: notice.id,
+          reviewStatus: 'CONFIRMED',
+          reviewedById: ids.officer,
+          reviewedAt: new Date(),
+          ingestedById: ids.officer,
+        },
+      });
+      return notice;
+    });
+    // Batch C is received under the open root and is recalled with no notice of its own.
+    const batchC = await withTenantDb(ids.orgA, async (db) => {
+      const created = await db.pharmacyManufacturingBatch.create({
+        data: {
+          organizationId: ids.orgA,
+          medicineId,
+          batchNumber: `C-${tag('rc1-list-drap')}`,
+          expiresAt: lotA.batch.expiresAt!,
+          expiryPrecision: 'DAY',
+        },
+      });
+      await ledger.receiveLot(
+        db,
+        { organizationId: ids.orgA, branchId: ids.branchA, actorId: ids.clerk },
+        {
+          manufacturingBatchId: created.id,
+          packLevelId: lotA.packLevelId,
+          stockLocationId: at.locationId,
+          unitsPerPack: 1,
+          supplierName: 'Distributor Ltd',
+          supplierInvoiceRef: `INV-${tag('rc1-list-drap')}`,
+          unitCostMinor: 1200,
+          printedMrpMinor: 2000,
+          receivedExpiresAt: lotA.batch.expiresAt!,
+          receivedExpiryPrecision: 'DAY',
+          quantityUnits: 7,
+          idempotencyKey: `receipt-${tag('rc1-list-drap')}`,
+          receivedAt: new Date('2026-02-01T00:00:00.000Z'),
+        }
+      );
+      await db.pharmacyManufacturingBatch.update({
+        where: { id: created.id },
+        data: {
+          state: 'RECALLED',
+          stateReason: 'Covered by the DRAP recall',
+          stateChangedAt: new Date(),
+        },
+      });
+      return created;
+    });
+
+    const { readBlockedBatches } = await import('@/lib/pharmacy/blocked-batches');
+    const find = async () =>
+      (
+        await withTenantDb(ids.orgA, (db) =>
+          readBlockedBatches(db, { organizationId: ids.orgA, branchId: ids.branchA })
+        )
+      ).blocked.find((row) => row.batchId === batchC.id);
+
+    const covered = await find();
+    expect(covered).toMatchObject({ onHandUnits: 7 });
+    expect(covered!.openRecalls).toEqual([{ reference, open: true }]);
+    // The server refuses the release too, so the list and the write agree.
+    await expect(
+      act(officer, (api) =>
+        api.setBatchState({
+          manufacturingBatchId: batchC.id,
+          state: 'ACTIVE',
+          reason: 'Trying to release early',
+        })
+      )
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    await close(root.id);
+    expect((await find())!.openRecalls).toEqual([]);
+    expect((await find())!.recalls).toEqual([{ reference, open: false }]);
   });
 });

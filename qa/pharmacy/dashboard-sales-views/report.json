@@ -1,0 +1,209 @@
+[
+  {
+    "file": "live-today-375-light",
+    "width": 375,
+    "pageOverflowX": false,
+    "view": "Live",
+    "period": "5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=today&theme=light&from=2026-12-05&to=2026-12-05",
+    "errors": []
+  },
+  {
+    "file": "all-time-375-light",
+    "width": 375,
+    "pageOverflowX": false,
+    "view": "All-time sales",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=light&from=2024-03-01&to=2026-12-05",
+    "errors": []
+  },
+  {
+    "file": "live-today-375-dark",
+    "width": 375,
+    "pageOverflowX": false,
+    "view": "Live",
+    "period": "5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=today&theme=dark&from=2026-12-05&to=2026-12-05",
+    "errors": []
+  },
+  {
+    "file": "all-time-375-dark",
+    "width": 375,
+    "pageOverflowX": false,
+    "view": "All-time sales",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=dark&from=2024-03-01&to=2026-12-05",
+    "errors": []
+  },
+  {
+    "file": "live-today-768-light",
+    "width": 768,
+    "pageOverflowX": false,
+    "view": "Live",
+    "period": "5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=today&theme=light&from=2026-12-05&to=2026-12-05",
+    "errors": []
+  },
+  {
+    "file": "all-time-768-light",
+    "width": 768,
+    "pageOverflowX": false,
+    "view": "All-time sales",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=light&from=2024-03-01&to=2026-12-05",
+    "errors": []
+  },
+  {
+    "file": "live-today-768-dark",
+    "width": 768,
+    "pageOverflowX": false,
+    "view": "Live",
+    "period": "5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=today&theme=dark&from=2026-12-05&to=2026-12-05",
+    "errors": []
+  },
+  {
+    "file": "all-time-768-dark",
+    "width": 768,
+    "pageOverflowX": false,
+    "view": "All-time sales",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=dark&from=2024-03-01&to=2026-12-05",
+    "errors": []
+  },
+  {
+    "file": "live-today-1024-light",
+    "width": 1024,
+    "pageOverflowX": false,
+    "view": "Live",
+    "period": "5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=today&theme=light&from=2026-12-05&to=2026-12-05",
+    "errors": []
+  },
+  {
+    "file": "all-time-1024-light",
+    "width": 1024,
+    "pageOverflowX": false,
+    "view": "All-time sales",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=light&from=2024-03-01&to=2026-12-05",
+    "errors": []
+  },
+  {
+    "file": "live-today-1024-dark",
+    "width": 1024,
+    "pageOverflowX": false,
+    "view": "Live",
+    "period": "5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=today&theme=dark&from=2026-12-05&to=2026-12-05",
+    "errors": []
+  },
+  {
+    "file": "all-time-1024-dark",
+    "width": 1024,
+    "pageOverflowX": false,
+    "view": "All-time sales",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=dark&from=2024-03-01&to=2026-12-05",
+    "errors": []
+  },
+  {
+    "file": "live-today-1440-light",
+    "width": 1440,
+    "pageOverflowX": false,
+    "view": "Live",
+    "period": "5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=today&theme=light&from=2026-12-05&to=2026-12-05",
+    "errors": []
+  },
+  {
+    "file": "all-time-1440-light",
+    "width": 1440,
+    "pageOverflowX": false,
+    "view": "All-time sales",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=light&from=2024-03-01&to=2026-12-05",
+    "errors": []
+  },
+  {
+    "file": "live-today-1440-dark",
+    "width": 1440,
+    "pageOverflowX": false,
+    "view": "Live",
+    "period": "5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=today&theme=dark&from=2026-12-05&to=2026-12-05",
+    "errors": []
+  },
+  {
+    "file": "all-time-1440-dark",
+    "width": 1440,
+    "pageOverflowX": false,
+    "view": "All-time sales",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=dark&from=2024-03-01&to=2026-12-05",
+    "errors": []
+  },
+  {
+    "file": "live-last-month-1440-light",
+    "width": 1440,
+    "pageOverflowX": false,
+    "view": "Live",
+    "period": "1 Nov – 30 Nov 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=last-month&theme=light&from=2026-11-01&to=2026-11-30",
+    "errors": []
+  },
+  {
+    "file": "all-time-custom-range-1024-light",
+    "width": 1024,
+    "pageOverflowX": false,
+    "view": "All-time sales",
+    "period": "1 Jun – 31 Jul 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=custom&from=2026-06-01&to=2026-07-31&theme=light",
+    "errors": []
+  },
+  {
+    "file": "all-time-custom-range-375-dark",
+    "width": 375,
+    "pageOverflowX": false,
+    "view": "All-time sales",
+    "period": "1 Jun – 31 Jul 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=custom&from=2026-06-01&to=2026-07-31&theme=dark",
+    "errors": []
+  },
+  {
+    "file": "all-time-branch-canal-768-light",
+    "width": 768,
+    "pageOverflowX": false,
+    "view": "All-time sales",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=light&from=2024-03-01&to=2026-12-05",
+    "errors": []
+  },
+  {
+    "file": "no-money-access-1024-light",
+    "width": 1024,
+    "pageOverflowX": false,
+    "view": null,
+    "period": null,
+    "search": "?view=live&preset=today&theme=light&financial=false",
+    "errors": []
+  },
+  {
+    "file": "keyboard-focus-1440-light",
+    "width": 1440,
+    "pageOverflowX": false,
+    "view": "Live",
+    "period": "5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=live&preset=today&theme=light&from=2026-12-05&to=2026-12-05",
+    "errors": []
+  },
+  {
+    "file": "reduced-motion-1440-dark",
+    "width": 1440,
+    "pageOverflowX": false,
+    "view": "All-time sales",
+    "period": "1 Mar 2024 – 5 Dec 2026 · each day ends at the branch's day-end time",
+    "search": "?view=all-time&preset=all&theme=dark&from=2024-03-01&to=2026-12-05",
+    "errors": []
+  }
+]

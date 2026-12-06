@@ -585,6 +585,10 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
       'controlled-medicines/manage-recalls-whole-pharmacy',
     ],
   },
+  'pharmacyInventory.inventoryLotPage': {
+    gate: 'auditedProtectedProcedure + admittedScopeFor: any signed-in member assigned to the branch; workspace admin with pharmacy:inventory at any branch',
+    lines: ['manage-stock/workspace-administrator-reach-stock'],
+  },
   'pharmacyInventory.markStaleSignals': {
     gate: 'inventoryControl -> pharmacy:inventory (assigned branch / admin exception)',
     lines: ['manage-stock/work-stock-alerts', 'manage-stock/workspace-administrator-reach-stock'],
@@ -1899,6 +1903,14 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyReports.dailyTrade': {
+    gate: 'branchReports + reports:financial + dashboard branch scope',
+    lines: [
+      'financial-reports/see-sales-margin-cash',
+      'operational-reports/open-reports-centre-replenishment',
+      'run-branches/read-reports-centre-replenishment',
+    ],
+  },
+  'pharmacyReports.dashboardTrade': {
     gate: 'branchReports + reports:financial + dashboard branch scope',
     lines: [
       'financial-reports/see-sales-margin-cash',

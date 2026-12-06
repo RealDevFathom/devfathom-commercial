@@ -1592,13 +1592,19 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
       reason: 'Recall closed and checked',
     });
 
-    expect(mocks.annotateAudit).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
+    // The release audit row is written inside the release's own transaction.
+    expect(db.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        action: 'pharmacy.batch.release',
         targetId: 'batch_1',
         description: 'Released recalled batch. Reason: Recall closed and checked',
-      })
-    );
+        metadata: expect.objectContaining({
+          reason: 'Recall closed and checked',
+          releasedById: 'user_a',
+          releasedByName: 'Synthetic Pharmacist',
+        }),
+      }),
+    });
     expect(db.pharmacyManufacturingBatch.update).toHaveBeenCalledWith({
       where: { id: 'batch_1' },
       data: {
@@ -1800,6 +1806,11 @@ const ASSIGNMENT_GATED: ReadonlyArray<{
     name: 'nearExpiryBoard',
     capability: 'pharmacy:inventory',
     invoke: () => caller().nearExpiryBoard({ branchId: 'branch_a' }),
+  },
+  {
+    name: 'inventoryLotPage',
+    capability: 'pharmacy:inventory',
+    invoke: () => caller().inventoryLotPage({ branchId: 'branch_a' }),
   },
   {
     name: 'onHand',
@@ -2238,6 +2249,7 @@ async function expectIdempotentReinsert() {
 
 const READS = new Set([
   'nearExpiryBoard',
+  'inventoryLotPage',
   'onHand',
   'temperatureZoneStatuses',
   'expiryBoardLots',
@@ -2711,7 +2723,7 @@ describe('DEV-660 — every branch-scoped procedure is classified', () => {
 
     expect(new Set(classified).size).toBe(classified.length);
     expect(branchScoped).toEqual(classified);
-    expect(ASSIGNMENT_GATED).toHaveLength(44);
+    expect(ASSIGNMENT_GATED).toHaveLength(45);
   });
 });
 
@@ -3792,6 +3804,67 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
       expect(text).toContain('l."branchId" IN (');
       expect(values).toContain('branch_b');
       expect(values).not.toContain('branch_a');
+    });
+  });
+
+  describe('inventoryLotPage', () => {
+    const rawCalls = () => db.$queryRaw.mock.calls.map(([sql]) => sql as Prisma.Sql);
+
+    it('pages the session organisation and the requested branch, never the payload', async () => {
+      sessionRole = 'EMPLOYEE';
+      grant([allow('pharmacy:counter')]);
+      db.$queryRaw.mockResolvedValue([]);
+      await expect(
+        caller().inventoryLotPage({ branchId: 'branch_a', status: 'held', sort: 'medicine' })
+      ).resolves.toMatchObject({ rows: [], total: 0, hasMore: false, page: 1, pageSize: 50 });
+      const queries = rawCalls();
+      expect(queries.length).toBeGreaterThan(0);
+      for (const query of queries) expect(query.values.slice(0, 2)).toEqual(['org_a', 'branch_a']);
+      expect(db.pharmacyInventoryLot.findMany).not.toHaveBeenCalled();
+    });
+
+    it('hydrates only the page of lots the database selected, in its order', async () => {
+      grant([allow('pharmacy:inventory')]);
+      db.$queryRaw.mockResolvedValue([
+        { id: 'lot_2', total: 120 },
+        { id: 'lot_1', total: 120 },
+      ]);
+      db.pharmacyInventoryLot.findMany.mockResolvedValue([
+        { id: 'lot_1', organizationId: 'org_a', branchId: 'branch_a' },
+        { id: 'lot_2', organizationId: 'org_a', branchId: 'branch_a' },
+      ]);
+      const page = await caller().inventoryLotPage({
+        branchId: 'branch_a',
+        status: 'sellable',
+        page: 2,
+        pageSize: 2,
+      });
+      expect(page.rows.map((row) => row.id)).toEqual(['lot_2', 'lot_1']);
+      expect(page).toMatchObject({ total: 120, hasMore: true, page: 2, pageCount: 60 });
+      expect(db.pharmacyInventoryLot.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { organizationId: 'org_a', branchId: 'branch_a', id: { in: ['lot_2', 'lot_1'] } },
+        })
+      );
+    });
+
+    it('asks for no other organisation or branch and no oversized page', async () => {
+      grant([allow('pharmacy:inventory')]);
+      const bad = [
+        { branchId: 'branch_a', organizationId: 'org_b' },
+        { branchId: 'branch_a', pageSize: 101 },
+        { branchId: 'branch_a', page: 0 },
+        { branchId: 'branch_a', status: 'recalled' },
+        { branchId: 'branch_a', sort: 'price' },
+      ];
+      for (const input of bad) {
+        await expect(
+          caller().inventoryLotPage(
+            input as Parameters<ReturnType<typeof caller>['inventoryLotPage']>[0]
+          )
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+      expect(db.$queryRaw).not.toHaveBeenCalled();
     });
   });
 

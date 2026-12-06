@@ -123,6 +123,7 @@ export const PHARMACY_PROCEDURE_ENFORCED_GATES: Readonly<Record<string, readonly
   'pharmacyInventory.importTemperatureCsv': ['pharmacy:inventory'],
   'pharmacyInventory.ingestDrapFile': ['pharmacy:safety'],
   'pharmacyInventory.ingestDrapManual': ['pharmacy:safety'],
+  'pharmacyInventory.inventoryLotPage': ['signed-in'],
   'pharmacyInventory.markStaleSignals': ['pharmacy:inventory'],
   'pharmacyInventory.nearExpiryBoard': ['signed-in'],
   'pharmacyInventory.onHand': ['signed-in'],
@@ -392,6 +393,8 @@ export const PHARMACY_PROCEDURE_ENFORCED_GATES: Readonly<Record<string, readonly
   'pharmacyReports.categoryGrowth': ['reports:operational'],
   'pharmacyReports.ownerWatch': ['signed-in'],
   'pharmacyReports.dailyTrade': ['signed-in'],
+  // Builder gate only. branchReports and requireFinancialReports enforce the rest at runtime.
+  'pharmacyReports.dashboardTrade': ['signed-in'],
   'pharmacyReports.ownerTrading': ['signed-in'],
   'pharmacyReports.commandCentre': ['signed-in'],
   'pharmacyReports.createPharmacovigilanceReport': ['signed-in'],
