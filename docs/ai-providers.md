@@ -179,9 +179,15 @@ default to **190, 190 and 300 USD**. A SuperAdmin cap wins over the environment.
 1. `AI_PROVIDER=disabled` turns AI off. A legacy selector (`groq`, `google`, `vertex`) uses
    the legacy path, and nothing below applies to it.
 2. SuperAdmin mode `Disabled` turns routed AI off.
-3. **First provider:** a SuperAdmin force mode (`ForceAnthropic`, `ForceOpenAI`,
-   `ForceBedrock`). Otherwise `AI_PROVIDER=anthropic|openai|bedrock`. Otherwise the first in
-   the order.
+3. **Forced provider:** a SuperAdmin force mode (`ForceAnthropic`, `ForceOpenAI`,
+   `ForceBedrock`) is an exclusive lock. The candidate list is exactly that provider for every
+   call path, whatever the order and fallback settings say. If it is down, unconfigured, capped
+   or its circuit is open, the request fails with a typed `AIUnavailableError`; no other
+   provider is called. Only platform SuperAdmin can set it; no tenant setting or environment
+   variable can force or reorder providers.
+   **First provider (Auto only):** `AI_PROVIDER=anthropic|openai|bedrock` is a preference, not a
+   lock: that provider goes first and the rest of the order still backs it up. Otherwise the
+   first in the order.
 4. **Order:** a saved, non-empty SuperAdmin order. Otherwise `AI_PROVIDER_ORDER`. Otherwise
    the default.
 5. **Fallback:** the SuperAdmin `fallbackEnabled` setting (on by default). When it is off,
@@ -192,7 +198,9 @@ default to **190, 190 and 300 USD**. A SuperAdmin cap wins over the environment.
 In short: SuperAdmin settings beat the environment, and the environment beats the code
 defaults. `AI_PROVIDER=disabled` is the one switch that SuperAdmin settings cannot override.
 
-- **Settings cache.** Each server process caches the SuperAdmin settings for 30 seconds.
+- **Settings cache.** Each server process caches the SuperAdmin settings for 30 seconds. If a
+  refresh fails, the last settings read are kept, so a settings outage never turns a forced
+  provider back into Auto. (A process that has never read them uses the environment.)
 - **Settings read failures.** If the settings cannot be read, the environment policy applies,
   and the failure is logged.
 

@@ -95,12 +95,16 @@ const FORCED_PROVIDER: Record<AIRoutingMode, Provider | null> = {
 };
 
 /**
- * The providers to try, in order. A SuperAdmin-forced provider goes first, else an
- * explicit AI_PROVIDER=<routed provider>, then the configured order. With fallback
- * off only the first is tried. Only routed providers can appear.
+ * The providers to try, in order. A SuperAdmin-forced provider is an exclusive lock:
+ * the list is exactly that provider, whatever the order or the fallback switch say,
+ * and no other provider is ever called. Otherwise an explicit AI_PROVIDER=<routed
+ * provider> (a preference, not a lock) goes first, then the configured order. With
+ * fallback off only the first is tried. Only routed providers can appear.
  */
 export function candidateChain(settings: RoutingSettings, env: Env = process.env): Provider[] {
   if (settings.mode === 'Disabled') return [];
+  const forced = FORCED_PROVIDER[settings.mode];
+  if (forced) return [forced];
   const selector = readAISelector(env);
   const first =
     FORCED_PROVIDER[settings.mode] ?? (selector.kind === 'routed' ? selector.preferred : null);
@@ -113,7 +117,8 @@ export function candidateChain(settings: RoutingSettings, env: Env = process.env
 /**
  * The chain for one call's workload: a workload pinned to providers (the weekly owner
  * summary: Anthropic only) ignores the order and fallback settings, and a workload
- * without failover tries only its first provider. Disabled is always empty.
+ * without failover tries only its first provider. A forced provider overrides both:
+ * it is the only candidate for every workload. Disabled is always empty.
  */
 export function workloadChain(
   settings: RoutingSettings,
@@ -121,6 +126,8 @@ export function workloadChain(
   env: Env = process.env
 ): Provider[] {
   if (settings.mode === 'Disabled') return [];
+  const forced = FORCED_PROVIDER[settings.mode];
+  if (forced) return [forced];
   const chain = workload.providers ? [...workload.providers] : candidateChain(settings, env);
   return workload.failover ? chain : chain.slice(0, 1);
 }
@@ -219,10 +226,16 @@ async function storedSettingsCached(now: Date): Promise<StoredAISettings | null>
     value = await dependencies.storedSettings();
   } catch (error) {
     // Settings are optional overrides: without them the environment policy applies.
-    console.error('[ai-router] could not read SuperAdmin AI settings; using environment defaults', {
-      error: errorName(error),
-    });
-    value = null;
+    // A read that fails after one succeeded keeps the last known policy, so an outage
+    // never turns a forced provider back into Auto.
+    console.error(
+      '[ai-router] could not read SuperAdmin AI settings; using the last known policy',
+      {
+        error: errorName(error),
+        hadPrevious: settingsCache !== undefined,
+      }
+    );
+    value = settingsCache ? settingsCache.value : null;
   }
   settingsCache = { value, expiresAt: now.getTime() + SETTINGS_CACHE_MS };
   return value;
@@ -466,15 +479,20 @@ async function recordAttempt(
 
 type Failure = { provider: Provider; error: unknown };
 
-function exhausted(skipped: SkipReason[], failures: Failure[]): AIUnavailableError {
+const FORCED_UNAVAILABLE_MESSAGE =
+  'The AI provider required by the platform policy is unavailable. No other provider was used.';
+
+function exhausted(skipped: SkipReason[], failures: Failure[], forced = false): AIUnavailableError {
   let reason: AIUnavailableReason;
   if (failures.length) reason = 'PROVIDERS_FAILED';
   else if (skipped.includes('CIRCUIT_OPEN')) reason = 'CIRCUIT_OPEN';
   else if (skipped.includes('CAPPED') || skipped.includes('SPEND_UNKNOWN')) reason = 'CAPPED';
   else reason = 'NOT_CONFIGURED';
-  return new AIUnavailableError(reason, 'AI is currently unavailable.', {
-    cause: failures.at(-1)?.error,
-  });
+  return new AIUnavailableError(
+    reason,
+    forced ? FORCED_UNAVAILABLE_MESSAGE : 'AI is currently unavailable.',
+    { cause: failures.at(-1)?.error }
+  );
 }
 
 function logFailure(provider: Provider, failure: ProviderFailure, next: 'retry' | 'next' | 'stop') {
@@ -673,7 +691,7 @@ async function runChain<T>(
       }
     }
   }
-  throw exhausted(skipped, failures);
+  throw exhausted(skipped, failures, FORCED_PROVIDER[planned.settings.mode] !== null);
 }
 
 const routingMetadata = (attempt: Attempt) => ({
