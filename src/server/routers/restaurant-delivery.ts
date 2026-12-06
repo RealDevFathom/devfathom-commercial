@@ -16,6 +16,7 @@ import {
 } from '@/lib/restaurant/delivery';
 import { listCustomers } from '@/lib/restaurant/customers';
 import { requireRestaurantBranchScope } from '@/server/restaurant-branch-scope';
+import { resolveRestaurantReadBranchIds } from '@/server/restaurant-actor';
 import { annotateAudit } from '../audit';
 import { capabilityProcedure, publicProcedure, router } from '../trpc';
 
@@ -111,7 +112,10 @@ export const restaurantDeliveryRouter = router({
         .strict()
     )
     .query(async ({ ctx, input }) => {
-      const page = await listCustomers(ctx.db, input);
+      const page = await listCustomers(ctx.db, {
+        ...input,
+        branchIds: await resolveRestaurantReadBranchIds(ctx),
+      });
       return {
         customers: page.customers.map(({ id, displayName, givenName, familyName }) => ({
           id,
@@ -209,7 +213,8 @@ export const restaurantDeliveryRouter = router({
         const addresses = await listDeliveryAddresses(
           ctx.db,
           ctx.entitlements.organizationId,
-          input.customerId
+          input.customerId,
+          await resolveRestaurantReadBranchIds(ctx)
         );
         return addresses.map(serializeAddress);
       } catch (error) {
@@ -224,6 +229,7 @@ export const restaurantDeliveryRouter = router({
         const address = await createDeliveryAddress(ctx.db, {
           ...input,
           organizationId: ctx.entitlements.organizationId,
+          branchIds: await resolveRestaurantReadBranchIds(ctx),
         });
         annotateAudit(ctx, {
           targetType: 'RestaurantCustomerAddress',
@@ -249,6 +255,7 @@ export const restaurantDeliveryRouter = router({
           await updateDeliveryAddress(ctx.db, {
             ...input,
             organizationId: ctx.entitlements.organizationId,
+            branchIds: await resolveRestaurantReadBranchIds(ctx),
           })
         );
       } catch (error) {
@@ -269,6 +276,7 @@ export const restaurantDeliveryRouter = router({
           await setDefaultDeliveryAddress(ctx.db, {
             ...input,
             organizationId: ctx.entitlements.organizationId,
+            branchIds: await resolveRestaurantReadBranchIds(ctx),
           })
         );
       } catch (error) {
@@ -288,6 +296,7 @@ export const restaurantDeliveryRouter = router({
         await deleteDeliveryAddress(ctx.db, {
           ...input,
           organizationId: ctx.entitlements.organizationId,
+          branchIds: await resolveRestaurantReadBranchIds(ctx),
         });
       } catch (error) {
         mapDeliveryError(error);

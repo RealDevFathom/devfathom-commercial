@@ -23,6 +23,9 @@ const mocks = vi.hoisted(() => ({
   listCustomers: vi.fn(),
 }));
 
+vi.mock('@/server/restaurant-actor', () => ({
+  resolveRestaurantReadBranchIds: vi.fn(async () => ['branch_1']),
+}));
 vi.mock('server-only', () => ({}));
 vi.mock('@/lib/tenancy/scoped-db', () => ({ createTenantDb: vi.fn(() => ({})) }));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: vi.fn() }));
@@ -248,11 +251,13 @@ describe('authorization and server-owned scope', () => {
     expect(mocks.createDeliveryAddress).toHaveBeenCalledWith(db, {
       ...addressInput,
       organizationId: 'organization_server',
+      branchIds: ['branch_1'],
     });
     expect(mocks.listDeliveryAddresses).toHaveBeenCalledWith(
       db,
       'organization_server',
-      'customer_1'
+      'customer_1',
+      ['branch_1']
     );
   });
 });
@@ -265,6 +270,7 @@ describe('strict public contract and serialization', () => {
       query: 'Ayesha',
       limit: 20,
       cursor: 'cursor_1',
+      branchIds: ['branch_1'],
     });
     expect(result).toEqual({
       customers: [

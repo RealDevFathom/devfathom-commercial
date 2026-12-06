@@ -6,6 +6,7 @@ import { Prisma } from '@/generated/prisma/client';
 import type { RestaurantDeliveryFulfillmentStatus } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
+import { customerBranchFilter } from './customers';
 import { OrderCommandError, serveDeliveredOrderItems } from './orders';
 
 export type DeliveryErrorReason =
@@ -223,26 +224,48 @@ function addressData(input: DeliveryAddressInput) {
   };
 }
 
-export function listDeliveryAddresses(db: ScopedDb, organizationId: string, customerId: string) {
+export function listDeliveryAddresses(
+  db: ScopedDb,
+  organizationId: string,
+  customerId: string,
+  branchIds: string[]
+) {
   return db.restaurantCustomerAddress.findMany({
-    where: { organizationId, customerId, deletedAt: null },
+    where: {
+      organizationId,
+      customerId,
+      deletedAt: null,
+      customer: { anonymizedAt: null, ...customerBranchFilter(branchIds) },
+    },
     orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
   });
 }
 
-async function lockCustomer(tx: ScopedDb, organizationId: string, customerId: string) {
+async function lockCustomer(
+  tx: ScopedDb,
+  organizationId: string,
+  customerId: string,
+  branchIds?: string[]
+) {
   const rows = await tx.$queryRaw<Array<{ id: string }>>(
     Prisma.sql`SELECT "id" FROM "restaurant_customers" WHERE "organizationId" = ${organizationId} AND "id" = ${customerId} AND "anonymizedAt" IS NULL FOR UPDATE`
   );
+  if (branchIds && rows.length === 1) {
+    const visible = await tx.restaurantCustomer.findFirst({
+      where: { id: customerId, organizationId, ...customerBranchFilter(branchIds) },
+      select: { id: true },
+    });
+    if (!visible) throw new DeliveryError('Customer does not exist.', 'NOT_FOUND');
+  }
   if (rows.length !== 1) throw new DeliveryError('Customer does not exist.', 'NOT_FOUND');
 }
 
 export function createDeliveryAddress(
   db: ScopedDb,
-  input: DeliveryAddressInput & { organizationId: string; customerId: string }
+  input: DeliveryAddressInput & { organizationId: string; branchIds?: string[]; customerId: string }
 ) {
   return transaction(db, async (tx) => {
-    await lockCustomer(tx, input.organizationId, input.customerId);
+    await lockCustomer(tx, input.organizationId, input.customerId, input.branchIds);
     const count = await tx.restaurantCustomerAddress.count({
       where: {
         organizationId: input.organizationId,
@@ -274,10 +297,15 @@ export function createDeliveryAddress(
 
 export function updateDeliveryAddress(
   db: ScopedDb,
-  input: DeliveryAddressInput & { organizationId: string; customerId: string; addressId: string }
+  input: DeliveryAddressInput & {
+    organizationId: string;
+    branchIds?: string[];
+    customerId: string;
+    addressId: string;
+  }
 ) {
   return transaction(db, async (tx) => {
-    await lockCustomer(tx, input.organizationId, input.customerId);
+    await lockCustomer(tx, input.organizationId, input.customerId, input.branchIds);
     if (input.isDefault)
       await tx.restaurantCustomerAddress.updateMany({
         where: {
@@ -315,10 +343,10 @@ export function updateDeliveryAddress(
 
 export function setDefaultDeliveryAddress(
   db: ScopedDb,
-  input: { organizationId: string; customerId: string; addressId: string }
+  input: { organizationId: string; branchIds?: string[]; customerId: string; addressId: string }
 ) {
   return transaction(db, async (tx) => {
-    await lockCustomer(tx, input.organizationId, input.customerId);
+    await lockCustomer(tx, input.organizationId, input.customerId, input.branchIds);
     const exists = await tx.restaurantCustomerAddress.findFirst({
       where: {
         id: input.addressId,
@@ -347,10 +375,16 @@ export function setDefaultDeliveryAddress(
 
 export function deleteDeliveryAddress(
   db: ScopedDb,
-  input: { organizationId: string; customerId: string; addressId: string; now?: Date }
+  input: {
+    organizationId: string;
+    branchIds?: string[];
+    customerId: string;
+    addressId: string;
+    now?: Date;
+  }
 ) {
   return transaction(db, async (tx) => {
-    await lockCustomer(tx, input.organizationId, input.customerId);
+    await lockCustomer(tx, input.organizationId, input.customerId, input.branchIds);
     const address = await tx.restaurantCustomerAddress.findFirst({
       where: {
         id: input.addressId,
@@ -482,6 +516,7 @@ export function createDeliveryFulfillment(
         organizationId: input.organizationId,
         customerId: input.customerId,
         deletedAt: null,
+        customer: { anonymizedAt: null },
       },
     });
     if (!address)

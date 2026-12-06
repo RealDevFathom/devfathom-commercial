@@ -3,7 +3,12 @@ import 'server-only';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
-import { CustomerError, lockCustomer } from './customers';
+import {
+  customerBranchFilter,
+  CustomerError,
+  lockCustomer,
+  loyaltyBranchFilter,
+} from './customers';
 
 const BILL_EXPORT_SELECT = {
   id: true,
@@ -33,6 +38,28 @@ const EXPORT_SELECT = {
   anonymizedAt: true,
   createdAt: true,
   updatedAt: true,
+  addresses: {
+    where: { customer: { anonymizedAt: null } },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: {
+      id: true,
+      label: true,
+      recipientName: true,
+      normalizedPhone: true,
+      addressLine1: true,
+      addressLine2: true,
+      locality: true,
+      administrativeArea: true,
+      postalCode: true,
+      countryCode: true,
+      latitude: true,
+      longitude: true,
+      isDefault: true,
+      deletedAt: true,
+      createdAt: true,
+      updatedAt: true,
+    },
+  },
   identifiers: {
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     select: {
@@ -165,14 +192,30 @@ function exportBill({
   };
 }
 
-export async function exportCustomerData(db: ScopedDb, customerId: string) {
+export async function exportCustomerData(db: ScopedDb, customerId: string, branchIds?: string[]) {
   const customer = await db.restaurantCustomer.findUnique({
-    where: { id: customerId },
-    select: EXPORT_SELECT,
+    where: { id: customerId, ...(branchIds && customerBranchFilter(branchIds)) },
+    select: branchIds
+      ? {
+          ...EXPORT_SELECT,
+          interactions: { ...EXPORT_SELECT.interactions, where: { branchId: { in: branchIds } } },
+          orders: { ...EXPORT_SELECT.orders, where: { branchId: { in: branchIds } } },
+          loyaltyAccount: {
+            select: {
+              ...EXPORT_SELECT.loyaltyAccount.select,
+              pointsEntries: {
+                ...EXPORT_SELECT.loyaltyAccount.select.pointsEntries,
+                where: loyaltyBranchFilter(branchIds),
+              },
+            },
+          },
+        }
+      : EXPORT_SELECT,
   });
   if (!customer) throw new CustomerError('Customer does not exist.', 'NOT_FOUND');
 
   const {
+    addresses,
     identifiers,
     interactions,
     tagAssignments,
@@ -188,6 +231,12 @@ export async function exportCustomerData(db: ScopedDb, customerId: string) {
 
   return {
     profile,
+    ...(branchIds && { scopeNotice: 'This export omits data from other branches.' }),
+    addresses: addresses.map(({ latitude, longitude, ...address }) => ({
+      ...address,
+      latitude: latitude?.toString() ?? null,
+      longitude: longitude?.toString() ?? null,
+    })),
     identifiers,
     interactions,
     tags: tagAssignments.map(({ tag }) => tag),
@@ -224,6 +273,7 @@ export async function exportCustomerData(db: ScopedDb, customerId: string) {
 export async function anonymizeCustomer(db: ScopedDb, input: { customerId: string; at?: Date }) {
   return runInTransaction(db, async (tx) => {
     const customer = await lockCustomer(tx, input.customerId);
+    await tx.restaurantCustomerAddress.deleteMany({ where: { customerId: customer.id } });
     if (customer.anonymizedAt)
       return { customerId: customer.id, anonymizedAt: customer.anonymizedAt };
 
