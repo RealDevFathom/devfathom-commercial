@@ -434,8 +434,9 @@ describe.skipIf(!url)('D20 pharmacy PIN boundaries under PostgreSQL RLS', () => 
         }
         expect(await pinRows(a)).toEqual(before);
       });
-      // Tenant-wide target lookup reaches revocation or a target-specific denial before checking shared branch assignment.
-      it.fails('gives the same refusal for another branch and an absent member', () => {
+      // A manager still gets a different refusal for another branch (FORBIDDEN) than for an absent member (NOT_FOUND).
+      const sameRefusal = member === 'self' ? it : it.fails;
+      sameRefusal('gives the same refusal for another branch and an absent member', () => {
         expect(otherBranchResponse).toEqual(absentResponse);
       });
     });
