@@ -585,7 +585,8 @@ describeIfDatabase('DEV-941 viewing refill reminders follows the branch rule', (
     // The prescription list does not carry the other branch's record either.
     const shown = allFills(workspace);
     expect(shown.find((fill) => fill.id === fills[0])?.reminderCapture?.id).toBe(northReminder);
-    expect(shown.find((fill) => fill.id === fills[1])).toMatchObject({ reminderCapture: null });
+    // X12: the other branch's fill is not returned at all.
+    expect(shown.find((fill) => fill.id === fills[1])).toBeUndefined();
     expect(JSON.stringify(workspace)).not.toContain(southReminder);
   });
 

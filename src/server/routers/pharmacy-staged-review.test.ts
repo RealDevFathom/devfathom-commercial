@@ -144,12 +144,37 @@ describe('staged review authorization and reads', () => {
   });
   it('rejects branch substitution before reading source or batch', async () => {
     db.pharmacyBranch.findFirst.mockResolvedValue(null);
-    await expect(caller().stagedRows(scope)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(caller().stagedRows(scope)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(db.pharmacyBranch.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { organizationId: 'org_a', id: 'branch_a', active: true } })
     );
     expect(db.pharmacyMigrationBatch.findFirst).not.toHaveBeenCalled();
   });
+  it.each([
+    ['stagedRows', () => caller().stagedRows(scope)],
+    ['stageBatch', () => caller().stageBatch(staging)],
+  ] as const)(
+    'refuses a branch id that is absent for %s exactly as one the person is not admitted to',
+    async (_name, call) => {
+      const refusal = () =>
+        call().then(
+          () => null,
+          (error: { code?: string; message?: string }) => ({
+            code: error.code,
+            message: error.message,
+          })
+        );
+
+      // The branch exists in the workspace, but this administrator reaches none of them.
+      db.pharmacyBranch.findMany.mockResolvedValue([]);
+      const outOfBranch = await refusal();
+      db.pharmacyBranch.findFirst.mockResolvedValue(null);
+      const absent = await refusal();
+
+      expect(absent).toEqual({ code: 'NOT_FOUND', message: 'Branch not found.' });
+      expect(outOfBranch).toEqual(absent);
+    }
+  );
   it('rejects wrong source/batch pairing before rows are read', async () => {
     db.pharmacyMigrationBatch.findFirst.mockResolvedValue(null);
     await expect(caller().stagedRows(scope)).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -457,7 +482,7 @@ describe('production batch staging', () => {
   );
   it('rejects a foreign branch before any writes', async () => {
     db.pharmacyBranch.findFirst.mockResolvedValue(null);
-    await expect(caller().stageBatch(staging)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(caller().stageBatch(staging)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(db.pharmacyMigrationBatch.create).not.toHaveBeenCalled();
   });
   it.each([
