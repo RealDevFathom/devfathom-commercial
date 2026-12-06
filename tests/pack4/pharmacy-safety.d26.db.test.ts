@@ -539,8 +539,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('D26 pharmacy safety', () => {
     expect(stopped).toHaveBeenCalled();
   });
 
-  // The incident and legal-hold resolvers use tenant scope without checking the target branch.
-  it.fails.each(['approveRegisterIncident', 'recordLegalHold', 'legalHoldStatus'] as const)(
+  it.each(['approveRegisterIncident', 'recordLegalHold', 'legalHoldStatus'] as const)(
     '%s conceals unassigned records',
     async (name) => {
       const boundary = {
@@ -554,9 +553,16 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('D26 pharmacy safety', () => {
       const result = await outcome(requests(c)[name]);
       const missing = await outcome(requests(c, 'd26_missing')[name]);
       expect(result).toEqual(missing);
-      if (name === 'legalHoldStatus' && 'value' in result)
-        expect(result.value).toEqual({ held: false, holdKeys: [] });
-      else expect(result.code).toMatch(/^(NOT_FOUND|FORBIDDEN)$/);
+      const refusal = {
+        approveRegisterIncident: { code: 'NOT_FOUND', message: 'No such register incident.' },
+        recordLegalHold: {
+          code: 'NOT_FOUND',
+          message: 'No record of that class with this id exists in this workspace.',
+        },
+        legalHoldStatus: undefined,
+      }[name];
+      if (refusal) expect(result).toEqual(refusal);
+      else expect(result).toEqual({ value: { held: false, holdKeys: [] } });
     }
   );
 
@@ -589,20 +595,24 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('D26 pharmacy safety', () => {
     }
   );
 
-  // Both append-only writers insert a fresh row for an identical successful request.
-  it.fails.each(['recordLegalHold', 'setRetentionClass'] as const)(
-    '%s changes data only once on retry',
-    async (name) => {
-      await requests(caller(home, 'safety'))[name]();
-      const afterFirst = await state();
-      const { guarded, stopped } = guard(
-        name === 'recordLegalHold' ? 'pharmacyLegalHoldEvent' : 'pharmacyRetentionClass',
-        'create'
-      );
-      const repeat = await outcome(requests(caller(home, 'safety', guarded))[name]);
-      expect(await state()).toEqual(afterFirst);
-      expect(stopped).not.toHaveBeenCalled();
-      if ('code' in repeat) expect(repeat.code).toBe('CONFLICT');
-    }
-  );
+  it('recordLegalHold changes data only once on retry', async () => {
+    await requests(caller(home, 'safety')).recordLegalHold();
+    const afterFirst = await state();
+    const { guarded, stopped } = guard('pharmacyLegalHoldEvent', 'create');
+    const repeat = await outcome(requests(caller(home, 'safety', guarded)).recordLegalHold);
+    expect(stopped).not.toHaveBeenCalled();
+    expect(await state()).toEqual(afterFirst);
+    expect(repeat).toMatchObject({ value: { holdKey: 'D26-hold', kind: 'PLACED' } });
+  });
+
+  // setRetentionClass still inserts a fresh row for an identical successful request.
+  it.fails('setRetentionClass changes data only once on retry', async () => {
+    await requests(caller(home, 'safety')).setRetentionClass();
+    const afterFirst = await state();
+    const { guarded, stopped } = guard('pharmacyRetentionClass', 'create');
+    const repeat = await outcome(requests(caller(home, 'safety', guarded)).setRetentionClass);
+    expect(await state()).toEqual(afterFirst);
+    expect(stopped).not.toHaveBeenCalled();
+    if ('code' in repeat) expect(repeat.code).toBe('CONFLICT');
+  });
 });

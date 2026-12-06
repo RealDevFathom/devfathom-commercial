@@ -47,6 +47,8 @@ const destinations = {
 } as const;
 
 type Name = keyof typeof destinations;
+// Fixed by the idempotency key: a retry must not insert a second row.
+const retrySafe = new Set<Name>(['drawerMovement']);
 const repeatAllowed = new Set<Name>([
   'authenticatePack',
   'checkBillLinePack',
@@ -393,6 +395,10 @@ describe.skipIf(!databaseUrl)('D27 ordinary repeat submissions', () => {
       // A scan, an audit entry or a print copy is an append-only event: each submission adds one.
       it('adds another record for each repeated submission', () => {
         expect(attemptedAgain).toBe(true);
+      });
+    else if (retrySafe.has(name))
+      it('changes the business record once on retry', () => {
+        expect(attemptedAgain).toBe(false);
       });
     // The procedure allocates another row for the same ordinary submission.
     else

@@ -4,6 +4,30 @@
  * authorization boundary. This module decides which of those parts the server
  * is willing to run, and how large a request may be.
  */
+import {
+  InvalidToolApprovalError,
+  InvalidToolApprovalSignatureError,
+  ToolCallNotFoundForApprovalError,
+  type UIMessage,
+} from 'ai';
+
+/** Most tokens one Ask Fathom model call may produce; a real answer is a few hundred. */
+export const ASK_FATHOM_MAX_OUTPUT_TOKENS = 1_500;
+
+export const UNAVAILABLE_MESSAGE =
+  'Ask Fathom is currently unavailable. No cached answer was used.';
+export const APPROVAL_REFUSED_MESSAGE =
+  'That confirmation could not be verified, so nothing was changed. Ask again to get a new confirmation.';
+
+/** The text a failed stream shows: approval refusals are named, everything else is "unavailable". */
+export function assistantStreamError(error: unknown): string {
+  return InvalidToolApprovalSignatureError.isInstance(error) ||
+    InvalidToolApprovalError.isInstance(error) ||
+    ToolCallNotFoundForApprovalError.isInstance(error) ||
+    (error instanceof Error && /ToolApproval/.test(error.name))
+    ? APPROVAL_REFUSED_MESSAGE
+    : UNAVAILABLE_MESSAGE;
+}
 
 export function assistantRateKeys(userId: string, organizationId: string) {
   return [`assistant:user:${userId}`, `assistant:org:${organizationId}`] as const;
@@ -65,4 +89,30 @@ export function hasUnavailableApprovedTool(
       return name !== null && !available.has(name);
     })
   );
+}
+
+const TOOL_PART_TYPE = /^(?:tool-|dynamic-tool$)/;
+
+/**
+ * Remove every tool part from client history except an approval the person has just
+ * answered. Tool results in a request come from the client, never from this server, so
+ * they must not reach the model or the grounding evidence; a continuation needs only the
+ * `approval-responded` part, which is signature-checked and ledger-checked before it runs.
+ * Assistant messages left with no parts are dropped.
+ */
+export function stripClientToolResults(messages: UIMessage[]): UIMessage[] {
+  const out: UIMessage[] = [];
+  for (const message of messages) {
+    if (message.role !== 'assistant') {
+      out.push(message);
+      continue;
+    }
+    const parts = message.parts.filter((part) => {
+      const record = part as { type?: unknown; state?: unknown };
+      if (typeof record.type !== 'string' || !TOOL_PART_TYPE.test(record.type)) return true;
+      return record.state === 'approval-responded';
+    });
+    if (parts.length) out.push({ ...message, parts });
+  }
+  return out;
 }

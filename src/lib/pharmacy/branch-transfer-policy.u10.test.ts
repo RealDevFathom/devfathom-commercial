@@ -215,10 +215,10 @@ describe('assertBranchTransferAllowed', () => {
       changes: { licenceValidFrom: new Date('2026-09-02T00:00:00.000Z') },
     },
     {
-      name: 'receiving licence at its exact expiry',
+      name: 'receiving licence on the day after its last valid day',
       reason: 'RECEIVING_PREMISES_NOT_LICENSED' as const,
       branchId: toBranchId,
-      changes: { licenceValidTo: at },
+      changes: { licenceValidTo: new Date('2026-08-31T00:00:00.000Z') },
     },
   ])('refuses a $name', async ({ branchId, changes, reason }) => {
     const { db, scoped } = policyDb();

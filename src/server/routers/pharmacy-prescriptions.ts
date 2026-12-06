@@ -299,13 +299,18 @@ export const pharmacyPrescriptionsRouter = router({
           lines: prescription.lines.map((line) => ({
             ...line,
             // DEV-941: another branch's reminder record is not shown.
-            fills: line.fills.map((fill) => ({
-              ...fill,
-              reminderCapture:
-                fill.reminderCapture && visibleBranchIds.has(fill.reminderCapture.branchId)
-                  ? fill.reminderCapture
-                  : null,
-            })),
+            // X12: a fill is branch-owned; only the caller's visible branches' fills are
+            // returned (none visible, none returned). The remaining balance below still
+            // counts every fill, so hiding one never offers units already dispensed.
+            fills: line.fills
+              .filter((fill) => fill.branchId !== null && visibleBranchIds.has(fill.branchId))
+              .map((fill) => ({
+                ...fill,
+                reminderCapture:
+                  fill.reminderCapture && visibleBranchIds.has(fill.reminderCapture.branchId)
+                    ? fill.reminderCapture
+                    : null,
+              })),
             remainingAuthorizedUnits: Math.max(
               0,
               line.authorizedCanonicalUnits * (prescription.authorizedRepeats + 1) -
@@ -374,6 +379,7 @@ export const pharmacyPrescriptionsRouter = router({
     )
     .mutation(({ ctx, input }) =>
       ctx.db.$transaction((db) =>
+        // X12: a missing or other-organisation patient is NOT_FOUND (from the consent writer).
         writePatientConsent(
           db as typeof ctx.db,
           ctx.entitlements.organizationId,
@@ -591,13 +597,43 @@ export const pharmacyPrescriptionsRouter = router({
   exportPatient: capabilityProcedure('pharmacy:prescriptions')
     .input(z.object({ patientId: z.string().min(1).max(200) }).strict())
     .query(async ({ ctx, input }) => {
-      const patient = await ctx.db.pharmacyPatient.findFirstOrThrow({
+      const found = await ctx.db.pharmacyPatient.findFirstOrThrow({
         where: { id: input.patientId },
         include: {
           consents: true,
           prescriptions: { include: { lines: { include: { fills: true } } } },
         },
       });
+      // X12: a fill is branch-owned, so the export carries only the fills of branches the
+      // caller can see (the workspace rule: assigned branches; an organisation admin all).
+      const organizationId = ctx.entitlements.organizationId;
+      const branches = await ctx.db.pharmacyBranch.findMany({
+        where: { organizationId, active: true },
+        select: { id: true },
+      });
+      const visibleBranchIds = new Set<string>();
+      for (const branch of branches)
+        if (
+          !(await counterBranchAssignmentDenial(
+            ctx.db,
+            ctx.session.user,
+            organizationId,
+            branch.id
+          ))
+        )
+          visibleBranchIds.add(branch.id);
+      const patient = {
+        ...found,
+        prescriptions: found.prescriptions.map((prescription) => ({
+          ...prescription,
+          lines: prescription.lines.map((line) => ({
+            ...line,
+            fills: line.fills.filter(
+              (fill) => fill.branchId !== null && visibleBranchIds.has(fill.branchId)
+            ),
+          })),
+        })),
+      };
       auditPatientRead({
         organizationId: ctx.entitlements.organizationId,
         actorId: ctx.session.user.id,
