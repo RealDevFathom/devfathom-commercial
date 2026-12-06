@@ -474,4 +474,108 @@ describeIfDatabase('review decisions and queueing are safe on retry (X7)', () =>
     await expect(enqueue(`missing_${suffix}`)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(await tenant((db) => db.pharmacyPharmacistReviewItem.count())).toBe(before);
   });
+  it('records exactly one decision when the same decision arrives from two concurrent requests', async () => {
+    const sale = await ringUp();
+    const decision = { reviewItemId: sale.reviewItemId, kind: 'VERIFY' };
+    // Hold each request after its lookup until both have looked (or 1.5 s pass), so without a
+    // lock both would find nothing and both would insert. With the lock the second request
+    // waits for the first to commit, so it never meets the barrier and finds the first's row.
+    let arrived = 0;
+    let release!: () => void;
+    const both = new Promise<void>((resolve) => (release = resolve));
+    const barrier = async () => {
+      if (++arrived === 2) release();
+      await Promise.race([both, new Promise((resolve) => setTimeout(resolve, 1500))]);
+    };
+    const racing = () =>
+      withTenantDb(
+        ids.org,
+        (db) => {
+          const delegate = db.pharmacyPharmacistReviewDecision;
+          const held = new Proxy(db, {
+            get(target, prop) {
+              if (prop === 'pharmacyPharmacistReviewDecision')
+                return new Proxy(delegate, {
+                  get(inner, method) {
+                    const value = Reflect.get(inner, method) as unknown;
+                    if (method !== 'findFirst') return value;
+                    return async (...args: unknown[]) => {
+                      const found = await (value as (...a: unknown[]) => Promise<unknown>).apply(
+                        inner,
+                        args
+                      );
+                      await barrier();
+                      return found;
+                    };
+                  },
+                });
+              const value = Reflect.get(target, prop) as unknown;
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          });
+          return (
+            pharmacyDispensingRouter.createCaller({
+              db: held,
+              ...context(byId(ids.here)),
+            } as never) as unknown as DispensingCaller
+          ).decideReview(decision);
+        },
+        { timeout: 60_000, userId: ids.here }
+      );
+    const [a, b] = await Promise.all([racing(), racing()]);
+    expect(a.id).toBe(b.id);
+    expect(await decisions(sale.reviewItemId)).toHaveLength(1);
+  });
+
+  describe("queueing a review for a sale line outside the caller's scope", () => {
+    const enqueue = (saleLineId: string) =>
+      dispensing(ids.here, (api) =>
+        (api as unknown as DispensingWrites).enqueueReview({ prescriptionLineId, saleLineId })
+      );
+    const lineIn = (organizationId: string, branchId: string, userId: string) =>
+      withTenantDb(
+        organizationId,
+        async (db) => {
+          const sale = await db.pharmacySale.create({
+            data: { branchId, createdByUserId: userId },
+          });
+          const line = await db.pharmacySaleLine.create({
+            data: {
+              branchId,
+              saleId: sale.id,
+              ...rx,
+              saleUnit: 'STRIP',
+              quantity: 1,
+              canonicalUnitsPerSaleUnit: 10,
+              canonicalUnits: 10,
+              unitPriceMinor: 2000,
+              grossMinor: 2000,
+              proRataCeilingMinor: 2000,
+              unitCostMinor: 100,
+              idempotencyKey: key(),
+            },
+          });
+          return line.id;
+        },
+        { timeout: 60_000, userId }
+      );
+    const reviewItemCount = () =>
+      withPlatformDb((tx) =>
+        tx.pharmacyPharmacistReviewItem.count({ where: { requestedByUserId: ids.here } })
+      );
+
+    it('refuses a sale line of another organisation with NOT_FOUND and creates nothing', async () => {
+      const foreignLine = await lineIn(ids.foreignOrg, ids.foreignBranch, ids.foreign);
+      const before = await reviewItemCount();
+      await expect(enqueue(foreignLine)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(await reviewItemCount()).toBe(before);
+    });
+
+    it('refuses a sale line of another branch (the branch rule) and creates nothing', async () => {
+      const otherBranchLine = await lineIn(ids.org, ids.otherBranch, ids.seller);
+      const before = await reviewItemCount();
+      await expect(enqueue(otherBranchLine)).rejects.toMatchObject(BRANCH_REFUSAL);
+      expect(await reviewItemCount()).toBe(before);
+    });
+  });
 });

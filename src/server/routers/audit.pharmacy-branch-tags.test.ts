@@ -171,6 +171,8 @@ function makeDb() {
       ),
       create: vi.fn(async () => ({ id: 'review_new' })),
     },
+    // decideReview takes a transaction-scoped advisory lock before its lookup.
+    $executeRaw: vi.fn(async () => 1),
     pharmacyPharmacistReviewDecision: {
       findFirst: vi.fn(async () => null),
       create: vi.fn(async () => ({ id: 'decision_1' })),

@@ -357,6 +357,10 @@ export const pharmacyDispensingRouter = router({
         throw new TRPCError({ code: 'FORBIDDEN', message: RX_REVIEW_SIGNER_MESSAGES[denial] });
       // X7: a retried request (same actor, same decision, same review) returns the decision
       // already recorded instead of appending a second one.
+      // The lock serializes truly concurrent identical requests (organisation, review, actor,
+      // decision kind) so the lookup below sees the first one's committed row.
+      await ctx.db
+        .$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`rx-review-decision:${organizationId}:${input.reviewItemId}:${ctx.session!.user.id}:${input.kind}`}, 0))`;
       const existing = await ctx.db.pharmacyPharmacistReviewDecision.findFirst({
         where: {
           organizationId,
