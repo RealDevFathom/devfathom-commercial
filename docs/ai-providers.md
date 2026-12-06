@@ -177,7 +177,8 @@ default to **190, 190 and 300 USD**. A SuperAdmin cap wins over the environment.
 ## Precedence
 
 1. `AI_PROVIDER=disabled` turns AI off. A legacy selector (`groq`, `google`, `vertex`) uses
-   the legacy path, and nothing below applies to it.
+   the legacy path, and nothing below applies to it, except a SuperAdmin force mode: when one
+   is set, the call goes through the routed chain and only the forced provider is used.
 2. SuperAdmin mode `Disabled` turns routed AI off.
 3. **Forced provider:** a SuperAdmin force mode (`ForceAnthropic`, `ForceOpenAI`,
    `ForceBedrock`) is an exclusive lock. The candidate list is exactly that provider for every

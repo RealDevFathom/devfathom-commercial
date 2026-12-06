@@ -5,6 +5,7 @@ import { createVertex } from '@ai-sdk/google-vertex';
 import { createGroq } from '@ai-sdk/groq';
 import { createOpenAI } from '@ai-sdk/openai';
 import { fromNodeProviderChain } from '@aws-sdk/credential-providers';
+import type { LanguageModelV3 } from '@ai-sdk/provider';
 import type { LanguageModel } from 'ai';
 
 import { API_KEY_SECRET_ID_ENV, apiKeySource } from './ai-credentials';
@@ -24,13 +25,6 @@ type Env = Record<string, string | undefined>;
 export type LegacyAIProviderName = 'groq' | 'google' | 'vertex';
 /** `auto` is the routed chain (Anthropic → OpenAI → Bedrock by default). */
 export type AIProviderName = LegacyAIProviderName | TieredAIProviderName | 'auto';
-
-let legacyOverrideWarned = false;
-
-/** Test seam: forget that the production warning was already logged. */
-export function __resetLegacyOverrideWarningForTests() {
-  legacyOverrideWarned = false;
-}
 
 const LEGACY_PROVIDERS: ReadonlySet<string> = new Set(['groq', 'google', 'vertex']);
 
@@ -54,18 +48,6 @@ export function readAISelector(env: Env = process.env): AISelector {
   const selector = env.AI_PROVIDER?.trim().toLowerCase();
   if (selector === 'disabled') return { kind: 'disabled' };
   if (selector && LEGACY_PROVIDERS.has(selector)) {
-    // The legacy single-provider path is a local-development override. It bypasses the
-    // routed chain and so any platform Force: in production it is ignored (the routed
-    // chain applies) and said so once.
-    if (env.NODE_ENV === 'production') {
-      if (!legacyOverrideWarned) {
-        legacyOverrideWarned = true;
-        console.warn(
-          '[ai] AI_PROVIDER=groq|google|vertex is a development override and is ignored in production; the routed chain and any platform Force apply.'
-        );
-      }
-      return { kind: 'routed', preferred: null };
-    }
     return { kind: 'legacy', provider: selector as LegacyAIProviderName };
   }
   if (!selector) return { kind: 'disabled' };
@@ -351,14 +333,18 @@ export function createAIModel(
     }
     case 'groq':
       return {
-        model: createGroq({ apiKey: config.apiKey })(config.model),
+        model: yieldToForce(createGroq({ apiKey: config.apiKey })(config.model), env, options),
         provider: config.provider,
         modelId: config.model,
         providerOptions: { groq: { parallelToolCalls: false } },
       };
     case 'google':
       return {
-        model: createGoogleGenerativeAI({ apiKey: config.apiKey })(config.model),
+        model: yieldToForce(
+          createGoogleGenerativeAI({ apiKey: config.apiKey })(config.model),
+          env,
+          options
+        ),
         provider: config.provider,
         modelId: config.model,
       };
@@ -368,9 +354,47 @@ export function createAIModel(
           ? { apiKey: config.apiKey }
           : { project: config.project, location: config.location }
       );
-      return { model: vertex(config.model), provider: config.provider, modelId: config.model };
+      return {
+        model: yieldToForce(vertex(config.model), env, options),
+        provider: config.provider,
+        modelId: config.model,
+      };
     }
   }
+}
+
+/**
+ * A platform Force is an exclusive lock, so it also wins over the legacy AI_PROVIDER
+ * selector: when a Force is set at call time the call goes through the routed chain
+ * (forced provider only). With no Force set the legacy model is called exactly as before.
+ */
+function yieldToForce(
+  legacy: LanguageModelV3,
+  env: Env,
+  options: CreateAIModelOptions
+): LanguageModelV3 {
+  const forcedModel = async () => {
+    const { readForcedProvider } = await import('./router');
+    if (!(await readForcedProvider(env))) return null;
+    const tier =
+      options.tier ?? (options.feature ? getTierForFeature(options.feature) : 'standard');
+    return createRoutedLanguageModel({
+      tier,
+      feature: options.feature ?? 'unattributed',
+      organizationId: options.organizationId ?? null,
+      ...(options.branchId ? { branchId: options.branchId } : {}),
+      ...(options.turn ? { turn: options.turn } : {}),
+      env: env === process.env ? undefined : env,
+    });
+  };
+  return {
+    specificationVersion: 'v3',
+    provider: legacy.provider,
+    modelId: legacy.modelId,
+    supportedUrls: legacy.supportedUrls,
+    doGenerate: async (callOptions) => ((await forcedModel()) ?? legacy).doGenerate(callOptions),
+    doStream: async (callOptions) => ((await forcedModel()) ?? legacy).doStream(callOptions),
+  };
 }
 
 /**

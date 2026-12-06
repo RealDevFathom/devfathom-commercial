@@ -8,7 +8,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { TieredAIProviderName } from './model-defaults';
 import {
-  __resetLegacyOverrideWarningForTests,
   configuredRoutedProviders,
   createAIModel,
   readAIProviderReadiness,
@@ -395,42 +394,50 @@ describe('settings cache and the lock', () => {
   });
 });
 
-describe('the AI_PROVIDER developer override', () => {
-  const legacyEnv = (NODE_ENV: string, AI_PROVIDER = 'groq') => ({
-    NODE_ENV,
-    AI_PROVIDER,
+describe('a legacy AI_PROVIDER selector and a platform Force', () => {
+  const legacyEnv = {
+    NODE_ENV: 'production',
+    AI_PROVIDER: 'groq',
+    GROQ_API_KEY: 'synthetic-key',
+    AI_MODEL: 'synthetic-model',
     BEDROCK_REGION: 'ap-southeast-1',
-    OPENAI_API_KEY_SECRET_ID: 'x',
+  };
+
+  it.each(['groq', 'google', 'vertex'])('%s still selects the legacy path', (provider) => {
+    expect(readAISelector({ ...legacyEnv, AI_PROVIDER: provider })).toEqual({
+      kind: 'legacy',
+      provider,
+    });
   });
 
-  it.each(['groq', 'google', 'vertex'])(
-    'is kept outside production: %s selects the legacy path',
-    (provider) => {
-      __resetLegacyOverrideWarningForTests();
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-      expect(readAISelector(legacyEnv('development', provider))).toEqual({
-        kind: 'legacy',
-        provider,
-      });
-      expect(warn).not.toHaveBeenCalled();
-    }
-  );
+  it('with no Force set the legacy model is called as before', async () => {
+    const harness = setup({ down: [], stored: () => stored({ mode: 'Auto' }) });
+    const legacy = vi.fn();
+    const model = createAIModel(legacyEnv).model as LanguageModelV3;
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      legacy();
+      return new Response('{}', { status: 500 });
+    });
+    await Promise.resolve(
+      model.doGenerate({ prompt: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] })
+    ).catch(() => undefined);
+    spy.mockRestore();
+    expect(legacy).toHaveBeenCalled();
+    expect(harness.counts).toEqual({ anthropic: 0, openai: 0, bedrock: 0 });
+  });
 
-  it('is ignored in production with one warning, so the routed chain and Force apply', () => {
-    __resetLegacyOverrideWarningForTests();
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    for (const provider of ['groq', 'google', 'vertex']) {
-      expect(readAISelector(legacyEnv('production', provider))).toEqual({
-        kind: 'routed',
-        preferred: null,
-      });
-    }
-    expect(warn).toHaveBeenCalledTimes(1);
-    const settings = resolveRoutingSettings(
-      stored({ mode: 'ForceBedrock' }),
-      legacyEnv('production')
-    );
-    expect(candidateChain(settings, legacyEnv('production'))).toEqual(['bedrock']);
+  it('a Force wins over the legacy selector: only the forced provider is called', async () => {
+    const harness = setup({ down: [], stored: () => stored({ mode: 'ForceBedrock' }) });
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      throw new Error('the legacy provider must not be called under Force');
+    });
+    const model = createAIModel(legacyEnv, { feature: 'test' }).model as LanguageModelV3;
+    const result = await model.doGenerate({
+      prompt: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    });
+    spy.mockRestore();
+    expect(result.content).toMatchObject([{ type: 'text', text: 'answer from bedrock' }]);
+    expect(harness.counts).toEqual({ anthropic: 0, openai: 0, bedrock: 1 });
   });
 });
 

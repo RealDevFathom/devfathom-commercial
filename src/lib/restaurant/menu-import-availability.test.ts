@@ -94,7 +94,7 @@ describe('explicit extraction selection', () => {
           const env = { NODE_ENV: node, MENU_IMPORT_ADAPTER: adapter, AI_PROVIDER: ai };
           const allowed =
             (adapter === 'FIXTURE' && ['test', 'development'].includes(node ?? '')) ||
-            (adapter === 'VISION' && ai === 'google' && node !== 'production');
+            (adapter === 'VISION' && ai === 'google');
           if (allowed) expect(configuredAdapterName(env)).toBe(adapter);
           else
             expect(() => configuredAdapterName(env)).toThrow(
