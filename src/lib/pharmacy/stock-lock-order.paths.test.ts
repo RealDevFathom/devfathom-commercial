@@ -537,7 +537,7 @@ describe('recall quarantine reversal takes stock locks in the global order', () 
       'lot-b/shelf/AVAILABLE',
       'lot-b/shelf/QUARANTINE',
     ]);
-    // The batch release re-enters the batch lock it already holds; no new class follows a write.
+    // The explicit reversal still takes every stock lock before its first write.
     const firstWrite = trace.firstWrite();
     const newLocksAfterWrites = trace.events
       .slice(firstWrite)

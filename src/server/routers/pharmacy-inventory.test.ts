@@ -1566,12 +1566,20 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
       state: 'QUARANTINED',
     });
     db.pharmacyRecallNotice.count.mockResolvedValue(0);
+    db.user.findFirst.mockResolvedValue({ name: 'Synthetic Pharmacist' });
 
     await caller().setBatchState({ manufacturingBatchId: 'batch_1', state: 'ACTIVE' });
 
     expect(db.pharmacyManufacturingBatch.update).toHaveBeenCalledWith({
       where: { id: 'batch_1' },
-      data: { state: 'ACTIVE', stateReason: null, stateChangedAt: null },
+      data: {
+        state: 'ACTIVE',
+        stateReason: null,
+        stateChangedAt: null,
+        releasedById: 'user_a',
+        releasedByName: 'Synthetic Pharmacist',
+        releasedAt: expect.any(Date),
+      },
     });
   });
 

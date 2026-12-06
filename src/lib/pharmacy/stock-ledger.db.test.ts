@@ -1331,7 +1331,7 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
         where: { id: setup.secondLotId },
         include: { batch: true },
       });
-      expect(lot.batch.state).toBe('ACTIVE');
+      expect(lot.batch.state).toBe('RECALLED');
     });
   });
 
@@ -1445,7 +1445,7 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
         ).resolves.toMatchObject({ status: 'CLOSED', closedById: ACTOR });
         expect(
           await db.pharmacyManufacturingBatch.findFirstOrThrow({ where: { id: batch.id } })
-        ).toMatchObject({ state: 'ACTIVE' });
+        ).toMatchObject({ state: 'RECALLED', releasedAt: null });
         expect(
           await db.pharmacyRecallAcknowledgement.count({ where: { recallNoticeId: notice.id } })
         ).toBe(0);
@@ -1646,7 +1646,7 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
   );
 
   it.each(['medicine', 'batch'] as const)(
-    'releases only batches without open recalls when the %s recall closes first',
+    'leaves both batches blocked when the %s recall closes first',
     async (first) => {
       const fixture = await scenario(ORG_A, BRANCH_A, 'overlapping-recalls');
       const { a, b, medicineNotice, batchNotice } = await inOrg(ORG_A, async (db) => {
@@ -1678,22 +1678,18 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
       const notices =
         first === 'medicine' ? [medicineNotice, batchNotice] : [batchNotice, medicineNotice];
       await inOrg(ORG_A, (db) => deps.operations.closeRecall(db, scopeOf(fixture), notices[0].id));
-      expect(await states()).toEqual(
-        first === 'medicine' ? ['RECALLED', 'ACTIVE'] : ['RECALLED', 'RECALLED']
-      );
+      expect(await states()).toEqual(['RECALLED', 'RECALLED']);
       await inOrg(ORG_A, (db) => deps.operations.closeRecall(db, scopeOf(fixture), notices[1].id));
-      // DEV-1070: the closed medicine recall covered batch A, so the end of the batch recall
-      // does not put it back on sale. A safety user reactivates it.
-      expect(await states()).toEqual(
-        first === 'medicine' ? ['RECALLED', 'ACTIVE'] : ['ACTIVE', 'ACTIVE']
-      );
-      if (first === 'medicine')
-        await inOrg(ORG_A, (db) =>
-          deps.operations.setManufacturingBatchState(db, ORG_A, {
-            manufacturingBatchId: a.batch.id,
-            state: 'ACTIVE',
-          })
-        );
+      expect(await states()).toEqual(['RECALLED', 'RECALLED']);
+      await inOrg(ORG_A, async (db) => {
+        for (const { batch } of [a, b])
+          await deps.operations.setManufacturingBatchState(
+            db,
+            ORG_A,
+            { manufacturingBatchId: batch.id, state: 'ACTIVE' },
+            ACTOR
+          );
+      });
       expect(await states()).toEqual(['ACTIVE', 'ACTIVE']);
     }
   );
@@ -1774,7 +1770,7 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
         where: { id: { in: [batch.id, insertedBatchId] } },
       })
     );
-    expect(batches.find(({ id }) => id === batch.id)?.state).toBe('ACTIVE');
+    expect(batches.find(({ id }) => id === batch.id)?.state).toBe('RECALLED');
     expect(batches.find(({ id }) => id === insertedBatchId)?.state).toBe('RECALLED');
     expect(
       await inOrg(ORG_A, (db) =>
@@ -2059,10 +2055,12 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
     });
     const outcomes = await Promise.allSettled([
       inOrg(ORG_A, (db) =>
-        deps.operations.setManufacturingBatchState(db, ORG_A, {
-          manufacturingBatchId: raceBatch.id,
-          state: 'ACTIVE',
-        })
+        deps.operations.setManufacturingBatchState(
+          db,
+          ORG_A,
+          { manufacturingBatchId: raceBatch.id, state: 'ACTIVE' },
+          ACTOR
+        )
       ),
       inOrg(ORG_A, (db) =>
         deps.operations.createRecall(db, scopeOf(race), {
@@ -3157,31 +3155,28 @@ async function closeAcknowledgedRecall(db: ScopedDb, fixture: RecallFixture, not
   return deps.operations.closeRecall(db, scopeOf(fixture), noticeId);
 }
 
-/**
- * DEV-1070: what the end of the last recall leaves when a medicine-wide recall that covered
- * both batches closed before it. Nothing goes back on sale by itself; a safety user
- * reactivates each batch.
- */
+/** Only a separate explicit release makes each covered batch active. */
 async function expectSafetyReactivation(
   fixture: RecallFixture,
-  earlierMedicineRecall: boolean,
+  firstScope: 'batch' | 'medicine',
   lastScope: 'batch' | 'medicine'
 ) {
-  expect(await recallStates(fixture)).toEqual(
-    earlierMedicineRecall
-      ? ['RECALLED', lastScope === 'medicine' ? 'RECALLED' : 'ACTIVE']
-      : ['ACTIVE', 'ACTIVE']
-  );
+  expect(await recallStates(fixture)).toEqual([
+    'RECALLED',
+    firstScope === 'medicine' || lastScope === 'medicine' ? 'RECALLED' : 'ACTIVE',
+  ]);
   await inOrg(ORG_A, async (db) => {
     for (const { batch } of [fixture.first, fixture.second]) {
       const { state } = await db.pharmacyManufacturingBatch.findFirstOrThrow({
         where: { id: batch.id },
       });
       if (state === 'RECALLED')
-        await deps.operations.setManufacturingBatchState(db, ORG_A, {
-          manufacturingBatchId: batch.id,
-          state: 'ACTIVE',
-        });
+        await deps.operations.setManufacturingBatchState(
+          db,
+          ORG_A,
+          { manufacturingBatchId: batch.id, state: 'ACTIVE' },
+          ACTOR
+        );
     }
   });
   expect(await recallStates(fixture)).toEqual(['ACTIVE', 'ACTIVE']);
@@ -3285,7 +3280,7 @@ describeIfDatabase('PH-INV recall authority across manual and DRAP workflows', (
       await inOrg(ORG_A, (db) => closeAcknowledgedRecall(db, fixture, closing!.id));
       expect(await recallStates(fixture)).toEqual([
         'RECALLED',
-        remainingScope === 'medicine' ? 'RECALLED' : 'ACTIVE',
+        closingScope === 'medicine' || remainingScope === 'medicine' ? 'RECALLED' : 'ACTIVE',
       ]);
       const holdings = await inOrg(ORG_A, (db) =>
         deps.ledger.onHand(db, scopeOf(fixture), fixture.medicineId, NOW)
@@ -3294,7 +3289,7 @@ describeIfDatabase('PH-INV recall authority across manual and DRAP workflows', (
         'RECALLED'
       );
       await inOrg(ORG_A, (db) => closeAcknowledgedRecall(db, fixture, remaining!.id));
-      await expectSafetyReactivation(fixture, closingScope === 'medicine', remainingScope);
+      await expectSafetyReactivation(fixture, closingScope, remainingScope);
     }
   );
 
@@ -3323,7 +3318,7 @@ describeIfDatabase('PH-INV recall authority across manual and DRAP workflows', (
       expect(closed.status).toBe('CLOSED');
       expect(await recallStates(fixture)).toEqual([
         'RECALLED',
-        remainingScope === 'medicine' ? 'RECALLED' : 'ACTIVE',
+        drapScope === 'medicine' || remainingScope === 'medicine' ? 'RECALLED' : 'ACTIVE',
       ]);
       const restored = await inOrg(ORG_A, async (db) => ({
         available: await db.pharmacyStockBalance.findMany({
@@ -3345,7 +3340,7 @@ describeIfDatabase('PH-INV recall authority across manual and DRAP workflows', (
       expect(restored.reversals).toBe(2);
       expect(restored.remaining.status).toBe('OPEN');
       await inOrg(ORG_A, (db) => closeAcknowledgedRecall(db, fixture, remaining.id));
-      await expectSafetyReactivation(fixture, drapScope === 'medicine', remainingScope);
+      await expectSafetyReactivation(fixture, drapScope, remainingScope);
     }
   );
 
@@ -3836,6 +3831,29 @@ describeIfDatabase('DEV-1070 all-batches DRAP recall', () => {
         'Synthetic clearance'
       )
     );
+    await expect(
+      inOrg(ORG_A, (db) =>
+        deps.ledger.allocateForSale(db, scopeOf(f), {
+          medicineId: f.medicineId,
+          requiredUnits: 1,
+          at: NOW,
+          idempotencyKeyPrefix: tag('still-recalled'),
+        })
+      )
+    ).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
+    await inOrg(ORG_A, async (db) => {
+      const batches = await db.pharmacyManufacturingBatch.findMany({
+        where: { organizationId: ORG_A, medicineId: f.medicineId },
+      });
+      expect(batches).toHaveLength(2);
+      for (const batch of batches)
+        await deps.operations.setManufacturingBatchState(
+          db,
+          ORG_A,
+          { manufacturingBatchId: batch.id, state: 'ACTIVE' },
+          ACTOR
+        );
+    });
     const sale = await inOrg(ORG_A, (db) =>
       deps.ledger.allocateForSale(db, scopeOf(f), {
         medicineId: f.medicineId,

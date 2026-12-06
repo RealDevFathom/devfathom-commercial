@@ -325,6 +325,8 @@ describeIfDatabase('DEV-1070 recall confirmation scope', () => {
             'Synthetic clearance'
           )
         );
+        // The original disposition was restored, but explicit batch release is separate.
+        await expect(sell(medicineId, 1)).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
         expect(await units(arrival)).toEqual({ saleable: 14, held: 3 });
         expect(await entries(arrival)).toEqual([
           expect.objectContaining({ authority: 'INVENTORY', origin: 'GOODS_IN', quantityUnits: 3 }),

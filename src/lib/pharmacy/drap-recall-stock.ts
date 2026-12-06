@@ -5,25 +5,8 @@ import { releaseCounterQuotasForSafety } from './counter-stock-holds';
 import { isAllBatches } from './drap-recall-lock';
 import type { LedgerScope } from './stock-ledger';
 
-/**
- * Which notices count: the open ones, or with `since` (null when unknown) also every notice
- * that was still open at that moment, whether or not it has been closed since.
- */
-function coveringNotices(since?: Date | null) {
-  if (since === undefined) return { status: 'OPEN' as const };
-  return since ? { OR: [{ status: 'OPEN' as const }, { closedAt: { gte: since } }] } : {};
-}
-
-/** Include old one-batch notice roots only when the original matched notice covers all batches.
- * `exceptNoticeId` leaves out the notice a caller is closing or reversing.
- */
-export async function openReceiptRecall(
-  db: ScopedDb,
-  organizationId: string,
-  medicineId: string,
-  exceptNoticeId?: string,
-  since?: Date | null
-) {
+/** Match all-batches notices, including legacy one-batch roots. */
+export async function openReceiptRecall(db: ScopedDb, organizationId: string, medicineId: string) {
   const candidates = await db.pharmacyDrapIngest.findMany({
     where: {
       organizationId,
@@ -33,8 +16,7 @@ export async function openReceiptRecall(
       matchDetails: { path: ['medicineId'], equals: medicineId },
       recallNotice: {
         organizationId,
-        ...coveringNotices(since),
-        ...(exceptNoticeId ? { id: { not: exceptNoticeId } } : {}),
+        status: 'OPEN',
       },
     },
     orderBy: [{ reviewedAt: 'asc' }, { id: 'asc' }],
@@ -54,61 +36,20 @@ export async function openReceiptRecall(
   );
 }
 
-/**
- * DEV-1070: whether an open recall other than `exceptNoticeId` covers every batch of this
- * medicine: a medicine-wide notice, or an all-batches DRAP notice in any form, including an
- * old one-batch notice root (its batchId is the medicine's first batch and its medicineId is
- * NULL). No recall closure, reversal or reactivation may make a batch of such a medicine
- * ACTIVE: closing, reversing and reactivating all ask this one question.
- */
+/** A live medicine-wide or DRAP all-batches recall bars explicit batch release. */
 export async function medicineHasOpenAllBatchesRecall(
   db: ScopedDb,
   organizationId: string,
-  medicineId: string,
-  exceptNoticeId?: string,
-  since?: Date | null
+  medicineId: string
 ) {
   const medicineWide = await db.pharmacyRecallNotice.count({
     where: {
       organizationId,
-      ...coveringNotices(since),
+      status: 'OPEN',
       medicineId,
-      ...(exceptNoticeId ? { id: { not: exceptNoticeId } } : {}),
     },
   });
-  return (
-    medicineWide > 0 ||
-    (await openReceiptRecall(db, organizationId, medicineId, exceptNoticeId, since)) !== null
-  );
-}
-
-/**
- * DEV-1070: the batches the end of notice `noticeId` must leave RECALLED. Another all-batches
- * recall covered them at some point: it is open, or it was open while the batch existed and
- * has closed since. Either way no closing order puts such a batch back on sale by itself; a
- * safety user reactivates it once no all-batches recall covers the medicine
- * (`setManufacturingBatchState`). A batch whose creation time is not known counts every
- * other all-batches recall of its medicine.
- */
-export async function batchesKeptByOtherAllBatchesRecalls(
-  db: ScopedDb,
-  organizationId: string,
-  batches: ReadonlyArray<{ id: string; medicineId: string; createdAt?: Date | null }>,
-  noticeId: string
-) {
-  const answers = new Map<string, boolean>();
-  const kept = new Set<string>();
-  for (const batch of batches) {
-    const since = batch.createdAt ?? null;
-    const key = `${batch.medicineId}:${since?.getTime() ?? ''}`;
-    if (!answers.has(key))
-      answers.set(
-        key,
-        await medicineHasOpenAllBatchesRecall(db, organizationId, batch.medicineId, noticeId, since)
-      );
-    if (answers.get(key)) kept.add(batch.id);
-  }
-  return kept;
+  return medicineWide > 0 || (await openReceiptRecall(db, organizationId, medicineId)) !== null;
 }
 
 /** Caller holds the medicine's receipt lock until commit.
@@ -117,9 +58,8 @@ export async function batchesKeptByOtherAllBatchesRecalls(
  * opened by hand), every batch that receives stock is recalled,
  * so neither its accepted nor its rejected units can be sold, released by the inventory
  * permission alone or made available by a count. An old one-batch notice root (an unnamed
- * recall confirmed when the medicine had one batch) covers the same later batches: only the
- * root's own batch is left to the notice. Reactivating such a batch needs the safety
- * permission once the notice is closed (`setManufacturingBatchState`).
+ * recall confirmed when the medicine had one batch) also covers later batches. Closing
+ * a recall never reactivates any batch. A safety user must release each batch explicitly.
  *
  * A batch already on sale (received before this rule) may have stock on other shelves with
  * offline counter quotas. Recalling it here revokes them, as an explicit recall does.

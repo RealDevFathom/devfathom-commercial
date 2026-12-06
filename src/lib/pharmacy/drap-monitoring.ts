@@ -5,12 +5,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { releaseCounterQuotasForSafety } from './counter-stock-holds';
 import { PharmacyInventoryError } from './inventory';
-import {
-  lockRecallAuthority,
-  lockRecallBatches,
-  quarantinePart,
-  releaseRecallBatches,
-} from './inventory-operations';
+import { lockRecallAuthority, lockRecallBatches, quarantinePart } from './inventory-operations';
 import { isAllBatches, lockConfirmingDrapRecall, lockClosingDrapRecall } from './drap-recall-lock';
 import { confirmPriceChanges } from './pricing';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
@@ -700,7 +695,7 @@ export async function reverseRecallQuarantine(
     if (originals.length !== 2) throw new PharmacyInventoryError('INVALID_STATE');
     originalsByAction.set(action.id, originals);
   }
-  // DEV-825: the recalled batches (released below), then every balance the
+  // DEV-825: the recalled batches, then every balance the
   // reversals write, each in the global key order, before the first write.
   await lockRecallBatches(db, scope.organizationId, recall);
   await lockStockBalances(
@@ -734,7 +729,7 @@ export async function reverseRecallQuarantine(
       data: { reversedById: scope.actorId, reversedAt: new Date(), reversalReason: reason },
     });
   }
-  await releaseRecallBatches(db, scope.organizationId, recall);
+  // Reversing the ledger movements does not make the batch saleable.
   return db.pharmacyRecallNotice.update({
     where: { organizationId_id: { organizationId: scope.organizationId, id: recall.id } },
     data: { status: 'CLOSED', closedById: scope.actorId, closedAt: new Date() },

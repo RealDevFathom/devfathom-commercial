@@ -1,6 +1,6 @@
 /**
  * G93: closing a recall locks the affected inventory lots, in id order, before it
- * reads their holdings and releases the batches. Needs a migrated PostgreSQL with
+ * reads their holdings and closes the notice. Needs a migrated PostgreSQL with
  * forced row security; skipped when no database URL is set.
  */
 import { randomBytes } from 'node:crypto';
@@ -187,7 +187,7 @@ describeIfDatabase('G93 closeRecall locks the affected lots', () => {
       ).toMatchObject({ status: 'CLOSED' });
       expect(
         await db.pharmacyManufacturingBatch.findFirstOrThrow({ where: { id: f.batchId } })
-      ).toMatchObject({ state: 'ACTIVE' });
+      ).toMatchObject({ state: 'RECALLED', releasedAt: null });
     });
   }, 30_000);
 

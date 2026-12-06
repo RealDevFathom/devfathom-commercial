@@ -16,10 +16,7 @@ import {
   type CounterQuotaSafetyCause,
 } from './counter-stock-holds';
 import { lockClosingDrapRecall, lockConfirmingDrapRecall } from './drap-recall-lock';
-import {
-  batchesKeptByOtherAllBatchesRecalls,
-  medicineHasOpenAllBatchesRecall,
-} from './drap-recall-stock';
+import { medicineHasOpenAllBatchesRecall } from './drap-recall-stock';
 import { arrangementFor, PharmacyInventoryError } from './inventory';
 import {
   planQuarantineRelease,
@@ -39,33 +36,6 @@ export async function lockRecallAuthority(db: ScopedDb, organizationId: string) 
   await db.$queryRaw(
     Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`pharmacy-recall-authority:${organizationId}`}, 0))`
   );
-}
-
-/** Caller holds the recall-authority lock until this notice is closed and committed. */
-export async function releaseRecallBatches(
-  db: ScopedDb,
-  organizationId: string,
-  notice: { id: string; batchId: string | null; medicineId: string | null }
-) {
-  // DEV-825: batch class first, in key order, through the shared helper.
-  const batches = await lockRecallBatches(db, organizationId, notice);
-  const kept = await batchesKeptByOtherAllBatchesRecalls(db, organizationId, batches, notice.id);
-  // Decide per batch: a medicine recall can overlap batch recalls for only some
-  // of its batches, and a batch recall can overlap a medicine-wide recall.
-  await db.$executeRaw(Prisma.sql`
-    UPDATE "pharmacy_manufacturing_batches" AS batch
-    SET state = 'ACTIVE', "stateReason" = NULL, "stateChangedAt" = NULL,
-        "updatedAt" = clock_timestamp()
-    WHERE batch."organizationId" = ${organizationId}
-      AND ${notice.batchId ? Prisma.sql`batch.id = ${notice.batchId}` : Prisma.sql`batch."medicineId" = ${notice.medicineId}`}
-      AND NOT (batch.id = ANY(${[...kept]}::text[]))
-      AND NOT EXISTS (
-        SELECT 1 FROM "pharmacy_recall_notices" AS recall
-        WHERE recall."organizationId" = batch."organizationId"
-          AND recall.status = 'OPEN' AND recall.id <> ${notice.id}
-          AND recall."batchId" = batch.id
-      )
-  `);
 }
 
 export class OpenRecallConflictError extends Error {
@@ -106,12 +76,27 @@ export async function setManufacturingBatchState(
       throw new OpenRecallConflictError();
   }
 
+  let release: { releasedById: string; releasedByName: string; releasedAt: Date } | undefined;
+  if (input.state === 'ACTIVE' && batch.state !== 'ACTIVE') {
+    // A release needs a real tenant actor. Store the name on the batch in the same
+    // transaction so a later rename, failed audit write, or repeat click cannot change it.
+    const pharmacist = actorId
+      ? await db.user.findFirst({
+          where: { id: actorId, organizationId },
+          select: { name: true },
+        })
+      : null;
+    if (!actorId || !pharmacist?.name.trim()) throw new PharmacyInventoryError('INVALID_STATE');
+    release = { releasedById: actorId, releasedByName: pharmacist.name, releasedAt: new Date() };
+  }
+
   const updated = await db.pharmacyManufacturingBatch.update({
     where: { id: batch.id },
     data: {
       state: input.state,
       stateReason: input.state === 'ACTIVE' ? null : (input.reason ?? null),
       stateChangedAt: input.state === 'ACTIVE' ? null : new Date(),
+      ...release,
     },
   });
   // DEV-957: a recalled or quarantined batch is off sale everywhere, so no counter may
@@ -1467,8 +1452,8 @@ export async function closeRecall(
   scope: Pick<LedgerScope, 'organizationId' | 'actorId'>,
   noticeId: string
 ) {
-  // Batch reactivation is organization-wide, so branch-narrowed RLS must not
-  // hide holdings or acknowledgements used to authorize that decision.
+  // Recall closure is organization-wide. Branch-narrowed RLS must not hide
+  // holdings or acknowledgements used to authorize it.
   const [binding] = await db.$queryRaw<Array<{ branchId: string | null }>>(
     Prisma.sql`SELECT NULLIF(current_setting('app.current_branch_id', true), '') AS "branchId"`
   );
@@ -1488,8 +1473,7 @@ export async function closeRecall(
   });
   if (!notice) throw new PharmacyInventoryError('INVALID_STATE');
   // Recall creation and closure serialize on the affected batches. Lock before
-  // checking competing notices so a recall that was waiting on this batch can
-  // never be hidden by the snapshot and then overwritten with ACTIVE.
+  // checking acknowledgements and holdings so closure uses a consistent scope.
   const lockedBatches = await lockRecallBatches(db, scope.organizationId, notice);
   if (!lockedBatches.length) throw new PharmacyInventoryError('INVALID_STATE');
   // G93: then the affected lots (the lot class follows the batch class in the
@@ -1533,36 +1517,7 @@ export async function closeRecall(
     });
     if (affectedLot) throw new PharmacyInventoryError('INVALID_STATE');
   }
-  const remaining = await db.pharmacyRecallNotice.findMany({
-    where: {
-      organizationId: scope.organizationId,
-      status: 'OPEN',
-      id: { not: notice.id },
-      batchId: { in: lockedBatches.map(({ id }) => id) },
-    },
-    select: { batchId: true },
-  });
-  // DEV-1070: medicine-wide and all-batches recalls, including an old one-batch root, that
-  // are open or covered the batch before closing.
-  const kept = await batchesKeptByOtherAllBatchesRecalls(
-    db,
-    scope.organizationId,
-    lockedBatches,
-    notice.id
-  );
-  // Release only locked batches with no other open recall. A medicine-wide
-  // update could overwrite a newly inserted batch's independent recall, and
-  // one overlapping notice must not keep every other batch blocked.
-  const releasableIds = lockedBatches
-    .filter(
-      (batch) => !kept.has(batch.id) && remaining.every((other) => other.batchId !== batch.id)
-    )
-    .map(({ id }) => id);
-  if (releasableIds.length)
-    await db.pharmacyManufacturingBatch.updateMany({
-      where: { organizationId: scope.organizationId, id: { in: releasableIds } },
-      data: { state: 'ACTIVE', stateReason: null, stateChangedAt: null },
-    });
+  // Closing the notice does not release any batch or change stock disposition.
   return db.pharmacyRecallNotice.update({
     where: { id: notice.id },
     data: { status: 'CLOSED', closedById: scope.actorId, closedAt: new Date() },
