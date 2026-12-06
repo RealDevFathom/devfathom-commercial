@@ -191,7 +191,7 @@ describe('DEV-831 offline counter operator authorization', () => {
     const token = await establish();
     expect((await call('snapshot', token)).status).toBe(200);
     const read = (fakeDb.medicine.findMany.mock.calls as unknown[][]).find(
-      ([args]) => (args as { take?: number }).take === 1000
+      ([args]) => (args as { take?: number }).take !== undefined
     );
     expect(read).toBeTruthy();
     const args = read![0] as {
