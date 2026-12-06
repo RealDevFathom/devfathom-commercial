@@ -44,6 +44,25 @@ export type PackConversion = {
   chain: readonly PackConversionStep[];
 };
 
+/**
+ * The ONE pack-size rule, shared by receiving and the counter: the canonical
+ * units in one pack at each level of a chain (outermost first) is the product
+ * of `unitsPerParent` from that level down to the innermost level.
+ */
+export function canonicalUnitsDownChain(unitsPerParent: readonly number[]): number[] {
+  const totals: number[] = new Array(unitsPerParent.length).fill(1);
+  let running = 1;
+  for (let index = unitsPerParent.length - 1; index >= 0; index -= 1) {
+    const factor = unitsPerParent[index]!;
+    running *= factor;
+    if (!Number.isSafeInteger(factor) || factor <= 0 || !Number.isSafeInteger(running)) {
+      throw new PharmacyMedicineError('INVALID_CONVERSION');
+    }
+    totals[index] = running;
+  }
+  return totals;
+}
+
 /** Use the counter's conversion for standalone packs and complete sale hierarchies. */
 export function salePackUnits(
   levels: readonly SalePackLevel[],
@@ -99,7 +118,6 @@ export function packConversions(
   return effective.map((level) => {
     const chain: PackConversionStep[] = [];
     const seen = new Set<string>();
-    let canonicalUnitsPerPack = 1;
     let cursor: PackLevelNode | undefined = level;
     while (cursor && !seen.has(cursor.id)) {
       seen.add(cursor.id);
@@ -108,13 +126,12 @@ export function packConversions(
         level: cursor.level,
         unitsPerParent: cursor.unitsPerParent,
       });
-      canonicalUnitsPerPack *= cursor.unitsPerParent;
       cursor = children.get(cursor.id)?.[0];
     }
     return {
       packLevelId: level.id,
       level: level.level,
-      canonicalUnitsPerPack,
+      canonicalUnitsPerPack: chain.reduce((total, step) => total * step.unitsPerParent, 1),
       chain,
     };
   });

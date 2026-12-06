@@ -15,6 +15,7 @@
  */
 
 import { PharmacyMedicineError, priceFromLot, parseDefaultPackSize } from './medicine';
+import { canonicalUnitsDownChain } from './pack-conversion';
 
 /** The three units a pharmacy counter sells in (POS-03). */
 export type SaleUnitKind = 'PACK' | 'STRIP' | 'UNIT';
@@ -143,36 +144,18 @@ export function saleUnitOptions(input: {
 }): SaleUnitOption[] {
   assertPositiveInteger(input.unitsPerPack);
   const chain = chainFrom(input.packLevels, input.rootPackLevelId);
-  // The receiving setup also supports a standalone pack counted directly in
-  // canonical units. It offers that sealed pack and, when it holds more than
-  // one, the loose canonical unit — never an invented strip.
-  // A leaf received within an existing hierarchy is already one canonical
-  // unit; its unitsPerParent describes its parent, not the received pack.
-  if (chain.length === 1) {
-    const pack = chain[0]!;
-    assertPositiveInteger(pack.unitsPerParent);
-    const canonicalUnits = pack.parentPackLevelId === null ? pack.unitsPerParent : 1;
-    if (canonicalUnits !== input.unitsPerPack) {
-      throw new PharmacyMedicineError('INVALID_CONVERSION');
-    }
-    return lotSaleUnitOptions({
-      packLevelId: pack.id,
-      levelLabel: pack.level,
-      unitsPerPack: canonicalUnits,
-    });
-  }
-
-  // Cumulative canonical units, computed from the base unit upwards.
-  const canonical: number[] = new Array(chain.length).fill(1);
-  for (let index = chain.length - 2; index >= 0; index -= 1) {
-    const child = chain[index + 1]!;
-    assertPositiveInteger(child.unitsPerParent);
-    const total = canonical[index + 1]! * child.unitsPerParent;
-    if (!Number.isSafeInteger(total)) throw new PharmacyMedicineError('INVALID_CONVERSION');
-    canonical[index] = total;
-  }
+  // One rule for every shape: the receiving resolver's product of the chain.
+  const canonical = setupCumulativeUnits(chain);
   if (canonical[0] !== input.unitsPerPack) {
     throw new PharmacyMedicineError('INVALID_CONVERSION');
+  }
+  if (chain.length === 1) {
+    // A standalone pack offers itself and, when it holds more than one, the loose unit.
+    return lotSaleUnitOptions({
+      packLevelId: chain[0]!.id,
+      levelLabel: chain[0]!.level,
+      unitsPerPack: canonical[0]!,
+    });
   }
 
   return chain.map((node, index) => ({
@@ -301,15 +284,7 @@ export function packLevelCanonicalUnits(input: {
   const counts = new Set<number>();
   const read = (levels: readonly PackLevelNode[]) => {
     try {
-      const chain = chainFrom(levels, input.packLevelId);
-      if (chain.length > 1) {
-        counts.add(setupCumulativeUnits(chain)[0]!);
-        return;
-      }
-      // A lone top level counts its own units; a leaf under a parent is one unit.
-      const units = chain[0]!.parentPackLevelId === null ? chain[0]!.unitsPerParent : 1;
-      assertPositiveInteger(units);
-      counts.add(units);
+      counts.add(setupCumulativeUnits(chainFrom(levels, input.packLevelId))[0]!);
     } catch {
       // Not derivable from this arrangement.
     }
@@ -484,20 +459,24 @@ export function resolveCounterSaleUnits(input: {
  * canonical unit and each level above multiplies its child's count.
  */
 function setupCumulativeUnits(chain: readonly PackLevelNode[]): number[] {
+  const received = canonicalUnitsDownChain(chain.map((node) => node.unitsPerParent));
+  const leaf = chain[chain.length - 1]!;
   if (chain.length === 1) {
-    assertPositiveInteger(chain[0]!.unitsPerParent);
-    return [chain[0]!.unitsPerParent];
+    // A lone top level is a pack of its own units; a leaf under a parent is one unit.
+    return [leaf.parentPackLevelId === null ? received[0]! : 1];
   }
-  const cumulative: number[] = new Array(chain.length).fill(1);
-  for (let index = chain.length - 2; index >= 0; index -= 1) {
-    const child = chain[index + 1]!;
-    assertPositiveInteger(child.unitsPerParent);
-    const total = cumulative[index + 1]! * child.unitsPerParent;
-    if (!Number.isSafeInteger(total)) throw new PharmacyMedicineError('INVALID_CONVERSION');
-    cumulative[index] = total;
+  // Older catalogues end in a base-unit node (UNIT, TABLET, ...) that stores its
+  // multiplier on the child: that node is one canonical unit and each level below the
+  // top counts what it holds. The top level keeps the receiving size.
+  if (!CONTAINER_LEVELS.has(leaf.level) && leaf.unitsPerParent > 1) {
+    const top = chain[0]!.parentPackLevelId === null ? received[0]! : received[1]!;
+    return [top, ...received.slice(2), 1];
   }
-  return cumulative;
+  return received;
 }
+
+/** Stored levels that hold other levels; any other leaf label is the base unit. */
+const CONTAINER_LEVELS = new Set(['CARTON', 'BOX', 'STRIP', 'PACK']);
 
 /**
  * The pack setup in shop words, outermost first: `1 box = 10 strips × 10 tablets`.

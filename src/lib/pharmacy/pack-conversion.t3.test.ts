@@ -17,17 +17,14 @@ function counts() {
   };
 }
 
-it('documents both current readings of the same stored carton', () => {
-  expect(counts()).toEqual({ receiving: 200, counter: [40] });
+it('reads the stored carton as 200 units in both receiving and the counter', () => {
+  expect(counts()).toEqual({ receiving: 200, counter: [200] });
 });
 
-it.fails(
-  'receiving and counter agree on the carton size (pending the pack hierarchy decision)',
-  () => {
-    const { receiving, counter } = counts();
-    expect(counter).toEqual([receiving]);
-  }
-);
+it('receiving and counter agree on the carton size', () => {
+  const { receiving, counter } = counts();
+  expect(counter).toEqual([receiving]);
+});
 
 // These counts and chains match develop's receiving behavior at cf3ac38f.
 it.each([
