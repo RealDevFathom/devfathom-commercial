@@ -58,6 +58,8 @@ const BRANCH_A_TWO = `branch_a_two_${suffix}`;
 const BRANCH_A_THREE = `branch_a_three_${suffix}`;
 const BRANCH_GUC = `branch_guc_${suffix}`;
 const ACTOR = 'user_pharmacist';
+// Explicit reactivation must resolve an actual member for persisted attribution.
+const RELEASER = `user_releaser_${suffix}`;
 // A write-off witness must be an ACTIVE member of the organization holding an
 // active assignment to the branch (`writeOff`). A user id is a global primary
 // key, so the witness is suffixed per run like the branches above.
@@ -390,6 +392,17 @@ beforeAll(async () => {
         organizationId: ORG_A,
         name: 'Write-off witness',
         email: `${WITNESS}@example.invalid`,
+        department: 'PHARMACY',
+        title: 'Pharmacist',
+        status: 'ACTIVE',
+      },
+    });
+    await db.user.create({
+      data: {
+        id: RELEASER,
+        organizationId: ORG_A,
+        name: 'Stock ledger release pharmacist',
+        email: `${RELEASER}@example.invalid`,
         department: 'PHARMACY',
         title: 'Pharmacist',
         status: 'ACTIVE',
@@ -1687,7 +1700,7 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
             db,
             ORG_A,
             { manufacturingBatchId: batch.id, state: 'ACTIVE' },
-            ACTOR
+            RELEASER
           );
       });
       expect(await states()).toEqual(['ACTIVE', 'ACTIVE']);
@@ -2059,7 +2072,7 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
           db,
           ORG_A,
           { manufacturingBatchId: raceBatch.id, state: 'ACTIVE' },
-          ACTOR
+          RELEASER
         )
       ),
       inOrg(ORG_A, (db) =>
@@ -3175,7 +3188,7 @@ async function expectSafetyReactivation(
           db,
           ORG_A,
           { manufacturingBatchId: batch.id, state: 'ACTIVE' },
-          ACTOR
+          RELEASER
         );
     }
   });
@@ -3851,7 +3864,7 @@ describeIfDatabase('DEV-1070 all-batches DRAP recall', () => {
           db,
           ORG_A,
           { manufacturingBatchId: batch.id, state: 'ACTIVE' },
-          ACTOR
+          RELEASER
         );
     });
     const sale = await inOrg(ORG_A, (db) =>
