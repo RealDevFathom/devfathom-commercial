@@ -185,9 +185,10 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
         stop.mockRestore();
       }
     });
-    // Intended: the regulatory gate admits any active branch of the tenant, no assignment needed (pharmacy-procedure-gates.ts:394, 612).
-    it('hands an unassigned branch to the ledger', () =>
-      expect(outcome).toMatchObject({ message: 'D9 stopped before ledger access' }));
+    // The regulatory resolver checks the tenant, then hands an unassigned branch to the ledger.
+    it.fails('refuses before the ledger receives any input', () =>
+      expect(outcome).toMatchObject(branchRefusal)
+    );
   });
 
   describe('branch identifier opacity', () => {
@@ -264,10 +265,8 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
         }
       });
     });
-    // Intended: the regulatory recall queries read the whole pharmacy (pharmacy-procedure-gates.ts:545-555).
-    it('shows the whole pharmacy’s units for an unassigned branch', () => {
-      expect(outsideUnits).toBe(7);
-    });
+    // The regulatory query reads branch stock tenant-wide without applying the member’s assignments.
+    it.fails('shows zero units from an unassigned branch', () => expect(outsideUnits).toBe(0));
   });
 
   it.each(supportProtected)('%s refuses support before any business write', async (name) => {

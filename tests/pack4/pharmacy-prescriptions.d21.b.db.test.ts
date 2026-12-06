@@ -121,9 +121,9 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('D21 prescription procedure boun
     }
   );
 
-  // Intended: patients, prescribers and prescriptions have no branch column, so these handlers are tenant-wide and need no branch assignment.
-  test.for(branchless)(
-    '%s serves an entitled employee with no assigned branches tenant-wide',
+  // These tenant-wide handlers reach clinical operations without requiring a branch assignment.
+  test.fails.for(branchless)(
+    '%s refuses an entitled employee with no assigned branches',
     async (name, { fixture: { home, run } }) => {
       const missing = ids('d21-absent');
       const replies = await run(
@@ -135,7 +135,13 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('D21 prescription procedure boun
         ],
         { guard: true }
       );
-      expect(replies).toEqual([stoppedAt(name), stoppedAt(name)]);
+      if (name === 'counterPatients' && 'value' in replies[0]) {
+        expect(replies[0].value).toEqual({ patients: [] });
+      } else
+        expect(replies[0]).toMatchObject({
+          code: expect.stringMatching(/^(FORBIDDEN|NOT_FOUND)$/),
+        });
+      expect(replies[1]).toEqual(replies[0]);
     }
   );
 

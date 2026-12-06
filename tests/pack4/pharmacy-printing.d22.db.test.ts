@@ -432,12 +432,9 @@ describe.skipIf(!databaseUrl)('D22 pharmacy printing caller on PostgreSQL 16', (
           expect(await snapshot(f)).toEqual(before);
         })
       );
-      // Intended: bridge administration is workspace-administrator only, with no branch assignment in the gate (pharmacy-procedure-gates.ts:1543-1546, 1554-1557, 1579-1582).
-      it('lets a workspace administrator assigned to a different branch reach the bridge path', () => {
-        expect(result).toEqual({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'D22 stopped before reaching print persistence.',
-        });
+      // Defect: the admin bridge path checks tenant membership but not branch assignment.
+      it.fails('refuses a user assigned only to a different branch', () => {
+        expect(result).toMatchObject(outside);
       });
     });
   }
