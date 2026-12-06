@@ -92,6 +92,40 @@ async function visibleLegalHoldTarget(
   if (target.branchId === null) return true;
   return isAdmittedBranch(db, { organizationId, actorId }, target.branchId);
 }
+type LegalHoldInput = {
+  holdKey: string;
+  recordClass: 'PRESCRIPTION' | 'CONTROLLED_REGISTER' | 'FISCAL' | 'AUDIT';
+  recordId: string;
+  kind: 'PLACED' | 'RELEASED';
+  reason: string;
+};
+
+/**
+ * Appends a legal-hold event unless it repeats the latest event of the same hold. Call it
+ * inside a transaction: the advisory lock serialises writers of one hold, so two identical
+ * concurrent requests cannot both pass the lookup and each insert a row.
+ */
+export async function appendLegalHoldEvent(
+  tx: ScopedDb,
+  organizationId: string,
+  actorUserId: string,
+  input: LegalHoldInput
+) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`pharmacy-legal-hold:${organizationId}:${input.recordClass}:${input.recordId}:${input.holdKey}`}, 0))`;
+  // An identical repeat of the latest event for this hold returns it, not a second row.
+  const latest = await tx.pharmacyLegalHoldEvent.findFirst({
+    where: {
+      organizationId,
+      holdKey: input.holdKey,
+      recordClass: input.recordClass,
+      recordId: input.recordId,
+    },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+  });
+  if (latest && latest.kind === input.kind && latest.reason === input.reason) return latest;
+  return tx.pharmacyLegalHoldEvent.create({ data: { ...input, actorUserId } });
+}
+
 /** DEV-96: 100 years. Matches the cap in pharmacy_retention_days(). */
 const MAX_RETENTION_DAYS = 36_525;
 
@@ -521,20 +555,7 @@ export const pharmacySafetyRouter = router({
         ) {
           throw new TRPCError({ code: 'NOT_FOUND', message: LEGAL_HOLD_TARGET_MISSING });
         }
-        // An identical repeat of the latest event for this hold returns it, not a second row.
-        const latest = await tx.pharmacyLegalHoldEvent.findFirst({
-          where: {
-            organizationId,
-            holdKey: input.holdKey,
-            recordClass: input.recordClass,
-            recordId: input.recordId,
-          },
-          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        });
-        if (latest && latest.kind === input.kind && latest.reason === input.reason) return latest;
-        return tx.pharmacyLegalHoldEvent.create({
-          data: { ...input, actorUserId: ctx.session!.user.id },
-        });
+        return appendLegalHoldEvent(scoped, organizationId, ctx.session!.user.id, input);
       });
     }),
   legalHoldStatus: safety
