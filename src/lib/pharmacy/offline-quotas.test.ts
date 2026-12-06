@@ -27,7 +27,13 @@ const openWhere = {
 function mockDb() {
   const quotas = { create: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() };
   const query = vi.fn();
-  const db = { pharmacyDeviceLotQuota: quotas, $queryRaw: query } as unknown as ScopedDb;
+  // T3g: a grant reads the lot to see whether it is sold sealed-only; none here, so no such rule.
+  const lots = { findFirst: vi.fn().mockResolvedValue(null) };
+  const db = {
+    pharmacyDeviceLotQuota: quotas,
+    pharmacyInventoryLot: lots,
+    $queryRaw: query,
+  } as unknown as ScopedDb;
   return { db, quotas, query };
 }
 
