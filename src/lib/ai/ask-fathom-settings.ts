@@ -78,9 +78,20 @@ export async function readAskFathomAvailability(
 } | null> {
   const settings = await readAskFathomSettings(db, organizationId);
   if (!settings) return null;
-  const provider = readAIProviderReadiness(env);
+  const provider = await readProviderReadiness(env);
   const routed = await readRoutedAvailabilityFor(provider, env);
   return { availability: askFathomAvailability(settings, provider, routed), provider, routed };
+}
+
+/**
+ * Provider readiness as the router will use it: under a platform Force only the forced
+ * provider counts, so AI_PROVIDER_ORDER cannot make a forced provider look unavailable.
+ */
+export async function readProviderReadiness(env: Env = process.env): Promise<AIProviderReadiness> {
+  const base = readAIProviderReadiness(env);
+  if (base.ready) return base;
+  const forced = await (await import('./router')).readForcedProvider(env);
+  return forced ? readAIProviderReadiness(env, forced) : base;
 }
 
 /**
