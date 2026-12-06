@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
-import { router, protectedProcedure, hrProcedure } from '../trpc';
+import type { Prisma } from '@/generated/prisma/client';
+import { can, subjectFromSession } from '@/lib/abac';
+import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { admittedBranchIdsFor } from '../pharmacy-access';
+import { resolveRestaurantReadBranchIds } from '../restaurant-actor';
+import { router, protectedProcedure, hrProcedure, type TRPCContext } from '../trpc';
 import { annotateAudit } from '../audit';
 
 /**
@@ -15,7 +20,7 @@ import { annotateAudit } from '../audit';
  *  - Cycle CRUD + reviewer assignment are HR/Admin only (`hrProcedure`, backed by
  *    the ABAC 'hr:access' capability + audited).
  *  - Submitting a review is gated to the *assigned reviewer* inside the resolver.
- *  - Read visibility (`listReviews`) is scoped per role: HR/Admin see everything;
+ *  - Read visibility (`listReviews`) is scoped per role: HR access admits reviews in scope;
  *    a reviewer sees the reviews they were assigned; a subject sees only
  *    SUBMITTED reviews written about them (drafts about you stay private).
  */
@@ -44,8 +49,116 @@ const reviewInclude = {
   reviewer: { select: personSelect },
 } as const;
 
-function isPrivileged(role?: string | null): boolean {
-  return role === 'ADMIN' || role === 'HR';
+type ReviewContext = TRPCContext & { session: NonNullable<TRPCContext['session']> };
+
+// Cycles and reviews have no branch column. Use their creator and participants'
+// live memberships. Both names and the feedback are returned by each review read.
+async function memberScope(ctx: ReviewContext): Promise<Prisma.UserWhereInput> {
+  const { organizationId, vertical } = ctx.entitlements;
+  switch (vertical) {
+    case 'AGENCY':
+      return { organizationId };
+    case 'PHARMACY': {
+      const ids = [...(await admittedBranchIdsFor(ctx))];
+      if (ids.length === 0) return { organizationId, id: { in: [] } };
+      return {
+        organizationId,
+        OR: [
+          { id: ctx.session.user.id },
+          {
+            pharmacyBranchAssignments: {
+              some: {
+                organizationId,
+                active: true,
+                branchId: { in: ids },
+                branch: { organizationId, active: true },
+              },
+            },
+          },
+        ],
+      };
+    }
+    case 'RESTAURANT': {
+      const ids = await resolveRestaurantReadBranchIds(ctx);
+      const branch = { organizationId, active: true, id: { in: ids } };
+      return {
+        organizationId,
+        OR: [
+          { id: ctx.session.user.id },
+          { restaurantBranchAssignments: { some: { organizationId, branch } } },
+          {
+            restaurantStaffProfiles: {
+              some: { organizationId, status: 'ACTIVE', primaryBranch: branch },
+            },
+          },
+        ],
+      };
+    }
+    case 'HOSPITALITY':
+      return {
+        organizationId,
+        hotelPropertyAssignments: {
+          some: {
+            organizationId,
+            active: true,
+            property: {
+              organizationId,
+              active: true,
+              assignments: {
+                some: {
+                  organizationId,
+                  userId: ctx.session.user.id,
+                  active: true,
+                },
+              },
+            },
+          },
+        },
+      };
+    default:
+      throw new TRPCError({ code: 'FORBIDDEN' });
+  }
+}
+
+function reviewScope(member: Prisma.UserWhereInput) {
+  return { subject: member, reviewer: member };
+}
+
+async function lockCycle(tx: Prisma.TransactionClient, organizationId: string, id: string) {
+  await tx.$queryRaw`SELECT id FROM review_cycles
+    WHERE "organizationId" = ${organizationId} AND id = ${id} FOR NO KEY UPDATE`;
+}
+
+async function managementCycle(
+  ctx: ReviewContext,
+  tx: Prisma.TransactionClient,
+  id: string,
+  member: Prisma.UserWhereInput
+) {
+  const where = { organizationId: ctx.entitlements.organizationId, createdBy: member, id };
+  if (await tx.reviewCycle.findFirst({ where, select: { id: true } })) {
+    await lockCycle(tx, ctx.entitlements.organizationId, id);
+    const cycle = await tx.reviewCycle.findFirst({ where });
+    if (cycle) return cycle;
+  }
+  throw new TRPCError({ code: 'NOT_FOUND', message: 'Review cycle not found.' });
+}
+
+function setCycleStatus(ctx: ReviewContext, id: string, status: 'CLOSED' | 'OPEN') {
+  return ctx.db.$transaction(async (tx) => {
+    const member = await memberScope({ ...ctx, db: tx as ScopedDb });
+    const cycle = await managementCycle(ctx, tx, id, member);
+    if (cycle.status === status) return cycle;
+    const updated = await tx.reviewCycle.update({ where: { id }, data: { status } });
+    annotateAudit(ctx, {
+      targetType: 'ReviewCycle',
+      targetId: id,
+      targetLabel: cycle.name,
+      description: `${status === 'CLOSED' ? 'Closed' : 'Reopened'} review cycle "${cycle.name}"`,
+      changes: { status: { before: cycle.status, after: status } },
+    });
+    return updated;
+  });
 }
 
 export const reviewsRouter = router({
@@ -89,57 +202,26 @@ export const reviewsRouter = router({
       return cycle;
     }),
 
-  // All cycles with their review counts, newest first (HR/Admin overview).
+  // Admitted cycles with their visible review counts, newest first (HR/Admin overview).
   listCycles: hrProcedure.query(async ({ ctx }) => {
+    const member = await memberScope(ctx);
     return ctx.db.reviewCycle.findMany({
+      where: { createdBy: member },
       orderBy: { createdAt: 'desc' },
       include: {
         createdBy: { select: { id: true, name: true } },
-        _count: { select: { reviews: true } },
+        _count: { select: { reviews: { where: reviewScope(member) } } },
       },
     });
   }),
 
-  // Close a cycle (locks it as the active management state; assignment is blocked
-  // while CLOSED). Idempotent.
-  closeCycle: hrProcedure.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
-    const cycle = await ctx.db.reviewCycle.findUnique({ where: { id: input.id } });
-    if (!cycle) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'Review cycle not found.' });
-    }
-    const updated = await ctx.db.reviewCycle.update({
-      where: { id: input.id },
-      data: { status: 'CLOSED' },
-    });
-    annotateAudit(ctx, {
-      targetType: 'ReviewCycle',
-      targetId: cycle.id,
-      targetLabel: cycle.name,
-      description: `Closed review cycle "${cycle.name}"`,
-      changes: { status: { before: cycle.status, after: 'CLOSED' } },
-    });
-    return updated;
-  }),
+  closeCycle: hrProcedure
+    .input(z.object({ id: z.string() }))
+    .mutation(({ ctx, input }) => setCycleStatus(ctx, input.id, 'CLOSED')),
 
-  // Reopen a closed cycle. Idempotent.
-  reopenCycle: hrProcedure.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
-    const cycle = await ctx.db.reviewCycle.findUnique({ where: { id: input.id } });
-    if (!cycle) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'Review cycle not found.' });
-    }
-    const updated = await ctx.db.reviewCycle.update({
-      where: { id: input.id },
-      data: { status: 'OPEN' },
-    });
-    annotateAudit(ctx, {
-      targetType: 'ReviewCycle',
-      targetId: cycle.id,
-      targetLabel: cycle.name,
-      description: `Reopened review cycle "${cycle.name}"`,
-      changes: { status: { before: cycle.status, after: 'OPEN' } },
-    });
-    return updated;
-  }),
+  reopenCycle: hrProcedure
+    .input(z.object({ id: z.string() }))
+    .mutation(({ ctx, input }) => setCycleStatus(ctx, input.id, 'OPEN')),
 
   // Assign a reviewer to evaluate a subject within a cycle (creates a DRAFT).
   // The composite unique [cycleId, subjectId, reviewerId] prevents duplicates;
@@ -153,73 +235,73 @@ export const reviewsRouter = router({
         reviewerId: z.string(),
       })
     )
-    .mutation(async ({ ctx, input }) => {
-      const cycle = await ctx.db.reviewCycle.findUnique({ where: { id: input.cycleId } });
-      if (!cycle) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Review cycle not found.' });
-      }
-      if (cycle.status !== 'OPEN') {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'Reviewers can only be assigned while the cycle is open.',
+    .mutation(({ ctx, input }) =>
+      ctx.db.$transaction(async (tx) => {
+        const member = await memberScope({ ...ctx, db: tx as ScopedDb });
+        const cycle = await managementCycle(ctx, tx, input.cycleId, member);
+        if (cycle.status !== 'OPEN') {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Reviewers can only be assigned while the cycle is open.',
+          });
+        }
+
+        // Both participants must exist (clean error instead of an FK 500).
+        const people = await tx.user.findMany({
+          where: { ...member, id: { in: [input.subjectId, input.reviewerId] } },
+          select: { id: true, name: true },
         });
-      }
+        const byId = new Map(people.map((p) => [p.id, p]));
+        if (!byId.has(input.subjectId) || !byId.has(input.reviewerId)) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Subject or reviewer not found.' });
+        }
 
-      // Both participants must exist (clean error instead of an FK 500).
-      const people = await ctx.db.user.findMany({
-        where: { id: { in: [input.subjectId, input.reviewerId] } },
-        select: { id: true, name: true },
-      });
-      const byId = new Map(people.map((p) => [p.id, p]));
-      if (!byId.has(input.subjectId) || !byId.has(input.reviewerId)) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Subject or reviewer not found.' });
-      }
-
-      // Race-safe insert; count === 0 means the assignment already existed.
-      const result = await ctx.db.review.createMany({
-        data: [
-          {
-            cycleId: input.cycleId,
-            subjectId: input.subjectId,
-            reviewerId: input.reviewerId,
-          },
-        ],
-        skipDuplicates: true,
-      });
-      if (result.count === 0) {
-        throw new TRPCError({
-          code: 'CONFLICT',
-          message: 'That reviewer is already assigned to evaluate this person in this cycle.',
+        // Race-safe insert; count === 0 means the assignment already existed.
+        const result = await tx.review.createMany({
+          data: [
+            {
+              cycleId: input.cycleId,
+              subjectId: input.subjectId,
+              reviewerId: input.reviewerId,
+            },
+          ],
+          skipDuplicates: true,
         });
-      }
+        if (result.count === 0) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'That reviewer is already assigned to evaluate this person in this cycle.',
+          });
+        }
 
-      const review = await ctx.db.review.findUnique({
-        where: {
-          cycleId_subjectId_reviewerId: {
-            cycleId: input.cycleId,
-            subjectId: input.subjectId,
-            reviewerId: input.reviewerId,
+        const review = await tx.review.findUnique({
+          where: {
+            cycleId_subjectId_reviewerId: {
+              cycleId: input.cycleId,
+              subjectId: input.subjectId,
+              reviewerId: input.reviewerId,
+            },
           },
-        },
-        include: reviewInclude,
-      });
+          include: reviewInclude,
+        });
 
-      annotateAudit(ctx, {
-        targetType: 'Review',
-        targetId: review?.id,
-        targetLabel: `${byId.get(input.reviewerId)?.name} → ${byId.get(input.subjectId)?.name}`,
-        description: `Assigned ${byId.get(input.reviewerId)?.name} to review ${byId.get(input.subjectId)?.name} in "${cycle.name}"`,
-      });
+        annotateAudit(ctx, {
+          targetType: 'Review',
+          targetId: review?.id,
+          targetLabel: `${byId.get(input.reviewerId)?.name} → ${byId.get(input.subjectId)?.name}`,
+          description: `Assigned ${byId.get(input.reviewerId)?.name} to review ${byId.get(input.subjectId)?.name} in "${cycle.name}"`,
+        });
 
-      return review;
-    }),
+        return review;
+      })
+    ),
 
   /* ---------------------------------------------------------------------------
    * Reviewer / subject facing.
    * ------------------------------------------------------------------------- */
 
-  // Submit (or revise) YOUR review. Only the assigned reviewer may submit, and
-  // not after the cycle has been closed.
+  // Record the assigned reviewer’s first submission. A retry returns that record, even
+  // after the cycle has closed.
   submitReview: protectedProcedure
     .input(
       z.object({
@@ -230,53 +312,53 @@ export const reviewsRouter = router({
         comments: z.string().max(5000).optional(),
       })
     )
-    .mutation(async ({ ctx, input }) => {
-      const review = await ctx.db.review.findUnique({
-        where: { id: input.id },
-        include: { cycle: { select: { id: true, name: true, status: true } } },
-      });
-      if (!review) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Review not found.' });
-      }
-      if (review.reviewerId !== ctx.session.user.id) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'You can only submit a review that was assigned to you.',
+    .mutation(({ ctx, input }) =>
+      ctx.db.$transaction(async (tx) => {
+        const member = await memberScope({ ...ctx, db: tx as ScopedDb });
+        const where = { ...reviewScope(member), id: input.id, reviewerId: ctx.session.user.id };
+        const assigned = await tx.review.findFirst({ where, select: { cycleId: true } });
+        if (!assigned) throw new TRPCError({ code: 'NOT_FOUND', message: 'Review not found.' });
+        await lockCycle(tx, ctx.entitlements.organizationId, assigned.cycleId);
+        const review = await tx.review.findFirst({
+          where: { ...where, cycleId: assigned.cycleId },
+          include: reviewInclude,
         });
-      }
-      if (review.cycle.status !== 'OPEN') {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'This review cycle is closed.',
+        if (!review) throw new TRPCError({ code: 'NOT_FOUND', message: 'Review not found.' });
+        if (review.status === 'SUBMITTED') return review;
+        if (review.cycle.status !== 'OPEN') {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'This review cycle is closed.',
+          });
+        }
+
+        const updated = await tx.review.update({
+          where: { ...where, cycleId: assigned.cycleId, status: 'DRAFT' },
+          data: {
+            rating: input.rating,
+            strengths: input.strengths?.trim() || null,
+            improvements: input.improvements?.trim() || null,
+            comments: input.comments?.trim() || null,
+            status: 'SUBMITTED',
+            submittedAt: new Date(),
+          },
+          include: reviewInclude,
         });
-      }
 
-      const updated = await ctx.db.review.update({
-        where: { id: input.id },
-        data: {
-          rating: input.rating,
-          strengths: input.strengths?.trim() || null,
-          improvements: input.improvements?.trim() || null,
-          comments: input.comments?.trim() || null,
-          status: 'SUBMITTED',
-          submittedAt: new Date(),
-        },
-        include: reviewInclude,
-      });
+        annotateAudit(ctx, {
+          targetType: 'Review',
+          targetId: updated.id,
+          targetLabel: updated.subject.name,
+          description: `Submitted review of ${updated.subject.name} for "${review.cycle.name}"`,
+          changes: { status: { before: review.status, after: 'SUBMITTED' } },
+        });
 
-      annotateAudit(ctx, {
-        targetType: 'Review',
-        targetId: updated.id,
-        targetLabel: updated.subject.name,
-        description: `Submitted review of ${updated.subject.name} for "${review.cycle.name}"`,
-        changes: { status: { before: review.status, after: 'SUBMITTED' } },
-      });
-
-      return updated;
-    }),
+        return updated;
+      })
+    ),
 
   // List reviews, scoped to what the caller is allowed to see:
-  //  - HR/Admin: everything.
+  //  - HR access: reviews whose participants are in scope.
   //  - everyone else: reviews they were assigned to write, OR SUBMITTED reviews
   //    written about them. (DRAFT feedback about you is never exposed.)
   listReviews: protectedProcedure
@@ -285,12 +367,17 @@ export const reviewsRouter = router({
       const me = ctx.session.user.id;
       const cycleFilter = input?.cycleId ? { cycleId: input.cycleId } : {};
 
-      const where = isPrivileged(ctx.session.user.role)
-        ? cycleFilter
-        : {
-            ...cycleFilter,
-            OR: [{ reviewerId: me }, { subjectId: me, status: 'SUBMITTED' }],
-          };
+      const member = await memberScope(ctx);
+      const hr = await can(subjectFromSession(ctx.session.user), 'hr:access', undefined, {
+        db: ctx.db,
+        source: 'TRPC',
+        ip: ctx.requestMeta.ip,
+      });
+      const where = {
+        ...cycleFilter,
+        ...reviewScope(member),
+        ...(!hr && { OR: [{ reviewerId: me }, { subjectId: me, status: 'SUBMITTED' }] }),
+      };
 
       return ctx.db.review.findMany({
         where,
@@ -304,16 +391,17 @@ export const reviewsRouter = router({
   myReviews: protectedProcedure.query(async ({ ctx }) => {
     const me = ctx.session.user.id;
 
+    const scope = reviewScope(await memberScope(ctx));
     const [assigned, aboutMe] = await Promise.all([
       // Everything assigned to me (DRAFT to complete + my own submitted ones).
       ctx.db.review.findMany({
-        where: { reviewerId: me },
+        where: { ...scope, reviewerId: me },
         include: reviewInclude,
         orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
       }),
       // Only SUBMITTED feedback about me is visible to the subject.
       ctx.db.review.findMany({
-        where: { subjectId: me, status: 'SUBMITTED' },
+        where: { ...scope, subjectId: me, status: 'SUBMITTED' },
         include: reviewInclude,
         orderBy: { submittedAt: 'desc' },
       }),
