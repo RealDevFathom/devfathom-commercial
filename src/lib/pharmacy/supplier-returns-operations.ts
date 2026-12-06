@@ -67,15 +67,37 @@ export type CreatePurchaseReturnInput = {
 
 type ReturnSupplier = { id: string; name: string };
 
-function lotFromSupplier(supplier: ReturnSupplier): Prisma.PharmacyInventoryLotWhereInput {
-  // Native receipts identify suppliers across renames. Direct ledger receipts
-  // carry only the supplier name captured when the lot arrived.
-  return {
-    OR: [
-      { receiptLines: { some: {}, every: { goodsReceipt: { supplierId: supplier.id } } } },
-      { receiptLines: { none: {} }, supplierName: supplier.name },
-    ],
-  };
+function normalizeSupplierName(name: string) {
+  return name.replace(/\s+/g, '').toLowerCase();
+}
+
+async function assertLotsFromSupplier(
+  db: ScopedDb,
+  scope: LedgerScope,
+  supplier: ReturnSupplier,
+  lotIds: string[]
+) {
+  const ids = [...new Set(lotIds)];
+  if (ids.length === 0) return;
+  const lots = await db.pharmacyInventoryLot.findMany({
+    where: { id: { in: ids }, organizationId: scope.organizationId, branchId: scope.branchId },
+    select: {
+      supplierName: true,
+      receiptLines: { select: { goodsReceipt: { select: { supplierId: true } } } },
+    },
+  });
+  const name = normalizeSupplierName(supplier.name);
+  const matches = lots.every((lot) => {
+    // Receipt IDs are authoritative, including across renames. Only direct
+    // ledger receipts without that provenance use the captured name.
+    if (lot.receiptLines.length > 0) {
+      return lot.receiptLines.every(({ goodsReceipt }) => goodsReceipt.supplierId === supplier.id);
+    }
+    return name !== '' && normalizeSupplierName(lot.supplierName) === name;
+  });
+  if (lots.length !== ids.length || !matches) {
+    throw new PharmacySupplierReturnError('CROSS_BRANCH_REFERENCE');
+  }
 }
 
 /**
@@ -98,26 +120,21 @@ export async function createPurchaseReturn(
     if (!Number.isSafeInteger(line.quantityUnits) || line.quantityUnits <= 0) {
       throw new PharmacySupplierReturnError('INVALID_QUANTITY');
     }
-    const [lot, location] = await Promise.all([
-      db.pharmacyInventoryLot.findFirst({
-        where: {
-          id: line.inventoryLotId,
-          organizationId: scope.organizationId,
-          branchId: scope.branchId,
-          ...lotFromSupplier(supplier),
-        },
-        select: { id: true },
-      }),
-      db.pharmacyStockLocation.findFirst({
-        where: {
-          id: line.stockLocationId,
-          organizationId: scope.organizationId,
-          branchId: scope.branchId,
-        },
-      }),
-    ]);
-    if (!lot || !location) throw new PharmacySupplierReturnError('CROSS_BRANCH_REFERENCE');
+    const location = await db.pharmacyStockLocation.findFirst({
+      where: {
+        id: line.stockLocationId,
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+      },
+    });
+    if (!location) throw new PharmacySupplierReturnError('CROSS_BRANCH_REFERENCE');
   }
+  await assertLotsFromSupplier(
+    db,
+    scope,
+    supplier,
+    input.lines.map((line) => line.inventoryLotId)
+  );
 
   const created = await db.pharmacyPurchaseReturn.create({
     data: {
@@ -161,11 +178,18 @@ async function loadReturn(
       id: purchaseReturnId,
       organizationId: scope.organizationId,
       branchId: scope.branchId,
-      ...(supplier && { lines: { every: { lot: lotFromSupplier(supplier) } } }),
     },
     include: { lines: { orderBy: { lineNumber: 'asc' } } },
   });
   if (!found) throw new PharmacySupplierReturnError('CROSS_BRANCH_REFERENCE');
+  if (supplier) {
+    await assertLotsFromSupplier(
+      db,
+      scope,
+      supplier,
+      found.lines.map((line) => line.inventoryLotId)
+    );
+  }
   return found;
 }
 
@@ -225,6 +249,25 @@ async function lockLotForClaim(
   };
 }
 
+/** Pharmacy branches use the organization's calendar time zone. Read it once for all lines. */
+async function assertReturnWindowsOpen(
+  db: ScopedDb,
+  organizationId: string,
+  lines: readonly { returnWindowEndsAt: Date }[],
+  at: Date
+) {
+  const [organization] = await db.$queryRaw<
+    { timezone: string }[]
+  >`SELECT timezone FROM organizations WHERE id = ${organizationId}`;
+  for (const line of lines) {
+    assertReturnWindowOpen({
+      returnWindowEndsAt: line.returnWindowEndsAt,
+      at,
+      timeZone: organization?.timezone,
+    });
+  }
+}
+
 /**
  * Take the INV-09 reservation for every line and move the return to SUBMITTED.
  * From here the claimed quantity is invisible to sale allocation and to any
@@ -245,6 +288,8 @@ export async function submitPurchaseReturn(
   const found = await loadReturn(db, scope, input.purchaseReturnId, supplier);
   assertPurchaseReturnTransition(found.status as PurchaseReturnStatus, 'SUBMITTED');
 
+  await assertReturnWindowsOpen(db, scope.organizationId, found.lines, input.at);
+
   // DEV-825: lock every line's lot balances in the global key order first, so
   // the per-line claim checks below only re-enter locks this return holds.
   await lockStockRowsFrom(
@@ -262,7 +307,6 @@ export async function submitPurchaseReturn(
     { balance: true }
   );
   for (const line of found.lines) {
-    assertReturnWindowOpen({ returnWindowEndsAt: line.returnWindowEndsAt, at: input.at });
     const locked = await lockLotForClaim(db, scope, line.inventoryLotId);
     if (!locked) throw new PharmacySupplierReturnError('ALREADY_CLAIMED');
     assertClaimable({
@@ -453,6 +497,7 @@ export async function dispatchPurchaseReturn(
   } else {
     if (sent) throw new PharmacySupplierReturnError('ALREADY_DISPATCHED');
     assertPurchaseReturnTransition(found.status as PurchaseReturnStatus, 'DISPATCHED');
+    await assertReturnWindowsOpen(db, scope.organizationId, found.lines, input.at);
   }
   const controlled =
     Boolean(lateLine) || found.lines.some((line) => line.lot.batch.medicine.controlled);
