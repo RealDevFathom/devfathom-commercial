@@ -121,6 +121,7 @@ function receiptDb(line: {
     },
     // DEV-753/DEV-466: the posting gate reads supersession across the licence register.
     pharmacySupplierLicence: { findMany: vi.fn().mockResolvedValue([]) },
+    organization: { findUnique: vi.fn().mockResolvedValue({ timezone: null }) },
     pharmacyManufacturingBatch: {
       findFirst: batchFind,
       create: vi.fn().mockResolvedValue({ id: 'batch' }),

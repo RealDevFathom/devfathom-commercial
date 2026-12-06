@@ -57,6 +57,12 @@ const STAGING_DEMO_ADMIN_SENSITIVE_CAPABILITIES = [
   'pharmacy:catalogue-review',
 ] as const;
 
+/**
+ * Licensed on the disposable lane only, for the Pharmacy screen checks under
+ * tests/e2e/screens. The staging demo package does not take them.
+ */
+const SCREEN_CHECK_MODULES = ['pharmacy-finance', 'pharmacy-reports', 'pharmacy-crm'] as const;
+
 const FIXED_AT = new Date('2026-09-01T00:00:00.000Z');
 /** Received well in the past, so nothing is blocked as UNRECEIVED. */
 const RECEIVED_AT = new Date('2026-08-01T00:00:00.000Z');
@@ -98,7 +104,7 @@ async function asTenant(run: (tx: Tx) => Promise<void>) {
   });
 }
 
-async function seedCatalog() {
+async function seedCatalog(options: { disposableLane: boolean }) {
   await asPlatform(async (tx) => {
     await tx.platformPackage.upsert({
       where: { id: PHARMACY_E2E.packageId },
@@ -119,7 +125,7 @@ async function seedCatalog() {
         updatedAt: FIXED_AT,
       },
     });
-    for (const key of MODULES) {
+    for (const key of options.disposableLane ? [...MODULES, ...SCREEN_CHECK_MODULES] : MODULES) {
       // Read the registry facts from the catalog so this fixture can never
       // register a module row the application disagrees with.
       const definition = moduleDefinitionForKey(key);
@@ -1069,6 +1075,65 @@ async function seedStock() {
   }
 }
 
+/**
+ * Rows the Pharmacy screen checks (tests/e2e/screens) read but cannot remove again: the tax
+ * profile versions and the controlled register are retained records, so a spec cannot delete
+ * them in its own teardown. They belong to the seeded administrator and are idempotent.
+ */
+async function seedScreenCheckRecords() {
+  const { organizationId, branchId, adminId, pharmacistId, medicines } = PHARMACY_E2E;
+  await asTenant(async (tx) => {
+    for (const [version, from, to] of [
+      [1, '2026-01-01', '2026-02-01'],
+      [2, '2026-02-01', null],
+    ] as const) {
+      await tx.$executeRawUnsafe(
+        `INSERT INTO pharmacy_tax_profile_versions
+          (id, "organizationId", "branchId", "versionNumber", name, status, "effectiveFrom",
+           "effectiveTo", "approvalReference", "approvedAt", "approvedByUserId", "idempotencyKey")
+         VALUES ($1, $2, $3, $4, $5, 'PUBLISHED', $6::date, $7::date, $8, $6::date, $9, $1)
+         ON CONFLICT ("organizationId", "idempotencyKey") DO NOTHING`,
+        `tax-profile-s3-${version}`,
+        organizationId,
+        branchId,
+        version,
+        `Synthetic profile ${version}`,
+        from,
+        to,
+        `Synthetic approval ${version}`,
+        adminId
+      );
+    }
+    await tx.$executeRawUnsafe(`SELECT set_config('app.current_user_id', $1, true)`, adminId);
+    await tx.$executeRawUnsafe(
+      `INSERT INTO pharmacy_controlled_register_entries
+         (id, "organizationId", "branchId", serial, "entryKind", "medicineId", "inventoryLotId",
+          "stockMovementId", "batchNumber", "quantityCanonicalUnits", "balanceDelta", "runningBalance",
+          "recordedByUserId", "witnessedByUserId", "counterpartyName", "createdAt")
+       SELECT $1, $2, $3,
+         (SELECT COALESCE(max(serial), 0) + 1 FROM pharmacy_controlled_register_entries
+          WHERE "organizationId" = $2 AND "branchId" = $3),
+         'PURCHASE', $4, m."inventoryLotId", m.id, $5, m."quantityUnits", m."quantityUnits",
+         pharmacy_controlled_stock_for_register($2, $3, m."inventoryLotId"),
+         $6, $7, 'Synthetic S5 Supplier', TIMESTAMP '2026-06-15 10:30:00'
+       FROM pharmacy_stock_movements m JOIN pharmacy_inventory_lots l
+         ON l."organizationId" = m."organizationId" AND l.id = m."inventoryLotId"
+       WHERE m."organizationId" = $2 AND m."branchId" = $3 AND m.kind = 'RECEIPT'
+         AND l."manufacturingBatchId" = $8
+       ORDER BY m.id LIMIT 1
+       ON CONFLICT (id) DO NOTHING`,
+      'register_entry_s5_purchase',
+      organizationId,
+      branchId,
+      medicines.controlled.id,
+      medicines.controlled.batchNumber,
+      adminId,
+      pharmacistId,
+      medicines.controlled.batchId
+    );
+  });
+}
+
 async function seedPrescription() {
   const rx = PHARMACY_E2E.medicines.rx;
   await asTenant(async (tx) => {
@@ -1246,7 +1311,7 @@ async function main() {
     const email = process.env.PHARMACY_E2E_ADMIN_EMAIL!.trim().toLowerCase();
     const passwordHash = hashSync(process.env.PHARMACY_E2E_ADMIN_PASSWORD!, 10);
 
-    await seedCatalog();
+    await seedCatalog({ disposableLane: !stagingDemo });
     await seedWorkspace(email, passwordHash, { disposableLane: !stagingDemo });
     await seedAdminPin();
     await seedBranch();
@@ -1259,7 +1324,10 @@ async function main() {
     await seedMedicines();
     await seedStock();
     await seedPrescription();
-    if (!stagingDemo && process.env.PHARMACY_E2E_S22 === '1') await seedSubstitutionScreen();
+    if (!stagingDemo) {
+      await seedScreenCheckRecords();
+      await seedSubstitutionScreen();
+    }
     if (stagingDemo) await seedStagingDemoSensitiveGrants();
 
     console.log('Pharmacy counter E2E seed complete.');

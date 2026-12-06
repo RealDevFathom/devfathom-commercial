@@ -2,6 +2,7 @@
 
 import { useId, useState } from 'react';
 
+import { ScreenErrorCard } from '@/components/screen-error-card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -27,17 +28,20 @@ function money(amountMinor: number): string {
 
 function download(csv: string, sales: readonly ReconcileSale[]) {
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
-  link.href = url;
   // Named by the receipt numbers it holds; the export carries no day of its own.
   const numbers = sales.map((sale) => sale.receiptNumber).filter((n): n is number => n !== null);
   const range = numbers.length ? `-receipts-${Math.min(...numbers)}-${Math.max(...numbers)}` : '';
   link.download = `offline-sales-to-reconcile${range}.csv`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+  const url = URL.createObjectURL(blob);
+  try {
+    link.href = url;
+    document.body.appendChild(link);
+    link.click();
+  } finally {
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
 }
 
 function recordError(error: unknown): string {
@@ -191,7 +195,17 @@ export function CounterSalesToReconcileList({
   className?: string;
 }) {
   const [notice, setNotice] = useState<string | null>(null);
-  const [exportError, setExportError] = useState(false);
+  const [exportError, setExportError] = useState<{ cause: unknown } | null>(null);
+
+  function exportSales() {
+    try {
+      download(reconcileSalesCsv(view.sales), view.sales);
+      setExportError(null);
+    } catch (cause) {
+      setExportError({ cause });
+    }
+  }
+
   if (!view.sales.length && !notice) return null;
   return (
     <section
@@ -212,35 +226,15 @@ export function CounterSalesToReconcileList({
           </p>
         </div>
         {view.sales.length ? (
-          <Button
-            type="button"
-            variant="outline"
-            className="min-h-11"
-            onClick={() => {
-              let csv: string;
-              try {
-                csv = reconcileSalesCsv(view.sales);
-              } catch (error) {
-                if (!(error instanceof RangeError)) throw error;
-                setExportError(true);
-                return;
-              }
-              setExportError(false);
-              download(csv, view.sales);
-            }}
-          >
+          <Button type="button" variant="outline" className="min-h-11" onClick={exportSales}>
             Export (CSV)
           </Button>
         ) : null}
       </div>
       {exportError && view.sales.length ? (
-        <p
-          role="alert"
-          className="rounded-control border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-        >
-          This download could not be made because one sale has an amount that cannot be read. Tell
-          your manager.
-        </p>
+        <div role="alert">
+          <ScreenErrorCard error={exportError.cause} reset={exportSales} />
+        </div>
       ) : null}
       {!online && view.sales.length ? (
         <p className="text-text-muted">Recording what was done needs the connection.</p>

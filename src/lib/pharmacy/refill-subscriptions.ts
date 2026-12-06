@@ -177,6 +177,21 @@ export async function createRefillSubscription(
     throw new RefillSubscriptionError('KHATA_NOT_AVAILABLE');
   }
   await subscribableMedicine(db, scope.organizationId, input);
+  // X11a: a retry returns the active subscription for the same customer, item, pack and branch.
+  await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`refill-subscription:${scope.organizationId}:${scope.branchId}:${customer.id}:${input.medicineId}:${input.presentationId}:${input.packLevelId}`},0))`;
+  const existing = await db.pharmacyRefillSubscription.findFirst({
+    where: {
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      customerId: customer.id,
+      medicineId: input.medicineId,
+      presentationId: input.presentationId,
+      packLevelId: input.packLevelId,
+      status: 'ACTIVE',
+    },
+    orderBy: { createdAt: 'asc' },
+  });
+  if (existing) return existing;
   return db.pharmacyRefillSubscription.create({
     data: {
       organizationId: scope.organizationId,

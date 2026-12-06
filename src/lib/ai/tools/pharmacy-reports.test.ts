@@ -298,9 +298,13 @@ describe('Ask Fathom pharmacy reports', () => {
       to: '2026-09-05',
     });
 
+    // An unknown branch is not an authorisation failure: say so and list the visible branches.
     expect(result).toEqual({
       kind: 'refusal',
-      message: 'I cannot answer that from the pharmacy reports you are authorized to see.',
+      reason: 'branch_not_found',
+      message:
+        'I could not find a branch called "branch_outside_scope". Branches you can ask about: Main Pharmacy.',
+      availableBranches: ['Main Pharmacy'],
     });
     expect(queryRaw).not.toHaveBeenCalled();
   });

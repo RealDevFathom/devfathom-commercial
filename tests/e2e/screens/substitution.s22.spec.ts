@@ -7,11 +7,10 @@ import { Client } from 'pg';
 import { resolvePharmacyE2eDatabaseUrl } from '../../../scripts/pharmacy-e2e-environment';
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
 
-// Run the root config in two phases on a freshly seeded disposable workspace:
-// 1. Run this file with --grep-invert 'seeded pharmacist|unissued bill'.
-// 2. Rerun scripts/seed-pharmacy-e2e.ts with PHARMACY_E2E_S22=1, then run this file
-//    with --grep 'seeded pharmacist|unissued bill'. Keep the retained rows out of
-//    the empty picker matrix, which checks every option, including timestamp formatting.
+// Run the owner/cashier matrix against a disposable workspace before the two S22
+// reviews are seeded (--grep-invert 'seeded pharmacist|unissued bill'). Run the two
+// pharmacist cases (--grep 'seeded pharmacist|unissued bill') after the ordinary
+// non-staging seed finishes. That seed always adds both retained S22 reviews.
 test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy browser seed.');
 test.skip(({ isMobile }) => isMobile, 'The spec sets the four Studio viewports itself.');
 test.describe.configure({ mode: 'default' });

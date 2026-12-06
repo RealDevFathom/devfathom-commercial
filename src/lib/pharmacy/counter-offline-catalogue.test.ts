@@ -411,6 +411,22 @@ describe('offline counter catalogue rows', () => {
     }
   );
 
+  it.each([undefined, 0])(
+    'marks a unit not sellable when its price is zero and the increment is %s',
+    (roundingIncrementMinor) => {
+      // 5 paisa over 10 units: a loose unit rounds to zero even with no rounding increment.
+      const [row] = offlineSaleRows(
+        state({ prices: [{ ...lot, printedMrpMinor: 5, roundingIncrementMinor }] }),
+        now
+      );
+      expect(row!.roundingIncrementMinor).toBeNull();
+      const loose = row!.saleUnits.find((unit) => unit.canonicalUnitsPerSaleUnit === 1);
+      expect(loose?.notSellableReason).toBeTruthy();
+      const pack = row!.saleUnits.find((unit) => unit.canonicalUnitsPerSaleUnit === 10);
+      expect(pack?.notSellableReason).toBeUndefined();
+    }
+  );
+
   it('preserves safe-integer maximum price, pack size, and increment without arithmetic', () => {
     const max = Number.MAX_SAFE_INTEGER;
     expect(

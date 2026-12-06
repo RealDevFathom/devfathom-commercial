@@ -208,13 +208,27 @@ describe('pharmacy report catalog filters', () => {
     extraCatalog.metrics = [];
   });
 
+  it('keeps repeated branch parameters from widening Category Growth to every branch', async () => {
+    render(
+      await PharmacyReportsPage({
+        searchParams: Promise.resolve({ section: 'category-growth', branch: ['b1', 'b2'] }),
+      })
+    );
+    expect(screen.getByRole('heading', { name: 'Category Growth' })).toBeVisible();
+    expect(
+      screen.getByText('Choose an available branch and a valid period in Reports.')
+    ).toBeVisible();
+    expect(reportBranches).toHaveBeenCalledTimes(1);
+    expect(commandCentre).not.toHaveBeenCalled();
+  });
+
   it('DEV-61 puts summary figures before caveats and supporting reports', async () => {
     render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
     const summary = screen.getByRole('heading', { name: 'Selected period at a glance' });
     const sales = within(summary.closest('[data-slot="section-card"]')!).getByText('PKR 100.00');
     const caveat = screen.getByText(/Currency basis: current organization setting/);
     expect(sales.compareDocumentPosition(caveat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const demand = screen.getByRole('heading', { name: 'Observed unmet demand' });
+    const demand = screen.getByRole('heading', { name: 'Medicines customers asked for' });
     expect(summary.compareDocumentPosition(demand) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -736,7 +750,7 @@ describe('pharmacy report catalog filters', () => {
         expect.objectContaining({ source: 'TRPC' })
       );
       expect(demandAggregate).not.toHaveBeenCalled();
-      expect(screen.queryByRole('heading', { name: 'Observed unmet demand' })).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Medicines customers asked for' })).toBeNull();
       expect(screen.queryByText(/Demand unavailable/)).toBeNull();
       expect(screen.queryByText(/Choose one authorized branch to view recorded/)).toBeNull();
     }
@@ -751,7 +765,7 @@ describe('pharmacy report catalog filters', () => {
     render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
 
     expect(demandAggregate).toHaveBeenCalledOnce();
-    expect(screen.queryByRole('heading', { name: 'Observed unmet demand' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Medicines customers asked for' })).toBeNull();
     expect(screen.queryByText(/Demand unavailable/)).toBeNull();
   });
 
@@ -761,7 +775,7 @@ describe('pharmacy report catalog filters', () => {
 
     render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
 
-    expect(screen.getByRole('heading', { name: 'Observed unmet demand' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Medicines customers asked for' })).toBeVisible();
     expect(screen.getByRole('alert')).toHaveTextContent(/Demand unavailable/);
   });
 
@@ -794,6 +808,7 @@ describe('pharmacy report catalog filters', () => {
       'Replenishment',
       'Repeat purchasing',
       'Supplier-credit follow-up',
+      'Category Growth',
       'Compare branches',
     ]);
     expect(links[0]).toHaveAttribute('href', '/pharmacy/reports/replenishment?branch=b1');
