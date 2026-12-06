@@ -163,6 +163,6 @@ describe.skipIf(!url)('journal lookup against posted database amounts', () => {
       );
     });
     expect(output).toContain('>Rs 300.00</td>');
-    expect(output).toContain('Rs 0.00 / Rs 300.00 / Rs -300.00');
+    expect(output).toContain('Rs 0.00 / Rs 300.00 / -Rs 300.00');
   });
 });
