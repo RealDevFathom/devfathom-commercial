@@ -2894,6 +2894,10 @@ model PharmacyManufacturingBatch {
   state           PharmacyBatchState      @default(ACTIVE)
   stateReason     String?
   stateChangedAt  DateTime?
+  /// Snapshot of the last explicit release. A later block or a member rename does not erase it.
+  releasedById    String?
+  releasedByName  String?
+  releasedAt      DateTime?
   createdAt       DateTime                @default(now())
   updatedAt       DateTime                @updatedAt
 

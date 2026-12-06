@@ -42,6 +42,9 @@ type HoldPosition = { inventoryLotId: string; stockLocationId: string };
 export const QUARANTINE_SAFETY_RELEASE_REFUSED =
   'This stock is held by pharmacy safety. Only someone with the safety permission can release it.';
 export const QUARANTINE_NO_RELEASE_PERMISSION = 'You do not have permission to release held stock.';
+/** DEV-1070: any held unit of a recalled batch, whichever authority held it. */
+export const QUARANTINE_RECALLED_RELEASE_REFUSED =
+  'This stock belongs to a recalled batch. Only someone with the safety permission can release it.';
 
 /**
  * Split the manually held units of one position between the two authorities. Inventory owns

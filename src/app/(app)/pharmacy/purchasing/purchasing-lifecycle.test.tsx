@@ -599,7 +599,7 @@ it('makes Receiving Reverse a distinct operation after a confirmed Post', async 
     exceptions: [],
   };
   const list = vi.fn().mockResolvedValue([receipt]);
-  const post = vi.fn().mockResolvedValue({});
+  const post = vi.fn().mockResolvedValue({ lines: [{ recallReference: 'SYNTH-RECALL' }] });
   const reverse = vi.fn().mockResolvedValue({});
   mocks.createCaller.mockReturnValue(
     callerStub({ goodsReceipts: list, postGoodsReceipt: post, reverseGoodsReceipt: reverse })
@@ -615,6 +615,10 @@ it('makes Receiving Reverse a distinct operation after a confirmed Post', async 
   const reverseButton = screen.getByRole('button', { name: 'Reverse posting' });
   expect(reverseButton).toBeEnabled();
   expect(screen.getByRole('status')).toHaveTextContent('posted');
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'open DRAP recall was quarantined (SYNTH-RECALL)'
+  );
+  expect(screen.getByRole('status')).not.toHaveTextContent('saleable');
   expect(reverse).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText(/Why is this being reversed/), {
     target: { value: 'Invoice correction' },

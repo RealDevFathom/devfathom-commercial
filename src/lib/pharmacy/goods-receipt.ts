@@ -79,6 +79,8 @@ import {
   reversePostingForSource,
 } from './finance-postings';
 
+import { lockReceiptRecallScope } from './drap-recall-lock';
+
 export type ReceivingScope = LedgerScope;
 
 export type PostGoodsReceiptResult = {
@@ -87,6 +89,7 @@ export type PostGoodsReceiptResult = {
   lines: ReadonlyArray<{
     goodsReceiptLineId: string;
     inventoryLotId: string;
+    recallReference?: string;
     acceptedMovementId: string | null;
     quarantineMovementId: string | null;
   }>;
@@ -490,6 +493,11 @@ export async function postGoodsReceipt(
     ? await orderReceiptCostTerms(db, scope.organizationId, purchaseOrder)
     : null;
 
+  // Acquire before resolving or updating any batch on this multi-line receipt.
+  for (const medicineId of [...new Set(receipt.lines.map((line) => line.medicineId))].sort()) {
+    await lockReceiptRecallScope(db, scope.organizationId, medicineId);
+  }
+
   // DEV-825: a controlled receipt writes the register, so it takes the branch
   // register lock before any batch, lot or balance row (stock-lock-order.ts),
   // the same order dispensing, voids, returns and reversals use. Taking it only
@@ -590,6 +598,7 @@ export async function postGoodsReceipt(
     lines.push({
       goodsReceiptLineId: line.id,
       inventoryLotId: posted.lot.id,
+      ...(posted.recallReference ? { recallReference: posted.recallReference } : {}),
       acceptedMovementId: posted.movement?.id ?? null,
       quarantineMovementId: posted.quarantineMovement?.id ?? null,
     });
@@ -1116,11 +1125,22 @@ async function assertReceiptStockStillOnHand(
   // separate statement so the read sees anything that committed while the lock
   // was waited on.
   await lockStockBalances(db, scope, buckets);
+  const lotIds = [...new Set(buckets.map((bucket) => bucket.inventoryLotId))];
+  const recallHold = await db.pharmacyRecallQuarantineAction.findFirst({
+    where: {
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      inventoryLotId: { in: lotIds },
+      reversedAt: null,
+    },
+    select: { id: true },
+  });
+  if (recallHold) throw new PharmacyReceivingError('REVERSAL_RECALL_HOLD');
   const balances = await db.pharmacyStockBalance.findMany({
     where: {
       organizationId: scope.organizationId,
       branchId: scope.branchId,
-      inventoryLotId: { in: [...new Set(buckets.map((bucket) => bucket.inventoryLotId))] },
+      inventoryLotId: { in: lotIds },
     },
     select: {
       inventoryLotId: true,

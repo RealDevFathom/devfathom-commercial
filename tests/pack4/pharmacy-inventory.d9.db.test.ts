@@ -61,6 +61,7 @@ const safety: Name[] = [
 ];
 const reads: Name[] = [
   'nearExpiryBoard',
+  'inventoryLotPage',
   'onHand',
   'temperatureZoneStatuses',
   'expiryBoardLots',

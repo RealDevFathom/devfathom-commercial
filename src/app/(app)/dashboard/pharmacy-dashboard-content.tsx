@@ -70,7 +70,7 @@ const metricSub = (key: string, value: number | null, source: string | null | un
   value != null
     ? sourceLine(source)
     : UNCALCULATED_METRICS.has(key)
-      ? 'Stock signals have not been worked out for this scope. Refresh them in Inventory.'
+      ? 'Stock signals have not been worked out for these branches yet. Refresh them in Inventory.'
       : 'No data recorded yet';
 
 // Only reached when the metric catalog has not delivered a label for a key.
@@ -148,7 +148,7 @@ function WidgetState({
   if (item.key === 'branches')
     return (
       <Stat
-        label="Branches in scope"
+        label="Your branches"
         value={branchCount}
         sub="Choose a branch above to compare one location with the all-branch view."
       />

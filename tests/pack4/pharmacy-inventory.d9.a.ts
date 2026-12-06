@@ -133,6 +133,7 @@ export function inputs(branchId: string, id: string, actorId: string) {
     reserveSupplierClaim: { branchId, inventoryLotId: id, reservedUnits: 1, returnBy: day },
     shelfLabels: { branchId, source: { kind: 'MEDICINES', medicineIds: [id] } },
     nearExpiryBoard: { branchId },
+    inventoryLotPage: { branchId },
     onHand: { branchId, medicineId: id },
     approveSafetyStock: { branchId, medicineId: id, safetyStockUnits: 10 },
     refreshStockSignals: { branchId },
