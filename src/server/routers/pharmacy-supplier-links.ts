@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { Prisma } from '@/generated/prisma/client';
 import { annotateAuditBranch } from '../audit-branch';
 import { assertProcurementBranch } from '../pharmacy-procurement-scope';
 import { assertInOrganization } from '../org-refs';
@@ -138,14 +139,26 @@ export const pharmacySupplierLinksRouter = router({
       });
       if (!link) throw genericLinkError();
       annotateAuditBranch(ctx, link.branchId);
-      await assertBranch(ctx, link.branchId);
-      return ctx.db.pharmacySupplierActionLink.update({
-        where: {
-          id: link.id,
-          organizationId: ctx.entitlements.organizationId,
-          branchId: link.branchId,
-        },
+      try {
+        await assertBranch(ctx, link.branchId);
+      } catch (error) {
+        // A link at a branch the caller cannot act at looks the same as an absent one.
+        if (error instanceof TRPCError && error.code === 'FORBIDDEN') throw genericLinkError();
+        throw error;
+      }
+      const scope = {
+        id: link.id,
+        organizationId: ctx.entitlements.organizationId,
+        branchId: link.branchId,
+      };
+      // Revoking is final: only the first revoke stamps `revokedAt`; a repeat
+      // returns the link as it already is.
+      await ctx.db.pharmacySupplierActionLink.updateMany({
+        where: { ...scope, revokedAt: null },
         data: { revokedAt: new Date() },
+      });
+      return ctx.db.pharmacySupplierActionLink.findFirstOrThrow({
+        where: scope,
         // DEV-848: never return `tokenHash`; it verifies the supplier's bearer link.
         select: {
           id: true,
@@ -204,15 +217,38 @@ export const pharmacySupplierLinksRouter = router({
         },
       });
       if (!submission) throw new TRPCError({ code: 'NOT_FOUND' });
-      return ctx.db.pharmacySupplierSubmissionApproval.create({
-        data: {
-          organizationId: ctx.entitlements.organizationId,
-          branchId: input.branchId,
-          submissionId: input.submissionId,
-          actorUserId: ctx.session.user.id,
-          approved: input.approved,
-          reason: input.reason,
-        },
+      const organizationId = ctx.entitlements.organizationId;
+      const reason = input.reason ?? null;
+      // One decision per submission. The lock serialises concurrent retries; an
+      // identical repeat returns the recorded decision, a different one is refused.
+      return (
+        ctx.db.$transaction as unknown as <T>(work: (tx: typeof ctx.db) => Promise<T>) => Promise<T>
+      )(async (tx) => {
+        await (tx as unknown as Prisma.TransactionClient).$queryRaw(
+          Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`supplier-approval:${organizationId}:${input.submissionId}`}, 0))`
+        );
+        const existing = await tx.pharmacySupplierSubmissionApproval.findFirst({
+          where: { organizationId, branchId: input.branchId, submissionId: input.submissionId },
+          orderBy: { createdAt: 'asc' },
+        });
+        if (existing) {
+          if (existing.approved === input.approved && (existing.reason ?? null) === reason)
+            return existing;
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'This proposal already has a recorded decision.',
+          });
+        }
+        return tx.pharmacySupplierSubmissionApproval.create({
+          data: {
+            organizationId,
+            branchId: input.branchId,
+            submissionId: input.submissionId,
+            actorUserId: ctx.session.user.id,
+            approved: input.approved,
+            reason: input.reason,
+          },
+        });
       });
     }),
 });

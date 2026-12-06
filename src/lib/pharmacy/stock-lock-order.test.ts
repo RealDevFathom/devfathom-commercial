@@ -300,6 +300,7 @@ describe('goods-in takes stock locks in the global order', () => {
         update: vi.fn(async () => ({})),
       },
       pharmacySupplierLicence: { findMany: vi.fn(async () => []) },
+      organization: { findUnique: vi.fn(async () => ({ timezone: null })) },
       pharmacyManufacturingBatch: {
         findFirst: vi.fn(async () => null),
         create: vi.fn(async () => ({ id: 'batch' })),

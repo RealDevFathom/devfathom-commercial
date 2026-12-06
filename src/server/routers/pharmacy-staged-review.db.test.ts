@@ -139,7 +139,7 @@ describeIfDatabase('stageBatch on a real database', () => {
     const [beforeA, beforeB] = [await count(orgA), await count(orgB)];
     await expect(
       withTenantDb(orgA, (tx) => callerFor(orgA, tx).stageBatch(staging(branchB, 'PACKS')))
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect([await count(orgA), await count(orgB)]).toEqual([beforeA, beforeB]);
   });
 

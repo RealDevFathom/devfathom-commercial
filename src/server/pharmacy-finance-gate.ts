@@ -25,7 +25,7 @@ export const pharmacyFinanceGate = (action: PharmacyFinanceAction) =>
 // Preserve explicit administrator revocations on the existing administrator path.
 export const pharmacyFinanceMemberProcedure = contextualCapabilityProcedure(
   (ctx) => (ctx.session?.user.role === 'ADMIN' ? ['admin:access'] : [PHARMACY_FINANCE_READ]),
-  'Finance permission is required.'
+  (action) => (action === 'admin:access' ? undefined : 'Finance permission is required.')
 );
 
 export const pharmacyFinanceMemberMutation = pharmacyFinanceMemberProcedure.use(

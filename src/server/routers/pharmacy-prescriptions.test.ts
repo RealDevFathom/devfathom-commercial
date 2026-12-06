@@ -45,7 +45,11 @@ vi.mock('@/server/trpc', async () => ({
 }));
 
 import { router, type TRPCContext } from '../trpc';
-import { pharmacyPrescriptionsRouter } from './pharmacy-prescriptions';
+import {
+  pharmacyPrescriptionsRouter,
+  RX_READS_PER_USER_PER_MINUTE,
+} from './pharmacy-prescriptions';
+import { clearRateLimit } from '@/lib/rate-limit';
 import { GET } from '@/app/api/pharmacy/prescription-files/route';
 import { GET as sharedFileGET } from '@/app/api/files/[name]/route';
 import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
@@ -780,7 +784,9 @@ describe('protected patient operations', () => {
     phone: '+923001234567',
     dateOfBirth: new Date('1990-01-01'),
     consents: [{ id: 'consent-a', purpose: 'DISPENSING', granted: true }],
-    prescriptions: [{ id: 'rx-a', lines: [{ id: 'line-a', fills: [{ id: 'fill-a' }] }] }],
+    prescriptions: [
+      { id: 'rx-a', lines: [{ id: 'line-a', fills: [{ id: 'fill-a', branchId: 'branch-a' }] }] },
+    ],
   };
 
   function patientContext(role: string, denied = false) {
@@ -788,6 +794,13 @@ describe('protected patient operations', () => {
     ctx.session!.user.role = role === 'owner' ? 'ADMIN' : 'EMPLOYEE';
     ctx.db = {
       ...ctx.db,
+      // X12: the export carries the fills of the caller's visible branches (ADMIN: all).
+      pharmacyBranch: {
+        findMany: vi.fn().mockResolvedValue([{ id: 'branch-a' }]),
+      } as unknown as typeof ctx.db.pharmacyBranch,
+      pharmacyBranchAssignment: {
+        findFirst: vi.fn().mockResolvedValue({ branchId: 'branch-a' }),
+      } as unknown as typeof ctx.db.pharmacyBranchAssignment,
       user: {
         findUnique: vi.fn().mockResolvedValue({
           organizationRole: {
@@ -1161,6 +1174,25 @@ describe('PH-A3 prescription OCR prefill', () => {
       message: 'The prescription could not be read. Enter the details by hand.',
     });
     expect(mocks.medicines).not.toHaveBeenCalled();
+  });
+
+  it('refuses reads past the per-user limit for extractSource and draftCartFromSource', async () => {
+    vi.stubEnv('PHARMACY_RX_OCR_ADAPTER', 'FIXTURE');
+    await clearRateLimit('pharmacy-rx-read:org-a:user-a');
+    await clearRateLimit('pharmacy-rx-read:org:org-a');
+    const receipt = await upload();
+    for (let i = 0; i < RX_READS_PER_USER_PER_MINUTE; i++)
+      await caller().extractSource({ sourceFileRef: receipt.url });
+    mocks.getUpload.mockClear();
+    await expect(caller().extractSource({ sourceFileRef: receipt.url })).rejects.toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+    });
+    await expect(
+      caller().draftCartFromSource({ sourceFileRef: receipt.url, minConfidence: 0.5 })
+    ).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    expect(mocks.getUpload).not.toHaveBeenCalled();
+    await clearRateLimit('pharmacy-rx-read:org-a:user-a');
+    await clearRateLimit('pharmacy-rx-read:org:org-a');
   });
 
   it('DEV-63: drafts an unconfirmed cart with salt/strength matches from the OCR fixture', async () => {

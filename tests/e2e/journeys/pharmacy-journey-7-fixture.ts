@@ -23,8 +23,12 @@ export function journeyDatabase(baseURL: string | undefined) {
     throw new Error('Journey 7 must never use the staging seed target.');
   }
   const database = resolvePharmacyE2eDatabaseUrl();
-  if (!localHosts.has(new URL(database).hostname)) {
+  const url = new URL(database);
+  if (!localHosts.has(url.hostname)) {
     throw new Error('Journey 7 requires a loopback disposable database.');
+  }
+  if (!/(?:^|[-_])(?:e2e|test)(?:[-_]|$)/i.test(url.pathname.slice(1))) {
+    throw new Error('Journey 7 requires a database name containing a test or e2e marker.');
   }
   return new Client({ connectionString: database });
 }

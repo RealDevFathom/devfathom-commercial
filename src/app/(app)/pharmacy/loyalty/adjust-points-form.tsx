@@ -95,7 +95,7 @@ export function AdjustPointsForm({
         </Button>
       </div>
       <p id="adjust-points-pin-help" className="text-sm text-text-muted">
-        Managers re-enter their own {secret} for every adjustment. Owners can leave it blank.
+        Owners can leave it blank.
       </p>
       <p
         id="adjust-points-status"
@@ -107,7 +107,7 @@ export function AdjustPointsForm({
           : secret !== 'PIN' && state.message === 'Enter your 4 to 8 digit PIN.'
             ? approval.description
             : state.message) ||
-          'Owners, and managers up to the limit the owner sets for each customer per day. Each adjustment is kept in the ledger and the audit log with your name and reason; a removal cannot take more than the points that can still be spent.'}
+          'Each adjustment is kept in the ledger and the audit log with your name and reason; a removal cannot take more than the points that can still be spent.'}
       </p>
     </form>
   );

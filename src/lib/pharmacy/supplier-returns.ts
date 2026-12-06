@@ -18,6 +18,8 @@
  * rounding.
  */
 
+import { pharmacyCalendarDay } from './business-day';
+
 const dispatchRefusals = {
   PURCHASE_UNCLEAR:
     'The return must identify one controlled purchase from this supplier for the quantity being sent.',
@@ -99,13 +101,22 @@ export function assertPurchaseReturnTransition(
   }
 }
 
-/**
- * A return line may only be submitted while the supplier's window is still open
- * (PUR-06: "supplier return window"). The comparison is exclusive at the
- * deadline: a window that ends at 09:00 is closed at 09:00.
- */
-export function assertReturnWindowOpen(input: { returnWindowEndsAt: Date; at: Date }): void {
-  if (input.at.getTime() >= input.returnWindowEndsAt.getTime()) {
+/** The date picker stores the printed deadline as UTC midnight, including west of UTC. */
+export function returnWindowDaysLeft(
+  returnWindowEndsAt: Date,
+  at: Date,
+  timeZone?: string | null
+): number {
+  const today = Date.parse(pharmacyCalendarDay(timeZone, at));
+  return Math.floor((returnWindowEndsAt.getTime() - today) / 86_400_000);
+}
+
+export function assertReturnWindowOpen(input: {
+  returnWindowEndsAt: Date;
+  at: Date;
+  timeZone?: string | null;
+}): void {
+  if (returnWindowDaysLeft(input.returnWindowEndsAt, input.at, input.timeZone) < 0) {
     throw new PharmacySupplierReturnError('RETURN_WINDOW_CLOSED');
   }
 }

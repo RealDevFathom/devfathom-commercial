@@ -80,6 +80,7 @@ import {
   type FbrTier1Answers,
 } from '@/lib/pharmacy/fbr-tier1';
 import { readLicenceRenewalReminders } from '@/lib/pharmacy/licence-renewal-operations';
+import { admittedBranchIdsFor, requireAdmittedBranch } from '../pharmacy-access';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { recordAudit } from '../audit';
 import { adminProcedure, assertModuleLicensed, router, type TRPCContext } from '../trpc';
@@ -196,7 +197,10 @@ async function readOverview(ctx: TRPCContext) {
         // DEV-298: a profile dated today is current from the workspace's local midnight.
         ...regulatoryProfileInForceWhere(now, organization?.timezone),
       },
-      select: { licenceValidTo: true },
+      select: {
+        licenceValidTo: true,
+        branch: { select: { businessDayEndsAtHistory: true } },
+      },
       orderBy: { effectiveFrom: 'desc' },
     }),
   ]);
@@ -204,6 +208,10 @@ async function readOverview(ctx: TRPCContext) {
   const checklist = pharmacyOnboardingChecklist(readiness, {
     at: now,
     licenceValidTo: currentProfile?.licenceValidTo,
+    clock: {
+      timeZone: organization?.timezone,
+      dayEnd: currentProfile?.branch?.businessDayEndsAtHistory,
+    },
   });
   return {
     organization: {
@@ -350,10 +358,12 @@ export const pharmacyOnboardingRouter = router({
    * licences inside a 90/60/30/7-day renewal window, with each one's renewal
    * checklist. Owner/admin only, like the rest of this router.
    */
-  licenceRenewals: fbrTier1Procedure.query(({ ctx }) =>
+  licenceRenewals: fbrTier1Procedure.query(async ({ ctx }) =>
     readLicenceRenewalReminders(ctx.db, {
       organizationId: ctx.entitlements.organizationId,
       timeZone: ctx.organization?.timezone,
+      // Branch licences only for the branches this person is admitted to.
+      branchIds: [...(await admittedBranchIdsFor(ctx))],
     })
   ),
 
@@ -441,8 +451,9 @@ export const pharmacyOnboardingRouter = router({
       const timeZone = organization?.timezone;
       // DEV-298: a version dated today is effective from the workspace's local midnight.
       const startedAt = regulatoryStartInstant(now, timeZone);
+      const admitted = await admittedBranchIdsFor(ctx);
       const branches = await ctx.db.pharmacyBranch.findMany({
-        where: { organizationId, active: true },
+        where: { organizationId, active: true, id: { in: [...admitted] } },
         orderBy: { name: 'asc' },
         select: { id: true, name: true, city: true, addressLine: true, provinceCode: true },
       });
@@ -584,6 +595,7 @@ export const pharmacyOnboardingRouter = router({
   pharmacistCoverage: adminProcedure.input(coverageBranchInput).query(async ({ ctx, input }) => {
     const organizationId = ctx.entitlements.organizationId;
     const now = new Date();
+    await requireAdmittedBranch(ctx, input.branchId);
     const branch = await ctx.db.pharmacyBranch.findFirst({
       where: { organizationId, id: input.branchId, active: true },
       select: { id: true, pharmacistCoverageHours: true, pharmacistCoverageRevision: true },
@@ -638,6 +650,7 @@ export const pharmacyOnboardingRouter = router({
     .mutation(async ({ ctx, input }) => {
       const organizationId = ctx.entitlements.organizationId;
       const user = ctx.session.user;
+      await requireAdmittedBranch(ctx, input.branchId);
       const branch = await ctx.db.pharmacyBranch.findFirst({
         where: { organizationId, id: input.branchId, active: true },
         select: { id: true, name: true, pharmacistCoverageHours: true },
@@ -731,6 +744,7 @@ export const pharmacyOnboardingRouter = router({
   setBranchProvince: adminProcedure.input(branchProvinceInput).mutation(async ({ ctx, input }) => {
     const organizationId = ctx.entitlements.organizationId;
     const user = ctx.session.user;
+    await requireAdmittedBranch(ctx, input.branchId);
     const branch = await ctx.db.pharmacyBranch.findFirst({
       where: { organizationId, id: input.branchId, active: true },
       select: { id: true, name: true, provinceCode: true },
@@ -808,6 +822,8 @@ export const pharmacyOnboardingRouter = router({
       if (!branch) {
         throw badRequest('branchId', 'Choose one of this workspace’s active branches.');
       }
+      // Nothing of the branch is read back or written until the person is admitted to it.
+      await requireAdmittedBranch(ctx, branch.id);
 
       const normalizeProvince = normalizeRegulatoryProvince;
       const normalizePremises = normalizeRegulatoryPremises;

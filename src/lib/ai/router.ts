@@ -544,20 +544,23 @@ function attemptTimeoutError() {
 
 function guardAttempt(
   context: RoutedCallContext,
-  options: LanguageModelV3CallOptions
+  options: LanguageModelV3CallOptions,
+  streaming: boolean
 ): AttemptGuard {
   const controller = new AbortController();
   const remaining = context.turn ? remainingMs(context.turn) : Number.POSITIVE_INFINITY;
-  const cappedByTurn = remaining <= ATTEMPT_FIRST_OUTPUT_TIMEOUT_MS;
+  // A non-streaming call has no early first output: its deadline is the caller's own
+  // signal (already joined below), bounded by the turn when there is one.
+  const limit = streaming ? Math.min(ATTEMPT_FIRST_OUTPUT_TIMEOUT_MS, remaining) : remaining;
+  const cappedByTurn = remaining <= limit;
   let state: 'running' | 'timeout' | 'deadline' = 'running';
-  const cancel = dependencies.attemptTimer(
-    Math.min(ATTEMPT_FIRST_OUTPUT_TIMEOUT_MS, remaining),
-    () => {
-      if (state !== 'running') return;
-      state = cappedByTurn ? 'deadline' : 'timeout';
-      controller.abort(attemptTimeoutError());
-    }
-  );
+  const cancel = Number.isFinite(limit)
+    ? dependencies.attemptTimer(limit, () => {
+        if (state !== 'running') return;
+        state = cappedByTurn ? 'deadline' : 'timeout';
+        controller.abort(attemptTimeoutError());
+      })
+    : () => undefined;
   const signal = options.abortSignal
     ? AbortSignal.any([options.abortSignal, controller.signal])
     : controller.signal;
@@ -595,7 +598,8 @@ async function runChain<T>(
   planned: Planned,
   context: RoutedCallContext,
   options: LanguageModelV3CallOptions,
-  run: (attempt: Attempt, options: LanguageModelV3CallOptions, guard: AttemptGuard) => Promise<T>
+  run: (attempt: Attempt, options: LanguageModelV3CallOptions, guard: AttemptGuard) => Promise<T>,
+  streaming: boolean
 ): Promise<{ attempt: Attempt; value: T }> {
   const skipped: SkipReason[] = [];
   const failures: Failure[] = [];
@@ -612,13 +616,19 @@ async function runChain<T>(
         recordCircuit(provider, 'release', dependencies.now().getTime());
         throw turnLimit(failures.at(-1)?.error);
       }
-      const guard = guardAttempt(context, options);
+      const guard = guardAttempt(context, options, streaming);
       try {
         const value = await run(attempt, { ...callOptions, abortSignal: guard.signal }, guard);
         recordCircuit(provider, 'success', dependencies.now().getTime());
         return { attempt, value };
       } catch (error) {
         const now = dependencies.now();
+        // A failed or aborted attempt reports no usage, so it cannot be metered; log it.
+        console.warn('[ai-router] attempt.unmetered', {
+          provider,
+          feature: context.feature,
+          error: errorName(error),
+        });
         const timer = guard.state();
         const aborted = callerAborted(context, options);
         // The router's own timer is a transient timeout; the caller's signal and the
@@ -712,12 +722,13 @@ export async function routedGenerate(
   options: LanguageModelV3CallOptions
 ): Promise<LanguageModelV3GenerateResult> {
   const planned = await plan(context);
-  // The first-output timer covers the whole generate call.
+  // No first-output timer: the caller's signal (and the turn) bound the whole call.
   const { attempt, value: result } = await runChain(
     planned,
     context,
     options,
-    (chosen, call, guard) => guard.race(chosen.model.doGenerate(call))
+    (chosen, call, guard) => guard.race(chosen.model.doGenerate(call)),
+    false
   );
   await recordAttempt(attempt, context, planned.workload.tier, result.usage, planned.now);
   const answer: LanguageModelV3GenerateResult = {
@@ -959,7 +970,8 @@ export async function routedStream(
         )
       );
       return { ...opened, stream: await untilFirstOutput(opened.stream, guard, keepRaw) };
-    }
+    },
+    true
   );
   const mayEscalate =
     planned.workload.escalateToStandard &&

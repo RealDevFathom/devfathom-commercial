@@ -5,7 +5,11 @@ import {
 import { pricePrepaidSale } from './prepaid-discount';
 import { assertPrepaidPin, movePrepaid, PREPAID_PROVIDER } from './prepaid-tiers';
 import { requestCounterEvidence } from './counter-evidence';
-import { isPharmacyCurrentBusinessDate, pharmacyBusinessDate } from './business-day';
+import {
+  isPharmacyCurrentBusinessDate,
+  pharmacyBusinessDate,
+  pharmacyBusinessDay,
+} from './business-day';
 import { readPharmacyDayClock } from './business-day-clock';
 import 'server-only';
 
@@ -54,6 +58,7 @@ export class PharmacySettlementError extends Error {
     readonly reason:
       | 'DAY_CLOSED'
       | 'BUSINESS_DATE_NOT_CURRENT'
+      | 'BUSINESS_DAY_NOT_STARTED'
       | 'INVALID_RECEIPT_LEASE'
       | 'LEASE_REQUIRES_SETTLEMENT'
       | 'SALE_NOT_OPEN'
@@ -528,6 +533,21 @@ export async function requireCurrentPharmacyBusinessDate(
 ) {
   if (!isPharmacyCurrentBusinessDate(date, await readPharmacyDayClock(db, scope), now))
     throw new PharmacySettlementError('BUSINESS_DATE_NOT_CURRENT');
+}
+
+/**
+ * A day close (preview, count, Z report) is for today or an earlier business day on the branch
+ * clock. A later date is a day that has not started, so nothing is read or written for it.
+ */
+export async function requirePharmacyDayStarted(
+  db: ScopedDb,
+  scope: { organizationId: string; branchId: string },
+  date: Date,
+  now: Date = new Date()
+) {
+  const today = pharmacyBusinessDay(await readPharmacyDayClock(db, scope), now);
+  if (date.toISOString().slice(0, 10) > today)
+    throw new PharmacySettlementError('BUSINESS_DAY_NOT_STARTED');
 }
 
 /**
@@ -1489,6 +1509,12 @@ export async function recordPharmacyCashMovement(
     reason: string;
     /** DEV-958B: an online paid-in or paid-out goes only into today's drawer. */
     requireCurrentBusinessDate?: boolean;
+    /**
+     * X1: the client's key for this movement, unique within the drawer (so the organisation,
+     * branch and shift). The same key and payload returns the first movement; the same key with
+     * another payload is IDEMPOTENCY_CONFLICT. Omitted only by system callers.
+     */
+    idempotencyKey?: string;
   },
   /** DEV-821: omitted, only the drawer's own cashier may move its cash. */
   operator?: PharmacyDrawerOperator
@@ -1496,6 +1522,27 @@ export async function recordPharmacyCashMovement(
   assertPositiveMinor(input.amountMinor);
   if (!input.reason.trim()) throw new PharmacySettlementError('INVALID_AMOUNT');
   await lockDrawerDay(db, scope, input.drawerSessionId);
+  // X1: under the day lock a retry sees the first attempt's row; nothing is recorded twice.
+  const reason = input.reason.trim();
+  if (input.idempotencyKey) {
+    const first = await db.pharmacyDrawerMovement.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        drawerSessionId: input.drawerSessionId,
+        idempotencyKey: input.idempotencyKey,
+        drawerSession: { branchId: scope.branchId },
+      },
+    });
+    if (first) {
+      if (
+        first.kind !== input.kind ||
+        first.amountMinor !== input.amountMinor ||
+        first.reason !== reason
+      )
+        throw new PharmacySettlementError('IDEMPOTENCY_CONFLICT');
+      return first;
+    }
+  }
   const drawer = await db.pharmacyDrawerSession.findFirst({
     where: {
       id: input.drawerSessionId,
@@ -1517,8 +1564,9 @@ export async function recordPharmacyCashMovement(
         drawerSessionId: drawer.id,
         kind: input.kind,
         amountMinor: input.amountMinor,
-        reason: input.reason.trim(),
+        reason,
         actorId: scope.actorId,
+        idempotencyKey: input.idempotencyKey,
       },
     })
   );
@@ -1670,6 +1718,7 @@ export async function cutPharmacyDailyClose(
     controlledCountHook?: unknown;
   }
 ) {
+  await requirePharmacyDayStarted(db, scope, input.businessDate);
   await db.$queryRaw(
     Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${`${scope.organizationId}:${scope.branchId}:${input.businessDate.toISOString().slice(0, 10)}`}))`
   );

@@ -424,8 +424,7 @@ describeDb('D18 pharmacyPackLabel.read against PostgreSQL', () => {
     expect(branch.real.code).toMatch(/^(NOT_FOUND|FORBIDDEN)$/);
   });
 
-  // The resolver does not enforce the actor's branch assignment before order-line access.
-  it.fails('refuses an unassigned receiver before consulting either order line', () => {
+  it('refuses an unassigned receiver before consulting either order line', () => {
     expect(branch.lookups).toBe(0);
   });
 

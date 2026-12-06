@@ -63,6 +63,7 @@ export class PharmacyBookkeepingError extends Error {
       | 'INVALID_CHEQUE'
       | 'COUNTER_KHATA_RECEIPT'
       | 'NATIVE_AP_SETTLEMENT'
+      | 'IDEMPOTENCY_CONFLICT'
   ) {
     super(reason);
     this.name = 'PharmacyBookkeepingError';
@@ -149,6 +150,52 @@ export type NativeApSettlementCapability = {
  */
 export type OperationalPostingOption = { sharedLedgerLock?: true };
 
+type StoredPosting = {
+  reference: string;
+  kind: string;
+  amountMinor: number;
+  currency: string;
+  occurredAt: Date;
+  counterpartyName: string | null;
+  memo: string | null;
+  bankReference: string | null;
+  chequeNumber: string | null;
+  chequeDueAt: Date | null;
+  chequeStatus: string;
+  allocations: {
+    sourceKind: string;
+    sourceId: string;
+    sourceReference: string;
+    amountMinor: number;
+  }[];
+};
+
+function samePostingPayload(stored: StoredPosting, input: PostBookkeepingInput) {
+  const allocationKey = (a: {
+    sourceKind: string;
+    sourceId: string;
+    sourceReference: string;
+    amountMinor: number;
+  }) => `${a.sourceKind}\u0000${a.sourceId}\u0000${a.sourceReference}\u0000${a.amountMinor}`;
+  const left = stored.allocations.map(allocationKey).sort();
+  const right = (input.allocations ?? []).map(allocationKey).sort();
+  return (
+    stored.reference === input.reference &&
+    stored.kind === input.kind &&
+    stored.amountMinor === input.amountMinor &&
+    stored.currency === (input.currency ?? 'PKR') &&
+    stored.occurredAt.getTime() === input.occurredAt.getTime() &&
+    stored.counterpartyName === (input.counterpartyName ?? null) &&
+    stored.memo === (input.memo ?? null) &&
+    stored.bankReference === (input.bankReference ?? null) &&
+    stored.chequeNumber === (input.chequeNumber ?? null) &&
+    (stored.chequeDueAt?.getTime() ?? null) === (input.chequeDueAt?.getTime() ?? null) &&
+    stored.chequeStatus === (input.kind === 'CHEQUE' ? (input.chequeStatus ?? 'PDC') : 'NONE') &&
+    left.length === right.length &&
+    left.every((value, index) => value === right[index])
+  );
+}
+
 export async function postBookkeepingTransaction(
   db: ScopedDb,
   scope: BookkeepingScope,
@@ -174,6 +221,8 @@ export async function postBookkeepingTransaction(
   if (allocated > input.amountMinor) throw new PharmacyBookkeepingError('INVALID_ALLOCATION');
 
   const funding = input.fundingAccount ?? (input.kind === 'PETTY_CASH' ? 'CASH' : 'BANK');
+  // The key is unique per organisation. Return only a same-branch replay
+  // for an identical posting, without exposing a record from another branch.
   const replay = await db.pharmacyBookkeepingTransaction.findFirst({
     where: { organizationId: scope.organizationId, idempotencyKey: input.idempotencyKey },
     include: { allocations: true },
@@ -181,43 +230,26 @@ export async function postBookkeepingTransaction(
   if (replay) {
     if (
       replay.branchId !== scope.branchId ||
+      !samePostingPayload(replay, input) ||
       (options.saveOutflowDraft &&
-        (replay.kind !== input.kind ||
-          replay.currency !== (input.currency ?? 'PKR') ||
-          replay.chequeNumber !== (input.chequeNumber ?? null) ||
-          replay.chequeDueAt?.getTime() !== input.chequeDueAt?.getTime() ||
-          replay.chequeStatus !==
-            (input.kind === 'CHEQUE' ? (input.chequeStatus ?? 'PDC') : 'NONE') ||
-          replay.createdByUserId !== scope.actorId ||
-          replay.amountMinor !== input.amountMinor ||
-          replay.reference !== input.reference ||
-          replay.occurredAt.getTime() !== input.occurredAt.getTime() ||
-          replay.supplierDraftFunding !== funding ||
-          replay.counterpartyName !== (input.counterpartyName ?? null) ||
-          replay.memo !== (input.memo ?? null) ||
-          replay.bankReference !== (input.bankReference ?? null) ||
-          JSON.stringify(
-            replay.allocations
-              .map(({ sourceKind, sourceId, sourceReference, amountMinor }) => [
-                sourceKind,
-                sourceId,
-                sourceReference,
-                amountMinor,
-              ])
-              .sort()
-          ) !==
-            JSON.stringify(
-              allocations
-                .map(({ sourceKind, sourceId, sourceReference, amountMinor }) => [
-                  sourceKind,
-                  sourceId,
-                  sourceReference,
-                  amountMinor,
-                ])
-                .sort()
-            )))
+        (replay.createdByUserId !== scope.actorId || replay.supplierDraftFunding !== funding))
     )
-      throw new PharmacyBookkeepingError('INVALID_STATE');
+      throw new PharmacyBookkeepingError('IDEMPOTENCY_CONFLICT');
+
+    // A draft stores its funding explicitly. For direct postings, compare the
+    // journal legs since their funding account is not stored on the transaction.
+    if (replay.journalEntryId && !options.saveOutflowDraft) {
+      const storedLines = await db.financeJournalLine.findMany({
+        where: { organizationId: scope.organizationId, entryId: replay.journalEntryId },
+        select: { accountCode: true, side: true, amountMinor: true },
+      });
+      const legKey = (l: { accountCode: string; side: string; amountMinor: number }) =>
+        `${l.accountCode}\u0000${l.side}\u0000${l.amountMinor}`;
+      const stored = storedLines.map(legKey).sort();
+      const requested = bookkeepingJournalLines(input).map(legKey).sort();
+      if (stored.length !== requested.length || stored.some((v, i) => v !== requested[i]))
+        throw new PharmacyBookkeepingError('IDEMPOTENCY_CONFLICT');
+    }
     return replay;
   }
 

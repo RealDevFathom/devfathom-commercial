@@ -131,6 +131,9 @@ async function placeWhatsAppOrder(
           staff: false,
           fulfillment: 'COLLECT',
           intendedPaymentMethod: 'CASH',
+          // X11a: deterministic per inbound message, so a redelivered webhook
+          // returns the first order instead of placing a second.
+          clientRequestKey: `whatsapp:${claim.providerMessageId ?? claim.dedupeKey}`,
           lines: [
             {
               medicineId: item.medicineId,

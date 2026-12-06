@@ -16,6 +16,9 @@ const input = { businessDate: new Date('2026-09-29') };
 function fixture(camera: { id: string } | null) {
   const db = {
     $queryRaw: vi.fn().mockResolvedValue([]),
+    // G85: the day-started check reads the branch clock.
+    organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
+    pharmacyBranch: { findFirst: vi.fn().mockResolvedValue({ businessDayEndsAtHistory: [] }) },
     // DEV-743: no card-terminal payment is open on the day.
     pharmacyCardTerminalAttempt: { count: vi.fn().mockResolvedValue(0) },
     pharmacyDrawerSession: {

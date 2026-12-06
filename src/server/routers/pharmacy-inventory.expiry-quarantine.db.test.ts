@@ -41,7 +41,7 @@ type InventoryCaller = ReturnType<
 >;
 
 const NO_PERMISSION = { code: 'FORBIDDEN', message: 'You do not have permission for this action.' };
-const OUT_OF_SCOPE = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
+const OUT_OF_SCOPE = { code: 'NOT_FOUND', message: 'NOT_FOUND' };
 
 let withTenantDb: typeof import('@/lib/tenancy/scoped-db').withTenantDb;
 let withPlatformDb: typeof import('@/lib/tenancy/scoped-db').withPlatformDb;

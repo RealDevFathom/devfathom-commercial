@@ -333,8 +333,8 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
             ? staged.stagedRows(input)
             : staged.stagedDetail({ ...input, rowId: id('row') });
         await expect(result).rejects.toMatchObject({
-          code: 'FORBIDDEN',
-          message: expect.stringContaining('outside your access'),
+          code: 'NOT_FOUND',
+          message: 'Branch not found.',
         });
       }
     );
@@ -347,7 +347,8 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
       ).toString('base64'),
     };
     const stage = { ...upload, mapping: { product: 0, pack: 1 } };
-    const branchRefusal = {
+    const branchRefusal = { code: 'NOT_FOUND', message: 'Branch not found.' };
+    const creationBranchRefusal = {
       code: 'FORBIDDEN',
       message: expect.stringContaining('outside your access'),
     };
@@ -388,7 +389,9 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
         editId: (request as { id: string }).id,
         decision: 'APPROVE',
       });
-      await expect(api.runStagedMedicineCreation({ batchId })).rejects.toMatchObject(branchRefusal);
+      await expect(api.runStagedMedicineCreation({ batchId })).rejects.toMatchObject(
+        creationBranchRefusal
+      );
       await tenant(async (tx) => {
         expect(
           await tx.medicine.count({

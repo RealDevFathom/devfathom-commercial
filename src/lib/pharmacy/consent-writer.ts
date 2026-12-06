@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { TRPCError } from '@trpc/server';
+
 import {
   Prisma,
   type PatientConsentChannel,
@@ -14,7 +16,7 @@ export async function lockPatientConsent(db: ScopedDb, organizationId: string, p
     SELECT id FROM pharmacy_patients
     WHERE "organizationId" = ${organizationId} AND id = ${patientId} FOR UPDATE
   `);
-  if (rows.length !== 1) throw new Error('Patient unavailable in this workspace.');
+  if (rows.length !== 1) throw new TRPCError({ code: 'NOT_FOUND', message: 'Patient not found.' });
 }
 
 export async function lockCustomerConsent(

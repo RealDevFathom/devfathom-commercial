@@ -1095,8 +1095,8 @@ describe('approving and sending a purchase order needs the approver capability',
     assignments({ manager_a: ['branch_b'] });
     m('pharmacyPurchaseOrder').findFirst.mockResolvedValue(order({ createdByUserId: 'buyer' }));
     await expect(CALLS.approvePurchaseOrder(caller('manager_a'))).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: OUTSIDE_BRANCH,
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(m('pharmacyPurchaseOrder').update).not.toHaveBeenCalled();
     expect(m('pharmacyPurchaseOrderApproval').create).not.toHaveBeenCalled();
@@ -1114,8 +1114,8 @@ describe('approving and sending a purchase order needs the approver capability',
       })
     );
     await expect(CALLS.approvePurchaseOrder(caller('manager_a'))).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: OUTSIDE_BRANCH,
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
   });
 });
@@ -1258,8 +1258,8 @@ describe('a procurement member acts only at branches they are assigned to', () =
     const approving = name === 'approvePurchaseOrder' || name === 'sendPurchaseOrder';
     const who = approving ? 'manager_a' : 'buyer';
     await expect(CALLS[name](caller(who))).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: OUTSIDE_BRANCH,
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(m('pharmacyPurchaseOrder').update).not.toHaveBeenCalled();
   });
@@ -1310,8 +1310,8 @@ describe("Goods-in against an organization-wide order checks its requisition's b
     );
     m('pharmacyRequisition').findFirst.mockResolvedValue({ branchId: 'branch_b' });
     await expect(receiveAgainstOrder(caller('buyer'))).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: OUTSIDE_BRANCH,
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(m('pharmacyGoodsReceipt').create).not.toHaveBeenCalled();
   });
@@ -1334,8 +1334,8 @@ describe("Goods-in against an organization-wide order checks its requisition's b
       purchaseOrder: { branchId: null, requisition: { branchId: 'branch_b' } },
     });
     await expect(CALLS.postGoodsReceipt(caller('buyer'))).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: OUTSIDE_BRANCH,
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(db.$transaction).not.toHaveBeenCalled();
     // One receipt read, scoped to the tenant and the posting branch; the order

@@ -142,11 +142,12 @@ export const test = base.extend<{ journey: { db: Client; password: string; origi
   journey: async ({ baseURL }, run) => {
     const origin = localOrigin(baseURL);
     const connectionString = resolvePharmacyE2eDatabaseUrl();
-    if (
-      process.env.STAGING_DEMO_SEED === '1' ||
-      !loopback.has(new URL(connectionString).hostname)
-    ) {
+    const database = new URL(connectionString);
+    if (process.env.STAGING_DEMO_SEED === '1' || !loopback.has(database.hostname)) {
       throw new Error('Journey 18 requires a local, disposable pharmacy database.');
+    }
+    if (!/(?:^|[-_])(?:e2e|test)(?:[-_]|$)/i.test(database.pathname.slice(1))) {
+      throw new Error('Journey 18 requires a database name containing a test or e2e marker.');
     }
     const db = new Client({ connectionString });
     await db.connect();

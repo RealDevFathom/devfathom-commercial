@@ -8,9 +8,13 @@ import {
 import {
   ASSISTANT_LIMITS,
   assistantRateKeys,
+  ASK_FATHOM_MAX_OUTPUT_TOKENS,
+  assistantStreamError,
   contentLengthTooLarge,
   hasUnavailableApprovedTool,
   messagesTooLarge,
+  stripClientToolResults,
+  UNAVAILABLE_MESSAGE,
   utf8Bytes,
 } from '@/lib/ai/assistant-request';
 import { assistantVertical } from '@/lib/ai/context';
@@ -33,6 +37,7 @@ import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { supportOperatorIdentity } from '@/lib/tenancy/support-session-rule';
 import { createTenantDb } from '@/lib/tenancy/scoped-db';
 import { resolveOrganizationEntitlements } from '@/lib/entitlements';
+import { createAssistantUsageRecorder } from '@/lib/ai/assistant-usage';
 import { createActionLedgerContext, recordProposalsTransform } from '@/lib/ai/action-ledger';
 
 // The turn itself stops at 90 s (ASK_FATHOM_TURN_TIMEOUT_MS); this leaves room to
@@ -58,7 +63,7 @@ function recentUserText(messages: UIMessage[], count = 2): string {
   return texts.reverse().join(' \n ');
 }
 
-const UNAVAILABLE = 'Ask Fathom is currently unavailable. No cached answer was used.';
+const UNAVAILABLE = UNAVAILABLE_MESSAGE;
 const NOT_CONFIGURED = "Ask Fathom isn't set up yet, contact support.";
 
 export async function POST(req: Request) {
@@ -133,6 +138,11 @@ async function respond(req: Request) {
     )
       throw new Error('Invalid messages');
   } catch {
+    return Response.json({ error: 'Invalid assistant messages.' }, { status: 400 });
+  }
+  // Tool results in the request come from the client, not this server: drop them.
+  messages = stripClientToolResults(messages);
+  if (!messages.length) {
     return Response.json({ error: 'Invalid assistant messages.' }, { status: 400 });
   }
   if (messagesTooLarge(messages)) {
@@ -245,6 +255,13 @@ async function respond(req: Request) {
     select: { locale: true, timezone: true },
   });
   const reply = resolveReplyLocale(recentUserText(messages, 1), stored?.locale);
+  const recordStep = createAssistantUsageRecorder({
+    organizationId: organization.id,
+    userId: ctx.userId,
+    db: tenantDb,
+    feature: 'ask-fathom',
+    fallback: { provider: ai.provider, model: ai.modelId },
+  });
   const result = streamText({
     model: ai.model,
     system: assistantSystemPrompt(
@@ -265,6 +282,10 @@ async function respond(req: Request) {
     // The router owns retries (one jittered retry, then failover); the SDK's own
     // retries would multiply attempts past the turn budget.
     maxRetries: 0,
+    // Hard cap on one model call's output, so a runaway answer ends as a normal
+    // finish (and is metered) instead of streaming until the turn timeout.
+    maxOutputTokens: ASK_FATHOM_MAX_OUTPUT_TOKENS,
+    onStepFinish: recordStep,
     abortSignal: AbortSignal.any([req.signal, AbortSignal.timeout(ASK_FATHOM_TURN_TIMEOUT_MS)]),
     // 1. Record each approval request in the write ledger before its card leaves.
     // 2. Number grounding and the dosing guard on every text block.
@@ -278,9 +299,9 @@ async function respond(req: Request) {
   });
 
   return result.toUIMessageStreamResponse({
-    onError: () => {
+    onError: (error) => {
       console.error('ASSISTANT_STREAM_FAILED');
-      return UNAVAILABLE;
+      return assistantStreamError(error);
     },
   });
 }

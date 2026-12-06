@@ -3,8 +3,8 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { Client } from 'pg';
 
 import { resolvePharmacyE2eDatabaseUrl } from '../../../scripts/pharmacy-e2e-environment';
-import { moduleDefinitionForKey } from '../../../src/lib/module-catalog';
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
+import { removeSyntheticOwner, seedSyntheticOwner, type SyntheticOwner } from './synthetic-owner';
 
 test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy browser seed.');
 
@@ -20,14 +20,16 @@ const height = 900;
 test.use({ isMobile: false, hasTouch: false, deviceScaleFactor: 1 });
 test.describe.configure({ mode: 'default', timeout: 120_000 });
 
-test.beforeAll(async ({ baseURL }) => {
-  if (
-    !baseURL ||
-    !/^http:\/\/127\.0\.0\.1:\d+$/.test(baseURL) ||
-    process.env.STAGING_DEMO_SEED === '1'
-  ) {
-    throw new Error('S11 requires an explicit loopback app and cannot use the staging seed.');
-  }
+const syntheticOwner: SyntheticOwner = {
+  organizationId: PHARMACY_E2E.organizationId,
+  userId: 'user_pharmacy_marketing_s11',
+  email: 'owner.s11@pharmacy-marketing-e2e.invalid',
+  name: 'S11 Fixture Owner',
+  roleId: 'role_pharmacy_marketing_s11',
+  sourceUserId: PHARMACY_E2E.adminId,
+};
+
+async function withTenantDatabase(run: (db: Client) => Promise<void>) {
   const database = new URL(resolvePharmacyE2eDatabaseUrl());
   if (
     database.hostname !== '127.0.0.1' ||
@@ -36,11 +38,6 @@ test.beforeAll(async ({ baseURL }) => {
   ) {
     throw new Error('S11 requires a dedicated loopback pharmacy_s11_e2e database.');
   }
-
-  // The ordinary counter seed is intentionally unlicensed for CRM. Add only the module
-  // to its disposable package, using the same platform fixture scope as that seed.
-  const definition = moduleDefinitionForKey('pharmacy-crm');
-  if (!definition) throw new Error('Missing Pharmacy CRM module definition.');
   const db = new Client({ connectionString: database.href });
   await db.connect();
   try {
@@ -51,31 +48,35 @@ test.beforeAll(async ({ baseURL }) => {
       throw new Error('S11 requires a NOSUPERUSER NOBYPASSRLS runtime role.');
     }
     await db.query('BEGIN');
-    await db.query("SELECT set_config('app.is_platform_admin', 'true', true)");
-    await db.query(
-      `INSERT INTO platform_modules
-         (id, key, name, category, "routePrefix", band, vertical, "updatedAt")
-       VALUES ('module_pharmacy_s11_e2e', $1, $2, $3, $4, $5, $6, now())
-       ON CONFLICT (key) DO NOTHING`,
-      [
-        definition.key,
-        definition.name,
-        definition.category,
-        definition.routePrefix,
-        definition.band,
-        definition.vertical,
-      ]
-    );
-    await db.query(
-      `INSERT INTO platform_package_modules (id, "packageId", "moduleId", enabled)
-       SELECT 'package_module_pharmacy_s11_e2e', $1, id, true FROM platform_modules WHERE key = $2
-       ON CONFLICT ("packageId", "moduleId") DO NOTHING`,
-      [PHARMACY_E2E.packageId, definition.key]
-    );
+    await db.query("SELECT set_config('app.current_organization_id', $1, true)", [
+      PHARMACY_E2E.organizationId,
+    ]);
+    await run(db);
     await db.query('COMMIT');
+  } catch (error) {
+    await db.query('ROLLBACK').catch(() => undefined);
+    throw error;
   } finally {
     await db.end();
   }
+}
+
+test.beforeAll(async ({ baseURL }) => {
+  if (
+    !baseURL ||
+    !/^http:\/\/127\.0\.0\.1:\d+$/.test(baseURL) ||
+    process.env.STAGING_DEMO_SEED === '1'
+  ) {
+    throw new Error('S11 requires an explicit loopback app and cannot use the staging seed.');
+  }
+  // The disposable counter seed licenses CRM (scripts/seed-pharmacy-e2e.ts). This spec owns a
+  // distinct synthetic Owner user, looked up or inserted on (organisation, key), and removes
+  // it again in afterAll. The seeded Administrator role is not changed.
+  await withTenantDatabase((db) => seedSyntheticOwner(db, syntheticOwner));
+});
+
+test.afterAll(async () => {
+  await withTenantDatabase((db) => removeSyntheticOwner(db, syntheticOwner));
 });
 
 async function signIn(page: Page, email: string) {
@@ -97,7 +98,7 @@ async function signIn(page: Page, email: string) {
 }
 
 function ownerEmail() {
-  return process.env.PHARMACY_E2E_ADMIN_EMAIL ?? '';
+  return syntheticOwner.email;
 }
 
 async function openOwnerScreen(page: Page) {

@@ -1140,11 +1140,16 @@ describe('per-attempt first-output timeout', () => {
     quiet();
     const turn = createTurnBudget();
     const harness = setup({ manualTimers: true, behaviours: { anthropic: { stall: true } } });
-    const pending = generate(ENV, 'ask-fathom', { turn });
+    // Streaming keeps the 20 s first-output timer; a generate call has none.
+    const pending = streamText({
+      model: createAIModel(ENV, { feature: 'ask-fathom', organizationId: 'org-1', turn }).model,
+      prompt: 'hello',
+      maxRetries: 0,
+    }).text;
     await harness.fireTimer();
     // A timeout is transient: one retry, which stalls too, then failover.
     await harness.fireTimer();
-    await expect(pending).resolves.toMatchObject({ text: 'answer from openai' });
+    await expect(pending).resolves.toBe('streamed from openai');
     expect(providers(harness.calls)).toEqual(['anthropic', 'anthropic', 'openai']);
     expect(harness.timers[0].ms).toBe(20_000);
     expect(harness.timers.every((timer) => timer.cancelled)).toBe(true);
@@ -1174,10 +1179,14 @@ describe('per-attempt first-output timeout', () => {
     const harness = setup({ manualTimers: true, behaviours: { anthropic: { stall: true } } });
     // Two attempts (first try and retry) per call: three calls make six counted failures.
     for (let index = 0; index < 3; index++) {
-      const pending = generate();
+      const pending = streamText({
+        model: createAIModel(ENV, { feature: 'ask-fathom', organizationId: 'org-1' }).model,
+        prompt: 'hello',
+        maxRetries: 0,
+      }).text;
       await harness.fireTimer();
       if (index < 2) await harness.fireTimer();
-      await expect(pending).resolves.toMatchObject({ text: 'answer from openai' });
+      await expect(pending).resolves.toBe('streamed from openai');
     }
     harness.calls.length = 0;
     await expect(generate()).resolves.toMatchObject({ text: 'answer from openai' });

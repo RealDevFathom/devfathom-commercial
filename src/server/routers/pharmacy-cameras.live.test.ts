@@ -549,7 +549,7 @@ describe('configured connection diagnostics', () => {
     [
       'an inactive branch',
       () => (cameras = [cameraRow({ branchId: 'branch_closed' })]),
-      'FORBIDDEN',
+      'NOT_FOUND',
     ],
     [
       'a revoked gateway',
@@ -571,12 +571,32 @@ describe('configured connection diagnostics', () => {
     expect(mocks.diagnose).not.toHaveBeenCalled();
   });
 
+  it('refuses an absent camera id exactly as a camera at a branch the manager is not assigned to', async () => {
+    const manager = caller({ userId: 'manager_1', role: 'MANAGER' });
+    const refusal = () =>
+      manager.configuredConnectionDiagnostics({ cameraId: 'cam_1' }).then(
+        () => null,
+        (error: { code?: string; message?: string }) => ({
+          code: error.code,
+          message: error.message,
+        })
+      );
+
+    const outOfBranch = await refusal();
+    cameras = [];
+    const absent = await refusal();
+
+    expect(absent).toEqual({ code: 'NOT_FOUND', message: 'NOT_FOUND' });
+    expect(outOfBranch).toEqual(absent);
+    expect(mocks.diagnose).not.toHaveBeenCalled();
+  });
+
   it('refuses an unassigned non-ADMIN without probing', async () => {
     await expect(
       caller({ userId: 'manager_1', role: 'MANAGER' }).configuredConnectionDiagnostics({
         cameraId: 'cam_1',
       })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(mocks.diagnose).not.toHaveBeenCalled();
   });
 
@@ -644,7 +664,7 @@ describe('live view grants', () => {
     [
       'an inactive branch',
       () => (cameras = [cameraRow({ branchId: 'branch_closed' })]),
-      'FORBIDDEN',
+      'NOT_FOUND',
     ],
   ])('refuses %s', async (_label, arrange, code) => {
     arrange();
@@ -657,7 +677,7 @@ describe('live view grants', () => {
   it('applies the branch assignment rule to non-ADMIN sessions', async () => {
     const manager = caller({ userId: 'manager_1', role: 'MANAGER' });
     await expect(manager.issueLiveViewGrant({ cameraId: 'cam_1' })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
+      code: 'NOT_FOUND',
     });
     assignments.push({
       organizationId: 'org_a',
@@ -666,7 +686,7 @@ describe('live view grants', () => {
       active: true,
     });
     await expect(manager.issueLiveViewGrant({ cameraId: 'cam_1' })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
+      code: 'NOT_FOUND',
     });
     assignments.push({
       organizationId: 'org_a',
@@ -675,7 +695,7 @@ describe('live view grants', () => {
       active: false,
     });
     await expect(manager.issueLiveViewGrant({ cameraId: 'cam_1' })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
+      code: 'NOT_FOUND',
     });
     assignments.push({
       organizationId: 'org_a',
@@ -731,7 +751,7 @@ describe('configured camera settings', () => {
   it('applies the live branch rule before a non-ADMIN can enable a camera', async () => {
     const manager = caller({ userId: 'manager_1', role: 'MANAGER' });
     const input = { cameraId: 'cam_1', preset: null, enabled: true };
-    await expect(manager.configure(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(manager.configure(input)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(db.camera.update).not.toHaveBeenCalled();
     assignments.push({
       organizationId: 'org_a',
@@ -760,12 +780,12 @@ describe('configured-mode evidence grants', () => {
   it('apply the live branch rule to issueViewerGrant and evidence', async () => {
     const manager = caller({ userId: 'manager_1', role: 'MANAGER' });
     await expect(manager.issueViewerGrant({ cameraId: 'cam_1' })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
+      code: 'NOT_FOUND',
     });
     grants.push(grant({ id: 'grant_ev', viewerId: 'manager_1' }));
     await expect(
       manager.evidence({ cameraId: 'cam_1', grantId: 'grant_ev' })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(db.cameraStreamGrant.create).not.toHaveBeenCalled();
   });
 

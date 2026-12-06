@@ -246,7 +246,10 @@ export function validateGrowthOutput(raw: unknown, input: GrowthInput): GrowthOu
   return output;
 }
 /** The adapter must authenticate and build facts. This is never a public client-input endpoint. */
-export async function generateGrowthRecommendations(raw: GrowthInput): Promise<GrowthResult> {
+export async function generateGrowthRecommendations(
+  raw: GrowthInput,
+  options: { organizationId?: string; branchId?: string } = {}
+): Promise<GrowthResult> {
   const deadlineAt = Date.now() + 15_000;
   const input = prepareGrowthInput(raw);
   const result: GrowthResult = {
@@ -265,8 +268,11 @@ export async function generateGrowthRecommendations(raw: GrowthInput): Promise<G
   if (!input.facts.length || !input.actions.length) return result;
   try {
     const config = readAIConfig();
-    result.provider = config.provider;
-    result.model = config.model;
+    // The routed 'auto' selector is not a provider; the answering one is recorded below.
+    if (config.provider !== 'auto') {
+      result.provider = config.provider;
+      result.model = config.model;
+    }
   } catch {
     return { ...result, status: 'UNAVAILABLE', failureCode: 'CONFIGURATION' };
   }
@@ -290,7 +296,11 @@ export async function generateGrowthRecommendations(raw: GrowthInput): Promise<G
   };
   try {
     checkDeadline();
-    const selected = createAIModel(process.env, { feature: 'growth-recommendations' });
+    const selected = createAIModel(process.env, {
+      feature: 'growth-recommendations',
+      organizationId: options.organizationId,
+      branchId: options.branchId,
+    });
     for (let attempt = 0; attempt < 2; attempt++) {
       checkDeadline();
       let rawOutput: unknown;
@@ -323,6 +333,11 @@ export async function generateGrowthRecommendations(raw: GrowthInput): Promise<G
           deadline,
         ]);
         checkDeadline();
+        // Record the provider and model that actually answered, not the 'auto' selector.
+        const routed = response.providerMetadata?.devfathomRouting as
+          { provider?: unknown; modelId?: unknown } | undefined;
+        if (typeof routed?.provider === 'string') result.provider = routed.provider;
+        if (typeof routed?.modelId === 'string') result.model = routed.modelId;
         // Inspect completion before the SDK's output getter can throw or return data.
         if (response.finishReason !== 'stop')
           return { ...result, status: 'INVALID', failureCode: 'OUTPUT' };

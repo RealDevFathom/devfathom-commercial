@@ -262,6 +262,7 @@ describe('DEV-958B cash shift procedures', () => {
   it("books a manager's paid-in only on today's drawer", async () => {
     const f = fixture([MANAGE, COUNTER]);
     await f.caller.drawerMovement({
+      idempotencyKey: 'test-key-cash-shifts-01',
       branchId: 'branch-a',
       drawerSessionId: 'drawer-1',
       kind: 'PAID_IN',

@@ -109,12 +109,14 @@ import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 
 const id = z.string().min(1).max(160);
 const branchInput = z.object({ branchId: id }).strict();
+/** One message for a branch that is absent and one the administrator is not assigned to. */
+const BRANCH_REFUSED = 'branch_unavailable';
 async function activeBranch(db: ScopedDb, organizationId: string, branchId: string) {
   const branch = await db.pharmacyBranch.findFirst({
     where: { id: branchId, organizationId, active: true },
     select: { id: true },
   });
-  if (!branch) throw new TRPCError({ code: 'FORBIDDEN', message: 'branch_unavailable' });
+  if (!branch) throw new TRPCError({ code: 'FORBIDDEN', message: BRANCH_REFUSED });
 }
 /**
  * DEV-957: enrolment acts on one branch's counters, so the administrator must
@@ -129,7 +131,7 @@ async function managedBranch(
 ) {
   await activeBranch(db, organizationId, branchId);
   const denial = await counterBranchAssignmentDenial(db, user, organizationId, branchId);
-  if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: denial });
+  if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: BRANCH_REFUSED });
 }
 
 /** The device service's refusals as tRPC answers, never a 500. */
@@ -1379,6 +1381,43 @@ async function reportChainBreak(operation: CounterOperation, error: CounterChain
 const PROOFS_PER_MINUTE = 30;
 const PROOF_WINDOW_MS = 60_000;
 
+/** Rows read per query when the counter's price list is built. */
+const SNAPSHOT_PAGE_SIZE = 500;
+/**
+ * Hard ceiling on the medicines and on the lots signed into one snapshot. A branch past it is
+ * told so (`catalogComplete: false`), never silently cut short.
+ */
+const SNAPSHOT_MAX_ROWS = 50_000;
+
+/**
+ * Reads rows in bounded batches inside the caller's one transaction: first the rows named in
+ * `firstIds` (the stocked ones), then the rest paged by id. `complete` is false only when the
+ * ceiling stopped the read.
+ */
+async function readSnapshotRows<T extends { id: string }>(
+  firstIds: readonly string[],
+  readByIds: (ids: string[]) => Promise<T[]>,
+  readPage: (afterId: string | null, take: number) => Promise<T[]>
+): Promise<{ rows: T[]; complete: boolean }> {
+  const rows: T[] = [];
+  const cut = () => ({ rows: rows.slice(0, SNAPSHOT_MAX_ROWS), complete: false });
+  const sorted = [...firstIds].sort();
+  for (let at = 0; at < sorted.length; at += SNAPSHOT_PAGE_SIZE) {
+    rows.push(...(await readByIds(sorted.slice(at, at + SNAPSHOT_PAGE_SIZE))));
+    if (rows.length > SNAPSHOT_MAX_ROWS) return cut();
+  }
+  const done = new Set(firstIds);
+  let afterId: string | null = null;
+  for (;;) {
+    const page = await readPage(afterId, SNAPSHOT_PAGE_SIZE);
+    rows.push(...page.filter((row) => !done.has(row.id)));
+    if (rows.length > SNAPSHOT_MAX_ROWS) return cut();
+    if (page.length < SNAPSHOT_PAGE_SIZE) break;
+    afterId = page[page.length - 1]!.id;
+  }
+  return { rows, complete: true };
+}
+
 export function pharmacyCounterRoute(operation: CounterOperation) {
   return async (request: Request): Promise<Response> => {
     try {
@@ -1577,20 +1616,53 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
           await db.$queryRaw(
             Prisma.sql`SELECT id FROM pharmacy_registered_devices WHERE id=${device.id} AND "organizationId"=${ctx.scope.organizationId} FOR UPDATE`
           );
-          const lots = await db.pharmacyInventoryLot.findMany({
-            where: { organizationId: ctx.scope.organizationId, branchId: device.branchId },
-            select: {
-              id: true,
-              manufacturingBatchId: true,
-              packLevelId: true,
-              unitsPerPack: true,
-              printedMrpMinor: true,
-              receivedExpiresAt: true,
-              batch: { select: { batchNumber: true } },
-            },
-            take: 1000,
-            orderBy: { id: 'asc' },
-          });
+          // Lots and medicines with stock on hand here come first, then the rest, so a ceiling
+          // (if ever reached) never drops anything that can be sold. All reads are bounded
+          // batches inside this one transaction.
+          const stocked = await db.$queryRaw<{ lotId: string; medicineId: string }[]>(
+            Prisma.sql`SELECT DISTINCT sb."inventoryLotId" AS "lotId", b."medicineId" AS "medicineId"
+              FROM pharmacy_stock_balances sb
+              JOIN pharmacy_inventory_lots l
+                ON l."organizationId" = sb."organizationId" AND l.id = sb."inventoryLotId"
+              JOIN pharmacy_manufacturing_batches b
+                ON b."organizationId" = l."organizationId" AND b.id = l."manufacturingBatchId"
+              WHERE sb."organizationId" = ${ctx.scope.organizationId}
+                AND sb."branchId" = ${device.branchId}
+                AND sb.disposition = 'AVAILABLE'::"PharmacyStockDisposition"
+                AND sb."onHandUnits" > 0`
+          );
+          const stockedLotIds = [...new Set(stocked.map((row) => row.lotId))];
+          const stockedMedicineIds = [...new Set(stocked.map((row) => row.medicineId))];
+          const lotWhere = {
+            organizationId: ctx.scope.organizationId,
+            branchId: device.branchId,
+          };
+          const lotSelect = {
+            id: true,
+            manufacturingBatchId: true,
+            packLevelId: true,
+            unitsPerPack: true,
+            printedMrpMinor: true,
+            receivedExpiresAt: true,
+            batch: { select: { batchNumber: true } },
+          } as const;
+          const lotRead = await readSnapshotRows(
+            stockedLotIds,
+            (ids) =>
+              db.pharmacyInventoryLot.findMany({
+                where: { ...lotWhere, id: { in: ids } },
+                select: lotSelect,
+                orderBy: { id: 'asc' },
+              }),
+            (afterId, take) =>
+              db.pharmacyInventoryLot.findMany({
+                where: { ...lotWhere, ...(afterId ? { id: { gt: afterId } } : {}) },
+                select: lotSelect,
+                take,
+                orderBy: { id: 'asc' },
+              })
+          );
+          const lots = lotRead.rows;
           // DEV-957 phase 2: the counter prices an offline line exactly as addSaleLine does
           // (priceFromLot with the lot's own MED-08 rounding increment), so each signed lot
           // carries that increment.
@@ -1627,29 +1699,50 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
             select: { id: true },
             orderBy: { id: 'asc' },
           });
-          const catalog = await db.medicine.findMany({
-            where: {
-              organizationId: ctx.scope.organizationId,
-              saleable: true,
-              rx: false,
-              controlled: false,
-              restricted: false,
-              // DEV-957: as the online barcode cache (counter-catalogue-cache.ts),
-              // high-alert and look-alike sound-alike medicines need the online
-              // counter's checks, so they are never signed for offline selling.
-              highAlert: false,
-              lasa: false,
-            },
-            select: {
-              id: true,
-              productName: true,
-              presentations: {
-                select: { id: true, presentation: true, dosageForm: true, packLevels: true },
+          const signable = {
+            organizationId: ctx.scope.organizationId,
+            saleable: true,
+            rx: false,
+            controlled: false,
+            restricted: false,
+            // DEV-957: as the online barcode cache (counter-catalogue-cache.ts),
+            // high-alert and look-alike sound-alike medicines need the online
+            // counter's checks, so they are never signed for offline selling.
+            highAlert: false,
+            lasa: false,
+          };
+          const medicineSelect = {
+            id: true,
+            productName: true,
+            presentations: {
+              where: { organizationId: ctx.scope.organizationId },
+              select: {
+                id: true,
+                presentation: true,
+                dosageForm: true,
+                packLevels: { where: { organizationId: ctx.scope.organizationId } },
               },
             },
-            take: 1000,
-            orderBy: { id: 'asc' },
-          });
+          } as const;
+          const catalogRead = await readSnapshotRows(
+            stockedMedicineIds,
+            (ids) =>
+              db.medicine.findMany({
+                where: { ...signable, id: { in: ids } },
+                select: medicineSelect,
+                orderBy: { id: 'asc' },
+              }),
+            (afterId, take) =>
+              db.medicine.findMany({
+                where: { ...signable, ...(afterId ? { id: { gt: afterId } } : {}) },
+                select: medicineSelect,
+                take,
+                orderBy: { id: 'asc' },
+              })
+          );
+          const catalog = catalogRead.rows;
+          // False when a ceiling cut either list: the counter says so in plain words.
+          const catalogComplete = catalogRead.complete && lotRead.complete;
           const quotas = await db.pharmacyDeviceLotQuota.findMany({
             where: {
               organizationId: ctx.scope.organizationId,
@@ -1709,6 +1802,8 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
               // (Never a key named like a credential: the counter's local store refuses those.)
               deviceAccessUntil: device.secretExpiresAt.toISOString(),
               offlineCashSelling: cashSelling.enabled,
+              // False when the medicine or lot list was cut at the server's ceiling.
+              catalogComplete,
             },
             LOT_BALANCES: quotas,
           };
@@ -1724,7 +1819,12 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
                 safetyLease,
               })
             );
-          return { snapshots, publicKey: snapshotPublicKey(), catalogLimit: 1000 };
+          return {
+            snapshots,
+            publicKey: snapshotPublicKey(),
+            catalogComplete,
+            catalogLimit: SNAPSHOT_MAX_ROWS,
+          };
         }
         const rejection = operation === 'reject' ? counterRejectSchema.parse(body) : null;
         const command = rejection?.command ?? counterReplaySchema.parse(body);

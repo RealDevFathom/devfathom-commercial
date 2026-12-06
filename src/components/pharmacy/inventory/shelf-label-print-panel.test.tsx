@@ -88,6 +88,10 @@ describe('DEV-90 shelf label print panel', () => {
 
   it('explains an empty result', () => {
     render(<ShelfLabelPrintPanel title="Search" rows={[]} />);
-    expect(screen.getByText(/No lot with stock on hand/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'No stock in this branch to label. Search for another medicine, or open a delivery receipt.'
+      )
+    ).toBeInTheDocument();
   });
 });

@@ -169,7 +169,7 @@ export default async function BranchComparisonPage({
                     <td className="px-4 py-3 text-right align-top">{money(row.marginMinor)}</td>
                     <td className="px-4 py-3 text-right align-top">
                       {money(row.lostDemandEstimateMinor)} ({row.lostDemandRecordedEvents}{' '}
-                      {row.lostDemandRecordedEvents === 1 ? 'event' : 'events'})
+                      {row.lostDemandRecordedEvents === 1 ? 'request' : 'requests'})
                     </td>
                     <td className="px-4 py-3 text-right align-top">
                       {money(row.expiryAtRiskMinor)}

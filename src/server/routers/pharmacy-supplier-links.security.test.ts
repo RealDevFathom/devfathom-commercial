@@ -22,9 +22,14 @@ const model = () => ({
   findMany: vi.fn().mockResolvedValue([]),
   create: vi.fn().mockResolvedValue({ id: 'new' }),
   update: vi.fn().mockResolvedValue({ id: 'link' }),
+  updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+  findFirstOrThrow: vi.fn().mockResolvedValue({ id: 'link', revokedAt: new Date() }),
 });
 function fixture() {
+  const self = (): unknown => db;
   const db = {
+    $queryRaw: vi.fn().mockResolvedValue([]),
+    $transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work(self())),
     user: {
       findUnique: vi.fn().mockResolvedValue({
         organizationRole: {
@@ -125,14 +130,20 @@ describe.each(Object.keys(actions) as (keyof typeof actions)[])(
     it('rejects a branch outside active assignments', async () => {
       f.db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
       f.db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
-      await expect(actions[name]()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      // A link at an unassigned branch answers like an absent link (X11c).
+      await expect(actions[name]()).rejects.toMatchObject({
+        code: name === 'revoke' ? 'NOT_FOUND' : 'FORBIDDEN',
+      });
       expect(f.db.pharmacySupplierRelationship.create).not.toHaveBeenCalled();
       expect(f.db.pharmacySupplierActionLink.update).not.toHaveBeenCalled();
+      expect(f.db.pharmacySupplierActionLink.updateMany).not.toHaveBeenCalled();
       expect(f.db.pharmacySupplierSubmissionApproval.create).not.toHaveBeenCalled();
     });
     it('rejects an inactive or invisible branch despite an assignment', async () => {
       f.db.pharmacyBranch.findFirst.mockResolvedValue(null);
-      await expect(actions[name]()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(actions[name]()).rejects.toMatchObject({
+        code: name === 'revoke' ? 'NOT_FOUND' : 'FORBIDDEN',
+      });
       for (const delegate of Object.values(f.db)) {
         if ('create' in delegate) expect(delegate.create).not.toHaveBeenCalled();
         if ('update' in delegate) expect(delegate.update).not.toHaveBeenCalled();
@@ -161,8 +172,10 @@ it('revokes a link through its stored tenant and branch', async () => {
     where: { id: 'link', organizationId: 'org' },
     select: { id: true, branchId: true },
   });
-  expect(f.db.pharmacySupplierActionLink.update).toHaveBeenCalledWith(
-    expect.objectContaining({ where: { id: 'link', organizationId: 'org', branchId: 'branch' } })
+  expect(f.db.pharmacySupplierActionLink.updateMany).toHaveBeenCalledWith(
+    expect.objectContaining({
+      where: { id: 'link', organizationId: 'org', branchId: 'branch', revokedAt: null },
+    })
   );
 });
 it('does not revoke an invisible tenant link', async () => {

@@ -35,6 +35,7 @@ const PAPER_OPTIONS: { value: PrinterTestFormat; label: string }[] = [
 export { layoutWithPaper } from '@/lib/pharmacy/receipt-layout';
 
 type Notice = { tone: 'status' | 'alert'; text: string };
+const OWNER_PRINTER_GUIDANCE = 'Ask the owner to manage printers';
 
 function BranchPrinterForm({
   branchId,
@@ -125,9 +126,9 @@ function BranchPrinterForm({
           </StudioSelect>
         </div>
         <p id="printer-paper-help" className="max-w-prose text-sm text-text-muted">
-          The counter opens receipts on this paper for {branchName}; a cashier can still change it
-          for one session. Thermal ESC/POS jobs use the saved roll width (now {layout.paperWidth}{' '}
-          mm). A4 uses the ordinary browser / OS print dialog.
+          This is the default receipt paper for {branchName}. Cashiers can change it for one
+          session. Receipt printers use a {layout.paperWidth} mm roll. For A4, choose a printer in
+          the print window.
         </p>
         <div className="flex flex-wrap items-center gap-3">
           <Button
@@ -200,13 +201,15 @@ function BranchPrinterForm({
   );
 }
 
-/**
- * DEV-742: branch receipt printer settings and a browser/OS test print for
- * pharmacy. Saving is enforced server-side (administrators only); this console
- * only reflects that. No restaurant kitchen routing is offered here.
- * DEV-904: administrators also enrol and revoke the branch's thermal print bridges.
- */
-export function PharmacyPrinterSettingsConsole({ canSave }: { canSave: boolean }) {
+export function PharmacyPrinterSettingsConsole({
+  canSave,
+  supportSession,
+}: {
+  canSave: boolean;
+  supportSession?: boolean;
+}) {
+  // Support can act as an admin for paper settings, but cannot change printer credentials.
+  const canManageBridges = canSave && !supportSession;
   const branchesQuery = trpc.pharmacySales.counterBranches.useQuery(undefined, {
     staleTime: 60_000,
   });
@@ -242,8 +245,9 @@ export function PharmacyPrinterSettingsConsole({ canSave }: { canSave: boolean }
   if (!branch) {
     return (
       <SectionCard title="Receipt printer" titleLevel={2}>
-        <p className="text-sm text-text-body">
-          No active pharmacy branch is available. Add or activate a branch first.
+        <p className="text-sm text-text-body">No active pharmacy branch is available.</p>
+        <p className="mt-2 text-sm text-text-muted">
+          {canManageBridges ? 'Add or activate a branch first.' : OWNER_PRINTER_GUIDANCE}
         </p>
       </SectionCard>
     );
@@ -298,11 +302,15 @@ export function PharmacyPrinterSettingsConsole({ canSave }: { canSave: boolean }
           )}
         </div>
       </SectionCard>
-      {canSave ? (
+      {canManageBridges ? (
         <SectionCard title="Thermal print bridges" titleLevel={2}>
           <PharmacyPrintBridges key={branchId} branchId={branchId} branchName={branch.name} />
         </SectionCard>
-      ) : null}
+      ) : (
+        <SectionCard title="Printer setup" titleLevel={2}>
+          <p className="text-sm text-text-body">{OWNER_PRINTER_GUIDANCE}</p>
+        </SectionCard>
+      )}
     </>
   );
 }

@@ -30,6 +30,7 @@ const otherBranch = `${prefix}_other`;
 const supplierId = `${prefix}_supplier`;
 const purchaseOrderId = `${prefix}_purchase`;
 const absentPurchaseOrderId = `${prefix}_absent`;
+const assignedPurchaseOrderId = `${prefix}_assigned_purchase`;
 
 type Tenant = typeof primary | typeof secondary;
 type Actor = { organizationId: Tenant; id: string; role: 'ADMIN' | 'EMPLOYEE' };
@@ -235,7 +236,7 @@ describe.skipIf(!databaseUrl)('D30 supplier compliance authorization', () => {
     if (!disconnect) return;
     try {
       await withPlatformDb(async (tx) => {
-        await tx.$executeRaw`DELETE FROM pharmacy_purchase_orders WHERE id = ${purchaseOrderId} AND "organizationId" = ${primary}`;
+        await tx.$executeRaw`DELETE FROM pharmacy_purchase_orders WHERE id IN (${purchaseOrderId}, ${assignedPurchaseOrderId}) AND "organizationId" = ${primary}`;
         await tx.$executeRaw`DELETE FROM organizations WHERE id IN (${primary}, ${secondary})`;
       });
     } finally {
@@ -307,26 +308,55 @@ describe.skipIf(!databaseUrl)('D30 supplier compliance authorization', () => {
     expect(await evidenceCount(secondary)).toBe(0);
   });
 
-  // Defect: skips reaches the organization-wide evidence reader before checking the buyer's branch.
-  it.fails(
-    'skips does not forward an unassigned order to the unscoped evidence reader',
-    async () => {
-      // Replace only the evidence I/O. The mounted caller, runtime-role branch assignment,
-      // live permissions and resolver all stay real. No branch evidence is read in this case.
-      const read = vi.spyOn(policyStore, 'readSupplierComplianceSkips').mockResolvedValue([]);
-      try {
-        const lookup = (id: string) => call(buyer, (api) => api.skips({ purchaseOrderId: id }));
-        const absent = await lookup(absentPurchaseOrderId);
-        read.mockClear();
-        const unassigned = await lookup(purchaseOrderId);
-        expect({ absent, unassigned, evidenceReads: read.mock.calls.length }).toEqual({
-          absent: [],
-          unassigned: [],
-          evidenceReads: 0,
-        });
-      } finally {
-        read.mockRestore();
-      }
+  it('skips does not forward an unassigned order to the unscoped evidence reader', async () => {
+    // Replace only the evidence I/O. The mounted caller, runtime-role branch assignment,
+    // live permissions and resolver all stay real. No branch evidence is read in this case.
+    const read = vi.spyOn(policyStore, 'readSupplierComplianceSkips').mockResolvedValue([]);
+    try {
+      const lookup = (id: string) => call(buyer, (api) => api.skips({ purchaseOrderId: id }));
+      const absent = await lookup(absentPurchaseOrderId);
+      read.mockClear();
+      const unassigned = await lookup(purchaseOrderId);
+      expect({ absent, unassigned, evidenceReads: read.mock.calls.length }).toEqual({
+        absent: [],
+        unassigned: [],
+        evidenceReads: 0,
+      });
+    } finally {
+      read.mockRestore();
     }
-  );
+  });
+
+  it('skips by supplier returns only evidence of the buyer’s admitted branches', async () => {
+    await withTenantDb(
+      primary,
+      async (tx) => {
+        await tx.pharmacyPurchaseOrder.create({
+          data: {
+            id: assignedPurchaseOrderId,
+            branchId: assignedBranch,
+            supplierId,
+            reference: assignedPurchaseOrderId,
+            createdByUserId: owner(primary).id,
+          },
+        });
+        await tx.$executeRaw`
+        INSERT INTO pharmacy_supplier_compliance_skips
+          ("organizationId", operation, "supplierId", "purchaseOrderId", "reference",
+           "policyVersion", "supplierAuthorized", "licenceStatus", "actorUserId")
+        VALUES (${primary}, 'PURCHASE_ORDER_CREATE', ${supplierId}, ${assignedPurchaseOrderId},
+                ${assignedPurchaseOrderId}, 1, true, 'NONE', ${owner(primary).id})`;
+      },
+      { userId: owner(primary).id }
+    );
+    const bySupplier = (actor: Actor) =>
+      call(actor, async (api) =>
+        (await api.skips({ supplierId })).map((row) => row.purchaseOrderId).sort()
+      );
+    await expect(bySupplier(buyer)).resolves.toEqual([assignedPurchaseOrderId]);
+    await expect(bySupplier(owner(primary))).resolves.toEqual(
+      [assignedPurchaseOrderId, purchaseOrderId].sort()
+    );
+    await expect(bySupplier(owner(secondary))).resolves.toEqual([]);
+  });
 });

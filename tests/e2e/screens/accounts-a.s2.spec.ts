@@ -8,9 +8,9 @@ import {
 } from '@playwright/test';
 import pg from 'pg';
 
-import { moduleDefinitionForKey } from '../../../src/lib/module-catalog';
 import { resolvePharmacyE2eDatabaseUrl } from '../../../scripts/pharmacy-e2e-environment';
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
+import { removeSyntheticOwner, seedSyntheticOwner, type SyntheticOwner } from './synthetic-owner';
 
 const test = base.extend<
   Record<never, never>,
@@ -69,72 +69,52 @@ const internalText = [
   /\b\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|\+00:00)\b|\b\d{1,2}:\d\d(?::\d\d)?(?:\s*[AP]M)?\s+(?:UTC|GMT)\b/i,
 ];
 
-async function prepareAccountsPackage(baseURL: string | undefined) {
-  if (!baseURL || !local.has(new URL(baseURL).hostname)) throw new Error('Use a local S2 app.');
+// The counter seed has both actors and, on the disposable lane, licenses the Accounts modules
+// (scripts/seed-pharmacy-e2e.ts). The counter lane's ADMIN is not a system Owner, so this spec
+// owns a distinct synthetic Owner user and removes it again in afterAll. The seeded
+// Administrator role, the cashier and the counter administrator stay unchanged.
+const syntheticOwner: SyntheticOwner = {
+  organizationId: PHARMACY_E2E.organizationId,
+  userId: 'user_pharmacy_accounts_s2',
+  email: ownerEmail,
+  name: 'S2 Fixture Owner',
+  roleId: 'role_pharmacy_accounts_s2',
+  sourceUserId: PHARMACY_E2E.adminId,
+  grants: {
+    sourceRoleId: PHARMACY_E2E.roleId,
+    prefix: 's2_owner_',
+    capabilities: ['reports:operational', 'reports:financial'],
+  },
+};
+
+async function withTenantDatabase(run: (db: pg.Client) => Promise<void>) {
   const url = resolvePharmacyE2eDatabaseUrl();
   if (!local.has(new URL(url).hostname)) throw new Error('Use a local disposable S2 seed.');
-
-  // The counter seed has both actors, but its package does not include these two modules.
-  // Add the catalog subscriptions to that synthetic package without changing either role.
   const db = new pg.Client({ connectionString: url });
   await db.connect();
   try {
     await db.query('BEGIN');
-    await db.query("SELECT set_config('app.is_platform_admin', 'true', true)");
-    for (const key of ['pharmacy-finance', 'pharmacy-reports']) {
-      const definition = moduleDefinitionForKey(key);
-      if (!definition) throw new Error(`Missing catalog module ${key}`);
-      await db.query(
-        `INSERT INTO platform_modules (id,key,name,category,band,vertical,"routePrefix","updatedAt")
-         VALUES ($1,$2,$3,$4,$5,$6,$7,now()) ON CONFLICT (key) DO NOTHING`,
-        [
-          `s2_${key}`,
-          key,
-          definition.name,
-          definition.category,
-          definition.band,
-          definition.vertical,
-          definition.routePrefix,
-        ]
-      );
-      await db.query(
-        `INSERT INTO platform_package_modules (id,"packageId","moduleId")
-         SELECT $1,p.id,m.id FROM platform_packages p CROSS JOIN platform_modules m
-         WHERE p.id=$2 AND m.key=$3 ON CONFLICT ("packageId","moduleId") DO NOTHING`,
-        [`s2_package_${key}`, PHARMACY_E2E.packageId, key]
-      );
-    }
-    // The counter lane's ADMIN is not a system Owner. Seed a distinct synthetic
-    // owner and leave the cashier and counter administrator unchanged.
-    await db.query(
-      `INSERT INTO organization_roles (id,"organizationId",key,name,"isSystem","updatedAt")
-       VALUES ('role_pharmacy_accounts_s2',$1,'owner','Owner',true,now())
-       ON CONFLICT ("organizationId",key) DO NOTHING`,
-      [PHARMACY_E2E.organizationId]
-    );
-    await db.query(
-      `INSERT INTO organization_role_permissions (id,"organizationId","organizationRoleId",capability,effect)
-       SELECT 's2_owner_' || grant_rule.capability, owner."organizationId", owner.id, grant_rule.capability, grant_rule.effect
-       FROM organization_roles owner JOIN organization_role_permissions grant_rule ON grant_rule."organizationId"=owner."organizationId"
-       WHERE owner."organizationId"=$1 AND owner.key='owner' AND owner."isSystem"
-         AND grant_rule."organizationRoleId"=$2 AND grant_rule.capability IN ('reports:operational','reports:financial')
-       ON CONFLICT ("organizationRoleId",capability) DO NOTHING`,
-      [PHARMACY_E2E.organizationId, PHARMACY_E2E.roleId]
-    );
-    const seededOwner = await db.query(
-      `INSERT INTO users (id,"organizationId","organizationRoleId",name,email,password,role,department,title,"updatedAt")
-       SELECT 'user_pharmacy_accounts_s2', r."organizationId", r.id, 'S2 Fixture Owner', $1, u.password, 'ADMIN', u.department, 'Owner', now()
-       FROM organization_roles r JOIN users u ON u."organizationId"=r."organizationId"
-       WHERE u.id=$2 AND r.key='owner' AND r."isSystem"
-       ON CONFLICT (id) DO UPDATE SET password=EXCLUDED.password`,
-      [ownerEmail, PHARMACY_E2E.adminId]
-    );
-    expect(seededOwner.rowCount, 'Seed the disposable pharmacy counter workspace first').toBe(1);
+    await db.query("SELECT set_config('app.current_organization_id', $1, true)", [
+      PHARMACY_E2E.organizationId,
+    ]);
+    await run(db);
     await db.query('COMMIT');
+  } catch (error) {
+    await db.query('ROLLBACK').catch(() => undefined);
+    throw error;
   } finally {
     await db.end();
   }
 }
+
+async function prepareAccountsPackage(baseURL: string | undefined) {
+  if (!baseURL || !local.has(new URL(baseURL).hostname)) throw new Error('Use a local S2 app.');
+  await withTenantDatabase((db) => seedSyntheticOwner(db, syntheticOwner));
+}
+
+test.afterAll(async () => {
+  await withTenantDatabase((db) => removeSyntheticOwner(db, syntheticOwner));
+});
 
 async function signIn(page: Page, actor: 'owner' | 'cashier') {
   const email = actor === 'owner' ? ownerEmail : PHARMACY_E2E.cashierEmail;

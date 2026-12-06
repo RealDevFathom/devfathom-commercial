@@ -7,7 +7,7 @@ import { assertDisposableRlsDatabase } from './disposable-rls-database';
 
 const url = process.env.PHARMACY_DB_TEST_OWNER_URL;
 const sql = readFileSync(
-  'prisma/migrations/20261127010700_payment_policy_defaults/migration.sql',
+  'prisma/migrations/20261206001100_payment_policy_defaults/migration.sql',
   'utf8'
 );
 

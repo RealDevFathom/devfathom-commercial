@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   invitationUpsert: vi.fn(),
   departmentFindFirst: vi.fn(),
   roleFindFirst: vi.fn(),
+  permissionFindMany: vi.fn(),
   sendEmail: vi.fn(),
   can: vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true),
 }));
@@ -81,6 +82,7 @@ const db = {
   },
   organizationDepartment: { findFirst: mocks.departmentFindFirst },
   organizationRole: { findFirst: mocks.roleFindFirst },
+  organizationRolePermission: { findMany: mocks.permissionFindMany },
   invitation: { upsert: mocks.invitationUpsert },
   $transaction: async (run: (tx: unknown) => Promise<unknown>) =>
     run({
@@ -132,6 +134,7 @@ describe('team.inviteMember duplicate guard', () => {
     mocks.can.mockResolvedValue(true);
     mocks.departmentFindFirst.mockResolvedValue({ id: 'dept_engineering' });
     mocks.count.mockResolvedValue(1);
+    mocks.permissionFindMany.mockResolvedValue([]);
   });
 
   it.each([['ALEX@COMPANY.COM'], ['Alex@Company.com'], ['  alex@company.com  ']])(
@@ -210,6 +213,41 @@ describe('team.inviteMember duplicate guard', () => {
         data: expect.objectContaining({ organizationRoleId: 'role_gm' }),
       })
     );
+  });
+
+  it.each(['finance:read', '*', 'finance:*'])(
+    'refuses a custom role granting %s to an inviter who does not hold it, and creates nothing',
+    async (capability) => {
+      mocks.findFirst.mockResolvedValue(null);
+      mocks.roleFindFirst.mockResolvedValue({ id: 'role_fin', name: 'Finance', key: 'fin' });
+      mocks.permissionFindMany.mockResolvedValue([{ capability, effect: 'ALLOW' }]);
+      mocks.can.mockImplementation(
+        async (_s, action) => action === 'team:setRole' || action === 'admin:access'
+      );
+      await expect(
+        caller().inviteMember({
+          ...invite,
+          email: 'fin@company.com',
+          organizationRoleId: 'role_fin',
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(mocks.create).not.toHaveBeenCalled();
+      expect(mocks.invitationUpsert).not.toHaveBeenCalled();
+    }
+  );
+
+  it('invites into a custom role whose capabilities the inviter holds', async () => {
+    mocks.findFirst.mockResolvedValue(null);
+    mocks.roleFindFirst.mockResolvedValue({ id: 'role_fin', name: 'Finance', key: 'fin' });
+    mocks.permissionFindMany.mockResolvedValue([{ capability: 'finance:*', effect: 'ALLOW' }]);
+    mocks.create.mockResolvedValue({ id: 'user_2', name: 'Alex Carter' });
+    mocks.invitationUpsert.mockResolvedValue({});
+    await caller().inviteMember({
+      ...invite,
+      email: 'fin@company.com',
+      organizationRoleId: 'role_fin',
+    });
+    expect(mocks.create).toHaveBeenCalledOnce();
   });
 
   it.each([undefined, null])(

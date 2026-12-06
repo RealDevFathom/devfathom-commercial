@@ -570,7 +570,8 @@ describe('createAssignment times', () => {
         frequency: 'INTERVAL',
         dueTimeMinutes: 540,
         intervalEndTimeMinutes: 1020,
-      })
+      }),
+      { idempotent: true }
     );
   });
 
@@ -589,7 +590,8 @@ describe('createAssignment times', () => {
         dueTimeMinutes: 465,
         // Only a repeating schedule has an end time; nothing else carries one.
         intervalEndTimeMinutes: null,
-      })
+      }),
+      { idempotent: true }
     );
     noEscalationWrites();
     expect(mocks.engine.generateDueSopOccurrences).not.toHaveBeenCalled();

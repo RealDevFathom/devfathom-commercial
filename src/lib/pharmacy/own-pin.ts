@@ -13,6 +13,7 @@ import {
 } from '@/lib/restaurant/credential-lifecycle';
 import { isLockedOut } from '@/lib/restaurant/operator-credentials';
 import { requirePasswordReauthentication } from '@/lib/password-reauthentication';
+import { admittedBranchIds, isBranchOwner } from '@/lib/pharmacy/branch-admission';
 import { ownPinProblem } from '@/lib/pharmacy/own-pin-policy';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
@@ -224,13 +225,16 @@ export async function managesStaffPins(db: ScopedDb, actor: PinResetParty): Prom
  *   - the owner (the live all-capability identity) may reset anyone else;
  *   - an administrator, or a member granted `staff:manage`, may reset only a member below
  *     them: never another administrator or the owner;
- *   - nobody else may reset anyone.
+ *   - nobody else may reset anyone;
+ *   - unless the actor is the tenant owner, they must share at least one active branch
+ *     with the member (checked when `organizationId` is given: the pharmacy callers).
  * Returns a refusal, or null when the reset may proceed.
  */
 export async function pinResetDenial(
   db: ScopedDb,
   actor: PinResetParty,
-  target: PinResetParty
+  target: PinResetParty,
+  organizationId?: string
 ): Promise<string | null> {
   if (actor.id === target.id) return 'Change your own PIN under Your PIN.';
   if (!(await managesStaffPins(db, actor)))
@@ -238,5 +242,21 @@ export async function pinResetDenial(
   if (hasAllCapabilityAccess(actor)) return null;
   if (hasAllCapabilityAccess(target) || target.role === 'ADMIN')
     return "Only the owner can reset this person's PIN.";
-  return null;
+  // The restaurant caller has no pharmacy branches and passes no organisation.
+  if (!organizationId) return null;
+  const scope = { organizationId };
+  if (await isBranchOwner(db, { ...scope, actorId: actor.id })) return null;
+  const actorBranches = await admittedBranchIds(db, { ...scope, actorId: actor.id });
+  const shared =
+    actorBranches.size > 0 &&
+    (await db.pharmacyBranchAssignment.findFirst({
+      where: {
+        organizationId,
+        userId: target.id,
+        active: true,
+        branchId: { in: [...actorBranches] },
+      },
+      select: { id: true },
+    }));
+  return shared ? null : "You can only reset the PIN of someone who works at one of your branches.";
 }

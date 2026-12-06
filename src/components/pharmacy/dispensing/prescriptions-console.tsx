@@ -911,11 +911,9 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                         <div role="status">
                           {refillNotice?.branchId === effectiveBranchId &&
                           refillNotice.fillId === fill.id ? (
-                            <StatusPill
-                              status="success"
-                              label="Refill reminder captured. Nothing has been sent."
-                              className="my-2 max-w-full whitespace-normal"
-                            />
+                            <p className="my-2 text-sm text-success">
+                              Refill reminder captured. Nothing has been sent.
+                            </p>
                           ) : null}
                         </div>
                         {reminder ? (

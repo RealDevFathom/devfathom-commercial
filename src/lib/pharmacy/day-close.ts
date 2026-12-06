@@ -18,11 +18,18 @@ import {
   manualConfirmerNames,
   movementsByOtherThanOperator,
   PharmacySettlementError,
+  requirePharmacyDayStarted,
   saleTotalMinor,
   type DrawerMovement,
 } from './settlement';
 
-export async function readPharmacyClose(db: ScopedDb, scope: LedgerScope, businessDate: Date) {
+export async function readPharmacyClose(
+  db: ScopedDb,
+  scope: LedgerScope,
+  businessDate: Date,
+  now: Date = new Date()
+) {
+  await requirePharmacyDayStarted(db, scope, businessDate, now);
   await lockPharmacyDay(db, scope, businessDate);
   const where = { organizationId: scope.organizationId, branchId: scope.branchId, businessDate };
   const branch = await db.pharmacyBranch.findFirst({

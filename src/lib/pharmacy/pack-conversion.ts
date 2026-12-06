@@ -14,6 +14,13 @@
  * and every level above it multiplies down the chain.
  */
 
+import {
+  packLevelCanonicalUnits,
+  saleUnitOptions,
+  type PackLevelNode as SalePackLevel,
+} from './counter-pricing';
+import { PharmacyMedicineError } from './medicine';
+
 export type PackLevelNode = {
   id: string;
   level: string;
@@ -36,6 +43,25 @@ export type PackConversion = {
   /** Outermost to innermost, so a caller can print "1 CARTON = 5 BOX = 50 units". */
   chain: readonly PackConversionStep[];
 };
+
+/** Use the counter's conversion for standalone packs and complete sale hierarchies. */
+export function salePackUnits(
+  levels: readonly SalePackLevel[],
+  id: string,
+  at = new Date()
+): number {
+  const counts = packLevelCanonicalUnits({ packLevels: levels, packLevelId: id, at });
+  if (counts.length !== 1) throw new PharmacyMedicineError('INVALID_CONVERSION');
+  const units = counts[0]!;
+  const options = saleUnitOptions({ packLevels: levels, rootPackLevelId: id, unitsPerPack: units });
+  const root = levels.find((level) => level.id === id)!;
+  const standalone =
+    root.parentPackLevelId === null && options.every((option) => option.packLevelId === id);
+  if (!standalone && options.at(-1)?.levelLabel !== 'UNIT') {
+    throw new PharmacyMedicineError('INVALID_CONVERSION');
+  }
+  return units;
+}
 
 /** A pack level is usable only while its version is the effective one. */
 export function isEffective(level: PackLevelNode, at: Date): boolean {

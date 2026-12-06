@@ -43,12 +43,35 @@ async function activeMemberMay(
 ) {
   const user = await db.user.findFirst({
     where: { id: userId, organizationId, status: 'ACTIVE' },
+    select: { id: true, organizationId: true, role: true, status: true, department: true },
   });
   if (!user || user.organizationId !== organizationId || user.status !== 'ACTIVE') return false;
-  // The issuer: the same owner gate that let them issue (an active workspace owner).
-  if (options.owner) return user.role === 'ADMIN';
+  // Both voucher paths require an active workspace owner whose marketing access still stands.
+  if (options.owner)
+    return (
+      user.role === 'ADMIN' && can(subjectFromSession(user), 'admin:access', undefined, { db })
+    );
   // The second approver: the capability `authorizeCounterApproval` verified with their PIN.
   return can(subjectFromSession(user), 'pharmacy:manage', undefined, { db });
+}
+
+/** Issuance and redemption both require a licensed branch and a currently authorized issuer. */
+export async function mayIssueVoucher(
+  db: ScopedDb,
+  organizationId: string,
+  branchId: string,
+  issuerId: string
+): Promise<boolean> {
+  const branch = await db.pharmacyBranch.findFirst({
+    where: { organizationId, id: branchId, active: true },
+    select: { id: true },
+  });
+  if (
+    !branch ||
+    !hasModule(await resolveOrganizationEntitlements(organizationId, db), 'pharmacy-crm')
+  )
+    return false;
+  return activeMemberMay(db, organizationId, issuerId, { owner: true });
 }
 
 /**
@@ -63,15 +86,7 @@ export async function assertVoucherIssuerRights(
   branchId: string,
   voucher: RedeemableVoucher
 ): Promise<string> {
-  // Issuance needed the CRM licence and an active branch; redemption re-checks both.
-  const branch = await db.pharmacyBranch.findFirst({
-    where: { organizationId, id: branchId, active: true },
-    select: { id: true },
-  });
-  if (!branch) throw new VoucherIssuerRevoked();
-  if (!hasModule(await resolveOrganizationEntitlements(organizationId, db), 'pharmacy-crm'))
-    throw new VoucherIssuerRevoked();
-  if (!(await activeMemberMay(db, organizationId, voucher.issuedByUserId, { owner: true })))
+  if (!(await mayIssueVoucher(db, organizationId, branchId, voucher.issuedByUserId)))
     throw new VoucherIssuerRevoked();
   const approver = voucher.approvedByUserId;
   if (!approver || !voucher.approvalPolicy) throw new VoucherIssuerRevoked();

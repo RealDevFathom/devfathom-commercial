@@ -4,17 +4,25 @@ import type { Metadata } from 'next';
 
 import { PharmacyPrinterSettingsConsole } from '@/components/pharmacy/printer-settings';
 import { PageHeader } from '@/components/ui/page-header';
+import { can, subjectFromSession } from '@/lib/abac';
+import { isSessionUsable } from '@/lib/auth/session-state';
+import { hasModule } from '@/lib/entitlements';
+import { isSupportSessionActor } from '@/lib/tenancy/support-session-rule';
 import { createTRPCContext } from '@/server/trpc';
 
 export const metadata: Metadata = { title: 'Pharmacy printer settings' };
 
-/**
- * DEV-742 — branch receipt printer and paper, plus a test print. The save
- * procedure enforces the administrator rule; `canSave` only shapes the form.
- */
 export default async function PharmacyPrinterSettingsPage() {
   const ctx = await createTRPCContext();
-  const canSave = ctx.session?.user?.role === 'ADMIN';
+  const user = ctx.session?.user;
+  // Paper settings and bridge management use admin:access, not the session's role label.
+  // The selected branch comes from the server's active, workspace-scoped branch list.
+  const canSave =
+    !!user?.id &&
+    user.organizationId === ctx.entitlements.organizationId &&
+    isSessionUsable(user) &&
+    hasModule(ctx.entitlements, 'pharmacy-counter') &&
+    (await can(subjectFromSession(user), 'admin:access', undefined, { db: ctx.db }));
   return (
     <div className="min-w-0 space-y-6">
       <PageHeader
@@ -28,9 +36,12 @@ export default async function PharmacyPrinterSettingsPage() {
             Receipt design
           </Link>
         }
-        description="Choose each branch's receipt paper — thermal 58 mm, thermal 80 mm or A4 — print a test page, and set up the print bridge for a thermal printer."
+        description="Check the receipt paper for each branch and print a test page."
       />
-      <PharmacyPrinterSettingsConsole canSave={canSave} />
+      <PharmacyPrinterSettingsConsole
+        canSave={canSave}
+        supportSession={isSupportSessionActor(ctx)}
+      />
     </div>
   );
 }

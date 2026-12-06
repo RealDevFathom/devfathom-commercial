@@ -2605,6 +2605,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       branchId: 'branch-a',
       quotation: false,
       deviceId,
+      clientRequestKey: expect.any(String),
     });
   });
 
@@ -5082,6 +5083,7 @@ describe('DEV-712 the counter advances to a new bill after payment', () => {
       branchId: 'branch-a',
       quotation: false,
       deviceId: expect.any(String),
+      clientRequestKey: expect.any(String),
     });
     expect(mocks.mutations.addLine).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ saleId: 'sale-b', medicineId: 'med-barcode' })

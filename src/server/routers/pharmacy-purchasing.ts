@@ -14,6 +14,7 @@ import {
   verifyPurchaseApprover,
 } from '@/lib/pharmacy/purchase-approval';
 import { TRPCError } from '@trpc/server';
+import { absentWhenOutOfScope, recordNotFound } from '@/server/record-refusal';
 import {
   ControlledRestorationDenied,
   isSolePharmacist,
@@ -445,6 +446,15 @@ async function purchasingRecordScope(ctx: TRPCContext, branch: string | null | u
 }
 
 /**
+ * Branch scope of a record that was just looked up by id. An out-of-branch record is
+ * refused exactly as an absent one is, so the refusal cannot be used to probe ids.
+ */
+const recordScope = (ctx: TRPCContext, branch: string | null | undefined) =>
+  absentWhenOutOfScope(() => purchasingRecordScope(ctx, branch));
+const orderBranches = (...args: Parameters<typeof assertOrderBranches>) =>
+  absentWhenOutOfScope(() => assertOrderBranches(...args));
+
+/**
  * PUR-01: refuse a supplier that may not be ordered from right now. `supplier`
  * is whatever the tenant-scoped client returned, so a row belonging to another
  * tenant arrives here as `null` and is refused on tenancy rather than licensing.
@@ -858,7 +868,7 @@ const purchasingRouter = router({
         });
         if (!requisition) throw new PharmacyPurchasingError('NOT_FOUND');
         annotateAuditBranch(ctx, requisition.branchId);
-        await purchasingRecordScope(ctx, requisition.branchId);
+        await recordScope(ctx, requisition.branchId);
         assertRequisitionTransition(requisition.status, 'SUBMITTED');
         return await ctx.db.pharmacyRequisition.update({
           where: { id: requisition.id },
@@ -920,9 +930,9 @@ const purchasingRouter = router({
           where: { id: input.requisitionId },
           include: { lines: true },
         });
-        if (!requisition) throw new PharmacyPurchasingError('CROSS_TENANT_REFERENCE');
+        if (!requisition) throw new PharmacyPurchasingError('NOT_FOUND');
         annotateAuditBranch(ctx, requisition.branchId);
-        await purchasingRecordScope(ctx, requisition.branchId);
+        await recordScope(ctx, requisition.branchId);
         const ownLines = new Set(requisition.lines.map((line) => line.id));
         for (const line of input.lines) {
           if (!ownLines.has(line.requisitionLineId))
@@ -955,7 +965,7 @@ const purchasingRouter = router({
           include: { requisition: { select: { branchId: true } } },
         });
         if (!requisitionLine) throw new PharmacyPurchasingError('NOT_FOUND');
-        await purchasingRecordScope(ctx, requisitionLine.requisition?.branchId);
+        await recordScope(ctx, requisitionLine.requisition?.branchId);
         const quoteLines = await ctx.db.pharmacyQuoteLine.findMany({
           where: { requisitionLineId: requisitionLine.id },
           include: { quote: { include: { supplier: { include: { licences: true } } } } },
@@ -978,7 +988,11 @@ const purchasingRouter = router({
           supplierId: line.quote.supplierId,
           supplierName: line.quote.supplier.name,
           supplierAuthorized: line.quote.supplier.authorized,
-          supplierLicences: licenceEvidence(line.quote.supplier.licences, superseded),
+          supplierLicences: licenceEvidence(
+            line.quote.supplier.licences,
+            superseded,
+            organization?.timezone ?? null
+          ),
           validUntil: line.quote.validUntil,
           pricePerPackMinor: line.pricePerPackMinor,
           canonicalUnitsPerPack: line.canonicalUnitsPerPack,
@@ -1077,17 +1091,16 @@ const purchasingRouter = router({
         const requisition = input.requisitionId
           ? await ctx.db.pharmacyRequisition.findFirst({ where: { id: input.requisitionId } })
           : null;
-        if (input.requisitionId && !requisition)
-          throw new PharmacyPurchasingError('CROSS_TENANT_REFERENCE');
+        if (input.requisitionId && !requisition) throw new PharmacyPurchasingError('NOT_FOUND');
         const quote = input.quoteId
           ? await ctx.db.pharmacyQuote.findFirst({
               where: { id: input.quoteId, supplierId: input.supplierId },
               include: { requisition: { select: { branchId: true } } },
             })
           : null;
-        if (input.quoteId && !quote) throw new PharmacyPurchasingError('CROSS_TENANT_REFERENCE');
-        if (requisition) await purchasingRecordScope(ctx, requisition.branchId);
-        if (quote) await purchasingRecordScope(ctx, quote.requisition?.branchId);
+        if (input.quoteId && !quote) throw new PharmacyPurchasingError('NOT_FOUND');
+        if (requisition) await recordScope(ctx, requisition.branchId);
+        if (quote) await recordScope(ctx, quote.requisition?.branchId);
         // The order's own branch, its requisition's and its quote's: the caller
         // must be assigned to every one of them.
         await assertOrderBranches(ctx, {
@@ -1263,11 +1276,11 @@ const purchasingRouter = router({
         });
         if (!order) throw new PharmacyPurchasingError('NOT_FOUND');
         annotateAuditBranch(ctx, order.branchId);
-        await assertOrderBranches(ctx, {
+        await orderBranches(ctx, {
           branchId: order.branchId,
           requisitionBranchId: order.requisition?.branchId ?? null,
         });
-        await purchasingRecordScope(ctx, order.branchId);
+        await recordScope(ctx, order.branchId);
         assertPurchaseOrderTransition(order.status, 'SUBMITTED');
         return await ctx.db.pharmacyPurchaseOrder.update({
           where: { id: order.id },
@@ -1309,7 +1322,7 @@ const purchasingRouter = router({
           annotateAuditBranch(ctx, order.branchId);
           // #683 rule, implemented here: the approver must be assigned to the
           // order's branch (and its requisition's), not merely hold the capability.
-          await assertOrderBranches(
+          await orderBranches(
             ctx,
             {
               branchId: order.branchId,
@@ -1318,7 +1331,7 @@ const purchasingRouter = router({
             txDb(tx)
           );
 
-          await purchasingRecordScope(ctx, order.branchId);
+          await recordScope(ctx, order.branchId);
 
           const toStatus = input.decision === 'APPROVED' ? 'APPROVED' : 'DRAFT';
           assertPurchaseOrderTransition(order.status, toStatus);
@@ -1445,11 +1458,11 @@ const purchasingRouter = router({
         });
         if (!order) throw new PharmacyPurchasingError('NOT_FOUND');
         annotateAuditBranch(ctx, order.branchId);
-        await assertOrderBranches(ctx, {
+        await orderBranches(ctx, {
           branchId: order.branchId,
           requisitionBranchId: order.requisition?.branchId ?? null,
         });
-        await purchasingRecordScope(ctx, order.branchId);
+        await recordScope(ctx, order.branchId);
         assertPurchaseOrderTransition(order.status, 'SENT');
         // PUR-01 again: the supplier must still be orderable at the moment it is sent.
         // One transaction (DEV-753): the owner policy is share-locked for the send, and
@@ -1491,11 +1504,11 @@ const purchasingRouter = router({
         });
         if (!order) throw new PharmacyPurchasingError('NOT_FOUND');
         annotateAuditBranch(ctx, order.branchId);
-        await assertOrderBranches(ctx, {
+        await orderBranches(ctx, {
           branchId: order.branchId,
           requisitionBranchId: order.requisition?.branchId ?? null,
         });
-        await purchasingRecordScope(ctx, order.branchId);
+        await recordScope(ctx, order.branchId);
         const costed = landedCost({
           lines: order.lines.map((line) => ({
             orderedPacks: line.orderedPacks,
@@ -1679,7 +1692,7 @@ const purchasingRouter = router({
               select: { branchId: true, requisitionId: true },
             });
             if (target) {
-              await assertOrderBranches(
+              await orderBranches(
                 ctx,
                 { branchId: target.branchId, requisitionId: target.requisitionId },
                 db
@@ -2120,7 +2133,7 @@ const purchasingRouter = router({
       // The links from receipt to order and from order to requisition do not
       // change once the receipt exists.
       if (receipt?.purchaseOrder) {
-        await assertOrderBranches(ctx, {
+        await orderBranches(ctx, {
           branchId: receipt.purchaseOrder.branchId,
           requisitionBranchId: receipt.purchaseOrder.requisition?.branchId ?? null,
         });
@@ -2742,13 +2755,10 @@ const purchasingRouter = router({
         select: { branchId: true, requisition: { select: { branchId: true } } },
       });
       if (!order) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'Order is outside your pharmacy scope.',
-        });
+        throw recordNotFound();
       }
-      await purchasingRecordScope(ctx, order.branchId);
-      await assertOrderBranches(ctx, {
+      await recordScope(ctx, order.branchId);
+      await orderBranches(ctx, {
         branchId: order.branchId,
         requisitionBranchId: order.requisition?.branchId ?? null,
       });
@@ -2975,7 +2985,9 @@ const purchasingRouter = router({
             where: { id: input.goodsReceiptId, organizationId },
             select: { branchId: true },
           });
-          if (source) await assertProcurementBranch(ctx, source.branchId, db);
+          if (source) {
+            await absentWhenOutOfScope(() => assertProcurementBranch(ctx, source.branchId, db));
+          }
           const destinations = new Set(input.allocations.map((a) => a.destinationBranchId));
           for (const destination of destinations) {
             await assertProcurementBranch(ctx, destination, db);

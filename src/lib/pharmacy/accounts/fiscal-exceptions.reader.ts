@@ -3,7 +3,7 @@ import 'server-only';
 import { TRPCError } from '@trpc/server';
 import { can, subjectFromSession } from '@/lib/abac';
 import { evaluateSessionUser, temporaryPasswordBlocks } from '@/lib/auth/session-state';
-import { requireFinanceBranchAssignment } from '@/lib/pharmacy/finance-access';
+import { financeBranchWhere, requireFinanceBranchAssignment } from '@/lib/pharmacy/finance-access';
 import { hasModule } from '@/lib/entitlements';
 import { pharmacyBusinessDayRange } from '@/lib/pharmacy/business-day';
 import type { TRPCContext } from '@/server/trpc';
@@ -40,11 +40,8 @@ const denied = () =>
       'An active pharmacy workspace, Reports access, branch admission and both report capabilities are required.',
   });
 
-/** Stem-local detail reader. All access checks precede fiscal/configuration reads. */
-export async function readFiscalExceptions(
-  ctx: FiscalExceptionContext,
-  input: unknown
-): Promise<FiscalExceptionRegister> {
+/** The fiscal report prerequisites shared by the evidence reader and its branch picker. */
+async function requireFiscalExceptionReportAccess(ctx: FiscalExceptionContext) {
   const user = ctx.session?.user;
   if (!user?.id) throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Sign in to continue.' });
   if (!evaluateSessionUser(user).ok || temporaryPasswordBlocks(user, 'fiscalExceptions.read'))
@@ -71,6 +68,48 @@ export async function readFiscalExceptions(
     )
       throw denied();
   }
+  return { organizationId, user };
+}
+
+async function requireActiveFiscalExceptionOrganization(
+  ctx: FiscalExceptionContext,
+  organizationId: string
+) {
+  const organization = await ctx.db.organization.findFirst({
+    where: { id: organizationId, status: 'ACTIVE', vertical: 'PHARMACY' },
+    select: { id: true },
+  });
+  if (!organization) throw denied();
+}
+
+async function requireFiscalExceptionMode(ctx: FiscalExceptionContext, organizationId: string) {
+  const config = await ctx.db.pharmacyFiscalConfiguration.findFirst({
+    where: { organizationId },
+    select: { integratorMode: true },
+  });
+  const configuredMode = config?.integratorMode ?? 'OFF';
+  if (configuredMode !== 'OFF' && configuredMode !== 'SANDBOX') throw denied();
+  return configuredMode;
+}
+
+/** List branch names after the same session, workspace and report checks as evidence reads. */
+export async function readFiscalExceptionBranches(ctx: FiscalExceptionContext) {
+  const { organizationId, user } = await requireFiscalExceptionReportAccess(ctx);
+  await requireActiveFiscalExceptionOrganization(ctx, organizationId);
+  await requireFiscalExceptionMode(ctx, organizationId);
+  return ctx.db.pharmacyBranch.findMany({
+    where: financeBranchWhere(organizationId, user),
+    orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    select: { id: true, name: true },
+  });
+}
+
+/** Stem-local detail reader. All access checks precede fiscal/configuration reads. */
+export async function readFiscalExceptions(
+  ctx: FiscalExceptionContext,
+  input: unknown
+): Promise<FiscalExceptionRegister> {
+  const { organizationId } = await requireFiscalExceptionReportAccess(ctx);
   const parsed = fiscalExceptionInput.safeParse(input);
   if (!parsed.success)
     throw new TRPCError({
@@ -80,11 +119,7 @@ export async function readFiscalExceptions(
     });
   const filters = parsed.data;
   await requireFinanceBranchAssignment(ctx, filters.branchId);
-  const organization = await ctx.db.organization.findFirst({
-    where: { id: organizationId, status: 'ACTIVE', vertical: 'PHARMACY' },
-    select: { id: true },
-  });
-  if (!organization) throw denied();
+  await requireActiveFiscalExceptionOrganization(ctx, organizationId);
   const branchRow = await ctx.db.pharmacyBranch.findFirst({
     where: { organizationId, id: filters.branchId, active: true },
     select: { id: true, name: true, businessDayEndsAtHistory: true },
@@ -96,12 +131,7 @@ export async function readFiscalExceptions(
       message: 'Branch is outside your active report scope.',
     });
 
-  const config = await ctx.db.pharmacyFiscalConfiguration.findFirst({
-    where: { organizationId },
-    select: { integratorMode: true },
-  });
-  const configuredMode = config?.integratorMode ?? 'OFF';
-  if (configuredMode !== 'OFF' && configuredMode !== 'SANDBOX') throw denied();
+  const configuredMode = await requireFiscalExceptionMode(ctx, organizationId);
   const readAt = new Date().toISOString();
   // The picked days are the organisation's days: shop midnight to shop midnight. For a UTC
   // organisation (or none) these are the same UTC midnights as before. DEV-958A: each day ends

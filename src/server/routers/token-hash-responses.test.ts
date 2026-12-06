@@ -68,7 +68,9 @@ function delegate(row: Row) {
   return {
     findFirst: one,
     findUnique: one,
+    findFirstOrThrow: one,
     update: one,
+    updateMany: vi.fn(async () => ({ count: 1 })),
     delete: one,
     findMany: vi.fn(async (args?: { select?: Selection; include?: Selection }) => [
       project(row, args),

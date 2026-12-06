@@ -1,3 +1,4 @@
+import { formatWorkspaceDate } from '@/lib/timezone';
 import { isSolePharmacist } from '@/lib/pharmacy/controlled-restoration-authorization';
 import { approvalSecretKindFor } from '@/lib/approval-authenticator';
 import { listControlledPinWitnesses } from '@/lib/pharmacy/controlled-register';
@@ -573,6 +574,7 @@ export default async function PharmacyReturnsPage({
       </div>
 
       <FollowUpQueue
+        timeZone={ctx.organization?.timezone}
         branchId={branchId}
         queue={supplierCreditFollowUp({
           scope: { organizationId: ctx.entitlements.organizationId, branchId },
@@ -621,8 +623,10 @@ export default async function PharmacyReturnsPage({
                         {line.lot.batch.medicine.productName} ·{' '}
                         {batchPhrase(line.lot.batch.batchNumber, 'batch')} ·{' '}
                         {line.windowState === 'CLOSED'
-                          ? `window closed ${Math.abs(line.daysToWindowEnd)} days ago — this line can no longer be dispatched for credit`
-                          : `window closes in ${line.daysToWindowEnd} days (${dateOnly(line.returnWindowEndsAt)})`}
+                          ? `window closed ${Math.abs(line.daysToWindowEnd)} day${line.daysToWindowEnd === -1 ? '' : 's'} ago — this line can no longer be dispatched for credit`
+                          : line.daysToWindowEnd === 0
+                            ? `window closes today (${dateOnly(line.returnWindowEndsAt)})`
+                            : `window closes in ${line.daysToWindowEnd} day${line.daysToWindowEnd === 1 ? '' : 's'} (${dateOnly(line.returnWindowEndsAt)})`}
                       </li>
                     ))}
                 </ul>
@@ -1065,9 +1069,9 @@ function ReturnDetail({
       <p className="text-sm text-text-muted">
         {purchaseReturn.supplier.name} ·{' '}
         {purchaseReturn.kind === 'EXPIRY_CLAIM' ? 'Expiry claim' : 'Purchase return'} · raised{' '}
-        {dateOnly(purchaseReturn.createdAt)}
+        {formatWorkspaceDate(purchaseReturn.createdAt, timeZone)}
         {purchaseReturn.dispatchedAt
-          ? ` · dispatched ${dateOnly(purchaseReturn.dispatchedAt)}`
+          ? ` · dispatched ${formatWorkspaceDate(purchaseReturn.dispatchedAt, timeZone)}`
           : ''}
       </p>
 
@@ -1090,7 +1094,9 @@ function ReturnDetail({
                 label={
                   line.windowState === 'CLOSED'
                     ? `Window closed ${Math.abs(line.daysToWindowEnd)}d ago`
-                    : `Window ${line.daysToWindowEnd}d left`
+                    : line.daysToWindowEnd === 0
+                      ? 'Window closes today'
+                      : `Window ${line.daysToWindowEnd}d left`
                 }
               />
             </div>

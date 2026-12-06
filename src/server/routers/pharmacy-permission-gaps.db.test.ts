@@ -62,7 +62,9 @@ const roleOf = (id: string): Role =>
   id === P.owner || id === P.deniedOwner ? 'ADMIN' : 'EMPLOYEE';
 
 const PERMISSION = { code: 'FORBIDDEN', message: 'You do not have permission for this action.' };
-const OUTSIDE = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
+const OUTSIDE = { code: 'NOT_FOUND', message: 'NOT_FOUND' };
+/** A procedure outside the one-refusal change keeps the scope refusal. */
+const OUTSIDE_SCOPE_REFUSAL = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
 const OWNER_REQUIRED = {
   code: 'FORBIDDEN',
   message: 'An owner account is required. Ask a workspace owner to open Marketing.',
@@ -364,7 +366,9 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
     });
 
     it('still refuses the cashier at a branch they are not assigned to', async () => {
-      await expect(as(P.cashier, (api) => snapshot(api, DHA))).rejects.toMatchObject(OUTSIDE);
+      await expect(as(P.cashier, (api) => snapshot(api, DHA))).rejects.toMatchObject(
+        OUTSIDE_SCOPE_REFUSAL
+      );
     });
 
     it('lets the owner (ADMIN, Owner template) read it at any branch', async () => {

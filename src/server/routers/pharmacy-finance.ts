@@ -113,36 +113,46 @@ const cashFlowForecastInput = z.object({
   payables: z.array(forecastPayable).max(10_000),
 });
 
-const ledgerReportProcedure = contextualCapabilityProcedure(
+type ReportScope = { organizationId: string; branchId: string };
+
+const ledgerReportAccess = contextualCapabilityProcedure(
   (ctx) =>
     ctx.session?.user.role === 'ADMIN'
       ? ['admin:access', 'reports:operational', 'reports:financial']
       : ['reports:operational', 'reports:financial'],
-  'Financial report permission is required.'
+  (action) => (action === 'admin:access' ? undefined : 'Financial report permission is required.')
 )
   .input(z.object({ branchId: id }))
-  .use(async ({ ctx, input, next }) => {
+  .use(({ ctx, next }) => {
     if (!hasModule(ctx.entitlements, 'pharmacy-reports'))
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'Owner financial reports access is required.',
       });
-    const organizationId = ctx.entitlements.organizationId;
-    if (!organizationId || organizationId !== ctx.organization?.id) {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message: 'Organization is outside your report scope.',
-      });
-    }
-    await requireFinanceBranchAssignment(ctx, input.branchId);
-    const branch = await ctx.db.pharmacyBranch.findFirst({
-      where: { organizationId, id: input.branchId, active: true },
-      select: { id: true },
-    });
-    if (!branch)
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
-    return next({ ctx: { ...ctx, reportScope: { organizationId, branchId: branch.id } } });
+    return next();
   });
+
+async function resolveReportScope(ctx: TRPCContext, branchId: string): Promise<ReportScope> {
+  const organizationId = ctx.entitlements.organizationId;
+  if (!organizationId || organizationId !== ctx.organization?.id) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization is outside your report scope.',
+    });
+  }
+  await requireFinanceBranchAssignment(ctx, branchId);
+  const branch = await ctx.db.pharmacyBranch.findFirst({
+    where: { organizationId, id: branchId, active: true },
+    select: { id: true },
+  });
+  if (!branch)
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
+  return { organizationId, branchId: branch.id };
+}
+
+const ledgerReportProcedure = ledgerReportAccess.use(async ({ ctx, input, next }) =>
+  next({ ctx: { ...ctx, reportScope: await resolveReportScope(ctx, input.branchId) } })
+);
 
 type ReportCurrency = {
   currency: string | null;
@@ -213,7 +223,12 @@ async function scope(ctx: TRPCContext, branchId: string) {
 function fail(error: unknown): never {
   if (error instanceof PharmacyBookkeepingError || error instanceof PharmacyTaxProfileError) {
     throw new TRPCError({
-      code: error.reason === 'NOT_FOUND' ? 'NOT_FOUND' : 'BAD_REQUEST',
+      code:
+        error.reason === 'NOT_FOUND'
+          ? 'NOT_FOUND'
+          : error.reason === 'IDEMPOTENCY_CONFLICT'
+            ? 'CONFLICT'
+            : 'BAD_REQUEST',
       message: error.reason,
     });
   }
@@ -238,8 +253,13 @@ export const pharmacyFinanceRouter = router({
       throw error;
     }
   }),
-  financialStatements: ledgerReportProcedure
+  // finance:read is checked before the branch lookup so a caller without it
+  // learns nothing about which branches exist.
+  financialStatements: ledgerReportAccess
     .use(pharmacyFinanceGate(PHARMACY_FINANCE_READ))
+    .use(async ({ ctx, input, next }) =>
+      next({ ctx: { ...ctx, reportScope: await resolveReportScope(ctx, input.branchId) } })
+    )
     .input(reportPeriod.safeExtend({ page: z.number().int().min(1).max(10000).default(1) }))
     .query(async ({ ctx, input }) => ({
       ...ledgerMetadata(

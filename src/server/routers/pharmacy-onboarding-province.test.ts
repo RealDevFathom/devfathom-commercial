@@ -21,6 +21,12 @@ vi.mock('@/lib/abac', async () => {
   const actual = await vi.importActual<typeof import('@/lib/abac')>('@/lib/abac');
   return { ...actual, can: mocks.can };
 });
+// Branch admission is covered against PostgreSQL in pharmacy-branch-admission-x10.db.test.ts.
+vi.mock('../pharmacy-access', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../pharmacy-access')>()),
+  requireAdmittedBranch: vi.fn(async () => undefined),
+  admittedBranchIdsFor: vi.fn(async () => new Set<string>()),
+}));
 vi.mock('@/server/audit', () => ({
   ipFromHeaders: vi.fn(() => null),
   isAuditExcludedPath: vi.fn(() => false),

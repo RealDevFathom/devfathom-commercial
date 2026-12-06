@@ -384,7 +384,7 @@ describeIfDatabase('PUR-06 — a claimed quantity leaves saleable stock', () => 
       inOrg(ORG_A, (db) =>
         deps.returns.submitPurchaseReturn(db, scopeOf(fixture), {
           purchaseReturnId: created.id,
-          at: new Date(WINDOW_OPEN.getTime() + 1),
+          at: new Date('2026-10-16T00:00:00Z'),
         })
       )
     ).rejects.toMatchObject({ reason: 'RETURN_WINDOW_CLOSED' });

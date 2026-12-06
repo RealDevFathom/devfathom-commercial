@@ -23,6 +23,12 @@ vi.mock('@/lib/entitlements', () => ({
   hasModule: () => true,
   resolveOrganizationEntitlements: vi.fn(async () => ({ enabledModules: [] })),
 }));
+// Branch admission is covered against PostgreSQL in pharmacy-branch-admission-x10.db.test.ts.
+vi.mock('../pharmacy-access', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../pharmacy-access')>()),
+  requireAdmittedBranch: vi.fn(async () => undefined),
+  admittedBranchIdsFor: vi.fn(async () => new Set<string>()),
+}));
 vi.mock('@/server/audit', () => ({
   annotateAudit: vi.fn(),
   ipFromHeaders: vi.fn(() => null),

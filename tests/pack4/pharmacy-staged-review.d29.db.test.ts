@@ -29,10 +29,7 @@ const editorRights = [
   'admin:access',
   'pharmacy:catalogue-edit',
 ] as const satisfies readonly Action[];
-const branchRefusal = {
-  code: 'FORBIDDEN',
-  message: 'This branch is outside your access. Ask the pharmacy owner to assign you to it.',
-};
+const branchRefusal = { code: 'NOT_FOUND', message: 'Branch not found.' };
 const permissionRefusal = {
   code: 'FORBIDDEN',
   message: 'You do not have permission for this action.',
@@ -384,7 +381,7 @@ describe.skipIf(!runtimeUrl)('D29 staged review on PostgreSQL under the runtime 
               total: 0,
             });
           }
-          await expect(calls[name](api, branchA)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+          await expect(calls[name](api, branchA)).rejects.toMatchObject(branchRefusal);
         }
         expect(await snapshot(db)).toEqual(beforeB);
         expect(await foreign(snapshot)).toEqual(beforeA);
@@ -441,8 +438,7 @@ describe.skipIf(!runtimeUrl)('D29 staged review on PostgreSQL under the runtime 
     }
   );
 
-  // Defect: these procedures validate branch existence before admission and return a different refusal.
-  it.fails.each(validatesBranchFirst)(
+  it.each(validatesBranchFirst)(
     '%s uses the same admission refusal for a missing branch',
     async (name) => {
       await withRollback(editor, async (db) => {

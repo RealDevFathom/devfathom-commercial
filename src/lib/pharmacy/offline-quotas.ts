@@ -55,10 +55,16 @@ export type QuotaBucket = {
 
 /** The database guard's own error text, so a domain refusal is not confused with
  * an unrelated failure. Raised with SQLSTATE 55000 by the migration. */
-const GUARD_CAPACITY = 'QUOTA_EXCEEDS_ON_HAND';
-
 function isCapacityRefusal(error: unknown): boolean {
-  return error instanceof Error && error.message.includes(GUARD_CAPACITY);
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  const adapter = error.meta?.driverAdapterError as
+    { cause?: { originalCode?: string; originalMessage?: string } } | undefined;
+  const cause = adapter?.cause;
+  return (
+    cause?.originalCode === '55000' &&
+    (cause.originalMessage === 'QUOTA_BUCKET_EMPTY' ||
+      cause.originalMessage === 'QUOTA_EXCEEDS_ON_HAND')
+  );
 }
 
 /** Units of one bucket that are still owned by some counter and unsold. */
@@ -216,10 +222,10 @@ export async function releaseDeviceLotQuota(
   quotaId: string,
   now: Date
 ) {
-  const quota = await db.pharmacyDeviceLotQuota.findFirst({
-    where: { id: quotaId, organizationId: scope.organizationId, branchId: scope.branchId },
-    select: { id: true, releasedAt: true },
-  });
+  const [quota] = await db.$queryRaw<Array<{ id: string; releasedAt: Date | null }>>`
+    SELECT id, "releasedAt" FROM pharmacy_device_lot_quotas
+    WHERE id = ${quotaId} AND "organizationId" = ${scope.organizationId} AND "branchId" = ${scope.branchId}
+    FOR UPDATE`;
   if (!quota) throw new PharmacyQuotaError('NOT_FOUND');
   if (quota.releasedAt !== null) throw new PharmacyQuotaError('ALREADY_RELEASED');
 

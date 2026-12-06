@@ -655,7 +655,7 @@ describeIfDatabase('DEV-1052 only safety staff release a safety quarantine', () 
     // Safety permission, but assigned to branch B only.
     expect(
       await refusal(officerElsewhere, (api) => api.releaseSafetyQuarantine(release(at, 1)))
-    ).toEqual({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+    ).toEqual({ code: 'NOT_FOUND', message: 'NOT_FOUND' });
     // Naming their own branch does not reach branch A's lot.
     expect(
       await refusal(officerElsewhere, (api) =>
@@ -666,8 +666,8 @@ describeIfDatabase('DEV-1052 only safety staff release a safety quarantine', () 
     // Another business, holding both permissions there.
     for (const call of ['releaseSafetyQuarantine', 'releaseQuarantinedPart'] as const) {
       expect(await refusal(outsider, (api) => api[call](release(at, 1)))).toEqual({
-        code: 'BAD_REQUEST',
-        message: 'That record is not in this workspace.',
+        code: 'NOT_FOUND',
+        message: 'NOT_FOUND',
       });
       expect(
         await refusal(outsider, (api) =>

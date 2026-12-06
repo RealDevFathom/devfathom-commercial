@@ -104,7 +104,7 @@ describe.skipIf(!databaseUrl)('supplier return ownership and claim locking', () 
         packLevelId: pack.id,
         stockLocationId: location.id,
         unitsPerPack: 1,
-        supplierName,
+        supplierName: '  SYNTHETIC Whole Saler  ',
         supplierInvoiceRef: 'INVOICE',
         unitCostMinor: 100,
         printedMrpMinor: 120,
@@ -197,6 +197,61 @@ describe.skipIf(!databaseUrl)('supplier return ownership and claim locking', () 
         tx.pharmacyPurchaseReturn.count({ where: { reference: 'WRONG-SUPPLIER' } })
       )
     ).toBe(0);
+  });
+
+  it('accepts a direct ledger lot despite spacing and case differences', async () => {
+    const draft = await inOrg((tx) =>
+      operations.createPurchaseReturn(tx, scope, {
+        supplierId,
+        reference: 'FORMATTED-SUPPLIER',
+        kind: 'PURCHASE_RETURN',
+        lines: [line],
+      })
+    );
+    expect(draft).toMatchObject({
+      status: 'DRAFT',
+      supplierId,
+      lines: [{ inventoryLotId: line.inventoryLotId, supplierClaimId: null }],
+    });
+  });
+
+  it('rechecks the supplier before reserving stock for an existing draft', async () => {
+    const draft = await inOrg((tx) =>
+      operations.createPurchaseReturn(tx, scope, {
+        supplierId,
+        reference: 'SUPPLIER-RECHECK',
+        kind: 'PURCHASE_RETURN',
+        lines: [line],
+      })
+    );
+    const renameSupplier = (name: string) =>
+      inOrg((tx) => tx.pharmacySupplier.update({ where: { id: supplierId }, data: { name } }));
+    await renameSupplier('Renamed synthetic wholesale company');
+    try {
+      await expect(
+        inOrg((tx) =>
+          operations.submitPurchaseReturn(tx, scope, { purchaseReturnId: draft.id, at })
+        )
+      ).rejects.toMatchObject({ reason: 'CROSS_BRANCH_REFERENCE' });
+      const saved = await inOrg((tx) =>
+        tx.pharmacyPurchaseReturn.findUniqueOrThrow({
+          where: { id: draft.id },
+          include: { lines: true },
+        })
+      );
+      expect(saved).toMatchObject({
+        status: 'DRAFT',
+        submittedAt: null,
+        lines: [{ supplierClaimId: null }],
+      });
+      expect(
+        await inOrg((tx) =>
+          tx.pharmacySupplierClaim.count({ where: { inventoryLotId: line.inventoryLotId } })
+        )
+      ).toBe(0);
+    } finally {
+      await renameSupplier(supplierName);
+    }
   });
 
   it('commits one claim for two concurrent submissions of one return', async () => {

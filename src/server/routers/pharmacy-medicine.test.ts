@@ -25,6 +25,21 @@ import { pharmacyMedicineRouter } from './pharmacy-medicine';
 import type { TRPCContext } from '../trpc';
 import { moduleForProcedure } from '@/lib/module-catalog';
 
+const tabletPresentation = {
+  medicineId: 'medicine_a',
+  dosageForm: 'Tablet',
+  packLevels: [
+    {
+      id: 'pack_a',
+      level: 'BOX',
+      parentPackLevelId: null,
+      unitsPerParent: 100,
+      effectiveFrom: new Date('2020-01-01'),
+      effectiveTo: null,
+    },
+  ],
+};
+
 function model() {
   return {
     findFirst: vi.fn().mockResolvedValue(null),
@@ -1421,7 +1436,10 @@ describe('pharmacy medicine tenant and entitlement boundaries', () => {
     grantCatalogueReview('user_b');
     db.packLevel.findFirst.mockResolvedValue({
       id: 'pack_a',
-      presentation: { medicineId: 'medicine_a' },
+      effectiveFrom: new Date('2020-01-01'),
+      effectiveTo: null,
+      presentation: tabletPresentation,
+      inventoryLots: [],
     });
     db.medicine.findFirst.mockResolvedValue({
       id: 'medicine_a',
@@ -1689,7 +1707,8 @@ describe('DEV-766 catalogue review separation and immutable evidence', () => {
     const pack = {
       id: 'pack_a',
       presentationId: 'presentation_a',
-      presentation: { medicineId: 'medicine_a' },
+      presentation: tabletPresentation,
+      inventoryLots: [],
       barcodes: [],
       effectiveFrom: new Date('2020-01-01'),
       effectiveTo: null,

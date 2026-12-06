@@ -12,9 +12,9 @@ const runtimeUrl = process.env.TEST_DATABASE_URL;
 const catalogues = ['large', 'small'].map((size) => `p1_${size}_${randomUUID()}`);
 const [large] = catalogues;
 const cases = [
-  { label: 'name prefix', query: 'p1azur', sample: [1, 2] },
-  { label: 'name fragment', query: 'violet', sample: [3] },
-  { label: 'barcode', query: '8800000000004', sample: [4] },
+  { label: 'name prefix', query: 'p1azur', sample: [1, 2], scans: true },
+  { label: 'name fragment', query: 'violet', sample: [3], scans: true },
+  { label: 'barcode', query: '8800000000004', sample: [4], scans: false },
 ];
 const largeTables = ['pharmacy_medicines', 'pharmacy_presentations', 'pharmacy_medicine_barcodes'];
 
@@ -202,12 +202,14 @@ describe.skipIf(!runtimeUrl)('P1 counter searches on 26,000 medicines', () => {
     }
   }, 130000);
 
-  for (const { label, sample } of cases) {
+  for (const { label, sample, scans } of cases) {
     describe(label, () => {
-      // Text lookups scan the catalogue; loading presentations also scans for all three searches.
-      it.fails('avoids sequential scans on the large catalogue tables', () =>
-        expect(results.get(label)!.scans).toEqual([])
-      );
+      // Text lookups still scan the catalogue and presentations (known defect, pinned with it.fails).
+      // The barcode lookup is index-only since the nested reads carry organizationId, so it is a
+      // plain assertion: a scan coming back must fail this test.
+      const avoidsScans = () => expect(results.get(label)!.scans).toEqual([]);
+      if (scans) it.fails('avoids sequential scans on the large catalogue tables', avoidsScans);
+      else it('avoids sequential scans on the large catalogue tables', avoidsScans);
       it('has a five-run median under 200 ms', () =>
         expect(results.get(label)!.median).toBeLessThan(200));
       it.each(catalogues.map((org, i) => ({ org, i })))(

@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   line: vi.fn(),
   branch: vi.fn(),
   extract: vi.fn(),
+  admit: vi.fn(),
 }));
 vi.mock('@/lib/tenancy/scoped-db', () => ({ createTenantDb: vi.fn(() => ({})) }));
 vi.mock('@/lib/entitlements', () => ({
@@ -17,6 +18,8 @@ vi.mock('@/lib/entitlements', () => ({
   resolveOrganizationEntitlements: vi.fn(),
 }));
 vi.mock('@/lib/pharmacy/procurement-access', () => ({ actorCanProcure: mocks.canProcure }));
+// Branch admission is covered against PostgreSQL in pharmacy-branch-admission-x10.db.test.ts.
+vi.mock('../pharmacy-access', () => ({ requireAdmittedBranch: mocks.admit }));
 vi.mock('@/lib/rate-limit', () => ({ rateLimit: mocks.rateLimit }));
 vi.mock('@/lib/storage', () => ({ putUpload: vi.fn(), getUpload: vi.fn() }));
 vi.mock('@/server/audit', async () => ({
@@ -87,6 +90,7 @@ beforeEach(async () => {
     purchaseOrder: { branchId: 'branch-a', status: 'SENT' },
   });
   mocks.branch.mockResolvedValue({ id: 'branch-a' });
+  mocks.admit.mockResolvedValue(undefined);
   mocks.extract.mockResolvedValue(readable());
   packLabelAdapterSeam.resolve = () => ({
     name: 'FIXTURE',

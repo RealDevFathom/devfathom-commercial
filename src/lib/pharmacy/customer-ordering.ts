@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { createHash } from 'node:crypto';
+
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
@@ -40,6 +42,7 @@ export class PharmacyCustomerOrderError extends Error {
       | 'SALE_NOT_COMPLETED'
       | 'RESERVATION_UNAVAILABLE'
       | 'INVALID_DELIVERY_DISTANCE'
+      | 'REQUEST_KEY_CONFLICT'
   ) {
     super(reason);
   }
@@ -343,6 +346,8 @@ export async function placeCustomerOrder(
     city?: string;
     deliveryInstructions?: string;
     reservationMinutes?: number;
+    /** X11a: a retry with the same key and payload returns the first order. */
+    clientRequestKey?: string;
     lines: Array<{
       medicineId: string;
       presentationId: string;
@@ -373,8 +378,47 @@ export async function placeCustomerOrder(
   });
   if (!branch) throw new PharmacyCustomerOrderError('ORDER_NOT_FOUND');
 
+  const clientRequestKey = input.clientRequestKey?.trim() || undefined;
+  let requestFingerprint: string | undefined;
+  if (clientRequestKey) {
+    requestFingerprint = createHash('sha256')
+      .update(
+        JSON.stringify([
+          scope.branchId,
+          input.fulfillment,
+          input.intendedPaymentMethod,
+          addressLine ?? null,
+          city ?? null,
+          input.deliveryInstructions?.trim() || null,
+          input.reservationMinutes ?? null,
+          input.lines.map((line) => [
+            line.medicineId,
+            line.presentationId,
+            line.packLevelId,
+            line.saleUnit,
+            line.quantity,
+          ]),
+        ])
+      )
+      .digest('hex');
+    // Serialise identical keys: the second request waits, then finds the first order.
+    await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`order-request:${scope.organizationId}:${customer.id}:${clientRequestKey}`},0))`;
+    const existing = await db.pharmacyCustomerOrder.findFirst({
+      where: { organizationId: scope.organizationId, customerId: customer.id, clientRequestKey },
+      select: { id: true, branchId: true, requestFingerprint: true },
+    });
+    if (existing) {
+      if (existing.requestFingerprint !== requestFingerprint) {
+        throw new PharmacyCustomerOrderError('REQUEST_KEY_CONFLICT');
+      }
+      return readOrder(db, scope.organizationId, existing.id);
+    }
+  }
+
   const order = await db.pharmacyCustomerOrder.create({
     data: {
+      clientRequestKey,
+      requestFingerprint,
       organizationId: scope.organizationId,
       branchId: scope.branchId,
       customerId: customer.id,

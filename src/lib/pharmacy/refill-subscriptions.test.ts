@@ -143,6 +143,7 @@ function fakeDb(
     lots?: ReturnType<typeof lot>[];
     creditLimitMinor?: number;
     cycle?: Record<string, unknown> | null;
+    duplicate?: Record<string, unknown> | null;
     rxLine?: ReturnType<typeof rxLine> | null;
     dayClose?: { id: string; reopen: { id: string } | null } | null;
   } = {}
@@ -194,7 +195,9 @@ function fakeDb(
     pharmacySaleLine: { updateMany: record('saleLine.updateMany', { count: 1 }) },
     pharmacyPharmacistReviewItem: { create: record('reviewItem.create') },
     pharmacyRefillSubscription: {
-      findFirst: async () => subscriptionRow,
+      findFirst: async ({ where }: { where?: { medicineId?: string } } = {}) =>
+        // X11a: the lookup for an active duplicate (it names the item) finds none by default.
+        where?.medicineId ? (options.duplicate ?? null) : subscriptionRow,
       create: record('subscription.create', (input: { data: object }) => input.data),
       update: record('subscription.update'),
     },
@@ -295,6 +298,14 @@ describe('DEV-73 subscription eligibility and schedule', () => {
         paymentMode: 'KHATA',
       })
     ).resolves.toMatchObject({ paymentMode: 'KHATA' });
+  });
+
+  it('returns the active subscription for the same customer, item, pack and branch instead of creating another', async () => {
+    const { db, writes } = fakeDb({ duplicate: { id: 'sub-existing', status: 'ACTIVE' } });
+    await expect(createRefillSubscription(db as never, scope, createInput)).resolves.toMatchObject({
+      id: 'sub-existing',
+    });
+    expect(writes.some(([name]) => name === 'subscription.create')).toBe(false);
   });
 
   it('takes cycle length and reminder lead time as configurable values with stated defaults', async () => {

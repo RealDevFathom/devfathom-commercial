@@ -140,6 +140,16 @@ describe('vision OCR with a local provider double', () => {
   const selection = { model: {} } as AIModelSelection;
   const adapter = () => createVisionRxOcrAdapter({ selectModel: () => selection });
 
+  it('selects the model with the request organisation for the usage ledger', async () => {
+    const selectModel = vi.fn(() => selection);
+    generateObject.mockReset().mockResolvedValueOnce({ object: { lines: [] } });
+    await createVisionRxOcrAdapter({ selectModel }).extract({
+      ...request,
+      organizationId: 'org-a',
+    });
+    expect(selectModel).toHaveBeenCalledWith({ organizationId: 'org-a' });
+  });
+
   it('sends the image separately and returns normalized transcription', async () => {
     generateObject.mockReset().mockResolvedValueOnce({
       object: { lines: [{ drugName: { value: ' Tablet ', confidence: 2 } }] },
@@ -165,6 +175,22 @@ describe('vision OCR with a local provider double', () => {
             ],
           },
         ],
+      })
+    );
+  });
+
+  it('passes the organisation and branch to the model selection', async () => {
+    generateObject.mockReset().mockRejectedValueOnce(new Error('stop after selection'));
+    createAIModel.mockReset().mockReturnValueOnce({ model: {}, provider: 'auto', modelId: 'auto' });
+    await resolveRxOcrAdapter('VISION')
+      .extract({ ...request, organizationId: 'org-a', branchId: 'branch-1' })
+      .catch(() => undefined);
+    expect(createAIModel).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        feature: 'pharmacy-rx-ocr',
+        organizationId: 'org-a',
+        branchId: 'branch-1',
       })
     );
   });

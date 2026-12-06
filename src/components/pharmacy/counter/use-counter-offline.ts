@@ -25,6 +25,8 @@ import {
 import {
   composeOfflineCashSale,
   offlineCashSellingOn,
+  offlineCatalogueComplete,
+  OFFLINE_CATALOGUE_INCOMPLETE_MESSAGE,
   offlineSaleReceipt,
   offlineSaleRefusal,
   priceOfflineBill,
@@ -442,6 +444,8 @@ export function useCounterOffline(input: {
   useEffect(() => {
     if (leaseRenewal?.status === 'RENEWED') refresh();
   }, [leaseRenewal, refresh]);
+  const catalogueWarning =
+    state && !offlineCatalogueComplete(state) ? OFFLINE_CATALOGUE_INCOMPLETE_MESSAGE : null;
   const leaseWarning =
     leaseRenewal?.status === 'FAILED' ? 'Receipt numbers could not be reserved.' : null;
   const serverUnreachable = online && current?.unreachable === true;
@@ -608,7 +612,7 @@ export function useCounterOffline(input: {
     status: current?.status ?? 'opening',
     hasSession: online && current?.hasSession === true && counterApprovalSessionActive(),
     enrolment,
-    message: current?.message ?? leaseWarning,
+    message: current?.message ?? leaseWarning ?? catalogueWarning,
     readiness,
     rows,
     nowMs,

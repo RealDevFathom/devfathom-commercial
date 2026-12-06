@@ -9,6 +9,9 @@ import { OPEN_ATTEMPT_STATUSES } from './open-attempts';
 function fixture(openAttempts: number) {
   return {
     $queryRaw: vi.fn().mockResolvedValue([]),
+    // G85: the day-started check reads the branch clock.
+    organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
+    pharmacyBranch: { findFirst: vi.fn().mockResolvedValue({ businessDayEndsAtHistory: [] }) },
     pharmacyDrawerSession: { count: vi.fn().mockResolvedValue(0), findMany: vi.fn() },
     pharmacyCardTerminalAttempt: { count: vi.fn().mockResolvedValue(openAttempts) },
     pharmacyDailyClose: { findFirst: vi.fn(), create: vi.fn() },

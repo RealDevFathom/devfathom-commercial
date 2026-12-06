@@ -327,7 +327,7 @@ describe('DEV-908 server-side transfer rules', () => {
           ? { ...profileOf(branchId), licenceValidTo: new Date(NOW - 86_400_000) }
           : profileOf(branchId),
     });
-    await expect(allocate()).rejects.toMatchObject({ message: 'PREMISES_NOT_LICENSED' });
+    await expect(allocate()).rejects.toMatchObject({ message: 'RECEIVING_PREMISES_NOT_LICENSED' });
     expect(db.pharmacyInterbranchTransfer.create).not.toHaveBeenCalled();
   });
 
@@ -335,7 +335,7 @@ describe('DEV-908 server-side transfer rules', () => {
     db = makeDb({
       profileFor: (branchId) => (branchId === 'branch_b' ? null : profileOf(branchId)),
     });
-    await expect(allocate()).rejects.toMatchObject({ message: 'PREMISES_NOT_LICENSED' });
+    await expect(allocate()).rejects.toMatchObject({ message: 'RECEIVING_PREMISES_NOT_LICENSED' });
 
     db = makeDb({
       profileFor: (branchId) => ({
@@ -343,7 +343,7 @@ describe('DEV-908 server-side transfer rules', () => {
         isPlaceholder: branchId === 'branch_b',
       }),
     });
-    await expect(allocate()).rejects.toMatchObject({ message: 'PREMISES_NOT_LICENSED' });
+    await expect(allocate()).rejects.toMatchObject({ message: 'RECEIVING_PREMISES_NOT_LICENSED' });
   });
 
   it('refuses a licence recorded for other premises than the branch', async () => {
@@ -353,14 +353,14 @@ describe('DEV-908 server-side transfer rules', () => {
           ? { ...profileOf(branchId), premises: { addressLine: 'Elsewhere', city: 'Lahore' } }
           : profileOf(branchId),
     });
-    await expect(allocate()).rejects.toMatchObject({ message: 'PREMISES_NOT_LICENSED' });
+    await expect(allocate()).rejects.toMatchObject({ message: 'RECEIVING_PREMISES_NOT_LICENSED' });
   });
 
   it('refuses to dispatch when the sending branch is no longer licensed', async () => {
     db = makeDb({
       profileFor: (branchId) => (branchId === 'branch_a' ? null : profileOf(branchId)),
     });
-    await expect(dispatch()).rejects.toMatchObject({ message: 'PREMISES_NOT_LICENSED' });
+    await expect(dispatch()).rejects.toMatchObject({ message: 'SENDING_PREMISES_NOT_LICENSED' });
     expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
   });
 

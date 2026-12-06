@@ -746,3 +746,14 @@ it('reserves publishing a tax profile for administrators even at an assigned Fin
     message: 'Only an administrator can publish a tax profile.',
   });
 });
+
+describe('financialStatements permission order', () => {
+  it('denies missing finance:read before any branch lookup', async () => {
+    mocks.can.mockImplementation(async (_subject, requested) => requested !== 'finance:read');
+    await expect(caller().financialStatements({ ...input, page: 1 })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mocks.branchFindFirst).not.toHaveBeenCalled();
+    expect(mocks.branchFindMany).not.toHaveBeenCalled();
+  });
+});

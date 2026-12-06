@@ -230,6 +230,7 @@ describeIfDatabase('pharmacy drawer and close procedures, against PostgreSQL', (
         'drawerMovement',
         (c) =>
           c.drawerMovement({
+            idempotencyKey: 'test-key-drawer-close-01',
             branchId,
             drawerSessionId,
             kind: 'PAID_OUT',
@@ -325,6 +326,7 @@ describeIfDatabase('pharmacy drawer and close procedures, against PostgreSQL', (
     ).resolves.toMatchObject({ openDrawer: { id: drawer!.id, openingFloatMinor: 1000 } });
     await asAdmin((c) =>
       c.drawerMovement({
+        idempotencyKey: 'test-key-drawer-close-02',
         branchId: ACTIVE,
         drawerSessionId: drawer!.id,
         kind: 'PAID_IN',
@@ -402,6 +404,7 @@ describeIfDatabase('pharmacy drawer and close procedures, against PostgreSQL', (
     await expect(
       asAdmin((c) =>
         c.drawerMovement({
+          idempotencyKey: 'test-key-drawer-close-03',
           branchId: ACTIVE,
           drawerSessionId: retiredDrawerId,
           kind: 'PAID_OUT',

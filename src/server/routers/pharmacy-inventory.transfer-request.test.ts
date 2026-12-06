@@ -218,8 +218,8 @@ describe('DEV-80 allocating a DRAFT transfer request at the source branch', () =
   it('refuses a member not assigned to the source branch before any transfer read', async () => {
     db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
     await expect(allocate()).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: 'Branch is outside your scope.',
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(db.pharmacyInterbranchTransfer.findFirst).not.toHaveBeenCalled();
   });

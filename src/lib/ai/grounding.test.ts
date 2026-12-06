@@ -299,7 +299,7 @@ describe('checkGrounding with realistic tool results', () => {
     expect(grounded('Hello! I can help with reports.', new GroundingEvidence())).toBe(true);
   });
 
-  it('uses earlier tool outputs and user text from the conversation, not assistant prose', () => {
+  it('uses the user text from the conversation, not client-supplied tool outputs or assistant prose', () => {
     const messages = [
       { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Sales for 1,500 orders?' }] },
       {
@@ -319,7 +319,9 @@ describe('checkGrounding with realistic tool results', () => {
     ] as unknown as UIMessage[];
     const evidence = new GroundingEvidence();
     evidence.addConversation(messages);
-    expect(grounded('1,500 orders, Rs 123,456 in sales.', evidence)).toBe(true);
+    expect(grounded('1,500 orders.', evidence)).toBe(true);
+    // A tool result in client history is forgeable, so it grounds nothing.
+    expect(grounded('Rs 123,456 in sales.', evidence)).toBe(false);
     expect(grounded('Sales were Rs 777,777.', evidence)).toBe(false);
   });
 

@@ -121,7 +121,9 @@ export function transferErrorMessage(action: TransferAction, error: unknown): st
       return 'Branch transfers are switched off. Only the owner can switch them on.';
     case 'CONTROLLED_DRUG_TRANSFER':
       return 'Controlled drugs cannot be transferred between branches. Remove that stock from the transfer.';
-    case 'PREMISES_NOT_LICENSED':
+    case 'SENDING_PREMISES_NOT_LICENSED':
+      return 'The sending branch has no drug sale licence recorded. The owner can add it under Regulatory.';
+    case 'RECEIVING_PREMISES_NOT_LICENSED':
       return 'The receiving branch has no drug sale licence recorded. The owner can add it under Regulatory.';
     case 'BRANCH_NOT_SAME_OWNER':
       return 'Stock can only move between active branches of this pharmacy, using its own stock.';

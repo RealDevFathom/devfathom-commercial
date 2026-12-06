@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import {
@@ -33,28 +34,33 @@ async function readRecoveryValues(
     select: { id: true, branchId: true, recoveredSaleLineId: true, createdAt: true },
   });
   const claims = oldest.filter((event) => visibleIds.has(event.id) && event.recoveredSaleLineId);
-  for (const branchId of new Set(claims.map((event) => event.branchId))) {
-    const branchClaims = claims.filter((event) => event.branchId === branchId);
-    // Bound the number of per-line timestamp predicates sent in one query.
-    for (let offset = 0; offset < branchClaims.length; offset += 256) {
-      const batch = branchClaims.slice(offset, offset + 256);
-      const owners = new Map(batch.map((event) => [event.recoveredSaleLineId!, event]));
-      const lines = await db.pharmacySaleLine.findMany({
-        where: {
-          organizationId,
-          branchId,
-          sale: { status: 'COMPLETED' },
-          OR: Array.from(owners, ([id, event]) => ({
-            id,
-            sale: { completedAt: { gt: event.createdAt } },
-          })),
-        },
-        select: { id: true, grossMinor: true, discountMinor: true },
-      });
-      for (const line of lines) {
-        const owner = owners.get(line.id);
-        if (owner) values.set(owner.id, line.grossMinor - line.discountMinor);
-      }
+  if (!claims.length) return values;
+
+  const lines = await db.$queryRaw<
+    {
+      id: string;
+      branchId: string;
+      grossMinor: number;
+      discountMinor: number;
+      completedAt: Date | null;
+    }[]
+  >(Prisma.sql`
+    SELECT l.id, l."branchId", l."grossMinor", l."discountMinor", s."completedAt"
+    FROM pharmacy_sale_lines l
+    JOIN pharmacy_sales s ON s."organizationId" = l."organizationId"
+      AND s."branchId" = l."branchId" AND s.id = l."saleId"
+    WHERE l."organizationId" = ${organizationId} AND l."branchId" IN (${Prisma.join(branchIds)})
+      AND l.id IN (${Prisma.join(lineIds)}) AND s.status = 'COMPLETED'
+  `);
+  const byId = new Map(lines.map((line) => [line.id, line]));
+  for (const claim of claims) {
+    const line = byId.get(claim.recoveredSaleLineId!);
+    if (
+      line?.branchId === claim.branchId &&
+      line.completedAt &&
+      line.completedAt > claim.createdAt
+    ) {
+      values.set(claim.id, line.grossMinor - line.discountMinor);
     }
   }
   return values;

@@ -282,6 +282,8 @@ export type CreateAIModelOptions = {
   feature?: string;
   /** Attribution only; never a tenancy boundary for the platform ledger. */
   organizationId?: string | null;
+  /** Branch attribution where known; carried on the routed call context. */
+  branchId?: string | null;
   /** The owner turn's shared limits (Ask Fathom); routed calls only. */
   turn?: TurnBudget;
 };
@@ -301,6 +303,7 @@ export function createAIModel(
           tier,
           feature: options.feature ?? 'unattributed',
           organizationId: options.organizationId ?? null,
+          ...(options.branchId ? { branchId: options.branchId } : {}),
           ...(options.turn ? { turn: options.turn } : {}),
           env: env === process.env ? undefined : env,
         }),

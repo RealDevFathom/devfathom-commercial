@@ -191,6 +191,7 @@ const managerDrawerPaths: DrawerPath[] = [
     name: 'drawerMovement',
     run: (caller, branchId = 'branch-a') =>
       caller.drawerMovement({
+        idempotencyKey: 'test-key-drawer-auth-01',
         branchId,
         drawerSessionId: 'drawer-1',
         kind: 'PAID_OUT',
