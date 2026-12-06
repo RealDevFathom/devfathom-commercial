@@ -206,8 +206,10 @@ const mutations = {
 const operations = { ...queries, ...mutations };
 const addedOperations = {
   cancelOutflowDraft: (c, branchId) => c.cancelOutflowDraft({ branchId, draftId: absent }),
-  postSupplierPaymentDraft: (c, branchId) => c.postSupplierPaymentDraft({ branchId, draftId: absent }),
-  setSupplierPaymentLimit: (c, branchId) => c.setSupplierPaymentLimit({ branchId, limitMinor: 100 }),
+  postSupplierPaymentDraft: (c, branchId) =>
+    c.postSupplierPaymentDraft({ branchId, draftId: absent }),
+  setSupplierPaymentLimit: (c, branchId) =>
+    c.setSupplierPaymentLimit({ branchId, limitMinor: 100 }),
 } satisfies Record<
   Exclude<keyof Caller, keyof typeof operations>,
   (c: Caller, branchId: string) => Promise<unknown>
