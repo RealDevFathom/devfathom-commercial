@@ -67,15 +67,37 @@ export type CreatePurchaseReturnInput = {
 
 type ReturnSupplier = { id: string; name: string };
 
-function lotFromSupplier(supplier: ReturnSupplier): Prisma.PharmacyInventoryLotWhereInput {
-  // Native receipts identify suppliers across renames. Direct ledger receipts
-  // carry only the supplier name captured when the lot arrived.
-  return {
-    OR: [
-      { receiptLines: { some: {}, every: { goodsReceipt: { supplierId: supplier.id } } } },
-      { receiptLines: { none: {} }, supplierName: supplier.name },
-    ],
-  };
+function normalizeSupplierName(name: string) {
+  return name.replace(/\s+/g, '').toLowerCase();
+}
+
+async function assertLotsFromSupplier(
+  db: ScopedDb,
+  scope: LedgerScope,
+  supplier: ReturnSupplier,
+  lotIds: string[]
+) {
+  const ids = [...new Set(lotIds)];
+  if (ids.length === 0) return;
+  const lots = await db.pharmacyInventoryLot.findMany({
+    where: { id: { in: ids }, organizationId: scope.organizationId, branchId: scope.branchId },
+    select: {
+      supplierName: true,
+      receiptLines: { select: { goodsReceipt: { select: { supplierId: true } } } },
+    },
+  });
+  const name = normalizeSupplierName(supplier.name);
+  const matches = lots.every((lot) => {
+    // Receipt IDs are authoritative, including across renames. Only direct
+    // ledger receipts without that provenance use the captured name.
+    if (lot.receiptLines.length > 0) {
+      return lot.receiptLines.every(({ goodsReceipt }) => goodsReceipt.supplierId === supplier.id);
+    }
+    return name !== '' && normalizeSupplierName(lot.supplierName) === name;
+  });
+  if (lots.length !== ids.length || !matches) {
+    throw new PharmacySupplierReturnError('CROSS_BRANCH_REFERENCE');
+  }
 }
 
 /**
@@ -98,26 +120,21 @@ export async function createPurchaseReturn(
     if (!Number.isSafeInteger(line.quantityUnits) || line.quantityUnits <= 0) {
       throw new PharmacySupplierReturnError('INVALID_QUANTITY');
     }
-    const [lot, location] = await Promise.all([
-      db.pharmacyInventoryLot.findFirst({
-        where: {
-          id: line.inventoryLotId,
-          organizationId: scope.organizationId,
-          branchId: scope.branchId,
-          ...lotFromSupplier(supplier),
-        },
-        select: { id: true },
-      }),
-      db.pharmacyStockLocation.findFirst({
-        where: {
-          id: line.stockLocationId,
-          organizationId: scope.organizationId,
-          branchId: scope.branchId,
-        },
-      }),
-    ]);
-    if (!lot || !location) throw new PharmacySupplierReturnError('CROSS_BRANCH_REFERENCE');
+    const location = await db.pharmacyStockLocation.findFirst({
+      where: {
+        id: line.stockLocationId,
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+      },
+    });
+    if (!location) throw new PharmacySupplierReturnError('CROSS_BRANCH_REFERENCE');
   }
+  await assertLotsFromSupplier(
+    db,
+    scope,
+    supplier,
+    input.lines.map((line) => line.inventoryLotId)
+  );
 
   const created = await db.pharmacyPurchaseReturn.create({
     data: {
@@ -161,11 +178,18 @@ async function loadReturn(
       id: purchaseReturnId,
       organizationId: scope.organizationId,
       branchId: scope.branchId,
-      ...(supplier && { lines: { every: { lot: lotFromSupplier(supplier) } } }),
     },
     include: { lines: { orderBy: { lineNumber: 'asc' } } },
   });
   if (!found) throw new PharmacySupplierReturnError('CROSS_BRANCH_REFERENCE');
+  if (supplier) {
+    await assertLotsFromSupplier(
+      db,
+      scope,
+      supplier,
+      found.lines.map((line) => line.inventoryLotId)
+    );
+  }
   return found;
 }
 
