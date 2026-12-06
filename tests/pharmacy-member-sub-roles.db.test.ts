@@ -11,7 +11,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { assertDisposableRlsDatabase } from './disposable-rls-database';
 import { isPharmacyFinanceAction } from '@/lib/abac/pharmacy-finance-actions';
 import { PHARMACY_SUB_ROLES } from '@/lib/abac/pharmacy-sub-roles';
-import { isWeightyPharmacySubRole } from '@/lib/abac/pharmacy-sub-role-weight';
+import {
+  ALL_BRANCHES_SUB_ROLE_KEY,
+  isWeightyPharmacySubRole,
+} from '@/lib/abac/pharmacy-sub-role-weight';
 import type { TRPCContext } from '@/server/trpc';
 
 vi.mock('server-only', () => ({}));
@@ -298,8 +301,24 @@ const member = (key: string) => MEMBERS.find((candidate) => candidate.key === ke
       expect(forced.every((row) => row.relforcerowsecurity)).toBe(true);
     });
 
+    // OW2: "All branches" is given to a person, never to a role, so a role can no longer tick it
+    // (the refusal is asserted below and in tests/pharmacy-all-branches-grant.db.test.ts).
+    const ROLE_SUB_ROLES = PHARMACY_SUB_ROLES.filter(
+      (subRole) => subRole.key !== ALL_BRANCHES_SUB_ROLE_KEY
+    );
     const cashierRoleB = `${orgB}_role_cashier`;
-    describe.each(PHARMACY_SUB_ROLES)('role-wide $label', (subRole) => {
+    it('refuses to tick All branches on any role', async () => {
+      for (const roleId of [`${orgD}_role_pharmacist`, `${orgD}_role_roundcustom`])
+        await expect(
+          callers.admin('roleowner').setRoleSubRole({
+            roleId,
+            subRoleKey: ALL_BRANCHES_SUB_ROLE_KEY,
+            ticked: true,
+            pin: PIN,
+          })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+    describe.each(ROLE_SUB_ROLES)('role-wide $label', (subRole) => {
       const action = subRole.actions[0];
       const roleId = isPharmacyFinanceAction(action) ? `${orgB}_role_auditor` : cashierRoleB;
       let original: string | undefined;
@@ -383,7 +402,7 @@ const member = (key: string) => MEMBERS.find((candidate) => candidate.key === ke
     });
 
     describe.each(['pharmacist', 'roundcustom'])('default owner editing the %s role', (roleKey) => {
-      it.each(PHARMACY_SUB_ROLES)(
+      it.each(ROLE_SUB_ROLES)(
         'unticks and restores $label on the server',
         async (subRole) => {
           const action = subRole.actions[0];

@@ -68,6 +68,9 @@ vi.mock('@/lib/trpc', () => ({
       departments: { useQuery: () => state.departments },
       roles: { useQuery: () => state.roles },
       memberAccess: { useQuery: state.memberAccess },
+      convertedBranchAccess: {
+        useQuery: () => ({ data: { converted: [], withoutBranchLimit: [] } }),
+      },
       setMemberSubRole: { useMutation: () => ({ mutateAsync: vi.fn(), isPending: false }) },
       applyMemberRoleTemplate: {
         useMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),

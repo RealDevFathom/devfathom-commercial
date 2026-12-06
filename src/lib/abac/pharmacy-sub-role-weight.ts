@@ -41,3 +41,8 @@ export function isWeightyPharmacySubRole(key: string): boolean {
 
 /** OW1: the sub-role that gives work at every branch; given to a person, never to a role. */
 export const ALL_BRANCHES_SUB_ROLE_KEY = 'all-branches';
+
+/** OW2: the capability behind it, and the refusal when anyone tries to put it on a role. */
+export const ALL_BRANCHES_CAPABILITY = 'pharmacy:all-branches';
+export const ALL_BRANCHES_ROLE_REFUSAL =
+  'Work at every branch is given to a person, never to a role.';

@@ -14,6 +14,7 @@
 import 'server-only';
 
 import { TRPCError } from '@trpc/server';
+import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import {
   PHARMACY_SUB_ROLES,
   PHARMACY_SUB_ROLE_ACTIONS,
@@ -169,7 +170,7 @@ export async function setPharmacyMemberSubRole(
           const person = target!;
           // OW1: an owner already works at every branch; nothing is stored for them, so
           // an owner can never be locked out of it by an untick.
-          if (subRole.key === ALL_BRANCHES_SUB_ROLE_KEY && (await isAccessOwner(tx, person, now)))
+          if (subRole.key === ALL_BRANCHES_SUB_ROLE_KEY && hasAllCapabilityAccess(person))
             throw new AccessChangeError({
               code: 'OWNER_ACCESS',
               message: 'This person is an owner and already works at every branch.',
