@@ -372,15 +372,18 @@ describe.skipIf(!databaseUrl)('D14 pharmacy offline router', () => {
     );
   }
 
-  // recordUnsentOfflineSale lacks a support-session refusal before reaching its resolver.
-  dbTest.fails('support is refused before any unsent-sale reconciliation work', async ({ tx }) => {
+  // Intended: support may run pharmacyOffline.recordUnsentOfflineSale (tests/fixtures/support-session-mutation-policy.ts:265).
+  dbTest('support reaches the unsent-sale reconciliation resolver', async ({ tx }) => {
     const wrap = insideTransaction(() => {
       throw new Error('D14 stopped before reconciliation');
     });
     const denied = await refusal(
       call(tx, 'owner', 'recordUnsentOfflineSale', target, { support: true, wrap })
     );
-    expect(denied).toMatchObject({ code: 'FORBIDDEN' });
+    expect(denied).toEqual({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'D14 stopped before reconciliation',
+    });
   });
 
   dbTest(
@@ -414,10 +417,14 @@ describe.skipIf(!databaseUrl)('D14 pharmacy offline router', () => {
     }
   );
 
-  // Enrolment inserts another device and rotation writes another credential on a manual retry.
+  // Enrolment inserts another device on a manual retry (still pinned). Intended: a second rotation writes another credential, so the owner can replace a lost secret.
   for (const procedure of ['enroll', 'rotate'] as const) {
-    dbTest.fails(
-      procedure + ' performs only one device write for two identical manager requests',
+    const retryCheck = procedure === 'rotate' ? dbTest : dbTest.fails;
+    retryCheck(
+      procedure +
+        (procedure === 'rotate'
+          ? ' writes a fresh credential for each identical owner request'
+          : ' performs only one device write for two identical manager requests'),
       async ({ tx }) => {
         const before = await state(tx);
         await call(tx, 'owner', procedure);
@@ -455,7 +462,9 @@ describe.skipIf(!databaseUrl)('D14 pharmacy offline router', () => {
         const denied = await refusal(call(tx, 'owner', procedure, target, { wrap }));
         if (denied) expect(['FORBIDDEN', 'CONFLICT']).toContain(denied.code);
         expect(await state(tx)).toEqual(afterFirst);
-        expect(repeatedWrites).toBe(0);
+        // A second rotation is intended: it replaces the credential once more and returns no refusal.
+        if (procedure === 'rotate') expect(denied).toBeNull();
+        expect(repeatedWrites).toBe(procedure === 'rotate' ? 1 : 0);
       }
     );
   }

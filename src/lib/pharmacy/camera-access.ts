@@ -1,3 +1,4 @@
+import type { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 /**
@@ -31,4 +32,30 @@ export async function hasPharmacyCameraBranchAccess(
     select: { id: true },
   });
   return Boolean(assignment);
+}
+
+/**
+ * The same rule as {@link hasPharmacyCameraBranchAccess}, as a database filter for
+ * listing: active branches of the organization that the user may use. Whoever the
+ * rule above treats as organization-wide gets every active branch; anyone else only
+ * the branches with an active assignment. Keep the two in step.
+ */
+export function pharmacyCameraBranchFilter(scope: {
+  organizationId: string;
+  user: { id: string; role?: string | null; organizationId?: string | null };
+}): Prisma.PharmacyBranchWhereInput {
+  const { organizationId, user } = scope;
+  if (!organizationId || !user.id || user.organizationId !== organizationId)
+    return { id: { in: [] } };
+  return {
+    organizationId,
+    active: true,
+    ...(user.role === 'ADMIN'
+      ? {}
+      : {
+          branchAssignments: {
+            some: { organizationId, userId: user.id, active: true },
+          },
+        }),
+  };
 }

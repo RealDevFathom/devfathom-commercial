@@ -1256,6 +1256,19 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
     ],
   },
+  {
+    key: 'all-branches',
+    label: 'All branches',
+    homeRole: 'owner',
+    actions: ['pharmacy:all-branches'],
+    allows: [
+      {
+        id: 'work-at-every-branch',
+        text: 'Can work at every branch, like the owner. Only the owner can give or remove this.',
+        sites: { 'src/lib/pharmacy/branch-reach.ts': 1 },
+      },
+    ],
+  },
 ];
 
 export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
