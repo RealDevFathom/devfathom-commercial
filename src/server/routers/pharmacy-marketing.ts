@@ -74,6 +74,7 @@ import {
 } from '@/lib/pharmacy/vouchers';
 import { mayIssueVoucher } from '@/lib/pharmacy/voucher-controls';
 import { listCounterApprovers } from '@/lib/pharmacy/counter-line-approval';
+import { rateLimit } from '@/lib/rate-limit';
 import { protectedProcedure, router, type TRPCContext } from '../trpc';
 
 type MarketingAccessContext = Pick<TRPCContext, 'session' | 'entitlements' | 'audit'> & {
@@ -223,6 +224,30 @@ function sandboxTransaction(ctx: TRPCContext, branchId: string): MarketingTransa
     );
 }
 
+/** Per-user and per-organisation ceilings on provider-backed marketing calls. */
+export const MARKETING_AI_PER_USER_PER_MINUTE = 6;
+export const MARKETING_AI_PER_ORG_PER_MINUTE = 20;
+
+async function limitMarketingAi(kind: string, organizationId: string, actorId: string) {
+  const user = await rateLimit(
+    `pharmacy-marketing-ai:${kind}:${organizationId}:${actorId}`,
+    MARKETING_AI_PER_USER_PER_MINUTE,
+    60_000
+  );
+  const org = user.ok
+    ? await rateLimit(
+        `pharmacy-marketing-ai:org:${organizationId}`,
+        MARKETING_AI_PER_ORG_PER_MINUTE,
+        60_000
+      )
+    : user;
+  if (!org.ok)
+    throw new TRPCError({
+      code: 'TOO_MANY_REQUESTS',
+      message: 'Too many AI drafts in a minute. Wait a moment, then try again.',
+    });
+}
+
 // Growth mutations re-resolve current entitlements and actor, including after provider latency.
 async function growthExecute<T>(
   ctx: TRPCContext,
@@ -318,7 +343,9 @@ export const pharmacyMarketingRouter = router({
     .input(marketingScopeInput)
     .query(({ ctx, input }) => growthExecute(ctx, input.branchId, listGrowthInsights)),
   generateGrowth: protectedProcedure.input(growthPeriodInput).mutation(async ({ ctx, input }) => {
+    let growthBranchId: string | undefined;
     const facts = await growthExecute(ctx, input.branchId, async (db, resolved) => {
+      growthBranchId = resolved.branchId;
       const settings = await readAskFathomSettings(db, resolved.organizationId);
       if (!settings?.askFathomEnabled)
         throw new TRPCError({
@@ -326,9 +353,13 @@ export const pharmacyMarketingRouter = router({
           message:
             'AI insights are turned off for this company. Turn on Ask Fathom in Organization settings, then try again. Manual campaigns remain available.',
         });
+      await limitMarketingAi('growth', resolved.organizationId, resolved.actorId);
       return buildPharmacyGrowthInput(db, resolved, input.from, input.cutoff);
     });
-    const result = await generateGrowthRecommendations(facts);
+    const result = await generateGrowthRecommendations(facts, {
+      organizationId: ctx.entitlements.organizationId,
+      branchId: growthBranchId,
+    });
     return growthExecute(ctx, input.branchId, (db, resolved) =>
       saveGrowthInsight(db, resolved, result)
     );
@@ -475,6 +506,7 @@ export const pharmacyMarketingRouter = router({
       const settings = await readAskFathomSettings(ctx.db, resolved.organizationId);
       if (!settings?.askFathomEnabled)
         return { available: false as const, body: null, approved: false as const };
+      await limitMarketingAi('assist', resolved.organizationId, resolved.actorId);
       // The language is the workspace's stored preference, never free text from the client.
       const org = await ctx.db.organization.findUnique({
         where: { id: resolved.organizationId },
@@ -503,6 +535,8 @@ export const pharmacyMarketingRouter = router({
     .mutation(async ({ ctx, input }) => {
       const resolved = await scope(ctx, input.branchId);
       const settings = await readAskFathomSettings(ctx.db, resolved.organizationId);
+      if (settings?.askFathomEnabled)
+        await limitMarketingAi('review-reply', resolved.organizationId, resolved.actorId);
       return draftReviewReply(
         {
           rating: input.rating,

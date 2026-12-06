@@ -10,6 +10,7 @@ import {
   reviewSentiment,
   templateReviewReply,
 } from './business-profile-health';
+import { isUsableAiDraft } from './marketing-assistance';
 import { containsMedicineName, readTenantMedicineNames } from './medicine-names';
 
 type ReviewReplyContext = {
@@ -50,14 +51,14 @@ export async function draftReviewReply(
         branchId: context.branchId,
         feature: 'pharmacy.review-reply',
         system:
-          'Write one short public reply from a retail pharmacy to a Google review. No greeting or name. Never confirm the reviewer is a customer or patient, never mention medicines, prescriptions, health, symptoms or treatment, never promise refunds or discounts. For mixed or negative reviews apologise briefly and invite them to contact the branch manager. Return text only.',
+          'Write one short public reply from a retail pharmacy to a Google review. No greeting or name. Never confirm the reviewer is a customer or patient, never mention medicines, prescriptions, health, symptoms or treatment, never promise refunds or discounts. For mixed or negative reviews apologise briefly and invite them to contact the branch manager. Use at most three short sentences, each finished. Never write placeholders, bracketed text, notes or instructions. Return text only.',
         prompt: `Review sentiment: ${reviewSentiment(choice.rating)}. Tone: ${choice.tone}.`,
-        maxOutputTokens: 200,
+        maxOutputTokens: 600,
         maxRetries: 0,
         abortSignal: AbortSignal.timeout(15_000),
       });
       const body = z.string().trim().min(1).max(600).parse(result.text);
-      if (safe(body)) return finish(body, 'AI');
+      if (isUsableAiDraft(body, result.finishReason) && safe(body)) return finish(body, 'AI');
     } catch {
       // Provider errors are never exposed; the reviewed template below is used.
     }
