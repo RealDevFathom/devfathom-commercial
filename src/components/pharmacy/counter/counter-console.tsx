@@ -1351,6 +1351,7 @@ function ScopedPharmacyCounterConsole({
   // ── Mutations ─────────────────────────────────────────────────────────────
 
   const createSale = trpc.pharmacySales.create.useMutation();
+  const openBillKey = useRef<string | null>(null);
   const addLine = trpc.pharmacySales.addLine.useMutation();
   const changeLine = trpc.pharmacySales.changeLine.useMutation();
   const removeLine = trpc.pharmacySales.removeLine.useMutation();
@@ -2220,9 +2221,22 @@ function ScopedPharmacyCounterConsole({
   const openSale = useCallback(async () => {
     if (dayClosedRef.current) throw new Error('DAY_CLOSED');
     if (drawerRequiredRef.current) throw new Error('DRAWER_NOT_OPEN');
+    // X11b: one key per opening attempt; a double submit or retry reuses it until it succeeds.
+    const clientRequestKey = (openBillKey.current ??= crypto.randomUUID());
     const created = await createSale
-      .mutateAsync({ branchId, quotation: false, deviceId: currentCounterDeviceId() })
+      .mutateAsync({
+        branchId,
+        quotation: false,
+        deviceId: currentCounterDeviceId(),
+        clientRequestKey,
+      })
+      .then((bill) => {
+        openBillKey.current = null;
+        return bill;
+      })
       .catch((error: unknown) => {
+        if (error instanceof Error && error.message === 'IDEMPOTENCY_CONFLICT')
+          openBillKey.current = null;
         if (error instanceof Error && error.message === 'DAY_CLOSED')
           void utils.pharmacySales.tradingDayStatus.invalidate();
         // The drawer was closed elsewhere: re-read it so the opening step returns.
