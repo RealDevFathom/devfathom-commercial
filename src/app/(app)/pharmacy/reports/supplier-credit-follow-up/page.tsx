@@ -366,7 +366,7 @@ export default async function SupplierCreditFollowUpPage({
           {(['from', 'to'] as const).map((key) => (
             <div key={key} className="min-w-0 flex-1 basis-40">
               <label htmlFor={`follow-up-${key}`} className="mb-1 block text-sm">
-                {key === 'from' ? 'From' : 'To'}
+                {key === 'from' ? 'From' : 'To (included)'}
               </label>
               <Input
                 id={`follow-up-${key}`}

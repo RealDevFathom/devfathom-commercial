@@ -54,7 +54,10 @@ it('renders paisa as rupees and preserves the negative branch-slice difference',
       currency: 'PKR',
       occurredAt: '2026-08-01T01:00:00Z',
       reversesEntryId: null,
-      lines: [{ id: 'line-1', accountCode: 'CASH', side: 'CREDIT', amountMinor: '30000' }],
+      lines: [
+        { id: 'line-1', accountCode: 'CASH', side: 'CREDIT', amountMinor: '30000' },
+        { id: 'line-2', accountCode: 'CASH', side: 'DEBIT', amountMinor: '9007199254740992' },
+      ],
       debitMinor: '0',
       creditMinor: '30000',
       differenceMinor: '-30000',
@@ -62,6 +65,7 @@ it('renders paisa as rupees and preserves the negative branch-slice difference',
   });
   const output = await html(valid);
   expect(output).toContain('>Rs 300.00</td>');
-  expect(output).toContain('Rs 0.00 / Rs 300.00 / Rs -300.00');
+  expect(output).toContain('>—</td>');
+  expect(output).toContain('Rs 0.00 / Rs 300.00 / -Rs 300.00');
   expect(output).not.toContain('Amount (minor)');
 });
