@@ -34,7 +34,10 @@ import { adminProcedure, protectedProcedure, router } from '@/server/trpc';
 import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { readUploadRegistryReport } from '@/lib/uploads/registry-report';
 import { readPharmacyRoleAccess, setPharmacyRoleSubRole } from '@/lib/team/role-sub-role-edit';
-import { listConvertedBranchAccess } from '@/lib/team/converted-branch-access';
+import {
+  listConvertedBranchAccess,
+  reportOrganisationWithoutOwner,
+} from '@/lib/team/converted-branch-access';
 import { readPharmacyMemberAccess } from '@/lib/team/member-access';
 import {
   applyPharmacyMemberRoleTemplate,
@@ -309,11 +312,18 @@ export const organizationAdminRouter = router({
   /** OW2: members whose all-branches access came from the administrator conversion; owner only. */
   convertedBranchAccess: adminProcedure.query(async ({ ctx }) => {
     assertPharmacySubRoles(ctx);
-    return listConvertedBranchAccess(ctx.db, {
-      organizationId: organizationId(ctx),
+    const orgId = organizationId(ctx);
+    const review = await listConvertedBranchAccess(ctx.db, {
+      organizationId: orgId,
       actorId: ctx.session.user.id,
       supportSession: supportSession(ctx),
     });
+    // An organisation with no owner has nobody to review: tell platform support once.
+    if (!supportSession(ctx))
+      await withPlatformDb((platformDb) =>
+        reportOrganisationWithoutOwner(ctx.db, platformDb, orgId)
+      ).catch(() => false);
+    return review;
   }),
 
   /**

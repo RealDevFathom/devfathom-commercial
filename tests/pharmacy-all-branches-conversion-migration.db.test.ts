@@ -67,29 +67,62 @@ const FIXTURES: Fixture[] = [
     converted: true,
   },
   { key: 'otherPharmacyAdmin', org: pharmacyB, role: 'ADMIN', roleKey: 'plain', converted: true },
-  // admin:access holders who are not administrators.
-  { key: 'accessByRole', role: 'EMPLOYEE', roleKey: 'access', converted: true },
+  // Non-admin holders of admin:access are NOT converted (the owner reviews them separately).
+  { key: 'accessByRole', role: 'EMPLOYEE', roleKey: 'access', converted: false },
   {
     key: 'accessByOverride',
     role: 'EMPLOYEE',
     roleKey: 'plain',
     overrides: [['admin:access', 'ALLOW']],
-    converted: true,
+    converted: false,
   },
   {
-    key: 'accessExpired',
+    key: 'accessByLiveExceptionWithExpiry',
     role: 'EMPLOYEE',
     roleKey: 'plain',
-    overrides: [['admin:access', 'ALLOW', 'expired']],
+    overrides: [['admin:access', 'ALLOW', 'live']],
+    converted: false,
+  },
+  // Live DENY of the capability, its wildcard or the global wildcard: the grant would be dead.
+  {
+    key: 'adminDenyStar',
+    role: 'ADMIN',
+    roleKey: 'plain',
+    overrides: [['*', 'DENY']],
     converted: false,
   },
   {
-    key: 'accessDeniedByRole',
-    role: 'EMPLOYEE',
-    roleKey: 'accessDenied',
-    overrides: [['admin:access', 'ALLOW']],
+    key: 'adminDenyPharmacyStar',
+    role: 'ADMIN',
+    roleKey: 'plain',
+    overrides: [['pharmacy:*', 'DENY']],
     converted: false,
   },
+  { key: 'adminRoleDenyStar', role: 'ADMIN', roleKey: 'roleDenyStar', converted: false },
+  {
+    key: 'adminRoleDenyPharmacyStar',
+    role: 'ADMIN',
+    roleKey: 'roleDenyPharmacy',
+    converted: false,
+  },
+  // An existing override row in any state, expired included, is left exactly as it is.
+  {
+    key: 'adminExpiredRow',
+    role: 'ADMIN',
+    roleKey: 'plain',
+    overrides: [[ACTION, 'ALLOW', 'expired']],
+    converted: false,
+  },
+  // An expired DENY of the wildcard is not live, so this administrator is converted.
+  {
+    key: 'adminExpiredDenyStar',
+    role: 'ADMIN',
+    roleKey: 'plain',
+    overrides: [['*', 'DENY', 'expired']],
+    converted: true,
+  },
+  // A role carrying the grant: the person is not converted, the role row is deleted.
+  { key: 'employeeOnGrantRole', role: 'EMPLOYEE', roleKey: 'grantRole', converted: false },
   // Everyone else.
   { key: 'employee', role: 'EMPLOYEE', roleKey: 'plain', converted: false },
   { key: 'inactiveAdmin', role: 'ADMIN', roleKey: 'plain', status: 'INACTIVE', converted: false },
@@ -119,6 +152,9 @@ const ROLE_RULES: Record<string, [string, 'ALLOW' | 'DENY'][]> = {
   access: [['admin:access', 'ALLOW']],
   accessDenied: [['admin:access', 'DENY']],
   roleDeny: [[ACTION, 'DENY']],
+  roleDenyStar: [['*', 'DENY']],
+  roleDenyPharmacy: [['pharmacy:*', 'DENY']],
+  grantRole: [[ACTION, 'ALLOW']],
 };
 
 (ownerUrl ? describe : describe.skip)('OW2 administrator conversion migration', () => {
@@ -240,10 +276,52 @@ const ROLE_RULES: Record<string, [string, 'ALLOW' | 'DENY'][]> = {
       expect(user.status).toBe(f.status ?? 'ACTIVE');
     }
     const wildcard = await rows(
-      `SELECT count(*)::int AS n FROM user_permission_overrides WHERE capability='*' AND "organizationId" = ANY($1)`,
+      `SELECT count(*)::int AS n FROM user_permission_overrides WHERE capability='*' AND effect='ALLOW' AND "organizationId" = ANY($1)`,
       [[pharmacyA, pharmacyB, restaurant]]
     );
     expect(wildcard[0].n).toBe(2);
+  });
+
+  it('keeps every existing override row as it was, expired ones included, without error', async () => {
+    const all = await grants();
+    expect(all.filter((r) => r.userId === id('adminExpiredRow'))).toHaveLength(1);
+    expect(all.find((r) => r.userId === id('adminExpiredRow'))).toMatchObject({
+      effect: 'ALLOW',
+      reason: 'fixture',
+    });
+    for (const key of [
+      'accessByRole',
+      'accessByOverride',
+      'accessByLiveExceptionWithExpiry',
+      'adminDenyStar',
+      'adminDenyPharmacyStar',
+      'adminRoleDenyStar',
+      'adminRoleDenyPharmacy',
+      'employeeOnGrantRole',
+      'inactiveAdmin',
+      'onLeaveAdmin',
+      'restaurantAdmin',
+    ])
+      expect(all.some((r) => r.userId === id(key))).toBe(false);
+  });
+
+  it('deletes role-level grants of the capability in pharmacies only, and keeps a role DENY', async () => {
+    const roleRows = await rows(
+      `SELECT "organizationId", "organizationRoleId", effect FROM organization_role_permissions WHERE capability=$1 AND "organizationId" = ANY($2)`,
+      [ACTION, [pharmacyA, pharmacyB, restaurant]]
+    );
+    expect(roleRows.filter((r) => r.effect === 'ALLOW' && r.organizationId !== restaurant)).toEqual(
+      []
+    );
+    expect(roleRows.filter((r) => r.effect === 'DENY')).toHaveLength(3);
+    // The non-pharmacy organisation is untouched.
+    expect(
+      roleRows.filter((r) => r.organizationId === restaurant && r.effect === 'ALLOW')
+    ).toHaveLength(1);
+  });
+
+  it('records the number of deleted role rows in a NOTICE', () => {
+    expect(SQL).toMatch(/RAISE NOTICE[^;]*role-level pharmacy:all-branches/);
   });
 
   it('leaves people in other organisations and other verticals alone', async () => {

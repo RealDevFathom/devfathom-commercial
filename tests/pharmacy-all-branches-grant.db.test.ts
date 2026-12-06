@@ -2,7 +2,7 @@
 /**
  * OW1: the all-branches grant, on real tables, as the restricted runtime role with forced
  * row-level security. Only the owner gives or takes it away (owner-only, fresh PIN, audit row
- * in the same transaction, never in a support session), and `resolveBranchReach` answers from
+ * in the same transaction, never in a support session), and `branchReach` answers from
  * the same rows. Skipped (never silently passed) without the database URLs.
  */
 import { randomUUID } from 'node:crypto';
@@ -91,9 +91,15 @@ const ACTION = 'pharmacy:all-branches';
         ])
       )[0].failedAttempts as number;
     async function reach(org: string, who: string, as = who) {
-      const { resolveBranchReach } = await import('@/lib/pharmacy/branch-reach');
+      const { branchReach } = await import('@/lib/pharmacy/branch-admission');
       const { createTenantDb } = await import('@/lib/tenancy/scoped-db');
-      return resolveBranchReach(createTenantDb(org, id(as)), { organizationId: org, id: id(who) });
+      const found = await branchReach(createTenantDb(org, id(as)), {
+        organizationId: org,
+        actorId: id(who),
+      });
+      return found.organisationWide
+        ? ({ kind: 'all', branchIds: found.branchIds } as const)
+        : ({ kind: 'assigned', branchIds: found.branchIds } as const);
     }
     const tick = (editor: string, target: string, ticked: boolean, pin: string | null = PIN) =>
       admin(editor).setMemberSubRole({
@@ -245,8 +251,8 @@ const ACTION = 'pharmacy:all-branches';
 
     describe('who works at every branch, before any grant', () => {
       it('gives the owner every branch, and only assigned branches to everyone else', async () => {
-        expect(await reach(orgA, 'owner')).toEqual({ kind: 'all' });
-        expect(await reach(orgA, 'owner2')).toEqual({ kind: 'all' });
+        expect((await reach(orgA, 'owner')).kind).toBe('all');
+        expect((await reach(orgA, 'owner2')).kind).toBe('all');
         // An administrator without `*`, and an admin:access holder, stay at their branches.
         expect(await reach(orgA, 'manager')).toEqual({
           kind: 'assigned',
@@ -291,9 +297,9 @@ const ACTION = 'pharmacy:all-branches';
           actorId: id('owner'),
           metadata: { subRole: SUB_ROLE, ticked: true },
         });
-        const { canActAtBranch } = await import('@/lib/pharmacy/branch-reach');
+        const canActAtBranch = (r: { branchIds: string[] }, b: string) => r.branchIds.includes(b);
         const granted = await reach(orgA, 'cashier');
-        expect(granted).toEqual({ kind: 'all' });
+        expect(granted.kind).toBe('all');
         // A branch created afterwards is covered with no further change.
         await rows(
           `INSERT INTO pharmacy_branches (id,"organizationId",code,name,"addressLine",city,"provinceCode","updatedAt") VALUES ($1,$2,$1,$1,'Synthetic','Lahore','PB',now())`,
@@ -387,7 +393,7 @@ const ACTION = 'pharmacy:all-branches';
           });
         expect(await overrides('owner2')).toEqual([]);
         expect(await audits('owner2')).toEqual([]);
-        expect(await reach(orgA, 'owner2')).toEqual({ kind: 'all' });
+        expect((await reach(orgA, 'owner2')).kind).toBe('all');
       });
 
       it('does not reach another organisation’s people', async () => {
@@ -448,7 +454,7 @@ const ACTION = 'pharmacy:all-branches';
 
     describe('OW2: only the owner (definition A) gives or takes it, and never on a role', () => {
       it('lets a holder who is not the owner neither give nor take it, for anyone, themselves included', async () => {
-        expect(await reach(orgA, 'holder')).toEqual({ kind: 'all' });
+        expect((await reach(orgA, 'holder')).kind).toBe('all');
         // Someone who already holds it, and someone who does not.
         await rows(
           `INSERT INTO user_permission_overrides (id,"organizationId","userId",capability,effect,reason,"updatedAt") VALUES ($1,$2,$3,$4,'ALLOW','fixture',now()) ON CONFLICT ("userId",capability) DO UPDATE SET effect='ALLOW', "expiresAt"=NULL`,
@@ -470,11 +476,11 @@ const ACTION = 'pharmacy:all-branches';
           ['owner2', false],
         ] as const)
           await expect(tick('holder', target, ticked)).rejects.toMatchObject({
-            code: expect.stringMatching(/FORBIDDEN|BAD_REQUEST/),
+            code: 'FORBIDDEN',
           });
         expect(await state()).toEqual(before);
         expect(await overrides('holder')).toEqual([{ capability: ACTION, effect: 'ALLOW' }]);
-        expect(await reach(orgA, 'holder')).toEqual({ kind: 'all' });
+        expect((await reach(orgA, 'holder')).kind).toBe('all');
         await rows(`DELETE FROM user_permission_overrides WHERE "userId"=$1 AND capability=$2`, [
           id('cashier2'),
           ACTION,
