@@ -493,6 +493,7 @@ describe('DEV-728 distributor expiry claim draft', () => {
   function prepare({
     open = new Set<string>(),
     reserved = {} as Record<string, number>,
+    lotSupplierName = 'Distributor',
     receivedFrom = { supplierId: 'supplier_1', supplier: { active: true } } as {
       supplierId: string;
       supplier: { active: boolean };
@@ -500,6 +501,7 @@ describe('DEV-728 distributor expiry claim draft', () => {
   }: {
     open?: Set<string>;
     reserved?: Record<string, number>;
+    lotSupplierName?: string;
     receivedFrom?: { supplierId: string; supplier: { active: boolean } } | null;
   } = {}) {
     grant([allow('pharmacy:inventory')]);
@@ -509,8 +511,17 @@ describe('DEV-728 distributor expiry claim draft', () => {
     Object.assign(db, { pharmacyGoodsReceiptLine: receiptLine });
     db.pharmacySupplier.findFirst.mockResolvedValue({ id: 'supplier_1', name: 'Distributor' });
     db.pharmacyInventoryLot.findFirst.mockImplementation(
-      async ({ where }: { where: { id: string } }) =>
-        lotRow(where.id, where.id === 'lot_2' ? 2_000 : 1_000)
+      async ({ where }: { where: { id: string } }) => ({
+        ...lotRow(where.id, where.id === 'lot_2' ? 2_000 : 1_000),
+        supplierName: lotSupplierName,
+      })
+    );
+    db.pharmacyInventoryLot.findMany.mockImplementation(
+      async ({ where }: { where: { id: { in: string[] } } }) =>
+        where.id.in.map(() => ({
+          supplierName: lotSupplierName,
+          receiptLines: receivedFrom ? [{ goodsReceipt: receivedFrom }] : [],
+        }))
     );
     db.pharmacyStockLocation.findFirst.mockResolvedValue({ id: 'location_1' });
     db.pharmacyStockBalance.findFirst.mockResolvedValue({ onHandUnits: 10 });
@@ -713,11 +724,7 @@ describe('DEV-728 distributor expiry claim draft', () => {
   });
 
   it('falls back to the supplier name on the lot without an active receipt supplier', async () => {
-    prepare({ receivedFrom: null });
-    db.pharmacyInventoryLot.findFirst.mockResolvedValue({
-      ...lotRow('lot_1'),
-      supplierName: '  distributor ',
-    });
+    prepare({ receivedFrom: null, lotSupplierName: '  distributor ' });
     await expect(claim(['lot_1'])).resolves.toMatchObject({ created: true });
 
     db = makeDb();

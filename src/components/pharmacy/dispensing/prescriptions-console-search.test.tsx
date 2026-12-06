@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   workspace: { data: undefined as unknown, isLoading: false, error: null },
   mutation: { mutateAsync: vi.fn(), isPending: false, error: null },
+  captureReminder: vi.fn(),
   upload: { mutateAsync: vi.fn(), isPending: false, error: null },
   createPatient: { mutateAsync: vi.fn(), isPending: false, error: null },
   createPrescriber: { mutateAsync: vi.fn(), isPending: false, error: null },
@@ -18,7 +19,7 @@ vi.mock('@/lib/trpc', () => ({
       workspace: { useQuery: () => mocks.workspace },
       capture: { useMutation: () => mocks.mutation },
       uploadSource: { useMutation: () => mocks.upload },
-      captureRefillReminder: { useMutation: () => mocks.mutation },
+      captureRefillReminder: { useMutation: mocks.captureReminder },
       createPatient: { useMutation: () => mocks.createPatient },
       createPrescriber: { useMutation: () => mocks.createPrescriber },
     },
@@ -29,6 +30,7 @@ import { PrescriptionsConsole } from './prescriptions-console';
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.captureReminder.mockReturnValue(mocks.mutation);
   mocks.mutation.isPending = false;
   mocks.workspace.data = {
     branches: [{ id: 'branch', name: 'Main branch' }],
@@ -595,4 +597,81 @@ describe('DEV-943: capture valid-from defaults to the shop’s day', () => {
       vi.useRealTimers();
     }
   });
+});
+
+it('announces capture beside the matching medication card and clears it across branch switches', async () => {
+  const date = new Date('2026-06-01T12:00:00Z');
+  const card = {
+    id: 'card-b',
+    prescriptionFillId: 'fill-b',
+    medicineName: 'Medicine B',
+    strength: '1 mg',
+    dosageForm: 'Tablet',
+    directionsEnglish: 'Reviewed directions',
+    directionsUrdu: 'ایک گولی',
+    quantityDispensed: 1,
+    reminderAt: date,
+    expectedExhaustionAt: date,
+    channel: 'WHATSAPP',
+  };
+  const data = {
+    ...(mocks.workspace.data as object),
+    branches: [
+      { id: 'branch', name: 'Main branch' },
+      { id: 'second', name: 'Second branch' },
+    ],
+    prescriptions: [
+      {
+        patient: { displayName: 'Patient A' },
+        prescriber: { name: 'Dr A' },
+        custodyState: 'RETURNED',
+        validFrom: date,
+        validUntil: date,
+        lines: ['a', 'b'].map((id) => ({
+          id,
+          medicine: { productName: 'Medicine ' + id.toUpperCase() },
+          presentation: { presentation: 'Tablet' },
+          directions: 'Reviewed directions',
+          fills: [{ id: 'fill-' + id, dispensedAt: date, quantityCanonicalUnits: 1 }],
+        })),
+      },
+    ],
+    reminderCaptures: [
+      { ...card, id: 'card-a', prescriptionFillId: 'fill-a', medicineName: 'Medicine A' },
+    ],
+  };
+  mocks.workspace.data = data;
+  mocks.invalidate.mockImplementation(async () => {
+    mocks.workspace.data = { ...data, reminderCaptures: [...data.reminderCaptures, card] };
+  });
+  mocks.captureReminder.mockImplementation(({ onSuccess }) => ({
+    mutateAsync: (input: { branchId: string; fillId: string }) => onSuccess(undefined, input),
+    isPending: false,
+    error: null,
+  }));
+
+  render(<PrescriptionsConsole />);
+  const notice = 'Refill reminder captured. Nothing has been sent.';
+  const capture = screen.getByRole('button', { name: 'Capture reminder' });
+  const region = capture.closest('form')!.nextElementSibling;
+  expect(region).toHaveAttribute('role', 'status');
+  expect(region).toBeEmptyDOMElement();
+  fireEvent.change(screen.getByRole('textbox', { name: /Urdu directions/ }), {
+    target: { value: card.directionsUrdu },
+  });
+  fireEvent.click(capture);
+
+  const capturedCard = await screen.findByRole('article', { name: 'Medicine B medication card' });
+  expect(capturedCard.previousElementSibling).toBe(region);
+  expect(region).toHaveTextContent(notice);
+  expect(screen.getByText(notice).closest('[data-slot="status-pill"]')).toBeNull();
+  const otherCard = screen.getByRole('article', { name: 'Medicine A medication card' });
+  expect(otherCard.previousElementSibling).toBeEmptyDOMElement();
+
+  const branch = selectFieldControl(screen.getByRole('combobox', { name: 'Dispensing branch' }));
+  for (const value of ['second', 'branch']) {
+    fireEvent.change(branch, { target: { value } });
+    expect(branch).toHaveValue(value);
+    expect(screen.queryByText(notice)).toBeNull();
+  }
 });
