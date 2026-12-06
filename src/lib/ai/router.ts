@@ -262,8 +262,18 @@ const defaultDependencies: RouterDependencies = {
 };
 
 let dependencies = defaultDependencies;
-let settingsCache: { expiresAt: number; value: StoredAISettings | null } | undefined;
+let settingsCache:
+  { expiresAt: number; readAt: number; value: StoredAISettings | null } | undefined;
+let settingsFailureLoggedAt: number | undefined;
 const SETTINGS_CACHE_MS = 30_000;
+/**
+ * How long the last successfully read policy may stand in for an unreadable one. Past
+ * this the platform policy is treated as unknown (fail closed) rather than trusted
+ * forever: a Force may have been changed or lifted while the database was out.
+ */
+const SETTINGS_MAX_STALE_MS = 5 * 60_000;
+/** The unreadable-policy failure is logged at most once per interval. */
+const SETTINGS_FAILURE_LOG_MS = 60_000;
 const DEEP_STRATEGY_CACHE_MS = 30_000;
 const deepStrategyCache = new Map<string, { expiresAt: number; value: boolean }>();
 
@@ -273,24 +283,37 @@ async function storedSettingsCached(now: Date): Promise<StoredAISettings | null>
   try {
     value = await dependencies.storedSettings();
   } catch (error) {
-    // A read that fails after one succeeded keeps the last known policy, so an outage
-    // never turns a forced provider back into Auto. With no policy ever read, the
-    // platform policy is unknown and could be a Force: fail closed, and read again on
-    // the next call (the failure is not cached).
-    console.error('[ai-router] could not read SuperAdmin AI settings', {
-      error: errorName(error),
-      hadPrevious: settingsCache !== undefined,
-    });
-    if (!settingsCache) {
+    // A read that fails after one succeeded keeps the last known policy for at most
+    // SETTINGS_MAX_STALE_MS, so a short outage never turns a forced provider back into
+    // Auto. With no policy ever read, or one too old, the platform policy is unknown and
+    // could be a Force: fail closed, and read again on the next call (the failure is
+    // not cached).
+    const nowMs = now.getTime();
+    const usable =
+      settingsCache !== undefined && nowMs - settingsCache.readAt <= SETTINGS_MAX_STALE_MS;
+    if (
+      settingsFailureLoggedAt === undefined ||
+      nowMs - settingsFailureLoggedAt >= SETTINGS_FAILURE_LOG_MS
+    ) {
+      settingsFailureLoggedAt = nowMs;
+      console.error('[ai-router] could not read SuperAdmin AI settings', {
+        error: errorName(error),
+        hadPrevious: settingsCache !== undefined,
+        usingLastKnown: usable,
+      });
+    }
+    if (!settingsCache || !usable) {
       throw new AIUnavailableError(
         'SETTINGS_UNAVAILABLE',
-        'The AI routing policy could not be read, so AI is unavailable.',
+        'The AI routing policy could not be read, so AI is unavailable. Please retry shortly.',
         { cause: error }
       );
     }
-    value = settingsCache.value;
+    // Serve the last known policy without extending its age: readAt stays the last real read.
+    settingsCache = { ...settingsCache, expiresAt: nowMs + SETTINGS_CACHE_MS };
+    return settingsCache.value;
   }
-  settingsCache = { value, expiresAt: now.getTime() + SETTINGS_CACHE_MS };
+  settingsCache = { value, readAt: now.getTime(), expiresAt: now.getTime() + SETTINGS_CACHE_MS };
   return value;
 }
 
@@ -314,13 +337,14 @@ async function deepStrategyEnabledCached(organizationId: string, now: Date): Pro
   }
 }
 
-/** The provider a platform Force pins, or null when none applies or the policy is unknown. */
+/**
+ * The provider a platform Force pins, or null when a successful read says nothing is
+ * forced. Rejects with AIUnavailableError('SETTINGS_UNAVAILABLE') when the policy is
+ * unknown (never read, or the last read is too stale): callers must not treat that as
+ * "nothing forced".
+ */
 export async function readForcedProvider(env: Env = process.env): Promise<Provider | null> {
-  try {
-    return FORCED_PROVIDER[(await readRoutingSettings(env)).mode];
-  } catch {
-    return null;
-  }
+  return FORCED_PROVIDER[(await readRoutingSettings(env)).mode];
 }
 
 export async function readRoutingSettings(env: Env = process.env, now = dependencies.now()) {
@@ -1217,6 +1241,7 @@ export async function routeAI(input: RoutedAIInput) {
 export function __setRouterDependenciesForTests(overrides: Partial<RouterDependencies> | null) {
   dependencies = overrides ? { ...defaultDependencies, ...overrides } : defaultDependencies;
   settingsCache = undefined;
+  settingsFailureLoggedAt = undefined;
   deepStrategyCache.clear();
   circuits.clear();
   authAlertHours.clear();
