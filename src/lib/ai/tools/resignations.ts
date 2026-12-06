@@ -1,24 +1,36 @@
-/**
- * Assistant tools for RESIGNATIONS — the self-service "I quit" flow and the
- * HR/admin review queue. Every tool here is a second front-end to the SAME
- * mutations in `src/server/routers/resignations.ts`: identical input
- * validation, the identical ABAC gate (`h.can`), identical business rules
- * (one pending request at a time; owner-only withdraw; HR may not review an
- * admin; approval records the last working day but does NOT deactivate the
- * account), and identical side effects (notify HR+admins on submit, notify the
- * employee on a decision, audit the action).
- */
 import { tool } from 'ai';
 import { z } from 'zod';
-import { appUrl, templates } from '@/lib/email';
+import { TRPCError } from '@trpc/server';
+import { isSupportSessionActor } from '@/lib/tenancy/support-session-rule';
 import type { AssistantHelpers, ToolSet } from '@/lib/ai/context';
 
-// Display-ready date label for emails (e.g. "June 30, 2026"). Mirrors the
-// helper used by the resignations router so emails read identically.
-const dateLabel = (d: Date) =>
-  d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+// Resolve the current request actor again when an approved write executes. The
+// full procedure path preserves the HR module gate, audit and support-session rule.
+async function resignationCaller(h: AssistantHelpers, req: Request | undefined) {
+  if (!req) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'An authenticated request is required.' });
+  }
+  const { createTRPCContext } = await import('@/server/trpc');
+  const { appRouter } = await import('@/server/routers/_app');
+  const ctx = await createTRPCContext({ req });
+  if (
+    ctx.session?.user.id !== h.ctx.userId ||
+    ctx.organization?.id !== h.ctx.organizationId ||
+    isSupportSessionActor(ctx) !== Boolean(h.ctx.supportSession)
+  ) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Your session has changed. Start again.' });
+  }
+  ctx.audit.detail.metadata = { via: 'assistant' };
+  return appRouter.createCaller(ctx).resignations;
+}
 
-export function buildResignationsTools(h: AssistantHelpers): ToolSet {
+function procedureError(error: unknown) {
+  if (error instanceof TRPCError && error.code !== 'INTERNAL_SERVER_ERROR')
+    return { error: error.message };
+  throw error;
+}
+
+export function buildResignationsTools(h: AssistantHelpers, req?: Request): ToolSet {
   const tools: ToolSet = {};
 
   // ────────────────────────────────── READS ─────────────────────────────────
@@ -106,10 +118,10 @@ export function buildResignationsTools(h: AssistantHelpers): ToolSet {
   // ────────────────────────────────── WRITES ────────────────────────────────
 
   // Mirror of resignations.submit — file the current user's resignation and
-  // alert HR + admins. One pending request at a time.
+  // notify queue readers. One pending request at a time.
   tools.submitResignation = tool({
     description:
-      'Submit a resignation for the CURRENT user (you): records your reason and proposed last day, then notifies HR and the admins to review it. You can only have one pending resignation at a time. Use for "I want to resign", "submit my resignation", "hand in my notice".',
+      'Submit a resignation for the CURRENT user (you): records your reason and proposed last day, then notifies members who can read the resignation queue. You can only have one pending resignation at a time. Use for "I want to resign", "submit my resignation", "hand in my notice".',
     inputSchema: z.object({
       reason: z
         .string()
@@ -132,69 +144,18 @@ export function buildResignationsTools(h: AssistantHelpers): ToolSet {
         };
       }
 
-      const existingPending = await h.db.resignation.findFirst({
-        where: { userId: h.ctx.userId, status: 'PENDING' },
-        select: { id: true },
-      });
-      if (existingPending) {
-        return { error: 'You already have a pending resignation.' };
-      }
-
-      const resignation = await h.db.resignation.create({
-        data: { userId: h.ctx.userId, reason, proposedLastDay: lastDay },
-      });
-
-      // Best-effort: alert the people who can review it (in-app + email). Never
-      // fail the action if reviewer lookup / dispatch hiccups — the resignation
-      // is already recorded.
       try {
-        const reviewers = await h.db.user.findMany({
-          where: {
-            role: { in: ['ADMIN', 'HR'] },
-            status: { not: 'INACTIVE' },
-            id: { not: h.ctx.userId },
-          },
-          select: { id: true },
-        });
-        const employeeName = h.ctx.name ?? 'A team member';
-        const proposedLastDayLabel = dateLabel(resignation.proposedLastDay);
-        h.notifyUsers(
-          reviewers.map((r) => r.id),
-          {
-            type: 'resignation_submitted',
-            title: 'Resignation submitted',
-            message: `${employeeName} submitted a resignation (proposed last day ${proposedLastDayLabel}).`,
-            entityType: 'Resignation',
-            entityId: resignation.id,
-            email: () =>
-              templates.resignationSubmitted({
-                employeeName,
-                reason: resignation.reason,
-                proposedLastDayLabel,
-                reviewUrl: `${appUrl()}/hr`,
-              }),
-          }
-        );
-      } catch (err) {
-        console.error('[assistant submitResignation] reviewer notification failed', err);
+        const caller = await resignationCaller(h, req);
+        const resignation = await caller.submit({ reason, proposedLastDay: lastDay });
+        return {
+          status: resignation.status,
+          reason: resignation.reason,
+          proposedLastDay: resignation.proposedLastDay,
+          message: 'Your resignation was submitted.',
+        };
+      } catch (error) {
+        return procedureError(error);
       }
-
-      h.audit({
-        category: 'RESIGNATIONS',
-        action: 'resignations.submit',
-        operation: 'CREATE',
-        description: 'Submitted a resignation',
-        targetType: 'Resignation',
-        targetId: resignation.id,
-        targetLabel: h.ctx.name ?? undefined,
-      });
-
-      return {
-        status: resignation.status,
-        reason: resignation.reason,
-        proposedLastDay: resignation.proposedLastDay,
-        message: 'Your resignation was submitted; HR and the admins have been notified.',
-      };
     },
   });
 
@@ -207,48 +168,33 @@ export function buildResignationsTools(h: AssistantHelpers): ToolSet {
     inputSchema: z.object({}),
     needsApproval: true,
     execute: async () => {
-      const pending = await h.db.resignation.findFirst({
-        where: { userId: h.ctx.userId, status: 'PENDING' },
-        select: { id: true },
-      });
-      if (!pending) {
-        return { error: 'You have no pending resignation to withdraw.' };
+      try {
+        const caller = await resignationCaller(h, req);
+        const pending = (await caller.mine()).find((row) => row.status === 'PENDING');
+        if (!pending) return { error: 'You have no pending resignation to withdraw.' };
+        const updated = await caller.withdraw({
+          id: pending.id,
+          expectedUpdatedAt: pending.updatedAt,
+        });
+        return { status: updated.status, message: 'Your resignation has been withdrawn.' };
+      } catch (error) {
+        return procedureError(error);
       }
-
-      const updated = await h.db.resignation.update({
-        where: { id: pending.id },
-        data: { status: 'WITHDRAWN' },
-      });
-
-      h.audit({
-        category: 'RESIGNATIONS',
-        action: 'resignations.withdraw',
-        operation: 'UPDATE',
-        description: 'Withdrew a resignation',
-        targetType: 'Resignation',
-        targetId: updated.id,
-        targetLabel: h.ctx.name ?? undefined,
-        changes: { status: { before: 'PENDING', after: 'WITHDRAWN' } },
-      });
-
-      return { status: updated.status, message: 'Your resignation has been withdrawn.' };
     },
   });
 
-  // Mirror of resignations.review — approve or decline someone's PENDING
-  // resignation (HR / admin). Resource-level authz (PENDING, not your own, HR
-  // may not review an admin) is enforced via the ABAC engine. Approval records
-  // the last working day but does NOT deactivate the account — offboarding is
-  // a separate step on the last day.
+  // Prepare a recommendation for the reviewer to consider on the HR screen.
   if (h.isAdminOrHr) {
     tools.reviewResignation = tool({
       description:
-        'Approve or decline a team member\'s pending resignation (HR / admin). Give the person\'s name, the decision, and — when approving — optionally their confirmed last working day (defaults to the proposed last day) and an optional note for them. The employee is emailed the outcome. This records the decision only; it does NOT deactivate the account (offboarding happens separately). Use for "approve <name>\'s resignation", "decline the resignation from <name>".',
+        'Prepare a proposed decision for a pending resignation. The reviewer must open the HR screen to approve or decline it. Use for requests to review, approve or decline a resignation.',
       inputSchema: z.object({
         person: z
           .string()
           .describe('The resigning team member\'s name, e.g. "Aisha" or "Aisha Khan"'),
-        decision: z.enum(['APPROVED', 'DECLINED']).describe('Approve or decline the resignation'),
+        decision: z
+          .enum(['APPROVED', 'DECLINED'])
+          .describe('Proposed decision for the reviewer to consider'),
         lastWorkingDay: z
           .string()
           .nullish()
@@ -259,8 +205,8 @@ export function buildResignationsTools(h: AssistantHelpers): ToolSet {
       }),
       needsApproval: true,
       execute: async ({ person, decision, lastWorkingDay, note }) => {
-        if (!h.isAdminOrHr) {
-          return { error: 'Reviewing resignations is restricted to HR and administrators.' };
+        if (!h.isAdminOrHr || !(await h.can('resignation:readAll'))) {
+          return { error: 'You do not have permission to read the resignation queue.' };
         }
 
         const r = await h.resolvePerson(person, { includeInactive: true });
@@ -269,94 +215,38 @@ export function buildResignationsTools(h: AssistantHelpers): ToolSet {
           return { needsClarification: `Which one — ${r.candidates.join(', ')}?` };
         const target = r.value;
 
-        const resignation = await h.db.resignation.findFirst({
-          where: { userId: target.id, status: 'PENDING' },
-          include: { user: { select: { id: true, role: true, name: true } } },
-        });
-        if (!resignation) {
-          return { error: `${target.name} has no pending resignation to review.` };
-        }
-
-        const allowed = await h.can('resignation:review', {
-          type: 'Resignation',
-          userId: resignation.userId,
-          status: resignation.status,
-          targetRole: resignation.user.role,
-        });
-        if (!allowed) {
-          return { error: 'You do not have permission to review this resignation.' };
-        }
-
-        const approved = decision === 'APPROVED';
-
-        // Resolve the confirmed last working day only on approval; fall back to
-        // the proposed last day. Validate any provided ISO date.
-        let resolvedLastDay: Date | null = null;
-        if (approved) {
-          if (lastWorkingDay) {
-            const d = new Date(lastWorkingDay);
-            if (Number.isNaN(d.getTime())) {
-              return {
-                error: `"${lastWorkingDay}" is not a valid date. Use an ISO date like "2026-07-31".`,
-              };
-            }
-            resolvedLastDay = d;
-          } else {
-            resolvedLastDay = resignation.proposedLastDay;
+        let lastDay: Date | undefined;
+        if (decision === 'APPROVED' && lastWorkingDay) {
+          lastDay = new Date(lastWorkingDay);
+          if (Number.isNaN(lastDay.getTime())) {
+            return {
+              error: `"${lastWorkingDay}" is not a valid date. Use an ISO date like "2026-07-31".`,
+            };
           }
         }
-
-        const updated = await h.db.resignation.update({
-          where: { id: resignation.id },
-          data: {
-            status: decision,
-            reviewedById: h.ctx.userId,
-            reviewedAt: h.now(),
-            reviewNote: note ?? null,
-            lastWorkingDay: resolvedLastDay,
-          },
+        const pending = await h.db.resignation.findFirst({
+          where: { userId: target.id, status: 'PENDING' },
+          select: { proposedLastDay: true, user: { select: { role: true } } },
         });
-
-        h.audit({
-          category: 'RESIGNATIONS',
-          action: 'resignations.review',
-          operation: 'UPDATE',
-          description: `${approved ? 'Approved' : 'Declined'} resignation for ${resignation.user.name}`,
-          targetType: 'Resignation',
-          targetId: updated.id,
-          targetLabel: resignation.user.name,
-          changes: { status: { before: resignation.status, after: decision } },
-        });
-
-        // Best-effort: let the employee know the outcome (in-app + email).
-        try {
-          h.notifyUsers([resignation.userId], {
-            type: 'resignation_status',
-            title: `Resignation ${approved ? 'approved' : 'declined'}`,
-            message: `Your resignation has been ${approved ? 'approved' : 'declined'}.`,
-            entityType: 'Resignation',
-            entityId: updated.id,
-            email: (recipient) =>
-              templates.resignationDecision({
-                recipientName: recipient.name,
-                decision,
-                lastWorkingDayLabel: updated.lastWorkingDay
-                  ? dateLabel(updated.lastWorkingDay)
-                  : undefined,
-                reviewNote: updated.reviewNote ?? undefined,
-                url: appUrl(),
-              }),
-          });
-        } catch (err) {
-          console.error('[assistant reviewResignation] decision notification failed', err);
+        if (!pending) return { error: `${target.name} has no pending resignation to review.` };
+        if (
+          !(await h.can('resignation:review', {
+            type: 'Resignation',
+            userId: target.id,
+            status: 'PENDING',
+            targetRole: pending.user.role,
+          }))
+        ) {
+          return { error: 'You do not have permission to review this resignation.' };
         }
-
         return {
-          person: resignation.user.name,
-          decision: updated.status,
-          lastWorkingDay: updated.lastWorkingDay,
-          note: updated.reviewNote,
-          message: `${resignation.user.name}'s resignation has been ${approved ? 'approved' : 'declined'} and they have been notified.`,
+          person: target.name,
+          proposedDecision: decision,
+          proposedLastWorkingDay:
+            decision === 'APPROVED' ? (lastDay ?? pending.proposedLastDay) : null,
+          proposedNote: note ?? null,
+          reviewUrl: '/hr',
+          message: 'Open the HR resignation queue to review and record the decision.',
         };
       },
     });
