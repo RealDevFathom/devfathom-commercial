@@ -121,6 +121,9 @@ export function inventoryLotConditions(
   } else if (status === 'quarantined') where.push(holds(['QUARANTINE'], locationId));
   else if (status === 'damaged') where.push(holds(['DAMAGED'], locationId));
   else if (status === 'held') where.push(holds(['QUARANTINE', 'DAMAGED'], locationId));
+  else if (status === 'available') where.push(holds(['AVAILABLE'], locationId));
+  else if (status === 'stocked')
+    where.push(holds(['AVAILABLE', 'QUARANTINE', 'DAMAGED'], locationId));
   else if (locationId) where.push(holds(null, locationId));
   if (input.medicineId) where.push(Prisma.sql`b."medicineId" = ${input.medicineId}`);
   if (input.search) {

@@ -7,6 +7,7 @@ import { Stat } from '@/components/ui/stat';
 import type { TenantActor } from '@/lib/tenancy/tenant-actor';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { ensurePlatformModule, seedDepartments } from '@/lib/test-support/departments';
+import { LotPicker } from '@/components/pharmacy/inventory/lot-picker';
 import { BreakPackForm } from './break-pack-form';
 
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: vi.fn() }));
@@ -20,6 +21,8 @@ const siblingId = `branch_p2_sibling_${suffix}`;
 const otherBranchId = `branch_p2_other_${suffix}`;
 const actorId = `employee_p2_${suffix}`;
 const lotCount = 25_998;
+// A lot with no stock, in its own batch, far past the first page of any list.
+const deepLot = 13_000;
 const lotId = (branch: string, n: number) => `${branch}-lot-${String(n).padStart(5, '0')}`;
 const batchId = (branch: string, n: number) => `${branch}-batch-${String(n).padStart(5, '0')}`;
 
@@ -64,7 +67,7 @@ async function seedLots(tx: ScopedDb, branch: string, count: number) {
            WHEN n = ${lotCount} THEN NULL
            ELSE TIMESTAMP '2099-01-01' END,
       now()
-    FROM unnest(ARRAY[1, 2, 3, 4, ${lotCount - 1}, ${lotCount}]::int[]) AS n
+    FROM unnest(ARRAY[1, 2, 3, 4, ${deepLot}, ${lotCount - 1}, ${lotCount}]::int[]) AS n
     WHERE n <= ${count}
   `;
   await tx.$executeRaw`
@@ -73,7 +76,7 @@ async function seedLots(tx: ScopedDb, branch: string, count: number) {
       "receivedAt", "createdAt", "updatedAt")
     SELECT ${branch + '-lot-'} || lpad(n::text, 5, '0'), ${branch},
       ${branch + '-batch-'} || lpad(
-        CASE WHEN n <= 4 OR n >= ${lotCount - 1} THEN n::text ELSE '1' END, 5, '0'
+        CASE WHEN n <= 4 OR n = ${deepLot} OR n >= ${lotCount - 1} THEN n::text ELSE '1' END, 5, '0'
       ), ${pack.id},
       10, 'Synthetic supplier', 'Invoice ' || n, 100, 120, TIMESTAMP '2020-01-01',
       CASE WHEN n = 2 THEN TIMESTAMP '2020-01-02' ELSE TIMESTAMP '2020-01-01' END, now()
@@ -232,12 +235,47 @@ describe.skipIf(!databaseUrl)('ordinary pharmacy inventory on a large branch', (
       sealedPacks: 1,
       looseUnits: 1,
     });
-    const picker = nodes.find((node) => node.props.name === 'batchId' && !!node.props.children);
-    const options = [...elements(picker?.props.children as ReactNode)].map(
-      (node) => node.props.value
+    const pickers = new Map(
+      nodes
+        .filter((node) => node.type === LotPicker)
+        .map((node) => [node.props.searchLabel as string, node.props] as const)
     );
-    // The picker offers the batches of the lots in view (one page of each list), not the whole
-    // branch: sellable lots 1, 4, 2 and the last, then the expired lot 3, then the held one.
-    expect(options).toEqual([1, 4, 2, lotCount, 3, lotCount - 1].map((n) => batchId(branchId, n)));
+    const optionValues = (name: string) =>
+      (pickers.get(name)!.initialOptions as { value: string }[]).map((option) => option.value);
+    // The stock pickers open on the lots in view (one page of each list): the count picker takes
+    // the sellable lots 1, 4, 2 and the last, then the expired lot 3; the sixth lot in view is
+    // the held one (its 7 units are the 'Held units' figure above). The write-off picker, which
+    // would list all six, is not offered here: it needs a PIN-holding witness.
+    const inView = [1, 4, 2, lotCount, 3, lotCount - 1];
+    expect(optionValues('Search lots to count').map((value) => value.split(':')[0])).toEqual(
+      inView.slice(0, 5).map((n) => lotId(branchId, n))
+    );
+    // Reachability: the recall picker opens on the first batches whether or not they hold
+    // stock; a batch on a deep page is reached by typing it, and another branch or organisation
+    // is never returned.
+    const recall = pickers.get('Search batches to recall')!.lookup as (
+      term: string
+    ) => Promise<{ value: string; label: string }[]>;
+    expect(optionValues('Search batches to recall')).toContain(batchId(branchId, 3));
+    expect(await recall('B13000')).toEqual([
+      { value: batchId(branchId, deepLot), label: 'Synthetic tablets · batch B13000' },
+    ]);
+    expect((await recall('B25998')).map((option) => option.value)).toEqual([
+      batchId(branchId, lotCount),
+    ]);
+    expect(await recall('no-such-batch')).toEqual([]);
+    for (const term of ['B', 'Synthetic', 'B1']) {
+      const found = (await recall(term)).map((option) => option.value);
+      expect(found.length).toBeLessThanOrEqual(20);
+      expect(found.every((value) => value.startsWith(`${branchId}-batch-`))).toBe(true);
+    }
+    // The stock pickers reach a stocked lot by typing, and offer no lot without stock.
+    const count = pickers.get('Search lots to count')!.lookup as (
+      term: string
+    ) => Promise<{ value: string }[]>;
+    expect((await count('B25998')).map((option) => option.value.split(':')[0])).toEqual([
+      lotId(branchId, lotCount),
+    ]);
+    expect(await count('B13000')).toEqual([]);
   }, 60_000);
 });

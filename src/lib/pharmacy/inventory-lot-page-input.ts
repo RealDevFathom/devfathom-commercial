@@ -12,6 +12,10 @@ export const INVENTORY_LOT_STATUSES = [
   'quarantined',
   'damaged',
   'held',
+  // Picker lookups: any lot holding available stock (expired or not), and any lot holding stock
+  // that a write-off can take (available, quarantined or damaged).
+  'available',
+  'stocked',
 ] as const;
 export type InventoryLotStatus = (typeof INVENTORY_LOT_STATUSES)[number];
 

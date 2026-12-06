@@ -28,7 +28,12 @@ const mocks = vi.hoisted(() => ({
   totals: vi.fn(),
   drafts: vi.fn(),
 }));
-vi.mock('next/navigation', () => ({ redirect: mocks.redirect }));
+vi.mock('next/navigation', () => ({
+  redirect: mocks.redirect,
+  useRouter: () => ({ replace: vi.fn() }),
+  usePathname: () => '/pharmacy/inventory',
+  useSearchParams: () => new URLSearchParams(),
+}));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: mocks.actor }));
 vi.mock('@/server/trpc', () => ({ createTRPCContext: mocks.context }));
 vi.mock('@/lib/entitlements', () => ({ hasModule: mocks.module }));
@@ -91,6 +96,7 @@ const lot = {
   unitsPerPack: 10,
   receivedAt: new Date('2026-01-01'),
   batch: {
+    id: 'batch-a',
     medicineId: 'medicine',
     batchNumber: 'B-100',
     state: 'ACTIVE',
@@ -101,16 +107,22 @@ const lot = {
 };
 const lots = vi.fn();
 type TestLot = typeof lot;
-type StockStatus = 'sellable' | 'expired' | 'held';
+type StockStatus = 'sellable' | 'expired' | 'held' | 'all' | 'available' | 'stocked';
 const passed = (row: TestLot) => row.batch.expiresAt != null && row.batch.expiresAt <= new Date();
 const stocked = (row: TestLot, dispositions: string[]) =>
   row.balances.some((b) => dispositions.includes(b.disposition) && b.onHandUnits > 0);
 const inStatus = (row: TestLot, status: StockStatus) =>
-  status === 'sellable'
-    ? stocked(row, ['AVAILABLE']) && !passed(row)
-    : status === 'expired'
-      ? stocked(row, ['AVAILABLE']) && passed(row)
-      : stocked(row, ['QUARANTINE', 'DAMAGED']);
+  status === 'all'
+    ? true
+    : status === 'available'
+      ? stocked(row, ['AVAILABLE'])
+      : status === 'stocked'
+        ? stocked(row, ['AVAILABLE', 'QUARANTINE', 'DAMAGED'])
+        : status === 'sellable'
+          ? stocked(row, ['AVAILABLE']) && !passed(row)
+          : status === 'expired'
+            ? stocked(row, ['AVAILABLE']) && passed(row)
+            : stocked(row, ['QUARANTINE', 'DAMAGED']);
 const inventoryTransaction = vi.fn(
   (read: (tx: { pharmacyInventoryLot: { findMany: typeof lots } }) => unknown) =>
     read({ pharmacyInventoryLot: { findMany: lots } })
@@ -938,11 +950,13 @@ describe('Inventory pack-action integration', () => {
       observedAt: expect.any(Number),
     });
     // One page (50 lots) of each list is asked of the server, never the whole branch.
-    expect(mocks.lotPage).toHaveBeenCalledTimes(3);
+    // The fourth read opens the recall picker on the first 20 batches, stock or not.
+    expect(mocks.lotPage).toHaveBeenCalledTimes(4);
     expect(mocks.lotPage.mock.calls.map(([input]) => input)).toEqual([
       { branchId: branch.id, status: 'sellable', page: 1 },
       { branchId: branch.id, status: 'expired', page: 1 },
       { branchId: branch.id, status: 'held', page: 1 },
+      { branchId: branch.id, status: 'all', sort: 'medicine', pageSize: 20, page: 1, search: '' },
     ]);
     expect(screen.getByText('34 units · 3 sealed + 4 loose')).toBeVisible();
     expect(nearExpiry).toHaveBeenCalledExactlyOnceWith({ branchId: branch.id });
@@ -1385,5 +1399,66 @@ describe('P08 expired stock stays out of the sell order', () => {
       )
     ).toBeInTheDocument();
     expect(screen.queryByText(/No available lots yet/)).not.toBeInTheDocument();
+  });
+});
+
+describe('P2c lot search and pickers', () => {
+  const zeroStock = {
+    ...lot,
+    id: 'lot-zero',
+    batch: { ...lot.batch, id: 'batch-zero', batchNumber: 'B-ZERO' },
+    balances: [{ ...available, onHandUnits: 0 }],
+  };
+
+  it('narrows all three lists by the search term and location in the URL', async () => {
+    render(
+      await PharmacyInventoryPage({
+        searchParams: Promise.resolve({ branch: branch.id, q: ' para ', loc: 'loc-1', page: '3' }),
+      })
+    );
+    const lists = mocks.lotPage.mock.calls.map(([input]) => input).slice(0, 3);
+    expect(lists).toEqual([
+      { branchId: branch.id, status: 'sellable', page: 3, search: 'para', locationId: 'loc-1' },
+      { branchId: branch.id, status: 'expired', page: 1, search: 'para', locationId: 'loc-1' },
+      { branchId: branch.id, status: 'held', page: 1, search: 'para', locationId: 'loc-1' },
+    ]);
+    expect(screen.getByRole('search')).toBeVisible();
+    expect(screen.getByLabelText('Search lots')).toHaveValue('para');
+  });
+
+  it('says nothing matches, not that the lots expired, when a search finds no sellable lot', async () => {
+    lots.mockResolvedValue([]);
+    render(
+      await PharmacyInventoryPage({
+        searchParams: Promise.resolve({ branch: branch.id, q: 'zzz' }),
+      })
+    );
+    expect(screen.getByText(/No sellable lots match this search/)).toBeVisible();
+    expect(screen.queryByText(/every available lot has expired/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the search in the pager links', async () => {
+    lots.mockResolvedValue(Array.from({ length: 60 }, (_, i) => ({ ...lot, id: `lot-${i}` })));
+    render(
+      await PharmacyInventoryPage({
+        searchParams: Promise.resolve({ branch: branch.id, q: 'med' }),
+      })
+    );
+    expect(screen.getByRole('link', { name: 'Next' })).toHaveAttribute(
+      'href',
+      `/pharmacy/inventory?branch=${branch.id}&q=med&page=2`
+    );
+  });
+
+  it('offers a batch with no stock to the recall picker, as before paging', async () => {
+    lots.mockResolvedValue([lot, zeroStock]);
+    await show();
+    expect(
+      screen.getByRole('option', { hidden: true, name: 'Medicine A · batch B-ZERO' })
+    ).toHaveValue('batch-zero');
+    // The stock pickers offer only lots that hold stock.
+    expect(
+      screen.queryByRole('option', { hidden: true, name: /B-ZERO · Rack/ })
+    ).not.toBeInTheDocument();
   });
 });

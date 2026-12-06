@@ -80,6 +80,8 @@ describe('the page query', () => {
     ['quarantined', ['QUARANTINE'], null],
     ['damaged', ['DAMAGED'], null],
     ['held', ['QUARANTINE', 'DAMAGED'], null],
+    ['available', ['AVAILABLE'], null],
+    ['stocked', ['AVAILABLE', 'QUARANTINE', 'DAMAGED'], null],
   ] as const)(
     'filters %s lots by disposition and expiry in SQL',
     (status, dispositions, expiry) => {
