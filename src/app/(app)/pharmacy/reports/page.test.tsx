@@ -9,6 +9,31 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const actor = vi.hoisted(() => ({ id: 'user_1', role: 'ADMIN' }));
 const signalStaff = vi.hoisted(() => ({ userId: 'cashier_1' as string | undefined }));
 const reportModules = vi.hoisted(() => ({ enabled: ['pharmacy-reports'] }));
+const winBackPreview = vi.fn(async (input: { branchId: string; page: number }) => ({
+  branchId: input.branchId,
+  pageSize: 50,
+  page: input.page,
+  pageCount: 3,
+  total: 101,
+  scoredCustomers: 300,
+  winBackChurnScorePercent: 60,
+  segmentCounts: { CHAMPION: 1, LOYAL: 2, PROMISING: 3, NEEDS_ATTENTION: 4, AT_RISK: 5 },
+  offerTemplateAvailable: true,
+  kindCounts: { REFILL_DUE_UTILITY: 0, NON_DRUG_MARKETING: 1 },
+  items: [
+    {
+      customerId: 'c1',
+      displayName: 'Ayesha',
+      segment: 'AT_RISK',
+      lastPurchaseDate: '2026-08-10',
+      kind: 'NON_DRUG_MARKETING',
+      text: 'Save on personal-care essentials. Reply STOP to opt out.',
+      includesOffer: true,
+      churnScore: 80,
+      observedValueMinor: 250_000,
+    },
+  ],
+}));
 const reportBranches = vi.fn(async () => ({ branches: [{ id: 'b1', name: 'Main' }] }));
 const expiryError = vi.hoisted(() => ({ value: null as Error | null }));
 const expiryEmpty = vi.hoisted(() => ({ value: false }));
@@ -80,6 +105,7 @@ vi.mock('@/server/routers/pharmacy-reports', () => ({
   pharmacyReportsRouter: {
     createCaller: () => ({
       branches: reportBranches,
+      winBackPreview,
       suppliers,
       staffingSuggestions,
       commandCentre,
@@ -207,6 +233,34 @@ describe('pharmacy report catalog filters', () => {
     extraCatalog.reports = [];
     extraCatalog.metrics = [];
   });
+
+  it('opens the read-only win-back preview for one chosen branch and page', async () => {
+    winBackPreview.mockClear();
+    render(
+      await PharmacyReportsPage({
+        searchParams: Promise.resolve({ section: 'win-back-preview', branch: 'b1', page: '2' }),
+      })
+    );
+    expect(screen.getByRole('heading', { name: 'Win-back preview' })).toBeVisible();
+    expect(winBackPreview).toHaveBeenCalledWith({ branchId: 'b1', page: 2 });
+    expect(screen.getByText('Page 2 of 3 · 50 per page')).toBeVisible();
+    expect(screen.getByText('PKR 2,500.00')).toBeVisible();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it.each([{ branch: ['b1', 'b2'] }, { branch: 'foreign' }])(
+    'does not read a win-back preview for %j',
+    async (extra) => {
+      winBackPreview.mockClear();
+      render(
+        await PharmacyReportsPage({
+          searchParams: Promise.resolve({ section: 'win-back-preview', ...extra }),
+        })
+      );
+      expect(screen.getByRole('heading', { name: 'Win-back preview' })).toBeVisible();
+      expect(winBackPreview).not.toHaveBeenCalled();
+    }
+  );
 
   it('keeps repeated branch parameters from widening Category Growth to every branch', async () => {
     render(
@@ -809,6 +863,7 @@ describe('pharmacy report catalog filters', () => {
       'Repeat purchasing',
       'Supplier-credit follow-up',
       'Category Growth',
+      'Win-back preview',
       'Compare branches',
     ]);
     expect(links[0]).toHaveAttribute('href', '/pharmacy/reports/replenishment?branch=b1');

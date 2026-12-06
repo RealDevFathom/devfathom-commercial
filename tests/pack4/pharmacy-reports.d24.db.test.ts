@@ -71,6 +71,11 @@ const matrix = {
     run: (api, e) => api.categoryGrowth({ ...filters(e), configuration: [] }),
   },
   marketing: { gate: 'financial', mode: 'bounded', run: (api, e) => api.marketing(filters(e)) },
+  winBackPreview: {
+    gate: 'financial',
+    mode: 'bounded',
+    run: (api, e) => api.winBackPreview({ branchId: e.branchId, page: 1 }),
+  },
   lostSalesRecovery: {
     gate: 'financial',
     mode: 'bounded',

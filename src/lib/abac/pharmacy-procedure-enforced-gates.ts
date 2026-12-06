@@ -403,6 +403,7 @@ export const PHARMACY_PROCEDURE_ENFORCED_GATES: Readonly<Record<string, readonly
   'pharmacyReports.getPreferences': ['signed-in'],
   'pharmacyReports.lostSalesRecovery': ['reports:operational'],
   'pharmacyReports.marketing': ['reports:operational'],
+  'pharmacyReports.winBackPreview': ['reports:operational'],
   'pharmacyReports.packAuthenticationFlags': ['reports:operational'],
   'pharmacyReports.proposeExpiryReturn': ['reports:operational'],
   'pharmacyReports.recordPharmacovigilanceSubmission': ['pharmacy:safety'],

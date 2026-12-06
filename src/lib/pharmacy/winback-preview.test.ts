@@ -1,0 +1,328 @@
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('server-only', () => ({}));
+
+import { namesDrugContent } from './rfm-winback';
+import {
+  WINBACK_PREVIEW_PAGE_SIZE,
+  buildWinBackList,
+  pickReviewedOffer,
+  readWinBackPreview,
+  type WinBackCustomerInput,
+} from './winback-preview';
+
+const NOW = new Date('2026-12-06T08:00:00Z');
+const OFFER = {
+  body: 'Save on personal-care essentials this week. Reply STOP to opt out.',
+  approvedByUserId: 'owner-1',
+  approvedAt: new Date('2026-10-01T00:00:00Z'),
+};
+const churn = (customerId: string, score = 80) => ({
+  customerId,
+  score,
+  daysSinceLastReceipt: 120,
+  receiptCount: 3,
+  monetaryMinor: BigInt(250_000),
+});
+const customer = (id: string, over: Partial<WinBackCustomerInput> = {}): WinBackCustomerInput => ({
+  customerId: id,
+  displayName: `Name ${id}`,
+  patientId: `p-${id}`,
+  active: true,
+  whatsappOptIn: true,
+  churn: churn(id),
+  hasDrugPurchase: false,
+  refillDue: false,
+  ...over,
+});
+const consent = (
+  patientId: string,
+  purpose: 'REMINDERS' | 'MARKETING',
+  over: Record<string, unknown> = {}
+) => ({
+  patientId,
+  purpose,
+  version: 1,
+  granted: true,
+  revokedAt: null,
+  recordedAt: new Date('2026-01-01T00:00:00Z'),
+  ...over,
+});
+// Names the shared content policy recognises; a brand it does not know is still kept out of the
+// preview because drug customers get fixed text and offers come only from reviewed templates.
+const DRUG_NAMES = ['Panadol', 'paracetamol', 'amoxicillin', 'insulin'];
+
+describe('buildWinBackList', () => {
+  it('sends non-drug customers with marketing consent the reviewed offer, nothing else', () => {
+    const list = buildWinBackList([customer('a')], [consent('p-a', 'MARKETING')], OFFER, NOW);
+    expect(list).toEqual([
+      { customerId: 'a', kind: 'NON_DRUG_MARKETING', text: OFFER.body, includesOffer: true },
+    ]);
+  });
+
+  it('never lists a customer without marketing consent in the offer list', () => {
+    const rows = [consent('p-a', 'REMINDERS')];
+    expect(buildWinBackList([customer('a')], rows, OFFER, NOW)).toEqual([]);
+    expect(buildWinBackList([customer('a')], [], OFFER, NOW)).toEqual([]);
+  });
+
+  it('rechecks the current record: a later denial or a revocation removes the customer', () => {
+    const granted = consent('p-a', 'MARKETING');
+    expect(buildWinBackList([customer('a')], [granted], OFFER, NOW)).toHaveLength(1);
+    const denied = consent('p-a', 'MARKETING', { version: 2, granted: false });
+    expect(buildWinBackList([customer('a')], [granted, denied], OFFER, NOW)).toEqual([]);
+    expect(buildWinBackList([customer('a')], [denied, granted], OFFER, NOW)).toEqual([]);
+    const revoked = consent('p-a', 'MARKETING', { revokedAt: new Date('2026-11-01') });
+    expect(buildWinBackList([customer('a')], [revoked], OFFER, NOW)).toEqual([]);
+  });
+
+  it('ignores a consent record dated after the preview time', () => {
+    const future = consent('p-a', 'MARKETING', { recordedAt: new Date('2027-01-01') });
+    expect(buildWinBackList([customer('a')], [future], OFFER, NOW)).toEqual([]);
+  });
+
+  it('puts a customer who opted out of messages in neither list, even with granted records', () => {
+    const rows = [consent('p-a', 'MARKETING'), consent('p-a', 'REMINDERS')];
+    const optedOut = [
+      customer('a', { whatsappOptIn: false }),
+      customer('a', { whatsappOptIn: false, hasDrugPurchase: true, refillDue: true }),
+    ];
+    for (const entry of optedOut) expect(buildWinBackList([entry], rows, OFFER, NOW)).toEqual([]);
+    expect(buildWinBackList([customer('a', { whatsappOptIn: null })], rows, OFFER, NOW)).toEqual(
+      []
+    );
+    expect(buildWinBackList([customer('a', { active: false })], rows, OFFER, NOW)).toEqual([]);
+  });
+
+  it('gives a drug customer only the fixed refill-due utility text, never an offer', () => {
+    const rows = [consent('p-d', 'REMINDERS'), consent('p-d', 'MARKETING')];
+    const list = buildWinBackList(
+      [customer('d', { hasDrugPurchase: true, refillDue: true })],
+      rows,
+      OFFER,
+      NOW
+    );
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ kind: 'REFILL_DUE_UTILITY', includesOffer: false });
+    expect(list[0]!.text).not.toBe(OFFER.body);
+  });
+
+  it('lists a drug customer only when a refill is due and reminders are consented', () => {
+    const marketingOnly = [consent('p-d', 'MARKETING')];
+    const drug = customer('d', { hasDrugPurchase: true, refillDue: true });
+    expect(buildWinBackList([drug], marketingOnly, OFFER, NOW)).toEqual([]);
+    const reminders = [consent('p-d', 'REMINDERS')];
+    expect(
+      buildWinBackList([customer('d', { hasDrugPurchase: true })], reminders, OFFER, NOW)
+    ).toEqual([]);
+  });
+
+  it('lists no offers when the branch has no reviewed template', () => {
+    expect(buildWinBackList([customer('a')], [consent('p-a', 'MARKETING')], null, NOW)).toEqual([]);
+    const drug = customer('d', { hasDrugPurchase: true, refillDue: true });
+    expect(buildWinBackList([drug], [consent('p-d', 'REMINDERS')], null, NOW)).toHaveLength(1);
+  });
+
+  it('skips customers below the default churn threshold', () => {
+    const low = customer('a', { churn: churn('a', 59) });
+    expect(buildWinBackList([low], [consent('p-a', 'MARKETING')], OFFER, NOW)).toEqual([]);
+    const edge = customer('a', { churn: churn('a', 60) });
+    expect(buildWinBackList([edge], [consent('p-a', 'MARKETING')], OFFER, NOW)).toHaveLength(1);
+  });
+});
+
+describe('preview text never names a drug, salt or medicine category', () => {
+  it.each(DRUG_NAMES)('rejects a template naming %s', (drug) => {
+    const unsafe = { ...OFFER, body: `Save on ${drug} today. Reply STOP to opt out.` };
+    expect(pickReviewedOffer([unsafe])).toBeNull();
+    expect(pickReviewedOffer([unsafe, OFFER])).toEqual(OFFER);
+  });
+
+  it('rejects unreviewed templates and templates without STOP wording', () => {
+    expect(pickReviewedOffer([{ ...OFFER, approvedAt: null }])).toBeNull();
+    expect(pickReviewedOffer([{ ...OFFER, body: 'Save on soap this week.' }])).toBeNull();
+  });
+
+  it('produces no preview text naming a drug for any fixture customer', () => {
+    const drugNamedCustomers = [...DRUG_NAMES, 'Augmentin'].map((drug, index) =>
+      customer(`c${index}`, {
+        displayName: `${drug} Pharma Buyer`,
+        hasDrugPurchase: index % 2 === 0,
+        refillDue: true,
+      })
+    );
+    const rows = drugNamedCustomers.flatMap((entry) => [
+      consent(entry.patientId, 'REMINDERS'),
+      consent(entry.patientId, 'MARKETING'),
+    ]);
+    const list = buildWinBackList(drugNamedCustomers, rows, OFFER, NOW);
+    expect(list.length).toBeGreaterThan(0);
+    for (const action of list) {
+      for (const drug of DRUG_NAMES)
+        expect(action.text.toLowerCase()).not.toContain(drug.toLowerCase());
+      if (action.includesOffer) expect(namesDrugContent(action.text)).toBe(false);
+    }
+  });
+});
+
+/** A database that can only read; any write or raw execute fails the test. */
+function readOnlyDb(options: {
+  churn: ReturnType<typeof churn>[];
+  customers: Record<string, unknown>[];
+  consents: Record<string, unknown>[];
+  templates: Record<string, unknown>[];
+  drugCustomerIds?: string[];
+}) {
+  const reads: Record<string, unknown>[] = [];
+  const forbidden = (name: string) => () => {
+    throw new Error(`write attempted: ${name}`);
+  };
+  const delegate = (name: string, rows: () => unknown[]) =>
+    new Proxy(
+      {
+        findMany: vi.fn(async (args: unknown) => {
+          reads.push({ name, args });
+          return rows();
+        }),
+      },
+      {
+        get: (target, property: string) =>
+          property in target
+            ? (target as never)[property]
+            : forbidden(`${name}.${String(property)}`),
+      }
+    );
+  const queries: string[] = [];
+  const bound: string[] = [];
+  const db = {
+    pharmacyCustomerChurnScore: delegate('churn', () => options.churn),
+    pharmacyMarketingTemplate: delegate('template', () => options.templates),
+    pharmacyCustomer: delegate('customer', () => options.customers),
+    patientConsent: delegate('consent', () => options.consents),
+    pharmacyRefillSubscription: delegate('refill', () => []),
+    $queryRaw: vi.fn(async (query: { sql: string; strings?: string[] } | string[], ...values) => {
+      const text = Array.isArray(query)
+        ? query.join('?')
+        : (query.strings ?? [query.sql]).join('?');
+      queries.push(text);
+      if (/current_setting\('app\.current_branch_id'/.test(text)) return [{ previous: null }];
+      if (/set_config/.test(text)) {
+        bound.push(String(values[0]));
+        return [{ set_config: '' }];
+      }
+      if (/MAX\(s\."completedAt"\)/.test(text))
+        return options.churn.map((row) => ({
+          customerId: row.customerId,
+          lastCompletedAt: new Date('2026-08-10T10:00:00Z'),
+        }));
+      return (options.drugCustomerIds ?? []).map((customerId) => ({ customerId }));
+    }),
+    $executeRaw: forbidden('$executeRaw'),
+    $executeRawUnsafe: forbidden('$executeRawUnsafe'),
+    $transaction: forbidden('$transaction'),
+  };
+  return { db: db as never, reads, queries, bound };
+}
+
+describe('readWinBackPreview', () => {
+  const ids = Array.from({ length: 120 }, (_, index) => `c${String(index).padStart(3, '0')}`);
+  const fixture = () =>
+    readOnlyDb({
+      churn: ids.map((id) => churn(id)),
+      customers: ids.map((id) => ({
+        id,
+        displayName: `Name ${id}`,
+        patientId: `p-${id}`,
+        active: true,
+        whatsappOptIn: true,
+      })),
+      consents: ids.map((id) => ({ ...consent(`p-${id}`, 'MARKETING') })),
+      templates: [{ ...OFFER, body: 'Save on Panadol. Reply STOP.' }, OFFER],
+    });
+
+  it('pages the list 50 at a time from the server and counts RFM segments', async () => {
+    const { db } = fixture();
+    const first = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW });
+    expect(first.pageSize).toBe(WINBACK_PREVIEW_PAGE_SIZE);
+    expect(WINBACK_PREVIEW_PAGE_SIZE).toBe(50);
+    expect(first.total).toBe(120);
+    expect(first.pageCount).toBe(3);
+    expect(first.items).toHaveLength(50);
+    expect(first.items[0]).toMatchObject({
+      customerId: 'c000',
+      kind: 'NON_DRUG_MARKETING',
+      text: OFFER.body,
+      lastPurchaseDate: '2026-08-10',
+      observedValueMinor: 250_000,
+    });
+    const last = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 3, now: NOW });
+    expect(last.items).toHaveLength(20);
+    expect(last.items[0]!.customerId).toBe('c100');
+    const beyond = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 99, now: NOW });
+    expect(beyond.page).toBe(3);
+    expect(Object.values(first.segmentCounts).reduce((a, b) => a + b, 0)).toBe(120);
+    expect(first.scoredCustomers).toBe(120);
+  });
+
+  it('is organisation and branch scoped in every read, and reads only', async () => {
+    const { db, reads, queries, bound } = fixture();
+    await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW });
+    // The requested branch is bound for the read and the previous (empty) binding restored.
+    expect(bound).toEqual(['b1', '']);
+    for (const read of reads) {
+      const where = (read.args as { where: Record<string, unknown> }).where;
+      expect(where.organizationId).toBe('org_1');
+    }
+    const byName = (name: string) =>
+      reads.find((read) => read.name === name)!.args as { where: Record<string, unknown> };
+    expect(byName('churn').where.branchId).toBe('b1');
+    expect(byName('template').where.branchId).toBe('b1');
+    expect(byName('refill').where.branchId).toBe('b1');
+    expect(queries.every((text) => /^\s*SELECT/i.test(text))).toBe(true);
+    expect(queries.join(' ')).not.toMatch(/INSERT|UPDATE|DELETE/i);
+  });
+
+  it('chooses the drug-free reviewed template and uses the live consent records', async () => {
+    const { db } = fixture();
+    const preview = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW });
+    expect(preview.offerTemplateAvailable).toBe(true);
+    expect(preview.items.every((item) => !/panadol/i.test(item.text))).toBe(true);
+  });
+
+  it('excludes drug customers from offers using sale-line history', async () => {
+    const { db } = readOnlyDb({
+      churn: [churn('a'), churn('b')],
+      customers: ['a', 'b'].map((id) => ({
+        id,
+        displayName: id,
+        patientId: `p-${id}`,
+        active: true,
+        whatsappOptIn: true,
+      })),
+      consents: ['a', 'b'].flatMap((id) => [
+        consent(`p-${id}`, 'MARKETING'),
+        consent(`p-${id}`, 'REMINDERS'),
+      ]),
+      templates: [OFFER],
+      drugCustomerIds: ['b'],
+    });
+    const preview = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW });
+    expect(preview.items.map((item) => [item.customerId, item.kind])).toEqual([
+      ['a', 'NON_DRUG_MARKETING'],
+    ]);
+  });
+
+  it('shows an empty list and flags the missing template', async () => {
+    const { db } = readOnlyDb({
+      churn: [churn('a')],
+      customers: [
+        { id: 'a', displayName: 'a', patientId: 'p-a', active: true, whatsappOptIn: true },
+      ],
+      consents: [consent('p-a', 'MARKETING')],
+      templates: [],
+    });
+    const preview = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW });
+    expect(preview).toMatchObject({ total: 0, items: [], offerTemplateAvailable: false, page: 1 });
+    expect(preview.pageCount).toBe(1);
+  });
+});
