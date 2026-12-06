@@ -8,6 +8,7 @@ import { resolvePharmacyE2eDatabaseUrl } from '../../../scripts/pharmacy-e2e-env
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
 
 test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy counter seed.');
+test.skip(({ isMobile }) => Boolean(isMobile), 'This spec owns its viewport and theme matrix.');
 
 // Run with the default config's chromium-desktop project against the locally seeded app.
 test.describe.configure({ mode: 'default', timeout: 75_000 });
