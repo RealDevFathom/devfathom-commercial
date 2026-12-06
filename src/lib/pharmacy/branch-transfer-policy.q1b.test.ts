@@ -64,7 +64,12 @@ describe('branch transfer licence on the last business day (Q1b)', () => {
         to: { branchId: 'destination', licenceNumber: 'TEST-destination' },
       });
     } else {
-      await expect(transfer).rejects.toMatchObject({ reason: 'PREMISES_NOT_LICENSED' });
+      await expect(transfer).rejects.toMatchObject({
+        reason:
+          expiringBranch === 'source'
+            ? 'SENDING_PREMISES_NOT_LICENSED'
+            : 'RECEIVING_PREMISES_NOT_LICENSED',
+      });
     }
   });
 });
