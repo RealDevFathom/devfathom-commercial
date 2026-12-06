@@ -420,6 +420,13 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
       await expect(board(userId)).rejects.toMatchObject(PERMISSION);
     });
 
+    // The safety officer releases safety quarantine from the inventory page, so reads it too.
+    it('gives a safety-only officer the near-expiry units without value at risk', async () => {
+      const buckets = await board(P.safety);
+      expect(buckets.find((bucket) => bucket.bucketDays === 30)!.units).toBe(20);
+      expect(buckets.every((bucket) => bucket.valueAtRiskMinor === null)).toBe(true);
+    });
+
     it('still refuses a branch the clerk is not assigned to', async () => {
       await expect(
         as(P.stock, (api) => api.inventory.nearExpiryBoard({ branchId: DHA }))
@@ -462,6 +469,12 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
       await expect(expiryBoard(userId)).rejects.toMatchObject(PERMISSION);
     });
 
+    it('lets a safety-only officer read the assigned branch on both reads', async () => {
+      const page = (await lotPage(P.safety)) as { rows: { id: string }[] };
+      expect(page.rows.map((row) => row.id)).toContain(fixture.mainLotId);
+      await expect(expiryBoard(P.safety)).resolves.toBeDefined();
+    });
+
     it('lets the inventory clerk read the assigned branch', async () => {
       const page = (await lotPage(P.stock)) as { rows: { id: string }[] };
       expect(page.rows.map((row) => row.id)).toContain(fixture.mainLotId);
@@ -471,6 +484,30 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
     it('still refuses the inventory clerk on a branch they are not assigned to', async () => {
       await expect(lotPage(P.stock, DHA)).rejects.toMatchObject(OUTSIDE);
       await expect(expiryBoard(P.stock, DHA)).rejects.toMatchObject(OUTSIDE);
+    });
+  });
+
+  // ── J23: cold-chain zone statuses, read by the inventory page ───────────
+  describe('temperatureZoneStatuses', () => {
+    const zones = (userId: string, branchId = MAIN) =>
+      as(userId, (api) => api.inventory.temperatureZoneStatuses({ branchId }));
+
+    it.each([
+      ['cashier', P.cashier],
+      ['finance user', P.finance],
+    ])('refuses a %s without a stock right', async (_who, userId) => {
+      await expect(zones(userId)).rejects.toMatchObject(PERMISSION);
+    });
+
+    it.each([
+      ['inventory clerk', P.stock],
+      ['safety-only officer', P.safety],
+    ])('lets the %s read the assigned branch', async (_who, userId) => {
+      await expect(zones(userId)).resolves.toBeDefined();
+    });
+
+    it('still refuses a branch the clerk is not assigned to', async () => {
+      await expect(zones(P.stock, DHA)).rejects.toMatchObject(OUTSIDE);
     });
   });
 

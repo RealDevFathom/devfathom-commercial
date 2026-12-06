@@ -17,6 +17,7 @@ import { PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE } from '@/lib/pharmacy/action-
 import { BATCH_NOT_RECORDED, readPrintedExpiry } from '@/lib/pharmacy/unrecorded-batch';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import {
+  EXPIRY_QUARANTINE_ACTIONS,
   admittedInventoryBranchIds,
   EXPIRY_BOARD_WINDOWS,
   expiryQuarantineAllowed,
@@ -107,18 +108,18 @@ export default async function PharmacyExpiryBoardPage({
     );
   }
 
-  // The board shows lots, batches, costs and supplier returns: it needs inventory permission,
-  // the same capability the inventory router's control procedures enforce.
-  const permitted = await can(
-    subjectFromSession(ctx.session.user),
-    'pharmacy:inventory',
-    undefined,
-    {
+  // The board shows lots, batches, costs and supplier returns: it needs inventory or safety
+  // permission, the same capabilities the inventory router's expiry reads enforce.
+  const viewer = subjectFromSession(ctx.session!.user);
+  let permitted = false;
+  for (const action of EXPIRY_QUARANTINE_ACTIONS) {
+    permitted = await can(viewer, action, undefined, {
       db: ctx.db,
       source: 'TRPC',
       ip: ctx.requestMeta.ip,
-    }
-  ).catch(() => false);
+    }).catch(() => false);
+    if (permitted) break;
+  }
   if (!permitted) {
     return (
       <div className="min-w-0 space-y-6">

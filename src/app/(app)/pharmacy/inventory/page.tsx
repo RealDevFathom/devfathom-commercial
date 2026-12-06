@@ -277,8 +277,10 @@ export default async function PharmacyInventoryPage({
   // is not offered a form the server would refuse.
   const canControlInventory = await inventoryControlAllowed(ctx);
   // Server-side refusal before any stock, count, transfer, recall or signal read: a signed-in
-  // member without inventory permission (e.g. a cashier assigned to the branch) gets no data.
-  if (!canControlInventory) {
+  // member with neither inventory nor safety permission (e.g. a cashier assigned to the branch)
+  // gets no data. Safety staff keep the page: it is where they release safety quarantine and
+  // acknowledge safety recalls.
+  if (!canControlInventory && !(await safetyReleaseAllowed(ctx))) {
     return (
       <div className="min-w-0 space-y-6">
         <PageHeader

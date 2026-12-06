@@ -2227,7 +2227,7 @@ const READS = new Set([
 /**
  * The reads without a capability of their own refuse at the branch rule with the one NOT_FOUND
  * refusal. transferBoard, shelfLabels and the stock reads the inventory page makes (J23) sit
- * behind pharmacy:inventory, so a caller without it is refused at the capability check instead.
+ * behind pharmacy:inventory (or pharmacy:safety), so a caller without it is refused at the capability check instead.
  */
 const CAPABILITY_GATED_READS = new Set([
   'transferBoard',
@@ -2235,6 +2235,7 @@ const CAPABILITY_GATED_READS = new Set([
   'nearExpiryBoard',
   'inventoryLotPage',
   'expiryBoardLots',
+  'temperatureZoneStatuses',
 ]);
 const refusalWithoutCapability = (name: string) =>
   READS.has(name) && !CAPABILITY_GATED_READS.has(name) ? OUTSIDE_SCOPE : CAPABILITY_REFUSAL;

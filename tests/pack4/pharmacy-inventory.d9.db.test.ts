@@ -281,19 +281,24 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
   });
 
   // J23: the stock reads the inventory page makes need pharmacy:inventory, not just a branch.
-  it.each(['nearExpiryBoard', 'inventoryLotPage', 'expiryBoardLots'] as const)(
-    '%s refuses a member without pharmacy:inventory and serves one who holds it',
+  it.each([
+    'nearExpiryBoard',
+    'inventoryLotPage',
+    'expiryBoardLots',
+    'temperatureZoneStatuses',
+  ] as const)(
+    '%s refuses a member with neither stock right and serves pharmacy:inventory or pharmacy:safety',
     async (name) => {
       await scenario(async ({ db, api, branch, target, org }) => {
         const before = await writes(db);
-        for (const member of ['neither', 'safety'] as const) {
+        await expect(
+          call(api('neither'), name, branch, target, org + '-neither')
+        ).rejects.toMatchObject(permission);
+        for (const member of ['inventory', 'safety'] as const) {
           await expect(
             call(api(member), name, branch, target, org + '-' + member)
-          ).rejects.toMatchObject(permission);
+          ).resolves.toBeDefined();
         }
-        await expect(
-          call(api('inventory'), name, branch, target, org + '-inventory')
-        ).resolves.toBeDefined();
         expect(await writes(db)).toEqual(before);
       });
     }

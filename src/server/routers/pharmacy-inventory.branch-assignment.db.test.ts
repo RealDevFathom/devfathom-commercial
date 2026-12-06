@@ -281,6 +281,7 @@ const CAPABILITY_GATED_READS = new Set([
   'nearExpiryBoard',
   'inventoryLotPage',
   'expiryBoardLots',
+  'temperatureZoneStatuses',
 ]);
 /** The exact refusal of one procedure for a caller who holds no inventory capability. */
 const refusalWithoutCapability = (name: string) =>

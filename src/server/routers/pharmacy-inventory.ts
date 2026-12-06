@@ -164,7 +164,7 @@ const regulatory = capabilityProcedure('pharmacy:safety');
 const inventoryControl = capabilityProcedure('pharmacy:inventory');
 // P09: pulling near-expiry or expired stock from sale is open to whoever runs the stock or to
 // pharmacy safety, still only at a branch the actor is admitted to. Releasing is not widened.
-const EXPIRY_QUARANTINE_ACTIONS = ['pharmacy:inventory', 'pharmacy:safety'] as const;
+export const EXPIRY_QUARANTINE_ACTIONS = ['pharmacy:inventory', 'pharmacy:safety'] as const;
 const expiryQuarantine = anyCapabilityProcedure(EXPIRY_QUARANTINE_ACTIONS);
 const SOLO_COUNT_APPROVAL_REFUSED =
   'Only the pharmacy owner who works alone can approve their own count, with their current PIN.';
@@ -1290,7 +1290,7 @@ export const pharmacyInventoryRouter = router({
       }
     }),
 
-  temperatureZoneStatuses: auditedProtectedProcedure
+  temperatureZoneStatuses: expiryQuarantine
     .input(z.object({ branchId }).strict())
     .query(async ({ ctx, input }) => {
       const scope = await admittedScopeFor(ctx, input.branchId);
@@ -2197,7 +2197,7 @@ export const pharmacyInventoryRouter = router({
    * so, as on the expiry board (DEV-627), it is released only to a caller holding
    * financial reports and is null for everyone else.
    */
-  nearExpiryBoard: inventoryControl
+  nearExpiryBoard: expiryQuarantine
     .input(z.object({ branchId }).strict())
     .query(async ({ ctx, input }) => {
       const scope = await admittedScopeFor(ctx, input.branchId);
@@ -2219,7 +2219,7 @@ export const pharmacyInventoryRouter = router({
    * one `onHand` and `nearExpiryBoard` apply; organisation and branch come from the session scope,
    * never the payload, and a branch the caller cannot work in is refused as not found.
    */
-  inventoryLotPage: inventoryControl
+  inventoryLotPage: expiryQuarantine
     .input(
       z
         .object({
@@ -2522,7 +2522,7 @@ export const pharmacyInventoryRouter = router({
    * expiry, MRP, drafts — with `costVisible: false`, a null value at risk and no
    * PKR risk buckets.
    */
-  expiryBoardLots: inventoryControl
+  expiryBoardLots: expiryQuarantine
     .input(
       z
         .object({

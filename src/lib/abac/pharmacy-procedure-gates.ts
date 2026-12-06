@@ -558,7 +558,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['manage-stock/temperature-sensors', 'manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.expiryBoardLots': {
-    gate: "inventoryControl -> pharmacy:inventory (assigned branch / admin exception); cost and PKR value at risk only with inline can('reports:financial')",
+    gate: "expiryQuarantine -> pharmacy:inventory OR pharmacy:safety (assigned branch / admin exception); cost and PKR value at risk only with inline can('reports:financial')",
     lines: [
       'financial-reports/see-stock-cost-value',
       'manage-stock/workspace-administrator-reach-stock',
@@ -586,7 +586,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyInventory.inventoryLotPage': {
-    gate: 'inventoryControl -> pharmacy:inventory (assigned branch / admin exception)',
+    gate: 'expiryQuarantine -> pharmacy:inventory OR pharmacy:safety (assigned branch / admin exception)',
     lines: ['manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.markStaleSignals': {
@@ -594,7 +594,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['manage-stock/work-stock-alerts', 'manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.nearExpiryBoard': {
-    gate: 'inventoryControl -> pharmacy:inventory (assigned branch / admin exception); value at risk only with reports:financial (null otherwise)',
+    gate: 'expiryQuarantine -> pharmacy:inventory OR pharmacy:safety (assigned branch / admin exception); value at risk only with reports:financial (null otherwise)',
     lines: [
       'manage-stock/workspace-administrator-reach-stock',
       'financial-reports/see-stock-cost-value',
@@ -725,7 +725,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.temperatureZoneStatuses': {
-    gate: 'auditedProtectedProcedure + admittedScopeFor: any signed-in member assigned to the branch; workspace admin with pharmacy:inventory at any branch',
+    gate: 'expiryQuarantine -> pharmacy:inventory OR pharmacy:safety (assigned branch / admin exception); the inventory page reads it',
     lines: ['manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.transfer': {

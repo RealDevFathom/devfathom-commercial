@@ -32,6 +32,7 @@ vi.mock('@/server/routers/pharmacy-inventory', () => ({
   admittedInventoryBranchIds: mocks.assigned,
   expiryQuarantineAllowed: mocks.quarantineAllowed,
   EXPIRY_BOARD_WINDOWS: [30, 60, 90, 180],
+  EXPIRY_QUARANTINE_ACTIONS: ['pharmacy:inventory', 'pharmacy:safety'],
   pharmacyInventoryRouter: {
     createCaller: () => ({
       expiryBoardLots: mocks.lots,
@@ -121,7 +122,7 @@ it('J23: refuses a member without inventory permission before any branch or lot 
   };
   mocks.actor.mockResolvedValue(context);
   mocks.context.mockResolvedValue(context);
-  mocks.can.mockResolvedValueOnce(false);
+  mocks.can.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
   const view = render(await Page({ searchParams: Promise.resolve({ branch: 'branch_a' }) }));
 
@@ -136,6 +137,43 @@ it('J23: refuses a member without inventory permission before any branch or lot 
   expect(mocks.assigned).not.toHaveBeenCalled();
   expect(mocks.lots).not.toHaveBeenCalled();
   expect(mocks.board).not.toHaveBeenCalled();
+});
+
+it('J23: lets a safety-only member read the board', async () => {
+  const context = {
+    session: { user: { id: 'safety_a' } },
+    organization: { id: 'org_a' },
+    entitlements: {},
+    requestMeta: { ip: '203.0.113.7' },
+    db: {
+      pharmacyBranch: {
+        findMany: vi.fn().mockResolvedValue([{ id: 'branch_a', name: 'Main', city: 'Karachi' }]),
+      },
+    },
+  };
+  mocks.actor.mockResolvedValue(context);
+  mocks.context.mockResolvedValue(context);
+  mocks.can.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  mocks.lots.mockResolvedValue({
+    generatedAt: new Date('2026-11-15T00:00:00.000Z'),
+    costVisible: false,
+    riskBuckets: [],
+    rows: [],
+    unrecordedExpiryRows: [],
+    suppliers: [],
+  });
+
+  const view = render(await Page({ searchParams: Promise.resolve({ branch: 'branch_a' }) }));
+
+  expect(view.queryByText('You don’t have inventory access — ask an owner.')).toBeNull();
+  expect(mocks.can).toHaveBeenNthCalledWith(
+    2,
+    context.session.user,
+    'pharmacy:safety',
+    undefined,
+    expect.anything()
+  );
+  expect(mocks.assigned).toHaveBeenCalled();
 });
 
 it('DEV-660: explains a missing branch assignment instead of reading the board', async () => {

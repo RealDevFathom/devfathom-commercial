@@ -842,14 +842,22 @@ describe('Quarantine resolution forms', () => {
       ).toBeInTheDocument();
     });
 
-    it('J23: refuses a safety-only viewer: the page needs pharmacy:inventory', async () => {
+    it('sends a safety-only viewer through the safety release procedure', async () => {
       viewerHolds('pharmacy:safety');
       lots.mockResolvedValue([held]);
       mocks.holds.mockResolvedValue(new Map([[at, safetyHold]]));
       await show();
-      expect(screen.getByText('You don’t have inventory access — ask an owner.')).toBeVisible();
-      expect(screen.queryByRole('button', { name: 'Release manual hold' })).toBeNull();
-      expect(mocks.releaseSafety).not.toHaveBeenCalled();
+      fillRelease('34');
+      await waitFor(() =>
+        expect(mocks.releaseSafety).toHaveBeenCalledExactlyOnceWith({
+          branchId: branch.id,
+          inventoryLotId: lot.id,
+          stockLocationId: location.id,
+          units: 34,
+          reason: 'Lab cleared',
+          idempotencyKeyPrefix: expect.stringMatching(/^ui-quarantine-release:/),
+        })
+      );
       expect(mocks.release).not.toHaveBeenCalled();
     });
 
@@ -1374,7 +1382,7 @@ describe('P08 expired stock stays out of the sell order', () => {
     );
   });
 
-  it.each([['pharmacy:inventory']])(
+  it.each([['pharmacy:inventory'], ['pharmacy:safety']])(
     'offers the quarantine to a viewer holding %s',
     async (action) => {
       viewerHolds(action);
