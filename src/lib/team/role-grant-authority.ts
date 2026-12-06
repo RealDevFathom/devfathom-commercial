@@ -1,3 +1,7 @@
+import {
+  ALL_BRANCHES_CAPABILITY,
+  ALL_BRANCHES_ROLE_REFUSAL,
+} from '@/lib/abac/pharmacy-sub-role-weight';
 import { TRPCError } from '@trpc/server';
 import { can, subjectFromSession } from '@/lib/abac';
 import { capabilityMatches } from '@/lib/abac/capabilities';
@@ -85,6 +89,9 @@ export async function assertHoldsCapabilities(
   db: CanDb,
   capabilities: readonly string[]
 ) {
+  // OW2: the all-branches ability is given to a person, never to a role: not even by the owner.
+  if (capabilities.includes(ALL_BRANCHES_CAPABILITY))
+    throw new TRPCError({ code: 'FORBIDDEN', message: ALL_BRANCHES_ROLE_REFUSAL });
   const evaluable = expandGrantedActions(capabilities);
   if (evaluable.length === 0) return;
   if (await isWorkspaceOwner(user, db)) return;

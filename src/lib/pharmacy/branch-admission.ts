@@ -1,5 +1,9 @@
 import 'server-only';
 
+import { TRPCError } from '@trpc/server';
+import { decideFromRules } from '@/lib/abac/capabilities';
+import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
+import { ALL_BRANCHES_ACTION } from '@/lib/pharmacy/branch-reach';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 /**
@@ -76,4 +80,124 @@ export async function isAdmittedBranch(
   branchId: string
 ): Promise<boolean> {
   return (await admittedBranchIds(db, actor, [branchId])).has(branchId);
+}
+
+/**
+ * OW2: the one rule for where a person may work. Nothing calls it yet; the existing helpers
+ * above keep their own meaning until they are switched to it.
+ *
+ * `organisationWide` is true only for a live, ACTIVE user who is the owner by definition A
+ * (`hasAllCapabilityAccess`) or who holds a live, unexpired ALLOW of the all-branches grant
+ * on their own overrides. Deny wins: a DENY on the user or on their role defeats the grant,
+ * and a role's ALLOW of it is ignored (the grant belongs to a person, never a role). Everyone
+ * else, administrators included, reaches only their active assignments to active branches.
+ *
+ * Pass the acted-as user for a support session: the live row of that user is read, so a
+ * support session can never reach more than the user it acts as.
+ */
+export type BranchReach = {
+  organisationWide: boolean;
+  reason: 'owner' | 'all-branches-holder' | null;
+  branchIds: string[];
+};
+
+export async function branchReach(
+  db: ScopedDb,
+  actor: BranchActor,
+  now: Date = new Date()
+): Promise<BranchReach> {
+  const user = await db.user.findFirst({
+    where: { id: actor.actorId, organizationId: actor.organizationId },
+    select: {
+      status: true,
+      role: true,
+      organizationRole: {
+        select: {
+          key: true,
+          isSystem: true,
+          permissions: { select: { capability: true, effect: true } },
+        },
+      },
+      permissionOverrides: {
+        where: { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+        select: { capability: true, effect: true },
+      },
+    },
+  });
+  if (!user || user.status !== 'ACTIVE')
+    return { organisationWide: false, reason: null, branchIds: [] };
+
+  let reason: BranchReach['reason'] = null;
+  if (hasAllCapabilityAccess(user)) reason = 'owner';
+  else {
+    const rules = [
+      ...user.permissionOverrides,
+      ...(user.organizationRole?.permissions ?? []).filter((rule) => rule.effect === 'DENY'),
+    ];
+    if (decideFromRules(rules, ALL_BRANCHES_ACTION) === true) reason = 'all-branches-holder';
+  }
+
+  if (reason) {
+    const branches = await db.pharmacyBranch.findMany({
+      where: { organizationId: actor.organizationId, active: true },
+      select: { id: true },
+      orderBy: { id: 'asc' },
+    });
+    return { organisationWide: true, reason, branchIds: branches.map((branch) => branch.id) };
+  }
+  const assignments = await db.pharmacyBranchAssignment.findMany({
+    where: {
+      organizationId: actor.organizationId,
+      userId: actor.actorId,
+      active: true,
+      branch: { organizationId: actor.organizationId, active: true },
+    },
+    select: { branchId: true },
+    orderBy: { branchId: 'asc' },
+  });
+  return {
+    organisationWide: false,
+    reason: null,
+    branchIds: assignments.map((row) => row.branchId),
+  };
+}
+
+/** The same refusal whether the branch is missing, inactive, foreign or simply not theirs. */
+export const BRANCH_REACH_REFUSAL = 'You do not have access to this branch.';
+
+export async function assertBranchReach(
+  db: ScopedDb,
+  actor: BranchActor,
+  branchId: string,
+  now?: Date
+): Promise<BranchReach> {
+  const reach = await branchReach(db, actor, now);
+  if (!reach.branchIds.includes(branchId))
+    throw new TRPCError({ code: 'FORBIDDEN', message: BRANCH_REACH_REFUSAL });
+  return reach;
+}
+
+export const ORG_WIDE_HOLDER_AUDIT_ACTION = 'pharmacy.branch.org_wide_holder_access';
+
+/**
+ * The audit annotation for a use of the grant, following the inventory
+ * `admin_branch_exception` pattern: the caller writes the row (action, target branch, this
+ * metadata) before acting. The owner works at every branch of their own accord and needs
+ * none; only a holder is annotated, with reason `org-wide-holder`. Support sessions record
+ * who is supporting and who they act as.
+ */
+export function branchReachAuditAnnotation(
+  reach: Pick<BranchReach, 'reason'>,
+  branchId: string,
+  support?: { supportSessionId?: string; platformUserId?: string; actingAsTenantUserId: string }
+): { action: string; metadata: Record<string, unknown> } | null {
+  if (reach.reason !== 'all-branches-holder') return null;
+  return {
+    action: ORG_WIDE_HOLDER_AUDIT_ACTION,
+    metadata: {
+      branchId,
+      reason: 'org-wide-holder',
+      ...(support ? { ...support } : {}),
+    },
+  };
 }

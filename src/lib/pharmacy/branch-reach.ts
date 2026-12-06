@@ -47,7 +47,12 @@ export async function resolveBranchReach(
   });
   if (!person || person.status !== 'ACTIVE') return { kind: 'assigned', branchIds: [] };
   if (hasAllCapabilityAccess(person)) return { kind: 'all' };
-  const rules = [...person.permissionOverrides, ...(person.organizationRole?.permissions ?? [])];
+  // OW2: the grant belongs to a person, never a role. A role's ALLOW is ignored; a role's
+  // DENY still defeats it (deny wins).
+  const rules = [
+    ...person.permissionOverrides,
+    ...(person.organizationRole?.permissions ?? []).filter((rule) => rule.effect === 'DENY'),
+  ];
   if (decideFromRules(rules, ALL_BRANCHES_ACTION) === true) return { kind: 'all' };
   const assignments = await db.pharmacyBranchAssignment.findMany({
     where: {

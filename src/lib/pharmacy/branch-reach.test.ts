@@ -63,9 +63,9 @@ describe('OW1: resolveBranchReach', () => {
     ],
     ['a holder of the exact grant', { overrides: allow('pharmacy:all-branches') }, { kind: 'all' }],
     [
-      'a holder through their role',
-      { roleKey: 'custom', rolePermissions: allow('pharmacy:all-branches') },
-      { kind: 'all' },
+      'a role that carries the grant (OW2: ignored, a role never gives it)',
+      { roleKey: 'custom', rolePermissions: allow('pharmacy:all-branches'), assigned: ['b1'] },
+      { kind: 'assigned', branchIds: ['b1'] },
     ],
     [
       'an administrator without the wildcard',

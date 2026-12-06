@@ -36,7 +36,12 @@ import {
   pharmacySubRoleStates,
   type PharmacySubRoleState,
 } from '@/lib/abac/pharmacy-sub-roles';
-import { isWeightyPharmacySubRole } from '@/lib/abac/pharmacy-sub-role-weight';
+import {
+  ALL_BRANCHES_CAPABILITY,
+  ALL_BRANCHES_ROLE_REFUSAL,
+  ALL_BRANCHES_SUB_ROLE_KEY,
+  isWeightyPharmacySubRole,
+} from '@/lib/abac/pharmacy-sub-role-weight';
 import { approvalAuthenticatorPartySelect } from '@/lib/approval-authenticator';
 import type { AuthzDb } from '@/lib/authz';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -500,7 +505,28 @@ export async function guardPharmacyAccessChanges<T>(
       before: Object.fromEntries(before.states),
       after: Object.fromEntries(after.states),
     });
+    // OW2: the all-branches ability belongs to a person, never to a role. A role that carries
+    // it as an exact ALLOW is refused when it is given to someone (the resolver also ignores it).
+    if (
+      roleChanged &&
+      targetAfter.organizationRole?.permissions.some(
+        (rule) => rule.capability === ALL_BRANCHES_CAPABILITY && rule.effect === 'ALLOW'
+      )
+    )
+      throw new TRPCError({ code: 'FORBIDDEN', message: ALL_BRANCHES_ROLE_REFUSAL });
     if (!relevant) continue;
+
+    // OW2: one owner test for the all-branches ability, definition A (`hasAllCapabilityAccess`):
+    // only the live owner gives or takes it, for anyone including themselves.
+    if (
+      input.actor.kind === 'member' &&
+      changed.includes(ALL_BRANCHES_SUB_ROLE_KEY) &&
+      !(actor && hasAllCapabilityAccess(actor))
+    )
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Only the owner can change who works at every branch.',
+      });
 
     if (input.actor.kind === 'member' && actor) {
       const refusal = accessEditRefusal(
