@@ -35,7 +35,7 @@ const cases = [
     deepPage: 401,
     deepIds: pair(20000),
     filteredTotal: 11111,
-    budgetMs: { first: 1e9, deep: 1e9, filtered: 1e9 },
+    budgetMs: { first: 150, deep: 300, filtered: 1100 },
   },
   {
     name: 'alternate branch',
@@ -46,7 +46,7 @@ const cases = [
     deepPage: 401, // beyond the last page: the reader clamps to it
     deepIds: [26000, 25999],
     filteredTotal: 0,
-    budgetMs: { first: 1e9, deep: 1e9, filtered: 1e9 },
+    budgetMs: { first: 20, deep: 25, filtered: 12 },
   },
   {
     name: 'second business',
@@ -57,7 +57,7 @@ const cases = [
     deepPage: 401,
     deepIds: pair(950),
     filteredTotal: 112,
-    budgetMs: { first: 1e9, deep: 1e9, filtered: 1e9 },
+    budgetMs: { first: 60, deep: 80, filtered: 90 },
   },
 ] as const;
 type Scenario = (typeof cases)[number];
