@@ -19,6 +19,8 @@
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
+import { recallForIncomingBatch, holdReceivedDrapUnits } from './drap-recall-stock';
+import { lockReceiptRecallScope } from './drap-recall-lock';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
 import { counterSetAsidesInForce } from './offline-cash-selling';
 
@@ -372,6 +374,7 @@ export async function receiveLot(db: ScopedDb, scope: LedgerScope, input: Receiv
     include: { medicine: { select: { coldChain: true } } },
   });
   if (!batch) throw new PharmacyInventoryError('CROSS_TENANT_REFERENCE');
+  if (input.receivedAt) await lockReceiptRecallScope(db, scope.organizationId, batch.medicineId);
 
   const receivingLocation = await assertLocationInBranch(db, scope, input.stockLocationId);
   assertColdChainStorage(batch.medicine.coldChain, receivingLocation.coldChain);
@@ -390,6 +393,8 @@ export async function receiveLot(db: ScopedDb, scope: LedgerScope, input: Receiv
 
   const receivedAt = input.receivedAt ?? null;
 
+  const ingest = receivedAt ? await recallForIncomingBatch(db, scope, batch) : null;
+  const recall = ingest?.recallNotice;
   const lot = await db.pharmacyInventoryLot.create({
     data: {
       organizationId: scope.organizationId,
@@ -446,7 +451,15 @@ export async function receiveLot(db: ScopedDb, scope: LedgerScope, input: Receiv
       reason: input.quarantine.reason,
     });
 
-  return { lot, movement, quarantineMovement };
+  if (ingest && recall && movement) {
+    await holdReceivedDrapUnits(db, scope, ingest.id, recall, movement);
+  }
+  return {
+    lot,
+    movement,
+    quarantineMovement,
+    ...(recall ? { recallReference: recall.reference } : {}),
+  };
 }
 
 async function assertLocationInBranch(db: ScopedDb, scope: LedgerScope, stockLocationId: string) {

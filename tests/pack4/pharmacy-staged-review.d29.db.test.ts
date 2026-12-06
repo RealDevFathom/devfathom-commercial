@@ -449,29 +449,29 @@ describe.skipIf(!runtimeUrl)('D29 staged review on PostgreSQL under the runtime 
     }
   );
 
-  // Defect: neither mutation opts into the support-session refusal middleware.
-  it.fails.each(mutations)(
-    '%s refuses support before accessing staged-review data',
-    async (name) => {
-      await withRollback(editor, async (db) => {
-        const support = {
-          supportSessionId: `${prefix}-support`,
-          platformUserId: `${prefix}-operator`,
-          organizationId: orgA,
-          tenantUserId: editor.id,
-          tenantUserRole: 'ADMIN' as const,
-          expiresAt: new Date(Date.now() + 60_000),
-          reason: 'D29 synthetic support session',
-        };
-        await expect(
-          calls[name](caller(withoutResolverData(db), editor, support), branchA)
-        ).rejects.toMatchObject({
-          code: 'FORBIDDEN',
-          message: SUPPORT_SESSION_REFUSED_MESSAGE,
-        });
+  // Intended: support may run stageBatch and stagingUpload (tests/fixtures/support-session-mutation-policy.ts:332).
+  it.each(mutations)('%s lets support reach the staged-review data', async (name) => {
+    await withRollback(editor, async (db) => {
+      const support = {
+        supportSessionId: `${prefix}-support`,
+        platformUserId: `${prefix}-operator`,
+        organizationId: orgA,
+        tenantUserId: editor.id,
+        tenantUserRole: 'ADMIN' as const,
+        expiresAt: new Date(Date.now() + 60_000),
+        reason: 'D29 synthetic support session',
+      };
+      const result = await calls[name](
+        caller(withoutResolverData(db), editor, support),
+        branchA
+      ).catch((error: unknown) => error);
+      expect(result).toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'D29 stopped before support actor could access staging data',
       });
-    }
-  );
+      expect(result).not.toMatchObject({ message: SUPPORT_SESSION_REFUSED_MESSAGE });
+    });
+  });
 
   it('stagingUpload previews the same file twice without saving staging state', async () => {
     await withRollback(editor, async (db) => {

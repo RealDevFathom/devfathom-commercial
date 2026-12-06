@@ -875,7 +875,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'run-stock-branches-locations',
-        text: "Run stock at their branches: locations, temperature logs, batches, stock counts (approving others'), write-offs, releasing stock that returns, receiving or expiry checks held in quarantine (never a safety hold), transfers, supplier claims, shelf labels and expiry markdowns",
+        text: "Run stock at their branches: locations, temperature logs, batches, stock counts (approving others'; a count never adds units to a recalled batch), write-offs, releasing stock that returns, receiving or expiry checks held in quarantine (never a safety hold, and stock of a recalled batch only with Controlled medicines and safety), transfers, supplier claims, shelf labels and expiry markdowns",
         sites: { 'src/server/routers/pharmacy-inventory.ts': 2 },
       },
       {
@@ -1185,7 +1185,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'manage-recalls-whole-pharmacy',
-        text: 'Manage recalls for the whole pharmacy, see recall contact lists, block or unblock batches and quarantine stock at any branch',
+        text: 'Manage recalls for the whole pharmacy, see recall contact lists, block batches and quarantine stock at any branch. Closing a recall leaves its batches blocked until an authorized pharmacist explicitly releases each batch. The release records who cleared it and when, and cannot override another open recall',
         sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
       },
       {
@@ -1253,6 +1253,19 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
         id: 'owner-approve-no-reviewer',
         text: 'As the owner and a workspace administrator, while nobody else can review: approve catalogue changes, review medicine details and publish or withdraw medicines, approving with a fresh authenticator code (or PIN, if the owner turned the authenticator off)',
         sites: {},
+      },
+    ],
+  },
+  {
+    key: 'all-branches',
+    label: 'All branches',
+    homeRole: 'owner',
+    actions: ['pharmacy:all-branches'],
+    allows: [
+      {
+        id: 'work-at-every-branch',
+        text: 'Can work at every branch, like the owner. Only the owner can give or remove this.',
+        sites: { 'src/lib/pharmacy/branch-reach.ts': 1 },
       },
     ],
   },

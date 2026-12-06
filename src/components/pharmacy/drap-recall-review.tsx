@@ -105,6 +105,11 @@ function MatchSummary({ item }: { item: QueueItem }) {
             ? 'one batch'
             : `every batch of this medicine (${item.batches.length})`}
         </p>
+        {item.batchesChanged ? (
+          <p role="status" className="mt-2 font-medium">
+            The batch list has changed since this alert was drafted.
+          </p>
+        ) : null}
         <ul className="mt-2 space-y-1">
           {item.batches.map((batch) => (
             <li key={batch.id} className="flex justify-between gap-4 tabular-nums">
@@ -115,9 +120,9 @@ function MatchSummary({ item }: { item: QueueItem }) {
         </ul>
         <p className="mt-2 text-text-muted">
           Confirming opens a recall and moves {units} available units to quarantine.
-          {item.alert.batchNumbers.length
-            ? ''
-            : ' The alert names no batch, so every batch of this medicine is included.'}
+          {item.allBatches
+            ? ' This list shows current stock. Every batch present at confirmation will be included.'
+            : ''}
         </p>
       </div>
     );
@@ -144,11 +149,13 @@ function MatchSummary({ item }: { item: QueueItem }) {
 function PendingAlert({
   item,
   pending,
+  onReview,
   onConfirm,
   onDismiss,
 }: {
   item: QueueItem;
   pending?: boolean;
+  onReview: () => void;
   onConfirm: (ingestId: string, note?: string) => Promise<unknown>;
   onDismiss: (ingestId: string, reason: string) => Promise<unknown>;
 }) {
@@ -167,7 +174,14 @@ function PendingAlert({
       {mode === 'idle' ? (
         <div className="flex flex-wrap gap-2">
           {item.matchStatus === 'MATCHED' ? (
-            <Button size="touch" variant="destructive" onClick={() => setMode('confirm')}>
+            <Button
+              size="touch"
+              variant="destructive"
+              onClick={() => {
+                if (item.allBatches) onReview();
+                setMode('confirm');
+              }}
+            >
               Review recall and quarantine
             </Button>
           ) : null}
@@ -295,6 +309,7 @@ export function DrapRecallReviewView({
                 key={item.id}
                 item={item}
                 pending={pending}
+                onReview={onRetry}
                 onConfirm={onConfirm}
                 onDismiss={onDismiss}
               />
@@ -364,7 +379,7 @@ export function DrapRecallReview() {
       loading={query.isLoading}
       error={query.isError}
       forbidden={code === 'FORBIDDEN' || code === 'UNAUTHORIZED'}
-      pending={confirm.isPending || dismiss.isPending}
+      pending={query.isFetching || confirm.isPending || dismiss.isPending}
       mutationError={confirm.error?.message ?? dismiss.error?.message}
       onRetry={() => void query.refetch()}
       onConfirm={async (ingestId, note) => {

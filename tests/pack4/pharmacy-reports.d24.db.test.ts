@@ -71,6 +71,11 @@ const matrix = {
     run: (api, e) => api.categoryGrowth({ ...filters(e), configuration: [] }),
   },
   marketing: { gate: 'financial', mode: 'bounded', run: (api, e) => api.marketing(filters(e)) },
+  winBackPreview: {
+    gate: 'financial',
+    mode: 'bounded',
+    run: (api, e) => api.winBackPreview({ branchId: e.branchId, page: 1 }),
+  },
   lostSalesRecovery: {
     gate: 'financial',
     mode: 'bounded',
@@ -431,8 +436,8 @@ suite('D24 pharmacy Reports caller under runtime RLS', () => {
   }
 
   for (const [name, { run }] of mutations) {
-    // Reports mutations are currently support-permitted, so use a denied actor and never run the supported write.
-    it.fails(`${name}: refuses the support session before member permissions`, async () => {
+    // Intended: support may run every pharmacyReports mutation (tests/fixtures/support-session-mutation-policy.ts:277-278); a denied actor stands in so no supported write runs.
+    it(`${name}: leaves the support session to the member permissions`, async () => {
       await fixture(async ({ target, withApi, state }) => {
         const before = await state(target);
         const out = await withApi(target, target.support, { support: true }, (api) =>
@@ -442,8 +447,9 @@ suite('D24 pharmacy Reports caller under runtime RLS', () => {
         expect(out).toEqual({
           ok: false,
           code: 'FORBIDDEN',
-          message: SUPPORT_SESSION_REFUSED_MESSAGE,
+          message: 'You do not have permission for this action.',
         });
+        expect(out).not.toMatchObject({ message: SUPPORT_SESSION_REFUSED_MESSAGE });
       });
     });
   }
