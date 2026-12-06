@@ -97,11 +97,9 @@ function envelope(
  * checks that seal. This counter's first sale names no sale before it.
  */
 function command(multiplier: number) {
-  return router.counterReplaySchema.parse(
-    offlineSaleChain(SCOPE, DEVICE, 'pcd_secret').seal(unsealedCommand(multiplier), {
-      previousHash: null,
-    })
-  );
+  return router.counterReplaySchema.parse(offlineSaleChain(SCOPE, DEVICE, 'pcd_secret').seal(unsealedCommand(multiplier), {
+    previousHash: null,
+  }));
 }
 
 function unsealedCommand(multiplier: number) {

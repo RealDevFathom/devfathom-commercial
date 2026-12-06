@@ -304,19 +304,19 @@ export const restaurantPurchasingRouter = router({
     .input(z.object({ purchaseOrderId: ID }).strict())
     .query(({ ctx, input }) =>
       run(async () => {
-        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, {
-          allowInactiveBranches: true,
-        });
+        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, { allowInactiveBranches: true });
         return serializePurchaseOrder(await getPurchaseOrder(ctx.db, input.purchaseOrderId));
       })
     ),
 
-  getReceipt: readProcedure.input(z.object({ receiptId: ID }).strict()).query(({ ctx, input }) =>
-    run(async () => {
-      await requireReceiptAccess(ctx, input.receiptId);
-      return serializeReceipt(await getPurchaseReceipt(ctx.db, input.receiptId));
-    })
-  ),
+  getReceipt: readProcedure
+    .input(z.object({ receiptId: ID }).strict())
+    .query(({ ctx, input }) =>
+      run(async () => {
+        await requireReceiptAccess(ctx, input.receiptId);
+        return serializeReceipt(await getPurchaseReceipt(ctx.db, input.receiptId));
+      })
+    ),
 
   // ── Purchase orders — creation & line editing (DRAFT) ────────────────────────────
   createPurchaseOrder: writeProcedure
@@ -440,9 +440,7 @@ export const restaurantPurchasingRouter = router({
     .input(z.object({ purchaseOrderId: ID }).strict())
     .mutation(({ ctx, input }) =>
       run(async () => {
-        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, {
-          allowInactiveBranches: true,
-        });
+        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, { allowInactiveBranches: true });
         annotateAudit(ctx, {
           targetType: 'RestaurantPurchaseOrder',
           targetId: input.purchaseOrderId,
@@ -455,9 +453,7 @@ export const restaurantPurchasingRouter = router({
     .input(z.object({ purchaseOrderId: ID }).strict())
     .mutation(({ ctx, input }) =>
       run(async () => {
-        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, {
-          allowInactiveBranches: true,
-        });
+        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, { allowInactiveBranches: true });
         annotateAudit(ctx, {
           targetType: 'RestaurantPurchaseOrder',
           targetId: input.purchaseOrderId,

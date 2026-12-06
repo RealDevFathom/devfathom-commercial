@@ -230,7 +230,9 @@ describeIfDatabase('#709 FBR Tier-1 self-check against PostgreSQL', () => {
       ).rejects.toThrow();
       const missingCategory: Record<string, unknown> = { ...notTier1 };
       delete missingCategory.bankCardPos;
-      await expect(caller(db).recordFbrTier1Check(missingCategory as never)).rejects.toThrow();
+      await expect(
+        caller(db).recordFbrTier1Check(missingCategory as never)
+      ).rejects.toThrow();
       await expect(
         caller(db).recordFbrTier1Check({ ...notTier1, otherNotifiedCategory: 'MAYBE' } as never)
       ).rejects.toThrow();

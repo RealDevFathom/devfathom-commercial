@@ -80,16 +80,15 @@ function envelope(
   };
 }
 
+
 /**
  * DEV-957 phase 2 (hardening 4): the counter seals each sale when it is taken; the route
  * checks that seal. This counter's first sale names no sale before it.
  */
 function command(recalledBatchIds: string[] = []) {
-  return router.counterReplaySchema.parse(
-    offlineSaleChain(SCOPE, DEVICE, 'pcd_secret').seal(unsealedCommand(recalledBatchIds), {
-      previousHash: null,
-    })
-  );
+  return router.counterReplaySchema.parse(offlineSaleChain(SCOPE, DEVICE, 'pcd_secret').seal(unsealedCommand(recalledBatchIds), {
+    previousHash: null,
+  }));
 }
 
 function unsealedCommand(recalledBatchIds: string[] = []) {
@@ -169,7 +168,7 @@ beforeEach(() => {
 describe('#519 replay derives recall state', () => {
   it('requires the recall set in every signed safety lease', () => {
     const body = command();
-    const lease: Partial<(typeof body.snapshots)[0]['envelope']['safetyLease']> = {
+    const lease: Partial<typeof body.snapshots[0]['envelope']['safetyLease']> = {
       ...body.snapshots[0]!.envelope.safetyLease,
     };
     delete lease.recalledBatchIds;

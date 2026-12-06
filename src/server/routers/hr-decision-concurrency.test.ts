@@ -134,9 +134,9 @@ describe('atomic HR decisions', () => {
       context({ leaveRequest: { findFirst }, $transaction: transaction })
     );
 
-    await expect(caller.updateLeaveStatus({ id: leave.id, status: 'APPROVED' })).resolves.toBe(
-      leave
-    );
+    await expect(
+      caller.updateLeaveStatus({ id: leave.id, status: 'APPROVED' })
+    ).resolves.toBe(leave);
 
     expect(transaction).toHaveBeenCalledOnce();
     expect(mocks.notify).toHaveBeenCalledOnce();
@@ -209,9 +209,9 @@ describe('atomic HR decisions', () => {
       })
     );
 
-    await expect(caller.review({ id: resignation.id, decision: 'APPROVED' })).rejects.toMatchObject(
-      { code: 'CONFLICT' }
-    );
+    await expect(
+      caller.review({ id: resignation.id, decision: 'APPROVED' })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
 
     expect(mocks.can.mock.calls.map((args) => args[1])).toEqual(['hr:access']);
     expect(tx.resignation.updateMany).not.toHaveBeenCalled();
