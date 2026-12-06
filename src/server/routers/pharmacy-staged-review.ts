@@ -20,6 +20,7 @@ import {
   lockStagedMedicineCreation,
 } from '@/lib/pharmacy/migration/legacy-controlled';
 import { TRPCError } from '@trpc/server';
+import { absentWhenOutOfScope } from '@/server/record-refusal';
 import { z } from 'zod';
 import { adminProcedure, router, type TRPCContext } from '../trpc';
 import { admittedBranchIdsFor, requireAdmittedBranch } from '../pharmacy-access';
@@ -42,6 +43,17 @@ function organizationId(ctx: TRPCContext): string {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace scope mismatch.' });
   }
   return id;
+}
+
+/**
+ * A branch the workspace does not have and one this person is not admitted to are
+ * refused alike, so the refusal cannot be used to probe which branch ids exist.
+ */
+function reviewBranch(ctx: TRPCContext, org: string, branchId: string) {
+  return absentWhenOutOfScope(async () => {
+    await assertReviewBranch(ctx.db, org, branchId);
+    await requireAdmittedBranch(ctx, branchId);
+  }, 'Branch not found.');
 }
 
 /** Headers the staging path writes itself; an upload may not shadow its own lineage evidence. */
@@ -96,8 +108,7 @@ export const pharmacyStagedReviewRouter = router({
       .input(stagingUploadInput)
       .mutation(async ({ ctx, input }) => {
         annotateAudit(ctx, { skipInput: true });
-        await assertReviewBranch(ctx.db, organizationId(ctx), input.branchId);
-        await requireAdmittedBranch(ctx, input.branchId);
+        await reviewBranch(ctx, organizationId(ctx), input.branchId);
         const { table } = await readUpload(input);
         const suggested = excelCsvProfiler.resolveColumns(table) ?? {};
         const mapping = Object.fromEntries(
@@ -110,8 +121,7 @@ export const pharmacyStagedReviewRouter = router({
     stageBatch: catalogueEditProcedure.input(stagingInput).mutation(async ({ ctx, input }) => {
       annotateAudit(ctx, { skipInput: true });
       const org = organizationId(ctx);
-      await assertReviewBranch(ctx.db, org, input.branchId);
-      await requireAdmittedBranch(ctx, input.branchId);
+      await reviewBranch(ctx, org, input.branchId);
       const { table, bytes } = await readUpload(input);
       const indices = Object.values(input.mapping).filter(
         (index): index is number => index !== undefined
@@ -236,8 +246,7 @@ export const pharmacyStagedReviewRouter = router({
       .input(reviewScopeInput.extend({ page: z.number().int().min(1).max(10000).default(1) }))
       .query(async ({ ctx, input }) => {
         const org = organizationId(ctx);
-        await assertReviewBranch(ctx.db, org, input.branchId);
-        await requireAdmittedBranch(ctx, input.branchId);
+        await reviewBranch(ctx, org, input.branchId);
         const where = { organizationId: org, source: { organizationId: org } };
         const total = await ctx.db.pharmacyMigrationBatch.count({ where });
         const batches = await ctx.db.pharmacyMigrationBatch.findMany({
@@ -258,14 +267,14 @@ export const pharmacyStagedReviewRouter = router({
       }),
     stagedRows: adminProcedure.input(reviewListInput).query(async ({ ctx, input }) => {
       const org = organizationId(ctx);
-      await requireAdmittedBranch(ctx, input.branchId);
+      await reviewBranch(ctx, org, input.branchId);
       return listStagedMedicines(ctx.db, org, input);
     }),
     stagedDetail: adminProcedure
       .input(reviewBatchInput.extend({ rowId: z.string().min(1).max(128) }).strict())
       .query(async ({ ctx, input }) => {
         const org = organizationId(ctx);
-        await requireAdmittedBranch(ctx, input.branchId);
+        await reviewBranch(ctx, org, input.branchId);
         return stagedMedicineDetail(ctx.db, org, input);
       }),
   }),

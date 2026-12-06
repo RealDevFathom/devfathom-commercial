@@ -14,6 +14,7 @@ import {
   validateMarketingReportFilters,
 } from '@/lib/pharmacy/marketing-report';
 import { readLostSalesRecovery } from '@/lib/pharmacy/lost-sales-recovery-report';
+import { requestFingerprint } from '@/lib/pharmacy/sales';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import {
@@ -469,6 +470,8 @@ export const pharmacyReportsRouter = router({
           medicineId: z.string().min(1).optional(),
           inventoryLotId: z.string().min(1).optional(),
           prescriberId: z.string().min(1).optional(),
+          // X11b: generated once per attempt; a retry with the same key returns the first report.
+          clientRequestKey: z.string().min(8).max(128).optional(),
         })
         .strict()
         .refine((value) => !value.inventoryLotId || value.medicineId, {
@@ -482,6 +485,31 @@ export const pharmacyReportsRouter = router({
       return ctx.db.$transaction(async (tx) => {
         const db = tx as ScopedDb;
         await bindPvBranch(db, input.branchId);
+        const { clientRequestKey, ...filing } = input;
+        const actorId = ctx.session.user.id;
+        const hash = clientRequestKey
+          ? requestFingerprint({
+              ...filing,
+              occurredAt: filing.occurredAt.toISOString(),
+            })
+          : null;
+        if (clientRequestKey) {
+          await db.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(
+            hashtextextended(${[organizationId, input.branchId, actorId, 'pv-report', clientRequestKey].join(':')}, 0))`;
+          const previous = await db.pharmacyPharmacovigilanceReport.findFirst({
+            where: {
+              organizationId,
+              branchId: input.branchId,
+              createdByUserId: actorId,
+              clientRequestKey,
+            },
+          });
+          if (previous) {
+            if (previous.clientRequestHash !== hash)
+              throw new TRPCError({ code: 'CONFLICT', message: 'IDEMPOTENCY_CONFLICT' });
+            return previous;
+          }
+        }
         if (input.inventoryLotId) {
           const lot = await db.pharmacyInventoryLot.findFirst({
             where: {
@@ -504,7 +532,12 @@ export const pharmacyReportsRouter = router({
           skipInput: true,
         };
         return db.pharmacyPharmacovigilanceReport.create({
-          data: { ...input, organizationId, createdByUserId: ctx.session.user.id },
+          data: {
+            ...filing,
+            organizationId,
+            createdByUserId: actorId,
+            ...(clientRequestKey ? { clientRequestKey, clientRequestHash: hash } : {}),
+          },
         });
       });
     }),

@@ -372,17 +372,43 @@ async function event(
   });
 }
 
+/** X11b: a client request key plus the request's payload, so a retry returns the first bill. */
+export type CreateSaleRequestKey = { key: string; payload: Prisma.InputJsonValue };
+
+export function requestFingerprint(payload: Prisma.InputJsonValue) {
+  return createHash('sha256').update(canonicalJson(payload)).digest('hex');
+}
+
 export async function createSale(
   db: ScopedDb,
   scope: LedgerScope,
   quotation = false,
   /** A caller-specific precondition, checked after the shared gate and before the insert. */
-  beforeCreate?: () => Promise<void>
+  beforeCreate?: () => Promise<void>,
+  requestKey?: CreateSaleRequestKey
 ) {
   // Every creation path (counter, offline replay, customer orders) shares this gate.
   await assertStoredPharmacyMayOperate(db, scope.organizationId, scope.branchId, {
     name: 'pharmacy.sale.create',
   });
+  const hash = requestKey ? requestFingerprint(requestKey.payload) : null;
+  if (requestKey) {
+    // Serialize identical requests by organisation, branch, actor and key.
+    await db.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(
+      hashtextextended(${[scope.organizationId, scope.branchId, scope.actorId, 'open-bill', requestKey.key].join(':')}, 0))`;
+    const previous = await db.pharmacySale.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        createdByUserId: scope.actorId,
+        clientRequestKey: requestKey.key,
+      },
+    });
+    if (previous) {
+      if (previous.clientRequestHash !== hash) throw new PharmacySaleError('IDEMPOTENCY_CONFLICT');
+      return previous;
+    }
+  }
   await beforeCreate?.();
   const sale = await db.pharmacySale.create({
     data: {
@@ -390,6 +416,7 @@ export async function createSale(
       branchId: scope.branchId,
       createdByUserId: scope.actorId,
       status: quotation ? 'QUOTATION' : 'OPEN',
+      ...(requestKey ? { clientRequestKey: requestKey.key, clientRequestHash: hash } : {}),
     },
   });
   await event(db, scope, sale.id, quotation ? 'QUOTATION_CREATED' : 'CREATED');

@@ -332,7 +332,7 @@ describe.skipIf(!databaseUrl)('D14 pharmacy offline router', () => {
         const before = await state(tx);
         await expect(call(tx, 'manager', procedure)).rejects.toMatchObject({
           code: 'FORBIDDEN',
-          message: 'branch_forbidden',
+          message: 'branch_unavailable',
         });
         expect(await state(tx)).toEqual(before);
       }
@@ -383,8 +383,7 @@ describe.skipIf(!databaseUrl)('D14 pharmacy offline router', () => {
     expect(denied).toMatchObject({ code: 'FORBIDDEN' });
   });
 
-  // managedBranch exposes different messages for an unavailable branch and a missing assignment.
-  dbTest.fails(
+  dbTest(
     'the shared branch guard gives one public refusal for either lookup result',
     async ({ tx }) => {
       async function withBranchResult(procedure: Procedure, row: { id: string } | null) {

@@ -4,8 +4,8 @@ import { dirname, resolve } from 'node:path';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 
 import { resolvePharmacyE2eDatabaseUrl } from '../../../scripts/pharmacy-e2e-environment';
-import { moduleDefinitionForKey } from '../../../src/lib/module-catalog';
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
+import { removeSyntheticOwner, seedSyntheticOwner, type SyntheticOwner } from './synthetic-owner';
 
 test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy E2E seed');
 
@@ -111,10 +111,31 @@ const errorState =
 const noAccess =
   /^(?:(?:Finance|Financial report|Procurement) access required|Permission required|This module is not enabled|Access denied\.|You do not have access to this financial report scope\.|Finance read access, card-review permission and counter access at this branch are required\.)/i;
 
-// The counter seed intentionally licenses neither Accounts module and uses an administrator
-// role. Add a distinct synthetic Owner only in the disposable database. The original
-// counter seed actors and authorization policies stay unchanged.
-async function prepareAccountsFixture() {
+// The counter seed uses an administrator role. This spec owns a distinct synthetic Owner user
+// (the disposable counter seed licenses the Accounts modules and holds the approved tax profile
+// versions the Compare action needs; both are retained records, so they live in
+// scripts/seed-pharmacy-e2e.ts). The Owner is removed again in afterAll. The seeded
+// Administrator role and the counter authorization policies stay unchanged.
+const syntheticOwner: SyntheticOwner = {
+  organizationId: PHARMACY_E2E.organizationId,
+  userId: ownerId,
+  email: ownerEmail,
+  name: 'S3 Fixture Owner',
+  roleId: 'role_pharmacy_accounts_s3',
+  sourceUserId: PHARMACY_E2E.adminId,
+  grants: {
+    sourceRoleId: PHARMACY_E2E.roleId,
+    prefix: 's3_owner_',
+    capabilities: [
+      'pharmacy:counter',
+      'pharmacy:manage',
+      'reports:operational',
+      'reports:financial',
+    ],
+  },
+};
+
+async function withTenantDatabase(run: (db: Client) => Promise<void>) {
   if (process.env.STAGING_DEMO_SEED === '1') throw new Error('S3 must not use the demo database.');
   const connectionString = resolvePharmacyE2eDatabaseUrl();
   if (!['127.0.0.1', 'localhost'].includes(new URL(connectionString).hostname)) {
@@ -132,92 +153,29 @@ async function prepareAccountsFixture() {
       throw new Error('S3 fixture requires a NOSUPERUSER NOBYPASSRLS runtime role.');
     }
     await db.query('BEGIN');
-    await db.query(
-      "SELECT set_config('app.is_platform_admin', 'true', true), set_config('app.current_organization_id', '', true)"
-    );
-    for (const key of ['pharmacy-finance', 'pharmacy-reports']) {
-      const entry = moduleDefinitionForKey(key);
-      if (!entry) throw new Error('Missing Accounts module in the catalog.');
-      await db.query(
-        `INSERT INTO platform_modules(id, key, name, category, band, vertical, "routePrefix", "updatedAt")
-         VALUES ($1, $2, $3, $4, $5, $6, $7, now()) ON CONFLICT (key) DO NOTHING`,
-        [
-          `s3-${key}`,
-          key,
-          entry.name,
-          entry.category,
-          entry.band,
-          entry.vertical,
-          entry.routePrefix,
-        ]
-      );
-      await db.query(
-        `INSERT INTO platform_package_modules (id, "packageId", "moduleId", enabled)
-         SELECT $1, $2, id, true FROM platform_modules WHERE key = $3
-         ON CONFLICT ("packageId", "moduleId") DO NOTHING`,
-        [`s3-package-${key}`, PHARMACY_E2E.packageId, key]
-      );
-    }
-    await db.query(
-      "SELECT set_config('app.is_platform_admin', 'false', true), set_config('app.current_organization_id', $1, true)",
-      [PHARMACY_E2E.organizationId]
-    );
-    await db.query(
-      `INSERT INTO organization_roles (id,"organizationId",key,name,"isSystem","updatedAt")
-       VALUES ('role_pharmacy_accounts_s3',$1,'owner','Owner',true,now())
-       ON CONFLICT ("organizationId",key) DO NOTHING`,
-      [PHARMACY_E2E.organizationId]
-    );
-    await db.query(
-      `INSERT INTO organization_role_permissions (id,"organizationId","organizationRoleId",capability,effect)
-       SELECT 's3_owner_' || grant_rule.capability, owner."organizationId", owner.id, grant_rule.capability, grant_rule.effect
-       FROM organization_roles owner JOIN organization_role_permissions grant_rule
-         ON grant_rule."organizationId"=owner."organizationId"
-       WHERE owner."organizationId"=$1 AND owner.key='owner' AND owner."isSystem"
-         AND grant_rule."organizationRoleId"=$2
-         AND grant_rule.capability IN ('pharmacy:counter','pharmacy:manage','reports:operational','reports:financial')
-       ON CONFLICT ("organizationRoleId",capability) DO NOTHING`,
-      [PHARMACY_E2E.organizationId, PHARMACY_E2E.roleId]
-    );
-    const owner = await db.query(
-      `INSERT INTO users (id,"organizationId","organizationRoleId",name,email,password,role,department,title,"updatedAt")
-       SELECT $1, r."organizationId", r.id, 'S3 Fixture Owner', $2, u.password, 'ADMIN', u.department, 'Owner', now()
-       FROM organization_roles r JOIN users u ON u."organizationId"=r."organizationId"
-       WHERE u.id=$3 AND r.key='owner' AND r."isSystem"
-       ON CONFLICT (id) DO UPDATE SET password=EXCLUDED.password`,
-      [ownerId, ownerEmail, PHARMACY_E2E.adminId]
-    );
-    if (owner.rowCount !== 1) throw new Error('Seed the disposable pharmacy workspace first.');
-    // Synthetic approved records give the Compare action its normal enabled state. No
-    // provider is contacted, and the records disappear with the disposable database.
-    for (const [version, from, to] of [
-      [1, '2026-01-01', '2026-02-01'],
-      [2, '2026-02-01', null],
-    ] as const) {
-      await db.query(
-        `INSERT INTO pharmacy_tax_profile_versions
-          (id, "organizationId", "branchId", "versionNumber", name, status, "effectiveFrom",
-           "effectiveTo", "approvalReference", "approvedAt", "approvedByUserId", "idempotencyKey")
-         VALUES ($1, $2, $3, $4, $5, 'PUBLISHED', $6, $7, $8, $6, $9, $1)
-         ON CONFLICT ("organizationId", "idempotencyKey") DO NOTHING`,
-        [
-          `tax-profile-s3-${version}`,
-          PHARMACY_E2E.organizationId,
-          PHARMACY_E2E.branchId,
-          version,
-          `Synthetic profile ${version}`,
-          from,
-          to,
-          `Synthetic approval ${version}`,
-          ownerId,
-        ]
-      );
-    }
+    await db.query("SELECT set_config('app.current_organization_id', $1, true)", [
+      PHARMACY_E2E.organizationId,
+    ]);
+    await run(db);
     await db.query('COMMIT');
+  } catch (error) {
+    await db.query('ROLLBACK').catch(() => undefined);
+    throw error;
   } finally {
     await db.end();
   }
 }
+
+const prepareAccountsFixture = () =>
+  withTenantDatabase((db) => seedSyntheticOwner(db, syntheticOwner));
+
+test.afterAll(async ({}, info) => {
+  await withTenantDatabase((db) => removeSyntheticOwner(db, syntheticOwner));
+  // The saved sign-in belongs to the removed user; a later run signs in afresh.
+  for (const role of ['owner', 'cashier'] as const) {
+    await rm(resolve(info.project.outputDir, `accounts-b.s3.${role}.json`), { force: true });
+  }
+});
 
 async function signIn(
   browser: Browser,

@@ -20,7 +20,14 @@ import {
  */
 export async function readLicenceRenewalReminders(
   db: ScopedDb,
-  input: { organizationId: string; branchId?: string; at?: Date; timeZone?: string | null }
+  input: {
+    organizationId: string;
+    branchId?: string;
+    /** Limit branch licences to these branches; omitted means every branch of the tenant. */
+    branchIds?: readonly string[];
+    at?: Date;
+    timeZone?: string | null;
+  }
 ): Promise<RenewalReminder[]> {
   const at = input.at ?? new Date();
   const { organizationId } = input;
@@ -28,7 +35,14 @@ export async function readLicenceRenewalReminders(
     db.branchRegulatoryProfile.findMany({
       where: {
         organizationId,
-        ...(input.branchId ? { branchId: input.branchId } : {}),
+        ...(input.branchId || input.branchIds
+          ? {
+              AND: [
+                ...(input.branchId ? [{ branchId: input.branchId }] : []),
+                ...(input.branchIds ? [{ branchId: { in: [...input.branchIds] } }] : []),
+              ],
+            }
+          : {}),
         isPlaceholder: false,
         // DEV-298: the version dated today is current from the workspace's local midnight.
         ...regulatoryProfileInForceWhere(at, input.timeZone),
