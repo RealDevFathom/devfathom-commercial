@@ -68,7 +68,6 @@ export function packetCsv(packet: FollowUpPacketData, supplierId: string) {
   const rows = packet.rows.filter((row) => row.supplierId === supplierId);
   const metadata = [
     'DRAFT',
-    packet.branch.id,
     packet.branch.name,
     packet.from,
     packet.to,
@@ -85,7 +84,6 @@ export function packetCsv(packet: FollowUpPacketData, supplierId: string) {
   ];
   const columns = [
     'pack_status',
-    'branch_id',
     'branch',
     'from',
     'to',
