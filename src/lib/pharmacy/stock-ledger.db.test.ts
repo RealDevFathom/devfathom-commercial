@@ -2171,7 +2171,11 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
       });
       return lot.id;
     });
-    let releaseSale: () => void = () => {};
+    let signalAllocated!: () => void;
+    let releaseSale!: () => void;
+    const allocated = new Promise<void>((resolve) => {
+      signalAllocated = resolve;
+    });
     const held = new Promise<void>((resolve) => {
       releaseSale = resolve;
     });
@@ -2182,21 +2186,43 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
         at: NOW,
         idempotencyKeyPrefix: `claim-race-${suffix}-sale`,
       });
+      signalAllocated();
       await held;
       return result;
     });
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await Promise.race([allocated, sale]);
     const startedClaim = Date.now();
-    const claim = inOrg(ORG_A, (db) =>
-      deps.operations.reserveSupplierClaim(db, scopeOf(fixture), {
+    let claimPid = 0;
+    const claim = inOrg(ORG_A, async (db) => {
+      const [backend] = await db.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+      claimPid = backend.pid;
+      return deps.operations.reserveSupplierClaim(db, scopeOf(fixture), {
         inventoryLotId: lotId,
         reservedUnits: 10,
         returnBy: LATER,
-      })
-    );
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    releaseSale();
-    const [saleOutcome, claimOutcome] = await Promise.allSettled([sale, claim]);
+      });
+    });
+    const outcomes = Promise.allSettled([sale, claim]);
+    try {
+      await vi.waitFor(
+        async () => {
+          expect(claimPid).not.toBe(0);
+          const [backend] = await inOrg(
+            ORG_A,
+            (db) =>
+              db.$queryRaw<Array<{ waiting: boolean }>>`
+              SELECT cardinality(pg_blocking_pids(${claimPid})) > 0 AS waiting
+            `
+          );
+          expect(backend.waiting).toBe(true);
+        },
+        { timeout: 3000 }
+      );
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    } finally {
+      releaseSale();
+    }
+    const [saleOutcome, claimOutcome] = await outcomes;
     const waitedMs = Date.now() - startedClaim;
     expect(saleOutcome.status).toBe('fulfilled');
     expect(claimOutcome.status).toBe('rejected');
