@@ -47,6 +47,8 @@ const matched = {
   candidateMedicines: [],
   batches: [{ id: 'batch-a', batchNumber: '26A059', availableUnits: 12 }],
   candidateBatches: [],
+  allBatches: false,
+  batchesChanged: false,
   recallScope: 'BATCH' as const,
 };
 const unmatched = {
@@ -99,6 +101,25 @@ describe('DRAP recall review screen', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm recall and quarantine' }));
     await waitFor(() => expect(base.onConfirm).toHaveBeenCalledWith('ingest-1', 'Shelf checked'));
+  });
+
+  it('refreshes an all-batches review and announces newly matched batches', () => {
+    const base = handlers();
+    const item = {
+      ...matched,
+      allBatches: true,
+      batchesChanged: true,
+      recallScope: 'MEDICINE',
+      alert: { ...alert, batchNumbers: [] },
+      batches: [...matched.batches, { id: 'late', batchNumber: 'SYNTH-LATE', availableUnits: 5 }],
+    };
+    render(<DrapRecallReviewView {...base} pending data={{ pending: [item], decided: [] }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Review recall and quarantine' }));
+    expect(base.onRetry).toHaveBeenCalledOnce();
+    expect(screen.getByRole('status')).toHaveTextContent('changed since this alert was drafted');
+    expect(screen.getByText(/SYNTH-LATE/)).toBeVisible();
+    expect(screen.getByText(/moves 17 available units/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Confirm recall and quarantine' })).toBeDisabled();
   });
 
   it('offers no confirm for an unmatched alert and requires a dismissal reason', async () => {
