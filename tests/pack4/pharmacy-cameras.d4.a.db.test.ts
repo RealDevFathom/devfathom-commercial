@@ -515,6 +515,70 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         }));
     }
 
+    it('testConnection: support can diagnose an in-tenant simulator without changing camera rows', () =>
+      inDatabase(async (f) => {
+        gateway.mode = 'simulated';
+        const before = await f.both();
+        expect(
+          await f.run(f.owner, (c) => tests.testConnection(c, f.unassigned), f.support)
+        ).toEqual({
+          outcome: 'ok',
+          discoveredProfile: 'Diagnostic simulator only; no hardware or live video',
+        });
+        expect(gateway.adapter.getSnapshot).toHaveBeenCalledExactlyOnceWith('sim-camera-1');
+        expect(gateway.transport.diagnose).not.toHaveBeenCalled();
+        expect(await f.both()).toEqual(before);
+      }));
+
+    it('setRetention: support can change only the selected simulator gateway retention', () =>
+      inDatabase(async (f) => {
+        gateway.mode = 'simulated';
+        const [ownBefore, otherBefore] = await f.both();
+        expect(await f.run(f.owner, (c) => tests.setRetention(c, f.unassigned), f.support)).toEqual(
+          { days: 23, gateways: 1 }
+        );
+        expect(await f.both()).toEqual([
+          {
+            ...ownBefore,
+            gateways: ownBefore.gateways.map((g) =>
+              g.id === f.unassigned.gatewayId
+                ? { ...g, retentionDays: 23, updatedAt: expect.any(Date) }
+                : g
+            ),
+          },
+          otherBefore,
+        ]);
+        expect(gateway.adapter.getSnapshot).not.toHaveBeenCalled();
+        expect(gateway.transport.diagnose).not.toHaveBeenCalled();
+      }));
+
+    it('capturePending: support can settle the selected expired simulator evidence without taking a still', () =>
+      inDatabase(async (f) => {
+        gateway.mode = 'simulated';
+        const [ownBefore, otherBefore] = await f.both();
+        expect(
+          await f.run(f.owner, (c) => tests.capturePending(c, f.unassigned), f.support)
+        ).toEqual({ processed: 1 });
+        expect(await f.both()).toEqual([
+          {
+            ...ownBefore,
+            evidence: ownBefore.evidence.map((e) =>
+              e.id === f.unassigned.evidenceId
+                ? {
+                    ...e,
+                    status: 'FAILED',
+                    failureReason: 'CAPTURE_WINDOW_ELAPSED',
+                    updatedAt: expect.any(Date),
+                  }
+                : e
+            ),
+          },
+          otherBefore,
+        ]);
+        expect(gateway.adapter.getSnapshot).not.toHaveBeenCalled();
+        expect(gateway.transport.diagnose).not.toHaveBeenCalled();
+      }));
+
     for (const key of [
       'enrollGateway',
       'register',
@@ -575,13 +639,34 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         expect(after.cameras.find((c) => c.id === cameraId)?.enabled).toBe(false);
       }));
 
-    for (const key of [
-      'configure',
-      'setRetention',
-      'issueViewerGrant',
-      'issueLiveViewGrant',
-    ] as const) {
-      // State setters rewrite updatedAt and grant issuance inserts another row on an identical authorized retry.
+    for (const key of ['issueViewerGrant', 'issueLiveViewGrant'] as const) {
+      it(`${key}: each authorized call creates a fresh grant for the same viewer and camera`, () =>
+        inDatabase(async (f) => {
+          const [ownBefore, otherBefore] = await f.both();
+          let expected = ownBefore;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const grant = await f.run(f.restricted, async (c) => tests[key](c, f.assigned));
+            const id = 'grantId' in grant ? grant.grantId : grant.id;
+            const [ownAfter, otherAfter] = await f.both();
+            expect(expected.grants.some((row) => row.id === id)).toBe(false);
+            expect(ownAfter.grants.find((row) => row.id === id)).toMatchObject({
+              organizationId: f.restricted.organization.id,
+              cameraId: f.assigned.cameraId,
+              viewerId: f.restricted.id,
+              revokedAt: null,
+              expiresAt: grant.expiresAt,
+            });
+            expect({ ...ownAfter, grants: ownAfter.grants.filter((row) => row.id !== id) }).toEqual(
+              expected
+            );
+            expect(otherAfter).toEqual(otherBefore);
+            expected = ownAfter;
+          }
+        }));
+    }
+
+    for (const key of ['configure', 'setRetention'] as const) {
+      // State setters rewrite updatedAt on an identical authorized retry.
       it.fails(
         `${key}: retry preserves the exact domain rows created or updated by the first call`,
         () =>
