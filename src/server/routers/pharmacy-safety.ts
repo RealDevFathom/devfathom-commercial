@@ -18,6 +18,7 @@ import { maskCnic } from '@/lib/pharmacy/patient-prescriptions';
 import { createInspectionPack } from '@/lib/pharmacy/inspection-pack';
 import { installPharmacySopLibrary } from '@/lib/pharmacy/sop-library';
 import { activeLegalHoldKeys } from '@/lib/pharmacy/retention';
+import { isAdmittedBranch } from '@/lib/pharmacy/branch-admission';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
   clearLockout,
@@ -49,24 +50,47 @@ const safety = capabilityProcedure('pharmacy:safety');
 
 const LEGAL_HOLD_TARGET_MISSING = 'No record of that class with this id exists in this workspace.';
 
-/** R29.3: whether `recordId` is a record of `recordClass` in this tenant. */
-async function legalHoldTargetExists(
+/**
+ * R29.3: whether `recordId` is a record of `recordClass` in this tenant, and, for
+ * a record that belongs to a branch (register entries, sales), the branch the
+ * caller must be admitted to. Prescriptions and audit rows carry no branch.
+ */
+async function legalHoldTarget(
   db: ScopedDb,
   organizationId: string,
   recordClass: 'PRESCRIPTION' | 'CONTROLLED_REGISTER' | 'FISCAL' | 'AUDIT',
   recordId: string
-): Promise<boolean> {
+): Promise<{ exists: boolean; branchId: string | null }> {
   const query = { where: { organizationId, id: recordId }, select: { id: true } } as const;
+  const branched = { ...query, select: { id: true, branchId: true } } as const;
   switch (recordClass) {
     case 'PRESCRIPTION':
-      return (await db.prescription.findFirst(query)) !== null;
-    case 'CONTROLLED_REGISTER':
-      return (await db.pharmacyControlledRegisterEntry.findFirst(query)) !== null;
-    case 'FISCAL':
-      return (await db.pharmacySale.findFirst(query)) !== null;
+      return { exists: (await db.prescription.findFirst(query)) !== null, branchId: null };
+    case 'CONTROLLED_REGISTER': {
+      const row = await db.pharmacyControlledRegisterEntry.findFirst(branched);
+      return { exists: row !== null, branchId: row?.branchId ?? null };
+    }
+    case 'FISCAL': {
+      const row = await db.pharmacySale.findFirst(branched);
+      return { exists: row !== null, branchId: row?.branchId ?? null };
+    }
     case 'AUDIT':
-      return (await db.auditLog.findFirst(query)) !== null;
+      return { exists: (await db.auditLog.findFirst(query)) !== null, branchId: null };
   }
+}
+
+/** A record of a branch the caller is not admitted to is treated as absent. */
+async function visibleLegalHoldTarget(
+  db: ScopedDb,
+  organizationId: string,
+  actorId: string,
+  recordClass: 'PRESCRIPTION' | 'CONTROLLED_REGISTER' | 'FISCAL' | 'AUDIT',
+  recordId: string
+): Promise<boolean> {
+  const target = await legalHoldTarget(db, organizationId, recordClass, recordId);
+  if (!target.exists) return false;
+  if (target.branchId === null) return true;
+  return isAdmittedBranch(db, { organizationId, actorId }, target.branchId);
 }
 /** DEV-96: 100 years. Matches the cap in pharmacy_retention_days(). */
 const MAX_RETENTION_DAYS = 36_525;
@@ -487,10 +511,27 @@ export const pharmacySafetyRouter = router({
       return ctx.db.$transaction(async (tx) => {
         const scoped = tx as unknown as ScopedDb;
         if (
-          !(await legalHoldTargetExists(scoped, organizationId, input.recordClass, input.recordId))
+          !(await visibleLegalHoldTarget(
+            scoped,
+            organizationId,
+            ctx.session!.user.id,
+            input.recordClass,
+            input.recordId
+          ))
         ) {
           throw new TRPCError({ code: 'NOT_FOUND', message: LEGAL_HOLD_TARGET_MISSING });
         }
+        // An identical repeat of the latest event for this hold returns it, not a second row.
+        const latest = await tx.pharmacyLegalHoldEvent.findFirst({
+          where: {
+            organizationId,
+            holdKey: input.holdKey,
+            recordClass: input.recordClass,
+            recordId: input.recordId,
+          },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        });
+        if (latest && latest.kind === input.kind && latest.reason === input.reason) return latest;
         return tx.pharmacyLegalHoldEvent.create({
           data: { ...input, actorUserId: ctx.session!.user.id },
         });
@@ -506,6 +547,19 @@ export const pharmacySafetyRouter = router({
         .strict()
     )
     .query(async ({ ctx, input }) => {
+      const organizationId = ctx.entitlements?.organizationId;
+      if (!organizationId) throw new TRPCError({ code: 'UNAUTHORIZED' });
+      if (
+        !(await visibleLegalHoldTarget(
+          ctx.db,
+          organizationId,
+          ctx.session!.user.id,
+          input.recordClass,
+          input.recordId
+        ))
+      ) {
+        return { held: false, holdKeys: [] as string[] };
+      }
       const holdKeys = await activeLegalHoldKeys(ctx.db, input.recordClass, input.recordId);
       return { held: holdKeys.length > 0, holdKeys };
     }),
@@ -513,11 +567,24 @@ export const pharmacySafetyRouter = router({
     .input(z.object({ incidentId: z.string().min(1), reason: z.string().trim().min(1) }).strict())
     .mutation(async ({ ctx, input }) => {
       // DEV-913: the incident's branch goes on the audit entry.
+      const organizationId = ctx.entitlements?.organizationId;
+      if (!organizationId) throw new TRPCError({ code: 'UNAUTHORIZED' });
       const incident = await ctx.db.pharmacyRegisterIncident.findFirst({
-        where: { id: input.incidentId },
+        where: { id: input.incidentId, organizationId },
         select: { branchId: true },
       });
-      annotateAuditBranch(ctx, incident?.branchId);
+      // An incident of a branch the member is not admitted to answers as a missing one.
+      if (
+        !incident ||
+        !(await isAdmittedBranch(
+          ctx.db,
+          { organizationId, actorId: ctx.session!.user.id },
+          incident.branchId
+        ))
+      ) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'No such register incident.' });
+      }
+      annotateAuditBranch(ctx, incident.branchId);
       return ctx.db.pharmacyRegisterIncidentApproval.create({
         data: { ...input, approvedByUserId: ctx.session!.user.id },
       });
