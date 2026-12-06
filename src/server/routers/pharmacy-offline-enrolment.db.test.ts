@@ -17,13 +17,13 @@ vi.mock('@/lib/pharmacy/offline-cash-selling', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/pharmacy/offline-cash-selling')>();
   return {
     ...actual,
-    readOfflineCashSelling: vi.fn(async (...args: Parameters<typeof actual.readOfflineCashSelling>) =>
-      selling.on ? { enabled: true, available: true } : actual.readOfflineCashSelling(...args)
+    readOfflineCashSelling: vi.fn(
+      async (...args: Parameters<typeof actual.readOfflineCashSelling>) =>
+        selling.on ? { enabled: true, available: true } : actual.readOfflineCashSelling(...args)
     ),
     counterSetAsidesInForce: vi.fn(async () => selling.on),
   };
 });
-
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 if (databaseUrl) process.env.DATABASE_URL = databaseUrl;
@@ -497,55 +497,75 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
   });
 
   it('DEV-957 phase 2: the receipt-number gap report is for an assigned administrator of this tenant only', async () => {
-    expect(await refusal(act(cashierA, (api) => api.receiptNumberGaps({ branchId: ids.branchA })))).toMatchObject({
+    expect(
+      await refusal(act(cashierA, (api) => api.receiptNumberGaps({ branchId: ids.branchA })))
+    ).toMatchObject({
       code: 'FORBIDDEN',
     });
-    expect(await refusal(act(managerA, (api) => api.receiptNumberGaps({ branchId: ids.branchA })))).toMatchObject({
+    expect(
+      await refusal(act(managerA, (api) => api.receiptNumberGaps({ branchId: ids.branchA })))
+    ).toMatchObject({
       code: 'FORBIDDEN',
       message: 'branch_unavailable',
     });
-    expect(await refusal(act(ownerB, (api) => api.receiptNumberGaps({ branchId: ids.branchA })))).toMatchObject({
+    expect(
+      await refusal(act(ownerB, (api) => api.receiptNumberGaps({ branchId: ids.branchA })))
+    ).toMatchObject({
       code: 'FORBIDDEN',
     });
-    expect(Array.isArray(await act(ownerA, (api) => api.receiptNumberGaps({ branchId: ids.branchA })))).toBe(true);
+    expect(
+      Array.isArray(await act(ownerA, (api) => api.receiptNumberGaps({ branchId: ids.branchA })))
+    ).toBe(true);
   });
 
   it('DEV-957 phase 2 (review B1): offline cash selling is off, and nobody can switch it on', async () => {
     // The product state: off, and not available (no test override).
     selling.on = false;
     try {
-    expect(await act(ownerA, (api) => api.offlineCashSelling({ branchId: ids.branchA }))).toEqual({
-      enabled: false,
-      available: false,
-      message: 'Offline cash selling becomes available when sending offline sales to the server is ready.',
-    });
-    // Refused for everyone, the organisation's administrator included; nothing is written.
-    expect(
-      await refusal(act(ownerA, (api) => api.setOfflineCashSelling({ branchId: ids.branchA, enabled: true })))
-    ).toMatchObject({
-      code: 'PRECONDITION_FAILED',
-      message: 'Offline cash selling becomes available when sending offline sales to the server is ready.',
-    });
-    for (const person of [cashierA, ownerB])
+      expect(await act(ownerA, (api) => api.offlineCashSelling({ branchId: ids.branchA }))).toEqual(
+        {
+          enabled: false,
+          available: false,
+          message:
+            'Offline cash selling becomes available when sending offline sales to the server is ready.',
+        }
+      );
+      // Refused for everyone, the organisation's administrator included; nothing is written.
       expect(
-        await refusal(act(person, (api) => api.setOfflineCashSelling({ branchId: ids.branchA, enabled: true })))
-      ).toMatchObject({ code: 'FORBIDDEN' });
-    expect(
-      await refusal(act(managerA, (api) => api.offlineCashSelling({ branchId: ids.branchA })))
-    ).toMatchObject({ code: 'FORBIDDEN', message: 'branch_unavailable' });
-    // Every price list a counter is signed says so.
-    expect(await act(ownerA, (api) => api.offlineCashSelling({ branchId: ids.branchA }))).toMatchObject({
-      enabled: false,
-    });
-    // Review round 2: and nothing is proposed to be set aside for a counter.
-    const counter = await act(ownerA, (api) =>
-      api.enroll({ branchId: ids.branchA, name: 'Switch-off counter' })
-    );
-    expect(
-      await act(ownerA, (api) =>
-        api.preparationPlan({ branchId: ids.branchA, deviceId: counter.device.id })
-      )
-    ).toMatchObject({ lots: [], settingAside: false });
+        await refusal(
+          act(ownerA, (api) => api.setOfflineCashSelling({ branchId: ids.branchA, enabled: true }))
+        )
+      ).toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message:
+          'Offline cash selling becomes available when sending offline sales to the server is ready.',
+      });
+      for (const person of [cashierA, ownerB])
+        expect(
+          await refusal(
+            act(person, (api) =>
+              api.setOfflineCashSelling({ branchId: ids.branchA, enabled: true })
+            )
+          )
+        ).toMatchObject({ code: 'FORBIDDEN' });
+      expect(
+        await refusal(act(managerA, (api) => api.offlineCashSelling({ branchId: ids.branchA })))
+      ).toMatchObject({ code: 'FORBIDDEN', message: 'branch_unavailable' });
+      // Every price list a counter is signed says so.
+      expect(
+        await act(ownerA, (api) => api.offlineCashSelling({ branchId: ids.branchA }))
+      ).toMatchObject({
+        enabled: false,
+      });
+      // Review round 2: and nothing is proposed to be set aside for a counter.
+      const counter = await act(ownerA, (api) =>
+        api.enroll({ branchId: ids.branchA, name: 'Switch-off counter' })
+      );
+      expect(
+        await act(ownerA, (api) =>
+          api.preparationPlan({ branchId: ids.branchA, deviceId: counter.device.id })
+        )
+      ).toMatchObject({ lots: [], settingAside: false });
     } finally {
       selling.on = true;
     }
@@ -569,18 +589,24 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
       note: 'Entered as bill 4512',
     };
     // Not a cashier, not an unassigned manager, not another tenant.
-    expect(await refusal(act(cashierA, (api) => api.recordUnsentOfflineSale(input)))).toMatchObject({
-      code: 'FORBIDDEN',
-    });
-    expect(await refusal(act(managerA, (api) => api.recordUnsentOfflineSale(input)))).toMatchObject({
-      code: 'FORBIDDEN',
-      message: 'branch_unavailable',
-    });
+    expect(await refusal(act(cashierA, (api) => api.recordUnsentOfflineSale(input)))).toMatchObject(
+      {
+        code: 'FORBIDDEN',
+      }
+    );
+    expect(await refusal(act(managerA, (api) => api.recordUnsentOfflineSale(input)))).toMatchObject(
+      {
+        code: 'FORBIDDEN',
+        message: 'branch_unavailable',
+      }
+    );
     expect(await refusal(act(ownerB, (api) => api.recordUnsentOfflineSale(input)))).toMatchObject({
       code: 'FORBIDDEN',
     });
     expect(
-      await refusal(act(ownerA, (api) => api.recordUnsentOfflineSale({ ...input, deviceId: 'no_such_counter' })))
+      await refusal(
+        act(ownerA, (api) => api.recordUnsentOfflineSale({ ...input, deviceId: 'no_such_counter' }))
+      )
     ).toMatchObject({ code: 'NOT_FOUND' });
     expect(await act(ownerA, (api) => api.recordUnsentOfflineSale(input))).toEqual({
       recorded: true,
@@ -666,6 +692,22 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
       tx.pharmacyRegisteredDevice.findMany({ where: { name: 'Unassigned manager' } })
     );
     expect(unassigned).toEqual([]);
+  });
+
+  it('refuses a branch id that is absent exactly as one the manager is not assigned to', async () => {
+    const attempts: Array<(branchId: string) => (api: OfflineCaller) => Promise<unknown>> = [
+      (branchId) => (api) => api.enroll({ branchId, name: 'Absent branch counter' }),
+      (branchId) => (api) => api.counters({ branchId }),
+    ];
+    for (const attempt of attempts) {
+      const outOfBranch = await refusal(act(managerA, attempt(ids.branchA)));
+      const absent = await refusal(act(managerA, attempt(`br_dev957_absent_${suffix}`)));
+      expect(absent).toMatchObject({ code: 'FORBIDDEN', message: 'branch_unavailable' });
+      expect({ code: outOfBranch.code, message: outOfBranch.message }).toEqual({
+        code: absent.code,
+        message: absent.message,
+      });
+    }
   });
 
   it('releases every open quota of a revoked counter, audited, so the units can be granted again once', async () => {

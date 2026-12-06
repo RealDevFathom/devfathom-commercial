@@ -2981,7 +2981,9 @@ const purchasingRouter = router({
             where: { id: input.goodsReceiptId, organizationId },
             select: { branchId: true },
           });
-          if (source) await assertProcurementBranch(ctx, source.branchId, db);
+          if (source) {
+            await absentWhenOutOfScope(() => assertProcurementBranch(ctx, source.branchId, db));
+          }
           const destinations = new Set(input.allocations.map((a) => a.destinationBranchId));
           for (const destination of destinations) {
             await assertProcurementBranch(ctx, destination, db);

@@ -261,11 +261,6 @@ const CAPABILITY_REFUSAL = {
   code: 'FORBIDDEN',
   message: 'You do not have permission for this action.',
 };
-/** The branch stock reads carry no capability of their own. */
-/** Reads refuse at the branch rule; once PR #994 gates transferBoard, at the capability. */
-const READ_REFUSAL_MESSAGE = expect.stringMatching(
-  /^(NOT_FOUND|You do not have permission for this action\.)$/
-);
 const READS = new Set([
   'nearExpiryBoard',
   'onHand',
@@ -275,6 +270,37 @@ const READS = new Set([
   'stockSignalDigest',
   'transferBoard',
 ]);
+/**
+ * The branch stock reads carry no capability of their own, so they refuse at the branch rule
+ * with the one NOT_FOUND refusal. transferBoard sits behind pharmacy:inventory (PR #994), so
+ * for a caller without that capability it refuses at the capability check instead.
+ */
+const CAPABILITY_GATED_READS = new Set(['transferBoard']);
+/** The exact refusal of one procedure for a caller who holds no inventory capability. */
+const refusalWithoutCapability = (name: string) =>
+  READS.has(name) && !CAPABILITY_GATED_READS.has(name) ? OUTSIDE_SCOPE : CAPABILITY_REFUSAL;
+
+/** What each procedure answers once admitted, for the placeholder ids the calls carry. */
+const ADMITTED_OUTCOME: Record<string, string | null> = {
+  allocateForSale: 'INSUFFICIENT_STOCK',
+  allocateTransfer: 'BRANCH_TRANSFERS_DISABLED',
+  approveTransfer: 'CROSS_BRANCH_REFERENCE',
+  createCount: 'CROSS_BRANCH_REFERENCE',
+  createLocation: null,
+  dispatchTransfer: 'INVALID_STATE',
+  expiryBoardLots: null,
+  nearExpiryBoard: null,
+  onHand: null,
+  receiveLot: 'Pack level is outside this workspace.',
+  receiveTransferLine: 'CROSS_BRANCH_REFERENCE',
+  receiveTransferWithVariance: 'CROSS_BRANCH_REFERENCE',
+  stockSignalDashboard: null,
+  stockSignalDigest: null,
+  temperatureZoneStatuses: null,
+  transfer: 'NOT_FOUND',
+  transferBoard: null,
+  writeOff: 'COAUTH_REQUIRED',
+};
 
 /** Every one of the 18 gets past the branch rule: whatever follows is not a scope refusal. */
 async function expectAdmittedEverywhere(api: InventoryCaller, branchId: string) {
@@ -285,9 +311,9 @@ async function expectAdmittedEverywhere(api: InventoryCaller, branchId: string) 
       () => null,
       (error: { message?: string }) => error.message ?? null
     );
-    // An absent record is refused with the same NOT_FOUND, so the message cannot tell the
-    // two apart; the callers assert the persisted exception audit row of every admitted call.
-    void message;
+    // Past the branch rule: each call answers its own domain outcome (null: it succeeded), never
+    // the branch refusal, and the callers also assert the persisted exception audit row.
+    expect({ name, message }).toEqual({ name, message: ADMITTED_OUTCOME[name] });
   }
 }
 
@@ -498,6 +524,31 @@ describeIfDatabase('inventory branch assignment against Postgres', () => {
     });
   });
 
+  it('refuses a branch that is absent exactly as a branch the caller is not assigned to', async () => {
+    await act(person(ids.sibling), async (api) => {
+      const refusals = async (branchId: string) =>
+        Promise.all(
+          gatedCalls(api, branchId).map(async ([name, call]) => {
+            const outcome = await call().then(
+              () => ({ name, admitted: true }),
+              (error: { code?: string; message?: string }) => ({
+                name,
+                code: error.code,
+                message: error.message,
+              })
+            );
+            return outcome;
+          })
+        );
+      const absent = await refusals(`br_invasg_absent_${suffix}`);
+      const outOfBranch = await refusals(ids.branchA);
+      expect(absent).toHaveLength(18);
+      for (const outcome of absent)
+        expect(outcome).toEqual({ name: outcome.name, ...OUTSIDE_SCOPE });
+      expect(outOfBranch).toEqual(absent);
+    });
+  });
+
   it('admits a verified active tenant ADMIN to every active branch, and audits it', async () => {
     await act(person(ids.admin, 'ADMIN'), async (api, ctx) => {
       await expectAdmittedEverywhere(api, ids.branchA);
@@ -599,11 +650,7 @@ describeIfDatabase('inventory branch assignment against Postgres', () => {
             message: error.message,
           })
         );
-        expect(outcome).toEqual({
-          name,
-          code: READS.has(name) ? expect.stringMatching(/^(NOT_FOUND|FORBIDDEN)$/) : 'FORBIDDEN',
-          message: READS.has(name) ? READ_REFUSAL_MESSAGE : CAPABILITY_REFUSAL.message,
-        });
+        expect(outcome).toEqual({ name, ...refusalWithoutCapability(name) });
       }
       await expect(inventory.admittedInventoryBranchIds(ctx)).resolves.toEqual(new Set());
     });
@@ -630,16 +677,17 @@ describeIfDatabase('inventory branch assignment against Postgres', () => {
   ] as const)('gives no exception to an ADMIN with %s, reads included', async (_label, key) => {
     await act(person(ids[key], 'ADMIN'), async (api, ctx) => {
       for (const [name, call] of gatedCalls(api, ids.branchA)) {
-        const message = await call().then(
-          () => null,
-          (error: { message?: string }) => error.message ?? null
+        const outcome = await call().then(
+          () => ({ name, admitted: true }),
+          (error: { code?: string; message?: string }) => ({
+            name,
+            code: error.code,
+            message: error.message,
+          })
         );
         // The capability-gated procedures refuse at the capability check; the reads,
         // which carry no capability of their own, refuse at the branch rule.
-        expect({ name, message }).toEqual({
-          name,
-          message: READS.has(name) ? READ_REFUSAL_MESSAGE : CAPABILITY_REFUSAL.message,
-        });
+        expect(outcome).toEqual({ name, ...refusalWithoutCapability(name) });
       }
       await expect(inventory.admittedInventoryBranchIds(ctx)).resolves.toEqual(new Set());
     });

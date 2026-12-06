@@ -571,6 +571,26 @@ describe('configured connection diagnostics', () => {
     expect(mocks.diagnose).not.toHaveBeenCalled();
   });
 
+  it('refuses an absent camera id exactly as a camera at a branch the manager is not assigned to', async () => {
+    const manager = caller({ userId: 'manager_1', role: 'MANAGER' });
+    const refusal = () =>
+      manager.configuredConnectionDiagnostics({ cameraId: 'cam_1' }).then(
+        () => null,
+        (error: { code?: string; message?: string }) => ({
+          code: error.code,
+          message: error.message,
+        })
+      );
+
+    const outOfBranch = await refusal();
+    cameras = [];
+    const absent = await refusal();
+
+    expect(absent).toEqual({ code: 'NOT_FOUND', message: 'NOT_FOUND' });
+    expect(outOfBranch).toEqual(absent);
+    expect(mocks.diagnose).not.toHaveBeenCalled();
+  });
+
   it('refuses an unassigned non-ADMIN without probing', async () => {
     await expect(
       caller({ userId: 'manager_1', role: 'MANAGER' }).configuredConnectionDiagnostics({

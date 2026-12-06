@@ -3317,6 +3317,46 @@ describe('stored procurement branch boundaries', () => {
     });
     expect(db.pharmacyQuoteLine.findMany).not.toHaveBeenCalled();
   });
+  it.each([
+    [
+      'submitPurchaseOrder',
+      () => caller().submitPurchaseOrder({ purchaseOrderId: 'po' }),
+      () => db.pharmacyPurchaseOrder.findFirst.mockResolvedValue(null),
+    ],
+    [
+      'submitRequisition',
+      () => caller().submitRequisition({ requisitionId: 'req' }),
+      () => db.pharmacyRequisition.findFirst.mockResolvedValue(null),
+    ],
+    [
+      'compareQuotes',
+      () => caller().compareQuotes({ requisitionLineId: 'line' }),
+      () => db.pharmacyRequisitionLine.findFirst.mockResolvedValue(null),
+    ],
+  ])(
+    'refuses an absent id for %s exactly as an id on another branch',
+    async (_name, call, absentIt) => {
+      db.pharmacyRequisitionLine.findFirst.mockResolvedValue({
+        id: 'line',
+        requisition: { branchId: 'branch_b' },
+      });
+      const refusal = () =>
+        call().then(
+          () => null,
+          (error: { code?: string; message?: string }) => ({
+            code: error.code,
+            message: error.message,
+          })
+        );
+
+      const outOfBranch = await refusal();
+      absentIt();
+      const absent = await refusal();
+
+      expect(absent).toEqual({ code: 'NOT_FOUND', message: 'NOT_FOUND' });
+      expect(outOfBranch).toEqual(absent);
+    }
+  );
   it('refuses a new order naming another branch', async () => {
     await expect(
       caller().createPurchaseOrder({
@@ -4106,8 +4146,8 @@ describe('DEV-936 central purchasing honours the branch assignment', () => {
   it('refuses an allocation out of a receipt posted at a branch the buyer is not assigned to', async () => {
     db.pharmacyGoodsReceipt.findFirst.mockResolvedValue(receiptAt('branch_south'));
     await expect(allocateTo('branch_a', 'branch_a')).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: 'Branch is outside your scope.',
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expectNothingWritten();
     // The receipt's branch is read inside the allocation transaction, in this tenant.
@@ -4116,6 +4156,26 @@ describe('DEV-936 central purchasing honours the branch assignment', () => {
       select: { branchId: true },
     });
     expect(allocationEvidence.count).not.toHaveBeenCalled();
+  });
+
+  it('refuses an absent receipt id exactly as a receipt posted at an unassigned branch', async () => {
+    const refusal = async () =>
+      allocateTo('branch_a', 'branch_a').then(
+        () => null,
+        (error: { code?: string; message?: string }) => ({
+          code: error.code,
+          message: error.message,
+        })
+      );
+
+    db.pharmacyGoodsReceipt.findFirst.mockResolvedValue(receiptAt('branch_south'));
+    const outOfBranch = await refusal();
+    db.pharmacyGoodsReceipt.findFirst.mockResolvedValue(null);
+    const absent = await refusal();
+
+    expect(absent).toEqual({ code: 'NOT_FOUND', message: 'NOT_FOUND' });
+    expect(outOfBranch).toEqual(absent);
+    expectNothingWritten();
   });
 
   it.each(['buyer', 'owner'] as const)(
