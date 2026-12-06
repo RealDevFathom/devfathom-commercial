@@ -343,7 +343,9 @@ export const pharmacyMarketingRouter = router({
     .input(marketingScopeInput)
     .query(({ ctx, input }) => growthExecute(ctx, input.branchId, listGrowthInsights)),
   generateGrowth: protectedProcedure.input(growthPeriodInput).mutation(async ({ ctx, input }) => {
+    let growthBranchId: string | undefined;
     const facts = await growthExecute(ctx, input.branchId, async (db, resolved) => {
+      growthBranchId = resolved.branchId;
       const settings = await readAskFathomSettings(db, resolved.organizationId);
       if (!settings?.askFathomEnabled)
         throw new TRPCError({
@@ -356,6 +358,7 @@ export const pharmacyMarketingRouter = router({
     });
     const result = await generateGrowthRecommendations(facts, {
       organizationId: ctx.entitlements.organizationId,
+      branchId: growthBranchId,
     });
     return growthExecute(ctx, input.branchId, (db, resolved) =>
       saveGrowthInsight(db, resolved, result)

@@ -248,7 +248,7 @@ export function validateGrowthOutput(raw: unknown, input: GrowthInput): GrowthOu
 /** The adapter must authenticate and build facts. This is never a public client-input endpoint. */
 export async function generateGrowthRecommendations(
   raw: GrowthInput,
-  options: { organizationId?: string } = {}
+  options: { organizationId?: string; branchId?: string } = {}
 ): Promise<GrowthResult> {
   const deadlineAt = Date.now() + 15_000;
   const input = prepareGrowthInput(raw);
@@ -299,6 +299,7 @@ export async function generateGrowthRecommendations(
     const selected = createAIModel(process.env, {
       feature: 'growth-recommendations',
       organizationId: options.organizationId,
+      branchId: options.branchId,
     });
     for (let attempt = 0; attempt < 2; attempt++) {
       checkDeadline();

@@ -66,6 +66,23 @@ describe('growth recommendation ledger attribution', () => {
     expect(result.model).toBe('claude-test-1');
   });
 
+  it('passes the branch to the model when one is known', async () => {
+    mocks.generate.mockResolvedValue({ finishReason: 'stop', output });
+    await generateGrowthRecommendations(facts, { organizationId: 'org-a', branchId: 'branch-1' });
+    expect(mocks.model).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ organizationId: 'org-a', branchId: 'branch-1' })
+    );
+  });
+
+  it('stores null provider and model, meaning unknown, when no routing metadata comes back', async () => {
+    mocks.generate.mockResolvedValue({ finishReason: 'stop', output });
+    const result = await generateGrowthRecommendations(facts, { organizationId: 'org-a' });
+    expect(result.status).toBe('READY');
+    expect(result.provider).toBeNull();
+    expect(result.model).toBeNull();
+  });
+
   it('never records the auto selector as the provider', async () => {
     mocks.generate.mockResolvedValue({ finishReason: 'length', output: null });
     const result = await generateGrowthRecommendations(facts, { organizationId: 'org-a' });

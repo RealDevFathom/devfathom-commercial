@@ -173,10 +173,11 @@ describe('marketing AI endpoints are rate limited', () => {
     });
     expect(provider).toHaveBeenCalledTimes(MARKETING_AI_PER_USER_PER_MINUTE);
   });
-  it('passes the organisation to growth generation for the usage ledger', async () => {
+  it('passes the organisation and resolved branch to growth generation for the usage ledger', async () => {
     await caller().generateGrowth(growthInput);
     expect(mocks.growthGenerate).toHaveBeenCalledWith(expect.anything(), {
       organizationId: 'org-a',
+      branchId: input.branchId,
     });
   });
 });

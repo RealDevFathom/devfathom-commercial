@@ -179,6 +179,22 @@ describe('vision OCR with a local provider double', () => {
     );
   });
 
+  it('passes the organisation and branch to the model selection', async () => {
+    generateObject.mockReset().mockRejectedValueOnce(new Error('stop after selection'));
+    createAIModel.mockReset().mockReturnValueOnce({ model: {}, provider: 'auto', modelId: 'auto' });
+    await resolveRxOcrAdapter('VISION')
+      .extract({ ...request, organizationId: 'org-a', branchId: 'branch-1' })
+      .catch(() => undefined);
+    expect(createAIModel).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        feature: 'pharmacy-rx-ocr',
+        organizationId: 'org-a',
+        branchId: 'branch-1',
+      })
+    );
+  });
+
   it('does not invoke OCR when adapter selection fails', async () => {
     generateObject.mockReset();
     createAIModel.mockReset().mockImplementationOnce(() => {
