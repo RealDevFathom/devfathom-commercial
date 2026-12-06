@@ -98,6 +98,11 @@ async function seed(db: Client, password: string) {
       `UPDATE organizations SET "pharmacyBranchTransfersEnabled" = true WHERE id = $1`,
       [organization]
     );
+    await db.query(
+      `INSERT INTO organization_departments (id, key, name, "updatedAt")
+        VALUES ('department_pharmacy_journey_18_store', 'STORE', 'Store', now())
+        ON CONFLICT ("organizationId", key) DO NOTHING`
+    );
     const role = 'role_journey_18_stock';
     await db.query(
       `INSERT INTO organization_roles (id, key, name, "updatedAt")
@@ -114,8 +119,8 @@ async function seed(db: Client, password: string) {
       await db.query(
         `INSERT INTO users
           (id, "organizationRoleId", name, email, password, department, title, "updatedAt")
-          VALUES ($1, $2, $3, $4, $5, 'LEADERSHIP', 'Stock clerk', now())
-          ON CONFLICT (id) DO UPDATE SET password = EXCLUDED.password`,
+          VALUES ($1, $2, $3, $4, $5, 'STORE', 'Stock clerk', now())
+          ON CONFLICT (id) DO UPDATE SET password = EXCLUDED.password, department = EXCLUDED.department`,
         [actor.id, role, actor.name, actor.email, passwordHash]
       );
       for (const branchId of actor === clerk ? [source.id, destination.id] : [source.id]) {
@@ -137,11 +142,12 @@ export const test = base.extend<{ journey: { db: Client; password: string; origi
   journey: async ({ baseURL }, run) => {
     const origin = localOrigin(baseURL);
     const connectionString = resolvePharmacyE2eDatabaseUrl();
-    if (
-      process.env.STAGING_DEMO_SEED === '1' ||
-      !loopback.has(new URL(connectionString).hostname)
-    ) {
+    const database = new URL(connectionString);
+    if (process.env.STAGING_DEMO_SEED === '1' || !loopback.has(database.hostname)) {
       throw new Error('Journey 18 requires a local, disposable pharmacy database.');
+    }
+    if (!/(?:^|[-_])(?:e2e|test)(?:[-_]|$)/i.test(database.pathname.slice(1))) {
+      throw new Error('Journey 18 requires a database name containing a test or e2e marker.');
     }
     const db = new Client({ connectionString });
     await db.connect();
