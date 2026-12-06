@@ -1573,19 +1573,39 @@ export async function reserveSupplierClaim(
   });
 }
 
+/**
+ * Money and unit totals come back from PostgreSQL as bigint so a large branch cannot overflow
+ * int4. A total beyond Number.MAX_SAFE_INTEGER cannot be represented exactly, so it is refused
+ * rather than rounded.
+ */
+export function exactSafeNumber(value: bigint, what: string): number {
+  if (value > BigInt(Number.MAX_SAFE_INTEGER) || value < BigInt(Number.MIN_SAFE_INTEGER))
+    throw new RangeError(`${what} ${value} exceeds the largest exactly representable integer.`);
+  return Number(value);
+}
+
 export async function nearExpiryBoard(
   db: ScopedDb,
   scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
   at: Date
 ) {
-  return db.$queryRaw<
+  // Batches are bounded once to the widest (180 day) window; each window is then a FILTER over
+  // that set. Both joins carry organisation and branch, so no other tenant's or branch's row
+  // can reach a bucket even if a key were ever reused.
+  const rows = await db.$queryRaw<
     Array<{
       bucketDays: number;
-      units: number;
-      valueAtRiskMinor: number;
+      units: bigint;
+      valueAtRiskMinor: bigint;
       withinSupplierReturnWindow: boolean;
     }>
   >(
-    Prisma.sql`WITH windows(days) AS (VALUES (30),(60),(90),(180)) SELECT w.days AS "bucketDays",COALESCE(SUM(b."onHandUnits"),0)::int units,COALESCE(SUM(b."onHandUnits"*l."unitCostMinor"),0)::int AS "valueAtRiskMinor",COALESCE(bool_or(EXISTS(SELECT 1 FROM "pharmacy_supplier_claims" c WHERE c."organizationId"=l."organizationId" AND c."inventoryLotId"=l.id AND c.status='RESERVED' AND c."returnBy">=${at}::timestamp)),false) AS "withinSupplierReturnWindow" FROM windows w LEFT JOIN "pharmacy_manufacturing_batches" mb ON mb."organizationId"=${scope.organizationId} AND mb."expiresAt">${at}::timestamp AND mb."expiresAt"<=(${at}::timestamp+make_interval(days=>w.days)) LEFT JOIN "pharmacy_inventory_lots" l ON l."manufacturingBatchId"=mb.id AND l."branchId"=${scope.branchId} LEFT JOIN "pharmacy_stock_balances" b ON b."inventoryLotId"=l.id AND b.disposition='AVAILABLE' GROUP BY w.days ORDER BY w.days`
+    Prisma.sql`WITH windows(days) AS (VALUES (30),(60),(90),(180)), scoped AS (SELECT mb."expiresAt" AS "expiresAt", b."onHandUnits"::bigint AS units, b."onHandUnits"::bigint*l."unitCostMinor"::bigint AS value, EXISTS(SELECT 1 FROM "pharmacy_supplier_claims" c WHERE c."organizationId"=l."organizationId" AND c."branchId"=l."branchId" AND c."inventoryLotId"=l.id AND c.status='RESERVED' AND c."returnBy">=${at}::timestamp) AS claimed FROM "pharmacy_manufacturing_batches" mb JOIN "pharmacy_inventory_lots" l ON l."organizationId"=mb."organizationId" AND l."manufacturingBatchId"=mb.id AND l."branchId"=${scope.branchId} LEFT JOIN "pharmacy_stock_balances" b ON b."organizationId"=l."organizationId" AND b."branchId"=l."branchId" AND b."inventoryLotId"=l.id AND b.disposition='AVAILABLE' WHERE mb."organizationId"=${scope.organizationId} AND mb."expiresAt">${at}::timestamp AND mb."expiresAt"<=(${at}::timestamp+make_interval(days=>180))) SELECT w.days AS "bucketDays",COALESCE(SUM(s.units) FILTER (WHERE s."expiresAt"<=(${at}::timestamp+make_interval(days=>w.days))),0)::bigint AS units,COALESCE(SUM(s.value) FILTER (WHERE s."expiresAt"<=(${at}::timestamp+make_interval(days=>w.days))),0)::bigint AS "valueAtRiskMinor",COALESCE(bool_or(s.claimed) FILTER (WHERE s."expiresAt"<=(${at}::timestamp+make_interval(days=>w.days))),false) AS "withinSupplierReturnWindow" FROM windows w LEFT JOIN scoped s ON true GROUP BY w.days ORDER BY w.days`
   );
+  return rows.map((row) => ({
+    bucketDays: Number(row.bucketDays),
+    units: exactSafeNumber(row.units, 'Near-expiry units'),
+    valueAtRiskMinor: exactSafeNumber(row.valueAtRiskMinor, 'Near-expiry value at risk (paisa)'),
+    withinSupplierReturnWindow: row.withinSupplierReturnWindow,
+  }));
 }
