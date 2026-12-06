@@ -1,0 +1,273 @@
+import type { inferRouterInputs } from '@trpc/server';
+import type { pharmacySalesRouter } from '@/server/routers/pharmacy-sales';
+
+type Inputs = inferRouterInputs<typeof pharmacySalesRouter>;
+export type Procedure = keyof Inputs;
+
+// Only the branch and the requested record vary across the paired refusal calls.
+export function salesInputs(branchId: string, recordId: string, requestId: string) {
+  const branch = { branchId };
+  const saleId = recordId;
+  const sale = { branchId, saleId };
+  const deviceId = 'd27-till';
+  const businessDate = new Date('2026-02-02T00:00:00Z');
+  const reason = 'Synthetic till exercise';
+  const pin = '000000';
+  const saleLineId = recordId;
+  const medicineId = recordId;
+  const presentationId = 'd27-presentation';
+  const packLevelId = 'd27-pack';
+  const quantity = 1;
+  const canonicalUnits = 1;
+  const canonicalUnitsPerSaleUnit = 1;
+  const saleUnit = 'PACK' as const;
+  const idempotencyKey = requestId;
+  const amountMinor = 100;
+  const countedCashMinor = 0;
+  const openingFloatMinor = 0;
+  const drawerSessionId = recordId;
+  const discount = { kind: 'PERCENT' as const, bps: 100 };
+  const requestedText = 'Synthetic item';
+  const tender = {
+    ...sale,
+    deviceId,
+    businessDate,
+    type: 'CASH' as const,
+    amountMinor,
+    cashReceivedMinor: amountMinor,
+    idempotencyKey,
+  };
+  const returnedLine = {
+    saleLineId,
+    canonicalUnits,
+    disposition: 'RESTOCK' as const,
+    integrityDecision: 'Sealed',
+  };
+  return {
+    manualPaymentSettings: branch,
+    saveManualPaymentSettings: { branchId, revision: 0, settings: {} },
+    khataReminderSettings: branch,
+    saveKhataReminderSettings: {
+      branchId,
+      revision: 0,
+      settings: { enabled: true, cadenceDays: 1, minBalanceMinor: 100 },
+    },
+    discountMaximum: branch,
+    saveDiscountMaximum: { branchId, maxDiscountBps: 1, pin },
+    discountPolicy: branch,
+    saveDiscountPolicy: { branchId, revision: 0, policy: {} },
+    recordCompetitorPrice: {
+      branchId,
+      medicineId,
+      packLevelId,
+      competitorLabel: 'Synthetic sample',
+      observedPriceMinor: 100,
+      observedAt: businessDate,
+    },
+    discountSuggestions: { branchId, medicineIds: [medicineId] },
+    sandboxPayment: {
+      ...sale,
+      action: 'SALE',
+      type: 'CARD',
+      deviceId,
+      businessDate,
+      amountMinor,
+      operationKey: requestId,
+      outcome: 'APPROVED',
+      mode: 'EXECUTE',
+      reason,
+    },
+    customerDirectory: branch,
+    counterEvidence: sale,
+    dailyCloseEvidence: { branchId, closeId: recordId },
+    khataAccounts: sale,
+    khataStatement: { ...sale, familyAccountId: recordId },
+    khataPaymentAccounts: branch,
+    recordKhataPayment: {
+      branchId,
+      familyAccountId: recordId,
+      amountMinor,
+      tender: 'CASH',
+      businessDate,
+      idempotencyKey,
+      deviceId,
+    },
+    khataSignup: {
+      ...sale,
+      patientId: recordId,
+      displayName: 'Synthetic member',
+      consentGranted: true,
+    },
+    closePreview: { branchId, businessDate },
+    closeDay: {
+      branchId,
+      businessDate,
+      sourceHash: 'a'.repeat(64),
+      counts: [{ drawerSessionId, countedCashMinor }],
+      varianceNote: 'Synthetic sample',
+    },
+    reopenDay: { branchId, businessDate, closeId: recordId, reason, ownerPin: pin },
+    closeAnomalyCheck: { branchId, businessDate },
+    shiftHandoverNote: { branchId, drawerSessionId },
+    customerSnapshot: { branchId, customerId: recordId },
+    linkCustomer: { ...sale, patientId: recordId, displayName: 'Synthetic sample' },
+    scanLoyaltyCard: { ...sale, cardToken: 'd27-sample' },
+    redeemPoints: { ...sale, points: 1, deviceId, businessDate, idempotencyKey },
+    tradingDayStatus: branch,
+    drawerStatus: { branchId, deviceId },
+    openDrawer: { branchId, deviceId, businessDate, openingFloatMinor },
+    drawerMovement: { branchId, drawerSessionId, kind: 'PAID_IN', amountMinor, reason },
+    closeDrawer: { branchId, drawerSessionId, countedCashMinor },
+    openShift: { branchId, drawerSessionId, openingFloatMinor },
+    closeShift: { branchId, shiftId: recordId, countedCashMinor },
+    shiftReport: { branchId, shiftId: recordId },
+    shiftApprovers: { branchId, shiftId: recordId },
+    dayEndHour: branch,
+    saveDayEndHour: { branchId, revision: 0, dayEndsAtHour: 1 },
+    drawerCashiers: branch,
+    handoverDrawer: { branchId, drawerSessionId, toCashierId: recordId, reason },
+    dailyClose: { branchId, businessDate },
+    tenderOutcome: { ...tender, type: 'CARD', providerRef: '1234' },
+    tenderDiscardApprovers: branch,
+    discardTenderAttempt: { attempt: tender, reason, approval: { staffProfileId: recordId, pin } },
+    tender,
+    khataOverLimitApprovers: branch,
+    discountApprovers: branch,
+    billDiscountSetting: branch,
+    saveBillDiscountSetting: { branchId, enabled: true, pin },
+    discountBillLine: { ...sale, saleLineId, requestId, discount },
+    applyBillDiscount: { ...sale, discount },
+    fefoOverrideApprovers: branch,
+    scannedPackFefoApprovers: branch,
+    refundTender: {
+      branchId,
+      originalTenderId: recordId,
+      deviceId,
+      businessDate,
+      amountMinor,
+      reason,
+      idempotencyKey,
+      managerPin: pin,
+    },
+    saleReadiness: branch,
+    create: { branchId, quotation: true },
+    addLine: {
+      ...sale,
+      medicineId,
+      presentationId,
+      packLevelId,
+      saleUnit,
+      quantity,
+      canonicalUnitsPerSaleUnit,
+      idempotencyKey,
+    },
+    changeLine: {
+      ...sale,
+      saleLineId,
+      packLevelId,
+      saleUnit,
+      quantity,
+      canonicalUnitsPerSaleUnit,
+      idempotencyKey,
+    },
+    removeLine: { ...sale, saleLineId, idempotencyKey },
+    transition: { ...sale, action: 'hold' },
+    lookupReceiptByNumber: { branchId, receiptNumber: 1 },
+    returnQuote: { branchId, saleLineId, canonicalUnits },
+    returnHistory: sale,
+    returnLines: {
+      ...sale,
+      requestId,
+      reason,
+      managerPin: pin,
+      lines: [returnedLine, { ...returnedLine, saleLineId: 'd27-other-line' }],
+    },
+    returnLine: { branchId, ...returnedLine, reason, idempotencyKey, managerPin: pin },
+    returnAndRefund: {
+      branchId,
+      ...returnedLine,
+      reason,
+      idempotencyKey,
+      managerPin: pin,
+      refund: { originalTenderId: recordId, deviceId, businessDate },
+    },
+    recordCounterDemand: { branchId, requestId, requestedText, quantity, reason: 'STOCKOUT' },
+    captureDemand: {
+      branchId,
+      requestedText,
+      saleUnit,
+      quantity,
+      reason: 'STOCKOUT',
+      inventoryRuleSnapshot: {},
+    },
+    setDemandOutcome: { branchId, demandId: recordId, outcome: 'SUBSTITUTE_TAKEN' },
+    settleLostSales: branch,
+    lostSalesSummary: { branchId, from: businessDate, to: new Date('2026-02-03') },
+    updateLostSalesSettings: branch,
+    substituteProposals: { branchId, medicineId, presentationId, quantityCanonicalUnits: 1 },
+    sameSaltMarginRanking: { branchId, medicineId, presentationId, quantityCanonicalUnits: 1 },
+    higherMarginBrandMix: branch,
+    promotions: branch,
+    createPromotion: {
+      branchId,
+      name: 'Synthetic promotion',
+      effectiveFrom: businessDate,
+      effectiveTo: new Date('2026-02-03'),
+      benefitMinor: 10,
+    },
+    disablePromotion: { branchId, promotionId: recordId },
+    upsellSuggestions: { branchId, medicineIds: [medicineId] },
+    declineSubstitute: {
+      branchId,
+      requestedMedicineId: recordId,
+      requestedText,
+      saleUnit,
+      quantity,
+      inventoryRuleSnapshot: {},
+    },
+    acknowledgeDuplicateSalt: { ...sale, ingredientKey: 'Synthetic sample' },
+    recoverDemand: { branchId, demandId: recordId, saleLineId },
+    demandAggregate: { branchId, from: businessDate, to: new Date('2026-02-03') },
+    addRestockInterest: { branchId, demandEventId: recordId, quantityUnits: 1 },
+    captureSafeRestockArrival: { branchId, inventoryLotId: recordId },
+    optOutRestockInterest: { branchId, interestId: recordId },
+    recoverRestockInterest: { branchId, interestId: recordId, saleLineId },
+    linkRestockRecoveries: branch,
+    restockRecoveryReport: branch,
+    settlementAccess: undefined,
+    refundAccess: undefined,
+    dayReopenAccess: branch,
+    counterBranches: undefined,
+    dayCloseBranches: undefined,
+    counterSearch: { branchId, query: 'sample' },
+    counterVoucher: { code: 'D27-TEST', branchId },
+    checkBillLinePack: { ...sale, saleLineId, payload: '0100' },
+    authenticatePack: { branchId, payload: '0100' },
+    counterLotOptions: { branchId, medicineId },
+    openBills: branch,
+    counterCart: sale,
+    counterReceipt: sale,
+    counterReceiptPrintJob: { ...sale, locale: 'en' },
+    counterReceiptBrowserPrint: { ...sale, locale: 'en' },
+    counterReceiptWhatsApp: { ...sale, customerRequested: true },
+    counterReceiptBrowserPrintFailed: { ...sale, locale: 'en' },
+    counterReceiptBrowserPrintDispatched: { ...sale, locale: 'en', copyNumber: 1 },
+    counterReceiptFormat: branch,
+    counterUploadReceiptLogo: { branchId, contentType: 'image/png', dataBase64: 'iVBORw0KGgo=' },
+    counterSaveReceiptFormat: {
+      branchId,
+      revision: 0,
+      layout: {
+        version: 1,
+        paperWidth: 58,
+        businessText: 'Synthetic sample',
+        headerText: 'Synthetic sample',
+        footerText: 'Synthetic sample',
+        showOrderNumber: true,
+        showChannel: true,
+      },
+    },
+    counterKeymap: undefined,
+    counterSaveKeymap: { preset: 'devfathom', overrides: {} },
+  } satisfies Inputs;
+}
