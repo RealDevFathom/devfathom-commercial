@@ -36,7 +36,7 @@ import {
   type SaleUnitOption,
 } from './counter-pricing';
 import type { CounterReceipt } from './counter-receipt';
-import { priceFromLot } from './medicine';
+import { PharmacyMedicineError, priceFromLot } from './medicine';
 
 /** The replay schema's ceiling on one line's quantity. */
 export const MAX_OFFLINE_LINE_QUANTITY = 1000;
@@ -145,8 +145,12 @@ export function priceOfflineBill(
         roundingIncrementMinor: row.roundingIncrementMinor,
         quantity: line.quantity,
       });
-    } catch {
-      // Never throw while a screen renders: a unit that cannot be priced is a problem line.
+    } catch (error) {
+      // Never throw while a screen renders for a unit that prices to zero: that is a problem
+      // line. Any other failure is a real defect and must surface.
+      if (!(error instanceof PharmacyMedicineError && error.reason === 'INVALID_PRICE')) {
+        throw error;
+      }
       problems.push(
         `${row.medicineName}: ${ZERO_PRICE_UNIT_REASON} Take it off to pay for the rest.`
       );

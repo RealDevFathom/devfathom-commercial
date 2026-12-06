@@ -994,4 +994,20 @@ describe('a stored line whose unit price would be zero', () => {
     expect(bill.lines).toEqual([]);
     expect(bill.problems).toHaveLength(2);
   });
+
+  it('lets an unrelated pricing error propagate instead of reporting it as a zero price', () => {
+    const draft = {
+      draftId: 'd',
+      operatorUserId: null,
+      updatedAt: '2026-11-15T00:00:00.000Z',
+      lines: [line('PACK', 'box', 10)],
+    };
+    const broken = {
+      ...row,
+      get packPriceMinor(): number {
+        throw new Error('snapshot unreadable');
+      },
+    };
+    expect(() => priceOfflineBill(draft, [broken])).toThrow('snapshot unreadable');
+  });
 });
