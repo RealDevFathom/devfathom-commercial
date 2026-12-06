@@ -136,7 +136,7 @@ export function OwnerImportWizard() {
               {receipt.totalUnits} single units posted · Opening valuation{' '}
               {money(receipt.totalValueMinor)}.
             </p>
-            {Boolean(receipt.recallHolds?.length) && (
+            {!!receipt.recallHolds?.length && (
               <ul className="list-disc space-y-1 break-words pl-5">
                 {receipt.recallHolds.map((hold) => (
                   <li key={hold.sourceRef}>
