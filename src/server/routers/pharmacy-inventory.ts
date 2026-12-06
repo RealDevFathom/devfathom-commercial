@@ -1127,9 +1127,11 @@ export const pharmacyInventoryRouter = router({
         .strict()
     )
     .mutation(async ({ ctx, input }) =>
-      ctx.db.$transaction(async (tx) =>
-        reverseRecallQuarantine(txDb(tx), actorFor(ctx), input.recallNoticeId, input.reason)
-      )
+      ctx.db
+        .$transaction(async (tx) =>
+          reverseRecallQuarantine(txDb(tx), actorFor(ctx), input.recallNoticeId, input.reason)
+        )
+        .catch(domainError)
     ),
 
   createLocation: inventoryControl
