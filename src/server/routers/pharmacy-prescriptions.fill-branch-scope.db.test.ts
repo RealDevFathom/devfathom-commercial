@@ -62,6 +62,9 @@ type Api = {
   pharmacyPrescriptions: {
     workspace: () => Promise<Workspace>;
     recordConsent: (input: Record<string, unknown>) => Promise<{ id: string }>;
+    exportPatient: (input: { patientId: string }) => Promise<{
+      prescriptions: { lines: { fills: { id: string }[] }[] }[];
+    }>;
   };
 };
 
@@ -280,6 +283,27 @@ describeIfDatabase('X12 prescription fills are branch-scoped', () => {
         .map((fill) => fill.id)
         .sort()
     ).toEqual([...fillIds].sort());
+  });
+});
+
+describeIfDatabase('X12 exportPatient is branch-scoped like the workspace', () => {
+  const exported = async (entry: Person) => {
+    const record = await as(entry, (api) => api.pharmacyPrescriptions.exportPatient({ patientId }));
+    return record.prescriptions.flatMap((p) =>
+      p.lines.flatMap((line) => line.fills.map((f) => f.id))
+    );
+  };
+
+  it('exports only the fills of the caller’s own branch', async () => {
+    expect(await exported(P.north)).toEqual([fillIds[0]]);
+  });
+
+  it('exports no fills to a caller with no visible branch', async () => {
+    expect(await exported(P.unassigned)).toEqual([]);
+  });
+
+  it('exports every branch’s fills to an organisation admin', async () => {
+    expect((await exported(P.admin)).sort()).toEqual([...fillIds].sort());
   });
 });
 

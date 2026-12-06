@@ -378,22 +378,17 @@ export const pharmacyPrescriptionsRouter = router({
         .strict()
     )
     .mutation(({ ctx, input }) =>
-      ctx.db.$transaction(async (db) => {
-        // X12: a missing or other-organisation patient is NOT_FOUND, not a 500.
-        const patient = await (db as typeof ctx.db).pharmacyPatient.findFirst({
-          where: { id: input.patientId, organizationId: ctx.entitlements.organizationId },
-          select: { id: true },
-        });
-        if (!patient) throw new TRPCError({ code: 'NOT_FOUND', message: 'Patient not found.' });
-        return writePatientConsent(
+      ctx.db.$transaction((db) =>
+        // X12: a missing or other-organisation patient is NOT_FOUND (from the consent writer).
+        writePatientConsent(
           db as typeof ctx.db,
           ctx.entitlements.organizationId,
           ctx.session.user.id,
           // Source is client-labelled, so an authenticated staff session always
           // stays attributable as the capturing staff member, QR included.
           { ...input, staffId: ctx.session.user.id }
-        );
-      })
+        )
+      )
     ),
 
   uploadSource: fileProcedure.input(prescriptionUploadSchema).mutation(async ({ ctx, input }) => {
@@ -602,13 +597,43 @@ export const pharmacyPrescriptionsRouter = router({
   exportPatient: capabilityProcedure('pharmacy:prescriptions')
     .input(z.object({ patientId: z.string().min(1).max(200) }).strict())
     .query(async ({ ctx, input }) => {
-      const patient = await ctx.db.pharmacyPatient.findFirstOrThrow({
+      const found = await ctx.db.pharmacyPatient.findFirstOrThrow({
         where: { id: input.patientId },
         include: {
           consents: true,
           prescriptions: { include: { lines: { include: { fills: true } } } },
         },
       });
+      // X12: a fill is branch-owned, so the export carries only the fills of branches the
+      // caller can see (the workspace rule: assigned branches; an organisation admin all).
+      const organizationId = ctx.entitlements.organizationId;
+      const branches = await ctx.db.pharmacyBranch.findMany({
+        where: { organizationId, active: true },
+        select: { id: true },
+      });
+      const visibleBranchIds = new Set<string>();
+      for (const branch of branches)
+        if (
+          !(await counterBranchAssignmentDenial(
+            ctx.db,
+            ctx.session.user,
+            organizationId,
+            branch.id
+          ))
+        )
+          visibleBranchIds.add(branch.id);
+      const patient = {
+        ...found,
+        prescriptions: found.prescriptions.map((prescription) => ({
+          ...prescription,
+          lines: prescription.lines.map((line) => ({
+            ...line,
+            fills: line.fills.filter(
+              (fill) => fill.branchId !== null && visibleBranchIds.has(fill.branchId)
+            ),
+          })),
+        })),
+      };
       auditPatientRead({
         organizationId: ctx.entitlements.organizationId,
         actorId: ctx.session.user.id,
