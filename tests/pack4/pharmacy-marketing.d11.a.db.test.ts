@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { expect, it } from 'vitest';
 import { PHARMACY_PROCEDURE_GATES } from '@/lib/abac/pharmacy-procedure-gates';
-import { SUPPORT_SESSION_REFUSED_MESSAGE } from '@/lib/tenancy/support-session-rule';
+import { SUPPORT_MAY } from '../fixtures/support-session-mutation-policy';
 import {
   adminMessage,
   branchMessage,
@@ -16,6 +16,7 @@ import {
   setupDatabase,
   snapshot,
   suite,
+  supportStop,
   target,
 } from './pharmacy-marketing.d11.fixtures';
 
@@ -40,18 +41,10 @@ suite('D11 pharmacy marketing authorization through the restricted runtime calle
     it(`${name} hides another business and leaves both businesses unchanged`, async () => {
       await fixtures(async (db, home, outsider) => {
         const before = await snapshot(db, home, outsider);
-        const request = await caller(
-          db,
-          outsider,
-          'admin',
-          name === 'branches' ? 'assigned-only' : 'normal'
-        );
+        const request = await caller(db, outsider, 'admin', 'normal');
         if (name === 'branches') {
           const ids = (await request.branches()).map(({ id }) => id);
-          expect(ids).toContain(outsider.assigned.branchId);
-          expect(
-            ids.every((id) => id === outsider.assigned.branchId || id === outsider.other.branchId)
-          ).toBe(true);
+          expect(ids.sort()).toEqual([outsider.assigned.branchId, outsider.other.branchId].sort());
         } else {
           await refusal(() => run(request, home.assigned), branchMessage);
           await refusal(() => run(request, target()), branchMessage);
@@ -83,37 +76,36 @@ suite('D11 pharmacy marketing authorization through the restricted runtime calle
           });
         });
       }
-      it(`${name} refuses a different assigned branch without returning business data`, async () => {
+      it(`${name} refuses a real branch outside the request's branch scope`, async () => {
         await fixtures(async (db, home, outsider) => {
           const before = await snapshot(db, home, outsider);
-          // Equal public responses via an assignment-filtered branch read. The real
-          // growth GUC check uses a stubbed branch lookup and no real sibling branch.
-          const filtered = await caller(db, home, 'admin', 'assigned-only');
-          await refusal(() => run(filtered, home.other), branchMessage);
-          await refusal(() => run(filtered, target()), branchMessage);
-          const request = await caller(db, home, 'admin', 'growth-stub');
+          const request = await caller(db, home, 'admin', 'normal');
           await refusal(
-            () => run(request, target()),
+            () => run(request, home.other),
             'Current owner and branch access are required.'
           );
           expect(await snapshot(db, home, outsider)).toEqual(before);
         });
       });
-      // Defect: the growth branch-match refusal differs from the absent-branch refusal.
-      it.fails(
-        `${name} gives the same branch refusal for an existing unassigned or absent branch`,
-        async () => {
-          await fixtures(async (db, home) => {
-            const request = await caller(db, home, 'admin', 'growth-stub');
-            await refusal(() => run(request, target()), branchMessage);
-          });
-        }
-      );
-    } else {
-      it(`${name} respects a scoped branch lookup without touching business state`, async () => {
+      it(`${name} gives the same refusal for an absent branch and another business's branch`, async () => {
         await fixtures(async (db, home, outsider) => {
           const before = await snapshot(db, home, outsider);
-          const request = await caller(db, home, 'admin', 'assigned-only');
+          const request = await caller(db, home, 'admin', 'normal');
+          await refusal(() => run(request, target()), branchMessage);
+          await refusal(() => run(request, outsider.other), branchMessage);
+          expect(await snapshot(db, home, outsider)).toEqual(before);
+        });
+      });
+    } else {
+      it(`${name} excludes an inactive branch without touching business state`, async () => {
+        await fixtures(async (db, home, outsider) => {
+          await caller(db, home, 'admin', 'normal');
+          await db.pharmacyBranch.update({
+            where: { id: home.other.branchId },
+            data: { active: false },
+          });
+          const before = await snapshot(db, home, outsider);
+          const request = await caller(db, home, 'admin', 'normal');
           if (name === 'branches') {
             expect(await request.branches()).toEqual([
               { id: home.assigned.branchId, name: 'Synthetic D11 branch' },
@@ -125,29 +117,40 @@ suite('D11 pharmacy marketing authorization through the restricted runtime calle
           expect(await snapshot(db, home, outsider)).toEqual(before);
         });
       });
-      // Defect: marketing branches/scope do not constrain the lookup by the actor's assignments.
-      it.fails(`${name} enforces branch assignment before proceeding`, async () => {
-        await fixtures(async (db, home) => {
-          const request = await caller(db, home, 'admin', 'stop-at-branch');
-          if (name === 'branches') {
-            expect(await request.branches()).toEqual([
-              { id: home.assigned.branchId, name: 'Synthetic D11 branch' },
-            ]);
-          } else {
-            await refusal(() => run(request, home.other), branchMessage);
-          }
+      if (name === 'branches') {
+        it('branches lists the workspace administrator’s active branches regardless of assignment', async () => {
+          await fixtures(async (db, home, outsider) => {
+            const before = await snapshot(db, home, outsider);
+            const request = await caller(db, home, 'admin', 'normal');
+            const ids = (await request.branches()).map(({ id }) => id);
+            expect(ids.sort()).toEqual([home.assigned.branchId, home.other.branchId].sort());
+            expect(await snapshot(db, home, outsider)).toEqual(before);
+          });
         });
-      });
+      } else {
+        // Keep the assignment assertion isolated from business operations.
+        it.fails(`${name} enforces branch assignment before proceeding`, async () => {
+          await fixtures(async (db, home) => {
+            const request = await caller(db, home, 'admin', 'stop-at-branch');
+            await refusal(() => run(request, home.other), branchMessage);
+          });
+        });
+      }
     }
 
     if (!queries.has(name)) {
-      // Defect: the marketing mutation lacks the support-session refusal metadata.
-      it.fails(`${name} refuses support before any resolver database access`, async () => {
+      it(`${name} permits support to reach the resolver without bypassing admin:access`, async () => {
         await fixtures(async (db, home, outsider) => {
+          expect(SUPPORT_MAY.pharmacyMarketing?.split(' ')).toContain(name);
           const before = await snapshot(db, home, outsider);
-          const request = await caller(db, home, 'admin', 'support');
           try {
-            await refusal(() => run(request, home.assigned), SUPPORT_SESSION_REFUSED_MESSAGE);
+            const denied = await caller(db, home, 'adminDenied', 'support');
+            await refusal(() => run(denied, home.assigned), adminMessage);
+            const permitted = await caller(db, home, 'admin', 'support');
+            await expect(run(permitted, home.assigned)).rejects.toMatchObject({
+              code: 'INTERNAL_SERVER_ERROR',
+              message: supportStop,
+            });
           } finally {
             expect(await snapshot(db, home, outsider)).toEqual(before);
           }

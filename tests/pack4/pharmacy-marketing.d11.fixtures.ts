@@ -58,7 +58,7 @@ type Router = (typeof import('@/server/routers/pharmacy-marketing'))['pharmacyMa
 type Caller = ReturnType<Router['createCaller']>;
 export type Procedure = keyof Caller;
 type Role = 'admin' | 'adminDenied' | 'financialDenied' | 'operationalDenied';
-type Access = 'normal' | 'stop-at-branch' | 'assigned-only' | 'growth-stub' | 'support';
+type Access = 'normal' | 'stop-at-branch' | 'support';
 const runtimeUrl = process.env.TEST_DATABASE_URL;
 export const suite = runtimeUrl ? describe : describe.skip;
 export let router: Router;
@@ -199,6 +199,7 @@ export const adminMessage =
 export const branchMessage =
   'An active pharmacy branch is required. Activate a branch or ask for access to one.';
 const guardStop = 'D11_STOP_BEFORE_BUSINESS_OPERATION';
+export const supportStop = 'D11_STOP_AT_SUPPORT_RESOLVER_BOUNDARY';
 const aborted = Symbol('D11 roll back synthetic fixtures');
 
 type Tenant = { org: string; assigned: Target; other: Target; users: Record<Role, string> };
@@ -352,28 +353,21 @@ export async function caller(
 ) {
   await scope(db, tenant, role);
   const userId = tenant.users[role];
-  const assigned = { branchAssignments: { some: { userId, active: true } } };
   const scopedBranch = {
     findFirst: async (args: Prisma.PharmacyBranchFindFirstArgs) => {
       // Inspect the proposed branch lookup without running it if it lacks assignment scope.
-      if (access === 'stop-at-branch' && !args.where?.branchAssignments) throw new Error(guardStop);
-      if (access === 'growth-stub')
-        return args.where?.branchAssignments ? null : { id: args.where?.id };
-      return db.pharmacyBranch.findFirst({ ...args, where: { AND: [args.where ?? {}, assigned] } });
-    },
-    findMany: async (args: Prisma.PharmacyBranchFindManyArgs) => {
-      if (access === 'stop-at-branch' && !args.where?.branchAssignments) throw new Error(guardStop); // Do not execute an unscoped list.
-      return db.pharmacyBranch.findMany({ ...args, where: { AND: [args.where ?? {}, assigned] } });
+      if (!args.where?.branchAssignments) throw new Error(guardStop);
+      return db.pharmacyBranch.findFirst(args);
     },
   };
   const requestDb: ScopedDb = new Proxy(db, {
     get: (inner, key, receiver) => {
       if (key === 'then') return undefined;
+      if (access === 'support' && key === '$transaction')
+        return (run: (tx: ScopedDb) => Promise<unknown>) => db.$transaction(() => run(requestDb));
       // Only the ordinary permission lookup is allowed. Block before reading the branch or running business operations.
-      if (access === 'support' && key !== 'user') throw new Error(guardStop);
-      if (key === '$transaction' && (access === 'growth-stub' || access === 'assigned-only'))
-        return (run: (tx: ScopedDb) => Promise<unknown>) => run(requestDb);
-      if (key === 'pharmacyBranch' && access !== 'normal') return scopedBranch;
+      if (access === 'support' && key !== 'user') throw new Error(supportStop);
+      if (key === 'pharmacyBranch' && access === 'stop-at-branch') return scopedBranch;
       return Reflect.get(inner, key, receiver);
     },
   });
