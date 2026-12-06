@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
-import { recordNotFound } from '../record-refusal';
+import { recordNotFound } from '@/server/record-refusal';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
 import { hasModule } from '@/lib/entitlements';

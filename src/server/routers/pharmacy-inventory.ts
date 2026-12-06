@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { TRPCError } from '@trpc/server';
-import { absentWhenOutOfScope, RECORD_NOT_FOUND, recordNotFound } from '../record-refusal';
+import { absentWhenOutOfScope, RECORD_NOT_FOUND, recordNotFound } from '@/server/record-refusal';
 import { z } from 'zod';
 
 import { Prisma } from '@/generated/prisma/client';

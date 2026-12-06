@@ -14,7 +14,7 @@ import {
   verifyPurchaseApprover,
 } from '@/lib/pharmacy/purchase-approval';
 import { TRPCError } from '@trpc/server';
-import { absentWhenOutOfScope, recordNotFound } from '../record-refusal';
+import { absentWhenOutOfScope, recordNotFound } from '@/server/record-refusal';
 import {
   ControlledRestorationDenied,
   isSolePharmacist,

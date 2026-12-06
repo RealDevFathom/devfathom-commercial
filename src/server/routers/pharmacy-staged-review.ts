@@ -20,7 +20,7 @@ import {
   lockStagedMedicineCreation,
 } from '@/lib/pharmacy/migration/legacy-controlled';
 import { TRPCError } from '@trpc/server';
-import { absentWhenOutOfScope } from '../record-refusal';
+import { absentWhenOutOfScope } from '@/server/record-refusal';
 import { z } from 'zod';
 import { adminProcedure, router, type TRPCContext } from '../trpc';
 import { admittedBranchIdsFor, requireAdmittedBranch } from '../pharmacy-access';

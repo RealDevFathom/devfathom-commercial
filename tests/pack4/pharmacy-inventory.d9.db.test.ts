@@ -15,8 +15,14 @@ import {
 const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
 const permission = { code: 'FORBIDDEN', message: 'You do not have permission for this action.' };
-const branchRefusal = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
-const workspaceRefusal = { code: 'BAD_REQUEST', message: 'That record is not in this workspace.' };
+const branchRefusal = { code: 'NOT_FOUND', message: 'NOT_FOUND' };
+const workspaceRefusal = { code: 'NOT_FOUND', message: 'NOT_FOUND' };
+// These two keep the tenant-only scope lookup, which this change leaves as it was.
+const tenantOnlyScope = ['quarantinePart', 'acknowledgeRecall'];
+const tenantOnlyRefusal = {
+  code: 'BAD_REQUEST',
+  message: 'That record is not in this workspace.',
+};
 
 const tenantWide: Name[] = [
   'ingestDrapManual',
@@ -135,7 +141,7 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
           ['d9-absent', 'd9-absent'],
         ] as const) {
           await expect(call(api('other'), name, b, id, org + '-other')).rejects.toMatchObject(
-            workspaceRefusal
+            tenantOnlyScope.includes(name) ? tenantOnlyRefusal : workspaceRefusal
           );
         }
         expect(await writes(db)).toEqual(before);
@@ -207,10 +213,8 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
         scope.mockRestore();
       }
     });
-    // scopeFor checks existence before assignment, giving an invisible branch a different refusal.
-    it.fails('uses the ordinary outside-scope refusal for an invisible branch', () =>
-      expect(outcome).toMatchObject(branchRefusal)
-    );
+    it('uses the ordinary outside-scope refusal for an invisible branch', () =>
+      expect(outcome).toMatchObject(branchRefusal));
   });
 
   describe.each([
