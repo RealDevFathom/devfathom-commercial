@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  auditFailureMessage,
   findPackSizeMismatches,
   findZeroPriceRows,
   resolvePackSizes,
@@ -188,5 +189,26 @@ describe('pack size audit', () => {
     expect(rows.map((r) => r.id)).toEqual(['r1', 'p1', 'r3']);
     expect(rows[0]!.zeroUnits).toEqual(['UNIT (1 units)']);
     expect(rows[1]!.zeroUnits.length).toBe(3);
+  });
+});
+
+describe('auditFailureMessage', () => {
+  const secret = 'postgresql://audit_user:s3cr3t-pw@db.internal.example:5432/prod';
+
+  it('never contains the URL, host, user or password, only the class name', () => {
+    class ConnectionRefused extends Error {}
+    const message = auditFailureMessage(
+      new ConnectionRefused(`connect failed for ${secret} (password s3cr3t-pw)`)
+    );
+    expect(message).toContain('ConnectionRefused');
+    for (const leak of [secret, 's3cr3t-pw', 'audit_user', 'db.internal.example', 'postgresql://'])
+      expect(message).not.toContain(leak);
+  });
+
+  it('is fixed for malformed input errors and non-errors', () => {
+    expect(auditFailureMessage(new TypeError(`Invalid URL: ${secret}`))).toContain('TypeError');
+    expect(auditFailureMessage(new TypeError(`Invalid URL: ${secret}`))).not.toContain('s3cr3t');
+    expect(auditFailureMessage(secret)).toContain('UnknownError');
+    expect(auditFailureMessage(secret)).not.toContain('s3cr3t');
   });
 });

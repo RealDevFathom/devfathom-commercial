@@ -9,9 +9,21 @@
  * differs from today's resolved size. Section 2 lists printed-MRP rules and pack
  * prices whose per-unit price rounds to zero (a sale unit that would be free).
  *
- * It only SELECTs: the transaction is opened READ ONLY, scoped to the one
- * organisation, and always rolled back. Nothing is corrected automatically.
+ * It only SELECTs: the transaction is opened READ ONLY and always rolled back.
+ * Nothing is corrected automatically.
+ *
+ * WHICH ORGANISATION IS READ: the <organizationId> argument alone decides it.
+ * Row-level security will NOT stop a wrong id: the script sets
+ * app.current_organization_id to whatever you type, so a mistyped or another
+ * tenant's id simply reads that tenant. Check the id before you run it.
+ *
+ * BRANCH COVERAGE: app.current_branch_id is set to empty. The lot and stock
+ * balance policies (tenant_branch_isolation) only narrow to a branch when that
+ * setting is non-empty, so an empty setting returns every branch of the
+ * organisation. The report header states how many lots and branches were read.
+ *
  * Environment: AUDIT_DATABASE_URL (or DATABASE_URL), a restricted runtime role.
+ * Failures print a fixed message and the error class name only, never the URL.
  * Not part of CI.
  */
 import { pathToFileURL } from 'node:url';
@@ -19,6 +31,7 @@ import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 
 import {
+  auditFailureMessage,
   findPackSizeMismatches,
   findZeroPriceRows,
   type AuditLot,
@@ -38,6 +51,8 @@ export type AuditClient = {
 export type PackSizeAuditReport = {
   organizationId: string;
   generatedAt: string;
+  /** What the audit actually read, so a partial read is never silent. */
+  coverage: { lots: number; branches: string[] };
   packSizeMismatches: (PackSizeFinding & { medicine: string })[];
   zeroPrices: (ZeroPriceFinding & { medicine: string })[];
 };
@@ -151,6 +166,10 @@ export async function collectAudit(
   return {
     organizationId,
     generatedAt: at.toISOString(),
+    coverage: {
+      lots: lotRows.rows.length,
+      branches: [...new Set(lotRows.rows.map((l) => l.branchId))].sort(),
+    },
     packSizeMismatches: findPackSizeMismatches({ levels, lots: lotRows.rows, at }).map((f) => ({
       ...f,
       medicine: name(f.packLevelId),
@@ -181,6 +200,9 @@ function table(headers: string[], rows: unknown[][]): string {
 export function formatReport(report: PackSizeAuditReport): string {
   return [
     `Pack-size audit for organisation ${report.organizationId} at ${report.generatedAt} (read only)`,
+    'The organisation id argument alone decides which organisation is read; row-level security will not stop a wrong id.',
+    `Coverage: ${report.coverage.lots} lot(s) across ${report.coverage.branches.length} branch(es)` +
+      ` [${report.coverage.branches.join(', ')}]; the branch setting is empty, so no branch is excluded.`,
     '',
     `1. Pack-size mismatches (${report.packSizeMismatches.length})`,
     table(
@@ -238,11 +260,18 @@ export function formatReport(report: PackSizeAuditReport): string {
   ].join('\n');
 }
 
-async function main() {
-  const { organizationId, json } = parseArgs(process.argv.slice(2));
-  const databaseUrl = process.env.AUDIT_DATABASE_URL ?? process.env.DATABASE_URL;
-  if (!databaseUrl) throw new Error('AUDIT_DATABASE_URL or DATABASE_URL is required.');
-  const client = new pg.Client({ connectionString: databaseUrl });
+/**
+ * Open one READ ONLY transaction as the audit does, collect, and roll back.
+ * Exported so a database test can run exactly what the script runs.
+ */
+export async function runAudit(
+  connectionString: string,
+  organizationId: string,
+  at: Date
+): Promise<PackSizeAuditReport> {
+  const client = new pg.Client({ connectionString });
+  // A dropped connection emits 'error'; the pending query rejects, so swallow it here.
+  client.on('error', () => undefined);
   await client.connect();
   try {
     await client.query('BEGIN READ ONLY');
@@ -253,23 +282,27 @@ async function main() {
                 set_config('app.current_branch_id','',true)`,
         [organizationId]
       );
-      const report = await collectAudit(
-        client as unknown as AuditClient,
-        organizationId,
-        new Date()
-      );
-      console.log(json ? JSON.stringify(report, null, 2) : formatReport(report));
+      return await collectAudit(client as unknown as AuditClient, organizationId, at);
     } finally {
       await client.query('ROLLBACK').catch(() => undefined);
     }
   } finally {
-    await client.end();
+    await client.end().catch(() => undefined);
   }
+}
+
+async function main() {
+  const { organizationId, json } = parseArgs(process.argv.slice(2));
+  const databaseUrl = process.env.AUDIT_DATABASE_URL ?? process.env.DATABASE_URL;
+  if (!databaseUrl) throw new Error('missing database url');
+  const report = await runAudit(databaseUrl, organizationId, new Date());
+  console.log(json ? JSON.stringify(report, null, 2) : formatReport(report));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error: unknown) => {
-    console.error(error instanceof Error ? error.message : 'Audit failed.');
+    // Fixed sentence + class name only: error messages can echo the connection string.
+    console.error(auditFailureMessage(error));
     process.exitCode = 1;
   });
 }

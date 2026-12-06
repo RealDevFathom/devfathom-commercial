@@ -246,3 +246,21 @@ export function findZeroPriceRows(input: {
   }
   return findings;
 }
+
+/**
+ * The only text the audit script prints for a failure. It never includes the
+ * error message, because a connection or URL parse error can echo the
+ * connection string (host, user, password). Only the error class name is added,
+ * and only when it is a plain identifier.
+ */
+export function auditFailureMessage(error: unknown): string {
+  const name =
+    error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.constructor.name)
+      ? error.constructor.name
+      : 'UnknownError';
+  return (
+    `Pack-size audit failed (${name}). ` +
+    'Check AUDIT_DATABASE_URL (or DATABASE_URL), the organisation id and the arguments; ' +
+    'connection details are never printed.'
+  );
+}
