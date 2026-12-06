@@ -98,6 +98,11 @@ async function seed(db: Client, password: string) {
       `UPDATE organizations SET "pharmacyBranchTransfersEnabled" = true WHERE id = $1`,
       [organization]
     );
+    await db.query(
+      `INSERT INTO organization_departments (id, key, name, "updatedAt")
+        VALUES ('department_pharmacy_journey_18_store', 'STORE', 'Store', now())
+        ON CONFLICT ("organizationId", key) DO NOTHING`
+    );
     const role = 'role_journey_18_stock';
     await db.query(
       `INSERT INTO organization_roles (id, key, name, "updatedAt")
@@ -114,8 +119,8 @@ async function seed(db: Client, password: string) {
       await db.query(
         `INSERT INTO users
           (id, "organizationRoleId", name, email, password, department, title, "updatedAt")
-          VALUES ($1, $2, $3, $4, $5, 'LEADERSHIP', 'Stock clerk', now())
-          ON CONFLICT (id) DO UPDATE SET password = EXCLUDED.password`,
+          VALUES ($1, $2, $3, $4, $5, 'STORE', 'Stock clerk', now())
+          ON CONFLICT (id) DO UPDATE SET password = EXCLUDED.password, department = EXCLUDED.department`,
         [actor.id, role, actor.name, actor.email, passwordHash]
       );
       for (const branchId of actor === clerk ? [source.id, destination.id] : [source.id]) {

@@ -663,6 +663,7 @@
   --surface-sunken: #f1f1ee;
   --surface-raised: #ffffff;
   --surface-inverse: #111110;
+  --overlay-backdrop: rgb(0 0 0 / 45%);
 
   --text-strong: #111110;
   --text-body: #333330;
@@ -792,6 +793,7 @@
   --surface-sunken: #181817;
   --surface-raised: #2c2c29;
   --surface-inverse: #f7f7f4;
+  --overlay-backdrop: rgb(0 0 0 / 45%);
   --text-strong: #f7f7f4;
   --text-body: #dfdfda;
   --text-muted: #aaa9a3;

@@ -177,7 +177,7 @@ describe('counter device cookie attributes', () => {
     });
   });
 
-  it.each(['localhost', '127.0.0.1'])(
+  it.each(['localhost', '127.0.0.1', '[::1]'])(
     'permits a non-secure cookie over HTTP on %s only outside production',
     (host) => {
       const local = request({}, 'POST', `http://${host}:3000`);
@@ -187,6 +187,23 @@ describe('counter device cookie attributes', () => {
       expect(counterDeviceCookieSecure(local)).toBe(true);
     }
   );
+
+  it.each(['localhost', '127.0.0.1', '[::1]'])(
+    'keeps the Secure attribute over HTTPS on %s in development',
+    (host) => {
+      vi.stubEnv('NODE_ENV', 'development');
+      expect(counterDeviceCookieSecure(request({}, 'POST', `https://${host}:3000`))).toBe(true);
+    }
+  );
+
+  it('keeps the Secure attribute in production without reading a spoofed Host', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    const spoofed = request({ host: '[::1]:3000' }, 'POST', 'http://counter.example.test');
+    const readHeader = vi.spyOn(spoofed.headers, 'get');
+
+    expect(counterDeviceCookieSecure(spoofed)).toBe(true);
+    expect(readHeader).not.toHaveBeenCalled();
+  });
 
   it('keeps the Secure attribute on non-local HTTP in development', () => {
     vi.stubEnv('NODE_ENV', 'development');

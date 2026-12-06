@@ -387,8 +387,8 @@ describe('DEV-957 bind route: setting the device cookie', () => {
     state.role = 'EMPLOYEE';
     fakeDb.pharmacyBranchAssignment.findFirst.mockResolvedValueOnce(null as never);
     response = await bind.bindPharmacyCounterBrowser(bindRequest({ origin: ORIGIN }));
-    expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: 'branch_forbidden' });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'unauthorized_device' });
     expect(mocks.auditCreate).not.toHaveBeenCalled();
   });
 

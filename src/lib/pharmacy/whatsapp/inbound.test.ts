@@ -212,6 +212,28 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('handleInboundWhatsAppMessage consent gate', () => {
+  it.each(['band karo', 'unsubscribe'])(
+    'removes an eligible customer from marketing after a %s reply',
+    async (keyword) => {
+      knownCustomer(true);
+      store.consents = [recordedConsent('MARKETING', true, new Date('2026-10-06T09:00:00Z'))];
+      expect(await marketingEligibility()).toBeNull();
+
+      const reply = message(keyword);
+      await expect(handleInboundWhatsAppMessage('org_a', provider, reply)).resolves.toBe(
+        'OPTED_OUT'
+      );
+      expect(store.consents.at(-1)).toMatchObject({
+        purpose: 'MARKETING',
+        channel: 'WHATSAPP',
+        granted: false,
+        recordedAt: reply.receivedAt,
+        source: 'REPLY',
+      });
+      expect(await marketingEligibility()).toBe('OPTED_OUT');
+    }
+  );
+
   it('START enables utility replies without granting marketing consent', async () => {
     knownCustomer(false);
     const utility = recordedConsent('REMINDERS', true, new Date('2026-10-06T09:00:00Z'));

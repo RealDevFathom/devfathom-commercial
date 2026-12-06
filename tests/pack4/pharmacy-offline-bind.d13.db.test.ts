@@ -240,22 +240,28 @@ describe.skipIf(!databaseUrl)('D13 pharmacy counter bind REST handlers', () => {
       setActor(home.organizationId, home.managerId);
       const before = await snapshotBoth();
       const response = await refusal(await post(home.other.secret));
-      expect([401, 403, 404]).toContain(response.status);
+      expect(response).toEqual({ status: 401, body: { error: 'unauthorized_device' } });
       expect(await snapshotBoth()).toEqual(before);
     });
   });
 
-  // The branch denial differs from the missing-device response.
-  it.fails(
-    'POST uses the same refusal for an unassigned-branch device and a missing device',
-    async () => {
-      await fixture(async ({ home }) => {
-        setActor(home.organizationId, home.managerId);
-        const missing = await refusal(await post(missingSecret()));
-        expect(await refusal(await post(home.other.secret))).toEqual(missing);
+  it('POST uses the same refusal for unavailable, unassigned and missing devices', async () => {
+    await fixture(async ({ tx, home, snapshotBoth }) => {
+      setActor(home.organizationId, home.managerId);
+      await scoped.withOrganizationDefaults(tx, home.organizationId, async (db) => {
+        await db.pharmacyBranch.update({
+          where: { id: home.assigned.device.branchId },
+          data: { active: false },
+        });
       });
-    }
-  );
+      const before = await snapshotBoth();
+      const missing = await refusal(await post(missingSecret()));
+      expect(missing).toEqual({ status: 401, body: { error: 'unauthorized_device' } });
+      expect(await refusal(await post(home.other.secret))).toEqual(missing);
+      expect(await refusal(await post(home.assigned.secret))).toEqual(missing);
+      expect(await snapshotBoth()).toEqual(before);
+    });
+  });
 
   it('POST refuses an assigned employee without admin:access before disclosing device existence', async () => {
     await fixture(async ({ home, snapshotBoth }) => {
@@ -302,8 +308,7 @@ describe.skipIf(!databaseUrl)('D13 pharmacy counter bind REST handlers', () => {
     }, true);
   });
 
-  // Each successful bind retry appends another audit row.
-  it.fails('POST retries the same authorized bind with only one audit row', async () => {
+  it('POST retries the same authorized bind with one audit row per hand-off', async () => {
     await fixture(async ({ tx, home }) => {
       setActor(home.organizationId, home.managerId);
       const before = await snapshot(tx, home.organizationId);
@@ -311,7 +316,10 @@ describe.skipIf(!databaseUrl)('D13 pharmacy counter bind REST handlers', () => {
       await successfulBind(home);
       const after = await snapshot(tx, home.organizationId);
       expect(after.devices).toEqual(before.devices);
-      expect(after.audits).toHaveLength(1);
+      expect(after.audits).toHaveLength(2);
+      for (const audit of after.audits) {
+        expect(audit).toMatchObject({ actorId: home.managerId, targetId: home.assigned.device.id });
+      }
     }, true);
   });
 

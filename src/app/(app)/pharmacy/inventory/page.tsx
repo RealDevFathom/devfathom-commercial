@@ -34,6 +34,7 @@ import {
 } from '@/lib/pharmacy/action-error-message';
 import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
 import { PharmacyInventoryError } from '@/lib/pharmacy/inventory';
+import { readInventoryPageLots } from '@/lib/pharmacy/inventory-page-lots';
 import { formatLotExpiry } from '@/lib/pharmacy/product-class';
 import {
   listQuarantineHolds,
@@ -317,46 +318,7 @@ export default async function PharmacyInventoryPage({
       where: { organizationId, active: true },
       orderBy: { name: 'asc' },
     }),
-    ctx.db.pharmacyInventoryLot.findMany({
-      where: { organizationId, branchId: branch.id },
-      orderBy: [{ batch: { expiresAt: 'asc' } }, { createdAt: 'asc' }],
-      include: {
-        batch: {
-          include: {
-            medicine: {
-              select: {
-                productName: true,
-                brandName: true,
-                strengths: {
-                  orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-                  select: { value: true, unit: true, ingredient: { select: { name: true } } },
-                },
-              },
-            },
-          },
-        },
-        balances: { include: { location: true } },
-        // DEV-727: the received pack hierarchy, so stock reads as boxes + strips.
-        packLevel: {
-          select: {
-            presentation: {
-              select: {
-                dosageForm: true,
-                packLevels: {
-                  where: { organizationId },
-                  select: {
-                    id: true,
-                    level: true,
-                    parentPackLevelId: true,
-                    unitsPerParent: true,
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-    }),
+    readInventoryPageLots(ctx.db, { organizationId, branchId: branch.id }),
     ctx.db.pharmacyInventoryCount.findMany({
       where: { organizationId, branchId: branch.id },
       orderBy: { createdAt: 'desc' },

@@ -14,27 +14,6 @@ refuse() { echo "$*" >&2; exit 2; }
 : "${PHARMACY_E2E_DATABASE_URL:?Set the restricted pharmacy test URL.}"
 : "${MIGRATION_DATABASE_URL:?Set the local database owner URL.}"
 
-# Validate both complete targets before any connection. Do not pass through routing options.
-node --input-type=module <<'JS'
-import { isIPv4 } from 'node:net';
-function target(key) {
-  let u;
-  try { u = new URL(process.env[key]); } catch { throw new Error('Invalid ' + key); }
-  const host = u.hostname.toLowerCase();
-  const local = host === 'localhost' || host === '[::1]' || (isIPv4(host) && host.startsWith('127.'));
-  if (!['postgres:', 'postgresql:'].includes(u.protocol) || !local || !u.username ||
-      !u.port || ['5432', '6432'].includes(u.port) || u.search || u.hash ||
-      !/^\/[a-z0-9_-]+$/i.test(u.pathname) || !/test|e2e/i.test(u.pathname)) {
-    throw new Error(key + ' must name a loopback test/e2e database on an isolated port without URL options.');
-  }
-  return u;
-}
-const owner = target('MIGRATION_DATABASE_URL');
-const app = target('PHARMACY_E2E_DATABASE_URL');
-if (owner.host !== app.host || owner.pathname !== app.pathname || owner.username === app.username)
-  throw new Error('Use separate owner and runtime logins on the same disposable database.');
-JS
-
 shopt -s nullglob globstar
 specs=(tests/e2e/journeys/**/*.spec.ts)
 (( ${#specs[@]} )) || refuse 'No journey specs found under tests/e2e/journeys.'
@@ -52,59 +31,54 @@ export AUTH_URL="http://127.0.0.1:$PLAYWRIGHT_PORT" AUTH_TRUST_HOST=true
 export SHARED_APP_HOSTS=127.0.0.1,www.localhost PLATFORM_BASE_DOMAIN=localhost
 export TRUSTED_PROXY_CIDRS=127.0.0.1/32
 report=$(mktemp)
-created=''
-db_sql() {
-  F10_CONNECTION="$1" F10_ACTION="$2" F10_DATABASE="$database" node --input-type=module <<'JS'
+lease_pid=''
+grant_runtime() {
+  F10_DATABASE="$database" node --input-type=module <<'JS'
 import pg from 'pg';
-const client = new pg.Client({ connectionString: process.env.F10_CONNECTION });
+const client = new pg.Client({ connectionString: process.env.MIGRATION_DATABASE_URL });
 const db = pg.escapeIdentifier(process.env.F10_DATABASE);
 const app = pg.escapeIdentifier(decodeURIComponent(new URL(process.env.PHARMACY_E2E_DATABASE_URL).username));
 try {
   await client.connect();
-  switch (process.env.F10_ACTION) {
-    case 'create': {
-      const { rows: [owner] } = await client.query(
-        'SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user'
-      );
-      if (!owner || owner.rolsuper || owner.rolbypassrls)
-        throw new Error('The migration owner must be NOSUPERUSER NOBYPASSRLS.');
-      await client.query('CREATE DATABASE ' + db + ' TEMPLATE template0');
-      break;
-    }
-    case 'grants':
-      await client.query('REVOKE ALL ON DATABASE ' + db + ' FROM PUBLIC');
-      await client.query('GRANT CONNECT, TEMPORARY ON DATABASE ' + db + ' TO ' + app);
-      await client.query('GRANT USAGE ON SCHEMA public TO ' + app);
-      await client.query('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ' + app);
-      await client.query('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ' + app);
-      break;
-    case 'drop':
-      await client.query('DROP DATABASE ' + db);
-      break;
-  }
+  await client.query('REVOKE ALL ON DATABASE ' + db + ' FROM PUBLIC');
+  await client.query('GRANT CONNECT, TEMPORARY ON DATABASE ' + db + ' TO ' + app);
+  await client.query('GRANT USAGE ON SCHEMA public TO ' + app);
+  await client.query('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ' + app);
+  await client.query('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ' + app);
 } finally { await client.end(); }
 JS
 }
+finish_database() {
+  [[ -n $lease_pid ]] || return 0
+  exec {lease_input}>&-
+  local pid=$lease_pid
+  lease_pid=''
+  wait "$pid"
+}
 cleanup() {
   rm -f "$report"
-  if [[ -n $created ]]; then db_sql "$maintenance" drop; fi
+  finish_database
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# Only the helper connects to the maintenance database. Its session owns the
+# lease for the entire spec, including gaps between setup, seed and browser work.
+node scripts/journey-database.f10b.mjs reap
 run_spec() {
   local spec=$1
-  database="pharmacy_e2e_f10_$(openssl rand -hex 12)"
+  stage=create
+  coproc F10_LEASE { MIGRATION_DATABASE_URL="$maintenance" PHARMACY_E2E_DATABASE_URL="$app" exec node scripts/journey-database.f10b.mjs create; }
+  lease_pid=$F10_LEASE_PID
+  lease_input=${F10_LEASE[1]}
+  IFS= read -r database <&"${F10_LEASE[0]}" || return 1
   # Both validated URLs end in the database component and have no query or fragment.
   export MIGRATION_DATABASE_URL="${maintenance%/*}/$database"
   export PHARMACY_E2E_DATABASE_URL="${app%/*}/$database"
   export DATABASE_URL=$PHARMACY_E2E_DATABASE_URL TEST_DATABASE_URL=$PHARMACY_E2E_DATABASE_URL
-  stage=create
-  db_sql "$maintenance" create || return 1
-  created=$database
   stage=setup
-  db_sql "$MIGRATION_DATABASE_URL" grants || return 1
+  grant_runtime || return 1
   EXTENSION_ADMIN_DATABASE_URL="$MIGRATION_DATABASE_URL" bun prisma/prepare-extensions.ts || return 1
   bunx prisma migrate deploy || return 1
   bunx tsx scripts/preflight-pharmacy-e2e.ts || return 1
@@ -127,13 +101,10 @@ status=0
 for spec in "${specs[@]}"; do
   : > "$report"
   if run_spec "$spec"; then results+=(PASS); else results+=("FAIL ($stage)"); status=1; fi
-  if [[ -n $created ]]; then
-    if ! db_sql "$maintenance" drop; then
-      echo "Could not remove $created" >&2
-      results[${#results[@]}-1]="FAIL (cleanup)"
-      status=1
-    fi
-    created=''
+  if ! finish_database; then
+    echo "Could not complete journey database cleanup" >&2
+    results[${#results[@]}-1]="FAIL (cleanup)"
+    status=1
   fi
 done
 printf '\n%-16s %s\n' RESULT JOURNEY

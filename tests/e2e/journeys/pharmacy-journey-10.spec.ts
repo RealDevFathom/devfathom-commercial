@@ -18,9 +18,9 @@ import {
 
 // Run after scripts/seed-pharmacy-e2e.ts against its disposable DB and a local app.
 // Both projects draw from the same lot, so run them in one worker:
-// PHARMACY_JOURNEY_10_E2E=1 PLAYWRIGHT_BASE_URL=http://127.0.0.1:4331 \
+// PHARMACY_E2E=1 PLAYWRIGHT_BASE_URL=http://127.0.0.1:4331 \
 //   bunx playwright test pharmacy-journey-10.spec.ts --workers=1
-test.skip(process.env.PHARMACY_JOURNEY_10_E2E !== '1', 'Requires the disposable Journey 10 seed.');
+test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable Journey 10 seed.');
 test.setTimeout(150_000);
 
 const { branchId, branchName, patientName, patientId, pharmacistId, pharmacistEmail, adminId } =

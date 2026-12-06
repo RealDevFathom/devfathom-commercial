@@ -180,8 +180,9 @@ function leg(postingBranch: string, branchId: string, accountCode: string, side:
   };
 }
 
+test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy E2E seed.');
+
 test.describe('Pharmacy journey 18', () => {
-  test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy E2E seed.');
   test.describe.configure({ timeout: 120_000 });
 
   test('the stock clerk sends and receives once, without counting stock in transit as available', async ({
@@ -196,6 +197,30 @@ test.describe('Pharmacy journey 18', () => {
         ? { width: 375, height: 812 }
         : { width: 1440, height: 900 };
     await page.setViewportSize(viewport);
+    // Check the persisted rights before exercising the transfer workflow.
+    const { rows: stockClerkRights } = await db.query(
+      `SELECT u.id, u.department, u.role, p.capability, p.effect,
+              EXISTS (SELECT 1 FROM user_permission_overrides o
+                WHERE o."organizationId" = u."organizationId" AND o."userId" = u.id
+                  AND (o."expiresAt" IS NULL OR o."expiresAt" > now())) AS "hasOverrides"
+       FROM users u
+       JOIN organization_role_permissions p ON p."organizationId" = u."organizationId"
+         AND p."organizationRoleId" = u."organizationRoleId"
+       WHERE u."organizationId" = $1 AND u.id IN ($2, $3)
+       ORDER BY u.id`,
+      [organization, clerk.id, colleague.id]
+    );
+    expect(stockClerkRights, 'Store clerks have inventory rights only').toEqual(
+      [clerk, colleague].map(({ id }) => ({
+        id,
+        department: 'STORE',
+        role: 'EMPLOYEE',
+        capability: 'pharmacy:inventory',
+        effect: 'ALLOW',
+        hasOverrides: false,
+      }))
+    );
+
     const sourceBefore = await branchStock(db, source.id);
     const destinationBefore = await branchStock(db, destination.id);
     expect(sourceBefore.batchAvailable).toBeGreaterThan(units);

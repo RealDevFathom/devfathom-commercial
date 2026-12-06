@@ -90,6 +90,10 @@ const lot = {
   balances: [available],
 };
 const lots = vi.fn();
+const inventoryTransaction = vi.fn(
+  (read: (tx: { pharmacyInventoryLot: { findMany: typeof lots } }) => unknown) =>
+    read({ pharmacyInventoryLot: { findMany: lots } })
+);
 const nearExpiry = vi.fn();
 let ctx: ReturnType<typeof makeContext>;
 
@@ -106,6 +110,7 @@ function makeContext() {
       pharmacyBranch: { findMany: vi.fn().mockResolvedValue([branch]) },
       pharmacyStockLocation: { findMany: vi.fn().mockResolvedValue([location]) },
       pharmacyInventoryLot: { findMany: lots },
+      $transaction: inventoryTransaction,
       pharmacyInventoryCount: { findMany: vi.fn().mockResolvedValue([]) },
       pharmacyInterbranchTransfer: { findMany: vi.fn().mockResolvedValue([]) },
       pharmacyRecallNotice: { findMany: vi.fn().mockResolvedValue([]) },
@@ -866,10 +871,21 @@ describe('Inventory pack-action integration', () => {
       unavailableReason: null,
       observedAt: expect.any(Number),
     });
-    expect(lots).toHaveBeenCalledExactlyOnceWith(
+    const orderBy = [{ batch: { expiresAt: 'asc' } }, { createdAt: 'asc' }, { id: 'asc' }];
+    expect(inventoryTransaction).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
+      isolationLevel: 'RepeatableRead',
+    });
+    expect(lots).toHaveBeenCalledTimes(2);
+    expect(lots).toHaveBeenNthCalledWith(1, {
+      where: { organizationId: 'org', branchId: branch.id },
+      orderBy,
+      select: { id: true },
+    });
+    expect(lots).toHaveBeenNthCalledWith(
+      2,
       expect.objectContaining({
-        where: { organizationId: 'org', branchId: branch.id },
-        orderBy: [{ batch: { expiresAt: 'asc' } }, { createdAt: 'asc' }],
+        where: { organizationId: 'org', branchId: branch.id, id: { in: [lot.id] } },
+        orderBy,
       })
     );
     expect(screen.getByText('34 units · 3 sealed + 4 loose')).toBeVisible();
@@ -903,7 +919,9 @@ describe('Inventory pack-action integration', () => {
     await show();
     expect(screen.getByText('5 boxes + 7 strips (570 tabs) · 5 sealed + 70 loose')).toBeVisible();
     expect(screen.queryByText(/570 units/)).not.toBeInTheDocument();
-    expect(lots).toHaveBeenCalledExactlyOnceWith(
+    expect(lots).toHaveBeenCalledTimes(2);
+    expect(lots).toHaveBeenNthCalledWith(
+      2,
       expect.objectContaining({
         include: expect.objectContaining({
           packLevel: {

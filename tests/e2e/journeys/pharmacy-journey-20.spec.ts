@@ -407,7 +407,7 @@ test('owner reconciles today’s branch dashboard and reports after ten mixed sa
         const filters = card(page, 'Report filters');
         const branch = filters.getByRole('combobox', { name: 'Branch', exact: true });
         const from = filters.getByLabel('From', { exact: true });
-        const to = filters.getByLabel('To', { exact: true });
+        const to = filters.getByLabel('To (included)', { exact: true });
         const apply = filters.getByRole('button', { name: 'Apply filters' });
         const kpis = card(page, 'Selected period at a glance');
         const dateLabel = new Intl.DateTimeFormat('en-GB', {

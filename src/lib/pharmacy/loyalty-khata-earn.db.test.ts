@@ -1,13 +1,12 @@
 import { randomUUID } from 'node:crypto';
 
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { earnKhataCollectionPoints } from './loyalty-khata-earn';
 
 const url = process.env.TEST_DATABASE_URL;
-if (url) process.env.DATABASE_URL = url;
 
 const actorId = 'synthetic-cashier';
 const businessDate = new Date('2026-11-29T00:00:00Z');
@@ -159,9 +158,18 @@ describe.skipIf(!url)(
   'khata collection loyalty on restricted PostgreSQL',
   { timeout: 60_000 },
   () => {
+    let previousDatabaseUrl: string | undefined;
+
     beforeAll(async () => {
+      previousDatabaseUrl = process.env.DATABASE_URL;
+      if (url) process.env.DATABASE_URL = url;
       ({ withTenantDb } = await import('@/lib/tenancy/scoped-db'));
     }, 60_000);
+
+    afterAll(() => {
+      if (previousDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = previousDatabaseUrl;
+    });
 
     it('excludes refund credits and the current payment from prior cash, uses the latest rule, and deduplicates across commits', async () => {
       const fixture = await seed();

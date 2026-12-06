@@ -72,9 +72,8 @@ duties.
 2. Read why it was sent back. Click **Start again**. Steps already marked
    **Done** stay done.
 3. To add to a finished step, click **Add a change to step 2**, for example.
-   The number matches the step. Use the choices that appear. You can add a
-   photo or a note. Some steps also let you add a signature or link another
-   record.
+   The number matches the step. You can add a photo, an optional signature,
+   or a note. If the step takes records, you can link another one.
 4. Write at least one note explaining what you changed. You can do this on a
    step or in **What did you change?**. Click **Save note**.
 5. Click **Send for review** again.
@@ -87,8 +86,8 @@ duties.
    review**, click **Review** next to the job.
 2. Check the steps, notes, photos, and linked records. Look in **History**
    for earlier entries. If this job was sent back before, check what changed.
-   On a **Done** step, check the saved items. A **Needs a photo** line can
-   still appear even when a photo is there.
+   On a **Done** step, check the saved items, including any signature proof
+   and who uploaded it, and any linked records.
 3. If the work is right, click **Mark as checked**. A note in **Reason** is
    optional.
 4. If the work needs a fix, write what needs fixing in **Reason**, then click
@@ -145,27 +144,12 @@ Add what changed instead. You cannot check your own work.
 
 ## Problems found
 
-1. The instructions after **Start again** say you can add a signature or link
-   another record on any step. Some steps offer neither choice.
-   1. Have a reviewer send back a finished **Pharmacy — closing** procedure.
-   2. As the person who did it, click **Open**, then **Start again**.
-   3. Click **Add a change to step 2**. You can add a photo or save a note.
-      There is no choice to add a signature or link a record on this step.
-
-2. A **Done** step can still say it needs something you already added.
-   1. In **Pharmacy — closing**, save a note on step 1, link the reading
-      on step 3, and add the photo on step 4. Mark the steps done.
-   2. Finish the procedure and click **Send for review**. As the reviewer,
-      open it with **Review**.
-   3. Step 4 still says **Needs a photo**, even though it shows **1 photo**
-      and **History** shows **Photo added**. Look for the saved items rather
-      than relying on the **Needs** line alone.
-3. **Start** can mean open, not start the steps.
+1. **Start** can mean open, not start the steps.
    1. In **Today's work**, find **Start a procedure now** and choose the
       incident procedure when no copy is open for you.
    2. Click **Start**. The job opens as **To do** and the steps cannot be
       filled in. Click **Start** on the open job to change it to **In progress**.
-4. Starting the same kind of incident again opens the old job without saying so.
+2. Starting the same kind of incident again opens the old job without saying so.
    1. Start an incident procedure and leave it **In progress**.
    2. Click **Back to today's work**. Choose the same procedure under
       **Start a procedure now** and click **Start**.

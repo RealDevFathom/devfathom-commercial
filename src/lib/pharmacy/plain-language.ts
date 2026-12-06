@@ -278,7 +278,7 @@ export const SHOP_SCREEN_COPY = {
     ingredientId: 'Ingredient ID',
     batchId: 'Batch ID',
     from: 'From',
-    to: 'To',
+    to: 'To (included)',
     applyFilters: 'Apply filters',
     dailyWorkPackUnavailable: 'Daily work pack unavailable',
     enterValidDatesWithFromOnOrBefore:
@@ -445,7 +445,7 @@ export const SHOP_SCREEN_COPY = {
     comparisonDates: 'Comparison dates',
     branchComparisonDates: 'Branch comparison dates',
     from: 'From',
-    to: 'To',
+    to: 'To (included)',
     applyDates: 'Apply dates',
     comparisonUnavailable: 'Comparison unavailable',
     branchPerformance: 'Branch performance',

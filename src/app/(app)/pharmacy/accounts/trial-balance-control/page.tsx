@@ -17,7 +17,7 @@ import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 import { createTRPCContext } from '@/server/trpc';
 import { financeAccountLabel } from '@/lib/finance/account-labels';
-import { formatWorkspaceDateTime, workspaceZoneLabel } from '@/lib/timezone';
+import { formatWorkspaceDate, formatWorkspaceDateTime, workspaceZoneLabel } from '@/lib/timezone';
 import { pharmacyCalendarDayRange } from '@/lib/pharmacy/business-day';
 
 export const metadata: Metadata = { title: 'Trial-balance control · Pharmacy accounts' };
@@ -233,8 +233,8 @@ function Results({
       <ReportDetails>
         <p className="text-sm text-text-muted">
           Posted branch journal lines only; coverage and completeness remain unknown. Window{' '}
-          {formatWorkspaceDateTime(state.from, timeZone)} to{' '}
-          {formatWorkspaceDateTime(state.to, timeZone)} (end exclusive). Source: posted accounts.
+          {formatWorkspaceDate(state.from, timeZone)} to{' '}
+          {formatWorkspaceDate(new Date(state.to.getTime() - 1), timeZone)} (inclusive). Source: posted accounts.
           Retrieved {formatWorkspaceDateTime(state.retrievedAt, timeZone)}.
         </p>
         <p className="mt-2 text-sm text-text-muted">
