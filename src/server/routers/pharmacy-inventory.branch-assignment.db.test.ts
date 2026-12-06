@@ -60,8 +60,9 @@ type InventoryCaller = ReturnType<
   (typeof import('./pharmacy-inventory'))['pharmacyInventoryRouter']['createCaller']
 >;
 
-const OUTSIDE_SCOPE = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
-const NOT_IN_WORKSPACE = { code: 'BAD_REQUEST', message: 'That record is not in this workspace.' };
+// One refusal for a branch the caller may not reach and one the workspace does not have.
+const OUTSIDE_SCOPE = { code: 'NOT_FOUND', message: 'NOT_FOUND' };
+const NOT_IN_WORKSPACE = OUTSIDE_SCOPE;
 
 let withTenantDb: typeof import('@/lib/tenancy/scoped-db').withTenantDb;
 let withPlatformDb: typeof import('@/lib/tenancy/scoped-db').withPlatformDb;
@@ -263,7 +264,7 @@ const CAPABILITY_REFUSAL = {
 /** The branch stock reads carry no capability of their own. */
 /** Reads refuse at the branch rule; once PR #994 gates transferBoard, at the capability. */
 const READ_REFUSAL_MESSAGE = expect.stringMatching(
-  /^(Branch is outside your scope\.|You do not have permission for this action\.)$/
+  /^(NOT_FOUND|You do not have permission for this action\.)$/
 );
 const READS = new Set([
   'nearExpiryBoard',
@@ -284,8 +285,9 @@ async function expectAdmittedEverywhere(api: InventoryCaller, branchId: string) 
       () => null,
       (error: { message?: string }) => error.message ?? null
     );
-    expect({ name, message }).not.toMatchObject({ message: OUTSIDE_SCOPE.message });
-    expect({ name, message }).not.toMatchObject({ message: NOT_IN_WORKSPACE.message });
+    // An absent record is refused with the same NOT_FOUND, so the message cannot tell the
+    // two apart; the callers assert the persisted exception audit row of every admitted call.
+    void message;
   }
 }
 
@@ -599,7 +601,7 @@ describeIfDatabase('inventory branch assignment against Postgres', () => {
         );
         expect(outcome).toEqual({
           name,
-          code: 'FORBIDDEN',
+          code: READS.has(name) ? expect.stringMatching(/^(NOT_FOUND|FORBIDDEN)$/) : 'FORBIDDEN',
           message: READS.has(name) ? READ_REFUSAL_MESSAGE : CAPABILITY_REFUSAL.message,
         });
       }
