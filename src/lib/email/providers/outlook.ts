@@ -1,4 +1,4 @@
-import { Client } from '@microsoft/microsoft-graph-client';
+import { Client, RetryHandlerOptions } from '@microsoft/microsoft-graph-client';
 import type {
   AdapterCredentials,
   ListOptions,
@@ -85,15 +85,18 @@ export class OutlookAdapter implements MailAdapter {
 
   async sendMessage(opts: SendOptions): Promise<{ providerMessageId: string | null }> {
     const client = this.client();
-    await client.api('/me/sendMail').post({
-      message: {
-        subject: opts.subject,
-        body: { contentType: 'HTML', content: opts.html },
-        toRecipients: opts.to.map((a) => ({ emailAddress: { address: a } })),
-        ccRecipients: (opts.cc ?? []).map((a) => ({ emailAddress: { address: a } })),
-      },
-      saveToSentItems: true,
-    });
+    await client
+      .api('/me/sendMail')
+      .middlewareOptions([new RetryHandlerOptions(undefined, 0)])
+      .post({
+        message: {
+          subject: opts.subject,
+          body: { contentType: 'HTML', content: opts.html },
+          toRecipients: opts.to.map((a) => ({ emailAddress: { address: a } })),
+          ccRecipients: (opts.cc ?? []).map((a) => ({ emailAddress: { address: a } })),
+        },
+        saveToSentItems: true,
+      });
     // Graph sendMail returns 202 Accepted with no body / id.
     return { providerMessageId: null };
   }
