@@ -6,11 +6,11 @@ import { Prisma } from '@/generated/prisma/client';
 import {
   askFathomAvailability,
   readAskFathomAvailability,
+  readProviderReadiness,
   readRoutedAvailabilityFor,
   readAskFathomSettings,
 } from '@/lib/ai/ask-fathom-settings';
 import { readDeepStrategySettings } from '@/lib/ai/deep-strategy-settings';
-import { readAIProviderReadiness } from '@/lib/ai/provider';
 import {
   allowedCapabilities,
   assertCanSetRole,
@@ -185,7 +185,7 @@ export const organizationAdminRouter = router({
         operation: 'UPDATE',
         description: `${saved.askFathomEnabled ? 'Enabled' : 'Disabled'} company Ask Fathom chat`,
       });
-      const provider = readAIProviderReadiness();
+      const provider = await readProviderReadiness();
       return askFathomAvailability(
         { organizationId: saved.id, askFathomEnabled: saved.askFathomEnabled },
         provider,

@@ -7,10 +7,17 @@ import { generateText, streamText } from 'ai';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { TieredAIProviderName } from './model-defaults';
-import { createAIModel } from './provider';
+import {
+  __resetLegacyOverrideWarningForTests,
+  configuredRoutedProviders,
+  createAIModel,
+  readAIProviderReadiness,
+  readAISelector,
+} from './provider';
 import {
   __setRouterDependenciesForTests,
   candidateChain,
+  readForcedProvider,
   readRoutedAvailability,
   resolveRoutingSettings,
   workloadChain,
@@ -64,10 +71,12 @@ function setup(
   options: {
     down?: Provider[];
     stored?: () => StoredAISettings | null;
+    failureWriteFails?: boolean;
   } = {}
 ) {
   const counts: Record<Provider, number> = { anthropic: 0, openai: 0, bedrock: 0 };
   const recorded: Array<Record<string, unknown>> = [];
+  const failures: Array<Record<string, unknown>> = [];
   const clock = { now: new Date('2026-11-02T12:00:00Z') };
   const deps: Partial<RouterDependencies> = {
     now: () => clock.now,
@@ -117,6 +126,11 @@ function setup(
       recorded.push(row as never);
       return 0;
     },
+    recordForcedFailure: async (row) => {
+      if (options.failureWriteFails) throw new Error('audit down');
+      failures.push(row as never);
+      return undefined;
+    },
     alert: async () => undefined,
     authAlert: async () => undefined,
     deepStrategyEnabled: async () => false,
@@ -127,6 +141,7 @@ function setup(
   return {
     counts,
     recorded,
+    failures,
     advance: (ms: number) => {
       clock.now = new Date(clock.now.getTime() + ms);
     },
@@ -185,7 +200,21 @@ describe('a forced provider is an exclusive lock', () => {
         if (other !== provider) expect(harness.counts[other]).toBe(0);
       }
       expect(harness.counts[provider]).toBeGreaterThan(0);
+      // Nothing is billed, so no usage row; one failure row carries provider, mode,
+      // workload, organization and kind, and nothing from the prompt or the upstream.
       expect(harness.recorded).toEqual([]);
+      expect(harness.failures).toEqual([
+        {
+          provider,
+          mode,
+          feature: 'ask-fathom',
+          tier: expect.any(String),
+          organizationId: 'org-1',
+          kind: 'UPSTREAM_ERROR',
+          createdAt: expect.any(Date),
+        },
+      ]);
+      expect(JSON.stringify(harness.failures)).not.toMatch(/sk-live|secret-upstream|hello/);
     }
   );
 
@@ -233,6 +262,10 @@ describe('a forced provider is an exclusive lock', () => {
     await expect(generate()).rejects.toMatchObject({ reason: 'CIRCUIT_OPEN' });
     expect(harness.counts).toEqual(before);
     expect(harness.counts.openai + harness.counts.bedrock).toBe(0);
+    expect(harness.failures.at(-1)).toMatchObject({
+      provider: 'anthropic',
+      kind: 'CIRCUIT_OPEN',
+    });
   });
 
   it('a forced provider that is not configured fails instead of using another', async () => {
@@ -246,6 +279,17 @@ describe('a forced provider is an exclusive lock', () => {
       })
     ).rejects.toMatchObject({ name: 'AIUnavailableError' });
     expect(harness.counts).toEqual({ anthropic: 0, openai: 0, bedrock: 0 });
+    expect(harness.failures).toMatchObject([{ provider: 'bedrock', kind: 'MISCONFIGURED' }]);
+  });
+
+  it('a failure row that cannot be written never hides the unavailable error', async () => {
+    quiet();
+    setup({
+      down: ['openai'],
+      stored: () => stored({ mode: 'ForceOpenAI' }),
+      failureWriteFails: true,
+    });
+    await expect(generate()).rejects.toMatchObject({ reason: 'PROVIDERS_FAILED' });
   });
 
   it('Auto keeps falling back', async () => {
@@ -253,6 +297,7 @@ describe('a forced provider is an exclusive lock', () => {
     const harness = setup({ down: ['anthropic'], stored: () => stored({ mode: 'Auto' }) });
     await expect(generate()).resolves.toMatchObject({ text: 'answer from openai' });
     expect(harness.counts.openai).toBe(1);
+    expect(harness.failures).toEqual([]);
   });
 });
 
@@ -296,10 +341,121 @@ describe('settings cache and the lock', () => {
     expect(harness.counts).toEqual({ anthropic: 1, openai: 3, bedrock: 0 });
   });
 
+  it('a first read that fails refuses AI; it reads again, and applies the policy once it recovers', async () => {
+    quiet();
+    let readFails = true;
+    const harness = setup({
+      stored: () => {
+        if (readFails) throw new Error('db down');
+        return stored({ mode: 'ForceOpenAI' });
+      },
+    });
+    await expect(generate()).rejects.toMatchObject({
+      name: 'AIUnavailableError',
+      reason: 'SETTINGS_UNAVAILABLE',
+    });
+    await expect(generate()).rejects.toMatchObject({ reason: 'SETTINGS_UNAVAILABLE' });
+    expect(harness.counts).toEqual({ anthropic: 0, openai: 0, bedrock: 0 });
+    await expect(readRoutedAvailability(ENV)).resolves.toEqual({
+      available: false,
+      reason: 'SETTINGS_UNAVAILABLE',
+    });
+    readFails = false;
+    await expect(generate()).resolves.toMatchObject({ text: 'answer from openai' });
+    expect(harness.counts).toEqual({ anthropic: 0, openai: 1, bedrock: 0 });
+  });
+
+  it('a failed read after a good one keeps applying the last known Force, then recovers', async () => {
+    quiet();
+    let mode: AIRoutingMode = 'ForceBedrock';
+    let readFails = false;
+    const harness = setup({
+      stored: () => {
+        if (readFails) throw new Error('db down');
+        return stored({ mode });
+      },
+    });
+    await generate();
+    readFails = true;
+    harness.advance(31_000);
+    await expect(generate()).resolves.toMatchObject({ text: 'answer from bedrock' });
+    expect(harness.counts).toEqual({ anthropic: 0, openai: 0, bedrock: 2 });
+    readFails = false;
+    mode = 'Auto';
+    harness.advance(31_000);
+    await generate();
+    expect(harness.counts.anthropic).toBe(1);
+  });
+
   it('availability under Force looks only at the forced provider', async () => {
     setup({ down: [], stored: () => stored({ mode: 'ForceBedrock' }) });
     await expect(readRoutedAvailability({ ...ENV, BEDROCK_REGION: '' })).resolves.toMatchObject({
       available: false,
     });
+  });
+});
+
+describe('the AI_PROVIDER developer override', () => {
+  const legacyEnv = (NODE_ENV: string, AI_PROVIDER = 'groq') => ({
+    NODE_ENV,
+    AI_PROVIDER,
+    BEDROCK_REGION: 'ap-southeast-1',
+    OPENAI_API_KEY_SECRET_ID: 'x',
+  });
+
+  it.each(['groq', 'google', 'vertex'])(
+    'is kept outside production: %s selects the legacy path',
+    (provider) => {
+      __resetLegacyOverrideWarningForTests();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      expect(readAISelector(legacyEnv('development', provider))).toEqual({
+        kind: 'legacy',
+        provider,
+      });
+      expect(warn).not.toHaveBeenCalled();
+    }
+  );
+
+  it('is ignored in production with one warning, so the routed chain and Force apply', () => {
+    __resetLegacyOverrideWarningForTests();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    for (const provider of ['groq', 'google', 'vertex']) {
+      expect(readAISelector(legacyEnv('production', provider))).toEqual({
+        kind: 'routed',
+        preferred: null,
+      });
+    }
+    expect(warn).toHaveBeenCalledTimes(1);
+    const settings = resolveRoutingSettings(
+      stored({ mode: 'ForceBedrock' }),
+      legacyEnv('production')
+    );
+    expect(candidateChain(settings, legacyEnv('production'))).toEqual(['bedrock']);
+  });
+});
+
+describe('availability under Force ignores AI_PROVIDER_ORDER', () => {
+  const orderEnv = {
+    NODE_ENV: 'production',
+    AI_PROVIDER: 'auto',
+    AI_PROVIDER_ORDER: 'anthropic,openai',
+    ANTHROPIC_API_KEY_SECRET_ID: 'a',
+    BEDROCK_REGION: 'ap-southeast-1',
+  };
+
+  it('readiness and routed availability count the forced provider only', async () => {
+    setup({ stored: () => stored({ mode: 'ForceBedrock' }) });
+    const env = { ...orderEnv, ANTHROPIC_API_KEY_SECRET_ID: '' };
+    expect(readAIProviderReadiness(env)).toMatchObject({ ready: false });
+    await expect(readForcedProvider(env)).resolves.toBe('bedrock');
+    expect(readAIProviderReadiness(env, 'bedrock')).toMatchObject({ ready: true });
+    expect(configuredRoutedProviders(orderEnv, 'bedrock')).toEqual(['bedrock']);
+    await expect(readRoutedAvailability(env)).resolves.toEqual({ available: true });
+  });
+
+  it('a forced provider that is not configured is unavailable even when others are', async () => {
+    setup({ stored: () => stored({ mode: 'ForceOpenAI' }) });
+    expect(configuredRoutedProviders(orderEnv, 'openai')).toEqual([]);
+    await expect(readRoutedAvailability(orderEnv)).resolves.toMatchObject({ available: false });
   });
 });

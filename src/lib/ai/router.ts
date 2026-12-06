@@ -155,6 +155,8 @@ export type RouterDependencies = {
     env: Env;
   }) => LanguageModelV3;
   record: (usage: ProviderUsageWrite) => Promise<unknown>;
+  /** Appends one platform audit row for a failed forced-provider call. Best-effort. */
+  recordForcedFailure: (failure: ForcedFailureWrite) => Promise<unknown>;
   /** Best-effort cap alert after a recorded attempt. */
   alert?: (provider: Provider, now: Date) => Promise<unknown>;
   /** Best-effort SuperAdmin notification after a 401; the router dedupes per hour first. */
@@ -193,6 +195,55 @@ function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/** Why a forced call ended without an answer. No prompt, no upstream body, no secrets. */
+export type ForcedFailureKind =
+  | 'UPSTREAM_ERROR'
+  | 'CIRCUIT_OPEN'
+  | 'CAPPED'
+  | 'MISCONFIGURED';
+
+export type ForcedFailureWrite = {
+  provider: Provider;
+  mode: AIRoutingMode;
+  feature: string;
+  tier: AITier;
+  organizationId?: string | null;
+  kind: ForcedFailureKind;
+  createdAt: Date;
+};
+
+/**
+ * The usage ledger has no failure column, so a failed forced call goes to the platform
+ * audit log (success=false). Tokens and cost are zero by construction: nothing was billed.
+ */
+async function recordForcedFailureRow(failure: ForcedFailureWrite) {
+  const { withPlatformDb } = await import('@/lib/tenancy/scoped-db');
+  await withPlatformDb((db) =>
+    db.platformAuditLog.create({
+      data: {
+        organizationId: failure.organizationId ?? null,
+        action: 'ai.forced.attempt.failed',
+        targetType: 'AIProvider',
+        targetId: failure.provider,
+        success: false,
+        error: failure.kind,
+        metadata: {
+          provider: failure.provider,
+          mode: failure.mode,
+          forced: true,
+          workload: failure.feature,
+          tier: failure.tier,
+          kind: failure.kind,
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: 0,
+        },
+        createdAt: failure.createdAt,
+      },
+    })
+  );
+}
+
 const defaultDependencies: RouterDependencies = {
   now: () => new Date(),
   storedSettings: readStoredAISettings,
@@ -200,6 +251,7 @@ const defaultDependencies: RouterDependencies = {
   apiKey: (provider, env) => loadProviderAPIKey(provider, env),
   model: (input) => createTieredModel(input) as LanguageModelV3,
   record: recordProviderUsage,
+  recordForcedFailure: recordForcedFailureRow,
   alert: async (provider, now) => (await import('./usage')).maybeCreateAIBudgetAlert(provider, now),
   authAlert: async (provider, now) =>
     (await import('./usage')).maybeCreateAIAuthFailureAlert(provider, now),
@@ -225,17 +277,22 @@ async function storedSettingsCached(now: Date): Promise<StoredAISettings | null>
   try {
     value = await dependencies.storedSettings();
   } catch (error) {
-    // Settings are optional overrides: without them the environment policy applies.
     // A read that fails after one succeeded keeps the last known policy, so an outage
-    // never turns a forced provider back into Auto.
-    console.error(
-      '[ai-router] could not read SuperAdmin AI settings; using the last known policy',
-      {
-        error: errorName(error),
-        hadPrevious: settingsCache !== undefined,
-      }
-    );
-    value = settingsCache ? settingsCache.value : null;
+    // never turns a forced provider back into Auto. With no policy ever read, the
+    // platform policy is unknown and could be a Force: fail closed, and read again on
+    // the next call (the failure is not cached).
+    console.error('[ai-router] could not read SuperAdmin AI settings', {
+      error: errorName(error),
+      hadPrevious: settingsCache !== undefined,
+    });
+    if (!settingsCache) {
+      throw new AIUnavailableError(
+        'SETTINGS_UNAVAILABLE',
+        'The AI routing policy could not be read, so AI is unavailable.',
+        { cause: error }
+      );
+    }
+    value = settingsCache.value;
   }
   settingsCache = { value, expiresAt: now.getTime() + SETTINGS_CACHE_MS };
   return value;
@@ -258,6 +315,15 @@ async function deepStrategyEnabledCached(organizationId: string, now: Date): Pro
       error: errorName(error),
     });
     return false;
+  }
+}
+
+/** The provider a platform Force pins, or null when none applies or the policy is unknown. */
+export async function readForcedProvider(env: Env = process.env): Promise<Provider | null> {
+  try {
+    return FORCED_PROVIDER[(await readRoutingSettings(env)).mode];
+  } catch {
+    return null;
   }
 }
 
@@ -691,7 +757,42 @@ async function runChain<T>(
       }
     }
   }
-  throw exhausted(skipped, failures, FORCED_PROVIDER[planned.settings.mode] !== null);
+  const forced = FORCED_PROVIDER[planned.settings.mode];
+  const error = exhausted(skipped, failures, forced !== null);
+  if (forced) await recordForcedFailure(forced, planned, context, error);
+  throw error;
+}
+
+const FORCED_FAILURE_KIND: Partial<Record<AIUnavailableReason, ForcedFailureKind>> = {
+  PROVIDERS_FAILED: 'UPSTREAM_ERROR',
+  CIRCUIT_OPEN: 'CIRCUIT_OPEN',
+  CAPPED: 'CAPPED',
+  NOT_CONFIGURED: 'MISCONFIGURED',
+};
+
+/** One audit row per forced call that ended without an answer. Never blocks the error. */
+async function recordForcedFailure(
+  provider: Provider,
+  planned: Planned,
+  context: RoutedCallContext,
+  error: AIUnavailableError
+) {
+  try {
+    await dependencies.recordForcedFailure({
+      provider,
+      mode: planned.settings.mode,
+      feature: context.feature,
+      tier: planned.workload.tier,
+      organizationId: context.organizationId,
+      kind: FORCED_FAILURE_KIND[error.reason] ?? 'UPSTREAM_ERROR',
+      createdAt: planned.now,
+    });
+  } catch (writeError) {
+    console.error('[ai-router] could not record the forced-provider failure', {
+      provider,
+      error: errorName(writeError),
+    });
+  }
 }
 
 const routingMetadata = (attempt: Attempt) => ({
@@ -1027,7 +1128,13 @@ export async function readRoutedAvailability(
   env: Env = process.env
 ): Promise<{ available: true } | { available: false; reason: AIUnavailableReason }> {
   const now = dependencies.now();
-  const settings = await readRoutingSettings(env, now);
+  let settings: RoutingSettings;
+  try {
+    settings = await readRoutingSettings(env, now);
+  } catch (error) {
+    if (error instanceof AIUnavailableError) return { available: false, reason: error.reason };
+    throw error;
+  }
   if (settings.mode === 'Disabled') return { available: false, reason: 'DISABLED' };
   const bounds = karachiMonthBounds(now);
   let sawCap = false;

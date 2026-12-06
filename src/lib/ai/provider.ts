@@ -25,6 +25,13 @@ export type LegacyAIProviderName = 'groq' | 'google' | 'vertex';
 /** `auto` is the routed chain (Anthropic → OpenAI → Bedrock by default). */
 export type AIProviderName = LegacyAIProviderName | TieredAIProviderName | 'auto';
 
+let legacyOverrideWarned = false;
+
+/** Test seam: forget that the production warning was already logged. */
+export function __resetLegacyOverrideWarningForTests() {
+  legacyOverrideWarned = false;
+}
+
 const LEGACY_PROVIDERS: ReadonlySet<string> = new Set(['groq', 'google', 'vertex']);
 
 export type AISelector =
@@ -47,6 +54,18 @@ export function readAISelector(env: Env = process.env): AISelector {
   const selector = env.AI_PROVIDER?.trim().toLowerCase();
   if (selector === 'disabled') return { kind: 'disabled' };
   if (selector && LEGACY_PROVIDERS.has(selector)) {
+    // The legacy single-provider path is a local-development override. It bypasses the
+    // routed chain and so any platform Force: in production it is ignored (the routed
+    // chain applies) and said so once.
+    if (env.NODE_ENV === 'production') {
+      if (!legacyOverrideWarned) {
+        legacyOverrideWarned = true;
+        console.warn(
+          '[ai] AI_PROVIDER=groq|google|vertex is a development override and is ignored in production; the routed chain and any platform Force apply.'
+        );
+      }
+      return { kind: 'routed', preferred: null };
+    }
     return { kind: 'legacy', provider: selector as LegacyAIProviderName };
   }
   if (!selector) return { kind: 'disabled' };
@@ -72,7 +91,12 @@ export function isRoutedProviderConfigured(provider: TieredAIProviderName, env: 
 }
 
 /** The configured routed providers, preferred first, then AI_PROVIDER_ORDER. */
-export function configuredRoutedProviders(env: Env = process.env): TieredAIProviderName[] {
+export function configuredRoutedProviders(
+  env: Env = process.env,
+  forced: TieredAIProviderName | null = null
+): TieredAIProviderName[] {
+  // A platform-forced provider is the only candidate, whatever AI_PROVIDER_ORDER says.
+  if (forced) return isRoutedProviderConfigured(forced, env) ? [forced] : [];
   const selector = readAISelector(env);
   const order = envProviderOrder(env);
   const preferred = selector.kind === 'routed' ? selector.preferred : null;
@@ -85,7 +109,10 @@ export type AIAvailability =
   | { available: false; reason: 'DISABLED' | 'INVALID_PROVIDER' | 'NOT_CONFIGURED' };
 
 /** Configuration gate. `available` does not assert provider health, spend or SuperAdmin state. */
-export function readAIAvailability(env: Env = process.env): AIAvailability {
+export function readAIAvailability(
+  env: Env = process.env,
+  forced: TieredAIProviderName | null = null
+): AIAvailability {
   const selector = readAISelector(env);
   switch (selector.kind) {
     case 'disabled':
@@ -95,7 +122,9 @@ export function readAIAvailability(env: Env = process.env): AIAvailability {
     case 'legacy':
       return { available: true, provider: selector.provider };
     case 'routed':
-      if (configuredRoutedProviders(env).length) return { available: true, provider: 'auto' };
+      if (configuredRoutedProviders(env, forced).length) {
+        return { available: true, provider: 'auto' };
+      }
       return { available: false, reason: 'NOT_CONFIGURED' };
   }
 }
@@ -111,7 +140,9 @@ export type AIUnavailableReason =
   /** The turn has no model calls or time left. A partial answer may already have streamed. */
   | 'TURN_LIMIT'
   /** Every remaining candidate's circuit breaker is open after repeated failures. */
-  | 'CIRCUIT_OPEN';
+  | 'CIRCUIT_OPEN'
+  /** The platform routing policy cannot be read and none is known, so no call is allowed. */
+  | 'SETTINGS_UNAVAILABLE';
 
 export class AIUnavailableError extends Error {
   constructor(
@@ -188,12 +219,15 @@ function routedProviderSettingNames(provider: TieredAIProviderName): string[] {
  * Configuration only: it makes no network call and does not prove the provider
  * is healthy, under its spend cap, or enabled by the SuperAdmin switch.
  */
-export function readAIProviderReadiness(env: Env = process.env): AIProviderReadiness {
+export function readAIProviderReadiness(
+  env: Env = process.env,
+  forced: TieredAIProviderName | null = null
+): AIProviderReadiness {
   const selector = readAISelector(env);
   if (selector.kind === 'routed') {
-    if (configuredRoutedProviders(env).length)
+    if (configuredRoutedProviders(env, forced).length)
       return { ready: true, provider: 'auto', modelId: 'auto' };
-    const wanted = selector.preferred ? [selector.preferred] : envProviderOrder(env);
+    const wanted = forced ? [forced] : selector.preferred ? [selector.preferred] : envProviderOrder(env);
     return {
       ready: false,
       reason: 'MISSING_CONFIG',
