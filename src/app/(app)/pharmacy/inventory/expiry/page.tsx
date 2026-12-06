@@ -11,10 +11,13 @@ import { UrlFilterForm } from '@/components/ui/url-filter-form';
 import { buttonVariants } from '@/components/ui/button';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
+import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule } from '@/lib/entitlements';
+import { PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE } from '@/lib/pharmacy/action-error-message';
 import { BATCH_NOT_RECORDED, readPrintedExpiry } from '@/lib/pharmacy/unrecorded-batch';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import {
+  EXPIRY_QUARANTINE_ACTIONS,
   admittedInventoryBranchIds,
   EXPIRY_BOARD_WINDOWS,
   expiryQuarantineAllowed,
@@ -100,6 +103,29 @@ export default async function PharmacyExpiryBoardPage({
               ? 'Ask a workspace administrator for pharmacy inventory access.'
               : 'Enable Pharmacy Inventory in workspace modules to use this board.'}
           </p>
+        </SectionCard>
+      </div>
+    );
+  }
+
+  // The board shows lots, batches, costs and supplier returns: it needs inventory or safety
+  // permission, the same capabilities the inventory router's expiry reads enforce.
+  const viewer = subjectFromSession(ctx.session!.user);
+  let permitted = false;
+  for (const action of EXPIRY_QUARANTINE_ACTIONS) {
+    permitted = await can(viewer, action, undefined, {
+      db: ctx.db,
+      source: 'TRPC',
+      ip: ctx.requestMeta.ip,
+    }).catch(() => false);
+    if (permitted) break;
+  }
+  if (!permitted) {
+    return (
+      <div className="min-w-0 space-y-6">
+        {header}
+        <SectionCard title="Permission required">
+          <p className="text-sm text-text-muted">{PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE}</p>
         </SectionCard>
       </div>
     );

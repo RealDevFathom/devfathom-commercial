@@ -280,6 +280,30 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
     });
   });
 
+  // J23: the stock reads the inventory page makes need pharmacy:inventory, not just a branch.
+  it.each([
+    'nearExpiryBoard',
+    'inventoryLotPage',
+    'expiryBoardLots',
+    'temperatureZoneStatuses',
+  ] as const)(
+    '%s refuses a member with neither stock right and serves pharmacy:inventory or pharmacy:safety',
+    async (name) => {
+      await scenario(async ({ db, api, branch, target, org }) => {
+        const before = await writes(db);
+        await expect(
+          call(api('neither'), name, branch, target, org + '-neither')
+        ).rejects.toMatchObject(permission);
+        for (const member of ['inventory', 'safety'] as const) {
+          await expect(
+            call(api(member), name, branch, target, org + '-' + member)
+          ).resolves.toBeDefined();
+        }
+        expect(await writes(db)).toEqual(before);
+      });
+    }
+  );
+
   describe.each(mutationNames.filter((name) => !supportProtected.includes(name)))(
     '%s support session',
     (name) => {
@@ -331,7 +355,7 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
   it('keeps stock values private on the operational expiry board', async () => {
     await scenario(async ({ api, db, branch, target }) => {
       const before = await writes(db);
-      const board = await api('neither').expiryBoardLots({ branchId: branch });
+      const board = await api('inventory').expiryBoardLots({ branchId: branch });
       expect(board).toMatchObject({
         costVisible: false,
         riskBuckets: [],

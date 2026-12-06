@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { Prisma } from '@/generated/prisma/client';
+import { can, subjectFromSession } from '@/lib/abac';
 import { evaluateSessionUser } from '@/lib/auth/session-state';
 import { hasModule } from '@/lib/entitlements';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
@@ -58,6 +59,14 @@ export async function readImportedStock(query: ImportedStockQuery) {
     !hasModule(ctx.entitlements, 'pharmacy-inventory')
   )
     return null;
+
+  // Source stock references are inventory data: require the inventory capability.
+  const permitted = await can(subjectFromSession(user), 'pharmacy:inventory', undefined, {
+    db: ctx.db,
+    source: 'TRPC',
+    ip: ctx.requestMeta.ip,
+  }).catch(() => false);
+  if (!permitted) return null;
 
   const search = typeof query.q === 'string' ? query.q.trim().slice(0, 160) : '';
   const requestedPage =

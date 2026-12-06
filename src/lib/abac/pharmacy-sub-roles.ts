@@ -1536,6 +1536,10 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
     'src/server/routers/pharmacy-access.ts': { count: 2, reason: 'comment and the menu list' },
     'src/server/routers/pharmacy-inventory.ts': { count: 7, reason: 'comments' },
     'src/lib/pharmacy/staff-home.ts': { count: 1, reason: 'home-page link' },
+    'src/lib/pharmacy/imported-stock.ts': {
+      count: 1,
+      reason: 'page guard for the imported stock reference read',
+    },
     'src/app/(app)/pharmacy/inventory/labels/page.tsx': {
       count: 1,
       reason: 'page guard; the procedures behind the page check separately',

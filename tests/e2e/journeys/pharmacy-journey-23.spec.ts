@@ -190,11 +190,7 @@ test('the assigned branch Inventory address should refuse the cashier in plain w
   const main = page.getByRole('main');
   await expect(main.getByRole('heading', { name: 'Inventory', level: 1 })).toBeVisible(settled);
   expect(await ledgerSnapshot(journeyDb)).toEqual(before);
-  // Develop hides Inventory from the cashier's menus but opens the workspace
-  // on a typed address: the page resolves branch assignment before reading lots,
-  // without requiring inventory permission for that read. Remove when it refuses.
-  // src/app/(app)/pharmacy/inventory/page.tsx:242, 254–257, 294–314.
-  test.fail();
+  // The page refuses before reading any lot: the cashier holds no inventory permission.
   await expect(
     main.getByText('You don’t have inventory access — ask an owner.', { exact: true })
   ).toBeVisible();

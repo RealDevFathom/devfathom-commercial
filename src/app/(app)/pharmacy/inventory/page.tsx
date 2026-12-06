@@ -286,6 +286,24 @@ export default async function PharmacyInventoryPage({
   // #979: `createLocation` is an inventory-control write; a counter-only role
   // is not offered a form the server would refuse.
   const canControlInventory = await inventoryControlAllowed(ctx);
+  // Server-side refusal before any stock, count, transfer, recall or signal read: a signed-in
+  // member with neither inventory nor safety permission (e.g. a cashier assigned to the branch)
+  // gets no data. Safety staff keep the page: it is where they release safety quarantine and
+  // acknowledge safety recalls.
+  if (!canControlInventory && !(await safetyReleaseAllowed(ctx))) {
+    return (
+      <div className="min-w-0 space-y-6">
+        <PageHeader
+          eyebrow="Pharmacy operations"
+          heading="Inventory"
+          description="Lots, counts, transfers, recalls, and ranked stock actions."
+        />
+        <SectionCard title="Permission required">
+          <p className="text-sm text-text-muted">{PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE}</p>
+        </SectionCard>
+      </div>
+    );
+  }
   const viewerId = ctx.session.user.id;
   // DEV-594: offer the expiry advisor where the owner reviews expiring stock.
   const advice = await readPharmacyAdviceAccess(ctx);
