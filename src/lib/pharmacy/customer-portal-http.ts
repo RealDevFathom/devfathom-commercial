@@ -205,14 +205,36 @@ export async function portalContext(request: Request) {
             dataBase64,
           }
         );
-        return json({
-          ok: true,
-          request: await createPortalRequest(db, current, {
-            kind: 'RX_ORDER',
-            prescriptionFileRef: file.sourceFileRef,
-            note: parsedNote.data,
-          }),
+        const created = await createPortalRequest(db, current, {
+          kind: 'RX_ORDER',
+          prescriptionFileRef: file.sourceFileRef,
+          note: parsedNote.data,
         });
+        // Same transaction as the request. Identity and ids only: no file reference,
+        // note or other health detail.
+        await db.auditLog.create({
+          data: {
+            organizationId,
+            actorType: 'ANONYMOUS',
+            actorName: `portal-customer:${current.customerId}`,
+            source: 'REST_API',
+            category: 'PHARMACY',
+            operation: 'CREATE',
+            action: 'pharmacyPortal.uploadPrescription',
+            description: 'Patient uploaded a prescription through the portal',
+            targetType: 'PharmacyCustomerPortalRequest',
+            targetId: created.id,
+            httpMethod: 'POST',
+            path: '/api/pharmacy/portal/prescription-upload',
+            ip,
+            metadata: {
+              branchId: current.branchId,
+              customerId: current.customerId,
+              kind: 'RX_ORDER',
+            },
+          },
+        });
+        return json({ ok: true, request: created });
       });
     } catch (error) {
       if (error instanceof PharmacyPortalError)

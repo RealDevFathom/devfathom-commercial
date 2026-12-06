@@ -112,6 +112,15 @@ function portalScope(session: PortalSession): LedgerScope {
   };
 }
 
+/**
+ * Binds the branch for branch-scoped row-level security. The branch is the one on the
+ * portal session row, written server-side from the customer's verified link; no client
+ * input reaches it.
+ */
+async function bindPortalBranch(db: ScopedDb, session: PortalSession) {
+  await db.$queryRaw`SELECT set_config('app.current_branch_id', ${session.branchId}, true)`;
+}
+
 async function customerPhone(db: ScopedDb, organizationId: string, customerId: string) {
   const customer = await db.pharmacyCustomer.findFirst({
     where: { id: customerId, organizationId, active: true },
@@ -346,6 +355,7 @@ const requestSelect = {
 
 /** Everything the signed-in customer sees: only their own records. */
 export async function readPortalHome(db: ScopedDb, session: PortalSession) {
+  await bindPortalBranch(db, session);
   const scope = portalScope(session);
   const [snapshot, branch, organization, accounts, templates, requests] = await Promise.all([
     readCustomerSnapshot(db, scope, session.customerId),
