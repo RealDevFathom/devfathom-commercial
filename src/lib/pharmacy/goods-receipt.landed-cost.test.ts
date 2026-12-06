@@ -95,6 +95,7 @@ function receiptDb(input: {
     ),
     medicine: { findMany: vi.fn().mockResolvedValue([]) },
     pharmacySupplierLicence: { findMany: vi.fn().mockResolvedValue([]) },
+    organization: { findUnique: vi.fn().mockResolvedValue({ timezone: null }) },
     pharmacyGoodsReceipt: {
       findFirst: vi.fn().mockResolvedValue({
         id: 'gr',

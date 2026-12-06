@@ -14,6 +14,7 @@ it('projects owner solo approval eligibility for each branch and the organizatio
     pharmacyStockLocation: { findMany: vi.fn().mockResolvedValue([]) },
     medicine: { findMany: vi.fn().mockResolvedValue([]) },
     pharmacySupplier: { findMany: vi.fn().mockResolvedValue([]) },
+    organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'UTC' }) },
     user: {
       // The workspace reads live approval capability separately from procurement.
       findMany: vi.fn().mockResolvedValue([
@@ -90,6 +91,7 @@ it('offers only procurement staff with approval capability, with approval DENY t
     pharmacyStockLocation: { findMany: vi.fn().mockResolvedValue([]) },
     medicine: { findMany: vi.fn().mockResolvedValue([]) },
     pharmacySupplier: { findMany: vi.fn().mockResolvedValue([]) },
+    organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'UTC' }) },
     user: {
       findMany: vi.fn().mockResolvedValue(users),
       findUnique: vi.fn(async ({ where }) => users.find((user) => user.id === where.id) ?? null),

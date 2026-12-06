@@ -231,14 +231,24 @@ export async function supersededLicenceIds(
 export async function strictLicenceEvidence(
   db: ScopedDb,
   organizationId: string,
-  licences: readonly { id: string; expiresAt: Date; verifiedAt: Date | null }[]
+  licences: readonly {
+    id: string;
+    issuedAt?: Date | null;
+    expiresAt: Date;
+    verifiedAt: Date | null;
+  }[]
 ): Promise<SupplierLicenceEvidence[]> {
   const superseded = await supersededLicenceIds(
     db,
     organizationId,
     licences.map((licence) => licence.id)
   );
-  return licenceEvidence(licences, superseded);
+  // The licence's days are judged on the organisation's own wall clock.
+  const organization = await db.organization.findUnique({
+    where: { id: organizationId },
+    select: { timezone: true },
+  });
+  return licenceEvidence(licences, superseded, organization?.timezone ?? null);
 }
 
 export type SupplierComplianceSubject = {
@@ -281,7 +291,12 @@ export async function enforceSupplierCompliance(
   supplier: {
     id: string;
     authorized: boolean;
-    licences: readonly { id: string; expiresAt: Date; verifiedAt: Date | null }[];
+    licences: readonly {
+      id: string;
+      issuedAt?: Date | null;
+      expiresAt: Date;
+      verifiedAt: Date | null;
+    }[];
   },
   at: Date,
   subject: SupplierComplianceSubject,

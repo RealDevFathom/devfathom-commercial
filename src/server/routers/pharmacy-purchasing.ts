@@ -978,7 +978,11 @@ const purchasingRouter = router({
           supplierId: line.quote.supplierId,
           supplierName: line.quote.supplier.name,
           supplierAuthorized: line.quote.supplier.authorized,
-          supplierLicences: licenceEvidence(line.quote.supplier.licences, superseded),
+          supplierLicences: licenceEvidence(
+            line.quote.supplier.licences,
+            superseded,
+            organization?.timezone ?? null
+          ),
           validUntil: line.quote.validUntil,
           pricePerPackMinor: line.pricePerPackMinor,
           canonicalUnitsPerPack: line.canonicalUnitsPerPack,
