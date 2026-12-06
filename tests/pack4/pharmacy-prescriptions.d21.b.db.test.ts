@@ -59,6 +59,15 @@ async function seedFill(
   });
 }
 
+// Where a handler stops once it has advanced: the stubbed storage, or the fenced clinical access.
+const storageStops = new Set(['capture', 'draftCartFromSource', 'extractSource', 'readSource']);
+const stoppedAt = (name: string) => ({
+  code: 'INTERNAL_SERVER_ERROR',
+  message: storageStops.has(name)
+    ? 'Prescription storage unavailable. Retry later.'
+    : 'D21 stopped clinical access',
+});
+
 describe.skipIf(!process.env.TEST_DATABASE_URL)('D21 prescription procedure boundaries', () => {
   beforeAll(openDatabase);
   afterAll(closeDatabase);
@@ -99,21 +108,22 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('D21 prescription procedure boun
     }
   );
 
-  // The support policy permits these mutations to advance past its refusal middleware.
-  test.fails.for(mutations)(
-    '%s refuses an otherwise entitled support session',
+  // Intended: support may run every pharmacyPrescriptions mutation (tests/fixtures/support-session-mutation-policy.ts:272-273).
+  test.for(mutations)(
+    '%s lets an otherwise entitled support session advance past the support rule',
     async (name, { fixture: { home, run } }) => {
       const result = await run(home, home.staff, (api) => response(invoke(api, name, home)), {
         guard: true,
         support: true,
       });
-      expect(result).toEqual({ code: 'FORBIDDEN', message: SUPPORT_SESSION_REFUSED_MESSAGE });
+      expect(result).toEqual(stoppedAt(name));
+      expect(result).not.toMatchObject({ message: SUPPORT_SESSION_REFUSED_MESSAGE });
     }
   );
 
-  // These tenant-wide handlers reach clinical operations without requiring a branch assignment.
-  test.fails.for(branchless)(
-    '%s refuses an entitled employee with no assigned branches',
+  // Intended: patients, prescribers and prescriptions have no branch column, so these handlers are tenant-wide and need no branch assignment.
+  test.for(branchless)(
+    '%s serves an entitled employee with no assigned branches tenant-wide',
     async (name, { fixture: { home, run } }) => {
       const missing = ids('d21-absent');
       const replies = await run(
@@ -125,13 +135,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('D21 prescription procedure boun
         ],
         { guard: true }
       );
-      if (name === 'counterPatients' && 'value' in replies[0]) {
-        expect(replies[0].value).toEqual({ patients: [] });
-      } else
-        expect(replies[0]).toMatchObject({
-          code: expect.stringMatching(/^(FORBIDDEN|NOT_FOUND)$/),
-        });
-      expect(replies[1]).toEqual(replies[0]);
+      expect(replies).toEqual([stoppedAt(name), stoppedAt(name)]);
     }
   );
 

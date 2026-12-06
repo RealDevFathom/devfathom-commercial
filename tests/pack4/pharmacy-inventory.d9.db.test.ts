@@ -185,10 +185,9 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
         stop.mockRestore();
       }
     });
-    // The regulatory resolver checks the tenant, then hands an unassigned branch to the ledger.
-    it.fails('refuses before the ledger receives any input', () =>
-      expect(outcome).toMatchObject(branchRefusal)
-    );
+    // Intended: the regulatory gate admits any active branch of the tenant, no assignment needed (pharmacy-procedure-gates.ts:394, 612).
+    it('hands an unassigned branch to the ledger', () =>
+      expect(outcome).toMatchObject({ message: 'D9 stopped before ledger access' }));
   });
 
   describe('branch identifier opacity', () => {
@@ -265,8 +264,10 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
         }
       });
     });
-    // The regulatory query reads branch stock tenant-wide without applying the member’s assignments.
-    it.fails('shows zero units from an unassigned branch', () => expect(outsideUnits).toBe(0));
+    // Intended: the regulatory recall queries read the whole pharmacy (pharmacy-procedure-gates.ts:545-555).
+    it('shows the whole pharmacy’s units for an unassigned branch', () => {
+      expect(outsideUnits).toBe(7);
+    });
   });
 
   it.each(supportProtected)('%s refuses support before any business write', async (name) => {
@@ -297,12 +298,13 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
           expect(await writes(db)).toEqual(before);
         });
       });
-      // This mutation reaches the capability gate without the central support refusal.
-      it.fails('refuses support before checking the member’s rights', () => {
+      // Intended: support may run every other pharmacyInventory mutation (tests/fixtures/support-session-mutation-policy.ts:258-259), so the capability gate decides.
+      it('leaves a support session without stock rights to the capability gate', () => {
         expect(refusal).toMatchObject({
           code: 'FORBIDDEN',
-          message: SUPPORT_SESSION_REFUSED_MESSAGE,
+          message: 'You do not have permission for this action.',
         });
+        expect(refusal).not.toMatchObject({ message: SUPPORT_SESSION_REFUSED_MESSAGE });
       });
     }
   );

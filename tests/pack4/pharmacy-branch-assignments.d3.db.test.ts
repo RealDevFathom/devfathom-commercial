@@ -462,14 +462,27 @@ describe.skipIf(!url)('D3 pharmacy branch assignments on PostgreSQL 16', () => {
       }
     }, 30_000);
 
-    // The two listings and three branch-addressed writes reach a tenant-wide lookup with no assignment predicate.
-    it.fails.each(names)(
-      '%s hides an unassigned branch as completely as an absent branch',
+    // Intended: these procedures are workspace-administrator or owner only, with no branch-assignment predicate (pharmacy-procedure-gates.ts:112-139).
+    const organisationWide: Record<ScopedName, { absent: unknown; present: unknown }> = {
+      list: { absent: 'scoped', present: 'unscoped lookup' },
+      assign: {
+        absent: { code: 'FORBIDDEN', message: 'Branch is outside your scope.' },
+        present: 'unscoped lookup',
+      },
+      unassign: {
+        absent: { code: 'NOT_FOUND', message: 'Assignment was not found.' },
+        present: 'unscoped lookup',
+      },
+      cashModes: { absent: 'scoped', present: 'unscoped lookup' },
+      setCashMode: {
+        absent: { code: 'NOT_FOUND', message: 'Choose an active branch in this pharmacy.' },
+        present: 'unscoped lookup',
+      },
+    };
+    it.each(names)(
+      '%s reads and writes organisation-wide for an unassigned administrator',
       (name) => {
-        const result = observations.get(name)!;
-        expect(result.absent).not.toBe('unscoped lookup');
-        expect(result.absent).not.toBe('returned a result outside the assigned branches');
-        expect(result.present).toEqual(result.absent);
+        expect(observations.get(name)).toEqual(organisationWide[name]);
       }
     );
   });

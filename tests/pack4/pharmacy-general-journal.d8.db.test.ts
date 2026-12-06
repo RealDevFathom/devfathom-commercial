@@ -428,9 +428,12 @@ describe.skipIf(!runtimeUrl)('D8 general journal through the tenant tRPC caller'
           expect(await state()).toEqual(before);
         });
       });
-      // authorizeGeneralJournal checks an active branch without checking the actor’s assignment.
-      it.fails('gives the same refusal for an unassigned and absent branch', () => {
-        expect(outcomes[0]).toEqual(outcomes[1]);
+      // Intended: the administrator gate admits any active branch of the organization (pharmacy-procedure-gates.ts:18-19), so the unassigned branch reaches the protected data.
+      it('reaches the branch lookup organisation-wide for an unassigned branch', () => {
+        expect(outcomes).toEqual([
+          { code: 'INTERNAL_SERVER_ERROR', message: boundaryStop },
+          { code: 'FORBIDDEN', message: branchMessage },
+        ]);
       });
     });
   });
@@ -451,9 +454,9 @@ describe.skipIf(!runtimeUrl)('D8 general journal through the tenant tRPC caller'
         expect(await state()).toEqual(before);
       });
     });
-    // The journal mutation has no support-session refusal before its financial transaction.
-    it.fails('refuses a support session with full finance grants', () => {
-      expect(result.code).toBe('FORBIDDEN');
+    // Intended: support may run every pharmacyGeneralJournal mutation (tests/fixtures/support-session-mutation-policy.ts:257).
+    it('lets a support session with full finance grants reach the financial transaction', () => {
+      expect(result).toEqual({ code: 'INTERNAL_SERVER_ERROR', message: boundaryStop });
     });
   });
 
@@ -504,6 +507,7 @@ describe.skipIf(!runtimeUrl)('D8 general journal through the tenant tRPC caller'
 
   describe.each(['post', 'reverse'] as const)('%s transactional audit', (name) => {
     let afterRetry: number;
+    let replayFlags: unknown[];
     beforeAll(async () => {
       await inFixture(async ({ db, actor, voucher }) => {
         if (name === 'reverse')
@@ -531,11 +535,23 @@ describe.skipIf(!runtimeUrl)('D8 general journal through the tenant tRPC caller'
         expect(await count()).toBe(1);
         await run();
         afterRetry = await count();
+        const rows = await db.auditLog.findMany({
+          where: {
+            organizationId: actor.org.id,
+            targetId: voucher.id,
+            action: 'pharmacyGeneralJournal.' + name,
+            operation: 'EXECUTE',
+          },
+          orderBy: { createdAt: 'asc' },
+          select: { result: true },
+        });
+        replayFlags = rows.map((row) => (row.result as { replayed?: unknown } | null)?.replayed);
       });
     });
-    // A replay appends a second transactional EXECUTE row for the same financial command.
-    it.fails('records the financial execution once across both requests', () => {
-      expect(afterRetry).toBe(1);
+    // Intended: a replay appends a second EXECUTE audit row whose result carries replayed: true (src/server/pharmacy-general-journal-security.ts:106-111).
+    it('records a second audit row marked replayed for the replayed request', () => {
+      expect(afterRetry).toBe(2);
+      expect(replayFlags).toEqual([false, true]);
     });
   });
 });
