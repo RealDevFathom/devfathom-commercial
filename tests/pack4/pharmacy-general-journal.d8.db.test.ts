@@ -428,12 +428,9 @@ describe.skipIf(!runtimeUrl)('D8 general journal through the tenant tRPC caller'
           expect(await state()).toEqual(before);
         });
       });
-      // Intended: the administrator gate admits any active branch of the organization (pharmacy-procedure-gates.ts:18-19), so the unassigned branch reaches the protected data.
-      it('reaches the branch lookup organisation-wide for an unassigned branch', () => {
-        expect(outcomes).toEqual([
-          { code: 'INTERNAL_SERVER_ERROR', message: boundaryStop },
-          { code: 'FORBIDDEN', message: branchMessage },
-        ]);
+      // authorizeGeneralJournal checks an active branch without checking the actor’s assignment.
+      it.fails('gives the same refusal for an unassigned and absent branch', () => {
+        expect(outcomes[0]).toEqual(outcomes[1]);
       });
     });
   });

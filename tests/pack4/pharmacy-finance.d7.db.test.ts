@@ -430,12 +430,6 @@ cases('D7 pharmacy finance under runtime RLS', () => {
     ).toEqual(names.map((n) => 'pharmacyFinance.' + n));
   });
 
-  // Gates that state "an active branch of the organization" (bookkeeping, workspace, financial statements).
-  const branchGateNames = new Set<string>([
-    ...Object.keys(mutations),
-    'workspace',
-    'financialStatements',
-  ]);
   for (const name of Object.keys(operations) as Procedure[]) {
     const call = operations[name];
     const gate = PHARMACY_PROCEDURE_GATES['pharmacyFinance.' + name].gate;
@@ -475,21 +469,11 @@ cases('D7 pharmacy finance under runtime RLS', () => {
         });
       }
 
-      if (branchGateNames.has(name)) {
-        // Intended: this gate admits any active branch of the organization to an ADMIN (pharmacy-procedure-gates.ts:18-21, 330-337, 357-358), so the unassigned branch reaches the protected lookup.
-        it('reaches the branch lookup organisation-wide for an unassigned branch', async () => {
-          expect(await refusal(call(guardedCaller(), sibling, missing))).toEqual({
-            code: 'INTERNAL_SERVER_ERROR',
-            message: 'D7 stopped before the protected branch lookup',
-          });
-        });
-      } else {
-        // D7: the report gate documents no organisation-wide branch scope, so the unassigned branch must be refused like an absent one.
-        it.fails('refuses an unassigned branch exactly like an absent branch', async () => {
-          const nonexistent = await refusal(call(caller(), absent, missing));
-          expect(await refusal(call(guardedCaller(), sibling, missing))).toEqual(nonexistent);
-        });
-      }
+      // D7: the finance branch lookup checks the organization and active flag only.
+      it.fails('refuses an unassigned branch exactly like an absent branch', async () => {
+        const nonexistent = await refusal(call(caller(), absent, missing));
+        expect(await refusal(call(guardedCaller(), sibling, missing))).toEqual(nonexistent);
+      });
 
       if (name in mutations) {
         // Intended: support may run every pharmacyFinance mutation (tests/fixtures/support-session-mutation-policy.ts:255-256).
