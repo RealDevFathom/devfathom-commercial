@@ -29,6 +29,8 @@ import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
  * tenant's row level security, so another tenant's secret resolves to nothing.
  */
 const bindSchema = z.object({ secret: z.string().regex(/^pcd_[A-Za-z0-9_-]{43}$/) }).strict();
+// Do not disclose which device or branch check prevented a browser hand-off.
+const unauthorizedDevice = { error: 'unauthorized_device', status: 401 } as const;
 
 function refuse(error: string, status: number) {
   return NextResponse.json({ error }, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -41,7 +43,8 @@ export async function bindPharmacyCounterBrowser(request: Request): Promise<Resp
     return refuse('rate_limited', 429);
   if (!exactSameOrigin(request)) return refuse('origin_denied', 403);
   // The credential arrives in the body exactly once; a second channel is ambiguous.
-  if (request.headers.get('authorization') !== null) return refuse('unauthorized_device', 401);
+  if (request.headers.get('authorization') !== null)
+    return refuse(unauthorizedDevice.error, unauthorizedDevice.status);
   const actor = await resolveTenantActor({ request });
   if (!actor || actor.support) return refuse('unauthorized', 401);
   let secret: string;
@@ -76,19 +79,19 @@ export async function bindPharmacyCounterBrowser(request: Request): Promise<Resp
       device.status !== 'ACTIVE' ||
       device.revokedAt
     )
-      return { error: 'unauthorized_device', status: 401 };
+      return unauthorizedDevice;
     const branch = await db.pharmacyBranch.findFirst({
       where: { id: device.branchId, organizationId: actor.organization.id, active: true },
       select: { id: true },
     });
-    if (!branch) return { error: 'branch_unavailable', status: 403 };
+    if (!branch) return unauthorizedDevice;
     const denial = await counterBranchAssignmentDenial(
       db,
       actor.session.user,
       actor.organization.id,
       device.branchId
     );
-    if (denial) return { error: denial, status: 403 };
+    if (denial) return unauthorizedDevice;
     // Who set this browser up as which counter, in the same transaction.
     await db.auditLog.create({
       data: {
