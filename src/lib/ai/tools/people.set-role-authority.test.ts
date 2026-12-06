@@ -7,6 +7,10 @@ vi.mock('@/lib/email', () => ({
   sendEmail: vi.fn(),
   templates: { inviteMember: vi.fn(() => ({ subject: 's', html: 'h', text: 't' })) },
 }));
+vi.mock('@/lib/entitlements', () => ({
+  assertSeatAvailable: vi.fn(),
+  resolveOrganizationEntitlements: vi.fn(async () => ({ vertical: null })),
+}));
 vi.mock('@/lib/notifications', () => ({ notify: vi.fn() }));
 vi.mock('@/lib/tenancy/scoped-db', () => ({ createTenantDb: vi.fn(() => ({})) }));
 
@@ -45,8 +49,11 @@ const db: any = {
   $transaction: async (run: (tx: unknown) => Promise<unknown>) => run(db),
 };
 
-function tools(canSetRole: boolean) {
-  const can = vi.fn(async (action: string) => action !== 'team:setRole' || canSetRole);
+function tools(canSetRole: boolean, held?: (action: string) => boolean) {
+  const can = vi.fn(
+    async (action: string) =>
+      (held ? held(action) : true) && (action !== 'team:setRole' || canSetRole)
+  );
   const h = {
     db,
     isAdmin: true,
@@ -96,5 +103,46 @@ describe('assistant role-granting tools need team:setRole', () => {
     const out = await t.updateMember.execute({ name: 'Target', role: 'HR' });
     expect(out.error).toBeUndefined();
     expect(userUpdate).toHaveBeenCalledOnce();
+  });
+
+  describe('inviteMember with a custom role', () => {
+    const invite = {
+      name: 'New Person',
+      email: 'new@x.test',
+      role: 'EMPLOYEE',
+      organizationRoleId: 'role_fin',
+      department: 'COUNTER',
+      title: 'Cashier',
+    };
+    const grant = (capability: string) => {
+      db.organizationRole.findFirst.mockResolvedValueOnce({
+        id: 'role_fin',
+        name: 'Fin',
+        key: 'fin',
+      });
+      db.organizationRolePermission = {
+        findMany: vi.fn(async () => [{ capability, effect: 'ALLOW' }]),
+      };
+    };
+
+    it.each(['finance:read', '*', 'finance:*'])(
+      'refuses a role granting %s that the inviter does not hold',
+      async (capability) => {
+        grant(capability);
+        const { tools: t } = tools(true, (action) => !action.startsWith('finance:'));
+        const out = await t.inviteMember.execute(invite);
+        expect(out.error).toBe('You cannot grant a permission you do not hold yourself.');
+        expect(userCreate).not.toHaveBeenCalled();
+      }
+    );
+
+    it('invites when the inviter holds everything the role grants', async () => {
+      grant('finance:*');
+      userCreate.mockResolvedValueOnce({ id: 'user_n', name: 'New Person', role: 'EMPLOYEE' });
+      const { tools: t } = tools(true);
+      const out = await t.inviteMember.execute(invite);
+      expect(out.error).toBeUndefined();
+      expect(userCreate).toHaveBeenCalledOnce();
+    });
   });
 });

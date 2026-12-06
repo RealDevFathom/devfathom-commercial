@@ -23,6 +23,11 @@ import { appUrl, templates, sendEmail } from '@/lib/email';
 import { normalizeEmail } from '@/lib/email-address';
 import { assertSeatAvailable, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { generateInviteToken } from '@/lib/invite-token';
+import {
+  allowedCapabilities,
+  expandGrantedActions,
+  isWorkspaceOwner,
+} from '@/lib/team/role-grant-authority';
 import { inviteRoleRefusal } from '@/lib/vertical-catalog';
 import { ACTIVE_STATUSES } from '@/lib/auth/session-state';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -919,6 +924,31 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         if (organizationRoleId && !organizationRole) {
           return { error: 'Invalid role template.' };
         }
+        // A custom role hands out everything it allows: the inviter must hold every
+        // capability it grants (the owner holds all). A pharmacy runs the access guard instead.
+        const pharmacyWorkspace = assistantVertical(ctx.vertical)
+          ? assistantVertical(ctx.vertical) === 'PHARMACY'
+          : await isPharmacyOrganization(h.db, ctx.organizationId);
+        if (organizationRole && !pharmacyWorkspace) {
+          const permissions = await h.db.organizationRolePermission.findMany({
+            where: { organizationId: ctx.organizationId, organizationRoleId: organizationRole.id },
+            select: { capability: true, effect: true },
+          });
+          const needed = expandGrantedActions(allowedCapabilities(permissions));
+          if (
+            needed.length > 0 &&
+            !(await isWorkspaceOwner(
+              { id: ctx.userId, organizationId: ctx.organizationId },
+              h.db as never
+            ))
+          ) {
+            for (const capability of needed) {
+              if (!(await h.can(capability as Parameters<typeof h.can>[0]))) {
+                return { error: 'You cannot grant a permission you do not hold yourself.' };
+              }
+            }
+          }
+        }
         // SEC-I (DEV-827): grant exactly what the chosen role's label says, as the
         // team invite form and router do. A baseline invite grants nothing to check.
         if (finalRole !== 'EMPLOYEE' || organizationRole) {
@@ -1113,9 +1143,7 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         const changes: Record<string, { before: unknown; after: unknown }> = {};
         if (role != null && role !== before.role) {
           // Same `team:setRole` gate as team.adminUpdateMember, before any write.
-          if (
-            !(await h.can('team:setRole', { type: 'User', id: before.id, targetRole: role }))
-          ) {
+          if (!(await h.can('team:setRole', { type: 'User', id: before.id, targetRole: role }))) {
             return { error: 'You do not have permission to change member roles.' };
           }
           // Changing a role is privilege escalation/de-escalation: never demote

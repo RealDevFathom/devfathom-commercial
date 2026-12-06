@@ -17,7 +17,11 @@ import {
   SUPPORT_SESSION_STARTED_NOTIFICATION_TYPE,
 } from '@/lib/tenancy/support-session-rule';
 import { can, subjectFromSession } from '@/lib/abac';
-import { assertCanSetRole } from '@/lib/team/role-grant-authority';
+import {
+  allowedCapabilities,
+  assertCanSetRole,
+  assertHoldsCapabilities,
+} from '@/lib/team/role-grant-authority';
 import { assertNotificationOwner } from '../authz';
 import { annotateAudit, diffChanges } from '../audit';
 import { appUrl, templates, sendEmail } from '@/lib/email';
@@ -279,6 +283,15 @@ export const teamRouter = router({
         : null;
       if (input.organizationRoleId && !organizationRole) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid role template.' });
+      }
+      // Inviting with a custom role hands out everything it allows: the inviter must hold
+      // every capability it grants. A pharmacy runs the stricter access guard instead.
+      if (organizationRole && !isPharmacyContext(ctx)) {
+        const permissions = await ctx.db.organizationRolePermission.findMany({
+          where: { organizationId: workspaceId(ctx), organizationRoleId: organizationRole.id },
+          select: { capability: true, effect: true },
+        });
+        await assertHoldsCapabilities(ctx.session.user, ctx.db, allowedCapabilities(permissions));
       }
       // SEC-I (DEV-827): the invite grants exactly what the chosen role's label says.
       const roleRefusal = inviteRoleRefusal(

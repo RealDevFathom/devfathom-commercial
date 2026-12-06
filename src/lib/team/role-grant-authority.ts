@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { can, subjectFromSession } from '@/lib/abac';
+import { capabilityMatches } from '@/lib/abac/capabilities';
 import { ALL_ACTIONS, type Action } from '@/lib/abac/policies';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { isAccessOwner, loadAccessParty } from '@/lib/team/pharmacy-access-guard';
@@ -41,6 +42,38 @@ export function allowedCapabilities(
 }
 
 /**
+ * A `*` or `ns:*` grant hands out every action it matches, so expand it and
+ * require the actor to hold each one. Exact capabilities that are not known
+ * actions are dropped (see assertHoldsCapabilities).
+ */
+export function expandGrantedActions(capabilities: readonly string[]): string[] {
+  const expanded = new Set<string>();
+  for (const capability of new Set(capabilities)) {
+    if (ACTION_NAMES.has(capability)) expanded.add(capability);
+    else if (capability === '*' || capability.endsWith(':*')) {
+      for (const action of ALL_ACTIONS) {
+        if (capabilityMatches(capability, action, 'ALLOW')) expanded.add(action);
+      }
+    }
+  }
+  return [...expanded];
+}
+
+/** The workspace owner holds every capability by definition. */
+export async function isWorkspaceOwner(
+  user: { id: string; organizationId?: string },
+  db: CanDb
+): Promise<boolean> {
+  if (!user.organizationId) return false;
+  const scoped = db as unknown as ScopedDb;
+  const now = new Date();
+  // A lookup that fails only means the actor is not proven to be the owner.
+  return loadAccessParty(scoped, user.organizationId, user.id, now)
+    .then((party) => (party ? isAccessOwner(scoped, party, now) : false))
+    .catch(() => false);
+}
+
+/**
  * Nobody may grant a permission they do not hold themselves. The workspace
  * owner holds every capability by definition (the same rule the pharmacy access
  * guard applies), so only a non-owner is checked. Capabilities that are not
@@ -52,17 +85,9 @@ export async function assertHoldsCapabilities(
   db: CanDb,
   capabilities: readonly string[]
 ) {
-  const evaluable = [...new Set(capabilities)].filter((capability) => ACTION_NAMES.has(capability));
+  const evaluable = expandGrantedActions(capabilities);
   if (evaluable.length === 0) return;
-  if (user.organizationId) {
-    const scoped = db as unknown as ScopedDb;
-    const now = new Date();
-    // A lookup that fails only means the actor is not proven to be the owner.
-    const owner = await loadAccessParty(scoped, user.organizationId, user.id, now)
-      .then((party) => (party ? isAccessOwner(scoped, party, now) : false))
-      .catch(() => false);
-    if (owner) return;
-  }
+  if (await isWorkspaceOwner(user, db)) return;
   const subject = subjectFromSession(user);
   for (const capability of evaluable) {
     if (!(await can(subject, capability as Action, undefined, { source: 'TRPC', db }))) {

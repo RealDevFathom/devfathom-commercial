@@ -323,6 +323,7 @@ export const organizationAdminRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       // The PIN never reaches the request audit row; the change writes its own.
+      await assertCanSetRole(ctx.session.user, ctx.db, { type: 'User', id: input.userId });
       annotateAudit(ctx, { skipInput: true, targetType: 'User', targetId: input.userId });
       assertPharmacySubRoles(ctx);
       return setPharmacyMemberSubRole(ctx.db, {
@@ -349,6 +350,7 @@ export const organizationAdminRouter = router({
         .strict()
     )
     .mutation(async ({ ctx, input }) => {
+      await assertCanSetRole(ctx.session.user, ctx.db, { type: 'User', id: input.userId });
       annotateAudit(ctx, { skipInput: true, targetType: 'User', targetId: input.userId });
       assertPharmacySubRoles(ctx);
       return applyPharmacyMemberRoleTemplate(ctx.db, {
@@ -827,7 +829,6 @@ export const organizationAdminRouter = router({
         select: { id: true },
       });
       if (!department) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid department.' });
-      const activating = !occupiesSeat(before.status) && occupiesSeat(input.status);
       if (input.organizationRoleId) {
         const role = await ctx.db.organizationRole.findFirst({
           where: { id: input.organizationRoleId, organizationId: id },
@@ -863,25 +864,40 @@ export const organizationAdminRouter = router({
             describe: (name) => `Changed the role or status of ${name}`,
           },
           async () => {
-            const value = await updateMemberRow(transaction, before);
+            const value = await updateMemberRow(transaction);
             return { targetId: value.id, value };
           }
         )
       );
-      async function updateMemberRow(
-        tx: Prisma.TransactionClient,
-        member: NonNullable<typeof before>
-      ) {
+      async function updateMemberRow(tx: Prisma.TransactionClient) {
+        // Serialize member edits per organization, then re-read the member under that lock
+        // (as team.ts does): the pre-transaction read can be stale by now, so the role gate
+        // and the last-admin rules run against what is actually stored.
+        await tx.$queryRaw`SELECT "id" FROM "organizations" WHERE "id" = ${id} FOR UPDATE`;
+        const member = await tx.user.findFirst({
+          where: { id: input.id, organizationId: id },
+          select: { id: true, status: true, role: true, email: true, organizationRoleId: true },
+        });
+        if (!member) throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found.' });
+        if (input.role !== member.role || input.organizationRoleId !== member.organizationRoleId) {
+          await assertCanSetRole(ctx.session.user, tx, {
+            type: 'User',
+            id: member.id,
+            targetRole: input.role,
+          });
+          if (input.organizationRoleId && input.organizationRoleId !== member.organizationRoleId) {
+            await assertMayAssignRole(ctx, id, input.organizationRoleId);
+          }
+        }
+        const activating = !occupiesSeat(member.status) && occupiesSeat(input.status);
         const removesActiveAdmin =
           member.role === 'ADMIN' &&
           member.status === 'ACTIVE' &&
           (input.role !== 'ADMIN' || input.status !== 'ACTIVE');
 
-        // Serialize every transition that can remove an active admin. Reading the
-        // count before taking this lock would let two concurrent demotions both
-        // observe the other admin and leave the organization with none.
+        // Every transition that can remove an active admin runs under the organization
+        // lock taken above, so two concurrent demotions cannot both observe the other admin.
         if (removesActiveAdmin) {
-          await tx.$queryRaw`SELECT "id" FROM "organizations" WHERE "id" = ${id} FOR UPDATE`;
           const activeAdmins = await tx.user.count({
             where: { organizationId: id, role: 'ADMIN', status: 'ACTIVE' },
           });
