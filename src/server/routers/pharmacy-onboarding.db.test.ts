@@ -52,6 +52,8 @@ const branchId = `ph1198_branch_${suffix}`;
 const secondBranchId = `ph1198_branch2_${suffix}`;
 const otherBranchId = `ph1198_otherbranch_${suffix}`;
 const userId = `ph1198_user_${suffix}`;
+const otherUserId = `ph1198_other_user_${suffix}`;
+const actorIn = (organization: string) => (organization === organizationId ? userId : otherUserId);
 const owner = new pg.Client({ connectionString: ownerUrl });
 
 function caller(db: ScopedDb, actingOrganizationId = organizationId) {
@@ -68,7 +70,7 @@ function caller(db: ScopedDb, actingOrganizationId = organizationId) {
     session: {
       expires: 'later',
       user: {
-        id: userId,
+        id: actorIn(actingOrganizationId),
         role: 'ADMIN',
         department: 'LEADERSHIP',
         status: 'ACTIVE',
@@ -133,6 +135,36 @@ describeIfDatabase('pharmacy onboarding router against PostgreSQL', () => {
               ($4,$5,$4,'Other tenant','1 Elsewhere','Karachi','SD',now())`,
       [branchId, organizationId, secondBranchId, otherBranchId, otherOrganizationId]
     );
+    // The session's person is the tenant owner: an active ADMIN without an organisation role.
+    // Branch admission reads this row, so it must exist.
+    await withTenantDb(organizationId, async (db) => {
+      const { seedDepartments } = await import('@/lib/test-support/departments');
+      await seedDepartments(db, [organizationId], ['LEADERSHIP']);
+      await db.user.create({
+        data: {
+          id: userId,
+          name: userId,
+          email: `${userId}@example.test`,
+          department: 'LEADERSHIP',
+          title: 'Owner',
+          role: 'ADMIN',
+        },
+      });
+    });
+    await withTenantDb(otherOrganizationId, async (db) => {
+      const { seedDepartments } = await import('@/lib/test-support/departments');
+      await seedDepartments(db, [otherOrganizationId], ['LEADERSHIP']);
+      await db.user.create({
+        data: {
+          id: otherUserId,
+          name: otherUserId,
+          email: `${otherUserId}@example.test`,
+          department: 'LEADERSHIP',
+          title: 'Owner',
+          role: 'ADMIN',
+        },
+      });
+    });
   });
 
   afterAll(async () => {

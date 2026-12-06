@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { admittedBranchIds, isAdmittedBranch } from '@/lib/pharmacy/branch-admission';
 import { actorCanProcure } from '@/lib/pharmacy/procurement-access';
 import {
   SUPPLIER_COMPLIANCE_WARNING,
@@ -197,11 +198,38 @@ export const pharmacySupplierComplianceRouter = router({
     )
     .query(async ({ ctx, input }) => {
       await assertCanReadEvidence(ctx);
-      const { organizationId } = actor(ctx);
+      const { organizationId, actorId } = actor(ctx);
+      // An order or receipt of a branch this person is not admitted to has no evidence for them.
+      const branchOwned = input.purchaseOrderId
+        ? (
+            await ctx.db.pharmacyPurchaseOrder.findFirst({
+              where: { organizationId, id: input.purchaseOrderId },
+              select: { branchId: true },
+            })
+          )?.branchId
+        : undefined;
+      const receiptBranch = input.goodsReceiptId
+        ? (
+            await ctx.db.pharmacyGoodsReceipt.findFirst({
+              where: { organizationId, id: input.goodsReceiptId },
+              select: { branchId: true },
+            })
+          )?.branchId
+        : undefined;
+      for (const branchId of [branchOwned, receiptBranch]) {
+        if (branchId && !(await isAdmittedBranch(ctx.db, { organizationId, actorId }, branchId)))
+          return [];
+      }
+      // A supplier-wide read covers only the branches this person is admitted to
+      // (owners and administrators are admitted to every active branch).
+      const branchIds = input.supplierId
+        ? [...(await admittedBranchIds(ctx.db, { organizationId, actorId }))]
+        : undefined;
       const skips = await readSupplierComplianceSkips(
         ctx.db,
         organizationId,
         {
+          branchIds,
           supplierId: input.supplierId,
           purchaseOrderId: input.purchaseOrderId,
           goodsReceiptId: input.goodsReceiptId,

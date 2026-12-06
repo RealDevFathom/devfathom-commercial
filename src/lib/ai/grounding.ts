@@ -20,6 +20,8 @@ import { detectDosingInstruction } from './answer-safety';
 
 export const GROUNDING_REJECTED_TEXT =
   "I couldn't verify every figure in that answer against your workspace data, so I haven't shown it. Ask for a specific report and I'll answer from those numbers.";
+export const EMPTY_ANSWER_TEXT =
+  "I couldn't finish an answer to that within one turn. Please ask a narrower question, for example one report, one branch or one date range.";
 export const DOSING_REJECTED_TEXT =
   "I can't give dosing advice. Please ask the pharmacist or the prescriber.";
 
@@ -297,28 +299,17 @@ export class GroundingEvidence {
   }
 
   /**
-   * Add the user's own text and any tool results already in the conversation. Earlier
-   * results come from the client like the user's text, so they ground no more than the
-   * user could type; earlier assistant prose is not evidence.
+   * Add the user's own text. Tool results in client history are never evidence: the client
+   * can write anything there, so only results this server produced in the current turn
+   * (collected by the guard transform) count. Earlier assistant prose is not evidence.
    */
   addConversation(messages: readonly UIMessage[]) {
     for (const message of messages) {
+      if (message.role !== 'user') continue;
       for (const part of message.parts ?? []) {
-        const record = part as {
-          type?: unknown;
-          text?: unknown;
-          state?: unknown;
-          output?: unknown;
-        };
-        if (message.role === 'user' && record.type === 'text' && typeof record.text === 'string')
+        const record = part as { type?: unknown; text?: unknown };
+        if (record.type === 'text' && typeof record.text === 'string')
           this.addUserText(record.text);
-        if (
-          message.role === 'assistant' &&
-          typeof record.type === 'string' &&
-          (record.type.startsWith('tool-') || record.type === 'dynamic-tool') &&
-          record.state === 'output-available'
-        )
-          this.addToolOutput(record.output);
       }
     }
   }
@@ -385,6 +376,12 @@ export function createAnswerGuardTransform<TOOLS extends ToolSet>(
     // Ids this guard has already closed (at a finish-step or stream end). Anything the
     // provider sends for them afterwards is dropped, never passed through unchecked.
     const closed = new Set<string>();
+    // Whether visible text has left this guard: a fixed replacement that follows it needs a
+    // separator, so a preamble is not glued to it.
+    let emitted = false;
+    let approvalPending = false;
+    let failed = false;
+    let filled = false;
     const release = (
       id: string,
       controller: TransformStreamDefaultController<TextStreamPart<TOOLS>>
@@ -394,9 +391,11 @@ export function createAnswerGuardTransform<TOOLS extends ToolSet>(
       if (!buffered) return;
       const verdict = reviewAnswerText(buffered, evidence);
       let text = buffered;
+      let replaced = false;
       if (verdict.kind === 'dosing') {
         log('ASSISTANT_DOSING_REJECTED', { characters: buffered.length });
         text = DOSING_REJECTED_TEXT;
+        replaced = true;
       } else if (verdict.kind === 'ungrounded') {
         log('ASSISTANT_GROUNDING_REJECTED', {
           figures: verdict.figures,
@@ -404,8 +403,25 @@ export function createAnswerGuardTransform<TOOLS extends ToolSet>(
           evidence: evidence.size,
         });
         text = GROUNDING_REJECTED_TEXT;
+        replaced = true;
       }
+      if (emitted && replaced) text = `\n\n${text}`;
+      if (buffered.trim()) emitted = true;
       controller.enqueue({ type: 'text-delta', id, text } as TextStreamPart<TOOLS>);
+    };
+    // A turn that ends with nothing to read (every tool call spent, no final text) gets
+    // one fixed sentence; an approval card or a stream error is its own answer.
+    const fillEmpty = (controller: TransformStreamDefaultController<TextStreamPart<TOOLS>>) => {
+      if (emitted || approvalPending || failed || filled) return;
+      filled = true;
+      const id = 'ask-fathom-empty-answer';
+      controller.enqueue({ type: 'text-start', id } as TextStreamPart<TOOLS>);
+      controller.enqueue({
+        type: 'text-delta',
+        id,
+        text: EMPTY_ANSWER_TEXT,
+      } as TextStreamPart<TOOLS>);
+      controller.enqueue({ type: 'text-end', id } as TextStreamPart<TOOLS>);
     };
     const closeOpen = (controller: TransformStreamDefaultController<TextStreamPart<TOOLS>>) => {
       for (const id of [...open.keys()]) {
@@ -441,9 +457,22 @@ export function createAnswerGuardTransform<TOOLS extends ToolSet>(
             if (!part.preliminary) evidence.addToolOutput(part.output);
             controller.enqueue(part);
             return;
+          case 'tool-approval-request':
+            approvalPending = true;
+            controller.enqueue(part);
+            return;
+          case 'error':
+            failed = true;
+            controller.enqueue(part);
+            return;
           case 'finish-step':
-          case 'finish':
             closeOpen(controller);
+            controller.enqueue(part);
+            return;
+          case 'finish':
+          case 'abort':
+            closeOpen(controller);
+            fillEmpty(controller);
             controller.enqueue(part);
             return;
           default:

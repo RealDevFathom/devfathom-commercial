@@ -35,6 +35,7 @@ import type { ProcedureMeta, TRPCContext } from '../trpc';
 
 const PERMISSION = 'You do not have permission for this action.';
 const OUTSIDE_BRANCH = 'Branch is outside your scope.';
+const LINK_NOT_FOUND = 'This supplier link is invalid, expired, or revoked.';
 const FUTURE = new Date(Date.now() + 24 * 60 * 60 * 1000);
 
 const template = (key: string) =>
@@ -58,11 +59,13 @@ function model() {
     update: vi
       .fn()
       .mockImplementation(async ({ data }: { data: object }) => ({ id: 'updated', ...data })),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    findFirstOrThrow: vi.fn().mockResolvedValue({ id: 'link_a', revokedAt: new Date() }),
   };
 }
 
 function makeDb() {
-  return {
+  const tables = {
     user: model(),
     pharmacyBranch: model(),
     pharmacySupplier: model(),
@@ -72,6 +75,12 @@ function makeDb() {
     pharmacySupplierSubmission: model(),
     pharmacySupplierSubmissionApproval: model(),
   };
+  const db = {
+    ...tables,
+    $queryRaw: vi.fn().mockResolvedValue([]),
+    $transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work(db)),
+  };
+  return db;
 }
 let db = makeDb();
 
@@ -178,6 +187,7 @@ describe('supplier links deny by default (PR J)', () => {
       });
       for (const [table, delegate] of Object.entries(db)) {
         if (table === 'user') continue;
+        if (typeof delegate === 'function') continue;
         for (const fn of Object.values(delegate)) expect(fn).not.toHaveBeenCalled();
       }
       expect(mocks.issueSupplierActionLink).not.toHaveBeenCalled();
@@ -195,11 +205,14 @@ describe('supplier links deny by default (PR J)', () => {
 
   it.each(STAFF)('refuses %s at a branch the member is not assigned to', async (name) => {
     db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-    await expect(CALLS[name](caller('buyer'))).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: OUTSIDE_BRANCH,
-    });
+    // A link at an unassigned branch answers like an absent link (X11c).
+    await expect(CALLS[name](caller('buyer'))).rejects.toMatchObject(
+      name === 'revoke'
+        ? { code: 'NOT_FOUND', message: LINK_NOT_FOUND }
+        : { code: 'FORBIDDEN', message: OUTSIDE_BRANCH }
+    );
     expect(db.pharmacySupplierActionLink.update).not.toHaveBeenCalled();
+    expect(db.pharmacySupplierActionLink.updateMany).not.toHaveBeenCalled();
     expect(db.pharmacySupplierRelationship.create).not.toHaveBeenCalled();
     expect(db.pharmacySupplierSubmissionApproval.create).not.toHaveBeenCalled();
     expect(mocks.issueSupplierActionLink).not.toHaveBeenCalled();
@@ -212,13 +225,13 @@ describe('supplier links deny by default (PR J)', () => {
       branchId: 'branch_b',
     });
     await expect(CALLS.revoke(caller('buyer'))).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: OUTSIDE_BRANCH,
+      code: 'NOT_FOUND',
+      message: LINK_NOT_FOUND,
     });
     expect(db.pharmacyBranchAssignment.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ branchId: 'branch_b' }) })
     );
-    expect(db.pharmacySupplierActionLink.update).not.toHaveBeenCalled();
+    expect(db.pharmacySupplierActionLink.updateMany).not.toHaveBeenCalled();
   });
 
   it('revoke refuses a link outside this workspace', async () => {

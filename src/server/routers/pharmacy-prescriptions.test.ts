@@ -780,7 +780,9 @@ describe('protected patient operations', () => {
     phone: '+923001234567',
     dateOfBirth: new Date('1990-01-01'),
     consents: [{ id: 'consent-a', purpose: 'DISPENSING', granted: true }],
-    prescriptions: [{ id: 'rx-a', lines: [{ id: 'line-a', fills: [{ id: 'fill-a' }] }] }],
+    prescriptions: [
+      { id: 'rx-a', lines: [{ id: 'line-a', fills: [{ id: 'fill-a', branchId: 'branch-a' }] }] },
+    ],
   };
 
   function patientContext(role: string, denied = false) {
@@ -788,6 +790,13 @@ describe('protected patient operations', () => {
     ctx.session!.user.role = role === 'owner' ? 'ADMIN' : 'EMPLOYEE';
     ctx.db = {
       ...ctx.db,
+      // X12: the export carries the fills of the caller's visible branches (ADMIN: all).
+      pharmacyBranch: {
+        findMany: vi.fn().mockResolvedValue([{ id: 'branch-a' }]),
+      } as unknown as typeof ctx.db.pharmacyBranch,
+      pharmacyBranchAssignment: {
+        findFirst: vi.fn().mockResolvedValue({ branchId: 'branch-a' }),
+      } as unknown as typeof ctx.db.pharmacyBranchAssignment,
       user: {
         findUnique: vi.fn().mockResolvedValue({
           organizationRole: {

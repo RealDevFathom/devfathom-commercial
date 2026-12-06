@@ -124,7 +124,8 @@ describe('BranchTransferPolicyError', () => {
     'BRANCH_TRANSFERS_DISABLED',
     'BRANCH_NOT_SAME_OWNER',
     'CONTROLLED_DRUG_TRANSFER',
-    'PREMISES_NOT_LICENSED',
+    'SENDING_PREMISES_NOT_LICENSED',
+    'RECEIVING_PREMISES_NOT_LICENSED',
   ] as const)('preserves the refusal reason %s', (reason) => {
     const error = new BranchTransferPolicyError(reason);
     expect(error).toBeInstanceOf(Error);
@@ -197,25 +198,29 @@ describe('assertBranchTransferAllowed', () => {
   it.each([
     {
       name: 'blank sending licence number',
+      reason: 'SENDING_PREMISES_NOT_LICENSED' as const,
       branchId: fromBranchId,
       changes: { licenceNumber: '  ' },
     },
     {
       name: 'blank receiving licence evidence',
+      reason: 'RECEIVING_PREMISES_NOT_LICENSED' as const,
       branchId: toBranchId,
       changes: { licenceEvidenceFileRef: '  ' },
     },
     {
       name: 'sending licence that has not started',
+      reason: 'SENDING_PREMISES_NOT_LICENSED' as const,
       branchId: fromBranchId,
       changes: { licenceValidFrom: new Date('2026-09-02T00:00:00.000Z') },
     },
     {
       name: 'receiving licence at its exact expiry',
+      reason: 'RECEIVING_PREMISES_NOT_LICENSED' as const,
       branchId: toBranchId,
       changes: { licenceValidTo: at },
     },
-  ])('refuses a $name', async ({ branchId, changes }) => {
+  ])('refuses a $name', async ({ branchId, changes, reason }) => {
     const { db, scoped } = policyDb();
     db.branchRegulatoryProfile.findFirst.mockImplementation(async ({ where }) => ({
       ...profile(where.branchId),
@@ -223,7 +228,7 @@ describe('assertBranchTransferAllowed', () => {
     }));
 
     await expect(assertBranchTransferAllowed(scoped, transferInput())).rejects.toMatchObject({
-      reason: 'PREMISES_NOT_LICENSED',
+      reason,
     });
   });
 

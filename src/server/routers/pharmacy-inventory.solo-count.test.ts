@@ -194,8 +194,8 @@ describe('DEV-682 solo self-approval of a count variance', () => {
   it('refuses a member who is not assigned to the branch before any count work (DEV-505)', async () => {
     db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
     await expect(approve({ soloPin: '1234' })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: 'Branch is outside your scope.',
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(mocks.soloOwnerApprovalAllowed).not.toHaveBeenCalled();
     expect(mocks.verifyPurchaseApprover).not.toHaveBeenCalled();

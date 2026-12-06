@@ -164,16 +164,14 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('D21 prescription procedure boun
     }
   );
 
-  // A missing or invisible patient throws an untyped Error from the consent writer.
-  test.fails(
-    'recordConsent returns a client refusal for an unavailable patient',
-    async ({ fixture: { home, run } }) => {
-      const result = await run(home, home.staff, (api) =>
-        response(api.recordConsent(inputs(ids('d21-absent')).recordConsent))
-      );
-      expect(result).toMatchObject({ code: expect.stringMatching(/^(FORBIDDEN|NOT_FOUND)$/) });
-    }
-  );
+  test('recordConsent returns a client refusal for an unavailable patient', async ({
+    fixture: { home, run },
+  }) => {
+    const result = await run(home, home.staff, (api) =>
+      response(api.recordConsent(inputs(ids('d21-absent')).recordConsent))
+    );
+    expect(result).toMatchObject({ code: expect.stringMatching(/^(FORBIDDEN|NOT_FOUND)$/) });
+  });
 
   test('counterPatients only returns matching rows in the signed-in business', async ({
     fixture: { home, other, run },
@@ -379,40 +377,36 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('D21 prescription procedure boun
     }
   );
 
-  // The workspace filters reminderCapture, but returns the enclosing out-of-branch fill.
-  test.fails(
-    'workspace omits fills when no branch is assigned',
-    async ({ fixture: { home, run } }) => {
-      await run(home, home.unassigned, async (_, db) => {
-        const fill = {
-          id: 'd21-hypothetical-fill',
-          branchId: 'd21-hypothetical',
-          quantityCanonicalUnits: 1,
-          reminderCapture: null,
-        };
-        const rx = {
-          patient: { id: 'd21-hypothetical-patient', cnic: null, phone: null },
-          authorizedRepeats: 0,
-          lines: [{ authorizedCanonicalUnits: 1, fills: [fill] }],
-        };
-        const model = new Proxy(db, {
-          get(target, key, receiver) {
-            if (key === 'prescription') return { findMany: async () => [rx] };
-            if (['pharmacyPatient', 'pharmacyPrescriber', 'medicine'].includes(String(key)))
-              return { findMany: async () => [] };
-            return Reflect.get(target, key, receiver);
-          },
-        });
-        const result = await response(caller(model, home, home.unassigned).workspace());
-        if (result.code) {
-          expect(result.code).toMatch(/^(FORBIDDEN|NOT_FOUND)$/);
-        } else {
-          expect(result.value.branches).toEqual([]);
-          expect(
-            result.value.prescriptions.flatMap((p) => p.lines.flatMap((l) => l.fills))
-          ).toEqual([]);
-        }
+  test('workspace omits fills when no branch is assigned', async ({ fixture: { home, run } }) => {
+    await run(home, home.unassigned, async (_, db) => {
+      const fill = {
+        id: 'd21-hypothetical-fill',
+        branchId: 'd21-hypothetical',
+        quantityCanonicalUnits: 1,
+        reminderCapture: null,
+      };
+      const rx = {
+        patient: { id: 'd21-hypothetical-patient', cnic: null, phone: null },
+        authorizedRepeats: 0,
+        lines: [{ authorizedCanonicalUnits: 1, fills: [fill] }],
+      };
+      const model = new Proxy(db, {
+        get(target, key, receiver) {
+          if (key === 'prescription') return { findMany: async () => [rx] };
+          if (['pharmacyPatient', 'pharmacyPrescriber', 'medicine'].includes(String(key)))
+            return { findMany: async () => [] };
+          return Reflect.get(target, key, receiver);
+        },
       });
-    }
-  );
+      const result = await response(caller(model, home, home.unassigned).workspace());
+      if (result.code) {
+        expect(result.code).toMatch(/^(FORBIDDEN|NOT_FOUND)$/);
+      } else {
+        expect(result.value.branches).toEqual([]);
+        expect(result.value.prescriptions.flatMap((p) => p.lines.flatMap((l) => l.fills))).toEqual(
+          []
+        );
+      }
+    });
+  });
 });
