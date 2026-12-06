@@ -1,10 +1,11 @@
 // @vitest-environment node
 
 import { generateText, Output, tool } from 'ai';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { createAIModel } from './provider';
+import { __setRouterDependenciesForTests } from './router';
 
 // Keep the SDK and provider adapter real: mocking either hides incompatible
 // dependency overrides and regressions at the v3-provider/v7-core boundary.
@@ -27,7 +28,13 @@ function mockResponse(parts: unknown[]) {
   return fetchMock;
 }
 
-afterEach(() => vi.unstubAllGlobals());
+// The platform Force setting is read before every call; here it reads successfully as
+// "nothing forced" (no database in this test), so the configured provider is used.
+beforeEach(() => __setRouterDependenciesForTests({ storedSettings: async () => null }));
+afterEach(() => {
+  vi.unstubAllGlobals();
+  __setRouterDependenciesForTests(null);
+});
 
 describe('installed AI SDK with the configured provider adapter', () => {
   it('generates validated structured output without replacing the SDK or adapter', async () => {

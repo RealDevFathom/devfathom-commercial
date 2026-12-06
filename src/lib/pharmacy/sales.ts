@@ -59,6 +59,7 @@ import {
   allocateReservedForSale,
   lockMedicineBalances,
   reverseMovements,
+  saleLineLotFitsFor,
 } from './stock-ledger';
 import {
   claimSoldPackSerial,
@@ -2349,6 +2350,8 @@ export async function returnSaleLine(
     )
   );
   for (const { allocation, units, money } of plan.slices) {
+    let sealedPacksBack = 0;
+    let sealedUnitsPerPack = 1;
     if (disposition === 'RESTOCK') {
       const lot = await db.pharmacyInventoryLot.findFirst({
         where: {
@@ -2374,6 +2377,30 @@ export async function returnSaleLine(
         !location
       )
         throw new PharmacySaleError('UNSAFE_STOCK');
+      // T3g: a lot the line could draw only whole sealed packs from (`saleLineLotFits`, e.g. a
+      // lot received at a different pack size) takes its returned whole packs back as sealed
+      // packs, so that lot can sell them again. A part pack stays loose, as before.
+      const fit = (
+        await saleLineLotFitsFor(
+          db,
+          scope,
+          {
+            packLevelId: line.packLevelId,
+            canonicalUnitsPerSaleUnit: line.canonicalUnitsPerSaleUnit,
+            saleUnit: line.saleUnit,
+          },
+          [
+            {
+              inventoryLotId: lot.id,
+              packLevelId: lot.packLevelId,
+              unitsPerPack: lot.unitsPerPack,
+            },
+          ],
+          new Date()
+        )
+      ).get(lot.id);
+      if (fit?.fit === 'WHOLE_PACKS') sealedPacksBack = Math.floor(units / lot.unitsPerPack);
+      sealedUnitsPerPack = lot.unitsPerPack;
     }
     const stockLocationId =
       disposition === 'RESTOCK' ? allocation.stockLocationId : quarantineLocationId!;
@@ -2386,7 +2413,8 @@ export async function returnSaleLine(
         kind: 'RETURN',
         disposition: disposition === 'RESTOCK' ? 'AVAILABLE' : 'QUARANTINE',
         quantityUnits: units,
-        looseUnitDelta: units,
+        sealedPackDelta: sealedPacksBack,
+        looseUnitDelta: units - sealedPacksBack * sealedUnitsPerPack,
         actorId: scope.actorId,
         reason: input.reason,
         idempotencyKey: `${input.idempotencyKey}:${allocation.id}`,

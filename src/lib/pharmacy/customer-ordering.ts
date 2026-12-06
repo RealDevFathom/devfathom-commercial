@@ -181,18 +181,26 @@ export async function listStorefrontCatalog(
     ORDER BY "productName", "presentation", "packLabel"
     LIMIT 100
   `);
-  return rows.map((row) => ({
-    ...row,
-    availablePacks: Math.floor(Number(row.availableUnits) / Number(row.unitsPerPack)),
-    unitPriceMinor: Number(row.printedMrpMinor),
-  }));
+  const listed = [];
+  for (const row of rows) {
+    // T3g: what an order could actually reserve, not the raw units on the shelf.
+    const reservable = await reservableOrderPacks(db, scope, row.medicineId, row.packLevelId);
+    listed.push({
+      ...row,
+      availableUnits: reservable.units,
+      availablePacks: reservable.packs,
+      unitPriceMinor: Number(row.printedMrpMinor),
+    });
+  }
+  return listed;
 }
 
 export async function reservationCandidates(
   db: ScopedDb,
-  scope: LedgerScope,
+  scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
   medicineId: string,
-  packLevelId: string
+  packLevelId: string,
+  options: { lock?: boolean } = {}
 ) {
   const candidates = Prisma.sql`
     FROM "pharmacy_stock_balances" balance
@@ -208,15 +216,17 @@ export async function reservationCandidates(
   // DEV-825: lock the balances in the global key order (stock-lock-order.ts),
   // the order a counter sale locks the same rows in, then read them in FEFO
   // order in a separate statement so the read sees what committed during a wait.
-  await lockStockRowsFrom(
-    db,
-    scope.organizationId,
-    Prisma.sql`
+  // T3g: a read-only listing (`reservableOrderPacks`) takes no locks; a reservation always does.
+  if (options.lock !== false)
+    await lockStockRowsFrom(
+      db,
+      scope.organizationId,
+      Prisma.sql`
     SELECT balance."branchId", balance."inventoryLotId", balance."stockLocationId",
            balance."disposition"::text AS "disposition"
     ${candidates}`,
-    { balance: true }
-  );
+      { balance: true }
+    );
   const holds = await counterSetAsidesInForce(db, scope.organizationId);
   return db.$queryRaw<ReservationCandidate[]>(Prisma.sql`
     SELECT balance."inventoryLotId", balance."stockLocationId", balance."organizationId", balance."branchId",
@@ -239,6 +249,56 @@ export async function reservationCandidates(
     ORDER BY batch."expiresAt" NULLS LAST, lot."receivedAt" NULLS FIRST,
              balance."inventoryLotId", balance."stockLocationId"
   `);
+}
+
+/** The lot whose pack size and price an order line takes: the first with stock, in FEFO order. */
+function firstOrderableLot(candidates: readonly ReservationCandidate[], packLevelId: string) {
+  return candidates.find(
+    (candidate) => candidate.packLevelId === packLevelId && candidate.availableUnits > 0
+  );
+}
+
+/**
+ * T3g: the packs an order for this medicine and pack level could reserve right now, by the
+ * very rule `reserveOrderLine` applies: the line takes the first lot's size, and only the lots
+ * that size may be drawn from (`saleLineLotFits`) count, whole sealed packs only from a lot
+ * received at another pack size. Read only. The storefront shows this and nothing more.
+ */
+async function reservableOrderPacks(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
+  medicineId: string,
+  packLevelId: string
+): Promise<{ units: number; packs: number }> {
+  const candidates = await reservationCandidates(db, scope, medicineId, packLevelId, {
+    lock: false,
+  });
+  const firstLot = firstOrderableLot(candidates, packLevelId);
+  const size = Number(firstLot?.unitsPerPack);
+  if (!firstLot || !Number.isSafeInteger(size) || size <= 0) return { units: 0, packs: 0 };
+  const at = new Date();
+  const sized = await saleLineBuckets(
+    db,
+    scope,
+    { packLevelId, canonicalUnitsPerSaleUnit: size, saleUnit: 'PACK' },
+    candidates.map((candidate) => ({
+      ...candidate,
+      availableUnits: Number(candidate.availableUnits),
+    })),
+    at
+  );
+  const units = sized.rows.reduce(
+    (total, row) =>
+      blockReasonFor(row, {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        at,
+      }) === null
+        ? total + Number(row.availableUnits)
+        : total,
+    0
+  );
+  return { units, packs: Math.floor(units / size) };
 }
 
 async function reserveOrderLine(
@@ -485,9 +545,7 @@ export async function placeCustomerOrder(
       inputLine.medicineId,
       inputLine.packLevelId
     );
-    const firstLot = candidates.find(
-      (candidate) => candidate.packLevelId === inputLine.packLevelId && candidate.availableUnits > 0
-    );
+    const firstLot = firstOrderableLot(candidates, inputLine.packLevelId);
     if (!firstLot) throw new PharmacyCustomerOrderError('INSUFFICIENT_STOCK');
     const canonicalUnitsPerSaleUnit = Number(firstLot.unitsPerPack);
     if (!Number.isSafeInteger(canonicalUnitsPerSaleUnit) || canonicalUnitsPerSaleUnit <= 0) {

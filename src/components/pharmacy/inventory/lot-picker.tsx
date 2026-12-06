@@ -11,6 +11,12 @@ export type LotPickerOption = { value: string; label: string };
 export const LOT_LOOKUP_DEBOUNCE_MS = 300;
 
 /**
+ * The most matches the server returns for one search (`INVENTORY_PICKER_LIMIT`, which a
+ * client file cannot import); a test keeps the two equal. Reaching it means more may exist.
+ */
+export const LOT_PICKER_RESULT_CAP = 20;
+
+/**
  * A lot picker backed by the server. It opens with the lots in view; typing a medicine name or
  * batch number asks the server for up to 20 matches in the branch, so any lot is reachable
  * whatever page it sits on. The chosen option stays in the list while the term changes. The
@@ -74,9 +80,11 @@ export function LotPicker({
       ? 'Could not search lots. Try again.'
       : results === null
         ? ''
-        : results.length
-          ? `${results.length} ${results.length === 1 ? 'match' : 'matches'}`
-          : 'No lots match.';
+        : results.length >= LOT_PICKER_RESULT_CAP
+          ? `Showing the first ${LOT_PICKER_RESULT_CAP}. Type more to narrow.`
+          : results.length
+            ? `${results.length} ${results.length === 1 ? 'match' : 'matches'}`
+            : 'No lots match.';
 
   return (
     <div className="text-sm md:col-span-2">

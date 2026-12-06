@@ -2,6 +2,7 @@ import 'server-only';
 
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { saleLineLotFitsFor } from './stock-ledger';
 import { lockStockBalances } from './stock-lock-order';
 
 /**
@@ -124,9 +125,9 @@ export async function grantDeviceLotQuota(
   const bucket = Prisma.sql`"organizationId" = ${scope.organizationId} AND "branchId" = ${scope.branchId}
     AND "inventoryLotId" = ${input.inventoryLotId} AND "stockLocationId" = ${input.stockLocationId}`;
   const [balance] = await db.$queryRaw<
-    Array<{ onHandUnits: number; reservedUnits: bigint }>
+    Array<{ onHandUnits: number; sealedPacks: number; reservedUnits: bigint }>
   >(Prisma.sql`
-    SELECT "onHandUnits",
+    SELECT "onHandUnits", "sealedPacks",
       COALESCE((SELECT SUM("reservedUnits") FROM pharmacy_supplier_claims
         WHERE "organizationId" = ${scope.organizationId} AND "branchId" = ${scope.branchId}
           AND "inventoryLotId" = ${input.inventoryLotId} AND status = 'RESERVED'), 0)
@@ -137,6 +138,45 @@ export async function grantDeviceLotQuota(
     FROM pharmacy_stock_balances WHERE ${bucket} AND disposition = 'AVAILABLE'`);
   if (balance && Number(balance.reservedUnits) + input.units > balance.onHandUnits)
     throw new PharmacyQuotaError('QUOTA_EXCEEDS_ON_HAND');
+
+  // T3g: a lot received at a different pack size (`isMisSizedLot`) is sold only as whole sealed
+  // packs (`saleLineLotFits`), and the counter cannot see which of its units are sealed. So a
+  // counter is given such a lot only as whole sealed packs the branch really holds sealed,
+  // never loose units: what it then counts offline is exactly what replay will accept.
+  const lot = await db.pharmacyInventoryLot.findFirst({
+    where: {
+      id: input.inventoryLotId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+    },
+    select: { packLevelId: true, unitsPerPack: true },
+  });
+  if (lot) {
+    const fit = (
+      await saleLineLotFitsFor(
+        db,
+        scope,
+        {},
+        [
+          {
+            inventoryLotId: input.inventoryLotId,
+            packLevelId: lot.packLevelId,
+            unitsPerPack: lot.unitsPerPack,
+          },
+        ],
+        new Date()
+      )
+    ).get(input.inventoryLotId);
+    if (fit?.misSized) {
+      if (input.units % Number(lot.unitsPerPack) !== 0)
+        throw new PharmacyQuotaError('INVALID_UNITS');
+      if (
+        !balance ||
+        Number(balance.reservedUnits) + input.units > balance.sealedPacks * Number(lot.unitsPerPack)
+      )
+        throw new PharmacyQuotaError('QUOTA_EXCEEDS_ON_HAND');
+    }
+  }
 
   try {
     return await db.pharmacyDeviceLotQuota.create({

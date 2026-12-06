@@ -466,3 +466,113 @@ describe('availability under Force ignores AI_PROVIDER_ORDER', () => {
     await expect(readRoutedAvailability(orderEnv)).resolves.toMatchObject({ available: false });
   });
 });
+
+describe('AI6: an unreadable Force setting never falls open on the legacy selector', () => {
+  const legacyEnv = {
+    NODE_ENV: 'production',
+    AI_PROVIDER: 'groq',
+    GROQ_API_KEY: 'test-key',
+    AI_MODEL: 'test-model',
+    BEDROCK_REGION: 'ap-southeast-1',
+  };
+  const prompt = [{ role: 'user' as const, content: [{ type: 'text' as const, text: 'hi' }] }];
+  const callLegacy = async () => {
+    const legacy = vi.fn();
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      legacy();
+      return new Response('{}', { status: 500 });
+    });
+    const model = createAIModel(legacyEnv, { feature: 'test' }).model as LanguageModelV3;
+    const outcome = await model.doGenerate({ prompt }).then(
+      () => null,
+      (error: unknown) => error
+    );
+    spy.mockRestore();
+    return { outcome, legacyCalls: legacy.mock.calls.length };
+  };
+
+  it('a read that fails after a good Force read keeps applying that Force', async () => {
+    quiet();
+    let readFails = false;
+    const harness = setup({
+      stored: () => {
+        if (readFails) throw new Error('db down');
+        return stored({ mode: 'ForceBedrock' });
+      },
+    });
+    await expect(readForcedProvider(legacyEnv)).resolves.toBe('bedrock');
+    readFails = true;
+    harness.advance(31_000);
+    await expect(readForcedProvider(legacyEnv)).resolves.toBe('bedrock');
+    const { outcome, legacyCalls } = await callLegacy();
+    expect(outcome).toBeNull();
+    expect(legacyCalls).toBe(0);
+    expect(harness.counts.bedrock).toBe(1);
+  });
+
+  it('a read that has never succeeded fails closed: no provider is invoked', async () => {
+    quiet();
+    const harness = setup({
+      stored: () => {
+        throw new Error('db down');
+      },
+    });
+    await expect(readForcedProvider(legacyEnv)).rejects.toMatchObject({
+      name: 'AIUnavailableError',
+      reason: 'SETTINGS_UNAVAILABLE',
+    });
+    const { outcome, legacyCalls } = await callLegacy();
+    expect(outcome).toMatchObject({ name: 'AIUnavailableError', reason: 'SETTINGS_UNAVAILABLE' });
+    expect(legacyCalls).toBe(0);
+    expect(harness.counts).toEqual({ anthropic: 0, openai: 0, bedrock: 0 });
+  });
+
+  it('a successful read of nothing forced keeps the legacy provider', async () => {
+    const harness = setup({ stored: () => stored({ mode: 'Auto' }) });
+    await expect(readForcedProvider(legacyEnv)).resolves.toBeNull();
+    const { legacyCalls } = await callLegacy();
+    expect(legacyCalls).toBeGreaterThan(0);
+    expect(harness.counts).toEqual({ anthropic: 0, openai: 0, bedrock: 0 });
+  });
+
+  it('the last good value expires after the staleness bound, then the call fails closed', async () => {
+    quiet();
+    let readFails = false;
+    const harness = setup({
+      stored: () => {
+        if (readFails) throw new Error('db down');
+        return stored({ mode: 'ForceBedrock' });
+      },
+    });
+    await expect(readForcedProvider(legacyEnv)).resolves.toBe('bedrock');
+    readFails = true;
+    harness.advance(4 * 60_000);
+    await expect(readForcedProvider(legacyEnv)).resolves.toBe('bedrock');
+    harness.advance(2 * 60_000);
+    await expect(readForcedProvider(legacyEnv)).rejects.toMatchObject({
+      reason: 'SETTINGS_UNAVAILABLE',
+    });
+    const { legacyCalls } = await callLegacy();
+    expect(legacyCalls).toBe(0);
+  });
+
+  it('logs the failure once per interval, without the error message', async () => {
+    quiet();
+    const harness = setup({
+      stored: () => {
+        throw new Error('postgres://user:secret@host/db');
+      },
+    });
+    for (let i = 0; i < 3; i++) await readForcedProvider(legacyEnv).catch(() => undefined);
+    const logged = vi
+      .mocked(console.error)
+      .mock.calls.filter((c) => /could not read/.test(String(c[0])));
+    expect(logged).toHaveLength(1);
+    expect(JSON.stringify(logged)).not.toContain('secret');
+    harness.advance(61_000);
+    await readForcedProvider(legacyEnv).catch(() => undefined);
+    expect(
+      vi.mocked(console.error).mock.calls.filter((c) => /could not read/.test(String(c[0])))
+    ).toHaveLength(2);
+  });
+});
