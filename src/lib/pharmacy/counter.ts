@@ -250,7 +250,10 @@ async function matchMedicineIds(
         where: {
           organizationId: scope.organizationId,
           normalizedCode: normalized,
-          presentation: { medicine: { saleable: true } },
+          presentation: {
+            organizationId: scope.organizationId,
+            medicine: { organizationId: scope.organizationId, saleable: true },
+          },
         },
         select: { presentation: { select: { medicineId: true } } },
       })
@@ -301,8 +304,11 @@ async function matchMedicineIds(
       db.medicineStrengthComponent.findMany({
         where: {
           organizationId: scope.organizationId,
-          medicine: { saleable: true },
-          OR: [{ ingredient: { name: text } }, { unit: text }],
+          medicine: { organizationId: scope.organizationId, saleable: true },
+          OR: [
+            { ingredient: { organizationId: scope.organizationId, name: text } },
+            { unit: text },
+          ],
         },
         select: { medicineId: true },
         orderBy: [{ medicineId: 'asc' }, { id: 'asc' }],
@@ -311,7 +317,7 @@ async function matchMedicineIds(
       db.presentation.findMany({
         where: {
           organizationId: scope.organizationId,
-          medicine: { saleable: true },
+          medicine: { organizationId: scope.organizationId, saleable: true },
           OR: [{ presentation: text }, { dosageForm: text }, { route: text }],
         },
         select: { medicineId: true },
@@ -343,7 +349,7 @@ async function matchMedicineIds(
           where: {
             organizationId: scope.organizationId,
             normalizedValue: { startsWith: normalized },
-            medicine: { saleable: true },
+            medicine: { organizationId: scope.organizationId, saleable: true },
           },
           select: { medicineId: true },
           orderBy: [{ normalizedValue: 'asc' }, { medicineId: 'asc' }],
@@ -702,15 +708,21 @@ async function hydrateCounterRows(
     db.medicine.findMany({
       where: { organizationId: scope.organizationId, id: { in: medicineIds }, saleable: true },
       include: {
-        strengths: { include: { ingredient: { select: { name: true } } } },
-        presentations: { orderBy: { createdAt: 'asc' } },
+        strengths: {
+          where: { organizationId: scope.organizationId },
+          include: { ingredient: { select: { name: true } } },
+        },
+        presentations: {
+          where: { organizationId: scope.organizationId },
+          orderBy: { createdAt: 'asc' },
+        },
       },
     }),
     db.pharmacyInventoryLot.findMany({
       where: {
         organizationId: scope.organizationId,
         branchId: scope.branchId,
-        batch: { medicineId: { in: medicineIds } },
+        batch: { organizationId: scope.organizationId, medicineId: { in: medicineIds } },
       },
       select: {
         id: true,
@@ -726,7 +738,7 @@ async function hydrateCounterRows(
     db.packLevel.findMany({
       where: {
         organizationId: scope.organizationId,
-        presentation: { medicineId: { in: medicineIds } },
+        presentation: { organizationId: scope.organizationId, medicineId: { in: medicineIds } },
       },
       select: {
         id: true,
@@ -742,7 +754,10 @@ async function hydrateCounterRows(
     db.medicinePackMrp.findMany({
       where: {
         organizationId: scope.organizationId,
-        packLevel: { presentation: { medicineId: { in: medicineIds } } },
+        packLevel: {
+          organizationId: scope.organizationId,
+          presentation: { organizationId: scope.organizationId, medicineId: { in: medicineIds } },
+        },
       },
       select: { packLevelId: true, batchReference: true, roundingIncrementMinor: true },
     }),
