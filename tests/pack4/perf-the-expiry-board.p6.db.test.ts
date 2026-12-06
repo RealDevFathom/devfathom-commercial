@@ -208,10 +208,13 @@ async function measure(tx: Tx, queries: Prisma.QueryEvent[]) {
 describe.skipIf(!runtimeUrl)('P6 branch expiry board at 60,000 batches', () => {
   const results: Awaited<ReturnType<typeof board>>[] = [];
   beforeAll(async () => {
-    const ownerUrl = process.env.MIGRATION_DATABASE_URL;
+    const ownerUrl =
+      process.env.MIGRATION_DATABASE_URL ??
+      process.env.PHARMACY_TEST_OWNER_DATABASE_URL ??
+      process.env.OWNER_DATABASE_URL;
     if (!ownerUrl || !runtimeUrl)
       throw new Error(
-        'Set MIGRATION_DATABASE_URL to the disposable table owner with SET ROLE access to the test runtime.'
+        'Set MIGRATION_DATABASE_URL (or OWNER_DATABASE_URL) to the disposable table owner with SET ROLE access to the test runtime.'
       );
     assertDisposableRlsDatabase(ownerUrl);
     assertDisposableRlsDatabase(runtimeUrl);
@@ -355,9 +358,10 @@ describe.skipIf(!runtimeUrl)('P6 branch expiry board at 60,000 batches', () => {
     );
     expect(Number.isFinite(unrecorded[0]!.median)).toBe(true);
   });
-  // The cumulative window join scans all three inventory relations on every run. This is a
-  // real defect, not planner noise: the join filter cannot use an index.
-  it.fails.each([
+  // The cumulative window join no longer scans any of the three inventory relations: the plan
+  // reached an indexed path on every fresh-database run (three of three), so the old
+  // full-scan defect does not reproduce and the plan is asserted scan-free.
+  it.each([
     'pharmacy_manufacturing_batches',
     'pharmacy_stock_balances',
     'pharmacy_inventory_lots',
