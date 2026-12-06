@@ -5,7 +5,11 @@ import {
 import { pricePrepaidSale } from './prepaid-discount';
 import { assertPrepaidPin, movePrepaid, PREPAID_PROVIDER } from './prepaid-tiers';
 import { requestCounterEvidence } from './counter-evidence';
-import { isPharmacyCurrentBusinessDate, pharmacyBusinessDate } from './business-day';
+import {
+  isPharmacyCurrentBusinessDate,
+  pharmacyBusinessDate,
+  pharmacyBusinessDay,
+} from './business-day';
 import { readPharmacyDayClock } from './business-day-clock';
 import 'server-only';
 
@@ -54,6 +58,7 @@ export class PharmacySettlementError extends Error {
     readonly reason:
       | 'DAY_CLOSED'
       | 'BUSINESS_DATE_NOT_CURRENT'
+      | 'BUSINESS_DAY_NOT_STARTED'
       | 'INVALID_RECEIPT_LEASE'
       | 'LEASE_REQUIRES_SETTLEMENT'
       | 'SALE_NOT_OPEN'
@@ -528,6 +533,21 @@ export async function requireCurrentPharmacyBusinessDate(
 ) {
   if (!isPharmacyCurrentBusinessDate(date, await readPharmacyDayClock(db, scope), now))
     throw new PharmacySettlementError('BUSINESS_DATE_NOT_CURRENT');
+}
+
+/**
+ * A day close (preview, count, Z report) is for today or an earlier business day on the branch
+ * clock. A later date is a day that has not started, so nothing is read or written for it.
+ */
+export async function requirePharmacyDayStarted(
+  db: ScopedDb,
+  scope: { organizationId: string; branchId: string },
+  date: Date,
+  now: Date = new Date()
+) {
+  const today = pharmacyBusinessDay(await readPharmacyDayClock(db, scope), now);
+  if (date.toISOString().slice(0, 10) > today)
+    throw new PharmacySettlementError('BUSINESS_DAY_NOT_STARTED');
 }
 
 /**
@@ -1698,6 +1718,7 @@ export async function cutPharmacyDailyClose(
     controlledCountHook?: unknown;
   }
 ) {
+  await requirePharmacyDayStarted(db, scope, input.businessDate);
   await db.$queryRaw(
     Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${`${scope.organizationId}:${scope.branchId}:${input.businessDate.toISOString().slice(0, 10)}`}))`
   );

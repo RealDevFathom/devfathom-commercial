@@ -99,8 +99,7 @@ export function ShelfLabelPrintPanel({
     return (
       <SectionCard title={title}>
         <p className="rounded-[var(--radius-sm)] bg-surface-sunken p-5 text-sm text-text-muted">
-          No lot with stock on hand in this branch matches. Search for another medicine, or open a
-          delivery receipt.
+          No stock in this branch to label. Search for another medicine, or open a delivery receipt.
         </p>
       </SectionCard>
     );

@@ -3273,6 +3273,8 @@ export const pharmacySalesRouter = router({
           quotation: z.boolean().default(false),
           // DEV-725: the counter device whose drawer will take this bill's cash.
           deviceId: z.string().min(1).optional(),
+          // X11b: generated once per attempt; a retry with the same key returns the first bill.
+          clientRequestKey: z.string().min(8).max(128).optional(),
         })
         .strict()
         .refine((value) => value.quotation || value.deviceId !== undefined, {
@@ -3298,7 +3300,7 @@ export const pharmacySalesRouter = router({
         // regulatory gate (which keeps its own refusal and audit), before the insert.
         return await ctx.db.$transaction(async (tx) => {
           const db = txDb(tx);
-          return createSale(db, scope, input.quotation, async () => {
+          const precondition = async () => {
             if (input.quotation) return;
             // DEV-631: no counter bill is opened while today's business day is closed.
             await requirePharmacyTodayOpenForTrading(db, scope);
@@ -3307,7 +3309,13 @@ export const pharmacySalesRouter = router({
             const drawer = await lockOpenPharmacyDrawer(db, scope, input.deviceId);
             // DEV-769: cash is refused on a drawer from an earlier day, so the bill is too.
             await requireTodaysPharmacyDrawer(db, scope, drawer);
-          });
+          };
+          return input.clientRequestKey
+            ? createSale(db, scope, input.quotation, precondition, {
+                key: input.clientRequestKey,
+                payload: { quotation: input.quotation, deviceId: input.deviceId ?? null },
+              })
+            : createSale(db, scope, input.quotation, precondition);
         });
       } catch (error) {
         fail(error);
