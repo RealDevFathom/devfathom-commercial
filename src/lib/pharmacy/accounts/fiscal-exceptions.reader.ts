@@ -97,11 +97,13 @@ export async function readFiscalExceptionBranches(ctx: FiscalExceptionContext) {
   const { organizationId, user } = await requireFiscalExceptionReportAccess(ctx);
   await requireActiveFiscalExceptionOrganization(ctx, organizationId);
   await requireFiscalExceptionMode(ctx, organizationId);
-  return ctx.db.pharmacyBranch.findMany({
+  const branches = await ctx.db.pharmacyBranch.findMany({
     where: financeBranchWhere(organizationId, user),
     orderBy: [{ name: 'asc' }, { id: 'asc' }],
     select: { id: true, name: true },
   });
+  if (user.role !== 'ADMIN' && branches.length === 0) throw denied();
+  return branches;
 }
 
 /** Stem-local detail reader. All access checks precede fiscal/configuration reads. */
