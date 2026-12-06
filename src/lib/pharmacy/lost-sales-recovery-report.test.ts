@@ -20,6 +20,7 @@ function fixtureDb() {
       findMany: async () => [
         {
           id: 'e1',
+          createdAt: new Date('2026-11-02'),
           branchId: 'b1',
           requestedMedicineId: 'med-pcm',
           estimatedValueMinor: 50_000,
@@ -36,6 +37,7 @@ function fixtureDb() {
         },
         {
           id: 'e3',
+          createdAt: new Date('2026-11-02'),
           branchId: 'b2',
           requestedMedicineId: 'med-amx',
           estimatedValueMinor: 120_000,
@@ -52,12 +54,23 @@ function fixtureDb() {
         },
       ],
     },
-    pharmacySaleLine: {
-      findMany: async () => [
-        { id: 'line-1', grossMinor: 48_000, discountMinor: 3_000 },
-        { id: 'line-2', grossMinor: 20_000, discountMinor: 0 },
-      ],
-    },
+    // The report reads recovered lines in one joined query (sale line + completed sale).
+    $queryRaw: vi.fn(async () => [
+      {
+        id: 'line-1',
+        branchId: 'b1',
+        grossMinor: 48_000,
+        discountMinor: 3_000,
+        completedAt: new Date('2026-11-05'),
+      },
+      {
+        id: 'line-2',
+        branchId: 'b2',
+        grossMinor: 20_000,
+        discountMinor: 0,
+        completedAt: new Date('2026-11-05'),
+      },
+    ]),
     pharmacyGoodsReceiptLine: {
       findMany: async () => [
         {
@@ -85,11 +98,16 @@ function fixtureDb() {
 
 describe('DEV-79 lost-sales recovery report', () => {
   it('matches the fixture totals by branch, salt and distributor', async () => {
-    const report = await readLostSalesRecovery(fixtureDb() as never, 'org-1', {
+    const db = fixtureDb();
+    const report = await readLostSalesRecovery(db as never, 'org-1', {
       branchIds: ['b1', 'b2'],
       from: '2026-11-01',
       to: '2026-11-15',
     });
+    // The where-shape of the old sale-line lookup is now the parameters of the one query.
+    expect(db.$queryRaw).toHaveBeenCalledTimes(1);
+    const [query] = db.$queryRaw.mock.calls[0] as unknown as [{ values: unknown[] }];
+    expect(query.values).toEqual(['org-1', 'b1', 'b2', 'line-1', 'line-2']);
     expect(report.totals).toEqual({
       estimatedLostMinor: 200_000,
       recoveredMinor: 65_000,
