@@ -1,4 +1,5 @@
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 -- X1: a paid-in or paid-out carries the client's idempotency key, unique within its drawer
 -- (a drawer belongs to one organisation and branch). Existing rows and system-written
