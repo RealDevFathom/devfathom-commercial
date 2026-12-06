@@ -1994,6 +1994,13 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
       'operational-reports/run-seasonal-calendar-demandspike',
     ],
   },
+  'pharmacyReports.winBackPreview': {
+    gate: 'reports:operational + reports:financial + role ADMIN + branch in report scope; read-only',
+    lines: [
+      'financial-reports/workspace-administrator-use-operational',
+      'operational-reports/run-seasonal-calendar-demandspike',
+    ],
+  },
   'pharmacyReports.packAuthenticationFlags': {
     gate: 'reports:operational + ownerFilters (reports:financial + role ADMIN)',
     lines: [
@@ -2090,7 +2097,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'any signed-in member (only reports whether they hold Controlled medicines and safety)',
   },
   'pharmacySafety.approveRegisterIncident': {
-    gate: "capabilityProcedure('pharmacy:safety')",
+    gate: "capabilityProcedure('pharmacy:safety') + branch admission (an unadmitted branch's incident reads as missing)",
     lines: ['controlled-medicines/view-controlled-medicines-register'],
   },
   'pharmacySafety.branches': {
@@ -2117,7 +2124,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['controlled-medicines/view-controlled-medicines-register'],
   },
   'pharmacySafety.legalHoldStatus': {
-    gate: "capabilityProcedure('pharmacy:safety')",
+    gate: "capabilityProcedure('pharmacy:safety'); a branch record outside their admitted branches reads as not held",
     lines: ['controlled-medicines/view-controlled-medicines-register'],
   },
   'pharmacySafety.recordCorrection': {
@@ -2128,7 +2135,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacySafety.recordLegalHold': {
-    gate: "capabilityProcedure('pharmacy:safety') (place or release)",
+    gate: "capabilityProcedure('pharmacy:safety') (place or release); a branch record outside their admitted branches reads as missing",
     lines: ['controlled-medicines/view-controlled-medicines-register'],
   },
   'pharmacySafety.setRetentionClass': {

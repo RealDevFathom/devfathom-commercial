@@ -137,6 +137,11 @@ type PrescriptionsApi = {
 type Cycle = { id: string; status: string; approvedByUserId: string | null };
 type OrderingApi = {
   createSubscription: (input: Record<string, unknown>) => Promise<{ id: string }>;
+  setSubscriptionStatus: (input: {
+    branchId: string;
+    subscriptionId: string;
+    action: 'pause' | 'resume' | 'cancel';
+  }) => Promise<unknown>;
   openSubscriptionCycle: (input: { branchId: string; subscriptionId: string }) => Promise<Cycle>;
   approveSubscriptionCycle: (input: {
     branchId: string;
@@ -213,8 +218,20 @@ async function cycleRow(id: string) {
   });
 }
 
+let previousSubscriptionId: string | null = null;
+
 /** A fresh prescription-only cycle at north, opened by the north counter clerk. */
 async function openCycle() {
+  // X11a: creating the same subscription again returns the active one, so end the last one first.
+  if (previousSubscriptionId) {
+    await as(P.clerk, (api) =>
+      api.pharmacyOrdering.setSubscriptionStatus({
+        branchId: X.north,
+        subscriptionId: previousSubscriptionId!,
+        action: 'cancel',
+      })
+    );
+  }
   const subscription = await as(P.clerk, (api) =>
     api.pharmacyOrdering.createSubscription({
       branchId: X.north,
@@ -228,6 +245,7 @@ async function openCycle() {
       firstDueAt: new Date(Date.now() + 2 * DAY),
     })
   );
+  previousSubscriptionId = subscription.id;
   const cycle = await as(P.clerk, (api) =>
     api.pharmacyOrdering.openSubscriptionCycle({
       branchId: X.north,
@@ -567,7 +585,8 @@ describeIfDatabase('DEV-941 viewing refill reminders follows the branch rule', (
     // The prescription list does not carry the other branch's record either.
     const shown = allFills(workspace);
     expect(shown.find((fill) => fill.id === fills[0])?.reminderCapture?.id).toBe(northReminder);
-    expect(shown.find((fill) => fill.id === fills[1])).toMatchObject({ reminderCapture: null });
+    // X12: the other branch's fill is not returned at all.
+    expect(shown.find((fill) => fill.id === fills[1])).toBeUndefined();
     expect(JSON.stringify(workspace)).not.toContain(southReminder);
   });
 

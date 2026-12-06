@@ -112,6 +112,10 @@ function world() {
       member('stranger', 'EMPLOYEE', 'cashier', 'org-2'),
     ].map((user) => [user.id, user])
   );
+  const assignments = new Map<string, string[]>([
+    ['manager', ['branch-1']],
+    ['cashier', ['branch-1']],
+  ]);
   const profiles: Profile[] = [];
   const credentials: Credential[] = [];
   let sequence = 0;
@@ -185,6 +189,18 @@ function world() {
           [...users.values()].filter(
             (user) => user.organizationId === where.organizationId && user.id !== where.id.not
           )
+      ),
+    },
+    // Branch assignments: the manager and the cashier share branch-1.
+    pharmacyBranchAssignment: {
+      findMany: vi.fn(async ({ where }: { where: { userId: string } }) =>
+        (assignments.get(where.userId) ?? []).map((branchId) => ({ branchId }))
+      ),
+      findFirst: vi.fn(
+        async ({ where }: { where: { userId: string; branchId: { in: string[] } } }) =>
+          (assignments.get(where.userId) ?? []).some((id) => where.branchId.in.includes(id))
+            ? { id: 'assignment' }
+            : null
       ),
     },
     restaurantBranch: {

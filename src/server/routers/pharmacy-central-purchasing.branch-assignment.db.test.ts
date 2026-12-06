@@ -477,7 +477,10 @@ describeIfDatabase('DEV-936 central purchasing branch assignment (runtime role, 
       const outcome = await settle(
         as(BUYER, (api) => api.allocateCentralReceipt(allocation(receipt, [X.north])))
       );
-      expect(outcome).toMatchObject({ ok: false, error: OUTSIDE_SCOPE });
+      expect(outcome).toMatchObject({
+        ok: false,
+        error: { code: 'NOT_FOUND', message: 'NOT_FOUND' },
+      });
       await expect(writtenFor(receipt)).resolves.toEqual({ allocations: 0, transferLines: 0 });
       // Nothing locked the receipt's quantity: someone who may act at south still can.
       const result = await as(OWNER, (api) =>

@@ -1,5 +1,6 @@
 import {
   creditPosition,
+  returnWindowDaysLeft,
   type DebitNoteStatus,
   type PurchaseReturnStatus,
 } from './supplier-returns';
@@ -18,6 +19,7 @@ type Note = Scope & {
   allocations: (Allocation & { debitNoteId: string })[];
 };
 export type FollowUpReturn = Scope & {
+  returnWindowTimeZone?: string | null;
   id: string;
   supplierId: string;
   supplier: { name: string };
@@ -114,7 +116,9 @@ export function supplierCreditFollowUp(input: {
       const deadlines = row.lines.map((line) => timestamp(line.returnWindowEndsAt));
       const known = deadlines.filter((value): value is number => value !== null);
       const earliest = known.length ? Math.min(...known) : null;
-      const closed = earliest !== null && earliest <= at;
+      const closed =
+        earliest !== null &&
+        returnWindowDaysLeft(new Date(earliest), input.asOf, row.returnWindowTimeZone) < 0;
       const complete = deadlines.length > 0 && known.length === deadlines.length;
       // One closed line blocks dispatch, even if another line's deadline is unknown.
       dispatch.push({

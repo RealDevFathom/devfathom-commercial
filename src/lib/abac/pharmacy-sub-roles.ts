@@ -996,7 +996,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
         sites: {
           'src/server/routers/pharmacy-reports.ts': 1,
           'src/lib/pharmacy/reports.ts': 8,
-          'src/lib/ai/tools/pharmacy-reports.ts': 2,
+          'src/lib/ai/tools/pharmacy-reports.ts': 3,
         },
       },
       {
@@ -1104,8 +1104,8 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'ask-assistant-about-report',
-        text: 'Ask the assistant about report figures and daily work packs for any branch',
-        sites: { 'src/lib/ai/tools/pharmacy-reports.ts': 2 },
+        text: 'Ask the assistant about report figures, daily work packs and the owner question or cash-close check for any branch',
+        sites: { 'src/lib/ai/tools/pharmacy-reports.ts': 4 },
       },
       {
         id: 'workspace-administrator-use-financial',
@@ -1253,6 +1253,19 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
         id: 'owner-approve-no-reviewer',
         text: 'As the owner and a workspace administrator, while nobody else can review: approve catalogue changes, review medicine details and publish or withdraw medicines, approving with a fresh authenticator code (or PIN, if the owner turned the authenticator off)',
         sites: {},
+      },
+    ],
+  },
+  {
+    key: 'all-branches',
+    label: 'All branches',
+    homeRole: 'owner',
+    actions: ['pharmacy:all-branches'],
+    allows: [
+      {
+        id: 'work-at-every-branch',
+        text: 'Can work at every branch, like the owner. Only the owner can give or remove this.',
+        sites: { 'src/lib/pharmacy/branch-reach.ts': 1 },
       },
     ],
   },

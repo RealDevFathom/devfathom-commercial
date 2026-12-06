@@ -20,6 +20,7 @@
 import type { CounterQuota } from './counter-command-queue';
 import {
   lotSaleUnitOptions,
+  markUnsellableSaleUnits,
   saleUnitOptions,
   type PackLevelNode,
   type SaleUnitOption,
@@ -166,9 +167,9 @@ function pricedLots(payload: unknown): PricedLot[] {
 function usable(snapshot: StoredCounterSnapshot | undefined, nowMs: number): boolean {
   return Boolean(
     snapshot &&
-      snapshot.verified &&
-      Date.parse(snapshot.envelope.issuedAt) <= nowMs &&
-      Date.parse(snapshot.envelope.expiresAt) > nowMs
+    snapshot.verified &&
+    Date.parse(snapshot.envelope.issuedAt) <= nowMs &&
+    Date.parse(snapshot.envelope.expiresAt) > nowMs
   );
 }
 
@@ -271,7 +272,14 @@ function signedLotRows(
       packPriceMinor: lot.printedMrpMinor,
       roundingIncrementMinor:
         Number.isSafeInteger(rounding) && (rounding as number) > 0 ? (rounding as number) : null,
-      saleUnits: offlineSaleUnits(listed.presentation, lot),
+      saleUnits: markUnsellableSaleUnits(offlineSaleUnits(listed.presentation, lot), {
+        printedMrpMinor: lot.printedMrpMinor,
+        unitsPerPack: lot.unitsPerPack,
+        roundingIncrementMinor:
+          Number.isSafeInteger(rounding) && (rounding as number) > 0
+            ? (rounding as number)
+            : undefined,
+      }),
       batchNumber: typeof lot.batchNumber === 'string' && lot.batchNumber ? lot.batchNumber : null,
       unitsLeft,
       expiresAt: lot.receivedExpiresAt!,
@@ -291,6 +299,7 @@ export function searchOfflineCatalogue<Row extends OfflineCatalogueRow>(
   query: string,
   limit = 20
 ): Row[] {
+  if (!Number.isInteger(limit) || limit < 0) return [];
   const needle = query.trim().toLocaleLowerCase();
   if (needle.length < 2) return [];
   return rows

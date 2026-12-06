@@ -36,6 +36,8 @@ import { createTRPCContext } from '@/server/trpc';
 import { DailyWorkPack, DailyWorkPackLoading } from './daily-work-pack';
 import { ReportDetails } from '@/components/pharmacy/report-details';
 import { LostSalesRecovery } from './lost-sales-recovery';
+import { CategoryGrowth } from './category-growth';
+import { WinBackPreviewView } from './win-back-preview';
 import { MarketingSummary } from './marketing-summary';
 import { ObservedDemand } from './observed-demand';
 import { plainReportPermission, plainReportSource } from '@/lib/pharmacy/report-labels';
@@ -54,6 +56,7 @@ type SearchParams = Promise<
       | 'from'
       | 'to'
       | 'section'
+      | 'page'
       | 'supplier'
       | 'ingredient'
       | 'batch'
@@ -203,6 +206,67 @@ export default async function PharmacyReportsPage({
   const to = value(query.to) ?? today;
   const invalidRange = !validDate(from) || !validDate(to) || from > to;
   const section = value(query.section);
+  const growthScope = new URLSearchParams({ ...(branch ? { branch } : {}), from, to });
+  if (section === 'category-growth') {
+    const permitted = catalog.permissions.owner && catalog.permissions.financial;
+    const validScope =
+      !invalidRange &&
+      (Date.parse(to) - Date.parse(from)) / 86_400_000 < 90 &&
+      ![query.branch, query.from, query.to].some(Array.isArray);
+    // The dashboard selector distinguishes whole-business access from assigned branches.
+    const available = permitted && validScope ? await caller.branches({ dashboard: true }) : null;
+    const selected = available?.branches.find((item) => item.id === branch);
+    const rows = selected
+      ? await caller.categoryGrowth({ branchId: selected.id, from, to, configuration: [] })
+      : null;
+    return (
+      <CategoryGrowth
+        report={rows?.find((row) => row.branchId === selected?.id)}
+        branchName={selected?.name}
+        choices={available?.branches ?? []}
+        from={from}
+        to={to}
+        money={money}
+        backHref={`/pharmacy/reports?${growthScope}`}
+        notice={
+          !permitted
+            ? 'Category Growth is unavailable with your report permissions.'
+            : 'Choose an available branch and a valid period in Reports.'
+        }
+      />
+    );
+  }
+  if (section === 'win-back-preview') {
+    const permitted = catalog.permissions.owner && catalog.permissions.financial;
+    const validScope = ![query.branch, query.page].some(Array.isArray);
+    const available = permitted && validScope ? await caller.branches({ dashboard: true }) : null;
+    const selected = available?.branches.find((item) => item.id === branch);
+    const pageNumber = Number(value(query.page) ?? 1);
+    const preview = selected
+      ? await caller.winBackPreview({
+          branchId: selected.id,
+          page: Number.isInteger(pageNumber) && pageNumber >= 1 ? pageNumber : 1,
+        })
+      : null;
+    const scope = (id: string, page = 1) =>
+      `/pharmacy/reports?${new URLSearchParams({ branch: id, from, to, section: 'win-back-preview', ...(page > 1 ? { page: String(page) } : {}) })}`;
+    return (
+      <WinBackPreviewView
+        preview={preview ?? undefined}
+        branchName={selected?.name}
+        choices={available?.branches ?? []}
+        money={money}
+        backHref={`/pharmacy/reports?${growthScope}`}
+        pageHref={(next) => scope(selected?.id ?? '', next)}
+        choiceHref={(id) => scope(id)}
+        notice={
+          !permitted
+            ? 'The win-back preview is unavailable with your report permissions.'
+            : 'Choose an available branch to preview.'
+        }
+      />
+    );
+  }
   const supplier = value(query.supplier);
   let suppliers: Awaited<ReturnType<typeof caller.suppliers>> | null = null;
   try {
@@ -537,6 +601,24 @@ export default async function PharmacyReportsPage({
                 className={buttonVariants({ variant: 'outline', size: 'lg' })}
               >
                 {screenCopy.reports.supplierCreditFollowUp}
+              </Link>
+            ) : null}
+            {catalog.permissions.owner && catalog.permissions.financial ? (
+              <Link
+                href={`/pharmacy/reports?${growthScope}&section=category-growth`}
+                prefetch={false}
+                className={buttonVariants({ variant: 'outline', size: 'lg' })}
+              >
+                Category Growth
+              </Link>
+            ) : null}
+            {catalog.permissions.owner && catalog.permissions.financial ? (
+              <Link
+                href={`/pharmacy/reports?${growthScope}&section=win-back-preview`}
+                prefetch={false}
+                className={buttonVariants({ variant: 'outline', size: 'lg' })}
+              >
+                Win-back preview
               </Link>
             ) : null}
             {catalog.permissions.owner ? (
