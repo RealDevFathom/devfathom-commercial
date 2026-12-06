@@ -32,6 +32,8 @@ export type RxOcrRequest = Readonly<{
   mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
   /** Correlates provider calls with the stored file, never with patient identity. */
   sourceFileRef: string;
+  /** Attributes provider spend in the usage ledger. */
+  organizationId?: string;
   signal?: AbortSignal;
 }>;
 
@@ -169,14 +171,19 @@ const USER_INSTRUCTION =
 
 export type VisionRxOcrOptions = {
   /** Seam for tests and for a caller that already resolved a model. */
-  selectModel?: () => AIModelSelection;
+  selectModel?: (request: { organizationId?: string }) => AIModelSelection;
   /** Bound on provider latency; a counter must not wait on a slow provider. */
   timeoutMs?: number;
 };
 
 export function createVisionRxOcrAdapter(options: VisionRxOcrOptions = {}): RxOcrAdapter {
   const selectModel =
-    options.selectModel ?? (() => createAIModel(process.env, { feature: 'pharmacy-rx-ocr' }));
+    options.selectModel ??
+    ((request) =>
+      createAIModel(process.env, {
+        feature: 'pharmacy-rx-ocr',
+        organizationId: request.organizationId,
+      }));
   const timeoutMs = options.timeoutMs ?? 45_000;
 
   return {
@@ -185,7 +192,7 @@ export function createVisionRxOcrAdapter(options: VisionRxOcrOptions = {}): RxOc
     async extract(request) {
       let selection: AIModelSelection;
       try {
-        selection = selectModel();
+        selection = selectModel({ organizationId: request.organizationId });
       } catch (error) {
         throw new RxOcrError(
           `The prescription reader is not configured: ${
