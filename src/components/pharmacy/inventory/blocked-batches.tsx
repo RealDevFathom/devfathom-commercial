@@ -195,7 +195,7 @@ export function BlockedBatches({
         )}
         {released.length ? (
           <div className="mt-5">
-            <h3 className="font-mono text-[0.625rem] tracking-wide text-text-muted uppercase">
+            <h3 className="font-mono text-xs tracking-wide text-text-muted uppercase">
               Released lately
             </h3>
             <ul className="mt-2 space-y-2">
