@@ -3,10 +3,12 @@ import { z } from 'zod';
 import { emailLookupSchema } from '@/lib/email-address';
 import { passwordSchema } from '@/lib/password-policy';
 
-export const anonymousTokenInput = z.object({ token: z.string().min(1) });
+const anonymousToken = z.string().min(1).max(200);
+
+export const anonymousTokenInput = z.object({ token: anonymousToken });
 
 export const invitationAcceptInput = z.object({
-  token: z.string().min(1),
+  token: anonymousToken,
   password: passwordSchema,
   phone: z.string().trim().min(1, 'Phone number is required'),
   bio: z.string().optional(),
@@ -16,7 +18,7 @@ export const invitationAcceptInput = z.object({
 export const passwordResetRequestInput = z.object({ email: emailLookupSchema });
 
 export const passwordResetInput = z.object({
-  token: z.string().min(1),
+  token: anonymousToken,
   newPassword: passwordSchema,
 });
 

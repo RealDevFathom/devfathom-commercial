@@ -60,24 +60,51 @@ export class GmailAdapter implements MailAdapter {
   }
 
   async sendMessage(opts: SendOptions): Promise<{ providerMessageId: string | null }> {
-    const gmail = this.client();
     const headers = [
-      `From: ${this.creds.emailAddress}`,
-      `To: ${opts.to.join(', ')}`,
-      opts.cc?.length ? `Cc: ${opts.cc.join(', ')}` : null,
-      `Subject: ${opts.subject}`,
+      `From: ${headerValue(this.creds.emailAddress)}`,
+      `To: ${opts.to.map(headerValue).join(', ')}`,
+      opts.cc?.length ? `Cc: ${opts.cc.map(headerValue).join(', ')}` : null,
+      `Subject: ${encodeSubject(headerValue(opts.subject))}`,
       'MIME-Version: 1.0',
       'Content-Type: text/html; charset="UTF-8"',
     ]
       .filter(Boolean)
       .join('\r\n');
     const raw = base64Url(Buffer.from(`${headers}\r\n\r\n${opts.html}`, 'utf8'));
-    const res = await gmail.users.messages.send({ userId: 'me', requestBody: { raw } });
+    const res = await this.client().users.messages.send(
+      { userId: 'me', requestBody: { raw } },
+      { retry: false }
+    );
     return { providerMessageId: res.data.id ?? null };
   }
 }
 
 // ---------------------------------------------------------------------------
+
+function headerValue(value: string): string {
+  if (/[\r\n]/.test(value)) throw new Error('Mail headers cannot contain line breaks.');
+  return value;
+}
+
+function encodeSubject(subject: string): string {
+  if (Buffer.byteLength(subject) === subject.length) return subject;
+  // 39 bytes fit the first line including "Subject: " and the encoded-word wrapper.
+  const words: string[] = [];
+  let chunk = '';
+  let bytes = 0;
+  for (const char of subject) {
+    const size = Buffer.byteLength(char);
+    if (bytes + size > 39) {
+      words.push(Buffer.from(chunk).toString('base64'));
+      chunk = '';
+      bytes = 0;
+    }
+    chunk += char;
+    bytes += size;
+  }
+  words.push(Buffer.from(chunk).toString('base64'));
+  return words.map((word) => `=?UTF-8?B?${word}?=`).join('\r\n ');
+}
 
 function base64Url(buf: Buffer): string {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');

@@ -3,9 +3,10 @@ import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import type { PrismaClient } from '@/generated/prisma/client';
 import type { Session } from 'next-auth';
-import { router, protectedProcedure } from '../trpc';
+import { router, protectedProcedure, publicProcedure } from '../trpc';
 import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { adapterForMailbox } from '@/lib/email/adapter';
+import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { syncMailbox } from '@/lib/email/sync';
 import { buildConsentUrl, exchangeCode, isProviderConfigured } from '@/lib/email/oauth';
 import { encryptToken, isEmailCryptoConfigured } from '@/lib/email/crypto';
@@ -25,6 +26,8 @@ import { encryptToken, isEmailCryptoConfigured } from '@/lib/email/crypto';
  * or a message carries `.meta(refuseSupportSession)`, queries included.
  */
 
+const headerLine = z.string().regex(/^[^\r\n]*$/, 'Mail headers cannot contain line breaks.');
+const recipient = z.string().min(3).pipe(headerLine);
 const providerInput = z.enum(['GMAIL', 'OUTLOOK']);
 
 // --- OAuth connect state (F11 / DEV-833) --------------------------------------
@@ -91,6 +94,15 @@ async function ownedMessage(db: PrismaClient, userId: string, messageId: string)
   return msg;
 }
 
+// Mask the input before the protected procedure audits even an invalid or refused request.
+const privateMailMutation = publicProcedure
+  .use(({ ctx, next }) =>
+    next({
+      ctx: { audit: { ...ctx.audit, detail: { ...ctx.audit.detail, skipInput: true } } },
+    })
+  )
+  .concat(protectedProcedure);
+
 export const emailRouter = router({
   // Which providers are configured server-side (so the UI can enable buttons).
   providers: protectedProcedure.query(() => ({
@@ -134,7 +146,7 @@ export const emailRouter = router({
     }),
 
   // Step 2: exchange the code, store an encrypted refresh token, kick off sync.
-  connectCallback: protectedProcedure
+  connectCallback: privateMailMutation
     .meta(refuseSupportSession)
     .input(
       z.object({
@@ -177,31 +189,43 @@ export const emailRouter = router({
       let exchanged;
       try {
         exchanged = await exchangeCode(input.provider, input.code);
-      } catch (e) {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: (e as Error).message });
+      } catch {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Could not connect the email account.',
+        });
       }
 
       const credentials = encryptToken(exchanged.refreshToken);
       const userId = ctx.session.user.id;
 
       // Reconnecting the same address just refreshes its credentials.
-      const existing = await ctx.db.mailbox.findFirst({
-        where: { userId, emailAddress: exchanged.emailAddress, type: input.provider },
+      const emailAddress = headerLine.parse(exchanged.emailAddress).trim();
+      const identity = JSON.stringify([
+        'mailbox',
+        userId,
+        input.provider,
+        emailAddress.toLowerCase(),
+      ]);
+      const mailbox = await ctx.db.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${identity}, 0))`;
+        const existing = await tx.mailbox.findFirst({
+          where: {
+            userId,
+            type: input.provider,
+            emailAddress: { equals: emailAddress, mode: 'insensitive' },
+          },
+          select: { id: true },
+        });
+        return existing
+          ? tx.mailbox.update({
+              where: { id: existing.id },
+              data: { credentials, status: 'active' },
+            })
+          : tx.mailbox.create({
+              data: { userId, type: input.provider, emailAddress, credentials, status: 'active' },
+            });
       });
-      const mailbox = existing
-        ? await ctx.db.mailbox.update({
-            where: { id: existing.id },
-            data: { credentials, status: 'active' },
-          })
-        : await ctx.db.mailbox.create({
-            data: {
-              userId,
-              type: input.provider,
-              emailAddress: exchanged.emailAddress,
-              credentials,
-              status: 'active',
-            },
-          });
 
       // Pull the first page now so the inbox renders immediately. Tolerate a
       // sync hiccup — the account is connected and the UI can refresh.
@@ -312,28 +336,81 @@ export const emailRouter = router({
     }),
 
   // Send from a specific connected account.
-  sendMessage: protectedProcedure
+  sendMessage: privateMailMutation
     .meta(refuseSupportSession)
     .input(
       z.object({
         mailboxId: z.string(),
-        to: z.array(z.string().min(3)).min(1),
-        cc: z.array(z.string().min(3)).optional(),
-        subject: z.string(),
+        idempotencyKey: z.uuid(),
+        to: z.array(recipient).min(1),
+        cc: z.array(recipient).optional(),
+        subject: headerLine,
         html: z.string(),
       })
     )
     .mutation(async ({ ctx, input }) => {
       const mailbox = await ownedMailbox(ctx.db, ctx.session.user.id, input.mailboxId);
-      try {
-        await adapterForMailbox(mailbox).sendMessage({
-          to: input.to,
-          cc: input.cc,
-          subject: input.subject,
-          html: input.html,
-        });
-      } catch (e) {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: (e as Error).message });
+      headerLine.parse(mailbox.emailAddress);
+      const adapter = adapterForMailbox(mailbox);
+      const { idempotencyKey, to, cc = [], subject, html } = input;
+      const { organizationId, userId } = mailbox;
+      const requestId = createHash('sha256')
+        .update(JSON.stringify([organizationId, userId, mailbox.id, idempotencyKey]))
+        .digest('hex');
+      const receiptId = createHash('sha256')
+        .update(JSON.stringify([requestId, to, cc, subject, html]))
+        .digest('hex');
+      const event = {
+        source: 'TRPC' as const,
+        category: 'EMAIL',
+        actorId: userId,
+        targetType: 'Mailbox',
+        targetId: mailbox.id,
+      };
+
+      // The immutable claim must commit before contacting the provider. A lost provider
+      // response or later rollback leaves the key claimed. Only a matching receipt confirms delivery.
+      const claimed = await withTenantDb(
+        organizationId,
+        async (db) => {
+          const claim = await db.auditLog.createMany({
+            data: { ...event, id: `mail-claim-${requestId}`, action: 'email.sendClaimed' },
+            skipDuplicates: true,
+          });
+          if (claim.count === 1) return true;
+          const receipt = await db.auditLog.findUnique({
+            where: { id: `mail-accepted-${receiptId}` },
+            select: { id: true },
+          });
+          if (receipt) return false;
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message:
+              'This send was already attempted. Check Sent mail before composing another message.',
+          });
+        },
+        { userId, skipDrain: true }
+      );
+
+      if (claimed) {
+        try {
+          await adapter.sendMessage({ to, cc, subject, html });
+        } catch {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message:
+              'Delivery could not be confirmed. Check Sent mail before composing another message.',
+          });
+        }
+        await withTenantDb(
+          organizationId,
+          (db) =>
+            db.auditLog.create({
+              data: { ...event, id: `mail-accepted-${receiptId}`, action: 'email.sendAccepted' },
+              select: { id: true },
+            }),
+          { userId, skipDrain: true }
+        );
       }
       return { success: true };
     }),

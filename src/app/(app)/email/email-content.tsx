@@ -573,6 +573,7 @@ function ComposeDialog({
   const [cc, setCc] = useState('');
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
 
   const send = trpc.email.sendMessage.useMutation({
     onSuccess: () => {
@@ -630,6 +631,7 @@ function ComposeDialog({
             onClick={() =>
               send.mutate({
                 mailboxId: from,
+                idempotencyKey,
                 to: recipients,
                 cc: splitAddrs(cc),
                 subject,
