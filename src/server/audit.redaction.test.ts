@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 
-import { diffChanges, toAuditJson } from './audit';
+import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { diffChanges, recordTrpcAudit, toAuditJson } from './audit';
 
 /**
  * Audit input is captured before the resolver runs, so a refused or invalid request is
@@ -305,6 +306,62 @@ describe('toAuditJson redaction table', () => {
 
   it.each(cases)('$name', ({ input, expected }) => {
     expect(toAuditJson(input)).toEqual(expected);
+  });
+
+  it('keeps the property update name and city readable alongside its redacted address', async () => {
+    const create = vi.fn();
+    const db = { auditLog: { create } } as unknown as ScopedDb;
+    const input = {
+      name: 'Fixture Inn',
+      city: 'Fixture City',
+      addressLine: 'Fixture street',
+      customer: { name: 'Fixture Customer', phone: '00000000000' },
+      reason: 'Fixture reason',
+    };
+    await recordTrpcAudit({
+      ctx: { session: { user: { organizationId: 'fixture_org' } }, audit: { detail: {}, db } },
+      path: 'hotelProperty.update',
+      type: 'mutation',
+      outcome: 'SUCCESS',
+      input,
+    });
+    expect(create.mock.calls[0][0].data.input).toEqual({
+      name: input.name,
+      city: input.city,
+      addressLine: personal(input.addressLine),
+      customer: { name: personal(input.customer.name), phone: personal(input.customer.phone) },
+      reason: text(input.reason),
+    });
+  });
+
+  it.each([
+    ['hotelProperty.update', 'FAILURE'],
+    ['pharmacyOrdering.place', 'SUCCESS'],
+  ] as const)('keeps personal fields redacted for %s with outcome %s', async (path, outcome) => {
+    const create = vi.fn();
+    const db = { auditLog: { create } } as unknown as ScopedDb;
+    const input = { name: 'Fixture Name', city: 'Fixture City', addressLine: 'Fixture street' };
+    await recordTrpcAudit({
+      ctx: { session: { user: { organizationId: 'fixture_org' } }, audit: { detail: {}, db } },
+      path,
+      type: 'mutation',
+      outcome,
+      input,
+    });
+    expect(create.mock.calls[0][0].data.input).toEqual({
+      name: personal(input.name),
+      city: personal(input.city),
+      addressLine: personal(input.addressLine),
+    });
+  });
+
+  it('redacts a customer name, phone and free-text reason together', () => {
+    const input = { name: 'Fixture Customer', phone: '00000000000', reason: 'Fixture reason' };
+    expect(toAuditJson(input)).toEqual({
+      name: personal(input.name),
+      phone: personal(input.phone),
+      reason: text(input.reason),
+    });
   });
 
   it('is idempotent: a summary already written is kept as it is', () => {
