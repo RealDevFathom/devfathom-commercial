@@ -1,17 +1,42 @@
 // @vitest-environment node
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PrismaClient, type Prisma } from '@/generated/prisma/client';
 import { assertDisposableRlsDatabase } from '../disposable-rls-database';
 
 const url = process.env.TEST_DATABASE_URL;
+if (url) process.env.DATABASE_URL = url;
+process.env.PLATFORM_ENCRYPTION_KEY ??= randomBytes(32).toString('base64');
 const ownerUrl = process.env.PHARMACY_TEST_OWNER_DATABASE_URL ?? url;
 const run = randomUUID().slice(0, 8);
 const first = `p5${run}a`;
 const second = `p5${run}b`;
 const tables = ['pharmacy_medicines', 'pharmacy_presentations', 'pharmacy_pack_levels'] as const;
 type Tx = Prisma.TransactionClient;
+const real = `p5${run}c`;
+const actor = `p5${run}u`;
+
+// Mock only the web identity boundary; the snapshot operation, signatures and forced row
+// security run for real against PostgreSQL (as src/server/routers/pharmacy-offline.db.test.ts).
+vi.mock('@/lib/tenancy/tenant-actor', () => ({
+  resolveTenantActor: vi.fn(async () => ({
+    organization: { id: `p5${run}c` },
+    session: { user: { id: `p5${run}u`, role: 'ADMIN' } },
+  })),
+}));
+vi.mock('@/lib/entitlements', () => ({
+  resolveOrganizationEntitlements: vi.fn(async () => ({})),
+  hasModule: vi.fn(() => true),
+}));
+vi.mock('@/lib/abac', () => ({
+  can: vi.fn(async () => true),
+  subjectFromSession: (user: unknown) => user,
+}));
+vi.mock('@/lib/rate-limit', () => ({
+  rateLimit: () => ({ ok: true }),
+  clientIp: () => '127.0.0.1',
+}));
 
 // The snapshot route binds the branch to the device. CATALOG itself is organization-wide.
 function catalogue(tx: Tx, organizationId: string) {
@@ -37,7 +62,7 @@ function catalogue(tx: Tx, organizationId: string) {
   });
 }
 
-async function seed(tx: Tx, org: string, count: number) {
+async function seed(tx: Tx, org: string, count: number, rxRow = 2) {
   await tx.$queryRaw`SELECT set_config('app.current_organization_id', ${org}, true)`;
   await tx.$executeRaw`INSERT INTO organizations (id,slug,"legalName","displayName",status,"deploymentMode","updatedAt")
     VALUES (${org},${org},${org},${org},'ACTIVE','SHARED',now())`;
@@ -45,7 +70,7 @@ async function seed(tx: Tx, org: string, count: number) {
     VALUES (${org},${org},'P5','P5 branch','Fixture street','Fixture city','PB',now())`;
   expect(
     await tx.$executeRaw`INSERT INTO pharmacy_medicines (id,"organizationId","productName","productFamily",saleable,rx,"updatedAt")
-    SELECT ${org} || lpad(n::text,5,'0'), ${org}, 'Fixture ' || n, 'PHARMACEUTICAL', true, n=2, now()
+    SELECT ${org} || lpad(n::text,5,'0'), ${org}, 'Fixture ' || n, 'PHARMACEUTICAL', true, n=${rxRow}, now()
     FROM generate_series(1,${count}::int) n`
   ).toBe(count);
   expect(
@@ -70,7 +95,6 @@ describe.skipIf(!url)('P5 offline counter CATALOG snapshot', () => {
   });
   const evidence = new Map<string, { plan: string; median: number }>();
   const snapshots = new Map<string, Awaited<ReturnType<typeof catalogue>>>();
-  const buildTimes: number[] = [];
   const rollback = new Error('P5 fixture complete');
 
   beforeAll(async () => {
@@ -108,9 +132,7 @@ describe.skipIf(!url)('P5 offline counter CATALOG snapshot', () => {
             await tx.$queryRaw`SELECT set_config('app.current_organization_id',${org},true)`;
             for (let runIndex = 0; runIndex < (org === first ? 5 : 1); runIndex++) {
               capturing = org === first && runIndex === 0;
-              const start = performance.now();
               const rows = await catalogue(tx, org);
-              if (org === first) buildTimes.push(performance.now() - start);
               capturing = false;
               snapshots.set(org, rows);
             }
@@ -165,12 +187,6 @@ describe.skipIf(!url)('P5 offline counter CATALOG snapshot', () => {
   it.fails('presentations avoids sequential scans', () => expectIndexed('pharmacy_presentations'));
   // The nested pack lookup scans all 27,000 rows for 1,000 presentation IDs.
   it.fails('pack levels avoids sequential scans', () => expectIndexed('pharmacy_pack_levels'));
-  it('builds the branch catalogue payload within the five-run median budget', () => {
-    expect(buildTimes).toHaveLength(5);
-    const median = [...buildTimes].sort((a, b) => a - b)[2];
-    console.info(`P5 CATALOG build median ${median.toFixed(3)} ms`);
-    expect(median).toBeLessThan(5000);
-  });
   it.each([first, second])(
     'returns only the scoped catalogue and its nested pack details for %s',
     (org) => {
@@ -214,4 +230,111 @@ describe.skipIf(!url)('P5 offline counter CATALOG snapshot', () => {
       }
     }
   );
+});
+
+// The real offline snapshot operation, on a branch with 26,000 medicines, lots and price rules.
+// Committed fixture rows use unique run ids in the disposable database.
+describe.skipIf(!url)('P5 offline counter snapshot operation at tenant scale', () => {
+  const lotCount = 200;
+  const medicines = 26000;
+  const ownerDb = new PrismaClient({ adapter: new PrismaPg({ connectionString: ownerUrl }) });
+  const times: number[] = [];
+  let catalog: { id: string; presentations: { packLevels: unknown[] }[] }[] = [];
+  let prices: unknown[] = [];
+  let snapshotKinds: string[] = [];
+
+  beforeAll(async () => {
+    assertDisposableRlsDatabase(ownerUrl!);
+    await ownerDb.$transaction(
+      async (tx) => {
+        await tx.$executeRawUnsafe('SET LOCAL row_security = on');
+        await tx.$queryRaw`SELECT set_config('app.is_platform_admin','false',true)`;
+        // No prescription-only row: every one of the 26,000 medicines is eligible.
+        await seed(tx, real, medicines, 0);
+        await tx.$executeRaw`INSERT INTO pharmacy_manufacturing_batches (id,"organizationId","medicineId","batchNumber","expiresAt","expiryPrecision","updatedAt")
+          SELECT 'b' || id,${real},id,'BATCH-' || id,TIMESTAMP '2030-01-01','DAY',now() FROM pharmacy_medicines
+          WHERE "organizationId"=${real} ORDER BY id LIMIT ${lotCount}`;
+        await tx.$executeRaw`INSERT INTO pharmacy_inventory_lots (id,"organizationId","branchId","manufacturingBatchId","packLevelId","unitsPerPack","supplierName","supplierInvoiceRef","unitCostMinor","printedMrpMinor","receivedExpiresAt","receivedExpiryPrecision","receivedAt","updatedAt")
+          SELECT 'l' || m.id,${real},${real},'b' || m.id,'kp' || m.id,10,'P5 supplier','P5-INV',50,1000,TIMESTAMP '2030-01-01','DAY',now(),now()
+          FROM pharmacy_medicines m WHERE m."organizationId"=${real} ORDER BY m.id LIMIT ${lotCount}`;
+        await tx.$executeRaw`INSERT INTO pharmacy_medicine_pack_mrps (id,"organizationId","packLevelId","batchReference","printedMrpMinor","roundingIncrementMinor")
+          SELECT 'r' || m.id,${real},'kp' || m.id,'BATCH-' || m.id,1000,5
+          FROM pharmacy_medicines m WHERE m."organizationId"=${real} ORDER BY m.id LIMIT ${lotCount}`;
+      },
+      { timeout: 120000 }
+    );
+  }, 130000);
+  afterAll(async () => {
+    await ownerDb.$disconnect();
+  });
+
+  it('builds the snapshot through the real operation within the five-run median budget', async () => {
+    const { withTenantDb } = await import('@/lib/tenancy/scoped-db');
+    const { enrollPharmacyCounter } = await import('@/lib/pharmacy/offline-devices');
+    const { pharmacyCounterRoute } = await import('@/server/routers/pharmacy-offline');
+    const { secret } = await withTenantDb(real, async (db) => {
+      await db.organizationDepartment.create({ data: { key: 'PHARMACY', name: 'Pharmacy' } });
+      await db.user.create({
+        data: {
+          id: actor,
+          name: 'P5 operator',
+          email: `${actor}@example.test`,
+          department: 'PHARMACY',
+          title: 'Manager',
+          role: 'ADMIN',
+        },
+      });
+      await db.userPermissionOverride.create({
+        data: {
+          userId: actor,
+          capability: 'pharmacy:counter',
+          effect: 'ALLOW',
+          reason: 'P5 fixture operator',
+        },
+      });
+      return enrollPharmacyCounter(
+        db,
+        { organizationId: real, branchId: real, actorId: actor },
+        { name: 'P5 counter' }
+      );
+    });
+    function call(operation: Parameters<typeof pharmacyCounterRoute>[0], token = '') {
+      return pharmacyCounterRoute(operation)(
+        new Request(`https://tenant.test/api/pharmacy/counter/${operation}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${secret}`, 'x-terminal-session': token },
+          body: '{}',
+        })
+      );
+    }
+    const established = await call('establish');
+    expect(established.status).toBe(201);
+    const token = (await established.json()).sessionToken as string;
+    for (let i = 0; i < 5; i++) {
+      const start = performance.now();
+      const response = await call('snapshot', token);
+      const body = await response.json();
+      times.push(performance.now() - start);
+      expect(response.status).toBe(200);
+      const found = body.snapshots as { envelope: { kind: string }; payload: unknown }[];
+      snapshotKinds = found.map((s) => s.envelope.kind);
+      catalog = found.find((s) => s.envelope.kind === 'CATALOG')!.payload as typeof catalog;
+      prices = found.find((s) => s.envelope.kind === 'PRICES')!.payload as unknown[];
+    }
+    const median = [...times].sort((a, b) => a - b)[2];
+    console.info(`P5 snapshot operation median ${median.toFixed(3)} ms`);
+    expect(median).toBeLessThan(5000);
+  }, 120000);
+
+  it('signs every snapshot kind with the seeded lots and price rules', () => {
+    expect(snapshotKinds).toEqual(['CATALOG', 'PRICES', 'TAX', 'RULES', 'LOT_BALANCES']);
+    expect(prices).toHaveLength(lotCount);
+    expect(prices).toContainEqual(expect.objectContaining({ roundingIncrementMinor: 5 }));
+  });
+
+  // All 26,000 medicines are saleable and unrestricted, yet the
+  // snapshot carries only the first 1,000: src/server/routers/pharmacy-offline.ts take: 1000.
+  it.fails('the snapshot catalogue carries every medicine', () => {
+    expect(catalog).toHaveLength(medicines);
+  });
 });
