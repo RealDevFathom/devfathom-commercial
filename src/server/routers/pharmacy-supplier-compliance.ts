@@ -1,6 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { isAdmittedBranch } from '@/lib/pharmacy/branch-admission';
+import { admittedBranchIds, isAdmittedBranch } from '@/lib/pharmacy/branch-admission';
 import { actorCanProcure } from '@/lib/pharmacy/procurement-access';
 import {
   SUPPLIER_COMPLIANCE_WARNING,
@@ -220,10 +220,16 @@ export const pharmacySupplierComplianceRouter = router({
         if (branchId && !(await isAdmittedBranch(ctx.db, { organizationId, actorId }, branchId)))
           return [];
       }
+      // A supplier-wide read covers only the branches this person is admitted to
+      // (owners and administrators are admitted to every active branch).
+      const branchIds = input.supplierId
+        ? [...(await admittedBranchIds(ctx.db, { organizationId, actorId }))]
+        : undefined;
       const skips = await readSupplierComplianceSkips(
         ctx.db,
         organizationId,
         {
+          branchIds,
           supplierId: input.supplierId,
           purchaseOrderId: input.purchaseOrderId,
           goodsReceiptId: input.goodsReceiptId,
