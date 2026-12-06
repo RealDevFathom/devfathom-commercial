@@ -408,6 +408,8 @@ describe('DEV-764 loyalty owner console', () => {
     const code = screen.getByLabelText('Your manager authenticator code');
     expect(code).toHaveAttribute('pattern', '[0-9]{6}');
     expect(code).toHaveAccessibleDescription(/Owners can leave it blank/);
+    expect(code).not.toHaveAccessibleDescription(/Managers re-enter/);
+    expect(screen.getByText(/^Each adjustment is kept in the ledger/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Record adjustment' })).toHaveAttribute(
       'type',
       'submit'
