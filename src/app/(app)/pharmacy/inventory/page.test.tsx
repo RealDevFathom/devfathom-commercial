@@ -147,6 +147,7 @@ function makeContext() {
       pharmacyInventoryCount: { findMany: vi.fn().mockResolvedValue([]) },
       pharmacyInterbranchTransfer: { findMany: vi.fn().mockResolvedValue([]) },
       pharmacyRecallNotice: { findMany: vi.fn().mockResolvedValue([]) },
+      pharmacyManufacturingBatch: { findMany: vi.fn().mockResolvedValue([]) },
       pharmacyStockSignal: { findMany: vi.fn().mockResolvedValue([]) },
       // A colleague without a PIN is still assigned, so nobody is solo by default.
       user: { findMany: vi.fn().mockResolvedValue([]), count: vi.fn().mockResolvedValue(1) },

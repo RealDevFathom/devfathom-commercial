@@ -3361,6 +3361,15 @@ describeIfDatabase('PH-INV recall authority across manual and DRAP workflows', (
     'serializes DRAP ingestion behind %s until commit',
     async (operation) => {
       const fixture = await recallFixture();
+      // A release only runs on a blocked batch (a repeat release is refused), so block it first.
+      if (operation === 'activate')
+        await inOrg(ORG_A, (db) =>
+          deps.operations.setManufacturingBatchState(db, ORG_A, {
+            manufacturingBatchId: fixture.first.batch.id,
+            state: 'RECALLED',
+            reason: 'Synthetic block before release',
+          })
+        );
       const existing =
         operation === 'activate'
           ? null
@@ -3368,10 +3377,15 @@ describeIfDatabase('PH-INV recall authority across manual and DRAP workflows', (
       await expectRecallLockWait(
         async (db) => {
           if (operation === 'activate')
-            return deps.operations.setManufacturingBatchState(db, ORG_A, {
-              manufacturingBatchId: fixture.first.batch.id,
-              state: 'ACTIVE',
-            });
+            return deps.operations.setManufacturingBatchState(
+              db,
+              ORG_A,
+              {
+                manufacturingBatchId: fixture.first.batch.id,
+                state: 'ACTIVE',
+              },
+              RELEASER
+            );
           if (operation === 'close')
             return closeAcknowledgedRecall(db, fixture, existing!.recallNoticeId!);
           return deps.drap.reverseRecallQuarantine(

@@ -56,6 +56,7 @@ import {
   createRecall,
   dispatchTransfer,
   nearExpiryBoard,
+  BatchAlreadyReleasedError,
   OpenRecallConflictError,
   quarantinePart,
   releaseQuarantinedPart,
@@ -146,6 +147,7 @@ import { maskPhone } from '@/lib/pharmacy/patient-prescriptions';
 import { afterTenantTransaction } from '@/lib/side-effects/scope';
 
 import { annotateAudit } from '../audit';
+import { RELEASE_REASON_MAX, RELEASE_REASON_MIN } from '@/lib/pharmacy/batch-release';
 import {
   anyCapabilityProcedure,
   auditedProtectedProcedure,
@@ -1380,7 +1382,7 @@ export const pharmacyInventoryRouter = router({
         .object({
           manufacturingBatchId: z.string().min(1),
           state: z.enum(['ACTIVE', 'RECALLED', 'QUARANTINED']),
-          reason: z.string().trim().max(500).optional(),
+          reason: z.string().trim().max(RELEASE_REASON_MAX).optional(),
         })
         .strict()
     )
@@ -1391,17 +1393,28 @@ export const pharmacyInventoryRouter = router({
           message: 'Blocking a batch requires a reason.',
         });
       }
+      // A release is the one way out of RECALLED, so it carries a written reason (see RELEASE_REASON_MIN / MAX).
+      if (input.state === 'ACTIVE' && (input.reason?.length ?? 0) < RELEASE_REASON_MIN) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `Say why this batch is safe to release, in at least ${RELEASE_REASON_MIN} characters.`,
+        });
+      }
       return ctx.db.$transaction(async (tx) => {
         try {
           const actor = actorFor(ctx);
-          return await setManufacturingBatchState(
+          const updated = await setManufacturingBatchState(
             txDb(tx),
             actor.organizationId,
             input,
             actor.actorId
           );
+          return updated;
         } catch (error) {
-          if (error instanceof OpenRecallConflictError) {
+          if (
+            error instanceof OpenRecallConflictError ||
+            error instanceof BatchAlreadyReleasedError
+          ) {
             throw new TRPCError({ code: 'CONFLICT', message: error.message });
           }
           domainError(error);
