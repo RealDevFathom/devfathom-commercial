@@ -45,8 +45,8 @@ function report(accounts: unknown = [], overrides: Record<string, unknown> = {})
   return {
     accounts,
     scope: { organizationId: 'org-1', branchId: 'branch-1' },
-    from: new Date('2026-01-31T00:00:00.000Z'),
-    to: new Date('2026-02-01T00:00:00.000Z'),
+    from: new Date('2026-02-01T00:00:00.000Z'),
+    to: new Date('2026-02-02T00:00:00.000Z'),
     freshness: { retrievedAt: new Date('2026-02-02T03:04:05.000Z') },
     get journal(): never {
       throw new Error('journal must not be consumed');
@@ -123,8 +123,8 @@ describe('LiquidityKpiPage', () => {
     expect(mocks.financialStatements).toHaveBeenCalledTimes(1);
     expect(mocks.financialStatements).toHaveBeenCalledWith({
       branchId: 'branch-1',
-      from: '2026-01-31T00:00:00.000Z',
-      to: '2026-02-01T00:00:00.000Z',
+      from: '2026-02-01T00:00:00.000Z',
+      to: '2026-02-02T00:00:00.000Z',
       page: 1,
     });
     expect(mocks.mutation).not.toHaveBeenCalled();
@@ -212,14 +212,14 @@ describe('LiquidityKpiPage', () => {
       organization: { id: 'org-1', timezone: 'Asia/Karachi' },
     });
     const output = await html({ branch: 'branch-1', cutoff: '2026-02-01' });
-    // 1 Feb 00:00 PKT is 31 Jan 19:00 UTC; the one-day window starts a PKT day earlier.
+    // 1 February in PKT ends at 19:00 UTC, exclusive.
     expect(mocks.financialStatements).toHaveBeenCalledWith({
       branchId: 'branch-1',
-      from: '2026-01-30T19:00:00.000Z',
-      to: '2026-01-31T19:00:00.000Z',
+      from: '2026-01-31T19:00:00.000Z',
+      to: '2026-02-01T19:00:00.000Z',
       page: 1,
     });
-    expect(output).toContain('Cutoff, exclusive (PKT)');
+    expect(output).toContain('To (PKT)');
   });
 
   describe('DEV-103 branch picker', () => {
