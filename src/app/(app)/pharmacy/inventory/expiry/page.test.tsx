@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   lots: vi.fn(),
   board: vi.fn(),
   assigned: vi.fn(async () => new Set(['branch_a'])),
+  can: vi.fn(async () => true),
   quarantineAllowed: vi.fn(async () => true),
   claim: vi.fn(),
   record: vi.fn(),
@@ -22,6 +23,10 @@ vi.mock('next/navigation', () => ({
 }));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: mocks.actor }));
 vi.mock('@/server/trpc', () => ({ createTRPCContext: mocks.context }));
+vi.mock('@/lib/abac', () => ({
+  can: mocks.can,
+  subjectFromSession: (user: unknown) => user,
+}));
 vi.mock('@/lib/entitlements', () => ({ hasModule: () => true }));
 vi.mock('@/server/routers/pharmacy-inventory', () => ({
   admittedInventoryBranchIds: mocks.assigned,
@@ -54,6 +59,7 @@ it('passes serialized return calendars and cumulative risk from the server page 
     session: { user: { id: 'user_a' } },
     organization: { id: 'org_a' },
     entitlements: {},
+    requestMeta: { ip: '203.0.113.7' },
     db: {
       pharmacyBranch: {
         findMany: vi.fn().mockResolvedValue([{ id: 'branch_a', name: 'Main', city: 'Karachi' }]),
@@ -104,11 +110,40 @@ it('passes serialized return calendars and cumulative risk from the server page 
   );
 });
 
+it('J23: refuses a member without inventory permission before any branch or lot read', async () => {
+  const findMany = vi.fn().mockResolvedValue([{ id: 'branch_a', name: 'Main', city: 'Karachi' }]);
+  const context = {
+    session: { user: { id: 'cashier_a' } },
+    organization: { id: 'org_a' },
+    entitlements: {},
+    requestMeta: { ip: '203.0.113.7' },
+    db: { pharmacyBranch: { findMany } },
+  };
+  mocks.actor.mockResolvedValue(context);
+  mocks.context.mockResolvedValue(context);
+  mocks.can.mockResolvedValueOnce(false);
+
+  const view = render(await Page({ searchParams: Promise.resolve({ branch: 'branch_a' }) }));
+
+  expect(view.getByText('You don’t have inventory access — ask an owner.')).toBeVisible();
+  expect(mocks.can).toHaveBeenCalledWith(
+    context.session.user,
+    'pharmacy:inventory',
+    undefined,
+    expect.anything()
+  );
+  expect(findMany).not.toHaveBeenCalled();
+  expect(mocks.assigned).not.toHaveBeenCalled();
+  expect(mocks.lots).not.toHaveBeenCalled();
+  expect(mocks.board).not.toHaveBeenCalled();
+});
+
 it('DEV-660: explains a missing branch assignment instead of reading the board', async () => {
   const context = {
     session: { user: { id: 'user_a' } },
     organization: { id: 'org_a' },
     entitlements: {},
+    requestMeta: { ip: '203.0.113.7' },
     db: {
       pharmacyBranch: {
         findMany: vi.fn().mockResolvedValue([{ id: 'branch_a', name: 'Main', city: 'Karachi' }]),
@@ -131,6 +166,7 @@ it('DEV-660: opens an assigned branch instead of an unassigned one named in the 
     session: { user: { id: 'user_a' } },
     organization: { id: 'org_a' },
     entitlements: {},
+    requestMeta: { ip: '203.0.113.7' },
     db: {
       pharmacyBranch: {
         findMany: vi.fn().mockResolvedValue([
@@ -161,6 +197,7 @@ it('DEV-58: says so when a report drill-through names a branch the board cannot 
     session: { user: { id: 'user_a' } },
     organization: { id: 'org_a' },
     entitlements: {},
+    requestMeta: { ip: '203.0.113.7' },
     db: {
       pharmacyBranch: {
         findMany: vi.fn().mockResolvedValue([
@@ -203,6 +240,7 @@ it('DEV-728: drafts one distributor return claim through the server procedure', 
     session: { user: { id: 'user_a' } },
     organization: { id: 'org_a' },
     entitlements: {},
+    requestMeta: { ip: '203.0.113.7' },
     db: {
       pharmacyBranch: {
         findMany: vi.fn().mockResolvedValue([{ id: 'branch_a', name: 'Main', city: 'Karachi' }]),
@@ -259,6 +297,7 @@ it('DEV-627: tells the board when the read withheld purchase cost', async () => 
     session: { user: { id: 'user_a' } },
     organization: { id: 'org_a' },
     entitlements: {},
+    requestMeta: { ip: '203.0.113.7' },
     db: {
       pharmacyBranch: {
         findMany: vi.fn().mockResolvedValue([{ id: 'branch_a', name: 'Main', city: 'Karachi' }]),
@@ -299,6 +338,7 @@ it('DEV-61 applies expiry filters immediately with replacement history and one-c
     session: { user: { id: 'user_a' } },
     organization: { id: 'org_a' },
     entitlements: {},
+    requestMeta: { ip: '203.0.113.7' },
     db: {
       pharmacyBranch: {
         findMany: vi.fn().mockResolvedValue([{ id: 'branch_a', name: 'Main', city: 'Karachi' }]),
@@ -339,6 +379,7 @@ it('DEV-853: lists unrecorded-expiry lots and records the real batch and expiry'
     session: { user: { id: 'user_a' } },
     organization: { id: 'org_a' },
     entitlements: {},
+    requestMeta: { ip: '203.0.113.7' },
     db: {
       pharmacyBranch: {
         findMany: vi.fn().mockResolvedValue([{ id: 'branch_a', name: 'Main', city: 'Karachi' }]),
@@ -408,6 +449,7 @@ it.each([true, false])(
       session: { user: { id: 'user_a' } },
       organization: { id: 'org_a' },
       entitlements: {},
+      requestMeta: { ip: '203.0.113.7' },
       db: {
         pharmacyBranch: {
           findMany: vi.fn().mockResolvedValue([{ id: 'branch_a', name: 'Main', city: 'Karachi' }]),

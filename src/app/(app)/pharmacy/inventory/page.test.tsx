@@ -842,22 +842,14 @@ describe('Quarantine resolution forms', () => {
       ).toBeInTheDocument();
     });
 
-    it('sends a safety-only viewer through the safety release procedure', async () => {
+    it('J23: refuses a safety-only viewer: the page needs pharmacy:inventory', async () => {
       viewerHolds('pharmacy:safety');
       lots.mockResolvedValue([held]);
       mocks.holds.mockResolvedValue(new Map([[at, safetyHold]]));
       await show();
-      fillRelease('34');
-      await waitFor(() =>
-        expect(mocks.releaseSafety).toHaveBeenCalledExactlyOnceWith({
-          branchId: branch.id,
-          inventoryLotId: lot.id,
-          stockLocationId: location.id,
-          units: 34,
-          reason: 'Lab cleared',
-          idempotencyKeyPrefix: expect.stringMatching(/^ui-quarantine-release:/),
-        })
-      );
+      expect(screen.getByText('You don’t have inventory access — ask an owner.')).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Release manual hold' })).toBeNull();
+      expect(mocks.releaseSafety).not.toHaveBeenCalled();
       expect(mocks.release).not.toHaveBeenCalled();
     });
 
@@ -1071,14 +1063,28 @@ describe('Stock location creation access (issue #976)', () => {
     expect(screen.getByRole('button', { name: 'Create location' })).toBeVisible();
   });
 
-  it('hides the Create location form for a user without inventory access', async () => {
+  it('J23: refuses a user without inventory access and reads no stock', async () => {
     mocks.can.mockResolvedValue(false);
     await show();
+    expect(screen.getByText('You don’t have inventory access — ask an owner.')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Create location' })).not.toBeInTheDocument();
-    expect(
-      screen.getByText('Creating stock locations needs inventory access — ask an owner.')
-    ).toBeVisible();
-    // Existing locations stay readable.
+    // Nothing is read for the refused viewer: no branch list, lots, counts or transfers.
+    expect(mocks.assigned).not.toHaveBeenCalled();
+    expect(nearExpiry).not.toHaveBeenCalled();
+    expect(mocks.lotPage).not.toHaveBeenCalled();
+    expect(lots).not.toHaveBeenCalled();
+    expect(ctx.db.pharmacyBranch.findMany).not.toHaveBeenCalled();
+    expect(ctx.db.pharmacyInventoryCount.findMany).not.toHaveBeenCalled();
+    expect(ctx.db.pharmacyInterbranchTransfer.findMany).not.toHaveBeenCalled();
+    expect(ctx.db.pharmacyRecallNotice.findMany).not.toHaveBeenCalled();
+    expect(ctx.db.pharmacyStockSignal.findMany).not.toHaveBeenCalled();
+    expect(screen.queryByText('Medicine A')).toBeNull();
+    expect(screen.queryByText(/B-100/)).toBeNull();
+  });
+
+  it('J23: still shows the Create location form to a user with inventory access', async () => {
+    await show();
+    expect(screen.getByRole('button', { name: 'Create location' })).toBeVisible();
     expect(screen.getAllByText('Rack').length).toBeGreaterThan(0);
   });
 
@@ -1136,7 +1142,10 @@ describe('Stock location creation access (issue #976)', () => {
         acknowledgements: [],
       },
     ]);
-    mocks.can.mockResolvedValue(false);
+    // The viewer reaches the page on inventory access but lacks pharmacy:safety.
+    mocks.can.mockImplementation(
+      async (_subject: unknown, action: string) => action === 'pharmacy:inventory'
+    );
     mocks.acknowledgeRecall.mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
     await show();
     fireEvent.submit(screen.getByRole('button', { name: 'Acknowledge branch' }).closest('form')!);
@@ -1365,7 +1374,7 @@ describe('P08 expired stock stays out of the sell order', () => {
     );
   });
 
-  it.each([['pharmacy:inventory'], ['pharmacy:safety']])(
+  it.each([['pharmacy:inventory']])(
     'offers the quarantine to a viewer holding %s',
     async (action) => {
       viewerHolds(action);
@@ -1375,18 +1384,15 @@ describe('P08 expired stock stays out of the sell order', () => {
     }
   );
 
-  it('explains instead of offering the quarantine to a viewer the server would refuse', async () => {
+  it('J23: refuses a counter-only viewer instead of offering the quarantine', async () => {
     viewerHolds('pharmacy:counter');
     lots.mockResolvedValue([expired]);
     await show();
     expect(
       screen.queryByRole('button', { name: 'Quarantine expired stock' })
     ).not.toBeInTheDocument();
-    expect(
-      screen.getByText(
-        'Quarantining expired stock needs Manage stock or Controlled medicines and safety — ask an owner.'
-      )
-    ).toBeInTheDocument();
+    expect(screen.getByText('You don’t have inventory access — ask an owner.')).toBeVisible();
+    expect(screen.queryByText('Medicine Old')).toBeNull();
   });
 
   it('says every available lot has expired instead of the first-run setup prompt', async () => {

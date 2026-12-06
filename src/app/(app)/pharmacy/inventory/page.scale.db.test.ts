@@ -20,6 +20,9 @@ const branchId = `branch_p2_scale_${suffix}`;
 const siblingId = `branch_p2_sibling_${suffix}`;
 const otherBranchId = `branch_p2_other_${suffix}`;
 const actorId = `employee_p2_${suffix}`;
+// J23: a cashier assigned to the same branch, and an inventory clerk assigned to no branch.
+const cashierId = `cashier_j23_${suffix}`;
+const unassignedClerkId = `clerk_j23_${suffix}`;
 const lotCount = 25_998;
 // A lot with no stock, in its own batch, far past the first page of any list.
 const deepLot = 13_000;
@@ -122,6 +125,7 @@ function* elements(node: ReactNode): Generator<React.ReactElement<Record<string,
 describe.skipIf(!databaseUrl)('ordinary pharmacy inventory on a large branch', () => {
   let page: typeof import('./page').default;
   let disconnect: (() => Promise<void>) | undefined;
+  let signIn: (who: 'user' | 'cashier' | 'clerk') => void;
 
   beforeAll(async () => {
     process.env.DATABASE_URL = databaseUrl;
@@ -158,40 +162,73 @@ describe.skipIf(!databaseUrl)('ordinary pharmacy inventory on a large branch', (
       });
       return { organization: organizations[0]!, inventoryModule };
     });
-    const user = await withTenantDb(
+    const users = await withTenantDb(
       orgId,
       async (tx) => {
         await tx.organizationModule.create({ data: { moduleId: inventoryModule.id } });
         await seedDepartments(tx, [orgId], ['LEADERSHIP']);
-        const user = await tx.user.create({
-          data: {
-            id: actorId,
-            name: 'Assigned inventory viewer',
-            email: `${actorId}@example.test`,
-            department: 'LEADERSHIP',
-            title: 'Staff',
-            role: 'EMPLOYEE',
-            status: 'ACTIVE',
-          },
-        });
+        const roles = {
+          inventory: await tx.organizationRole.create({
+            data: {
+              key: `inventory-${suffix}`,
+              name: 'Inventory clerk',
+              permissions: { create: [{ capability: 'pharmacy:inventory', effect: 'ALLOW' }] },
+            },
+          }),
+          cashier: await tx.organizationRole.create({
+            data: {
+              key: `cashier-${suffix}`,
+              name: 'Cashier',
+              permissions: {
+                create: ['pharmacy:counter', 'pharmacy:orders'].map((capability) => ({
+                  capability,
+                  effect: 'ALLOW' as const,
+                })),
+              },
+            },
+          }),
+        };
+        const person = (id: string, name: string, organizationRoleId: string) =>
+          tx.user.create({
+            data: {
+              id,
+              name,
+              email: `${id}@example.test`,
+              department: 'LEADERSHIP',
+              title: 'Staff',
+              role: 'EMPLOYEE',
+              status: 'ACTIVE',
+              organizationRoleId,
+            },
+          });
+        const user = await person(actorId, 'Assigned inventory viewer', roles.inventory.id);
+        const cashier = await person(cashierId, 'Assigned cashier', roles.cashier.id);
+        const clerk = await person(unassignedClerkId, 'Unassigned clerk', roles.inventory.id);
         await seedLots(tx, branchId, lotCount);
         await seedLots(tx, siblingId, 1);
-        await tx.pharmacyBranchAssignment.create({ data: { userId: actorId, branchId } });
-        return user;
+        await tx.pharmacyBranchAssignment.createMany({
+          data: [
+            { userId: actorId, branchId },
+            { userId: cashierId, branchId },
+          ],
+        });
+        return { user, cashier, clerk };
       },
       { timeout: 60_000 }
     );
     await withTenantDb(otherOrgId, (tx) => seedLots(tx, otherBranchId, 1));
 
-    const actor: TenantActor = {
+    const actorFor = (user: typeof users.user): TenantActor => ({
       organization,
       support: null,
       session: {
         expires: '2099-01-01',
         user: { ...user, organizationSlug: organization.slug, organizationStatus: 'ACTIVE' },
       },
-    };
-    vi.mocked(resolveTenantActor).mockResolvedValue(actor);
+    });
+    signIn = (who) =>
+      vi.mocked(resolveTenantActor).mockResolvedValue(actorFor(users[who] as typeof users.user));
+    signIn('user');
   }, 120_000);
 
   afterAll(async () => {
@@ -278,4 +315,34 @@ describe.skipIf(!databaseUrl)('ordinary pharmacy inventory on a large branch', (
     ]);
     expect(await count('B13000')).toEqual([]);
   }, 60_000);
+
+  // J23: the page refuses a branch member without inventory permission before reading any stock.
+  it('refuses an assigned cashier without inventory permission and renders no stock', async () => {
+    signIn('cashier');
+    try {
+      const result = await page({ searchParams: Promise.resolve({ branch: branchId }) });
+      const nodes = [...elements(result)];
+      expect(nodes.filter((node) => node.type === Stat)).toEqual([]);
+      expect(nodes.filter((node) => node.type === BreakPackForm)).toEqual([]);
+      expect(nodes.filter((node) => node.type === LotPicker)).toEqual([]);
+      const text = JSON.stringify(result);
+      expect(text).toContain('You don’t have inventory access — ask an owner.');
+      expect(text).not.toContain('Synthetic supplier');
+      expect(text).not.toContain('Synthetic tablets');
+    } finally {
+      signIn('user');
+    }
+  });
+
+  it('still refuses an inventory clerk who is assigned to no branch', async () => {
+    signIn('clerk');
+    try {
+      const result = await page({ searchParams: Promise.resolve({ branch: branchId }) });
+      const nodes = [...elements(result)];
+      expect(nodes.filter((node) => node.type === BreakPackForm)).toEqual([]);
+      expect(JSON.stringify(result)).not.toContain('Synthetic supplier');
+    } finally {
+      signIn('user');
+    }
+  });
 });

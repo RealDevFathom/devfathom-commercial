@@ -2226,10 +2226,16 @@ const READS = new Set([
 
 /**
  * The reads without a capability of their own refuse at the branch rule with the one NOT_FOUND
- * refusal. transferBoard and shelfLabels sit behind pharmacy:inventory, so a caller without it
- * is refused at the capability check instead.
+ * refusal. transferBoard, shelfLabels and the stock reads the inventory page makes (J23) sit
+ * behind pharmacy:inventory, so a caller without it is refused at the capability check instead.
  */
-const CAPABILITY_GATED_READS = new Set(['transferBoard', 'shelfLabels']);
+const CAPABILITY_GATED_READS = new Set([
+  'transferBoard',
+  'shelfLabels',
+  'nearExpiryBoard',
+  'inventoryLotPage',
+  'expiryBoardLots',
+]);
 const refusalWithoutCapability = (name: string) =>
   READS.has(name) && !CAPABILITY_GATED_READS.has(name) ? OUTSIDE_SCOPE : CAPABILITY_REFUSAL;
 
@@ -2442,7 +2448,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
       confirmAdmin();
 
       await expect(caller().nearExpiryBoard({ branchId: 'branch_a' })).rejects.toMatchObject(
-        OUTSIDE_SCOPE
+        CAPABILITY_REFUSAL
       );
       await expect(
         caller().createLocation({ branchId: 'branch_a', code: 'X', name: 'X', kind: 'STORE' })
@@ -3775,9 +3781,19 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
   describe('inventoryLotPage', () => {
     const rawCalls = () => db.$queryRaw.mock.calls.map(([sql]) => sql as Prisma.Sql);
 
-    it('pages the session organisation and the requested branch, never the payload', async () => {
+    it('J23: refuses a counter-only member before any lot read', async () => {
       sessionRole = 'EMPLOYEE';
       grant([allow('pharmacy:counter')]);
+      await expect(
+        caller().inventoryLotPage({ branchId: 'branch_a', status: 'held' })
+      ).rejects.toMatchObject(CAPABILITY_REFUSAL);
+      expect(db.$queryRaw).not.toHaveBeenCalled();
+      expect(db.pharmacyInventoryLot.findMany).not.toHaveBeenCalled();
+    });
+
+    it('pages the session organisation and the requested branch, never the payload', async () => {
+      sessionRole = 'EMPLOYEE';
+      grant([allow('pharmacy:inventory')]);
       db.$queryRaw.mockResolvedValue([]);
       await expect(
         caller().inventoryLotPage({ branchId: 'branch_a', status: 'held', sort: 'medicine' })
@@ -3834,9 +3850,18 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
   });
 
   describe('nearExpiryBoard', () => {
-    it('withholds the cost-based value at risk without financial reports', async () => {
+    it('J23: refuses a counter-only member before any stock read', async () => {
       sessionRole = 'EMPLOYEE';
       grant([allow('pharmacy:counter')]);
+      await expect(caller().nearExpiryBoard({ branchId: 'branch_a' })).rejects.toMatchObject(
+        CAPABILITY_REFUSAL
+      );
+      expect(db.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('withholds the cost-based value at risk without financial reports', async () => {
+      sessionRole = 'EMPLOYEE';
+      grant([allow('pharmacy:inventory')]);
       db.$queryRaw.mockResolvedValue([BUCKET]);
       await expect(caller().nearExpiryBoard({ branchId: 'branch_a' })).resolves.toEqual([
         { ...BUCKET, valueAtRiskMinor: null },
@@ -3853,7 +3878,7 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
 
     it('still shows it to a member holding financial reports', async () => {
       sessionRole = 'EMPLOYEE';
-      grant([allow('reports:financial')]);
+      grant([allow('pharmacy:inventory'), allow('reports:financial')]);
       db.$queryRaw.mockResolvedValue([BUCKET]);
       await expect(caller().nearExpiryBoard({ branchId: 'branch_a' })).resolves.toEqual([BUCKET]);
     });

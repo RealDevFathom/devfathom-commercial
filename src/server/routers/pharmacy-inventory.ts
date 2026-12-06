@@ -2197,7 +2197,7 @@ export const pharmacyInventoryRouter = router({
    * so, as on the expiry board (DEV-627), it is released only to a caller holding
    * financial reports and is null for everyone else.
    */
-  nearExpiryBoard: auditedProtectedProcedure
+  nearExpiryBoard: inventoryControl
     .input(z.object({ branchId }).strict())
     .query(async ({ ctx, input }) => {
       const scope = await admittedScopeFor(ctx, input.branchId);
@@ -2219,7 +2219,7 @@ export const pharmacyInventoryRouter = router({
    * one `onHand` and `nearExpiryBoard` apply; organisation and branch come from the session scope,
    * never the payload, and a branch the caller cannot work in is refused as not found.
    */
-  inventoryLotPage: auditedProtectedProcedure
+  inventoryLotPage: inventoryControl
     .input(
       z
         .object({
@@ -2522,7 +2522,7 @@ export const pharmacyInventoryRouter = router({
    * expiry, MRP, drafts — with `costVisible: false`, a null value at risk and no
    * PKR risk buckets.
    */
-  expiryBoardLots: auditedProtectedProcedure
+  expiryBoardLots: inventoryControl
     .input(
       z
         .object({
