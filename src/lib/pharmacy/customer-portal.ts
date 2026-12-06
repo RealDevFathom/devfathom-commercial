@@ -469,6 +469,9 @@ export async function createPortalRequest(
   }
   if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0)
     throw new PharmacyPortalError('INVALID_STATE');
+  // Family accounts are hidden under row-level security until a branch is bound; the
+  // branch is the verified session's, never the request's.
+  await bindPortalBranch(db, session);
   const [account, branch] = await Promise.all([
     db.pharmacyFamilyAccount.findFirst({
       where: {

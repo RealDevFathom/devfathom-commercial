@@ -107,6 +107,13 @@ beforeAll(async () => {
   if (!url) return;
   scoped = await import('@/lib/tenancy/scoped-db');
   portal = await import('./customer-portal');
+  const { db } = await import('@/lib/db');
+  const roles = await db.$queryRaw<Array<{ rolsuper: boolean; rolbypassrls: boolean }>>`
+    SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user
+  `;
+  // A superuser or BYPASSRLS runtime would read through the policies, so every
+  // row-security assertion below would pass for the wrong reason.
+  expect(roles[0]).toEqual({ rolsuper: false, rolbypassrls: false });
 }, 120_000);
 afterAll(() => undefined);
 
@@ -183,10 +190,95 @@ suite('PT1 portal home shows the family khata under row-level security (PostgreS
     expect(crossBranch.khataAccounts).toEqual([]);
 
     // Another organisation's branch and customer stay invisible under this tenant.
-    const crossOrg = await home({ ...main }, foreign.branchId, foreign.customerId).catch(
-      () => null
+    await expect(home({ ...main }, foreign.branchId, foreign.customerId)).rejects.toThrow(
+      'CUSTOMER_NOT_FOUND'
     );
-    if (crossOrg) expect(crossOrg.khataAccounts).toEqual([]);
+  });
+
+  it('hides the family khata from row-level security until the verified branch is bound', async () => {
+    const main = await fixture(orgA, 'Rls main', 3_300);
+    const annex = await fixture(orgA, 'Rls annex', 4_400);
+    const foreign = await fixture(orgB, 'Rls foreign', 5_500);
+    const count = (organizationId: string, branchId: string | null) =>
+      scoped.withTenantDb(organizationId, async (db) => {
+        if (branchId !== null)
+          await db.$queryRawUnsafe(
+            "SELECT set_config('app.current_branch_id', $1, true)",
+            branchId
+          );
+        const [accounts] = await db.$queryRawUnsafe<Array<{ n: number }>>(
+          'SELECT count(*)::int AS n FROM pharmacy_family_accounts WHERE id = $1',
+          main.accountId
+        );
+        const [events] = await db.$queryRawUnsafe<Array<{ n: number }>>(
+          'SELECT count(*)::int AS n FROM pharmacy_khata_events WHERE "familyAccountId" = $1',
+          main.accountId
+        );
+        return { accounts: accounts!.n, events: events!.n };
+      });
+
+    // The other branch cannot see it.
+    expect(await count(orgA, annex.branchId)).toEqual({ accounts: 0, events: 0 });
+    // No branch bound: the policy hides it, so the portal's own binding is what shows the balance.
+    expect(await count(orgA, null)).toEqual({ accounts: 0, events: 0 });
+    // Another organisation's context cannot see it, with or without a branch.
+    expect(await count(orgB, foreign.branchId)).toEqual({ accounts: 0, events: 0 });
+    expect(await count(orgB, main.branchId)).toEqual({ accounts: 0, events: 0 });
+    // The correct branch does.
+    expect(await count(orgA, main.branchId)).toEqual({ accounts: 1, events: 1 });
+  });
+
+  it('lets the portal create a khata payment request for its own account', async () => {
+    const main = await fixture(orgA, 'Pay', 9_000);
+    await scoped.withTenantDb(orgA, (db) =>
+      db.pharmacyBranch.update({
+        where: { id: main.branchId },
+        data: {
+          manualPaymentSettings: {
+            RAAST: { destination: 'PK00TEST000000', allowReferenceSkip: false },
+          } as never,
+        },
+      })
+    );
+    const session = {
+      sessionId: 'unused',
+      organizationId: orgA,
+      branchId: main.branchId,
+      customerId: main.customerId,
+    };
+    const created = await scoped.withTenantDb(orgA, (db) =>
+      portal.createPortalRequest(db, session, {
+        kind: 'KHATA_PAYMENT',
+        familyAccountId: main.accountId,
+        amountMinor: 1_000,
+        payerReference: 'REF-1',
+      })
+    );
+    expect(created).toMatchObject({ kind: 'KHATA_PAYMENT', amountMinor: 1_000 });
+  });
+
+  it('rolls the request back with its transaction when a later write fails', async () => {
+    const main = await fixture(orgA, 'Rollback', 100);
+    const marker = `rollback-${suffix}`;
+    await expect(
+      scoped.withTenantDb(orgA, async (db) => {
+        await portal.createPortalRequest(
+          db,
+          {
+            sessionId: 'unused',
+            organizationId: orgA,
+            branchId: main.branchId,
+            customerId: main.customerId,
+          },
+          { kind: 'RX_ORDER', prescriptionFileRef: '/fixture', note: marker }
+        );
+        throw new Error('audit write rejected');
+      })
+    ).rejects.toThrow('audit write rejected');
+    const left = await scoped.withTenantDb(orgA, (db) =>
+      db.pharmacyCustomerPortalRequest.count({ where: { note: marker } })
+    );
+    expect(left).toBe(0);
   });
 
   it('accepts the portal upload audit row under the tenant policy', async () => {

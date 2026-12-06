@@ -140,3 +140,11 @@ it('writes no audit row when the upload is refused', async () => {
   await POST(request(8));
   expect(mocks.audit).not.toHaveBeenCalled();
 });
+
+it('fails the upload when the audit write is rejected', async () => {
+  mocks.audit.mockRejectedValueOnce(new Error('audit unavailable'));
+  // The audit row shares the request's transaction, so its failure propagates out of the
+  // transaction callback (rolling the request back) and the route never answers success.
+  await expect(POST(request(8))).rejects.toThrow('audit unavailable');
+  expect(mocks.audit).toHaveBeenCalledTimes(1);
+});

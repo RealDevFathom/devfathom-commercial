@@ -15,6 +15,7 @@ import {
 } from '@/lib/tenancy/host';
 import { matchesTenantRequestOrigin } from '@/lib/tenancy/tenant-request-origin';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
+import { recordAudit } from '@/server/audit';
 
 import {
   cancelPortalRequest,
@@ -212,8 +213,8 @@ export async function portalContext(request: Request) {
         });
         // Same transaction as the request. Identity and ids only: no file reference,
         // note or other health detail.
-        await db.auditLog.create({
-          data: {
+        await recordAudit(
+          {
             organizationId,
             actorType: 'ANONYMOUS',
             actorName: `portal-customer:${current.customerId}`,
@@ -233,7 +234,8 @@ export async function portalContext(request: Request) {
               kind: 'RX_ORDER',
             },
           },
-        });
+          db
+        );
         return json({ ok: true, request: created });
       });
     } catch (error) {
