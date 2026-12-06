@@ -331,7 +331,7 @@ describe.skipIf(!url)('P5 offline counter snapshot operation at tenant scale', (
     // Report-only in effect: the full 26,000-medicine snapshot is a large signed payload, so the
     // budget is generous and only guards against a runaway, not a tight timing.
     console.info(`P5 snapshot operation median ${median.toFixed(3)} ms`);
-    expect(median).toBeLessThan(60000);
+    expect(median).toBeLessThan(4000);
   }, 120000);
 
   it('signs every snapshot kind with the seeded lots and price rules', () => {
