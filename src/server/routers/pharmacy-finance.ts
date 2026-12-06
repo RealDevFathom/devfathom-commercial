@@ -218,7 +218,12 @@ async function scope(ctx: TRPCContext, branchId: string) {
 function fail(error: unknown): never {
   if (error instanceof PharmacyBookkeepingError || error instanceof PharmacyTaxProfileError) {
     throw new TRPCError({
-      code: error.reason === 'NOT_FOUND' ? 'NOT_FOUND' : 'BAD_REQUEST',
+      code:
+        error.reason === 'NOT_FOUND'
+          ? 'NOT_FOUND'
+          : error.reason === 'IDEMPOTENCY_CONFLICT'
+            ? 'CONFLICT'
+            : 'BAD_REQUEST',
       message: error.reason,
     });
   }
