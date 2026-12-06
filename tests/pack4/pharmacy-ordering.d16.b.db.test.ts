@@ -407,8 +407,7 @@ const replays: readonly ReplayCase[] = [
     stock: true,
     second: 'CYCLE_ALREADY_OPEN',
   },
-  // Repeating order placement creates a second proposal and stock hold.
-  { name: 'place', stock: true, finding: true },
+  { name: 'place', stock: true },
   {
     name: 'portalConfirmPayment',
     second: 'INVALID_STATE',
