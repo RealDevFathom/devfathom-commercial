@@ -86,7 +86,7 @@ import {
 import { STAGING_MAX_ROWS } from '@/lib/pharmacy/migration/staging-input';
 import { admittedInventoryBranchIds } from './pharmacy-inventory';
 import { annotateAudit } from '../audit';
-import { requireAdmittedBranch } from '../pharmacy-access';
+import { admittedBranchIdsFor, requireAdmittedBranch } from '../pharmacy-access';
 import { workspaceTimezone } from '@/lib/timezone';
 import {
   adminProcedure,
@@ -836,6 +836,7 @@ export const pharmacyMedicineRouter = router({
         include: { presentation: true },
       });
       if (!pack) throw new TRPCError({ code: 'NOT_FOUND', message: 'Pack not found.' });
+      if (input.branchId) await requireAdmittedBranch(ctx, input.branchId);
       const queued = await queueCatalogueCommand(
         ctx,
         pack.presentation.medicineId,
@@ -852,13 +853,15 @@ export const pharmacyMedicineRouter = router({
     }),
   priceOverrides: adminProcedure
     .input(z.object({ branchId: z.string().min(1).max(200).optional() }).strict())
-    .query(({ ctx, input }) =>
-      priceOverrides(
+    .query(async ({ ctx, input }) => {
+      if (input.branchId) await requireAdmittedBranch(ctx, input.branchId);
+      return priceOverrides(
         ctx.db,
         { organizationId: ctx.entitlements.organizationId, actorId: ctx.session.user.id },
-        input.branchId
-      )
-    ),
+        input.branchId,
+        input.branchId ? undefined : [...(await admittedBranchIdsFor(ctx))]
+      );
+    }),
 
   configureReferenceConnector: adminProcedure
     .input(

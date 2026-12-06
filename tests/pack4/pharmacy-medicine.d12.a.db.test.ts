@@ -314,10 +314,22 @@ describe.skipIf(!databaseUrl)('D12 pharmacy medicine in PostgreSQL', () => {
     })
   );
 
-  // The override list, price submission and staged summaries have no branch admission check.
-  it.fails.each([
+  it.each([
     ['priceOverrides', 'pharmacyPackPrice', 'findMany'],
     ['setPackPrice', 'pharmacyCatalogueEdit', 'create'],
+  ] as const)('%s refuses before touching a sibling branch record', (name, delegate, method) =>
+    isolated(async (tx, f) => {
+      const before = await state(tx, f);
+      const refusal = await outcome(
+        as<unknown>(tx, f.sibling, calls(f)[name], stopAt(delegate, method))
+      );
+      expect(await state(tx, f)).toEqual(before);
+      expect(refusal).toMatchObject({ code: 'FORBIDDEN' });
+    })
+  );
+
+  // The staged summaries have no branch admission check.
+  it.fails.each([
     ['stagedMedicineCreation', 'pharmacyCatalogueEdit', 'findMany'],
     ['catalogueEdits', 'pharmacyCatalogueEdit', 'findMany'],
   ] as const)('%s refuses before touching a sibling branch record', (name, delegate, method) =>
