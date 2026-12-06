@@ -483,7 +483,7 @@ const tenantRefusals = {
   confirmDrapPrice: { code: 'NOT_FOUND', message: 'Price notice not found' },
   confirmDrapRecall: absent,
   dismissDrapRecall: absent,
-  reverseDrapRecall: { code: 'INTERNAL_SERVER_ERROR', message: 'NOT_FOUND' },
+  reverseDrapRecall: absent,
   setBatchState: absent,
   createRecall: absent,
   closeRecall: { code: 'BAD_REQUEST', message: 'INVALID_STATE' },
