@@ -1990,6 +1990,13 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
       'operational-reports/run-seasonal-calendar-demandspike',
     ],
   },
+  'pharmacyReports.winBackPreview': {
+    gate: 'reports:operational + reports:financial + role ADMIN + branch in report scope; read-only',
+    lines: [
+      'financial-reports/workspace-administrator-use-operational',
+      'operational-reports/run-seasonal-calendar-demandspike',
+    ],
+  },
   'pharmacyReports.packAuthenticationFlags': {
     gate: 'reports:operational + ownerFilters (reports:financial + role ADMIN)',
     lines: [

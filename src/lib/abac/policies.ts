@@ -90,6 +90,8 @@ export const ALL_ACTIONS = [
   'pharmacy:orders', // MKT-03/05: staff acceptance and fulfilment of customer proposals
   // DEV-66: give a counter discount (up to the owner's maximum) without a manager's PIN.
   'pharmacy:discount',
+  // OW1: work at every branch, like the owner. Exact-grant-only; only the owner gives it.
+  'pharmacy:all-branches',
   // H1-01: hospitality capabilities use explicit organization-role grants.
   // Property scope is enforced separately by the consuming procedures.
   'hotel:reservations',
@@ -293,6 +295,9 @@ export const POLICIES: Record<Action, Policy[]> = {
   // role (the Cashier included) by its exact name; no wildcard and no static policy
   // grants it, so nobody skips the manager's approval unless the owner chose them.
   'pharmacy:discount': [],
+  // OW1: no static policy grants it, not even admin:access. Only the owner's exact grant
+  // (`branch-reach.ts` treats the owner's own identity as all-branches without it).
+  'pharmacy:all-branches': [],
 
   // H1-01: no static agency-role policy grants hospitality capabilities.
   // Explicit capabilities and wildcards use the existing customDecision path.

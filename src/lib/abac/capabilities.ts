@@ -15,6 +15,7 @@ export const EXACT_GRANT_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   'pharmacy:safety',
   'pharmacy:catalogue-review',
   'pharmacy:discount',
+  'pharmacy:all-branches',
 ]);
 
 export function capabilityMatches(

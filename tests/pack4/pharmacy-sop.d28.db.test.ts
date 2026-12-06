@@ -477,9 +477,11 @@ describe.skipIf(!runtimeUrl)('D28 pharmacy SOP real caller on PostgreSQL', () =>
           expect(result).toEqual({ error: supportRefusal });
         });
       } else {
-        // D28 finding: the mutator lacks the central support-session refusal.
-        it.fails('refuses before the SOP resolver accesses storage', () => {
-          expect(result).toEqual({ error: supportRefusal });
+        // Intended: support may run every pharmacySop mutation except setRoleHolding (tests/fixtures/support-session-mutation-policy.ts:283-284).
+        it('reaches the SOP resolver storage boundary', () => {
+          expect(result).toEqual({
+            error: { code: 'INTERNAL_SERVER_ERROR', message: blockedStorage },
+          });
         });
       }
     });
