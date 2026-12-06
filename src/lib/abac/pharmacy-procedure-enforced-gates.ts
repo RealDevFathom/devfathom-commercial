@@ -123,6 +123,7 @@ export const PHARMACY_PROCEDURE_ENFORCED_GATES: Readonly<Record<string, readonly
   'pharmacyInventory.importTemperatureCsv': ['pharmacy:inventory'],
   'pharmacyInventory.ingestDrapFile': ['pharmacy:safety'],
   'pharmacyInventory.ingestDrapManual': ['pharmacy:safety'],
+  'pharmacyInventory.inventoryLotPage': ['signed-in'],
   'pharmacyInventory.markStaleSignals': ['pharmacy:inventory'],
   'pharmacyInventory.nearExpiryBoard': ['signed-in'],
   'pharmacyInventory.onHand': ['signed-in'],

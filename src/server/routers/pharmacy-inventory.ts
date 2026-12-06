@@ -16,6 +16,13 @@ import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
 import { pharmacyBranchAdminKind } from '@/lib/pharmacy/branch-admission';
 import { arrangementFor, PharmacyInventoryError } from '@/lib/pharmacy/inventory';
+import {
+  INVENTORY_LOT_MAX_PAGE,
+  INVENTORY_LOT_PAGE_MAX,
+  INVENTORY_LOT_SORTS,
+  INVENTORY_LOT_STATUSES,
+  readInventoryLotPage,
+} from '@/lib/pharmacy/inventory-lot-page';
 import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import {
   assertBranchTransferAllowed,
@@ -2205,6 +2212,38 @@ export const pharmacyInventoryRouter = router({
         ...bucket,
         valueAtRiskMinor: costVisible ? bucket.valueAtRiskMinor : null,
       }));
+    }),
+
+  /**
+   * One page of the branch's lots, filtered and ordered in the database. The branch rule is the
+   * one `onHand` and `nearExpiryBoard` apply; organisation and branch come from the session scope,
+   * never the payload, and a branch the caller cannot work in is refused as not found.
+   */
+  inventoryLotPage: auditedProtectedProcedure
+    .input(
+      z
+        .object({
+          branchId,
+          page: z.number().int().min(1).max(INVENTORY_LOT_MAX_PAGE).default(1),
+          pageSize: z.number().int().min(1).max(INVENTORY_LOT_PAGE_MAX).optional(),
+          search: z.string().trim().max(100).optional(),
+          status: z.enum(INVENTORY_LOT_STATUSES).default('all'),
+          sort: z.enum(INVENTORY_LOT_SORTS).default('expiry'),
+          locationId: z.string().trim().min(1).max(128).optional(),
+          medicineId: z.string().trim().min(1).max(128).optional(),
+        })
+        .strict()
+    )
+    .query(async ({ ctx, input }) => {
+      const scope = await admittedScopeFor(ctx, input.branchId);
+      const { branchId: _branch, ...rest } = input;
+      void _branch;
+      return readInventoryLotPage(
+        ctx.db,
+        { organizationId: scope.organizationId, branchId: scope.branchId },
+        rest,
+        new Date()
+      );
     }),
 
   onHand: auditedProtectedProcedure

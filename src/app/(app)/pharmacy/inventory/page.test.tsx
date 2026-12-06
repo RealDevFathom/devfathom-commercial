@@ -24,6 +24,9 @@ const mocks = vi.hoisted(() => ({
   createCount: vi.fn(),
   approveCount: vi.fn(),
   witnessOptions: vi.fn(),
+  lotPage: vi.fn(),
+  totals: vi.fn(),
+  drafts: vi.fn(),
 }));
 vi.mock('next/navigation', () => ({ redirect: mocks.redirect }));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: mocks.actor }));
@@ -50,6 +53,13 @@ vi.mock('@/lib/pharmacy/write-off-witness', async (importOriginal) => {
 vi.mock('@/lib/pharmacy/quarantine-holds', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/pharmacy/quarantine-holds')>()),
   listQuarantineHolds: mocks.holds,
+}));
+// The screen reads one page of each list and aggregate totals; these mocks answer from the same
+// per-test `lots` array, applying the status rules the database applies.
+vi.mock('@/lib/pharmacy/inventory-lot-page', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/pharmacy/inventory-lot-page')>()),
+  readInventoryStockTotals: mocks.totals,
+  readDraftLotsByMedicine: mocks.drafts,
 }));
 // Async server-component verification belongs to the migrated DB/browser lane.
 vi.mock('@/components/camera/cold-chain-camera-section', () => ({
@@ -90,6 +100,17 @@ const lot = {
   balances: [available],
 };
 const lots = vi.fn();
+type TestLot = typeof lot;
+type StockStatus = 'sellable' | 'expired' | 'held';
+const passed = (row: TestLot) => row.batch.expiresAt != null && row.batch.expiresAt <= new Date();
+const stocked = (row: TestLot, dispositions: string[]) =>
+  row.balances.some((b) => dispositions.includes(b.disposition) && b.onHandUnits > 0);
+const inStatus = (row: TestLot, status: StockStatus) =>
+  status === 'sellable'
+    ? stocked(row, ['AVAILABLE']) && !passed(row)
+    : status === 'expired'
+      ? stocked(row, ['AVAILABLE']) && passed(row)
+      : stocked(row, ['QUARANTINE', 'DAMAGED']);
 const inventoryTransaction = vi.fn(
   (read: (tx: { pharmacyInventoryLot: { findMany: typeof lots } }) => unknown) =>
     read({ pharmacyInventoryLot: { findMany: lots } })
@@ -137,6 +158,7 @@ beforeEach(() => {
   mocks.assigned.mockResolvedValue(new Set([branch.id]));
   mocks.caller.mockReturnValue({
     nearExpiryBoard: nearExpiry,
+    inventoryLotPage: mocks.lotPage,
     temperatureZoneStatuses: vi.fn().mockResolvedValue([]),
     writeOff: mocks.writeOff,
     releaseQuarantinedPart: mocks.release,
@@ -160,6 +182,50 @@ beforeEach(() => {
   mocks.holds.mockResolvedValue(new Map());
   nearExpiry.mockResolvedValue([]);
   lots.mockResolvedValue([lot]);
+  mocks.lotPage.mockImplementation(
+    async (input: { status: StockStatus; page?: number; pageSize?: number }) => {
+      const matching = ((await lots()) as TestLot[]).filter((row) => inStatus(row, input.status));
+      const pageSize = input.pageSize ?? 50;
+      const pageCount = Math.max(1, Math.ceil(matching.length / pageSize));
+      const page = Math.min(input.page ?? 1, pageCount);
+      return {
+        rows: matching.slice((page - 1) * pageSize, page * pageSize),
+        total: matching.length,
+        hasMore: page < pageCount,
+        page,
+        pageCount,
+        pageSize,
+      };
+    }
+  );
+  mocks.totals.mockImplementation(async () => {
+    const rows = (await lots()) as TestLot[];
+    const sum = (keep: (row: TestLot, b: TestLot['balances'][number]) => boolean) =>
+      rows.reduce(
+        (total, row) =>
+          total + row.balances.filter((b) => keep(row, b)).reduce((n, b) => n + b.onHandUnits, 0),
+        0
+      );
+    return {
+      sellableUnits: sum(
+        (row, b) => b.disposition === 'AVAILABLE' && b.onHandUnits > 0 && !passed(row)
+      ),
+      expiredUnits: sum(
+        (row, b) => b.disposition === 'AVAILABLE' && b.onHandUnits > 0 && passed(row)
+      ),
+      heldUnits: sum((_row, b) => b.disposition !== 'AVAILABLE'),
+    };
+  });
+  mocks.drafts.mockImplementation(async () => {
+    const rows = (await lots()) as TestLot[];
+    return new Map(
+      rows
+        .filter((row) =>
+          row.balances.some((b) => b.disposition === 'AVAILABLE' && b.onHandUnits > 0)
+        )
+        .map((row) => [row.batch.medicineId, row] as const)
+    );
+  });
 });
 
 describe('inventory table keyboard scrolling', () => {
@@ -871,23 +937,13 @@ describe('Inventory pack-action integration', () => {
       unavailableReason: null,
       observedAt: expect.any(Number),
     });
-    const orderBy = [{ batch: { expiresAt: 'asc' } }, { createdAt: 'asc' }, { id: 'asc' }];
-    expect(inventoryTransaction).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
-      isolationLevel: 'RepeatableRead',
-    });
-    expect(lots).toHaveBeenCalledTimes(2);
-    expect(lots).toHaveBeenNthCalledWith(1, {
-      where: { organizationId: 'org', branchId: branch.id },
-      orderBy,
-      select: { id: true },
-    });
-    expect(lots).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        where: { organizationId: 'org', branchId: branch.id, id: { in: [lot.id] } },
-        orderBy,
-      })
-    );
+    // One page (50 lots) of each list is asked of the server, never the whole branch.
+    expect(mocks.lotPage).toHaveBeenCalledTimes(3);
+    expect(mocks.lotPage.mock.calls.map(([input]) => input)).toEqual([
+      { branchId: branch.id, status: 'sellable', page: 1 },
+      { branchId: branch.id, status: 'expired', page: 1 },
+      { branchId: branch.id, status: 'held', page: 1 },
+    ]);
     expect(screen.getByText('34 units · 3 sealed + 4 loose')).toBeVisible();
     expect(nearExpiry).toHaveBeenCalledExactlyOnceWith({ branchId: branch.id });
     expect(screen.getByRole('link', { name: 'Imported stock references' })).toHaveAttribute(
@@ -919,24 +975,6 @@ describe('Inventory pack-action integration', () => {
     await show();
     expect(screen.getByText('5 boxes + 7 strips (570 tabs) · 5 sealed + 70 loose')).toBeVisible();
     expect(screen.queryByText(/570 units/)).not.toBeInTheDocument();
-    expect(lots).toHaveBeenCalledTimes(2);
-    expect(lots).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        include: expect.objectContaining({
-          packLevel: {
-            select: {
-              presentation: {
-                select: {
-                  dosageForm: true,
-                  packLevels: expect.objectContaining({ where: { organizationId: 'org' } }),
-                },
-              },
-            },
-          },
-        }),
-      })
-    );
   });
 
   it.each(['RECALLED', 'QUARANTINED'])('disables batch state %s', async (state) => {
@@ -985,7 +1023,7 @@ describe('Inventory pack-action integration', () => {
     await show();
     expect(screen.getByText('Inventory module unavailable')).toBeVisible();
     expect(mocks.form).not.toHaveBeenCalled();
-    expect(lots).not.toHaveBeenCalled();
+    expect(mocks.lotPage).not.toHaveBeenCalled();
   });
 });
 
@@ -1109,7 +1147,7 @@ describe('DEV-660 — only assigned branches are offered', () => {
     expect(screen.getByText('Branch assignment required')).toBeVisible();
     expect(screen.queryByRole('link', { name: 'Open branch assignments' })).toBeNull();
     expect(nearExpiry).not.toHaveBeenCalled();
-    expect(lots).not.toHaveBeenCalled();
+    expect(mocks.lotPage).not.toHaveBeenCalled();
   });
 
   it('links an ADMIN session that is admitted to no branch to the assignment page', async () => {
@@ -1128,7 +1166,7 @@ describe('DEV-660 — only assigned branches are offered', () => {
     await expect(
       PharmacyInventoryPage({ searchParams: Promise.resolve({ branch: branch.id }) })
     ).rejects.toThrow('Branch is outside your scope.');
-    expect(lots).not.toHaveBeenCalled();
+    expect(mocks.lotPage).not.toHaveBeenCalled();
   });
 
   it('offers to receive a transfer only at its destination branch', async () => {
