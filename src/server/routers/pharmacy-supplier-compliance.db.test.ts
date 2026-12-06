@@ -27,6 +27,7 @@ import { hashSync } from 'bcryptjs';
 
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
 
 const databaseUrl = process.env.TEST_DATABASE_URL ?? '';
 /** The schema owner, used only to plant a legacy fixture the current triggers no longer allow. */
@@ -335,8 +336,13 @@ const NON_VALID = STATES.filter((state) => state.refusal !== null);
 const WITH_ORDERS = STATES.filter((state) => state.hasOrders);
 const stateOf = (key: StateKey) => STATES.find((entry) => entry.key === key)!;
 
-/** The expired supplier's only licence lapses this long after the fixture raises its orders. */
-const LAPSE_MS = 4_000;
+/**
+ * The expired supplier's only licence lapses by calendar day: it is filed on its last valid
+ * day in the organisation's zone while that zone is UTC-12 (the day every other zone has
+ * reached or passed), and the fixture then moves the zone to UTC+14, where that day is over.
+ */
+const LICENCE_FILING_ZONE = 'Etc/GMT+12';
+const LICENCE_LAPSED_ZONE = 'Pacific/Kiritimati';
 
 // ---------------------------------------------------------------------------
 // Callers and readers
@@ -993,16 +999,23 @@ async function seedEnforcementOrganization() {
     }
   );
 
-  // The expired supplier's only licence lapses moments from now; its orders are raised (and
+  // The expired supplier's only licence is on its last valid day; its orders are raised (and
   // walked through approval) in one transaction that starts while the licence still holds,
   // so the PUR-01 table trigger accepts them exactly as it would have in production.
-  const lapseAt = new Date(Date.now() + LAPSE_MS);
+  const lastValidDay = new Date(`${pharmacyCalendarDay(LICENCE_FILING_ZONE)}T00:00:00.000Z`);
+  await withPlatformDb((tx) =>
+    tx.$executeRawUnsafe(
+      `UPDATE organizations SET timezone = $2 WHERE id = $1`,
+      E.org,
+      LICENCE_FILING_ZONE
+    )
+  );
   await withTenantDb(
     E.org,
     async (tx) => {
       await supplierWithLicence(tx, supplierOf('expired'), {
         id: licenceOf('expired'),
-        expiresAt: lapseAt,
+        expiresAt: lastValidDay,
         verified: true,
       });
       for (const state of WITH_ORDERS) {
@@ -1068,8 +1081,13 @@ async function seedEnforcementOrganization() {
     { timeout: 60_000 }
   );
 
-  const wait = lapseAt.getTime() + 1_500 - Date.now();
-  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+  await withPlatformDb((tx) =>
+    tx.$executeRawUnsafe(
+      `UPDATE organizations SET timezone = $2 WHERE id = $1`,
+      E.org,
+      LICENCE_LAPSED_ZONE
+    )
+  );
 }
 
 beforeAll(async () => {

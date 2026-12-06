@@ -14,63 +14,123 @@ import {
   type FiscalExceptionRegister,
 } from './fiscal-exceptions';
 
-export type FiscalExceptionContext = Pick<TRPCContext,
-  'db' | 'session' | 'organization' | 'entitlements' | 'requestMeta'>;
+export type FiscalExceptionContext = Pick<
+  TRPCContext,
+  'db' | 'session' | 'organization' | 'entitlements' | 'requestMeta'
+>;
 
 const documentSelect = {
-  id: true, localReference: true, kind: true, integratorMode: true, status: true,
-  attempts: true, maxAttempts: true, nextAttemptAt: true, createdAt: true, updatedAt: true,
+  id: true,
+  localReference: true,
+  kind: true,
+  integratorMode: true,
+  status: true,
+  attempts: true,
+  maxAttempts: true,
+  nextAttemptAt: true,
+  createdAt: true,
+  updatedAt: true,
 } as const;
 
-const denied = () => new TRPCError({
-  code: 'FORBIDDEN',
-  message: 'An active pharmacy workspace, ADMIN access, Reports access and both report capabilities are required.',
-});
+const denied = () =>
+  new TRPCError({
+    code: 'FORBIDDEN',
+    message:
+      'An active pharmacy workspace, ADMIN access, Reports access and both report capabilities are required.',
+  });
+
+/** The fiscal report prerequisites shared by the evidence reader and its branch picker. */
+async function requireFiscalExceptionReportAccess(ctx: FiscalExceptionContext) {
+  const user = ctx.session?.user;
+  if (!user?.id) throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Sign in to continue.' });
+  if (!evaluateSessionUser(user).ok || temporaryPasswordBlocks(user, 'fiscalExceptions.read'))
+    throw denied();
+  const organizationId = user.organizationId;
+  if (
+    !organizationId ||
+    ctx.organization?.id !== organizationId ||
+    ctx.organization.status !== 'ACTIVE' ||
+    ctx.organization.vertical !== 'PHARMACY' ||
+    ctx.entitlements.organizationId !== organizationId ||
+    user.role !== 'ADMIN' ||
+    !hasModule(ctx.entitlements, 'pharmacy-reports')
+  )
+    throw denied();
+
+  const subject = subjectFromSession(user);
+  for (const capability of ['reports:operational', 'reports:financial'] as const) {
+    if (
+      !(await can(subject, capability, undefined, {
+        db: ctx.db,
+        source: 'TRPC',
+        ip: ctx.requestMeta.ip,
+      }))
+    )
+      throw denied();
+  }
+  return organizationId;
+}
+
+async function requireActiveFiscalExceptionOrganization(
+  ctx: FiscalExceptionContext,
+  organizationId: string
+) {
+  const organization = await ctx.db.organization.findFirst({
+    where: { id: organizationId, status: 'ACTIVE', vertical: 'PHARMACY' },
+    select: { id: true },
+  });
+  if (!organization) throw denied();
+}
+
+async function requireFiscalExceptionMode(ctx: FiscalExceptionContext, organizationId: string) {
+  const config = await ctx.db.pharmacyFiscalConfiguration.findFirst({
+    where: { organizationId },
+    select: { integratorMode: true },
+  });
+  const configuredMode = config?.integratorMode ?? 'OFF';
+  if (configuredMode !== 'OFF' && configuredMode !== 'SANDBOX') throw denied();
+  return configuredMode;
+}
+
+/** List branch names after the same session, workspace and report checks as evidence reads. */
+export async function readFiscalExceptionBranches(ctx: FiscalExceptionContext) {
+  const organizationId = await requireFiscalExceptionReportAccess(ctx);
+  await requireActiveFiscalExceptionOrganization(ctx, organizationId);
+  await requireFiscalExceptionMode(ctx, organizationId);
+  return ctx.db.pharmacyBranch.findMany({
+    where: { organizationId, active: true },
+    orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    select: { id: true, name: true },
+  });
+}
 
 /** Stem-local detail reader. All access checks precede fiscal/configuration reads. */
 export async function readFiscalExceptions(
   ctx: FiscalExceptionContext,
   input: unknown
 ): Promise<FiscalExceptionRegister> {
-  const user = ctx.session?.user;
-  if (!user?.id) throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Sign in to continue.' });
-  if (!evaluateSessionUser(user).ok || temporaryPasswordBlocks(user, 'fiscalExceptions.read'))
-    throw denied();
-  const organizationId = user.organizationId;
-  if (!organizationId || ctx.organization?.id !== organizationId ||
-    ctx.organization.status !== 'ACTIVE' || ctx.organization.vertical !== 'PHARMACY' ||
-    ctx.entitlements.organizationId !== organizationId || user.role !== 'ADMIN' ||
-    !hasModule(ctx.entitlements, 'pharmacy-reports')) throw denied();
-
-  const subject = subjectFromSession(user);
-  for (const capability of ['reports:operational', 'reports:financial'] as const) {
-    if (!await can(subject, capability, undefined, {
-      db: ctx.db, source: 'TRPC', ip: ctx.requestMeta.ip,
-    })) throw denied();
-  }
+  const organizationId = await requireFiscalExceptionReportAccess(ctx);
   const parsed = fiscalExceptionInput.safeParse(input);
-  if (!parsed.success) throw new TRPCError({
-    code: 'BAD_REQUEST',
-    message: 'Choose an active branch, real calendar dates at most 92 days apart (the end date is not included), and a bounded page.',
-  });
+  if (!parsed.success)
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message:
+        'Choose an active branch, real calendar dates at most 92 days apart (the end date is not included), and a bounded page.',
+    });
   const filters = parsed.data;
-  const organization = await ctx.db.organization.findFirst({
-    where: { id: organizationId, status: 'ACTIVE', vertical: 'PHARMACY' },
-    select: { id: true },
-  });
-  if (!organization) throw denied();
+  await requireActiveFiscalExceptionOrganization(ctx, organizationId);
   const branchRow = await ctx.db.pharmacyBranch.findFirst({
     where: { organizationId, id: filters.branchId, active: true },
     select: { id: true, name: true, businessDayEndsAtHistory: true },
   });
   const branch = branchRow ? { id: branchRow.id, name: branchRow.name } : null;
-  if (!branch) throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your active report scope.' });
+  if (!branch)
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Branch is outside your active report scope.',
+    });
 
-  const config = await ctx.db.pharmacyFiscalConfiguration.findFirst({
-    where: { organizationId }, select: { integratorMode: true },
-  });
-  const configuredMode = config?.integratorMode ?? 'OFF';
-  if (configuredMode !== 'OFF' && configuredMode !== 'SANDBOX') throw denied();
+  const configuredMode = await requireFiscalExceptionMode(ctx, organizationId);
   const readAt = new Date().toISOString();
   // The picked days are the organisation's days: shop midnight to shop midnight. For a UTC
   // organisation (or none) these are the same UTC midnights as before. DEV-958A: each day ends
@@ -83,7 +143,8 @@ export async function readFiscalExceptions(
   };
   const documents = await ctx.db.pharmacyFiscalDocument.findMany({
     where: {
-      organizationId, branchId: branch.id,
+      organizationId,
+      branchId: branch.id,
       status: { in: [...FISCAL_EXCEPTION_STATUSES] },
       createdAt: { gte: window.from, lt: window.to },
     },
@@ -104,9 +165,16 @@ export async function readFiscalExceptions(
     };
   });
   return {
-    organizationId, branch, filters, configuredMode, readAt, coverage: 'UNKNOWN', timeZone,
+    organizationId,
+    branch,
+    filters,
+    configuredMode,
+    readAt,
+    coverage: 'UNKNOWN',
+    timeZone,
     window: { from: window.from.toISOString(), to: window.to.toISOString() },
-    hasMoreAtRead, pageCapReached,
+    hasMoreAtRead,
+    pageCapReached,
     nextPage: hasMoreAtRead && !pageCapReached ? filters.page + 1 : null,
     rows,
   };
