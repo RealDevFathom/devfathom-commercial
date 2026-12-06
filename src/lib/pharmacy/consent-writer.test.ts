@@ -57,7 +57,7 @@ it('does not write when patient is outside the tenant', async () => {
       channel: 'WHATSAPP',
       granted: true,
     })
-  ).rejects.toThrow('unavailable');
+  ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 });
 
 it('fails closed if customer identity changes while acquiring the locks', async () => {

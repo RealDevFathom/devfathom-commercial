@@ -3,6 +3,7 @@ import 'server-only';
 import { dashboardLedgerBalances } from './financial-statements';
 import { Prisma } from '@/generated/prisma/client';
 import {
+  pharmacyBusinessDate,
   pharmacyBusinessDay,
   pharmacyBranchDayWindows,
   type PharmacyBranchDayEnds,
@@ -387,6 +388,30 @@ export function readExpiryBalances(
   );
 }
 
+/** A coverage end date includes the whole last business day of its own branch. */
+function coverageEndWhere(
+  filters: PharmacyReportFilters,
+  at: Date
+): Prisma.BranchRegulatoryProfileWhereInput {
+  const byDate = new Map<number, string[]>();
+  for (const branchId of filters.branchIds) {
+    const date = pharmacyBusinessDate(
+      { timeZone: filters.timeZone, dayEnd: filters.dayEnds?.[branchId] },
+      at
+    ).getTime();
+    const branchIds = byDate.get(date) ?? [];
+    branchIds.push(branchId);
+    byDate.set(date, branchIds);
+  }
+  const windows = [...byDate].map(([date, branchIds]) => ({
+    branchId: { in: branchIds },
+    qualifiedPersonValidTo: { gte: new Date(date) },
+  }));
+  return windows.length === 1
+    ? { qualifiedPersonValidTo: windows[0].qualifiedPersonValidTo }
+    : { AND: [{ OR: windows }] };
+}
+
 export async function readPharmacyOwnerCommandCentre(
   db: Prisma.TransactionClient,
   filters: PharmacyReportFilters,
@@ -528,10 +553,10 @@ export async function readPharmacyOwnerCommandCentre(
         : db.branchRegulatoryProfile.count({
             where: {
               branchId: { in: filters.branchIds },
-              // DEV-298: profile and coverage start on the workspace's calendar day; expiry stays at `at`.
+              // DEV-298: profile and coverage still start on the workspace's calendar day.
               ...regulatoryProfileInForceWhere(at, filters.timeZone),
               qualifiedPersonValidFrom: { lte: regulatoryStartInstant(at, filters.timeZone) },
-              qualifiedPersonValidTo: { gt: at },
+              ...coverageEndWhere(filters, at),
             },
           }),
       db.$queryRaw<Array<{ value: number }>>(

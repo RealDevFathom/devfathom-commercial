@@ -462,7 +462,13 @@ export type SupplierComplianceSkipRecord = {
 export async function readSupplierComplianceSkips(
   db: ScopedDb,
   organizationId: string,
-  filter: { supplierId?: string; purchaseOrderId?: string; goodsReceiptId?: string },
+  filter: {
+    supplierId?: string;
+    purchaseOrderId?: string;
+    goodsReceiptId?: string;
+    /** When set, only evidence of orders or receipts at these branches is read. */
+    branchIds?: readonly string[];
+  },
   limit = 50
 ): Promise<SupplierComplianceSkipRecord[]> {
   const take = Math.min(Math.max(Math.trunc(limit), 1), 200);
@@ -485,6 +491,25 @@ export async function readSupplierComplianceSkips(
               FROM "pharmacy_goods_receipts" r
              WHERE r."organizationId" = ${organizationId}
                AND r."id" = ${filter.goodsReceiptId})))`);
+  }
+  if (filter.branchIds) {
+    if (filter.branchIds.length === 0) return [];
+    // Evidence names its branch only through its order or receipt; a receipt-creation row
+    // names the receipt by supplier and reference (see above).
+    conditions.push(Prisma.sql`(
+      "purchaseOrderId" IN (
+        SELECT o."id" FROM "pharmacy_purchase_orders" o
+         WHERE o."organizationId" = ${organizationId}
+           AND o."branchId" IN (${Prisma.join([...filter.branchIds])}))
+      OR "goodsReceiptId" IN (
+        SELECT r."id" FROM "pharmacy_goods_receipts" r
+         WHERE r."organizationId" = ${organizationId}
+           AND r."branchId" IN (${Prisma.join([...filter.branchIds])}))
+      OR ("goodsReceiptId" IS NULL AND "operation" = 'GOODS_RECEIPT_CREATE'
+          AND ("supplierId", "reference") IN (
+            SELECT r."supplierId", r."reference" FROM "pharmacy_goods_receipts" r
+             WHERE r."organizationId" = ${organizationId}
+               AND r."branchId" IN (${Prisma.join([...filter.branchIds])}))))`);
   }
   return db.$queryRaw<SupplierComplianceSkipRecord[]>(Prisma.sql`
     SELECT "id", "operation", "supplierId", "purchaseOrderId", "goodsReceiptId", "reference",
