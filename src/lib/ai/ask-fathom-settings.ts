@@ -90,7 +90,9 @@ export async function readAskFathomAvailability(
 export async function readProviderReadiness(env: Env = process.env): Promise<AIProviderReadiness> {
   const base = readAIProviderReadiness(env);
   if (base.ready) return base;
-  const forced = await (await import('./router')).readForcedProvider(env);
+  // Readiness only widens when a Force is known; an unreadable policy keeps the base
+  // (not ready) answer. The call path itself fails closed on the same condition.
+  const forced = await (await import('./router')).readForcedProvider(env).catch(() => null);
   return forced ? readAIProviderReadiness(env, forced) : base;
 }
 
