@@ -272,14 +272,14 @@ function signedLotRows(
       packPriceMinor: lot.printedMrpMinor,
       roundingIncrementMinor:
         Number.isSafeInteger(rounding) && (rounding as number) > 0 ? (rounding as number) : null,
-      saleUnits:
-        Number.isSafeInteger(rounding) && (rounding as number) > 0
-          ? markUnsellableSaleUnits(offlineSaleUnits(listed.presentation, lot), {
-              printedMrpMinor: lot.printedMrpMinor,
-              unitsPerPack: lot.unitsPerPack,
-              roundingIncrementMinor: rounding as number,
-            })
-          : offlineSaleUnits(listed.presentation, lot),
+      saleUnits: markUnsellableSaleUnits(offlineSaleUnits(listed.presentation, lot), {
+        printedMrpMinor: lot.printedMrpMinor,
+        unitsPerPack: lot.unitsPerPack,
+        roundingIncrementMinor:
+          Number.isSafeInteger(rounding) && (rounding as number) > 0
+            ? (rounding as number)
+            : undefined,
+      }),
       batchNumber: typeof lot.batchNumber === 'string' && lot.batchNumber ? lot.batchNumber : null,
       unitsLeft,
       expiresAt: lot.receivedExpiresAt!,

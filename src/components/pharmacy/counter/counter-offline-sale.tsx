@@ -207,9 +207,7 @@ export function CounterOfflineSale({
                             Boolean(option.notSellableReason)
                           }
                           title={option.notSellableReason}
-                          onClick={() =>
-                            void change(addToOfflineDraft(draft, row, option, new Date()))
-                          }
+                          onClick={() => void change(addToOfflineDraft(draft, row, option, new Date()))}
                         >
                           Add {saleUnitLabel(option, row.dosageForm).toLowerCase()}
                         </Button>
@@ -342,7 +340,12 @@ export function CounterOfflineSale({
           </p>
         ) : null}
         {draft.lines.length > 0 ? (
-          <Button type="button" variant="ghost" className="min-h-11" onClick={() => void discard()}>
+          <Button
+            type="button"
+            variant="ghost"
+            className="min-h-11"
+            onClick={() => void discard()}
+          >
             Discard this bill
           </Button>
         ) : null}

@@ -265,9 +265,7 @@ export type ComposedOfflineSale =
   | { ok: false; message: string };
 
 function snapshotOf(state: CounterRuntimeState, kind: string): StoredCounterSnapshot | undefined {
-  return state.catalog?.snapshots.find(
-    (stored) => stored.envelope.kind === kind && stored.verified
-  );
+  return state.catalog?.snapshots.find((stored) => stored.envelope.kind === kind && stored.verified);
 }
 
 /** What the counter says while offline cash selling is switched off (review B1). */
@@ -318,10 +316,7 @@ export function composeOfflineCashSale(input: {
   if (!Number.isSafeInteger(input.cashReceivedMinor) || input.cashReceivedMinor <= 0)
     return { ok: false, message: 'Enter the cash the customer handed over.' };
   if (input.cashReceivedMinor < bill.totalMinor)
-    return {
-      ok: false,
-      message: 'The cash received is less than the total. Take the full amount.',
-    };
+    return { ok: false, message: 'The cash received is less than the total. Take the full amount.' };
   const snapshots = OFFLINE_SALE_SNAPSHOT_KINDS.map((kind) => snapshotOf(state, kind));
   if (snapshots.some((snapshot) => !snapshot))
     return {

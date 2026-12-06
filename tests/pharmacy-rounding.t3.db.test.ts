@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { assertDisposableRlsDatabase } from './disposable-rls-database';
+import { cleanupOrganizations, leftoverRows } from './pharmacy-sop-auto-schedule-fixtures';
 import type { TRPCContext } from '@/server/trpc';
 
 const ownerUrl = process.env.PHARMACY_TEST_OWNER_DATABASE_URL;
 const runtimeUrl = process.env.TEST_DATABASE_URL;
+const suUrl = process.env.PHARMACY_DB_TEST_SUPERUSER_URL;
 if (runtimeUrl) process.env.DATABASE_URL = runtimeUrl;
 
 vi.mock('@/server/audit', async (load) => ({
@@ -13,13 +15,27 @@ vi.mock('@/server/audit', async (load) => ({
   recordTrpcAudit: vi.fn(),
 }));
 
-describe.runIf(ownerUrl && runtimeUrl)('printed MRP on a 100-tablet box', () => {
+describe.runIf(ownerUrl && runtimeUrl && suUrl)('printed MRP on a 100-tablet box', () => {
+  const org = 't3_' + randomUUID();
+
+  // The catalogue, lot and audit tables refuse deletes by design, so the run's own rows are
+  // removed with the runner's superuser (the same helper the other pharmacy suites use).
+  afterAll(async () => {
+    const su = new pg.Client({ connectionString: suUrl });
+    await su.connect();
+    try {
+      await cleanupOrganizations(su, [org]);
+      expect(await leftoverRows(su, [org])).toBe(0);
+    } finally {
+      await su.end();
+    }
+  });
+
   it('refuses a zero tablet price before queueing and stores the approved one-paisa increment', async () => {
     assertDisposableRlsDatabase(ownerUrl!);
     assertDisposableRlsDatabase(runtimeUrl!);
     const { createTenantDb } = await import('@/lib/tenancy/scoped-db');
     const { pharmacyMedicineRouter } = await import('@/server/routers/pharmacy-medicine');
-    const org = 't3_' + randomUUID();
     const editor = org + '_editor';
     const reviewer = org + '_reviewer';
     const flags = 'SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname=current_user';

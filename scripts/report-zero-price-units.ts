@@ -31,16 +31,12 @@ function zeroUnits(
   printedMrpMinor: number,
   roundingIncrementMinor: number
 ): string[] {
-  try {
-    return markUnsellableSaleUnits(
-      saleUnitOptions({ packLevels: levels, rootPackLevelId: packLevelId, unitsPerPack }),
-      { printedMrpMinor, unitsPerPack, roundingIncrementMinor }
-    )
-      .filter((option) => option.notSellableReason)
-      .map((option) => `${option.levelLabel} (${option.canonicalUnitsPerSaleUnit} units)`);
-  } catch {
-    return [];
-  }
+  return markUnsellableSaleUnits(
+    saleUnitOptions({ packLevels: levels, rootPackLevelId: packLevelId, unitsPerPack }),
+    { printedMrpMinor, unitsPerPack, roundingIncrementMinor }
+  )
+    .filter((option) => option.notSellableReason)
+    .map((option) => `${option.levelLabel} (${option.canonicalUnitsPerSaleUnit} units)`);
 }
 
 async function main() {

@@ -1007,13 +1007,10 @@ async function refuseUnusableRegisteredCounter(
 function fail(error: unknown): never {
   // A sale unit whose price cannot be derived (it would be zero) is a plain refusal for that
   // one line, not a server fault.
-  if (error instanceof PharmacyMedicineError)
+  if (error instanceof PharmacyMedicineError && error.reason === 'INVALID_PRICE')
     throw new TRPCError({
       code: 'BAD_REQUEST',
-      message:
-        error.reason === 'INVALID_PRICE' && error.message === error.reason
-          ? ZERO_PRICE_UNIT_REASON
-          : error.message,
+      message: error.message === error.reason ? ZERO_PRICE_UNIT_REASON : error.message,
     });
   if (error instanceof PrepaidPinError)
     throw new TRPCError({ code: 'FORBIDDEN', message: error.message });
