@@ -8,6 +8,8 @@ export type RoutedCallContext = {
   tier: AITier;
   feature: string;
   organizationId: string | null;
+  /** Branch attribution where known. */
+  branchId?: string | null;
   /** The owner turn's shared limits: every provider attempt, retries included, spends one call. */
   turn?: TurnBudget;
   /** Injected in tests; production reads process.env at call time. */

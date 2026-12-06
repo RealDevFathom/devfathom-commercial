@@ -24,6 +24,7 @@ import {
   resolveRxOcrAdapter,
   RxOcrError,
 } from '@/lib/pharmacy/rx-ocr';
+import { rateLimit } from '@/lib/rate-limit';
 import { buildRxDraftCart } from '@/lib/pharmacy/rx-draft-cart';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { workspaceTimezone } from '@/lib/timezone';
@@ -175,6 +176,10 @@ async function readableSourceFile(
   return file;
 }
 
+/** Per-user and per-organisation prescription reads per minute (provider spend). */
+export const RX_READS_PER_USER_PER_MINUTE = 10;
+export const RX_READS_PER_ORG_PER_MINUTE = 40;
+
 /** Read a stored Rx image with the configured OCR adapter (never applied by itself). */
 async function readRxSource(ctx: Parameters<typeof readableSourceFile>[0], sourceFileRef: string) {
   const adapterName = configuredRxOcrAdapterName();
@@ -184,6 +189,21 @@ async function readRxSource(ctx: Parameters<typeof readableSourceFile>[0], sourc
       message: 'Prescription reading is not enabled for this workspace.',
     });
   }
+  const organizationId = ctx.entitlements.organizationId;
+  const userLimit = await rateLimit(
+    `pharmacy-rx-read:${organizationId}:${ctx.session!.user.id}`,
+    RX_READS_PER_USER_PER_MINUTE,
+    60_000
+  );
+  const limited = userLimit.ok
+    ? await rateLimit(`pharmacy-rx-read:org:${organizationId}`, RX_READS_PER_ORG_PER_MINUTE, 60_000)
+    : userLimit;
+  if (!limited.ok)
+    throw new TRPCError({
+      code: 'TOO_MANY_REQUESTS',
+      message:
+        'Too many prescriptions read in a minute. Wait a moment, or enter the details by hand.',
+    });
   const file = await readableSourceFile(ctx, sourceFileRef);
   let extraction;
   try {
@@ -191,6 +211,7 @@ async function readRxSource(ctx: Parameters<typeof readableSourceFile>[0], sourc
       content: file.bytes,
       mimeType: file.contentType,
       sourceFileRef: sourceFileRef,
+      organizationId,
     });
   } catch (error) {
     if (error instanceof RxOcrError) {
