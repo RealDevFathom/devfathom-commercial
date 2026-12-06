@@ -15,7 +15,7 @@
  */
 
 import { PharmacyMedicineError, priceFromLot, parseDefaultPackSize } from './medicine';
-import { basePackUnitsDownChain, effectivePackLevels } from './pack-conversion';
+import { basePackUnitsDownChain, effectivePackLevels, isMisSizedLot } from './pack-conversion';
 
 /** The three units a pharmacy counter sells in (POS-03). */
 export type SaleUnitKind = 'PACK' | 'STRIP' | 'UNIT';
@@ -42,6 +42,11 @@ export type SaleUnitOption = {
    * The unit stays listed so the cashier sees why, but it is never selectable.
    */
   notSellableReason?: string;
+  /**
+   * Machine-readable cause, set only for a lot received at the wrong pack size
+   * (`isMisSizedLot`); `notSellableReason` then says it in plain words.
+   */
+  notSellableCode?: 'MIS_SIZED_LOT';
 };
 
 /** The first unit of a row that can be sold, or null when none can. */
@@ -55,6 +60,28 @@ export function firstSellableSaleUnit<T extends Pick<SaleUnitOption, 'notSellabl
 export const ZERO_PRICE_UNIT_REASON =
   'This pack size cannot be sold: its price would be zero. Check the printed MRP and rounding.';
 
+/** The plain reason shown on a smaller unit of a lot received at the wrong pack size. */
+export const MIS_SIZED_LOT_REASON =
+  'This batch was received at the wrong pack size. Sell it as a sealed pack or ask a manager to correct the batch.';
+
+/**
+ * The sale units of a mis-sized lot (`isMisSizedLot`): its own sealed pack at the frozen
+ * size, which is the only sellable option, and the loose unit listed as not sellable with
+ * the reason, so the counter says why. Nothing smaller is cut from such a pack until the
+ * batch is corrected.
+ */
+export function misSizedLotSaleUnits(input: {
+  packLevelId: string;
+  levelLabel: string;
+  unitsPerPack: number;
+}): SaleUnitOption[] {
+  return lotSaleUnitOptions(input).map((option) =>
+    option.kind === 'PACK'
+      ? option
+      : { ...option, notSellableReason: MIS_SIZED_LOT_REASON, notSellableCode: 'MIS_SIZED_LOT' }
+  );
+}
+
 /**
  * Mark each sale unit of a lot whose price cannot be derived (it would round to zero, or
  * the printed MRP is zero). Never throws for a price: the unit stays listed with its
@@ -65,6 +92,8 @@ export function markUnsellableSaleUnits(
   lot: { printedMrpMinor: number; unitsPerPack: number; roundingIncrementMinor?: number }
 ): SaleUnitOption[] {
   return options.map((option) => {
+    // Already refused for another reason (a mis-sized lot); keep that reason.
+    if (option.notSellableReason) return option;
     try {
       priceFromLot({
         printedMrpMinor: lot.printedMrpMinor,
@@ -387,6 +416,28 @@ export function resolveCounterSaleUnits(input: {
   presentation?: string;
   at: Date;
 }): { saleUnits: SaleUnitOption[]; packMismatch: CounterPackMismatch | null } {
+  // A lot received at the wrong pack size sells only as its own sealed pack at the frozen
+  // size; the sale allocator refuses any other line size from it (`isMisSizedLot`).
+  // An unusable frozen size (zero) is not a sealed pack; it is reported below instead.
+  if (
+    Number.isSafeInteger(input.lotUnitsPerPack) &&
+    input.lotUnitsPerPack > 0 &&
+    isMisSizedLot({
+      packLevels: input.packLevels,
+      packLevelId: input.lotPackLevelId,
+      unitsPerPack: input.lotUnitsPerPack,
+      at: input.at,
+    })
+  ) {
+    return {
+      saleUnits: misSizedLotSaleUnits({
+        packLevelId: input.lotPackLevelId,
+        levelLabel: input.lotPackLevelLabel ?? 'PACK',
+        unitsPerPack: input.lotUnitsPerPack,
+      }),
+      packMismatch: null,
+    };
+  }
   try {
     const saleUnits = saleUnitOptions({
       packLevels: input.packLevels,
@@ -413,14 +464,11 @@ export function resolveCounterSaleUnits(input: {
     lotUnitsPerPack: input.lotUnitsPerPack,
     otherLotUnitsPerPack: input.otherLotUnitsPerPack,
   });
-  // T3e: when the lot's own pack level still resolves, but to a size other than the
-  // `unitsPerPack` frozen when the lot was received, the frozen size wins. The setup
-  // may still offer the levels strictly inside the lot's pack (a 120-tablet box sells
-  // by the setup's strip of 10), but never the lot's own level or one above it at a
-  // setup size: that would sell part of the sealed pack under its own name (a strip
-  // received as 100 units sold as a "strip of 10") or relabel it as a larger pack.
-  // Such a lot sells only as its own sealed pack at the frozen size and the loose
-  // unit, priced from that frozen size, below.
+  // T3e: a lot the one rule sizes differently from its frozen `unitsPerPack` was
+  // answered above (`isMisSizedLot`). This guard is kept for a level only the counter's
+  // other arrangements can size: the setup never offers the lot's own level or one
+  // above it at a setup size, which would sell part of the sealed pack under its own
+  // name or relabel it as a larger pack; such a lot falls to its own frozen pack below.
   const lot = input.packLevels.find((node) => node.id === input.lotPackLevelId);
   const lotLevelSizes = packLevelCanonicalUnits({
     packLevels: input.packLevels,

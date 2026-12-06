@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { withTenantDb, withPlatformDb } from '@/lib/tenancy/scoped-db';
 import { createSale, addSaleLine } from '@/lib/pharmacy/sales';
 import { receiveLot } from '@/lib/pharmacy/stock-ledger';
-import { resolveCounterSaleUnits } from '@/lib/pharmacy/counter-pricing';
+import { MIS_SIZED_LOT_REASON, resolveCounterSaleUnits } from '@/lib/pharmacy/counter-pricing';
 import { packConversions } from '@/lib/pharmacy/pack-conversion';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
@@ -304,6 +304,214 @@ test('a strip of BOX1 > STRIP10 > UNIT10 is received as 10 units and sold as 10'
       movements: [
         { kind: 'RECEIPT', quantityUnits: 10, sealedPackDelta: 1, looseUnitDelta: 0 },
         { kind: 'SALE', quantityUnits: -10, sealedPackDelta: -1, looseUnitDelta: 0 },
+      ],
+    });
+  });
+});
+
+/**
+ * T3e review: a STRIP lot of BOX1 > STRIP10 > UNIT10 frozen at the old 100-unit reading is
+ * mis-sized. It may serve only a sealed-strip line of 100; FEFO skips it for anything else.
+ */
+async function misSizedStripFixture(lots: { unitsPerPack: number; expiresAt: string }[]) {
+  return tenant(async (db) => {
+    const medicine = await db.medicine.create({
+      data: {
+        organizationId: org,
+        productName: randomUUID(),
+        productFamily: 'PHARMACEUTICAL',
+        saleable: true,
+        otc: true,
+        presentations: { create: { organizationId: org, presentation: 'Tablet' } },
+      },
+      include: { presentations: true },
+    });
+    const presentation = medicine.presentations[0]!;
+    const make = (level: string, unitsPerParent: number, parentPackLevelId: string | null) =>
+      db.packLevel.create({
+        data: {
+          organizationId: org,
+          presentationId: presentation.id,
+          versionGroupId: randomUUID(),
+          version: 1,
+          level,
+          unitsPerParent,
+          parentPackLevelId,
+          effectiveFrom: new Date('2020-01-01'),
+        },
+      });
+    const box = await make('BOX', 1, null);
+    const strip = await make('STRIP', 10, box.id);
+    const unit = await make('UNIT', 10, strip.id);
+    const received = [];
+    for (const spec of lots) {
+      const batch = await db.pharmacyManufacturingBatch.create({
+        data: {
+          organizationId: org,
+          medicineId: medicine.id,
+          batchNumber: randomUUID(),
+          expiresAt: new Date(spec.expiresAt),
+          expiryPrecision: 'DAY',
+        },
+      });
+      // A strip's printed MRP is Rs 100.00 whatever size the lot was frozen at.
+      const { lot } = await receiveLot(db, scope, {
+        manufacturingBatchId: batch.id,
+        packLevelId: strip.id,
+        stockLocationId: locationId,
+        unitsPerPack: spec.unitsPerPack,
+        supplierName: 'QA',
+        supplierInvoiceRef: randomUUID(),
+        unitCostMinor: 1,
+        printedMrpMinor: 10_000,
+        receivedExpiresAt: batch.expiresAt as Date,
+        receivedExpiryPrecision: 'DAY',
+        quantityUnits: spec.unitsPerPack,
+        idempotencyKey: randomUUID(),
+        receivedAt: new Date('2020-01-01'),
+      });
+      received.push(lot);
+    }
+    return { medicine, presentation, strip, unit, lots: received };
+  });
+}
+
+const looseTablets = (
+  f: Awaited<ReturnType<typeof misSizedStripFixture>>,
+  saleId: string,
+  quantity: number
+) => ({
+  saleId,
+  medicineId: f.medicine.id,
+  presentationId: f.presentation.id,
+  packLevelId: f.unit.id,
+  saleUnit: 'UNIT' as const,
+  quantity,
+  canonicalUnitsPerSaleUnit: 1,
+  idempotencyKey: randomUUID(),
+});
+
+test('a loose tablet with only a mis-sized strip lot in stock is refused and nothing is written', async () => {
+  const f = await misSizedStripFixture([{ unitsPerPack: 100, expiresAt: '2030-01-01' }]);
+  const misSized = f.lots[0]!;
+  const salesBefore = await tenant((db) => db.pharmacySale.count());
+  await expect(
+    tenant(async (db) => {
+      const sale = await createSale(db, scope);
+      return addSaleLine(db, scope, looseTablets(f, sale.id, 1));
+    })
+  ).rejects.toMatchObject({ reason: 'MIS_SIZED_LOT', userMessage: MIS_SIZED_LOT_REASON });
+  await tenant(async (db) => {
+    expect(await db.pharmacySale.count()).toBe(salesBefore);
+    expect(await db.pharmacySaleLine.count({ where: { medicineId: f.medicine.id } })).toBe(0);
+    expect(
+      await db.pharmacyInventoryLot.findFirst({
+        where: { id: misSized.id },
+        select: { unitsPerPack: true },
+      })
+    ).toEqual({ unitsPerPack: 100 });
+    await expectStock(db, misSized.id, {
+      onHandUnits: 100,
+      sealedPacks: 1,
+      movements: [{ kind: 'RECEIPT', quantityUnits: 100, sealedPackDelta: 1, looseUnitDelta: 0 }],
+    });
+  });
+});
+
+test('a loose tablet skips a mis-sized lot expiring first and sells from the correct lot', async () => {
+  const f = await misSizedStripFixture([
+    { unitsPerPack: 100, expiresAt: '2030-01-01' },
+    { unitsPerPack: 10, expiresAt: '2031-01-01' },
+  ]);
+  const [misSized, correct] = f.lots as [(typeof f.lots)[0], (typeof f.lots)[0]];
+  await tenant(async (db) => {
+    const sale = await createSale(db, scope);
+    const { line } = await addSaleLine(db, scope, looseTablets(f, sale.id, 10));
+    // Rs 100.00 a strip of 10: Rs 10.00 a tablet, never the mis-sized lot's Rs 1.00.
+    expect(line).toMatchObject({
+      canonicalUnits: 10,
+      quantity: 10,
+      unitPriceMinor: 1_000,
+      grossMinor: 10_000,
+    });
+    const allocations = await db.pharmacySaleLineAllocation.findMany({
+      where: { saleLineId: line.id },
+      select: { inventoryLotId: true, canonicalUnits: true },
+    });
+    expect(allocations).toEqual([{ inventoryLotId: correct.id, canonicalUnits: 10 }]);
+    await expectStock(db, misSized.id, {
+      onHandUnits: 100,
+      sealedPacks: 1,
+      movements: [{ kind: 'RECEIPT', quantityUnits: 100, sealedPackDelta: 1, looseUnitDelta: 0 }],
+    });
+  });
+  // Ten loose tablets take the correct lot's whole strip (no pack is broken for them);
+  // the mis-sized lot's row is unchanged.
+  await tenant(async (db) => {
+    expect(
+      await db.pharmacyInventoryLot.findFirst({
+        where: { id: misSized.id },
+        select: { unitsPerPack: true },
+      })
+    ).toEqual({ unitsPerPack: 100 });
+    const balance = await db.pharmacyStockBalance.findFirst({
+      where: { organizationId: org, inventoryLotId: correct.id, disposition: 'AVAILABLE' },
+      select: { onHandUnits: true },
+    });
+    expect(balance).toEqual({ onHandUnits: 0 });
+  });
+});
+
+test('a sealed strip at the frozen size still sells from the mis-sized lot at full MRP', async () => {
+  const f = await misSizedStripFixture([
+    { unitsPerPack: 100, expiresAt: '2030-01-01' },
+    { unitsPerPack: 10, expiresAt: '2031-01-01' },
+  ]);
+  const misSized = f.lots[0]!;
+  // The counter offers exactly that sealed strip for the mis-sized lot.
+  await tenant(async (db) => {
+    const levels = await db.packLevel.findMany({
+      where: { organizationId: org, presentationId: f.presentation.id },
+    });
+    const resolved = resolveCounterSaleUnits({
+      packLevels: levels,
+      lotPackLevelId: f.strip.id,
+      lotPackLevelLabel: 'STRIP',
+      lotUnitsPerPack: 100,
+      dosageForm: 'tablet',
+      at: new Date(),
+    });
+    expect(resolved.saleUnits.filter((option) => !option.notSellableReason)).toEqual([
+      {
+        kind: 'PACK',
+        packLevelId: f.strip.id,
+        levelLabel: 'STRIP',
+        canonicalUnitsPerSaleUnit: 100,
+      },
+    ]);
+    const sale = await createSale(db, scope);
+    const { line } = await addSaleLine(db, scope, {
+      saleId: sale.id,
+      medicineId: f.medicine.id,
+      presentationId: f.presentation.id,
+      packLevelId: f.strip.id,
+      saleUnit: 'PACK',
+      quantity: 1,
+      canonicalUnitsPerSaleUnit: 100,
+      idempotencyKey: randomUUID(),
+    });
+    expect(line).toMatchObject({ canonicalUnits: 100, quantity: 1, grossMinor: 10_000 });
+    const allocations = await db.pharmacySaleLineAllocation.findMany({
+      where: { saleLineId: line.id },
+      select: { inventoryLotId: true, canonicalUnits: true },
+    });
+    expect(allocations).toEqual([{ inventoryLotId: misSized.id, canonicalUnits: 100 }]);
+    await expectStock(db, misSized.id, {
+      onHandUnits: 0,
+      sealedPacks: 0,
+      movements: [
+        { kind: 'RECEIPT', quantityUnits: 100, sealedPackDelta: 1, looseUnitDelta: 0 },
+        { kind: 'SALE', quantityUnits: -100, sealedPackDelta: -1, looseUnitDelta: 0 },
       ],
     });
   });

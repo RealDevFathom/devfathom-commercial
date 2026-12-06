@@ -122,6 +122,115 @@ export function salePackUnits(
   return units;
 }
 
+/** A stored pack level as the mis-sized-lot check reads it; dates and group are optional. */
+export type LotSizingPackLevel = {
+  id: string;
+  level: string;
+  unitsPerParent: number;
+  parentPackLevelId: string | null;
+  effectiveFrom?: Date;
+  effectiveTo?: Date | null;
+  versionGroupId?: string;
+};
+
+function inForceAt(level: LotSizingPackLevel, at: Date): boolean {
+  return (
+    (level.effectiveFrom === undefined || level.effectiveFrom.getTime() <= at.getTime()) &&
+    (level.effectiveTo === undefined ||
+      level.effectiveTo === null ||
+      level.effectiveTo.getTime() > at.getTime())
+  );
+}
+
+/**
+ * What the counter (`salePackUnits`) and receiving (`packConversions`) each size one
+ * pack level at today, by the one rule. Null where that reader cannot size it.
+ * `levels` must be one presentation's levels.
+ */
+export function packUnitsToday(
+  levels: readonly LotSizingPackLevel[],
+  packLevelId: string,
+  at: Date
+): { counterUnits: number | null; receivingUnits: number | null } {
+  let counterUnits: number | null = null;
+  try {
+    counterUnits = salePackUnits(levels, packLevelId, at);
+  } catch {
+    counterUnits = null;
+  }
+  const dated: PackLevelNode[] = levels.map((level) => ({
+    ...level,
+    effectiveFrom: level.effectiveFrom ?? new Date(0),
+    effectiveTo: level.effectiveTo ?? null,
+  }));
+  const receivingUnits =
+    packConversions(dated, at).find((c) => c.packLevelId === packLevelId)?.canonicalUnitsPerPack ??
+    null;
+  return { counterUnits, receivingUnits };
+}
+
+export type LotPackSizeToday = {
+  /** The level the lot is sized against today: its own, or its version group's effective one. */
+  effectivePackLevelId: string | null;
+  counterUnits: number | null;
+  receivingUnits: number | null;
+  /** See `isMisSizedLot`. */
+  misSized: boolean;
+};
+
+/**
+ * How a lot's frozen `unitsPerPack` compares with what the one rule says today for the
+ * lot's own pack level (or, when that version has been closed, the effective version in
+ * its version group). The pack-size audit lists from this and the counter and the sale
+ * allocator refuse from it, so the two always agree.
+ */
+export function lotPackSizeToday(input: {
+  /** The levels of the lot's presentation, every stored version. */
+  packLevels: readonly LotSizingPackLevel[];
+  packLevelId: string | null | undefined;
+  unitsPerPack: number;
+  at: Date;
+}): LotPackSizeToday {
+  const none = { effectivePackLevelId: null, counterUnits: null, receivingUnits: null };
+  if (!input.packLevelId) return { ...none, misSized: false };
+  const own = input.packLevels.find((level) => level.id === input.packLevelId);
+  if (!own) return { ...none, misSized: false };
+  const effective = inForceAt(own, input.at)
+    ? own
+    : own.versionGroupId === undefined
+      ? undefined
+      : input.packLevels.find(
+          (level) => level.versionGroupId === own.versionGroupId && inForceAt(level, input.at)
+        );
+  if (!effective) return { ...none, misSized: false };
+  const { counterUnits, receivingUnits } = packUnitsToday(input.packLevels, effective.id, input.at);
+  return {
+    effectivePackLevelId: effective.id,
+    counterUnits,
+    receivingUnits,
+    misSized: [counterUnits, receivingUnits].some(
+      (units) => units !== null && units !== input.unitsPerPack
+    ),
+  };
+}
+
+/**
+ * THE mis-sized lot predicate. A lot is mis-sized when the one rule sizes the lot's own
+ * pack level today (by the counter or by receiving) at something other than the
+ * `unitsPerPack` frozen on the lot, e.g. a STRIP lot of BOX1 > STRIP10 > UNIT10 frozen
+ * at 100. Such a lot is sold only as its own sealed pack at the frozen size until it is
+ * corrected: no loose unit or smaller level is cut from it. A lot with no pack level, a
+ * level no reader can size, or a lot at today's size is not mis-sized.
+ */
+export function isMisSizedLot(input: {
+  packLevels: readonly LotSizingPackLevel[];
+  packLevelId: string | null | undefined;
+  unitsPerPack: number;
+  at: Date;
+}): boolean {
+  return lotPackSizeToday(input).misSized;
+}
+
 /** A pack level is usable only while its version is the effective one. */
 export function isEffective(level: PackLevelNode, at: Date): boolean {
   return (

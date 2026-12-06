@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { basePackUnitsDownChain, describePackConversion, packConversions } from './pack-conversion';
 import {
+  MIS_SIZED_LOT_REASON,
   packLevelCanonicalUnits,
   previewSaleLine,
   resolveCounterSaleUnits,
@@ -106,7 +107,8 @@ describe('T3e: receiving and the counter size every level by one rule', () => {
       ],
       [100, 10, 1],
     ],
-    ['standalone PACK30', [['PACK', 30]], [30]],
+    // A standalone pack under a label the database accepts (PACK is not a stored level).
+    ['standalone BOX30', [['BOX', 30]], [30]],
   ] as const)('%s', (_name, layout, sizes) => {
     const levels = chain(layout);
     const ids = levels.map((level) => level.id);
@@ -356,7 +358,25 @@ describe('T3e: an existing lot keeps the size it was received at', () => {
       dosageForm: 'tablet',
       at,
     });
-    expect(resolved.saleUnits.length).toBeGreaterThan(0);
-    expect(resolved.saleUnits[0]!.canonicalUnitsPerSaleUnit).toBe(100);
+    // Mis-sized (the setup's carton is 200): only its own sealed carton of 100 is sellable.
+    expect(resolved).toEqual({
+      saleUnits: [
+        {
+          kind: 'PACK',
+          packLevelId: 'carton',
+          levelLabel: 'CARTON',
+          canonicalUnitsPerSaleUnit: 100,
+        },
+        {
+          kind: 'UNIT',
+          packLevelId: 'carton',
+          levelLabel: 'UNIT',
+          canonicalUnitsPerSaleUnit: 1,
+          notSellableReason: MIS_SIZED_LOT_REASON,
+          notSellableCode: 'MIS_SIZED_LOT',
+        },
+      ],
+      packMismatch: null,
+    });
   });
 });
