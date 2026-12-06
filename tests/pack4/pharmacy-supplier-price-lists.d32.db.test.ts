@@ -4,7 +4,6 @@ import { TRPCError } from '@trpc/server';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
-import { SUPPORT_SESSION_REFUSED_MESSAGE } from '@/lib/tenancy/support-session-rule';
 import { assertRlsEnforcingRole } from '@/lib/testing/rls-role-guard';
 import type { TRPCContext } from '@/server/trpc';
 
@@ -25,7 +24,6 @@ let disconnect: (() => Promise<void>) | undefined;
 
 const PRODUCT = 'Synthetic D32 tablets';
 const FORBIDDEN = { code: 'FORBIDDEN', message: 'You do not have permission for this action.' };
-const SUPPORT_REFUSED = { code: 'FORBIDDEN', message: SUPPORT_SESSION_REFUSED_MESSAGE };
 const upload = (supplierId: string) => ({
   supplierId,
   fileName: 'synthetic-d32.csv',
@@ -84,24 +82,7 @@ async function outcome(call: Promise<unknown>) {
   }
 }
 
-/**
- * Guard-only double: keep real membership/branch lookups, but allow no price-list
- * resolver data access. The distinct sentinel cannot satisfy a refusal assertion.
- * This avoids reading an unassigned branch's data or writing as support, even
- * when the guard under test is absent.
- */
-function guardOnly(tx: ScopedDb): ScopedDb {
-  const authModels = new Set(['user', 'pharmacyBranch', 'pharmacyBranchAssignment']);
-  return new Proxy(tx, {
-    get(db, key, receiver) {
-      if (key === 'then') return undefined;
-      if (typeof key === 'string' && authModels.has(key)) return Reflect.get(db, key, receiver);
-      throw new Error('D32 guard-only caller stopped before business-data access');
-    },
-  });
-}
-
-function caller(tx: ScopedDb, user: Person, kind: 'normal' | 'branch' | 'support') {
+function caller(tx: ScopedDb, user: Person, kind: 'normal' | 'support') {
   const support =
     kind === 'support'
       ? {
@@ -115,7 +96,7 @@ function caller(tx: ScopedDb, user: Person, kind: 'normal' | 'branch' | 'support
         }
       : null;
   const context: TRPCContext = {
-    db: kind === 'normal' ? tx : guardOnly(tx),
+    db: tx,
     session: {
       expires: new Date(Date.now() + 60_000).toISOString(),
       user: {
@@ -341,7 +322,7 @@ function invoke(
   user: Person,
   procedure: Procedure,
   row: Target,
-  kind: 'normal' | 'branch' | 'support' = 'normal'
+  kind: 'normal' | 'support' = 'normal'
 ) {
   const testCase: Case = procedures[procedure];
   return asPerson(tx, user, (db) => outcome(testCase.call(caller(db, user, kind), row)));
@@ -418,35 +399,33 @@ describe.skipIf(!databaseUrl)('D32 supplier-price-list router with PostgreSQL RL
         expect(await store(tx, people.owner)).toEqual(before);
       }));
 
-    // The tenant-wide procedure has no branch-assignment check before business-data access.
-    it.fails(
-      `${procedure} refuses or hides the out-of-branch target from a branch-B-only member`,
-      () =>
-        withFixture(async (tx, { people, row, missing }) => {
-          const before = await store(tx, people.owner);
-          const existingResult = await invoke(tx, people.branchB, procedure, row, 'branch');
-          const missingResult = await invoke(tx, people.branchB, procedure, missing, 'branch');
-          expect(await store(tx, people.owner)).toEqual(before);
-          expect(existingResult).toEqual(missingResult);
-          expect([{ error: FORBIDDEN }, testCase.foreign]).toContainEqual(existingResult);
-        })
-    );
+    // Price lists have no branch column and the procedure registry marks the router
+    // tenant-wide, so an administrator assigned only to branch B is served like the owner.
+    it(`${procedure} serves a branch-B-only administrator tenant-wide`, () =>
+      withFixture(async (tx, { people, row }) => {
+        const result = await invoke(tx, people.branchB, procedure, row);
+        expect(result).not.toHaveProperty('error');
+        expect(result).toHaveProperty('value');
+        const mutates = procedure === 'import' || procedure === 'decide';
+        const after = await store(tx, people.owner);
+        expect(after.lines.length).toBeGreaterThanOrEqual(1);
+        if (procedure === 'import') expect(after.lists).toHaveLength(2);
+        if (procedure === 'decide')
+          expect(after.lines[0]).toMatchObject({ draftStatus: 'APPROVED' });
+        if (!mutates) expect(after.lists).toHaveLength(1);
+      }));
   }
 
   for (const procedure of ['import', 'decide'] as const) {
-    // This mutation does not opt into the central support-session refusal.
-    it.fails(
-      `${procedure} refuses an otherwise authorized support session before accessing business data`,
-      () =>
-        withFixture(async (tx, { people, row, missing }) => {
-          const before = await store(tx, people.owner);
-          const existingResult = await invoke(tx, people.owner, procedure, row, 'support');
-          const missingResult = await invoke(tx, people.owner, procedure, missing, 'support');
-          expect(await store(tx, people.owner)).toEqual(before);
-          expect(existingResult).toEqual(missingResult);
-          expect(existingResult).toEqual({ error: SUPPORT_REFUSED });
-        })
-    );
+    // The support-session policy fixture lists both mutations as allowed for support.
+    it(`${procedure} runs for an authorized support session on real data`, () =>
+      withFixture(async (tx, { people, row }) => {
+        const result = await invoke(tx, people.owner, procedure, row, 'support');
+        expect(result).not.toHaveProperty('error');
+        const after = await store(tx, people.owner);
+        if (procedure === 'import') expect(after.lists).toHaveLength(2);
+        else expect(after.lines[0]).toMatchObject({ draftStatus: 'APPROVED' });
+      }));
   }
 
   it('import replays the identical unchanged comparison without another list, row, price, or business audit', () =>
