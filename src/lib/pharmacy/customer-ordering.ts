@@ -12,7 +12,7 @@ import { requirePharmacyTodayOpenForTrading, saleTotalMinor } from './settlement
 import { MAX_DELIVERY_DISTANCE_METERS } from './delivery-radius-profitability';
 import { addReservedSaleLine, createSale } from './sales';
 import { counterSetAsidesInForce } from './offline-cash-selling';
-import { DEVICE_QUOTA_HELD, type LedgerScope } from './stock-ledger';
+import { DEVICE_QUOTA_HELD, saleLineBuckets, type LedgerScope } from './stock-ledger';
 import { lockStockRowsFrom } from './stock-lock-order';
 
 export type CustomerOrderFulfillment = 'COLLECT' | 'DELIVER';
@@ -75,6 +75,7 @@ type ReservationCandidate = {
   availableUnits: number;
   unitsPerPack: number;
   printedMrpMinor: number;
+  sealedPacks: number;
 };
 
 const ACTIVE_ORDER_STATUSES: CustomerOrderStatus[] = ['PROPOSED', 'ACCEPTED', 'PACKING'];
@@ -221,6 +222,7 @@ export async function reservationCandidates(
     SELECT balance."inventoryLotId", balance."stockLocationId", balance."organizationId", balance."branchId",
            batch."state"::text AS "batchState", balance."disposition"::text AS disposition,
            batch."expiresAt", lot."receivedAt", lot."packLevelId", lot."unitsPerPack", lot."printedMrpMinor",
+           balance."sealedPacks",
            (balance."onHandUnits" - ${holds ? DEVICE_QUOTA_HELD : Prisma.sql`0`}
              - COALESCE((SELECT SUM(claim."reservedUnits") FROM "pharmacy_supplier_claims" claim
                  WHERE claim."organizationId" = balance."organizationId"
@@ -249,19 +251,34 @@ async function reserveOrderLine(
     packLevelId: string;
     productName: string;
     saleUnit: 'PACK' | 'STRIP' | 'UNIT';
+    canonicalUnitsPerSaleUnit: number;
     requiredUnits: number;
   }
 ) {
   const candidates = await reservationCandidates(db, scope, input.medicineId, input.packLevelId);
+  const at = new Date();
+  // T3e review 3: reserve only what the sale allocator will hand over for this line
+  // (`saleLineLotFits`), so an order is never left holding a lot its hand-off refuses.
+  const sized = await saleLineBuckets(
+    db,
+    scope,
+    {
+      packLevelId: input.packLevelId,
+      canonicalUnitsPerSaleUnit: input.canonicalUnitsPerSaleUnit,
+      saleUnit: input.saleUnit,
+    },
+    candidates.map((candidate) => ({
+      ...candidate,
+      availableUnits: Number(candidate.availableUnits),
+    })),
+    at
+  );
   let plan;
   try {
     plan = planAllocation({
-      candidates: candidates.map((candidate) => ({
-        ...candidate,
-        availableUnits: Number(candidate.availableUnits),
-      })),
+      candidates: sized.rows,
       requiredUnits: input.requiredUnits,
-      scope: { organizationId: scope.organizationId, branchId: scope.branchId, at: new Date() },
+      scope: { organizationId: scope.organizationId, branchId: scope.branchId, at },
     });
   } catch (error) {
     if (error instanceof PharmacyInventoryError) {
@@ -504,6 +521,7 @@ export async function placeCustomerOrder(
       packLevelId: line.packLevelId,
       productName: medicine.productName,
       saleUnit: line.saleUnit,
+      canonicalUnitsPerSaleUnit,
       requiredUnits,
     });
   }

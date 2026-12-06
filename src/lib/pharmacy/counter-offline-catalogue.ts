@@ -160,6 +160,29 @@ function offlineSaleUnits(
   }
 }
 
+/**
+ * T3e review 3: how many of `option` this counter may still sell from `row`'s lot, by the
+ * rule the server's allocator applies (`saleLineLotFits`). An offline line names its lot,
+ * so only that lot counts: a mis-sized lot (its loose unit is listed `MIS_SIZED_LOT`) gives
+ * only its own sealed pack at the frozen size, never loose units. Zero for a unit that
+ * cannot be sold.
+ */
+export function offlineSaleUnitsLeft(
+  row: Pick<OfflineSaleRow, 'packLevelId' | 'unitsPerPack' | 'unitsLeft' | 'saleUnits'>,
+  option: Pick<SaleUnitOption, 'packLevelId' | 'canonicalUnitsPerSaleUnit' | 'notSellableReason'>
+): number {
+  if (option.notSellableReason || !Number.isSafeInteger(row.unitsLeft) || row.unitsLeft <= 0)
+    return 0;
+  const misSized = row.saleUnits.some((unit) => unit.notSellableCode === 'MIS_SIZED_LOT');
+  if (
+    misSized &&
+    (option.packLevelId !== row.packLevelId ||
+      option.canonicalUnitsPerSaleUnit !== row.unitsPerPack)
+  )
+    return 0;
+  return Math.floor(row.unitsLeft / option.canonicalUnitsPerSaleUnit);
+}
+
 /** The signed pack levels with their version window, so a closed version is read as closed. */
 function datedPackNodes(presentation: CatalogPresentation): LotSizingPackLevel[] {
   const levels: unknown[] = Array.isArray(presentation.packLevels) ? presentation.packLevels : [];

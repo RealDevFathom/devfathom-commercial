@@ -72,6 +72,8 @@ function fixture() {
       ),
     },
     medicinePackMrp: { findMany: vi.fn().mockResolvedValue([]) },
+    // T3e review 3: the sale-line lot rule reads the stored levels; none are stored here.
+    packLevel: { findMany: vi.fn().mockResolvedValue([]) },
     pharmacySaleLine: { create: vi.fn(async ({ data }) => ({ id: 'sale-line', ...data })) },
     pharmacySaleLineAllocation: { create: vi.fn() },
     pharmacySaleEvent: { create: vi.fn() },

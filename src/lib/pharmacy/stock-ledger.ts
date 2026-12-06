@@ -39,8 +39,14 @@ import type {
   StockDisposition,
 } from './inventory';
 import { reconcileQuarantineHolds, recordQuarantineHold } from './quarantine-holds';
-import { isMisSizedLot } from './pack-conversion';
-import { MIS_SIZED_LOT_REASON } from './counter-pricing';
+import {
+  MIS_SIZED_LOT_REASON,
+  saleLineLotFits,
+  saleLineServableUnits,
+  type SaleLineLotFit,
+  type SaleLineSize,
+  type SaleUnitKind,
+} from './counter-pricing';
 
 export type LedgerScope = {
   organizationId: string;
@@ -577,70 +583,166 @@ export type AllocateForSaleInput = {
    */
   emergency?: { reason: string };
   /**
-   * T3e: canonical units in one sale unit of the line. A lot received at the wrong pack
-   * size (`isMisSizedLot`) serves only a line whose sale unit is exactly its frozen
-   * `unitsPerPack`; for any other size, or when this is absent, it is skipped and FEFO
-   * continues with correctly sized lots. It is never rewritten.
+   * T3e: canonical units in one sale unit of the line. With `packLevelId` and `saleUnit`
+   * it decides which lots may serve the line (`saleLineLotFits`): a lot received at the
+   * wrong pack size (`isMisSizedLot`) serves only a line at its own level and frozen size,
+   * in whole sealed packs. When these are absent (the inventory allocation procedure) a
+   * mis-sized lot is skipped. No lot is ever rewritten.
    */
   canonicalUnitsPerSaleUnit?: number;
+  /** T3e review 3: the pack level the line sells at. */
+  packLevelId?: string;
+  /** T3e review 3: the line's sale unit (PACK, STRIP or UNIT). */
+  saleUnit?: SaleUnitKind;
 };
 
 /**
- * T3e: of `lotIds`, the lots that may not serve a line of `canonicalUnitsPerSaleUnit`
- * because they are mis-sized (`isMisSizedLot`, the check the pack-size audit lists by)
- * and their frozen size is not the line's sale-unit size. Read only.
+ * T3e review 3: how each of `lots` may serve `line`, by THE rule (`saleLineLotFits`),
+ * read from the stored levels of every presentation the line and the lots belong to.
+ * Read only: it never rewrites a lot.
  */
-export async function misSizedLotsRefusedFor(
+export async function saleLineLotFitsFor(
   db: ScopedDb,
-  scope: LedgerScope,
-  lots: readonly Pick<CandidateRow, 'inventoryLotId' | 'packLevelId' | 'unitsPerPack'>[],
-  canonicalUnitsPerSaleUnit: number | undefined,
+  scope: Pick<LedgerScope, 'organizationId'>,
+  line: SaleLineSize,
+  lots: readonly { inventoryLotId: string; packLevelId?: string | null; unitsPerPack: number }[],
   at: Date
-): Promise<Set<string>> {
-  const refused = new Set<string>();
-  // A lot whose frozen size is the line's sale unit may always serve it.
-  const candidates = lots.filter(
-    (lot) => lot.packLevelId && Number(lot.unitsPerPack) !== canonicalUnitsPerSaleUnit
-  );
-  if (candidates.length === 0) return refused;
-  const levels = await db.packLevel.findMany({
-    where: {
-      organizationId: scope.organizationId,
-      presentation: {
-        organizationId: scope.organizationId,
-        packLevels: {
-          some: {
+): Promise<Map<string, { fit: SaleLineLotFit; misSized: boolean }>> {
+  const ids = [
+    ...new Set(
+      [line.packLevelId, ...lots.map((lot) => lot.packLevelId)].filter((id): id is string =>
+        Boolean(id)
+      )
+    ),
+  ];
+  const levels = ids.length
+    ? await db.packLevel.findMany({
+        where: {
+          organizationId: scope.organizationId,
+          presentation: {
             organizationId: scope.organizationId,
-            id: { in: [...new Set(candidates.map((lot) => lot.packLevelId!))] },
+            packLevels: { some: { organizationId: scope.organizationId, id: { in: ids } } },
           },
         },
-      },
-    },
-    select: {
-      id: true,
-      presentationId: true,
-      level: true,
-      unitsPerParent: true,
-      parentPackLevelId: true,
-      effectiveFrom: true,
-      effectiveTo: true,
-      versionGroupId: true,
-    },
-  });
-  for (const lot of candidates) {
-    const presentationId = levels.find((level) => level.id === lot.packLevelId)?.presentationId;
-    if (
-      presentationId !== undefined &&
-      isMisSizedLot({
-        packLevels: levels.filter((level) => level.presentationId === presentationId),
-        packLevelId: lot.packLevelId,
-        unitsPerPack: Number(lot.unitsPerPack),
-        at,
+        select: {
+          id: true,
+          presentationId: true,
+          level: true,
+          unitsPerParent: true,
+          parentPackLevelId: true,
+          effectiveFrom: true,
+          effectiveTo: true,
+          versionGroupId: true,
+          presentation: { select: { presentation: true, dosageForm: true } },
+        },
       })
-    )
-      refused.add(lot.inventoryLotId);
+    : [];
+  const fits = saleLineLotFits({
+    packLevels: levels,
+    presentations: new Map(levels.map((level) => [level.presentationId, level.presentation])),
+    line,
+    lots,
+    at,
+  });
+  return new Map(lots.map((lot, index) => [lot.inventoryLotId, fits[index]!]));
+}
+
+/**
+ * T3e review 3: the buckets of `rows` that may serve `line`. Blocked buckets
+ * (`blockReasonFor`) are kept unchanged, so the existing refusal and emergency rules
+ * see them first; of the safe ones, a bucket the line may not draw from is dropped and a
+ * whole-packs-only bucket offers only its whole sealed packs. `misSized` says whether
+ * any safe bucket was a mis-sized lot, which decides the refusal's reason.
+ */
+export async function saleLineBuckets<
+  Row extends {
+    inventoryLotId: string;
+    stockLocationId: string;
+    organizationId: string;
+    branchId: string;
+    batchState: BatchState;
+    disposition: StockDisposition;
+    expiresAt: Date | null;
+    receivedAt: Date | null;
+    availableUnits: number;
+    unitsPerPack: number;
+    packLevelId?: string | null;
+    sealedPacks?: number;
+  },
+>(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
+  line: SaleLineSize,
+  rows: readonly Row[],
+  at: Date
+): Promise<{
+  rows: Row[];
+  skipped: Set<string>;
+  wholePacks: Set<string>;
+  misSized: boolean;
+}> {
+  const fits = await saleLineLotFitsFor(db, scope, line, rows, at);
+  const allocationScope = { organizationId: scope.organizationId, branchId: scope.branchId, at };
+  const skipped = new Set<string>();
+  const wholePacks = new Set<string>();
+  let misSized = false;
+  const kept: Row[] = [];
+  for (const row of rows) {
+    const candidate = { ...row, availableUnits: Number(row.availableUnits) };
+    if (blockReasonFor(candidate, allocationScope) !== null) {
+      kept.push(row);
+      continue;
+    }
+    const { fit, misSized: lotMisSized } = fits.get(row.inventoryLotId)!;
+    if (lotMisSized) misSized = true;
+    if (fit === null) {
+      skipped.add(row.inventoryLotId);
+    } else if (fit === 'WHOLE_PACKS') {
+      wholePacks.add(row.inventoryLotId);
+      kept.push({
+        ...row,
+        availableUnits: saleLineServableUnits(fit, {
+          unitsPerPack: row.unitsPerPack,
+          sealedPacks: Number(row.sealedPacks ?? 0),
+          availableUnits: candidate.availableUnits,
+        }),
+      });
+    } else kept.push(row);
   }
-  return refused;
+  return { rows: kept, skipped, wholePacks, misSized };
+}
+
+/**
+ * T3e review 3: refuse with MIS_SIZED_LOT when the named lot may not serve the line by THE
+ * rule (`saleLineLotFits`). An offline counter names its lot; a sale it sealed before this
+ * check existed may have sold loose units from a lot received at the wrong pack size, and
+ * its replay must say so rather than be billed against another lot. Read only. A lot that
+ * is not this medicine's at this branch is left to the caller's own checks.
+ */
+export async function assertLotServesSaleLine(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
+  line: SaleLineSize & { inventoryLotId: string; medicineId: string },
+  at: Date
+): Promise<void> {
+  const lot = await db.pharmacyInventoryLot.findFirst({
+    where: {
+      id: line.inventoryLotId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      batch: { medicineId: line.medicineId },
+    },
+    select: { id: true, packLevelId: true, unitsPerPack: true },
+  });
+  if (!lot) return;
+  const fits = await saleLineLotFitsFor(
+    db,
+    scope,
+    line,
+    [{ inventoryLotId: lot.id, packLevelId: lot.packLevelId, unitsPerPack: lot.unitsPerPack }],
+    at
+  );
+  if ((fits.get(lot.id)?.fit ?? null) === null) throw misSizedLotError();
 }
 
 function misSizedLotError() {
@@ -669,24 +771,20 @@ export async function allocateForSale(
 ): Promise<AllocateForSaleResult> {
   const holds = await counterSetAsidesInForce(db, scope.organizationId);
   const loaded = await loadCandidates(db, scope, input.medicineId, true, holds);
-  // T3e: a mis-sized lot is skipped (never drawn, never rewritten) unless the line sells
-  // exactly its frozen sealed pack; FEFO continues in expiry order with the rest.
-  const refused = await misSizedLotsRefusedFor(
-    db,
-    scope,
-    loaded,
-    input.canonicalUnitsPerSaleUnit,
-    input.at
-  );
+  // T3e review 3: only lots that may serve this line's level and size, by the one rule
+  // (`saleLineLotFits`); a whole-packs-only lot offers only its sealed packs. Skipped lots
+  // are never drawn and never rewritten; FEFO runs in expiry order over the rest.
+  const sized = await saleLineBuckets(db, scope, saleLineOf(input), loaded, input.at);
   if (
-    (input.override && refused.has(input.override.inventoryLotId)) ||
-    (input.expectedInventoryLotId && refused.has(input.expectedInventoryLotId))
+    (input.override && sized.skipped.has(input.override.inventoryLotId)) ||
+    (input.expectedInventoryLotId && sized.skipped.has(input.expectedInventoryLotId))
   )
     throw misSizedLotError();
-  const rows = loaded.filter((row) => !refused.has(row.inventoryLotId));
+  const rows = sized.rows;
   const byBucket = new Map(
     // Plans debit AVAILABLE only; blocked dispositions remain candidates for refusal evidence.
-    rows
+    // The ledger rows, not the capped plan rows: the arrangement is read from the balance.
+    loaded
       .filter((row) => row.disposition === 'AVAILABLE')
       .map((row) => [`${row.inventoryLotId}:${row.stockLocationId}`, row])
   );
@@ -713,8 +811,6 @@ export async function allocateForSale(
   } catch (error) {
     const shortOfStock =
       error instanceof PharmacyInventoryError && error.reason === 'INSUFFICIENT_STOCK';
-    // The correctly sized lots cannot cover the line: refuse rather than cut a mis-sized pack.
-    if (shortOfStock && refused.size > 0) throw misSizedLotError();
     const blockReasons = candidates.map((candidate) => blockReasonFor(candidate, allocationScope));
     if (
       shortOfStock &&
@@ -723,8 +819,19 @@ export async function allocateForSale(
     ) {
       throw new PharmacyInventoryError('BLOCKED_STOCK');
     }
+    // T3e review 3: the lots that may serve this line cannot cover it, and a mis-sized lot
+    // is on hand: refuse the whole line, never mix it with other lots or loose units.
+    if (shortOfStock && !input.emergency && sized.misSized) throw misSizedLotError();
     if (!shortOfStock || !input.emergency) throw error;
-    return emergencyShortfall(db, scope, input, candidates, byBucket, input.emergency.reason);
+    return emergencyShortfall(
+      db,
+      scope,
+      input,
+      candidates,
+      byBucket,
+      input.emergency.reason,
+      sized.wholePacks
+    );
   }
 
   // Check under the candidate locks, before writing any movement or override.
@@ -757,7 +864,24 @@ export async function allocateForSale(
     blocked: plan.blocked,
     overrideId,
     discrepancyId: null,
-    movementIds: await postSaleMovements(db, scope, input, plan.allocations, byBucket, overrideId),
+    movementIds: await postSaleMovements(
+      db,
+      scope,
+      input,
+      plan.allocations,
+      byBucket,
+      overrideId,
+      sized.wholePacks
+    ),
+  };
+}
+
+/** The sale line an allocation input describes, for `saleLineLotFits`. */
+function saleLineOf(input: AllocateForSaleInput): SaleLineSize {
+  return {
+    packLevelId: input.packLevelId,
+    canonicalUnitsPerSaleUnit: input.canonicalUnitsPerSaleUnit,
+    saleUnit: input.saleUnit,
   };
 }
 
@@ -843,15 +967,6 @@ export async function allocateReservedForSale(
   if (reservation.expiresAt.getTime() <= at.getTime()) {
     throw new PharmacyInventoryError('BLOCKED_STOCK');
   }
-  // T3e: a reservation cannot hand over a mis-sized lot except as its own sealed pack.
-  const refused = await misSizedLotsRefusedFor(
-    db,
-    scope,
-    rows,
-    input.canonicalUnitsPerSaleUnit,
-    at
-  );
-  if (allocations.some((part) => refused.has(part.inventoryLotId))) throw misSizedLotError();
   for (const part of allocations) {
     const row = byBucket.get(`${part.inventoryLotId}:${part.stockLocationId}`);
     if (
@@ -862,13 +977,38 @@ export async function allocateReservedForSale(
       throw new PharmacyInventoryError('BLOCKED_STOCK');
     }
   }
+  // T3e review 3: a reservation hands over only what the same rule lets this line take
+  // (`saleLineLotFits`, which reserving also applies): never a lot at another level or
+  // size, and from a whole-packs-only lot only whole sealed packs.
+  const fits = await saleLineLotFitsFor(db, scope, { ...saleLineOf(input), packLevelId }, rows, at);
+  const wholePacks = new Set<string>();
+  for (const part of allocations) {
+    const row = byBucket.get(`${part.inventoryLotId}:${part.stockLocationId}`)!;
+    const fit = fits.get(part.inventoryLotId)?.fit ?? null;
+    if (fit === 'WHOLE_PACKS') wholePacks.add(part.inventoryLotId);
+    if (
+      fit === null ||
+      (fit === 'WHOLE_PACKS' &&
+        (part.units % Number(row.unitsPerPack) !== 0 ||
+          part.units / Number(row.unitsPerPack) > Number(row.sealedPacks)))
+    )
+      throw misSizedLotError();
+  }
   return {
     allocations,
     recommendedLotId: null,
     blocked: [],
     overrideId: null,
     discrepancyId: null,
-    movementIds: await postSaleMovements(db, scope, { ...input, at }, allocations, byBucket, null),
+    movementIds: await postSaleMovements(
+      db,
+      scope,
+      { ...input, at },
+      allocations,
+      byBucket,
+      null,
+      wholePacks
+    ),
   };
 }
 
@@ -883,7 +1023,8 @@ async function emergencyShortfall(
   input: AllocateForSaleInput,
   candidates: readonly AllocationCandidate[],
   byBucket: Map<string, CandidateRow>,
-  reason: string
+  reason: string,
+  wholePacks: ReadonlySet<string>
 ): Promise<AllocateForSaleResult> {
   const allocationScope = {
     organizationId: scope.organizationId,
@@ -936,7 +1077,15 @@ async function emergencyShortfall(
     blocked: plan.blocked,
     overrideId: null,
     discrepancyId: discrepancy.id,
-    movementIds: await postSaleMovements(db, scope, input, plan.allocations, byBucket, null),
+    movementIds: await postSaleMovements(
+      db,
+      scope,
+      input,
+      plan.allocations,
+      byBucket,
+      null,
+      wholePacks
+    ),
   };
 }
 
@@ -946,7 +1095,9 @@ async function postSaleMovements(
   input: AllocateForSaleInput,
   allocations: readonly Allocation[],
   byBucket: Map<string, CandidateRow>,
-  overrideId: string | null
+  overrideId: string | null,
+  /** T3e review 3: lots that may give this line only whole sealed packs. */
+  wholePacks: ReadonlySet<string> = new Set()
 ): Promise<string[]> {
   const movementIds: string[] = [];
   for (const [index, allocation] of allocations.entries()) {
@@ -955,8 +1106,11 @@ async function postSaleMovements(
 
     // Maximize loose depletion subject to the remainder being whole sealed packs.
     // Partial dispensing still requires explicit BREAK_PACK; never open one here.
+    // A whole-packs-only lot gives sealed packs alone, never its loose units.
     const remainder = allocation.units % row.unitsPerPack;
-    const maxLoose = Math.min(row.looseUnits, allocation.units);
+    const maxLoose = wholePacks.has(allocation.inventoryLotId)
+      ? 0
+      : Math.min(row.looseUnits, allocation.units);
     if (maxLoose < remainder) throw new PharmacyInventoryError('INVALID_ARRANGEMENT');
     const fromLoose =
       remainder + Math.floor((maxLoose - remainder) / row.unitsPerPack) * row.unitsPerPack;

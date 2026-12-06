@@ -363,6 +363,128 @@ export function legacyStripOption(input: {
   };
 }
 
+/** A stored pack level as the sale-line lot rule reads it: the level plus its presentation. */
+export type SaleLinePackLevel = DatedPackLevelNode & { presentationId: string };
+
+/** The line a lot is asked to serve: its pack level, sale-unit size and (when known) kind. */
+export type SaleLineSize = {
+  packLevelId?: string | null;
+  canonicalUnitsPerSaleUnit?: number;
+  saleUnit?: SaleUnitKind;
+};
+
+/**
+ * How one lot may serve a sale line (T3e review 3). `ANY`: any of its units, by FEFO, as
+ * before. `WHOLE_PACKS`: only whole sealed packs at its frozen size. `null`: not at all.
+ */
+export type SaleLineLotFit = 'ANY' | 'WHOLE_PACKS' | null;
+
+/**
+ * Whether a line's size is what its level holds TODAY: a loose unit, a size the stored
+ * setup gives that level (`packLevelCanonicalUnits`), or a legacy strip (`legacyStripOption`),
+ * the same readings `assertSaleUnitConversion` accepts before its DEV-717 lot fallback.
+ * `packLevels` are the line's presentation's levels.
+ */
+export function saleLineSizeIsToday(input: {
+  packLevels: readonly DatedPackLevelNode[];
+  packLevelId: string;
+  canonicalUnitsPerSaleUnit: number;
+  saleUnit?: SaleUnitKind;
+  presentation?: string;
+  dosageForm: string | null;
+  at: Date;
+}): boolean {
+  const size = input.canonicalUnitsPerSaleUnit;
+  // A loose unit is one base unit whatever the level; a PACK or STRIP of 1 is checked below.
+  if (input.saleUnit === 'UNIT' || (input.saleUnit === undefined && size === 1)) return size === 1;
+  if (!input.packLevels.some((level) => level.id === input.packLevelId)) return false;
+  if (packLevelCanonicalUnits(input).includes(size)) return true;
+  if (input.saleUnit !== undefined && input.saleUnit !== 'STRIP') return false;
+  return legacyStripOption(input)?.canonicalUnitsPerSaleUnit === size;
+}
+
+/**
+ * THE rule for which lots may serve a sale line, shared by the sale allocator, customer
+ * order and refill reservations, and the counter's available counts online and offline.
+ *
+ * 1. A normal line (its size is its level's size today, `saleLineSizeIsToday`) is served
+ *    by any correctly sized lot (`ANY`), in FEFO order as before; a mis-sized lot
+ *    (`isMisSizedLot`) never serves it.
+ * 2. A mis-sized lot serves a line only when the line is at the lot's own level (or the
+ *    same version group) AND the line's size is the lot's frozen size, in whole sealed
+ *    packs (`WHOLE_PACKS`).
+ * 3. A line accepted only through the DEV-717 lot fallback (not today's size) is served
+ *    only by lots at its level frozen at its size, in whole sealed packs.
+ *
+ * A line with no level or size (the inventory allocation procedure) is a normal line.
+ * Blocked stock is the caller's business: this reads sizes only. Pure.
+ */
+export function saleLineLotFits(input: {
+  /** Every stored level of every presentation the line and the lots belong to. */
+  packLevels: readonly SaleLinePackLevel[];
+  /** Wording and dosage form by presentation id, for the legacy strip reading. */
+  presentations?: ReadonlyMap<string, { presentation?: string; dosageForm: string | null }>;
+  line: SaleLineSize;
+  lots: readonly { packLevelId?: string | null; unitsPerPack: number }[];
+  at: Date;
+}): { fit: SaleLineLotFit; misSized: boolean }[] {
+  const byId = new Map(input.packLevels.map((level) => [level.id, level]));
+  const levelsOf = (presentationId: string) =>
+    input.packLevels.filter((level) => level.presentationId === presentationId);
+  const lineLevel = input.line.packLevelId ? byId.get(input.line.packLevelId) : undefined;
+  const size = input.line.canonicalUnitsPerSaleUnit;
+  // A line whose level is not among `packLevels` cannot be classified (every stored line
+  // names a stored level, so this is only an unread setup): its size is not questioned and
+  // only the mis-sized lot rule applies.
+  const today =
+    !input.line.packLevelId ||
+    size === undefined ||
+    lineLevel === undefined ||
+    saleLineSizeIsToday({
+      packLevels: levelsOf(lineLevel.presentationId),
+      packLevelId: lineLevel.id,
+      canonicalUnitsPerSaleUnit: size,
+      saleUnit: input.line.saleUnit,
+      presentation: input.presentations?.get(lineLevel.presentationId)?.presentation,
+      dosageForm: input.presentations?.get(lineLevel.presentationId)?.dosageForm ?? null,
+      at: input.at,
+    });
+  return input.lots.map((lot) => {
+    const own = lot.packLevelId ? byId.get(lot.packLevelId) : undefined;
+    const unitsPerPack = Number(lot.unitsPerPack);
+    const misSized =
+      own !== undefined &&
+      isMisSizedLot({
+        packLevels: levelsOf(own.presentationId),
+        packLevelId: own.id,
+        unitsPerPack,
+        at: input.at,
+      });
+    if (today && !misSized) return { fit: 'ANY', misSized };
+    const sameLevel =
+      own !== undefined &&
+      lineLevel !== undefined &&
+      (own.id === lineLevel.id ||
+        (own.versionGroupId !== undefined && own.versionGroupId === lineLevel.versionGroupId));
+    return { fit: sameLevel && unitsPerPack === size ? 'WHOLE_PACKS' : null, misSized };
+  });
+}
+
+/** Units one stock bucket can give a line under its fit: whole sealed packs only for `WHOLE_PACKS`. */
+export function saleLineServableUnits(
+  fit: SaleLineLotFit,
+  bucket: { unitsPerPack: number; sealedPacks: number; availableUnits: number }
+): number {
+  const available = Math.max(0, Number(bucket.availableUnits));
+  if (fit === 'ANY') return available;
+  if (fit === null) return 0;
+  const unitsPerPack = Number(bucket.unitsPerPack);
+  return (
+    Math.max(0, Math.min(Number(bucket.sealedPacks), Math.floor(available / unitsPerPack))) *
+    unitsPerPack
+  );
+}
+
 /** The unit a manually staged line starts on: one loose tablet or capsule (else its
  * strip), otherwise the largest unit. The operator can still pick any offered unit. */
 export function preferredSaleUnitOption<T extends SaleUnitOption>(

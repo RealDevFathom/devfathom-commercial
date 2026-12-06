@@ -8,7 +8,10 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { StatusPill } from '@/components/ui/status-pill';
 import { amountInputError, amountInputToMinor, amountInputUnit } from '@/lib/money-input';
-import { searchOfflineCatalogue } from '@/lib/pharmacy/counter-offline-catalogue';
+import {
+  offlineSaleUnitsLeft,
+  searchOfflineCatalogue,
+} from '@/lib/pharmacy/counter-offline-catalogue';
 import type { CounterDraft } from '@/lib/pharmacy/counter-offline-runtime';
 import {
   addToOfflineDraft,
@@ -203,7 +206,7 @@ export function CounterOfflineSale({
                           variant="outline"
                           className="min-h-11"
                           disabled={
-                            option.canonicalUnitsPerSaleUnit > row.unitsLeft ||
+                            offlineSaleUnitsLeft(row, option) < 1 ||
                             Boolean(option.notSellableReason)
                           }
                           title={option.notSellableReason}

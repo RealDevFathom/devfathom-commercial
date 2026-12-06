@@ -34,7 +34,7 @@ import {
 } from './pharmacist-check-policy';
 import { requirePharmacyTodayOpenForTrading } from './settlement';
 import { addReservedSaleLine, createSale } from './sales';
-import type { LedgerScope } from './stock-ledger';
+import { saleLineBuckets, type LedgerScope } from './stock-ledger';
 
 export {
   isRefillCycleCampaignKey,
@@ -242,18 +242,34 @@ async function reserveCycleStock(
     medicineId: string;
     productName: string;
     candidates: Awaited<ReturnType<typeof reservationCandidates>>;
+    packLevelId: string;
+    canonicalUnitsPerSaleUnit: number;
     requiredUnits: number;
   }
 ) {
+  const at = new Date();
+  // T3e review 3: reserve only what the hand-off's allocator will take for this line
+  // (`saleLineLotFits`), so a cycle never holds a lot its counter sale refuses.
+  const sized = await saleLineBuckets(
+    db,
+    scope,
+    {
+      packLevelId: input.packLevelId,
+      canonicalUnitsPerSaleUnit: input.canonicalUnitsPerSaleUnit,
+      saleUnit: 'PACK',
+    },
+    input.candidates.map((candidate) => ({
+      ...candidate,
+      availableUnits: Number(candidate.availableUnits),
+    })),
+    at
+  );
   let plan;
   try {
     plan = planAllocation({
-      candidates: input.candidates.map((candidate) => ({
-        ...candidate,
-        availableUnits: Number(candidate.availableUnits),
-      })),
+      candidates: sized.rows,
       requiredUnits: input.requiredUnits,
-      scope: { organizationId: scope.organizationId, branchId: scope.branchId, at: new Date() },
+      scope: { organizationId: scope.organizationId, branchId: scope.branchId, at },
     });
   } catch (error) {
     if (error instanceof PharmacyInventoryError) {
@@ -410,6 +426,8 @@ export async function openRefillCycle(db: ScopedDb, scope: LedgerScope, subscrip
     medicineId: subscription.medicineId,
     productName: medicine.productName,
     candidates,
+    packLevelId: subscription.packLevelId,
+    canonicalUnitsPerSaleUnit: unitsPerPack,
     requiredUnits: canonicalUnits,
   });
   await db.pharmacyRefillSubscription.update({

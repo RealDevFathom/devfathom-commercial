@@ -897,8 +897,11 @@ async function addSaleLineWithAllocation(
     at: new Date(),
     idempotencyKeyPrefix: `sale:${input.idempotencyKey}`,
     override,
-    // T3e: a mis-sized lot serves this line only when it sells exactly its frozen pack.
+    // T3e: the line's level, size and kind decide which lots may serve it
+    // (`saleLineLotFits`); a mis-sized lot serves only its own sealed pack.
     canonicalUnitsPerSaleUnit: input.canonicalUnitsPerSaleUnit,
+    packLevelId: input.packLevelId,
+    saleUnit: input.saleUnit,
   };
   const allocation = reservation
     ? await allocateReservedForSale(db, scope, allocationInput, input.packLevelId, reservation)
