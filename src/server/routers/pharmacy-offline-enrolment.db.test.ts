@@ -502,7 +502,7 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
     });
     expect(await refusal(act(managerA, (api) => api.receiptNumberGaps({ branchId: ids.branchA })))).toMatchObject({
       code: 'FORBIDDEN',
-      message: 'branch_forbidden',
+      message: 'branch_unavailable',
     });
     expect(await refusal(act(ownerB, (api) => api.receiptNumberGaps({ branchId: ids.branchA })))).toMatchObject({
       code: 'FORBIDDEN',
@@ -532,7 +532,7 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
       ).toMatchObject({ code: 'FORBIDDEN' });
     expect(
       await refusal(act(managerA, (api) => api.offlineCashSelling({ branchId: ids.branchA })))
-    ).toMatchObject({ code: 'FORBIDDEN', message: 'branch_forbidden' });
+    ).toMatchObject({ code: 'FORBIDDEN', message: 'branch_unavailable' });
     // Every price list a counter is signed says so.
     expect(await act(ownerA, (api) => api.offlineCashSelling({ branchId: ids.branchA }))).toMatchObject({
       enabled: false,
@@ -574,7 +574,7 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
     });
     expect(await refusal(act(managerA, (api) => api.recordUnsentOfflineSale(input)))).toMatchObject({
       code: 'FORBIDDEN',
-      message: 'branch_forbidden',
+      message: 'branch_unavailable',
     });
     expect(await refusal(act(ownerB, (api) => api.recordUnsentOfflineSale(input)))).toMatchObject({
       code: 'FORBIDDEN',
@@ -648,7 +648,7 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
     expect(sales).toBe(0);
   });
 
-  it('refuses a non-ADMIN with admin:access at a branch they are not assigned to (branch_forbidden)', async () => {
+  it('refuses a non-ADMIN with admin:access at a branch they are not assigned to (branch_unavailable)', async () => {
     const attempts: Array<(api: OfflineCaller) => Promise<unknown>> = [
       (api) => api.enroll({ branchId: ids.branchA, name: 'Unassigned manager' }),
       (api) => api.counters({ branchId: ids.branchA }),
@@ -656,7 +656,7 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
     for (const attempt of attempts)
       expect(await refusal(act(managerA, attempt))).toMatchObject({
         code: 'FORBIDDEN',
-        message: 'branch_forbidden',
+        message: 'branch_unavailable',
       });
     const atOwnBranch = await act(managerA, (api) =>
       api.enroll({ branchId: ids.branchA2, name: 'Assigned manager counter' })
@@ -666,6 +666,22 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
       tx.pharmacyRegisteredDevice.findMany({ where: { name: 'Unassigned manager' } })
     );
     expect(unassigned).toEqual([]);
+  });
+
+  it('refuses a branch id that is absent exactly as one the manager is not assigned to', async () => {
+    const attempts: Array<(branchId: string) => (api: OfflineCaller) => Promise<unknown>> = [
+      (branchId) => (api) => api.enroll({ branchId, name: 'Absent branch counter' }),
+      (branchId) => (api) => api.counters({ branchId }),
+    ];
+    for (const attempt of attempts) {
+      const outOfBranch = await refusal(act(managerA, attempt(ids.branchA)));
+      const absent = await refusal(act(managerA, attempt(`br_dev957_absent_${suffix}`)));
+      expect(absent).toMatchObject({ code: 'FORBIDDEN', message: 'branch_unavailable' });
+      expect({ code: outOfBranch.code, message: outOfBranch.message }).toEqual({
+        code: absent.code,
+        message: absent.message,
+      });
+    }
   });
 
   it('releases every open quota of a revoked counter, audited, so the units can be granted again once', async () => {

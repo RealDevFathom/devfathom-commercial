@@ -193,6 +193,7 @@ import { refreshCounterQueries } from '@/lib/pharmacy/counter-query-refresh';
 import {
   counterUnitNoun,
   plural,
+  firstSellableSaleUnit,
   looseSaleUnitOption,
   onHandInSaleUnitLabel,
   preferredSaleUnitOption,
@@ -1437,7 +1438,10 @@ function ScopedPharmacyCounterConsole({
       : `${locationName ?? 'Location'} ${locationCode}`;
 
   const selectedOption = useMemo(
-    () => activeRow?.saleUnits.find((option) => option.kind === saleUnit) ?? null,
+    () =>
+      activeRow?.saleUnits.find(
+        (option) => option.kind === saleUnit && !option.notSellableReason
+      ) ?? null,
     [activeRow, saleUnit]
   );
   // Keep the editable draft separate from the integer used by previews and writes.
@@ -2265,11 +2269,12 @@ function ScopedPharmacyCounterConsole({
       const row = scannedRow ?? activeRow;
       // One serialized pack is one sealed pack, whatever unit the counter last staged.
       const option = scannedPack
-        ? (scannedRow?.saleUnits.find((unit) => unit.kind === 'PACK') ?? null)
+        ? (scannedRow?.saleUnits.find((unit) => unit.kind === 'PACK' && !unit.notSellableReason) ??
+          null)
         : unitOption && scannedRow
           ? unitOption
           : scannedRow
-            ? (scannedRow.saleUnits[0] ?? null)
+            ? firstSellableSaleUnit(scannedRow.saleUnits)
             : selectedOption;
       const units = scannedRow ? 1 : quantity;
       if (units === null) {
@@ -2764,12 +2769,12 @@ function ScopedPharmacyCounterConsole({
         }
         // Use this lookup's restrictions/availability even when the medicine ID
         // matches the previous selection. A server refusal can refresh its rules.
-        const scanPreview = counterSelectionPreview(row, row.saleUnits[0] ?? null, 1);
+        const scanPreview = counterSelectionPreview(row, firstSellableSaleUnit(row.saleUnits), 1);
         // DEV-977B (Counter v2): a scan adds in one step. Only an exception (a non-FEFO shelf
         // sticker, or not enough stock) opens the line form, so the cashier can act on it.
         if (label.kind === 'OVERRIDE' || (!serialized && !scanPreview?.sufficient)) {
           stageRow(row, false);
-          setSaleUnit(row.saleUnits[0]?.kind ?? null);
+          setSaleUnit(firstSellableSaleUnit(row.saleUnits)?.kind ?? null);
           // Barcode entry keeps its one-item default; manual selection starts empty.
           setQuantityText('1');
         }
@@ -2806,7 +2811,9 @@ function ScopedPharmacyCounterConsole({
         addUnit === 'UNIT'
           ? looseSaleUnitOption(row.saleUnits)
           : addUnit
-            ? (row.saleUnits.find((option) => option.kind === addUnit) ?? null)
+            ? (row.saleUnits.find(
+                (option) => option.kind === addUnit && !option.notSellableReason
+              ) ?? null)
             : null;
       return preferred ?? preferredSaleUnitOption(row.saleUnits, row.dosageForm) ?? null;
     },
@@ -4026,7 +4033,7 @@ function ScopedPharmacyCounterConsole({
           const option =
             kind === 'UNIT'
               ? looseSaleUnitOption(options)
-              : (options.find((entry) => entry.kind === kind) ?? null);
+              : (options.find((entry) => entry.kind === kind && !entry.notSellableReason) ?? null);
           if (option) {
             setSaleUnit(option.kind);
             return;

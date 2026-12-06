@@ -412,7 +412,7 @@ describeIfDatabase('DEV-752 pack-photo receiving against PostgreSQL', () => {
           photo: await photo(),
         })
       )
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   it('cannot read an order line out for another branch of the same tenant', async () => {

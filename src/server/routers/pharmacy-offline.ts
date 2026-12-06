@@ -109,12 +109,14 @@ import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 
 const id = z.string().min(1).max(160);
 const branchInput = z.object({ branchId: id }).strict();
+/** One message for a branch that is absent and one the administrator is not assigned to. */
+const BRANCH_REFUSED = 'branch_unavailable';
 async function activeBranch(db: ScopedDb, organizationId: string, branchId: string) {
   const branch = await db.pharmacyBranch.findFirst({
     where: { id: branchId, organizationId, active: true },
     select: { id: true },
   });
-  if (!branch) throw new TRPCError({ code: 'FORBIDDEN', message: 'branch_unavailable' });
+  if (!branch) throw new TRPCError({ code: 'FORBIDDEN', message: BRANCH_REFUSED });
 }
 /**
  * DEV-957: enrolment acts on one branch's counters, so the administrator must
@@ -129,7 +131,7 @@ async function managedBranch(
 ) {
   await activeBranch(db, organizationId, branchId);
   const denial = await counterBranchAssignmentDenial(db, user, organizationId, branchId);
-  if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: denial });
+  if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: BRANCH_REFUSED });
 }
 
 /** The device service's refusals as tRPC answers, never a 500. */
@@ -1644,7 +1646,13 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
               id: true,
               productName: true,
               presentations: {
-                select: { id: true, presentation: true, dosageForm: true, packLevels: true },
+                where: { organizationId: ctx.scope.organizationId },
+                select: {
+                  id: true,
+                  presentation: true,
+                  dosageForm: true,
+                  packLevels: { where: { organizationId: ctx.scope.organizationId } },
+                },
               },
             },
             take: 1000,

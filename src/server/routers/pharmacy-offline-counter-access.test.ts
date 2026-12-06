@@ -187,6 +187,26 @@ async function expectAllDenied(token: string, error: string) {
 }
 
 describe('DEV-831 offline counter operator authorization', () => {
+  it('X3 reads the signed catalogue presentations and pack levels for this business only', async () => {
+    const token = await establish();
+    expect((await call('snapshot', token)).status).toBe(200);
+    const read = (fakeDb.medicine.findMany.mock.calls as unknown[][]).find(
+      ([args]) => (args as { take?: number }).take === 1000
+    );
+    expect(read).toBeTruthy();
+    const args = read![0] as {
+      where: { organizationId: string };
+      select: {
+        presentations: {
+          where: { organizationId: string };
+          select: { packLevels: { where: { organizationId: string } } };
+        };
+      };
+    };
+    expect(args.where.organizationId).toBe(ORG);
+    expect(args.select.presentations.where).toEqual({ organizationId: ORG });
+    expect(args.select.presentations.select.packLevels.where).toEqual({ organizationId: ORG });
+  });
   it('lets an assigned cashier with the counter grant establish, snapshot and reach replay', async () => {
     const token = await establish();
     const snapshot = await call('snapshot', token);
