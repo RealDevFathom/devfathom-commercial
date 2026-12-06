@@ -92,10 +92,14 @@ function recordNotFound() {
   return new TRPCError({ code: 'NOT_FOUND', message: 'Record not found.' });
 }
 
-async function admitBranch(ctx: TRPCContext, branchId: string | undefined) {
+async function admitBranch(ctx: TRPCContext, branchId: string | undefined, mode?: 'admin-cleanup') {
   if (!branchId) throw recordNotFound();
   try {
-    await requireRestaurantBranchScope(ctx, branchId);
+    if (mode === 'admin-cleanup' && ctx.session?.user.role === 'ADMIN') {
+      await requireRestaurantBranchScope(ctx, branchId, { allowInactiveForAdmin: true });
+    } else {
+      await requireRestaurantBranchScope(ctx, branchId);
+    }
   } catch (error) {
     if (
       error instanceof TRPCError &&
@@ -109,7 +113,12 @@ async function admitBranch(ctx: TRPCContext, branchId: string | undefined) {
 
 type FloorResource = 'floor' | 'table' | 'section' | 'station' | 'rule';
 
-async function admitResource(ctx: TRPCContext, kind: FloorResource, id: string) {
+async function admitResource(
+  ctx: TRPCContext,
+  kind: FloorResource,
+  id: string,
+  mode?: 'admin-cleanup'
+) {
   const where = { id };
   const select = { branchId: true } as const;
   let branch: { branchId: string } | null | undefined;
@@ -136,7 +145,7 @@ async function admitResource(ctx: TRPCContext, kind: FloorResource, id: string) 
       )?.station;
       break;
   }
-  await admitBranch(ctx, branch?.branchId);
+  await admitBranch(ctx, branch?.branchId, mode);
 }
 
 export const restaurantFloorRouter = router({
@@ -150,7 +159,7 @@ export const restaurantFloorRouter = router({
   listFloors: readProcedure
     .input(z.object({ branchId: z.string(), includeInactive: z.boolean().optional() }).strict())
     .query(async ({ ctx, input }) => {
-      await admitBranch(ctx, input.branchId);
+      await admitBranch(ctx, input.branchId, 'admin-cleanup');
       return listFloors(ctx.db, input);
     }),
 
@@ -213,7 +222,7 @@ export const restaurantFloorRouter = router({
   deleteFloor: manageProcedure
     .input(z.object({ id: z.string(), expectedUpdatedAt: z.date() }).strict())
     .mutation(async ({ ctx, input }) => {
-      await admitResource(ctx, 'floor', input.id);
+      await admitResource(ctx, 'floor', input.id, 'admin-cleanup');
       try {
         const floor = await deleteFloor(ctx.db, input.id, input.expectedUpdatedAt);
         annotateAudit(ctx, {
@@ -487,7 +496,7 @@ export const restaurantFloorRouter = router({
   listStations: readProcedure
     .input(z.object({ branchId: z.string(), includeInactive: z.boolean().optional() }).strict())
     .query(async ({ ctx, input }) => {
-      await admitBranch(ctx, input.branchId);
+      await admitBranch(ctx, input.branchId, 'admin-cleanup');
       return listStations(ctx.db, input);
     }),
 
@@ -567,7 +576,7 @@ export const restaurantFloorRouter = router({
   deleteStation: manageProcedure
     .input(z.object({ id: z.string() }).strict())
     .mutation(async ({ ctx, input }) => {
-      await admitResource(ctx, 'station', input.id);
+      await admitResource(ctx, 'station', input.id, 'admin-cleanup');
       try {
         const station = await deleteStation(ctx.db, input.id);
         annotateAudit(ctx, {
