@@ -102,6 +102,7 @@ const procedures: Array<[string, (caller: Caller) => Promise<unknown>, Refusal]>
     'drawerMovement',
     (c) =>
       c.drawerMovement({
+        idempotencyKey: 'test-key-branch-scope-01',
         branchId: BRANCH,
         drawerSessionId: 'drawer-1',
         kind: 'PAID_IN',

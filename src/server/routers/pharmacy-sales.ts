@@ -11,6 +11,8 @@ import { ControlledRestorationDenied } from '@/lib/pharmacy/controlled-restorati
 import { hasEffectiveConsent } from '@/lib/pharmacy/consent-writer';
 import { pharmacyPromotionInput, promotionCreatorMayManage } from '@/lib/pharmacy/promotions';
 import { counterLabel } from '@/lib/pharmacy/counter-label';
+import { PharmacyMedicineError } from '@/lib/pharmacy/medicine';
+import { ZERO_PRICE_UNIT_REASON } from '@/lib/pharmacy/counter-pricing';
 import { HostedReceiptError } from '@/lib/pharmacy/hosted-receipt';
 import { sendWhatsAppReceiptLink } from '@/lib/pharmacy/hosted-receipt-service';
 import {
@@ -1003,6 +1005,13 @@ async function refuseUnusableRegisteredCounter(
 }
 
 function fail(error: unknown): never {
+  // A sale unit whose price cannot be derived (it would be zero) is a plain refusal for that
+  // one line, not a server fault.
+  if (error instanceof PharmacyMedicineError && error.reason === 'INVALID_PRICE')
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: error.message === error.reason ? ZERO_PRICE_UNIT_REASON : error.message,
+    });
   if (error instanceof PrepaidPinError)
     throw new TRPCError({ code: 'FORBIDDEN', message: error.message });
   if (error instanceof PrepaidError)
@@ -1075,6 +1084,7 @@ function fail(error: unknown): never {
     throw new TRPCError({
       code:
         error.reason === 'OPEN_DRAWER' ||
+        error.reason === 'IDEMPOTENCY_CONFLICT' ||
         error.reason === 'CARD_TERMINAL_PAYMENT_OPEN' ||
         SHIFT_CONFLICTS.has(error.reason)
           ? 'CONFLICT'
@@ -2342,6 +2352,8 @@ export const pharmacySalesRouter = router({
           kind: z.enum(['PAID_IN', 'PAID_OUT']),
           amountMinor: z.number().int().positive(),
           reason: z.string().trim().min(1),
+          // X1: one key per submission (generated once per dialog); a retry reuses it.
+          idempotencyKey: z.string().trim().min(8).max(128),
         })
         .strict()
     )
@@ -3270,6 +3282,8 @@ export const pharmacySalesRouter = router({
           quotation: z.boolean().default(false),
           // DEV-725: the counter device whose drawer will take this bill's cash.
           deviceId: z.string().min(1).optional(),
+          // X11b: generated once per attempt; a retry with the same key returns the first bill.
+          clientRequestKey: z.string().min(8).max(128).optional(),
         })
         .strict()
         .refine((value) => value.quotation || value.deviceId !== undefined, {
@@ -3295,7 +3309,7 @@ export const pharmacySalesRouter = router({
         // regulatory gate (which keeps its own refusal and audit), before the insert.
         return await ctx.db.$transaction(async (tx) => {
           const db = txDb(tx);
-          return createSale(db, scope, input.quotation, async () => {
+          const precondition = async () => {
             if (input.quotation) return;
             // DEV-631: no counter bill is opened while today's business day is closed.
             await requirePharmacyTodayOpenForTrading(db, scope);
@@ -3304,7 +3318,13 @@ export const pharmacySalesRouter = router({
             const drawer = await lockOpenPharmacyDrawer(db, scope, input.deviceId);
             // DEV-769: cash is refused on a drawer from an earlier day, so the bill is too.
             await requireTodaysPharmacyDrawer(db, scope, drawer);
-          });
+          };
+          return input.clientRequestKey
+            ? createSale(db, scope, input.quotation, precondition, {
+                key: input.clientRequestKey,
+                payload: { quotation: input.quotation, deviceId: input.deviceId ?? null },
+              })
+            : createSale(db, scope, input.quotation, precondition);
         });
       } catch (error) {
         fail(error);

@@ -1565,30 +1565,37 @@ export const pharmacySopRouter = router({
         }
         assigneeTarget = { type: 'person', staffProfileId: person.staffProfileId };
       }
-      const created = await createAssignment(ctx.db, {
-        branchId: site.sopBranchId,
-        templateId: template.id,
-        assigneeTarget,
-        frequency: input.frequency,
-        interval: input.interval,
-        daysOfWeek: input.daysOfWeek,
-        monthDay: input.monthDay,
-        startDate: input.startDate,
-        endDate: input.endDate,
-        dueTimeMinutes: requiredScheduleTime(
-          input.dueTimeMinutes,
-          input.frequency === 'INTERVAL'
-            ? SCHEDULE_TIME_MESSAGES.intervalStart
-            : SCHEDULE_TIME_MESSAGES.dueTime
-        ),
-        // Only a repeating-check schedule has an end time; nothing is assumed.
-        intervalEndTimeMinutes:
-          input.frequency === 'INTERVAL'
-            ? requiredScheduleTime(input.intervalEndTimeMinutes, SCHEDULE_TIME_MESSAGES.intervalEnd)
-            : null,
-        windowMinutes: input.windowMinutes,
-        graceMinutes: input.graceMinutes,
-      });
+      const created = await createAssignment(
+        ctx.db,
+        {
+          branchId: site.sopBranchId,
+          templateId: template.id,
+          assigneeTarget,
+          frequency: input.frequency,
+          interval: input.interval,
+          daysOfWeek: input.daysOfWeek,
+          monthDay: input.monthDay,
+          startDate: input.startDate,
+          endDate: input.endDate,
+          dueTimeMinutes: requiredScheduleTime(
+            input.dueTimeMinutes,
+            input.frequency === 'INTERVAL'
+              ? SCHEDULE_TIME_MESSAGES.intervalStart
+              : SCHEDULE_TIME_MESSAGES.dueTime
+          ),
+          // Only a repeating-check schedule has an end time; nothing is assumed.
+          intervalEndTimeMinutes:
+            input.frequency === 'INTERVAL'
+              ? requiredScheduleTime(
+                  input.intervalEndTimeMinutes,
+                  SCHEDULE_TIME_MESSAGES.intervalEnd
+                )
+              : null,
+          windowMinutes: input.windowMinutes,
+          graceMinutes: input.graceMinutes,
+        },
+        { idempotent: true }
+      );
       // A schedule is instructions + proof only: no escalation policy, reminder
       // chain or workflow gate is created alongside it.
       audit(ctx, site, {

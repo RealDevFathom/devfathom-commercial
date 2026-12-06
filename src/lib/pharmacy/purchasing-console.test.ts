@@ -128,6 +128,7 @@ function database(rows: ReturnType<typeof row>[] = []) {
   return {
     findMany,
     db: {
+      organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'UTC' }) },
       pharmacyPurchaseReturn: { findMany },
       pharmacySupplierCredit: { findMany },
     } as unknown as ScopedDb,
