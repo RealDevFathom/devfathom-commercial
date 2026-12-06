@@ -40,7 +40,7 @@ import {
   type SupplierLicenceStatus,
 } from './purchasing';
 import { readSupplierCompliancePolicy, supersededLicenceIds } from './supplier-compliance-policy';
-import { creditPosition } from './supplier-returns';
+import { creditPosition, returnWindowDaysLeft } from './supplier-returns';
 import { goodsReceiptMovementKeys } from './goods-receipt-keys';
 export { receivedAgainstOrder } from './received-against-order';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -714,8 +714,15 @@ export type ReturnWindowState = 'OPEN' | 'CLOSING' | 'CLOSED';
  * hand the operator a submission that cannot be completed; CLOSING is the
  * seven-day warning that makes the deadline actionable while it still is.
  */
-export function returnWindowState(returnWindowEndsAt: Date, at: Date): ReturnWindowState {
-  const days = daysBetween(at, returnWindowEndsAt);
+export function returnWindowState(
+  returnWindowEndsAt: Date,
+  at: Date,
+  timeZone?: string | null
+): ReturnWindowState {
+  return windowStateFromDays(returnWindowDaysLeft(returnWindowEndsAt, at, timeZone));
+}
+
+function windowStateFromDays(days: number): ReturnWindowState {
   if (days < 0) return 'CLOSED';
   return days <= 7 ? 'CLOSING' : 'OPEN';
 }
@@ -831,13 +838,23 @@ async function purchaseReturnRows(db: ScopedDb, scope: BranchScope, options: Rea
     },
   });
 
+  if (returns.length === 0) return [];
+  const organization = await db.organization.findUnique({
+    where: { id: scope.organizationId },
+    select: { timezone: true },
+  });
+  const returnWindowTimeZone = organization?.timezone ?? 'UTC';
   return returns.map((row) => ({
     ...row,
-    lines: row.lines.map((line) => ({
-      ...line,
-      windowState: returnWindowState(line.returnWindowEndsAt, at),
-      daysToWindowEnd: daysBetween(at, line.returnWindowEndsAt),
-    })),
+    returnWindowTimeZone,
+    lines: row.lines.map((line) => {
+      const daysToWindowEnd = returnWindowDaysLeft(
+        line.returnWindowEndsAt,
+        at,
+        returnWindowTimeZone
+      );
+      return { ...line, windowState: windowStateFromDays(daysToWindowEnd), daysToWindowEnd };
+    }),
     debitNotes: row.debitNotes.map((note) => ({
       ...note,
       position: creditPosition({
