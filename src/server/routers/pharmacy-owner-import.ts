@@ -132,7 +132,8 @@ export const pharmacyOwnerImportRouter = router({
             previewHash: input.previewHash,
           },
         });
-        return { ...result, recallHolds };
+        // Keep the ordinary receipt unchanged when the import placed no recall holds.
+        return { ...result, ...(recallHolds?.length ? { recallHolds } : {}) };
       })
     ),
 });
