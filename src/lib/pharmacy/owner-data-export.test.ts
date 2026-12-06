@@ -316,7 +316,7 @@ describe('basePackUnits', () => {
       parentPackLevelId: string | null,
       unitsPerParent: number,
       effectiveTo: Date | null = null
-    ) => ({ id, parentPackLevelId, unitsPerParent, effectiveTo });
+    ) => ({ id, level: id.toUpperCase(), parentPackLevelId, unitsPerParent, effectiveTo });
     const units = basePackUnits([
       level('box', null, 1),
       level('strip', 'box', 10),

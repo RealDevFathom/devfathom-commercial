@@ -361,6 +361,7 @@ export async function purchasingWorkspace(
                 parentPackLevelId: true,
                 effectiveFrom: true,
                 effectiveTo: true,
+                versionGroupId: true,
               },
             },
           },

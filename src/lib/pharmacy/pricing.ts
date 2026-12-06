@@ -51,8 +51,8 @@ function pricedPackConversion(
   )
     return;
 
-  // Older catalogues end in an explicit UNIT node and store the multiplier on
-  // the child. Keep the same denominator for prices already using that format.
+  // A chain ending in an explicit UNIT node is also checked as a complete sale
+  // hierarchy; both paths size packs by the same rule.
   const explicitUnit = last.level === 'UNIT';
   const units = explicitUnit ? packUnits(levels, id, at) : conversion.canonicalUnitsPerPack;
   if (!Number.isSafeInteger(units) || units < 1 || (!explicitUnit && units === 1)) return;
@@ -65,12 +65,10 @@ function pricedPackConversion(
     `${quantity} ${name}${quantity === 1 ? '' : name === 'box' ? 'es' : 's'}`;
   if (conversion.level === 'UNIT') return { units, item, label: count(units, item) };
 
-  let quantity = 1;
   const steps = [count(1, conversion.level.toLowerCase())];
-  for (let index = 1; index < chain.length; index++) {
-    const step = chain[index]!;
+  for (const step of chain.slice(1)) {
     if (step.level === 'UNIT') break;
-    quantity *= chain[explicitUnit ? index : index - 1]!.unitsPerParent;
+    const quantity = conversion.canonicalUnitsPerPack / step.canonicalUnitsPerPack;
     steps.push(count(quantity, step.level.toLowerCase()));
   }
   steps.push(count(units, item));

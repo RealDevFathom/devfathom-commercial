@@ -15,7 +15,7 @@
  */
 
 import { PharmacyMedicineError, priceFromLot, parseDefaultPackSize } from './medicine';
-import { canonicalUnitsDownChain } from './pack-conversion';
+import { basePackUnitsDownChain, effectivePackLevels } from './pack-conversion';
 
 /** The three units a pharmacy counter sells in (POS-03). */
 export type SaleUnitKind = 'PACK' | 'STRIP' | 'UNIT';
@@ -26,7 +26,7 @@ export type PackLevelNode = {
   /** `CARTON`, `BOX`, `STRIP` or `UNIT` — the label the operator reads. */
   level: string;
   parentPackLevelId: string | null;
-  /** How many of THIS level fit inside one of its parent. */
+  /** The stored count; `basePackUnitsDownChain` turns it into base units per pack. */
   unitsPerParent: number;
 };
 
@@ -144,7 +144,7 @@ export function saleUnitOptions(input: {
 }): SaleUnitOption[] {
   assertPositiveInteger(input.unitsPerPack);
   const chain = chainFrom(input.packLevels, input.rootPackLevelId);
-  // One rule for every shape: the receiving resolver's product of the chain.
+  // One rule for every shape: the same sizes receiving freezes lots with.
   const canonical = setupCumulativeUnits(chain);
   if (canonical[0] !== input.unitsPerPack) {
     throw new PharmacyMedicineError('INVALID_CONVERSION');
@@ -238,37 +238,6 @@ type DatedPackLevelNode = PackLevelNode & {
 };
 
 /**
- * The levels in effect at `at`. Revising a pack level closes it and creates its
- * successor in the same version group without reparenting its children, so a
- * child may still point at the closed version. It is re-linked to the effective
- * version of that parent.
- */
-function effectivePackLevels<T extends DatedPackLevelNode>(
-  packLevels: readonly T[],
-  at: Date
-): T[] {
-  const time = at.getTime();
-  const isEffective = (node: T) =>
-    (node.effectiveFrom === undefined || node.effectiveFrom.getTime() <= time) &&
-    (node.effectiveTo === undefined ||
-      node.effectiveTo === null ||
-      node.effectiveTo.getTime() > time);
-  const byId = new Map(packLevels.map((node) => [node.id, node]));
-  const effectiveByGroup = new Map<string, string>();
-  for (const node of packLevels) {
-    if (node.versionGroupId !== undefined && isEffective(node)) {
-      effectiveByGroup.set(node.versionGroupId, node.id);
-    }
-  }
-  return packLevels.filter(isEffective).map((node) => {
-    const parent = node.parentPackLevelId === null ? undefined : byId.get(node.parentPackLevelId);
-    if (!parent || isEffective(parent) || parent.versionGroupId === undefined) return node;
-    const current = effectiveByGroup.get(parent.versionGroupId);
-    return current ? { ...node, parentPackLevelId: current } : node;
-  });
-}
-
-/**
  * DEV-830 (F05): the canonical base units one sale unit at `packLevelId` holds,
  * derived from the stored pack setup alone. Both arrangements the counter can
  * offer are read: the full hierarchy (`saleUnitOptions`) and the setup in effect
@@ -282,9 +251,26 @@ export function packLevelCanonicalUnits(input: {
   at: Date;
 }): number[] {
   const counts = new Set<number>();
-  const read = (levels: readonly PackLevelNode[]) => {
+  const read = (levels: readonly DatedPackLevelNode[]) => {
     try {
-      counts.add(setupCumulativeUnits(chainFrom(levels, input.packLevelId))[0]!);
+      const chain = chainFrom(levels, input.packLevelId);
+      // Across every stored version, a chain that stops at a version whose other
+      // version holds the children is cut short, not a complete chain to a leaf.
+      const leaf = chain[chain.length - 1] as DatedPackLevelNode;
+      if (
+        leaf.versionGroupId !== undefined &&
+        levels.some(
+          (node) =>
+            node.parentPackLevelId !== null &&
+            levels.some(
+              (parent) =>
+                parent.id === node.parentPackLevelId &&
+                parent.versionGroupId === leaf.versionGroupId
+            )
+        )
+      )
+        return;
+      counts.add(setupCumulativeUnits(chain)[0]!);
     } catch {
       // Not derivable from this arrangement.
     }
@@ -422,11 +408,36 @@ export function resolveCounterSaleUnits(input: {
     // Fall through to the medicine's own setup below.
   }
   const effective = effectivePackLevels(input.packLevels, input.at);
-  const saleUnits = setupSaleUnitOptions({
+  const setupUnits = setupSaleUnitOptions({
     packLevels: effective,
     lotUnitsPerPack: input.lotUnitsPerPack,
     otherLotUnitsPerPack: input.otherLotUnitsPerPack,
   });
+  // T3e: when the lot's own pack level still resolves, but to a size other than the
+  // `unitsPerPack` frozen when the lot was received, the frozen size wins. The setup
+  // may still offer the levels strictly inside the lot's pack (a 120-tablet box sells
+  // by the setup's strip of 10), but never the lot's own level or one above it at a
+  // setup size: that would sell part of the sealed pack under its own name (a strip
+  // received as 100 units sold as a "strip of 10") or relabel it as a larger pack.
+  // Such a lot sells only as its own sealed pack at the frozen size and the loose
+  // unit, priced from that frozen size, below.
+  const lot = input.packLevels.find((node) => node.id === input.lotPackLevelId);
+  const lotLevelSizes = packLevelCanonicalUnits({
+    packLevels: input.packLevels,
+    packLevelId: input.lotPackLevelId,
+    at: input.at,
+  });
+  const resizesLotLevel =
+    lotLevelSizes.length > 0 &&
+    !lotLevelSizes.includes(input.lotUnitsPerPack) &&
+    setupUnits.some((option) => {
+      const node = effective.find((level) => level.id === option.packLevelId);
+      return (
+        option.packLevelId === input.lotPackLevelId ||
+        (lot?.versionGroupId !== undefined && node?.versionGroupId === lot.versionGroupId)
+      );
+    });
+  const saleUnits = resizesLotLevel ? [] : setupUnits;
   if (saleUnits.length > 0) return { saleUnits, packMismatch: null };
   try {
     // FEFO may also draw on the other lots, so the sealed pack is offered only
@@ -454,29 +465,12 @@ export function resolveCounterSaleUnits(input: {
 }
 
 /**
- * Canonical units in one pack at each level of a setup chain, outermost first.
- * A lone top level counts its own `unitsPerParent`; otherwise the leaf is one
- * canonical unit and each level above multiplies its child's count.
+ * Canonical units in one pack at each level of a setup chain, outermost first,
+ * by the one rule receiving also freezes lots with (`basePackUnitsDownChain`).
  */
 function setupCumulativeUnits(chain: readonly PackLevelNode[]): number[] {
-  const received = canonicalUnitsDownChain(chain.map((node) => node.unitsPerParent));
-  const leaf = chain[chain.length - 1]!;
-  if (chain.length === 1) {
-    // A lone top level is a pack of its own units; a leaf under a parent is one unit.
-    return [leaf.parentPackLevelId === null ? received[0]! : 1];
-  }
-  // Older catalogues end in a base-unit node (UNIT, TABLET, ...) that stores its
-  // multiplier on the child: that node is one canonical unit and each level below the
-  // top counts what it holds. The top level keeps the receiving size.
-  if (!CONTAINER_LEVELS.has(leaf.level) && leaf.unitsPerParent > 1) {
-    const top = chain[0]!.parentPackLevelId === null ? received[0]! : received[1]!;
-    return [top, ...received.slice(2), 1];
-  }
-  return received;
+  return basePackUnitsDownChain(chain, chain[0]!.parentPackLevelId !== null);
 }
-
-/** Stored levels that hold other levels; any other leaf label is the base unit. */
-const CONTAINER_LEVELS = new Set(['CARTON', 'BOX', 'STRIP', 'PACK']);
 
 /**
  * The pack setup in shop words, outermost first: `1 box = 10 strips × 10 tablets`.
@@ -492,22 +486,26 @@ export function describePackSetup(
   );
   if (roots.length !== 1) return null;
   let chain: PackLevelNode[];
+  let sizes: number[];
   try {
     chain = chainFrom(packLevels, roots[0]!.id);
+    sizes = setupCumulativeUnits(chain);
   } catch {
     return null;
   }
   const top = chain[0]!;
   if (chain.length === 1) {
-    return `1 ${packWord(top.level)} = ${top.unitsPerParent} ${plural(unitNoun, top.unitsPerParent)}`;
+    return `1 ${packWord(top.level)} = ${sizes[0]} ${plural(unitNoun, sizes[0]!)}`;
   }
-  const parts = chain
-    .slice(1)
-    .map((node, index, rest) =>
-      index === rest.length - 1
-        ? `${node.unitsPerParent} ${plural(unitNoun, node.unitsPerParent)}`
-        : `${node.unitsPerParent} ${plural(packWord(node.level), node.unitsPerParent)}`
-    );
+  // Each level below the top, counted inside its parent; a base-unit leaf (size 1) is
+  // named by the unit noun, and a container leaf adds the units it holds.
+  const parts = chain.slice(1).map((node, index) => {
+    const count = sizes[index]! / sizes[index + 1]!;
+    const noun = sizes[index + 1] === 1 ? unitNoun : packWord(node.level);
+    return `${count} ${plural(noun, count)}`;
+  });
+  const leafUnits = sizes[sizes.length - 1]!;
+  if (leafUnits !== 1) parts.push(`${leafUnits} ${plural(unitNoun, leafUnits)}`);
   return `1 ${packWord(top.level)} = ${parts.join(' × ')}`;
 }
 
