@@ -2820,13 +2820,24 @@ export async function demandAggregate(
     _sum: { quantity: true, estimatedValueMinor: true, estimatedMarginMinor: true },
     orderBy: { _count: { requestedMedicineId: 'desc' } },
   });
+  const medicineIds = [...new Set(rows.flatMap((row) => row.requestedMedicineId ?? []))];
+  const medicines = medicineIds.length
+    ? await db.medicine.findMany({
+        where: { organizationId: scope.organizationId, id: { in: medicineIds } },
+        select: { id: true, productName: true },
+      })
+    : [];
+  const names = new Map(medicines.map((medicine) => [medicine.id, medicine.productName]));
   return {
     label: 'Estimate',
     method: 'Explicit POS-10 events grouped by requested item and cause',
     window: { from, to },
     exclusions: ['searches without an explicit event', 'abandoned carts'],
     confidence: 'observed-events-only',
-    rows,
+    rows: rows.map((row) => ({
+      ...row,
+      medicineName: row.requestedMedicineId ? (names.get(row.requestedMedicineId) ?? null) : null,
+    })),
   };
 }
 

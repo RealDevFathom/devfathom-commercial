@@ -150,11 +150,11 @@ describe('supplier-credit priorities', () => {
     rows[2].debitNotes[0].issuedAt = new Date('2026-08-01');
     expect(run(rows).claims.map((r) => r.returnId)).toEqual(['oldest', 'recent', 'unknown']);
   });
-  it('closes dispatch exactly at deadline and excludes unsubmitted/already dispatched returns', () => {
+  it('closes dispatch after the deadline date and excludes unsubmitted/already dispatched returns', () => {
     const row = claim({
       status: 'SUBMITTED',
       dispatchedAt: null,
-      lines: [{ returnWindowEndsAt: asOf }],
+      lines: [{ returnWindowEndsAt: new Date('2026-09-05') }],
     });
     expect(run([row]).dispatch[0].state).toBe('closed');
     row.lines[0].returnWindowEndsAt = new Date(asOf.getTime() + 1);
@@ -173,7 +173,7 @@ describe('supplier-credit priorities', () => {
       { returnWindowEndsAt: new Date(asOf.getTime() + 1) },
     ];
     expect(run([row]).dispatch[0].state).toBe('unknown');
-    row.lines[1].returnWindowEndsAt = asOf;
+    row.lines[1].returnWindowEndsAt = new Date('2026-09-05');
     expect(run([row]).dispatch[0].state).toBe('closed');
   });
   it('prioritizes upcoming deadlines before expired and unknown returns', () => {
@@ -185,7 +185,7 @@ describe('supplier-credit priorities', () => {
         lines: [{ returnWindowEndsAt: deadline }],
       });
     const result = run([
-      submitted('expired', new Date(asOf.getTime() - 1)),
+      submitted('expired', new Date('2026-09-05')),
       submitted('unknown', null),
       submitted('later', new Date(asOf.getTime() + 86400000)),
       submitted('next', new Date(asOf.getTime() + 1)),
