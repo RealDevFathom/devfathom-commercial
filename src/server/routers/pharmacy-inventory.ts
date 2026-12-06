@@ -697,6 +697,14 @@ async function lockExpiringLot(db: ScopedDb, scope: LedgerScope, inventoryLotId:
   // DEV-853: a lot whose expiry was never recorded is not on the near-expiry
   // board, so no expiry action applies until staff record its real expiry.
   const expiresAt = lot.batch.expiresAt;
+  if (lot.untracked) {
+    // UR1: untracked stock has no expiry by design; there is nothing to record later.
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message:
+        'This stock was received without batch and expiry, so no expiry action applies to it. Check it by hand and adjust the count if packs are out of date.',
+    });
+  }
   if (expiresAt === null) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
@@ -2776,7 +2784,7 @@ export const pharmacyInventoryRouter = router({
             ...tenant,
             disposition: 'AVAILABLE',
             onHandUnits: { gt: 0 },
-            lot: { batch: { OR: [{ expiresAt: null }, { batchNumber: null }] } },
+            lot: { untracked: false, batch: { OR: [{ expiresAt: null }, { batchNumber: null }] } },
           },
           orderBy: [{ inventoryLotId: 'asc' }, { stockLocationId: 'asc' }],
           take: 500,

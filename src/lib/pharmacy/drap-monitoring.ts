@@ -9,6 +9,7 @@ import { lockRecallAuthority, lockRecallBatches, quarantinePart } from './invent
 import { isAllBatches, lockConfirmingDrapRecall, lockClosingDrapRecall } from './drap-recall-lock';
 import { confirmPriceChanges } from './pricing';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
+import { untrackedStockForMedicines } from './untracked-stock';
 
 export type DrapPriceNotice = {
   kind: 'PRICE';
@@ -276,8 +277,14 @@ export async function ingestDrapNotice(
   // medicine-scope recall only when every known batch is named; otherwise it is
   // deliberately surfaced for confirmation instead of broadening silently.
   if (batches.length > 1 && notice.batchNumbers?.length) {
+    // UR1: untracked stock has no batch number a named list could ever cover, so it never
+    // makes a complete list look partial. It is reported separately on the review screen.
     const allCount = await db.pharmacyManufacturingBatch.count({
-      where: { organizationId: scope.organizationId, medicineId },
+      where: {
+        organizationId: scope.organizationId,
+        medicineId,
+        lots: { none: { untracked: true } },
+      },
     });
     if (allCount !== batches.length)
       return draft('AMBIGUOUS', { medicineId, candidateBatches: batches });
@@ -366,8 +373,15 @@ export async function confirmDrapRecall(
   // another batch has arrived, confirming would broaden it, so it is refused.
   if (!batchesNamed) await lockConfirmingDrapRecall(db, scope.organizationId, medicineId);
   const medicineScope = !batchesNamed || batchIds.length > 1;
+  // UR1: a recall that names batches never reaches untracked stock (it has no batch number);
+  // that stock is surfaced for a hand check instead. An alert naming no batch still covers
+  // every batch of the medicine, as before.
   const current = await db.pharmacyManufacturingBatch.findMany({
-    where: { organizationId: scope.organizationId, medicineId },
+    where: {
+      organizationId: scope.organizationId,
+      medicineId,
+      ...(batchesNamed ? { lots: { none: { untracked: true } } } : {}),
+    },
     select: { id: true },
   });
   const currentIds = new Set(current.map(({ id }) => id));
@@ -579,6 +593,16 @@ export async function drapRecallReviewQueue(db: ScopedDb, scope: ActorScope) {
       : [],
   ]);
   const medicineById = new Map(medicines.map((m) => [m.id, m]));
+  // UR1: untracked stock of every medicine an alert concerns, reported separately from the
+  // named-batch match. Nothing is blocked or quarantined because of it.
+  const concernedMedicineIds = new Set<string>(medicineIds);
+  for (const row of decided) {
+    const details = (row.matchDetails ?? {}) as { medicineId?: unknown };
+    if (typeof details.medicineId === 'string') concernedMedicineIds.add(details.medicineId);
+  }
+  const untrackedByMedicine = await untrackedStockForMedicines(db, scope.organizationId, [
+    ...concernedMedicineIds,
+  ]);
   const unitsByBatch = new Map(stock.map((row) => [row.batchId, Number(row.units)]));
   const view = (row: (typeof pending)[number]) => {
     const payload = (row.recallPayload ?? {}) as Partial<DrapRecallNotice>;
@@ -635,6 +659,12 @@ export async function drapRecallReviewQueue(db: ScopedDb, scope: ActorScope) {
         availableUnits: unitsByBatch.get(batch.id) ?? 0,
       })),
       candidateBatches: details.candidateBatches ?? [],
+      untrackedStock: [
+        ...new Set([
+          ...(details.medicineId ? [details.medicineId] : []),
+          ...(details.candidateMedicineIds ?? []),
+        ]),
+      ].flatMap((id) => untrackedByMedicine.get(id) ?? []),
       recallScope:
         row.matchStatus === 'MATCHED'
           ? !allBatches && matchedBatches.length === 1

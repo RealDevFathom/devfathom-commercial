@@ -1042,6 +1042,54 @@ describe('PH-A5 expiry recovery integration', () => {
     });
   });
 
+  describe('UR1: undated and untracked lots refuse every expiry action', () => {
+    const lot = (untracked: boolean) => ({
+      printedMrpMinor: 5_000,
+      untracked,
+      batch: {
+        expiresAt: null,
+        batchNumber: null,
+        state: 'ACTIVE',
+        medicineId: 'medicine_1',
+        medicine: {
+          rx: false,
+          otc: true,
+          restricted: false,
+          controlled: false,
+          productFamily: 'PHARMACEUTICAL',
+        },
+      },
+    });
+    const position = {
+      branchId: 'branch_a',
+      inventoryLotId: 'lot_loose',
+      stockLocationId: 'location_1',
+    };
+
+    it('refuses a mark-down on an untracked lot with a plain message instead of throwing', async () => {
+      grant([allow('pharmacy:inventory')]);
+      db.pharmacyInventoryLot.findFirst.mockResolvedValue(lot(true));
+      await expect(
+        caller().draftExpiryMarkdown({ ...position, markdownPercent: 20, reason: 'Near expiry' })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('received without batch and expiry'),
+      });
+      expect(db.pharmacyStockSignalEvent.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses a mark-down on a DEV-853 undated lot with the record-it-first message', async () => {
+      grant([allow('pharmacy:inventory')]);
+      db.pharmacyInventoryLot.findFirst.mockResolvedValue(lot(false));
+      await expect(
+        caller().draftExpiryMarkdown({ ...position, markdownPercent: 20, reason: 'Near expiry' })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('Record its batch and expiry first'),
+      });
+    });
+  });
+
   it.each([
     ['Rx', { rx: true, restricted: false, controlled: false }],
     ['restricted', { rx: false, restricted: true, controlled: false }],

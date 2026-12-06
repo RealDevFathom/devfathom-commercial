@@ -2931,6 +2931,9 @@ model PharmacyInventoryLot {
   receivedExpiresAt       DateTime?
   receivedExpiryPrecision PharmacyExpiryPrecision?
   receivedAt              DateTime?
+  /// UR1: received below box level with no batch or expiry by design (never to be recorded
+  /// later), as opposed to DEV-853 stock whose batch and expiry are simply not yet recorded.
+  untracked               Boolean                 @default(false)
   /// DEV-90: immutable numeric alias encoded in the internal shelf-label Code128.
   shelfLabelNumber        Int                     @unique @default(autoincrement())
   createdAt               DateTime                @default(now())
@@ -14391,9 +14394,15 @@ model PharmacyGoodsReceiptLine {
   purchaseOrderLineId       String?
   medicineId                String
   packLevelId               String
-  batchNumber               String
-  printedExpiry             DateTime
-  expiryPrecision           PharmacyExpiryPrecision
+  /// UR1: null only on an `untracked` line (stock received below box level with no batch and
+  /// no expiry recorded). A tracked line keeps all three, enforced by pharmacy_grl_batch_check.
+  batchNumber               String?
+  printedExpiry             DateTime?
+  expiryPrecision           PharmacyExpiryPrecision?
+  /// UR1: an explicit, acknowledged choice, never inferred from a blank batch.
+  untracked                 Boolean                 @default(false)
+  untrackedAcknowledgedById String?
+  untrackedAcknowledgedAt   DateTime?
   printedMrpMinor           Int
   canonicalUnitsPerPack     Int
   receivedPacks             Int

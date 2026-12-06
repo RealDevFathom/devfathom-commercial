@@ -52,6 +52,8 @@ import {
   type InventoryPickerKind,
 } from '@/lib/pharmacy/inventory-lot-picker';
 import { formatLotExpiry } from '@/lib/pharmacy/product-class';
+import { untrackedStockForMedicines } from '@/lib/pharmacy/untracked-stock';
+import { UntrackedStockNotice } from '@/components/pharmacy/untracked-stock-notice';
 import {
   listQuarantineHolds,
   QUARANTINE_SAFETY_RELEASE_REFUSED,
@@ -577,6 +579,26 @@ export default async function PharmacyInventoryPage({
   ]);
   const writeOffOptions = inventoryPickerOptions('writeOff', lots);
   const recallOptions = inventoryPickerOptions('recall', recallLotPage.rows);
+  // UR1: an open recall for a medicine that has untracked stock on this branch says so, with the
+  // shelf, so staff check it by hand. Informational only; nothing is blocked because of it.
+  const openRecalls = recalls.filter((recall) => recall.status === 'OPEN');
+  const recallBatchIds = openRecalls.flatMap((recall) => (recall.batchId ? [recall.batchId] : []));
+  const recallBatchMedicines = recallBatchIds.length
+    ? await ctx.db.pharmacyManufacturingBatch.findMany({
+        where: { organizationId, id: { in: recallBatchIds } },
+        select: { id: true, medicineId: true },
+      })
+    : [];
+  const medicineOfRecall = (recall: (typeof recalls)[number]) =>
+    recall.medicineId ??
+    recallBatchMedicines.find((batch) => batch.id === recall.batchId)?.medicineId ??
+    null;
+  const untrackedByMedicine = await untrackedStockForMedicines(
+    ctx.db,
+    organizationId,
+    [...new Set(openRecalls.flatMap((recall) => medicineOfRecall(recall) ?? []))],
+    [branch.id]
+  );
 
   async function perform(data: FormData) {
     'use server';
@@ -1799,6 +1821,13 @@ export default async function PharmacyInventoryPage({
                     </div>
                     <StatusPill status={label(recall.status)} tone={tone(recall.status)} />
                   </div>
+                  {recall.status === 'OPEN' ? (
+                    <div className="mt-3">
+                      <UntrackedStockNotice
+                        rows={untrackedByMedicine.get(medicineOfRecall(recall) ?? '') ?? []}
+                      />
+                    </div>
+                  ) : null}
                   {recall.status === 'OPEN' ? (
                     <div className="mt-3 flex gap-2">
                       {!acknowledged ? (
