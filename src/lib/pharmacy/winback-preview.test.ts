@@ -172,6 +172,10 @@ function readOnlyDb(options: {
   consents: Record<string, unknown>[];
   templates: Record<string, unknown>[];
   drugCustomerIds?: string[];
+  /** What the database pager returns, already filtered and ordered: (customerId, kind). */
+  eligible: { customerId: string; kind: 'REFILL_DUE_UTILITY' | 'NON_DRUG_MARKETING' }[];
+  previousBranch?: string | null;
+  failOn?: RegExp;
 }) {
   const reads: Record<string, unknown>[] = [];
   const forbidden = (name: string) => () => {
@@ -182,7 +186,8 @@ function readOnlyDb(options: {
       {
         findMany: vi.fn(async (args: unknown) => {
           reads.push({ name, args });
-          return rows();
+          const ids = (args as { where?: { id?: { in?: string[] } } }).where?.id?.in;
+          return rows().filter((row) => !ids || ids.includes((row as { id: string }).id));
         }),
       },
       {
@@ -205,10 +210,23 @@ function readOnlyDb(options: {
         ? query.join('?')
         : (query.strings ?? [query.sql]).join('?');
       queries.push(text);
-      if (/current_setting\('app\.current_branch_id'/.test(text)) return [{ previous: null }];
+      if (/current_setting\('app\.current_branch_id'/.test(text))
+        return [{ previous: options.previousBranch ?? null }];
       if (/set_config/.test(text)) {
         bound.push(String(values[0]));
         return [{ set_config: '' }];
+      }
+      if (options.failOn?.test(text)) throw new Error('read failed');
+      if (/GROUP BY x\.kind/.test(text))
+        return ['REFILL_DUE_UTILITY', 'NON_DRUG_MARKETING'].flatMap((kind) => {
+          const count = options.eligible.filter((row) => row.kind === kind).length;
+          return count ? [{ kind, count: BigInt(count) }] : [];
+        });
+      if (/LIMIT/.test(text)) {
+        const bindings = (query as unknown as { values: unknown[] }).values;
+        const offset = Number(bindings[bindings.length - 1]);
+        const limit = Number(bindings[bindings.length - 2]);
+        return options.eligible.slice(offset, offset + limit);
       }
       if (/MAX\(s\."completedAt"\)/.test(text))
         return options.churn.map((row) => ({
@@ -229,6 +247,7 @@ describe('readWinBackPreview', () => {
   const fixture = () =>
     readOnlyDb({
       churn: ids.map((id) => churn(id)),
+      eligible: ids.map((customerId) => ({ customerId, kind: 'NON_DRUG_MARKETING' as const })),
       customers: ids.map((id) => ({
         id,
         displayName: `Name ${id}`,
@@ -305,6 +324,11 @@ describe('readWinBackPreview', () => {
       ]),
       templates: [OFFER],
       drugCustomerIds: ['b'],
+      // Even if the pager listed the drug customer, the planner guard drops the offer.
+      eligible: [
+        { customerId: 'a', kind: 'NON_DRUG_MARKETING' },
+        { customerId: 'b', kind: 'NON_DRUG_MARKETING' },
+      ],
     });
     const preview = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW });
     expect(preview.items.map((item) => [item.customerId, item.kind])).toEqual([
@@ -320,9 +344,70 @@ describe('readWinBackPreview', () => {
       ],
       consents: [consent('p-a', 'MARKETING')],
       templates: [],
+      eligible: [],
     });
     const preview = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW });
     expect(preview).toMatchObject({ total: 0, items: [], offerTemplateAvailable: false, page: 1 });
     expect(preview.pageCount).toBe(1);
+  });
+
+  it('pages in the database: the offset and limit follow the page and the order is stable', async () => {
+    const { db, queries } = fixture();
+    const seen: string[] = [];
+    for (const page of [1, 2, 3]) {
+      const result = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page, now: NOW });
+      expect(result.items.map((item) => item.customerId)).toEqual(
+        ids.slice((page - 1) * 50, page * 50)
+      );
+      seen.push(...result.items.map((item) => item.customerId));
+    }
+    expect(seen).toEqual(ids);
+    expect(
+      queries.filter((text) => /LIMIT/.test(text) && /ORDER BY x\.score DESC/.test(text))
+    ).toHaveLength(3);
+  });
+
+  it('refuses a transaction already bound to a different branch, and reads nothing', async () => {
+    const { db, reads, bound } = readOnlyDb({
+      churn: [churn('a')],
+      customers: [],
+      consents: [],
+      templates: [],
+      eligible: [],
+      previousBranch: 'other-branch',
+    });
+    await expect(
+      readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW })
+    ).rejects.toMatchObject({ reason: 'CROSS_BRANCH_REFERENCE' });
+    expect(reads).toEqual([]);
+    expect(bound).toEqual([]);
+  });
+
+  it('accepts a transaction already bound to the same branch and leaves it bound', async () => {
+    const { db, bound } = readOnlyDb({
+      churn: [churn('a')],
+      customers: [],
+      consents: [],
+      templates: [],
+      eligible: [],
+      previousBranch: 'b1',
+    });
+    await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW });
+    expect(bound).toEqual(['b1', 'b1']);
+  });
+
+  it('restores the previous binding when the read throws', async () => {
+    const { db, bound } = readOnlyDb({
+      churn: [churn('a')],
+      customers: [],
+      consents: [],
+      templates: [],
+      eligible: [{ customerId: 'a', kind: 'NON_DRUG_MARKETING' }],
+      failOn: /GROUP BY x\.kind/,
+    });
+    await expect(
+      readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW })
+    ).rejects.toThrow('read failed');
+    expect(bound).toEqual(['b1', '']);
   });
 });

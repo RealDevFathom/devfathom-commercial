@@ -244,7 +244,8 @@ describe('pharmacy report catalog filters', () => {
     expect(screen.getByRole('heading', { name: 'Win-back preview' })).toBeVisible();
     expect(winBackPreview).toHaveBeenCalledWith({ branchId: 'b1', page: 2 });
     expect(screen.getByText('Page 2 of 3 · 50 per page')).toBeVisible();
-    expect(screen.getByText('PKR 2,500.00')).toBeVisible();
+    // The narrow-width card and the wide-width table each show the amount.
+    expect(screen.getAllByText('PKR 2,500.00')).toHaveLength(2);
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 

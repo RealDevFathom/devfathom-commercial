@@ -3,7 +3,8 @@ import 'server-only';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { pharmacyCalendarDay } from './business-day';
-import { CHURN_SCORING_POLICY } from './churn-score';
+import { CHURN_SCORING_POLICY, churnScoreFraction } from './churn-score';
+import { PharmacyInventoryError } from './inventory';
 import {
   computeRfmSegments,
   namesDrugContent,
@@ -15,7 +16,7 @@ import {
   type RfmWinBackConfig,
 } from './rfm-winback';
 
-/** G9d: the win-back preview lists this many customers per page; the server slices the list. */
+/** G9d: the win-back preview lists this many customers per page; the database pages the list. */
 export const WINBACK_PREVIEW_PAGE_SIZE = 50;
 
 /**
@@ -32,8 +33,6 @@ export const WINBACK_PREVIEW_DEFAULTS = {
 } as const;
 
 const DAY_MS = 86_400_000;
-/** Ids per IN-list, so one huge branch never builds one huge statement. */
-const ID_CHUNK = 1_000;
 
 export const WINBACK_RFM_SEGMENTS: readonly RfmSegment[] = [
   'CHAMPION',
@@ -98,13 +97,6 @@ type ConsentRow = {
   revokedAt: Date | null;
   recordedAt: Date;
 };
-
-function chunks<T>(values: readonly T[], size = ID_CHUNK): T[][] {
-  const out: T[][] = [];
-  for (let index = 0; index < values.length; index += size)
-    out.push(values.slice(index, index + size));
-  return out;
-}
 
 /**
  * The first reviewed WhatsApp template of the branch that passes the offer policy
@@ -177,7 +169,7 @@ export function buildWinBackList(
       receiptCount: customer.churn.receiptCount,
       completedSalesMinor: Number(customer.churn.monetaryMinor),
       observedPeriods: WINBACK_PREVIEW_DEFAULTS.observedPeriods,
-      churnScore: customer.churn.score / 100,
+      churnScore: churnScoreFraction(customer.churn.score),
       hasDrugPurchase: customer.hasDrugPurchase,
       refillDue: customer.refillDue,
       reminderWhatsAppConsent: reachable && consent(customer.patientId, 'REMINDERS'),
@@ -222,13 +214,101 @@ export async function readWinBackPreview(
   // Refill subscriptions are branch-owned: their row security admits only the bound branch.
   // Bind the already-authorized branch for this read, then put back whatever was bound before.
   const [{ previous }] = await db.$queryRaw<{ previous: string | null }[]>`
-    SELECT current_setting('app.current_branch_id', true) AS previous`;
+    SELECT NULLIF(current_setting('app.current_branch_id', true), '') AS previous`;
+  // A transaction already bound to another branch is refused, as the counter stock reads do.
+  if (previous && previous !== input.branchId)
+    throw new PharmacyInventoryError(
+      'CROSS_BRANCH_REFERENCE',
+      'The transaction is already bound to a different branch.'
+    );
   await db.$queryRaw`SELECT set_config('app.current_branch_id', ${input.branchId}, true)`;
   try {
     return await readBoundWinBackPreview(db, organizationId, input);
   } finally {
     await db.$queryRaw`SELECT set_config('app.current_branch_id', ${previous ?? ''}, true)`;
   }
+}
+
+/** The lowest whole churn score (0-100) that reaches the win-back threshold. */
+function minimumWinBackScore(threshold: number) {
+  for (let score = 0; score <= 100; score += 1)
+    if (churnScoreFraction(score) >= threshold) return score;
+  return 101;
+}
+
+/** Newest consent record (recorded by `now`) for the purpose is granted and not revoked. */
+function consentSql(purpose: 'REMINDERS' | 'MARKETING', now: Date) {
+  return Prisma.sql`COALESCE((
+    SELECT pc.granted AND pc."revokedAt" IS NULL
+    FROM pharmacy_patient_consents pc
+    WHERE pc."organizationId" = cu."organizationId"
+      AND pc."patientId" = cu."patientId"
+      AND pc.channel = 'WHATSAPP'
+      AND pc.purpose = ${purpose}::"PatientConsentPurpose"
+      AND pc."recordedAt" <= ${now}
+    ORDER BY pc.version DESC
+    LIMIT 1
+  ), false)`;
+}
+
+/**
+ * Customers who would be contacted, as a SQL relation of (customerId, kind, score): above the
+ * churn threshold, active, not opted out, with current consent for the message they would get.
+ * The drug history (any sale line in any branch of the organisation that is not a front-shop
+ * item) and the due refill decide the kind. Ordered by score then id so pages are stable.
+ */
+function eligibleSql(
+  organizationId: string,
+  branchId: string,
+  minimumScore: number,
+  offerAvailable: boolean,
+  now: Date
+) {
+  return Prisma.sql`
+    SELECT e."customerId", e.score, e.kind
+    FROM (
+      SELECT c."customerId", c.score,
+        CASE
+          WHEN d."hasDrug" THEN
+            CASE WHEN r."refillDue" AND ${consentSql('REMINDERS', now)}
+              THEN 'REFILL_DUE_UTILITY' END
+          WHEN ${offerAvailable} AND ${consentSql('MARKETING', now)}
+            THEN 'NON_DRUG_MARKETING'
+        END AS kind
+      FROM pharmacy_customer_churn_scores c
+      JOIN pharmacy_customers cu
+        ON cu."organizationId" = c."organizationId" AND cu.id = c."customerId"
+      CROSS JOIN LATERAL (
+        SELECT EXISTS (
+          SELECT 1
+          FROM pharmacy_sales s
+          JOIN pharmacy_sale_lines l
+            ON l."organizationId" = s."organizationId" AND l."saleId" = s.id
+          JOIN pharmacy_medicines m
+            ON m."organizationId" = l."organizationId" AND m.id = l."medicineId"
+          WHERE s."organizationId" = c."organizationId"
+            AND s."customerId" = c."customerId"
+            AND m."productFamily" <> 'FRONT_SHOP'
+        ) AS "hasDrug"
+      ) d
+      CROSS JOIN LATERAL (
+        SELECT EXISTS (
+          SELECT 1
+          FROM pharmacy_refill_subscriptions rs
+          WHERE rs."organizationId" = c."organizationId"
+            AND rs."branchId" = c."branchId"
+            AND rs."customerId" = c."customerId"
+            AND rs.status = 'ACTIVE'
+            AND rs."nextDueAt" - rs."reminderLeadDays" * interval '1 day' <= ${now}
+        ) AS "refillDue"
+      ) r
+      WHERE c."organizationId" = ${organizationId}
+        AND c."branchId" = ${branchId}
+        AND c.score >= ${minimumScore}
+        AND cu.active
+        AND cu."whatsappOptIn" IS TRUE
+    ) e
+    WHERE e.kind IS NOT NULL`;
 }
 
 async function readBoundWinBackPreview(
@@ -238,6 +318,8 @@ async function readBoundWinBackPreview(
 ): Promise<WinBackPreview> {
   const now = input.now ?? new Date();
   const config = rfmConfig();
+  // Segment counts cover every scored customer, so this narrow scan (no joins, no consent, no
+  // message text) stays in memory; the candidate work below is paged in the database.
   const churnRows: ChurnRow[] = await db.pharmacyCustomerChurnScore.findMany({
     where: { organizationId, branchId: input.branchId },
     select: {
@@ -257,7 +339,7 @@ async function readBoundWinBackPreview(
       receiptCount: row.receiptCount,
       completedSalesMinor: Number(row.monetaryMinor),
       observedPeriods: WINBACK_PREVIEW_DEFAULTS.observedPeriods,
-      churnScore: row.score / 100,
+      churnScore: churnScoreFraction(row.score),
       hasDrugPurchase: false,
       refillDue: false,
       reminderWhatsAppConsent: false,
@@ -280,30 +362,45 @@ async function readBoundWinBackPreview(
     orderBy: [{ approvedAt: 'desc' }, { id: 'asc' }],
   });
   const offer = pickReviewedOffer(templates);
+  const eligible = eligibleSql(
+    organizationId,
+    input.branchId,
+    minimumWinBackScore(config.winBackChurnScore),
+    Boolean(offer),
+    now
+  );
 
-  const candidates = churnRows.filter((row) => row.score / 100 >= config.winBackChurnScore);
-  const candidateIds = candidates.map((row) => row.customerId);
-  const customerRows: {
-    id: string;
-    displayName: string;
-    patientId: string;
-    active: boolean;
-    whatsappOptIn: boolean | null;
-  }[] = [];
-  const consentRows: ConsentRow[] = [];
-  const drugCustomers = new Set<string>();
-  const refillDue = new Set<string>();
-  for (const ids of chunks(candidateIds)) {
-    const found = await db.pharmacyCustomer.findMany({
-      where: { organizationId, id: { in: ids } },
-      select: { id: true, displayName: true, patientId: true, active: true, whatsappOptIn: true },
-    });
-    customerRows.push(...found);
-    consentRows.push(
-      ...(await db.patientConsent.findMany({
+  const kindRows = await db.$queryRaw<{ kind: string; count: bigint | number }[]>(Prisma.sql`
+    SELECT x.kind, COUNT(*) AS count FROM (${eligible}) x GROUP BY x.kind`);
+  const kindCounts = { REFILL_DUE_UTILITY: 0, NON_DRUG_MARKETING: 0 };
+  for (const row of kindRows)
+    if (row.kind in kindCounts) kindCounts[row.kind as keyof typeof kindCounts] = Number(row.count);
+  const total = kindCounts.REFILL_DUE_UTILITY + kindCounts.NON_DRUG_MARKETING;
+  const pageCount = Math.max(1, Math.ceil(total / WINBACK_PREVIEW_PAGE_SIZE));
+  const page = Math.min(Math.max(1, Math.floor(input.page)), pageCount);
+
+  const pageRows = total
+    ? await db.$queryRaw<{ customerId: string }[]>(Prisma.sql`
+        SELECT x."customerId" FROM (${eligible}) x
+        ORDER BY x.score DESC, x."customerId" ASC
+        LIMIT ${WINBACK_PREVIEW_PAGE_SIZE} OFFSET ${(page - 1) * WINBACK_PREVIEW_PAGE_SIZE}`)
+    : [];
+  const pageIds = pageRows.map((row) => row.customerId);
+  const churnById = new Map(churnRows.map((row) => [row.customerId, row]));
+
+  // Only the listed page is read again, to build the exact message; the planner and its final
+  // guard run on these rows, so the text never comes from the SQL above.
+  const customerRows = pageIds.length
+    ? await db.pharmacyCustomer.findMany({
+        where: { organizationId, id: { in: pageIds } },
+        select: { id: true, displayName: true, patientId: true, active: true, whatsappOptIn: true },
+      })
+    : [];
+  const consentRows: ConsentRow[] = customerRows.length
+    ? await db.patientConsent.findMany({
         where: {
           organizationId,
-          patientId: { in: found.map((customer) => customer.patientId) },
+          patientId: { in: customerRows.map((customer) => customer.patientId) },
           channel: 'WHATSAPP',
           purpose: { in: ['REMINDERS', 'MARKETING'] },
         },
@@ -315,9 +412,11 @@ async function readBoundWinBackPreview(
           revokedAt: true,
           recordedAt: true,
         },
-      }))
-    );
-    // Any line of any sale of the customer, in any branch, that is not a front-shop item.
+      })
+    : [];
+  const drugCustomers = new Set<string>();
+  const refillDue = new Set<string>();
+  if (pageIds.length) {
     const drug = await db.$queryRaw<{ customerId: string }[]>(Prisma.sql`
       SELECT DISTINCT s."customerId"
       FROM pharmacy_sales s
@@ -326,7 +425,7 @@ async function readBoundWinBackPreview(
       JOIN pharmacy_medicines m
         ON m."organizationId" = l."organizationId" AND m.id = l."medicineId"
       WHERE s."organizationId" = ${organizationId}
-        AND s."customerId" = ANY(${ids}::text[])
+        AND s."customerId" = ANY(${pageIds}::text[])
         AND m."productFamily" <> 'FRONT_SHOP'
     `);
     for (const row of drug) drugCustomers.add(row.customerId);
@@ -334,7 +433,7 @@ async function readBoundWinBackPreview(
       where: {
         organizationId,
         branchId: input.branchId,
-        customerId: { in: ids },
+        customerId: { in: pageIds },
         status: 'ACTIVE',
       },
       select: { customerId: true, nextDueAt: true, reminderLeadDays: true },
@@ -348,9 +447,10 @@ async function readBoundWinBackPreview(
   }
 
   const customerById = new Map(customerRows.map((customer) => [customer.id, customer]));
-  const inputs: WinBackCustomerInput[] = candidates.flatMap((churn) => {
-    const customer = customerById.get(churn.customerId);
-    return customer
+  const inputs: WinBackCustomerInput[] = pageIds.flatMap((id) => {
+    const customer = customerById.get(id);
+    const churn = churnById.get(id);
+    return customer && churn
       ? [
           {
             customerId: customer.id,
@@ -365,15 +465,7 @@ async function readBoundWinBackPreview(
         ]
       : [];
   });
-  const actions = buildWinBackList(inputs, consentRows, offer, now);
-
-  const total = actions.length;
-  const pageCount = Math.max(1, Math.ceil(total / WINBACK_PREVIEW_PAGE_SIZE));
-  const page = Math.min(Math.max(1, Math.floor(input.page)), pageCount);
-  const pageActions = actions.slice(
-    (page - 1) * WINBACK_PREVIEW_PAGE_SIZE,
-    page * WINBACK_PREVIEW_PAGE_SIZE
-  );
+  const pageActions = buildWinBackList(inputs, consentRows, offer, now);
 
   const lastPurchase = new Map<string, Date>();
   if (pageActions.length) {
@@ -415,10 +507,7 @@ async function readBoundWinBackPreview(
     winBackChurnScorePercent: Math.round(config.winBackChurnScore * 100),
     segmentCounts,
     offerTemplateAvailable: Boolean(offer),
-    kindCounts: {
-      REFILL_DUE_UTILITY: actions.filter((action) => action.kind === 'REFILL_DUE_UTILITY').length,
-      NON_DRUG_MARKETING: actions.filter((action) => action.kind === 'NON_DRUG_MARKETING').length,
-    },
+    kindCounts,
     items,
   };
 }

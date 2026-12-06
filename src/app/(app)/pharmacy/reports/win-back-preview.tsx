@@ -85,50 +85,84 @@ export function WinBackPreviewView({
                 lapsing and have agreed to receive the message.
               </p>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <caption className="sr-only">Customers who would be contacted</caption>
-                  <thead className="font-mono text-xs uppercase text-text-muted">
-                    <tr>
-                      {['Customer', 'Segment', 'Last purchase', 'Message', 'Preview text'].map(
-                        (label) => (
-                          <th key={label} scope="col" className="p-2 text-left">
-                            {label}
-                          </th>
-                        )
-                      )}
-                      <th scope="col" className="p-2 text-right">
-                        Spent, 12 months
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {preview.items.map((item) => (
-                      <tr
-                        key={item.customerId}
-                        className="border-t border-border-subtle align-top hover:bg-surface-sunken"
-                      >
-                        <th scope="row" className="p-2 text-left font-medium">
-                          {item.displayName}
+              <>
+                <ul
+                  className="divide-y divide-border-subtle lg:hidden"
+                  aria-label="Customers who would be contacted"
+                >
+                  {preview.items.map((item) => (
+                    <li key={item.customerId} className="space-y-2 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-sm font-semibold wrap-anywhere">{item.displayName}</h3>
+                        <StatusPill
+                          status={item.kind}
+                          tone={item.includesOffer ? 'info' : 'neutral'}
+                          label={KIND_LABELS[item.kind]}
+                        />
+                      </div>
+                      <dl className="space-y-1">
+                        {[
+                          ['Segment', SEGMENT_LABELS[item.segment]],
+                          ['Last purchase', item.lastPurchaseDate ?? '—'],
+                          ['Spent, 12 months', money(item.observedValueMinor)],
+                        ].map(([label, value]) => (
+                          <div key={label} className="grid grid-cols-2 gap-3">
+                            <dt className="font-mono text-xs uppercase text-text-muted">{label}</dt>
+                            <dd className="text-right font-mono text-sm tabular-nums">{value}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                      <p className="text-sm text-text-body wrap-anywhere">{item.text}</p>
+                    </li>
+                  ))}
+                </ul>
+                <div className="hidden overflow-x-auto lg:block">
+                  <table className="w-full text-sm">
+                    <caption className="sr-only">Customers who would be contacted</caption>
+                    <thead className="font-mono text-xs uppercase text-text-muted">
+                      <tr>
+                        {['Customer', 'Segment', 'Last purchase', 'Message', 'Preview text'].map(
+                          (label) => (
+                            <th key={label} scope="col" className="p-2 text-left">
+                              {label}
+                            </th>
+                          )
+                        )}
+                        <th scope="col" className="p-2 text-right">
+                          Spent, 12 months
                         </th>
-                        <td className="p-2">{SEGMENT_LABELS[item.segment]}</td>
-                        <td className="p-2 tabular-nums">{item.lastPurchaseDate ?? '—'}</td>
-                        <td className="p-2">
-                          <StatusPill
-                            status={item.kind}
-                            tone={item.includesOffer ? 'info' : 'neutral'}
-                            label={KIND_LABELS[item.kind]}
-                          />
-                        </td>
-                        <td className="min-w-64 p-2 text-text-body">{item.text}</td>
-                        <td className="p-2 text-right font-mono tabular-nums">
-                          {money(item.observedValueMinor)}
-                        </td>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {preview.items.map((item) => (
+                        <tr
+                          key={item.customerId}
+                          className="border-t border-border-subtle align-top hover:bg-surface-sunken"
+                        >
+                          <th scope="row" className="p-2 text-left font-medium">
+                            {item.displayName}
+                          </th>
+                          <td className="p-2">{SEGMENT_LABELS[item.segment]}</td>
+                          <td className="whitespace-nowrap p-2 tabular-nums">
+                            {item.lastPurchaseDate ?? '—'}
+                          </td>
+                          <td className="p-2">
+                            <StatusPill
+                              status={item.kind}
+                              tone={item.includesOffer ? 'info' : 'neutral'}
+                              label={KIND_LABELS[item.kind]}
+                            />
+                          </td>
+                          <td className="min-w-64 p-2 text-text-body">{item.text}</td>
+                          <td className="whitespace-nowrap p-2 text-right font-mono tabular-nums">
+                            {money(item.observedValueMinor)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
             <nav aria-label="Pages" className="mt-4 flex flex-wrap items-center gap-2">
               <span className="text-sm tabular-nums text-text-muted">

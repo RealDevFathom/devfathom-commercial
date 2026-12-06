@@ -10,6 +10,8 @@ const foreign = `${org}_foreign`;
 const branchA = `${org}_a`;
 const branchB = `${org}_b`;
 const foreignBranch = `${foreign}_a`;
+const paged = `${org}_paged`;
+const pagedBranch = `${paged}_a`;
 const now = new Date('2026-12-06T08:00:00Z');
 const OFFER = 'Save on personal-care essentials this week. Reply STOP to opt out.';
 const DRUG_NAME = 'Panadol Synthetic';
@@ -260,6 +262,33 @@ describe.skipIf(!url)('win-back preview on restricted PostgreSQL', () => {
         optIn: true,
         consent: { purpose: 'MARKETING', granted: true },
       });
+      // Churn-scored and consented in branch A, but the only drug sale was at branch B of the
+      // same organisation: no offer in A's preview.
+      await seedCustomer(db, {
+        organizationId: org,
+        branchId: branchB,
+        bought: 'drug',
+        id: `${org}_drugelsewhere`,
+        optIn: true,
+        consent: { purpose: 'MARKETING', granted: true },
+      });
+      await db.$queryRaw`SELECT set_config('app.current_branch_id',${branchA},true)`;
+      await db.pharmacyCustomerChurnScore.create({
+        data: {
+          organizationId: org,
+          branchId: branchA,
+          customerId: `${org}_drugelsewhere`,
+          score: 90,
+          recencyScore: 1,
+          frequencyScore: 2,
+          monetaryScore: 2,
+          daysSinceLastReceipt: 118,
+          receiptCount: 3,
+          monetaryMinor: BigInt(250_000),
+          businessDate: new Date('2026-12-06'),
+          computedAt: now,
+        },
+      });
     });
     await scoped.withTenantDb(foreign, async (db) => {
       await seedOrg(db, foreign, [foreignBranch]);
@@ -302,13 +331,13 @@ describe.skipIf(!url)('win-back preview on restricted PostgreSQL', () => {
     expect(refill.includesOffer).toBe(false);
     for (const item of result.items) expect(item.text).not.toMatch(/panadol|paracetamol/i);
     expect(result.total).toBe(2);
-    expect(result.scoredCustomers).toBe(8);
-    expect(Object.values(result.segmentCounts).reduce((a, b) => a + b, 0)).toBe(8);
+    expect(result.scoredCustomers).toBe(9);
+    expect(Object.values(result.segmentCounts).reduce((a, b) => a + b, 0)).toBe(9);
   });
 
   it('is branch scoped: another branch and another organisation never leak in', async () => {
     const other = await preview(org, branchB);
-    expect(other.scoredCustomers).toBe(1);
+    expect(other.scoredCustomers).toBe(2);
     expect(other.items).toEqual([]);
     // The other branch has no reviewed template, so it lists no offer.
     expect(other.offerTemplateAvailable).toBe(false);
@@ -317,6 +346,62 @@ describe.skipIf(!url)('win-back preview on restricted PostgreSQL', () => {
     const own = await preview(foreign, foreignBranch);
     expect(own.items.every((item) => item.customerId.startsWith(foreign))).toBe(true);
   });
+
+  it('gives no offer to a customer whose only drug purchase was at another branch of the organisation', async () => {
+    const result = await preview(org, branchA);
+    // Scored 90 in branch A with marketing consent, yet a drug buyer (sold at branch B): no offer.
+    expect(result.items.some((item) => item.customerId === `${org}_drugelsewhere`)).toBe(false);
+    expect(result.total).toBe(2);
+    // The other organisation's customers never appear in this organisation's preview.
+    expect(result.items.every((item) => item.customerId.startsWith(`${org}_`))).toBe(true);
+    expect(result.items.some((item) => item.customerId.startsWith(foreign))).toBe(false);
+  });
+
+  it('pages in the database with a stable order across pages', async () => {
+    await scoped.withTenantDb(paged, async (db) => {
+      await seedOrg(db, paged, [pagedBranch]);
+      await db.pharmacyMarketingTemplate.create({
+        data: {
+          organizationId: paged,
+          branchId: pagedBranch,
+          name: 'Offer',
+          channel: 'WHATSAPP',
+          body: OFFER,
+          approvedByUserId: 'owner',
+          approvedAt: new Date('2026-10-01'),
+        },
+      });
+      // 57 eligible customers with tied scores, so the id breaks every tie.
+      for (let index = 0; index < 57; index += 1)
+        await seedCustomer(db, {
+          organizationId: paged,
+          branchId: pagedBranch,
+          bought: 'shop',
+          id: `${paged}_c${String(index).padStart(2, '0')}`,
+          optIn: true,
+          consent: { purpose: 'MARKETING', granted: true },
+          score: 70 + (index % 3) * 10,
+        });
+    });
+    const first = await preview(paged, pagedBranch, 1);
+    const second = await preview(paged, pagedBranch, 2);
+    expect(first.total).toBe(57);
+    expect(first.pageCount).toBe(2);
+    expect(first.items).toHaveLength(50);
+    expect(second.items).toHaveLength(7);
+    const listed = [...first.items, ...second.items].map((item) => item.customerId);
+    expect(new Set(listed).size).toBe(57);
+    const expected = Array.from({ length: 57 }, (_, index) => ({
+      id: `${paged}_c${String(index).padStart(2, '0')}`,
+      score: 70 + (index % 3) * 10,
+    }))
+      .sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1))
+      .map((entry) => entry.id);
+    expect(listed).toEqual(expected);
+    expect((await preview(paged, pagedBranch, 1)).items.map((item) => item.customerId)).toEqual(
+      first.items.map((item) => item.customerId)
+    );
+  }, 120_000);
 
   it('rechecks consent at call time: a later opt-out removes the customer on the next read', async () => {
     const id = `${org}_offer`;
