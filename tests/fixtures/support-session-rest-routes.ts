@@ -152,6 +152,8 @@ export const REST_NOT_A_MEMBER_SESSION: Readonly<Record<string, readonly string[
     'v1/team',
     'v1/transactions',
     'v1/transactions/[id]',
+    'v1/university/commands',
+    'v1/university/events',
   ],
   'A SCIM token, or the public SCIM discovery documents.': [
     'scim/v2/Groups',
