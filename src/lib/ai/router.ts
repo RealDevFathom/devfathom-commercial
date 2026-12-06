@@ -196,11 +196,7 @@ function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /** Why a forced call ended without an answer. No prompt, no upstream body, no secrets. */
-export type ForcedFailureKind =
-  | 'UPSTREAM_ERROR'
-  | 'CIRCUIT_OPEN'
-  | 'CAPPED'
-  | 'MISCONFIGURED';
+export type ForcedFailureKind = 'UPSTREAM_ERROR' | 'CIRCUIT_OPEN' | 'CAPPED' | 'MISCONFIGURED';
 
 export type ForcedFailureWrite = {
   provider: Provider;

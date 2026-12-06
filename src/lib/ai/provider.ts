@@ -227,7 +227,11 @@ export function readAIProviderReadiness(
   if (selector.kind === 'routed') {
     if (configuredRoutedProviders(env, forced).length)
       return { ready: true, provider: 'auto', modelId: 'auto' };
-    const wanted = forced ? [forced] : selector.preferred ? [selector.preferred] : envProviderOrder(env);
+    const wanted = forced
+      ? [forced]
+      : selector.preferred
+        ? [selector.preferred]
+        : envProviderOrder(env);
     return {
       ready: false,
       reason: 'MISSING_CONFIG',
