@@ -20,6 +20,7 @@ import { currentPackPrice } from '@/lib/pharmacy/pricing';
 import { actorCanProcure } from '@/lib/pharmacy/procurement-access';
 import { rateLimit } from '@/lib/rate-limit';
 import { annotateAudit } from '../audit';
+import { requireAdmittedBranch } from '../pharmacy-access';
 import { auditedProtectedProcedure, publicProcedure, router } from '../trpc';
 
 /**
@@ -111,6 +112,8 @@ export const pharmacyPackLabelRouter = router({
           message: 'You do not have permission for this action.',
         });
       }
+
+      await requireAdmittedBranch(ctx, input.branchId);
 
       // The line is the authority for what is being received. It must be on an
       // order of this tenant that is out for delivery to this branch.

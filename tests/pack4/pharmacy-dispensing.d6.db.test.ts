@@ -454,8 +454,7 @@ describe.skipIf(!url)('D6 dispensing boundary', () => {
     });
   }
 
-  // An unresolved sale line falls through to review creation instead of being refused.
-  it.fails('refuses a foreign sale line before enqueueReview attempts an insert', async () => {
+  it('refuses a foreign sale line before enqueueReview attempts an insert', async () => {
     const before = await clinicalRows();
     const create = vi.fn(stopped);
     const models = { pharmacyPharmacistReviewItem: { create } };
@@ -541,8 +540,7 @@ describe.skipIf(!url)('D6 dispensing boundary', () => {
     });
   }
 
-  // An identical VERIFY retry requests another append without checking the existing decision.
-  it.fails('writes one decision across two identical decideReview calls', async () => {
+  it('writes one decision across two identical decideReview calls', async () => {
     const first = await call(local, 'decideReview');
     const attempted = vi.fn(() => first);
     const retry = await outcome(
