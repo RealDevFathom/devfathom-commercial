@@ -12,6 +12,7 @@ const report: Awaited<ReturnType<typeof demandAggregate>> = {
   rows: [
     {
       requestedMedicineId: 'item-a',
+      medicineName: 'Synthetic medicine A',
       requestedText: 'never render free text',
       reason: 'STOCKOUT',
       _count: { _all: 2 },
@@ -19,6 +20,7 @@ const report: Awaited<ReturnType<typeof demandAggregate>> = {
     },
     {
       requestedMedicineId: null,
+      medicineName: null,
       requestedText: 'never render free text',
       reason: 'PRICE_REJECTED',
       _count: { _all: 1 },
@@ -33,8 +35,10 @@ describe('observed demand evidence', () => {
       <ObservedDemand timeZone="UTC" report={report} failed={false} selected financial />
     );
     for (const value of [
-      'Recorded demand events',
-      'Stockout events',
+      'Requests recorded',
+      'Times out of stock',
+      'Synthetic medicine A',
+      'Unidentified item',
       '3 requested units',
       '5.00 (currency unknown)',
       'estimated value unavailable',
@@ -59,7 +63,7 @@ describe('observed demand evidence', () => {
       <ObservedDemand timeZone="UTC" report={null} failed selected financial />
     );
     expect(html).toContain('role="alert"');
-    expect(html).not.toContain('Recorded demand events');
+    expect(html).not.toContain('Requests recorded');
   });
   it('names the workspace dates the demand window covers, not the UTC dates', () => {
     const karachi = {
@@ -73,7 +77,7 @@ describe('observed demand evidence', () => {
     const html = renderToStaticMarkup(
       <ObservedDemand report={karachi} failed={false} selected financial timeZone="Asia/Karachi" />
     );
-    expect(html).toContain('event dates 2026-11-09 to 2026-11-16 (end exclusive) in PKT');
+    expect(html).toContain('event dates 2026-11-09 to 2026-11-15 in PKT');
     expect(html).not.toContain('UTC event dates');
   });
 });
