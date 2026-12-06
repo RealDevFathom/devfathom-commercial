@@ -4,13 +4,19 @@ import { Prisma } from '@/generated/prisma/client';
 import { dashboardPeriods, readDailyTrade } from '@/lib/pharmacy/owner-trading';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
-// TEST_DATABASE_URL must be the NOSUPERUSER NOBYPASSRLS table-owner login, because only a table
-// owner's ANALYZE refreshes the planner statistics (without them the planner assumes one row per
-// table and the report runs for tens of minutes). Reports are measured as the separate runtime
-// role (default devfathom_test), reached with SET LOCAL ROLE, which needs once, as superuser:
+// The runner (scripts/run-pharmacy-db-tests.sh) exports TEST_DATABASE_URL as the NOSUPERUSER
+// NOBYPASSRLS runtime login and PHARMACY_TEST_OWNER_DATABASE_URL as the table-owner login. Only a
+// table owner's ANALYZE refreshes the planner statistics (without them the planner assumes one row
+// per table and the report runs for tens of minutes), and the uncommitted synthetic rows are only
+// visible to the connection that wrote them. So one rolled-back transaction is opened as the owner
+// (MIGRATION_DATABASE_URL when the runner variable is absent), ANALYZE runs there, and every
+// measured query then runs after SET LOCAL ROLE to the runtime role named by TEST_DATABASE_URL, so
+// row-level security applies to it. That needs once, as superuser:
 //   GRANT devfathom_test TO devfathom_test_owner WITH SET TRUE, INHERIT FALSE;
 const url = process.env.TEST_DATABASE_URL;
-const runtimeRole = process.env.P4_RUNTIME_ROLE ?? 'devfathom_test';
+const ownerUrl = process.env.PHARMACY_TEST_OWNER_DATABASE_URL ?? process.env.MIGRATION_DATABASE_URL;
+const runtimeRole =
+  process.env.P4_RUNTIME_ROLE ?? (url ? decodeURIComponent(new URL(url).username) : '');
 const primary = 'p4_' + randomUUID();
 const second = 'p4_' + randomUUID();
 // Historical synthetic sales have completed their normal fiscal retention period.
@@ -19,6 +25,8 @@ const at = new Date('2006-01-31T12:00:00Z');
 // Seeding 200,000 lines under forced row security takes minutes on a slow container, so the
 // transaction and hook limits are generous; the correctness assertions below do not depend on them.
 const options = { timeout: 4_200_000, maxWait: 60_000, skipDrain: true };
+// About three times the measured medians (17 ms for one day, 280 ms for thirty days).
+const budgetMs: Record<number, number> = { 1: 50, 30: 850 };
 const stage = (label: string, since: number) =>
   process.stdout.write(`P4 ${label}: ${Math.round(performance.now() - since)} ms\n`);
 let scoped: typeof import('@/lib/tenancy/scoped-db');
@@ -104,12 +112,12 @@ type Measured = {
 
 class Rollback extends Error {}
 
-describe.skipIf(!url)('P4 daily trade under tenant RLS', () => {
+describe.skipIf(!url || !ownerUrl)('P4 daily trade under tenant RLS', () => {
   const measured = new Map<number, Measured>();
   const counts = { medicines: 0, saleLines: 0 };
 
   beforeAll(async () => {
-    process.env.DATABASE_URL = url;
+    process.env.DATABASE_URL = ownerUrl;
     scoped = await import('@/lib/tenancy/scoped-db');
     // One transaction holds every synthetic row and is rolled back, so nothing is committed.
     await scoped
@@ -185,10 +193,10 @@ describe.skipIf(!url)('P4 daily trade under tenant RLS', () => {
         // scan of the 40,000 sales is the correct plan; a single day must use an index.
         if (days === 1) expect(plan).not.toMatch(/Seq Scan on (?:public\.)?pharmacy_sales\b/i);
       });
-      it('finishes the median of five reports within a generous budget', () => {
+      it('finishes the median of five reports within three times its measured median', () => {
         const { times } = measured.get(days)!;
         expect(times).toHaveLength(5);
-        expect([...times].sort((a, b) => a - b)[2]).toBeLessThan(15_000);
+        expect([...times].sort((a, b) => a - b)[2]).toBeLessThan(budgetMs[days]);
       });
       it('matches the hand-counted receipts and isolates the second business', () => {
         const { primaryRows, secondRows } = measured.get(days)!;
