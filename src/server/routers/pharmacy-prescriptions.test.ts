@@ -791,8 +791,12 @@ describe('protected patient operations', () => {
     ctx.db = {
       ...ctx.db,
       // X12: the export carries the fills of the caller's visible branches (ADMIN: all).
-      pharmacyBranch: { findMany: vi.fn().mockResolvedValue([{ id: 'branch-a' }]) },
-      pharmacyBranchAssignment: { findFirst: vi.fn().mockResolvedValue({ branchId: 'branch-a' }) },
+      pharmacyBranch: {
+        findMany: vi.fn().mockResolvedValue([{ id: 'branch-a' }]),
+      } as unknown as typeof ctx.db.pharmacyBranch,
+      pharmacyBranchAssignment: {
+        findFirst: vi.fn().mockResolvedValue({ branchId: 'branch-a' }),
+      } as unknown as typeof ctx.db.pharmacyBranchAssignment,
       user: {
         findUnique: vi.fn().mockResolvedValue({
           organizationRole: {
