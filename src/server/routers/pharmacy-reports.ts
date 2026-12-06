@@ -14,6 +14,7 @@ import {
   validateMarketingReportFilters,
 } from '@/lib/pharmacy/marketing-report';
 import { readLostSalesRecovery } from '@/lib/pharmacy/lost-sales-recovery-report';
+import { readWinBackPreview } from '@/lib/pharmacy/winback-preview';
 import { requestFingerprint } from '@/lib/pharmacy/sales';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -437,6 +438,29 @@ export const pharmacyReportsRouter = router({
         scoped,
         ctx.organization?.timezone
       );
+    }),
+  /**
+   * G9d: READ-ONLY win-back preview for one branch. A query: it creates no message, queue row or
+   * provider call. Same gate as the other customer reports (operational + financial reports,
+   * workspace administrator) and the branch must be one the caller may report on.
+   */
+  winBackPreview: reports
+    .input(
+      z
+        .object({
+          branchId: z.string().trim().min(1).max(128),
+          page: z.number().int().min(1).max(100_000).default(1),
+        })
+        .strict()
+    )
+    .query(async ({ ctx, input }) => {
+      await requireFinancialReports(ctx);
+      await requireOwnerBranch(ctx, input.branchId);
+      return readWinBackPreview(ctx.db, ctx.entitlements.organizationId, {
+        branchId: input.branchId,
+        page: input.page,
+        timeZone: ctx.organization?.timezone,
+      });
     }),
   /** DEV-79: estimated lost, recovered and net demand value by branch, salt and distributor. */
   lostSalesRecovery: reports

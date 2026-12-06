@@ -11,7 +11,10 @@ import {
 } from '@/lib/cameras/camera-gateway-runtime';
 import { setCameraPreset, CameraPresetError } from '@/lib/cameras/camera-preset';
 import { isCameraGatewayBaseUrl, isCameraGatewayPath } from '@/lib/cameras/mediamtx';
-import { hasPharmacyCameraBranchAccess } from '@/lib/pharmacy/camera-access';
+import {
+  hasPharmacyCameraBranchAccess,
+  pharmacyCameraBranchFilter,
+} from '@/lib/pharmacy/camera-access';
 import {
   canReadCameraEvidence,
   captureCameraEvidence,
@@ -90,16 +93,33 @@ async function liveBranch(
  * procedure there applies the live rule: pharmacy tenant, no platform support
  * session, and branch access. The simulator path keeps its existing rule.
  */
+function isConfiguredMode() {
+  return cameraGatewayRuntime.available && cameraGatewayRuntime.mode === 'mediamtx';
+}
+/** Configured mode: pharmacy tenant and no support session, before any lookup. */
+function configuredTenantGuard(ctx: TRPCContext) {
+  if (!isConfiguredMode()) return;
+  if (ctx.organization?.vertical !== 'PHARMACY' || ctx.support)
+    throw new TRPCError({ code: 'FORBIDDEN' });
+}
 async function configuredModeGuard(
   ctx: TRPCContext,
   organizationId: string,
   branchId: string,
   ofRecord = false
 ) {
-  if (!cameraGatewayRuntime.available || cameraGatewayRuntime.mode !== 'mediamtx') return;
-  if (ctx.organization?.vertical !== 'PHARMACY' || ctx.support)
-    throw new TRPCError({ code: 'FORBIDDEN' });
+  if (!isConfiguredMode()) return;
+  configuredTenantGuard(ctx);
   await liveBranch(ctx, organizationId, branchId, ofRecord);
+}
+/**
+ * A branch the request names. In configured mode the caller's access is checked
+ * first, so a branch that is absent, inactive or not theirs gets one refusal and
+ * the existence check below only ever runs for a caller who may use the branch.
+ */
+async function targetBranch(ctx: TRPCContext, organizationId: string, branchId: string) {
+  await configuredModeGuard(ctx, organizationId, branchId);
+  await branch(ctx.db, organizationId, branchId);
 }
 /** Camera, gateway and branch must agree and be live; the stream route repeats this. */
 function assertLiveGateway(row: Awaited<ReturnType<typeof camera>>) {
@@ -131,7 +151,11 @@ async function branch(db: ScopedDb, organizationId: string, branchId: string, of
       ? recordNotFound()
       : new TRPCError({ code: 'FORBIDDEN', message: 'Branch unavailable.' });
 }
-async function camera(db: ScopedDb, organizationId: string, cameraId: string) {
+async function camera(ctx: TRPCContext, organizationId: string, cameraId: string) {
+  // Configured mode refuses a support session before looking the camera up, so
+  // its refusal cannot depend on whether the camera exists.
+  configuredTenantGuard(ctx);
+  const db = ctx.db;
   const row = await db.camera.findFirst({
     where: { id: cameraId, organizationId },
     include: { gateway: true },
@@ -143,19 +167,31 @@ async function camera(db: ScopedDb, organizationId: string, cameraId: string) {
 export const pharmacyCamerasRouter = router({
   workspace: cameraProcedure.query(async ({ ctx }) => {
     const organizationId = ctx.session.user.organizationId;
-    const [branches, gateways, cameras, zones] = await Promise.all([
-      ctx.db.pharmacyBranch.findMany({
-        where: { organizationId, active: true },
-        select: { id: true, name: true },
-        orderBy: { name: 'asc' },
-      }),
+    configuredTenantGuard(ctx);
+    // Configured mode holds real cameras: only the branches this caller may use,
+    // and only their gateways and cameras, filtered in the queries themselves.
+    const scopedBranches: Prisma.PharmacyBranchWhereInput = isConfiguredMode()
+      ? pharmacyCameraBranchFilter({
+          organizationId,
+          user: ctx.session.user,
+        })
+      : { organizationId, active: true };
+    const branches = await ctx.db.pharmacyBranch.findMany({
+      where: scopedBranches,
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+    });
+    // Gateways and cameras carry a plain branch id (no relation), so they are
+    // limited to the ids of the branches just selected.
+    const inScope = isConfiguredMode() ? { branchId: { in: branches.map((b) => b.id) } } : {};
+    const [gateways, cameras, zones] = await Promise.all([
       ctx.db.cameraGateway.findMany({
-        where: { organizationId },
+        where: { organizationId, ...inScope },
         select: { id: true, name: true, branchId: true, status: true, retentionDays: true },
         orderBy: { createdAt: 'asc' },
       }),
       ctx.db.camera.findMany({
-        where: { organizationId },
+        where: { organizationId, ...inScope },
         select: {
           id: true,
           name: true,
@@ -215,11 +251,8 @@ export const pharmacyCamerasRouter = router({
     .mutation(async ({ ctx, input }) => {
       const mode = setupMode();
       const organizationId = ctx.session.user.organizationId;
-      await branch(ctx.db, organizationId, input.branchId);
+      await targetBranch(ctx, organizationId, input.branchId);
       if (mode === 'mediamtx') {
-        if (ctx.organization?.vertical !== 'PHARMACY' || ctx.support)
-          throw new TRPCError({ code: 'FORBIDDEN' });
-        await liveBranch(ctx, organizationId, input.branchId);
         if (!input.baseUrl || !isCameraGatewayBaseUrl(input.baseUrl))
           throw new TRPCError({
             code: 'BAD_REQUEST',
@@ -281,7 +314,7 @@ export const pharmacyCamerasRouter = router({
   testConnection: cameraProcedure
     .input(z.object({ branchId: id, sourceRef: refs }).strict())
     .mutation(async ({ ctx, input }) => {
-      await branch(ctx.db, ctx.session.user.organizationId, input.branchId);
+      await targetBranch(ctx, ctx.session.user.organizationId, input.branchId);
       if (cameraGatewayRuntime.available && cameraGatewayRuntime.mode === 'mediamtx')
         throw new TRPCError({
           code: 'PRECONDITION_FAILED',
@@ -315,11 +348,8 @@ export const pharmacyCamerasRouter = router({
       const mode = setupMode();
       annotateAudit(ctx, { skipInput: true });
       const organizationId = ctx.session.user.organizationId;
-      await branch(ctx.db, organizationId, input.branchId);
+      await targetBranch(ctx, organizationId, input.branchId);
       if (mode === 'mediamtx') {
-        if (ctx.organization?.vertical !== 'PHARMACY' || ctx.support)
-          throw new TRPCError({ code: 'FORBIDDEN' });
-        await liveBranch(ctx, organizationId, input.branchId);
         if (input.username !== undefined || input.password !== undefined)
           throw new TRPCError({
             code: 'BAD_REQUEST',
@@ -417,7 +447,7 @@ export const pharmacyCamerasRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const organizationId = ctx.session.user.organizationId;
-      const row = await camera(ctx.db, organizationId, input.cameraId);
+      const row = await camera(ctx, organizationId, input.cameraId);
       annotateAuditBranch(ctx, row.branchId);
       // Configured mode: enabling a camera exposes live video, so apply the live
       // branch rule. The simulator path keeps its existing organization-wide rule.
@@ -445,8 +475,7 @@ export const pharmacyCamerasRouter = router({
     .input(z.object({ branchId: id, days: z.number().int().min(1).max(90) }).strict())
     .mutation(async ({ ctx, input }) => {
       const organizationId = ctx.session.user.organizationId;
-      await branch(ctx.db, organizationId, input.branchId);
-      await configuredModeGuard(ctx, organizationId, input.branchId);
+      await targetBranch(ctx, organizationId, input.branchId);
       // The existing retention job reads gateway.retentionDays; nothing else changes here.
       const updated = await ctx.db.cameraGateway.updateMany({
         where: { organizationId, branchId: input.branchId, status: 'ACTIVE', revokedAt: null },
@@ -464,7 +493,7 @@ export const pharmacyCamerasRouter = router({
     .input(z.object({ cameraId: id, previousGrantId: id.optional() }).strict())
     .mutation(async ({ ctx, input }) => {
       annotateAudit(ctx, { skipInput: true });
-      const row = await camera(ctx.db, ctx.session.user.organizationId, input.cameraId);
+      const row = await camera(ctx, ctx.session.user.organizationId, input.cameraId);
       annotateAuditBranch(ctx, row.branchId);
       await configuredModeGuard(ctx, ctx.session.user.organizationId, row.branchId, true);
       if (!row.enabled || row.gateway.status !== 'ACTIVE' || row.gateway.revokedAt)
@@ -507,7 +536,7 @@ export const pharmacyCamerasRouter = router({
     .input(z.object({ cameraId: id }).strict())
     .mutation(async ({ ctx, input }) => {
       const organizationId = ctx.session.user.organizationId;
-      const row = await camera(ctx.db, organizationId, input.cameraId);
+      const row = await camera(ctx, organizationId, input.cameraId);
       annotateAuditBranch(ctx, row.branchId);
       await liveBranch(ctx, organizationId, row.branchId, true);
       assertLiveGateway(row);
@@ -543,7 +572,7 @@ export const pharmacyCamerasRouter = router({
       annotateAudit(ctx, { skipInput: true });
       configured();
       const organizationId = ctx.session.user.organizationId;
-      const row = await camera(ctx.db, organizationId, input.cameraId);
+      const row = await camera(ctx, organizationId, input.cameraId);
       annotateAuditBranch(ctx, row.branchId);
       await liveBranch(ctx, organizationId, row.branchId, true);
       if (!row.enabled) throw new TRPCError({ code: 'FORBIDDEN', message: 'Camera disabled.' });
@@ -619,7 +648,7 @@ export const pharmacyCamerasRouter = router({
     .input(z.object({ cameraId: id, grantId: id }).strict())
     .query(async ({ ctx, input }) => {
       const organizationId = ctx.session.user.organizationId;
-      const row = await camera(ctx.db, organizationId, input.cameraId);
+      const row = await camera(ctx, organizationId, input.cameraId);
       await configuredModeGuard(ctx, organizationId, row.branchId, true);
       if (!row.enabled || row.gateway.status !== 'ACTIVE' || row.gateway.revokedAt)
         throw new TRPCError({ code: 'FORBIDDEN' });
@@ -663,7 +692,7 @@ export const pharmacyCamerasRouter = router({
     .input(z.object({ cameraId: id }).strict())
     .mutation(async ({ ctx, input }) => {
       simulated();
-      const row = await camera(ctx.db, ctx.session.user.organizationId, input.cameraId);
+      const row = await camera(ctx, ctx.session.user.organizationId, input.cameraId);
       annotateAuditBranch(ctx, row.branchId);
       const pending = await ctx.db.cameraEvidence.findMany({
         where: {

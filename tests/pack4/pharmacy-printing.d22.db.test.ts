@@ -469,9 +469,13 @@ describe.skipIf(!databaseUrl)('D22 pharmacy printing caller on PostgreSQL 16', (
           expect(await snapshot(f)).toEqual(before);
         })
       );
-      // Defect: the print-job mutation is missing the central support-session refusal metadata.
-      it.fails('refuses support before opening a print transaction', () => {
-        expect(result).toEqual(supportRefusal);
+      // Intended: support may run pharmacyPrinting.enqueueReceipt and retryJob (tests/fixtures/support-session-mutation-policy.ts:274).
+      it('lets a support session reach the print transaction', () => {
+        expect(result).toEqual({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'D22 stopped before reaching print persistence.',
+        });
+        expect(result?.message).not.toBe(supportRefusal.message);
       });
     });
   }

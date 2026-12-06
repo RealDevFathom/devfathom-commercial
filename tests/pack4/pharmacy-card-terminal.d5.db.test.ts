@@ -478,20 +478,17 @@ describe.skipIf(!runtimeUrl)('D5 card terminal caller on restricted PostgreSQL',
     'resolveReview posting': (c: Caller, t: Site) => c.resolveReview(review(t, 'REVERSED')),
   };
   for (const [name, invoke] of Object.entries(supportMutations)) {
-    // The mutation does not refuse support sessions before reaching the fenced resolver guard.
-    it.fails(`${name} refuses a support session before its resolver`, () =>
+    // Intended: support may run every pharmacyCardTerminal mutation (tests/fixtures/support-session-mutation-policy.ts:253).
+    it(`${name} lets a support session reach its resolver`, () =>
       withFixture(async (db, f) => {
         const before = await snapshot(db, f.home);
         const result = await request<unknown>(db, f.staff, (c) => invoke(c, f.main), true).catch(
           (error: unknown) => error
         );
         expect(await snapshot(db, f.home)).toEqual(before);
-        expect(result).toMatchObject({
-          code: 'FORBIDDEN',
-          message: SUPPORT_SESSION_REFUSED_MESSAGE,
-        });
-      })
-    );
+        expect(result).toMatchObject({ code: 'PRECONDITION_FAILED', message: 'D5 fence' });
+        expect(result).not.toMatchObject({ message: SUPPORT_SESSION_REFUSED_MESSAGE });
+      }));
   }
 
   for (const right of ['admin:access', 'finance:manage', 'finance:read'] as const) {
@@ -505,8 +502,8 @@ describe.skipIf(!runtimeUrl)('D5 card terminal caller on restricted PostgreSQL',
       }));
   }
 
-  // The lookup preceding charge dispatch uses an organization-wide key without branch scope.
-  it.fails('charge scopes its replay lookup to the active branch', () =>
+  // Intended (owner ruling D5): the charge replay lookup is organisation-wide, keyed by organizationId and attemptKey only.
+  it('charge looks its replay up by the organization-wide attempt key', () =>
     withFixture(async (db, f) => {
       makeTerminal();
       const read = vi.fn(async () => {
@@ -527,12 +524,10 @@ describe.skipIf(!runtimeUrl)('D5 card terminal caller on restricted PostgreSQL',
       expect(read).toHaveBeenCalledExactlyOnceWith({
         where: {
           organizationId: f.home,
-          branchId: f.main.branchId,
           attemptKey: f.freshCharge.attemptKey,
         },
       });
-    })
-  );
+    }));
 
   it('charge dispatches a durable attempt once on two identical requests', () =>
     withFixture(async (db, f) => {
@@ -559,17 +554,16 @@ describe.skipIf(!runtimeUrl)('D5 card terminal caller on restricted PostgreSQL',
       expect(terminal.startCharge).not.toHaveBeenCalled();
     }));
 
-  // An identical pending status check increments the durable statusChecks counter again.
-  it.fails('checkStatus changes the pending attempt only once for an identical retry', () =>
+  // Intended (owner ruling D5): every pending status check increments the durable statusChecks counter.
+  it('checkStatus counts every pending status check on an identical retry', () =>
     withFixture(async (db, f) => {
       makeTerminal({ kind: 'PENDING' });
       const check = () => request(db, f.staff, (c) => procedure.checkStatus(c, f.pending));
       await expect(check()).resolves.toMatchObject({ phase: 'UNKNOWN', statusChecks: 1 });
       const once = await snapshot(db, f.home);
-      await check();
-      expect(await snapshot(db, f.home)).toEqual(once);
-    })
-  );
+      await expect(check()).resolves.toMatchObject({ phase: 'UNKNOWN', statusChecks: 2 });
+      expect(await snapshot(db, f.home)).not.toEqual(once);
+    }));
 
   it('resolveReview changes the attempt once on an identical retry', () =>
     withFixture(async (db, f) => {

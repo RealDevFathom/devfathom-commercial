@@ -607,9 +607,11 @@ describe('custom ABAC decisions', () => {
       'orders:void',
       // DEV-66: a discount without a manager's PIN. Exact grant only, default deny.
       'pharmacy:discount',
+      // OW1: work at every branch. Exact grant only, default deny.
+      'pharmacy:all-branches',
     ] as const satisfies readonly Action[];
 
-    expect(ALL_ACTIONS.filter((action) => !action.startsWith('hotel:'))).toHaveLength(53);
+    expect(ALL_ACTIONS.filter((action) => !action.startsWith('hotel:'))).toHaveLength(54);
     for (const action of actions) {
       expect(ALL_ACTIONS).toContain(action);
       expect(POLICIES[action]).toHaveLength(0);

@@ -21,6 +21,7 @@ import {
   pharmacySubRoleStates,
 } from '@/lib/abac/pharmacy-sub-roles';
 import {
+  ALL_BRANCHES_SUB_ROLE_KEY,
   PHARMACY_WEIGHTY_SUB_ROLES,
   isWeightyPharmacySubRole,
 } from '@/lib/abac/pharmacy-sub-role-weight';
@@ -166,6 +167,13 @@ export async function setPharmacyMemberSubRole(
         },
         async ({ target, before }) => {
           const person = target!;
+          // OW1: an owner already works at every branch; nothing is stored for them, so
+          // an owner can never be locked out of it by an untick.
+          if (subRole.key === ALL_BRANCHES_SUB_ROLE_KEY && (await isAccessOwner(tx, person, now)))
+            throw new AccessChangeError({
+              code: 'OWNER_ACCESS',
+              message: 'This person is an owner and already works at every branch.',
+            });
           if (before.get(subRole.key) === (input.ticked ? 'on' : 'off'))
             return { targetId: person.id, value: null };
           const key = { userId_capability: { userId: person.id, capability: action } };
@@ -310,6 +318,8 @@ export type PharmacyMemberTicking = {
   editing: { allowed: boolean; reason: string | null };
   /** The owner may change every box; an administrator only non-weighty ones they hold. */
   viewerIsOwner: boolean;
+  /** OW1: the person is an owner, so they already work at every branch. */
+  targetIsOwner: boolean;
   /** Sub-role keys the viewer can use themselves. */
   viewerHolds: string[];
   /** The person's own exception on a sub-role, where they have one (live rows only). */
@@ -332,6 +342,7 @@ export async function readPharmacyMemberTicking(
   const target = await loadAccessParty(db, input.organizationId, input.targetId, now);
   if (!target) throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found.' });
   const viewerIsOwner = actor ? await isAccessOwner(db, actor, now) : false;
+  const targetIsOwner = await isAccessOwner(db, target, now);
   const reason = actor
     ? accessEditRefusal(
         {
@@ -342,7 +353,7 @@ export async function readPharmacyMemberTicking(
         },
         {
           id: target.id,
-          owner: await isAccessOwner(db, target, now),
+          owner: targetIsOwner,
           admin: await partyHolds(db, target, 'admin:access', now),
         },
         input.supportSession
@@ -378,6 +389,7 @@ export async function readPharmacyMemberTicking(
   return {
     editing: { allowed: reason === null, reason },
     viewerIsOwner,
+    targetIsOwner,
     viewerHolds: [...viewerStates].filter(([, state]) => state === 'on').map(([key]) => key),
     personal,
     roleKey:

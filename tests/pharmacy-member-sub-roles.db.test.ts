@@ -361,8 +361,8 @@ const member = (key: string) => MEMBERS.find((candidate) => candidate.key === ke
       );
     });
 
-    it('edits all twenty pharmacy sub-roles as the default owner without personal grants', async () => {
-      expect(PHARMACY_SUB_ROLES).toHaveLength(20);
+    it('edits all twenty-one pharmacy sub-roles as the default owner without personal grants', async () => {
+      expect(PHARMACY_SUB_ROLES).toHaveLength(21);
       const { decideFromRules } = await import('@/lib/abac/capabilities');
       const impliedPairs = PHARMACY_SUB_ROLES.flatMap((parent) =>
         PHARMACY_SUB_ROLES.filter(
