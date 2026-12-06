@@ -135,7 +135,7 @@ const retryModes = {
   addReworkNote: 'duplicate', // Replay appends a second note for the same send-back.
   claim: 'stable',
   completeStep: 'stable',
-  createAssignment: 'duplicate', // Replay inserts an identical second schedule.
+  createAssignment: 'stable',
   enableSite: 'stable',
   generate: 'stable',
   installLibrary: 'stable',

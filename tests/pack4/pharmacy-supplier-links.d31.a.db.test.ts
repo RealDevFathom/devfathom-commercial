@@ -130,9 +130,7 @@ suite('D31 staff supplier-link caller boundaries on PostgreSQL 16', () => {
       }));
   }
 
-  // A second revocation overwrites revokedAt rather than preserving the initial revocation.
-  // The clock is advanced explicitly so the overwrite is visible without waiting.
-  it.fails('revoke: an identical retry preserves the first revocation timestamp', () =>
+  it('revoke: an identical retry preserves the first revocation timestamp', () =>
     inFixture(async (db, f) => {
       const first = await request(db, f.assigned, (c) => staff.revoke(c, f));
       expect(first.revokedAt).toBeInstanceOf(Date);
@@ -165,8 +163,7 @@ suite('D31 staff supplier-link caller boundaries on PostgreSQL 16', () => {
       })
   );
 
-  // Approval has no replay check, so retrying records two approval rows for one decision.
-  it.fails('approveProposal: retrying the same decision leaves one approval', () =>
+  it('approveProposal: retrying the same decision leaves one approval', () =>
     inFixture(async (db, f) => {
       const before = await snapshot(db, f);
       await request(db, f.assigned, (c) => staff.approveProposal(c, f));
