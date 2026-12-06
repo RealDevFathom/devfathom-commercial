@@ -202,7 +202,11 @@ export function CounterOfflineSale({
                           type="button"
                           variant="outline"
                           className="min-h-11"
-                          disabled={option.canonicalUnitsPerSaleUnit > row.unitsLeft}
+                          disabled={
+                            option.canonicalUnitsPerSaleUnit > row.unitsLeft ||
+                            Boolean(option.notSellableReason)
+                          }
+                          title={option.notSellableReason}
                           onClick={() => void change(addToOfflineDraft(draft, row, option, new Date()))}
                         >
                           Add {saleUnitLabel(option, row.dosageForm).toLowerCase()}
@@ -210,6 +214,16 @@ export function CounterOfflineSale({
                       ))
                     )}
                   </div>
+                  {row.saleUnits
+                    .filter((option) => option.notSellableReason)
+                    .map((option) => (
+                      <p
+                        key={`reason:${option.kind}:${option.packLevelId}:${option.canonicalUnitsPerSaleUnit}`}
+                        className="basis-full text-xs text-text-muted"
+                      >
+                        {saleUnitLabel(option, row.dosageForm)}: {option.notSellableReason}
+                      </p>
+                    ))}
                 </li>
               ))}
             </ul>

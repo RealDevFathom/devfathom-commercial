@@ -441,10 +441,7 @@ cases('D7 pharmacy finance under runtime RLS', () => {
       });
 
       for (const capability of rights.filter((right) => gate.includes(right))) {
-        // D7: financialStatements checks branch visibility before finance:read.
-        const check =
-          name === 'financialStatements' && capability === 'finance:read' ? it.fails : it;
-        check(
+        it(
           'refuses the actor denied ' + capability + ' before disclosing branch scope',
           async () => {
             await db.userPermissionOverride.update({
@@ -500,8 +497,10 @@ cases('D7 pharmacy finance under runtime RLS', () => {
     ['post', 'pharmacyBookkeepingTransaction'],
     ['publishTaxProfile', 'pharmacyTaxProfileVersion'],
   ] as const) {
-    // D7: the replay lookup omits branchId before returning the matching record.
-    it.fails(name + ' scopes its replay lookup to the assigned branch', async () => {
+    // D7: the bookkeeping replay lookup is organisation-wide and compares the branch afterwards,
+    // so it still omits branchId from the query. publishTaxProfile now scopes it.
+    const check = name === 'post' ? it.fails : it;
+    check(name + ' scopes its replay lookup to the assigned branch', async () => {
       const stop = vi.fn(() => {
         throw new Error('D7 stopped before reading a replay');
       });

@@ -996,7 +996,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
         sites: {
           'src/server/routers/pharmacy-reports.ts': 1,
           'src/lib/pharmacy/reports.ts': 8,
-          'src/lib/ai/tools/pharmacy-reports.ts': 2,
+          'src/lib/ai/tools/pharmacy-reports.ts': 3,
         },
       },
       {
@@ -1104,8 +1104,8 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'ask-assistant-about-report',
-        text: 'Ask the assistant about report figures and daily work packs for any branch',
-        sites: { 'src/lib/ai/tools/pharmacy-reports.ts': 2 },
+        text: 'Ask the assistant about report figures, daily work packs and the owner question or cash-close check for any branch',
+        sites: { 'src/lib/ai/tools/pharmacy-reports.ts': 4 },
       },
       {
         id: 'workspace-administrator-use-financial',

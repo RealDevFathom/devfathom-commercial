@@ -240,7 +240,9 @@ function fail(error: unknown): never {
         ? 'NOT_FOUND'
         : error.reason === 'STAFF_ACCESS_REQUIRED'
           ? 'FORBIDDEN'
-          : 'BAD_REQUEST';
+          : error.reason === 'REQUEST_KEY_CONFLICT'
+            ? 'CONFLICT'
+            : 'BAD_REQUEST';
     throw new TRPCError({ code, message: error.reason });
   }
   throw error;
@@ -347,6 +349,7 @@ export const pharmacyOrderingRouter = router({
           addressLine: z.string().trim().min(1).max(300).optional(),
           city: z.string().trim().min(1).max(120).optional(),
           deliveryInstructions: z.string().trim().max(500).optional(),
+          clientRequestKey: z.string().trim().min(8).max(128),
           lines: z.array(orderLine).min(1).max(30),
         })
         .strict()

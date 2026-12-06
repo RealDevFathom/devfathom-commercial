@@ -187,7 +187,8 @@ function summarizeSupplier(
   },
   at: Date,
   policy: SupplierCompliancePolicy,
-  supersededIds: ReadonlySet<string>
+  supersededIds: ReadonlySet<string>,
+  timeZone: string | null = null
 ): SupplierSummary {
   // DEV-466: supersession is read across the whole register, as the write gates read it,
   // so a filing superseded from anywhere is marked here too.
@@ -197,6 +198,8 @@ function summarizeSupplier(
   // The same evidence and the same policy `assertSupplierEligible` decides on at every
   // write, so the badge and the refusal stay one decision.
   const evidence = licences.map((licence) => ({
+    issuedAt: licence.issuedAt,
+    timeZone,
     expiresAt: licence.expiresAt,
     verified: licence.verified,
     superseded: licence.superseded,
@@ -243,15 +246,18 @@ export async function listSuppliers(
     include: { licences: true },
     orderBy: [{ name: 'asc' }, { id: 'asc' }],
   });
-  const [policy, supersededIds] = await Promise.all([
+  const [policy, organization, supersededIds] = await Promise.all([
     readSupplierCompliancePolicy(db, scope.organizationId),
+    db.organization.findUnique({ where: { id: scope.organizationId }, select: { timezone: true } }),
     supersededLicenceIds(
       db,
       scope.organizationId,
       suppliers.flatMap((supplier) => supplier.licences.map((licence) => licence.id))
     ),
   ]);
-  return suppliers.map((supplier) => summarizeSupplier(supplier, at, policy, supersededIds));
+  return suppliers.map((supplier) =>
+    summarizeSupplier(supplier, at, policy, supersededIds, organization?.timezone ?? null)
+  );
 }
 
 // ---------------------------------------------------------------------------

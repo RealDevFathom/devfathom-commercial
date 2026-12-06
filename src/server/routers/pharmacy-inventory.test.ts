@@ -1629,8 +1629,8 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
         kind: 'STORE',
       })
     ).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: 'That record is not in this workspace.',
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(db.pharmacyStockLocation.create).not.toHaveBeenCalled();
   });
@@ -1650,7 +1650,8 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
 
 // ── DEV-211 — an active assignment to the branch, not only tenant membership ──
 
-const OUTSIDE_SCOPE = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
+// One refusal for a branch the caller may not reach and one the workspace does not have.
+const OUTSIDE_SCOPE = { code: 'NOT_FOUND', message: 'NOT_FOUND' };
 
 /** The one assignment the session actor must hold for the requested branch. */
 const ASSIGNMENT_QUERY = {
@@ -2198,18 +2199,6 @@ async function expectIdempotentReinsert() {
   });
 }
 
-/**
- * A reads procedure refuses at the branch rule today; PR #994 puts transferBoard
- * behind pharmacy:inventory, after which it refuses at the capability check.
- * Either is a refusal, so the read-side assertions accept both.
- */
-const READ_REFUSAL = {
-  code: 'FORBIDDEN',
-  message: expect.stringMatching(
-    /^(Branch is outside your scope\.|You do not have permission for this action\.)$/
-  ),
-};
-
 const READS = new Set([
   'nearExpiryBoard',
   'onHand',
@@ -2220,6 +2209,25 @@ const READS = new Set([
   'stockSignalDigest',
   'transferBoard',
 ]);
+
+/**
+ * The reads without a capability of their own refuse at the branch rule with the one NOT_FOUND
+ * refusal. transferBoard and shelfLabels sit behind pharmacy:inventory, so a caller without it
+ * is refused at the capability check instead.
+ */
+const CAPABILITY_GATED_READS = new Set(['transferBoard', 'shelfLabels']);
+const refusalWithoutCapability = (name: string) =>
+  READS.has(name) && !CAPABILITY_GATED_READS.has(name) ? OUTSIDE_SCOPE : CAPABILITY_REFUSAL;
+
+/** Procedures that look up their own record and find none once the branch is admitted. */
+const ABSENT_RECORD_WHEN_ADMITTED = [
+  'acknowledgeSignal',
+  'dismissSignal',
+  'recordUnrecordedBatch',
+  'revokeColdChainSensor',
+  'rotateColdChainSensorSecret',
+  'transfer',
+];
 
 describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', () => {
   it.each(ASSIGNMENT_GATED)(
@@ -2240,7 +2248,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
 
   it.each(ASSIGNMENT_GATED)(
     'admits a verified active tenant ADMIN to $name without an assignment, and audits it',
-    async ({ capability, invoke }) => {
+    async ({ name, capability, invoke }) => {
       grant([allow(capability)]);
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
       confirmAdmin();
@@ -2250,8 +2258,12 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
         (error: { message?: string }) => error
       );
 
-      // Past the branch rule; whatever the mocked ledger answers next is not a refusal of scope.
-      expect(outcome?.message).not.toBe(OUTSIDE_SCOPE.message);
+      // Past the branch rule: the one NOT_FOUND refusal of scope is only what a procedure whose
+      // own record the mocked ledger does not hold answers, and never the capability refusal.
+      expect(outcome, name).not.toMatchObject(CAPABILITY_REFUSAL);
+      if ((outcome as { code?: string } | null)?.code === 'NOT_FOUND') {
+        expect(ABSENT_RECORD_WHEN_ADMITTED, name).toContain(name);
+      }
       expect(db.user.findFirst).toHaveBeenCalledWith(ADMIN_RECORD_QUERY);
       // Written on the request's own client, awaited, exactly once per use ...
       expect(db.auditLog.create).toHaveBeenCalledExactlyOnceWith({ data: ADMIN_EXCEPTION_AUDIT });
@@ -2314,9 +2326,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
       confirmAdmin();
 
-      await expect(invoke()).rejects.toMatchObject(
-        READS.has(name) ? READ_REFUSAL : CAPABILITY_REFUSAL
-      );
+      await expect(invoke()).rejects.toMatchObject(refusalWithoutCapability(name));
       expect(db.auditLog.create).not.toHaveBeenCalled();
       expect(dataAccess()).toEqual([]);
     }
@@ -2324,12 +2334,12 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
 
   it.each(ASSIGNMENT_GATED.filter((gated) => READS.has(gated.name)))(
     'gives no exception on $name to a verified ADMIN without any inventory grant',
-    async ({ invoke }) => {
+    async ({ name, invoke }) => {
       grant([]);
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
       confirmAdmin();
 
-      await expect(invoke()).rejects.toMatchObject(READ_REFUSAL);
+      await expect(invoke()).rejects.toMatchObject(refusalWithoutCapability(name));
       expect(db.auditLog.create).not.toHaveBeenCalled();
       expect(dataAccess()).toEqual([]);
     }
@@ -2358,12 +2368,36 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
       confirmAdmin();
 
       await expect(invoke()).rejects.toMatchObject({
-        code: 'BAD_REQUEST',
-        message: 'That record is not in this workspace.',
+        code: 'NOT_FOUND',
+        message: 'NOT_FOUND',
       });
       expect(db.pharmacyBranchAssignment.findFirst).not.toHaveBeenCalled();
       expect(asksForAdminRecord()).toBe(false);
       expect(dataAccess()).toEqual([]);
+    }
+  );
+
+  it.each(ASSIGNMENT_GATED)(
+    'refuses $name for a branch that is absent exactly as for one the caller is not assigned to',
+    async ({ capability, invoke }) => {
+      sessionRole = 'EMPLOYEE';
+      grant([allow(capability)]);
+      const refusal = async () =>
+        invoke().then(
+          () => null,
+          (error: { code?: string; message?: string }) => ({
+            code: error.code,
+            message: error.message,
+          })
+        );
+
+      db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+      const outOfBranch = await refusal();
+      db.pharmacyBranch.findMany.mockResolvedValue([]);
+      const absent = await refusal();
+
+      expect(absent).toEqual({ code: 'NOT_FOUND', message: 'NOT_FOUND' });
+      expect(outOfBranch).toEqual(absent);
     }
   );
 
@@ -2394,7 +2428,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
       confirmAdmin();
 
       await expect(caller().nearExpiryBoard({ branchId: 'branch_a' })).rejects.toMatchObject(
-        READ_REFUSAL
+        OUTSIDE_SCOPE
       );
       await expect(
         caller().createLocation({ branchId: 'branch_a', code: 'X', name: 'X', kind: 'STORE' })
@@ -2829,8 +2863,8 @@ describe('manual quarantine resolution authorization', () => {
     db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
     heldBy({ SAFETY: 20 });
     await expect(caller().releaseSafetyQuarantine(input)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: 'Branch is outside your scope.',
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
   });
@@ -2842,8 +2876,8 @@ describe('manual quarantine resolution authorization', () => {
     confirmAdmin();
     heldBy({ SAFETY: 20 });
     await expect(caller().releaseSafetyQuarantine(input)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: 'Branch is outside your scope.',
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(db.auditLog.create).not.toHaveBeenCalled();
     expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
@@ -3067,8 +3101,8 @@ describe('manual quarantine resolution authorization', () => {
   it('rejects an out-of-tenant branch before looking up stock', async () => {
     db.pharmacyBranch.findMany.mockResolvedValue([]);
     await expect(caller().releaseQuarantinedPart(input)).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: 'That record is not in this workspace.',
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(db.pharmacyInventoryLot.findFirst).not.toHaveBeenCalled();
     expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();

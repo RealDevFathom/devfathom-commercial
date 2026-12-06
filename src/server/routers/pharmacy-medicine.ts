@@ -32,6 +32,7 @@ import {
   assertSaleable,
   isImportedIdentity,
   deriveLooseUnitPrice,
+  priceFromLot,
   medicineDuplicateKey,
   normalizeMedicineText,
   parseDefaultPackSize,
@@ -62,7 +63,8 @@ import {
   registrationIdentityConflicts,
   searchDrapReference,
 } from '@/lib/pharmacy/drap-reference-autofill';
-import { isEffective } from '@/lib/pharmacy/pack-conversion';
+import { counterUnitNoun, packLevelCanonicalUnits } from '@/lib/pharmacy/counter-pricing';
+import { isEffective, salePackUnits } from '@/lib/pharmacy/pack-conversion';
 import { actorIsPharmacyOwner } from '@/lib/pharmacy/procurement-access';
 import { ACTIVE_STATUSES, can, subjectFromSession, type Action } from '@/lib/abac';
 import {
@@ -84,7 +86,7 @@ import {
 import { STAGING_MAX_ROWS } from '@/lib/pharmacy/migration/staging-input';
 import { admittedInventoryBranchIds } from './pharmacy-inventory';
 import { annotateAudit } from '../audit';
-import { requireAdmittedBranch } from '../pharmacy-access';
+import { admittedBranchIdsFor, requireAdmittedBranch } from '../pharmacy-access';
 import { workspaceTimezone } from '@/lib/timezone';
 import {
   adminProcedure,
@@ -834,6 +836,7 @@ export const pharmacyMedicineRouter = router({
         include: { presentation: true },
       });
       if (!pack) throw new TRPCError({ code: 'NOT_FOUND', message: 'Pack not found.' });
+      if (input.branchId) await requireAdmittedBranch(ctx, input.branchId);
       const queued = await queueCatalogueCommand(
         ctx,
         pack.presentation.medicineId,
@@ -850,13 +853,15 @@ export const pharmacyMedicineRouter = router({
     }),
   priceOverrides: adminProcedure
     .input(z.object({ branchId: z.string().min(1).max(200).optional() }).strict())
-    .query(({ ctx, input }) =>
-      priceOverrides(
+    .query(async ({ ctx, input }) => {
+      if (input.branchId) await requireAdmittedBranch(ctx, input.branchId);
+      return priceOverrides(
         ctx.db,
         { organizationId: ctx.entitlements.organizationId, actorId: ctx.session.user.id },
-        input.branchId
-      )
-    ),
+        input.branchId,
+        input.branchId ? undefined : [...(await admittedBranchIdsFor(ctx))]
+      );
+    }),
 
   configureReferenceConnector: adminProcedure
     .input(
@@ -2127,13 +2132,50 @@ export const pharmacyMedicineRouter = router({
     .mutation(async ({ ctx, input }) => {
       const pack = await ctx.db.packLevel.findFirst({
         where: { id: input.packLevelId },
-        include: { presentation: true },
+        include: {
+          presentation: { select: { medicineId: true, dosageForm: true, packLevels: true } },
+          inventoryLots: {
+            where: { batch: { batchNumber: input.batchReference } },
+            select: { unitsPerPack: true, printedMrpMinor: true },
+          },
+        },
       });
       if (!pack)
         throw new TRPCError({
           code: 'FORBIDDEN',
           message: 'Pack level is outside this workspace.',
         });
+      // Inspect the requested pack during its lifetime, including older batches.
+      let at = new Date();
+      if (at < pack.effectiveFrom) at = pack.effectiveFrom;
+      if (pack.effectiveTo && at >= pack.effectiveTo) at = new Date(pack.effectiveTo.getTime() - 1);
+      const versions = pack.presentation.packLevels;
+      const levels = versions.filter((level) => isEffective(level, at));
+      try {
+        // Rounding down is monotone: if the smallest sale unit has a positive
+        // price, every larger one does too. Sealed packs keep their exact MRP.
+        const checkLoosePrice = (printedMrpMinor: number, canonicalUnitsInPack: number) =>
+          priceFromLot({
+            printedMrpMinor,
+            canonicalUnitsInPack,
+            canonicalUnitsPerSaleUnit: 1,
+            roundingIncrementMinor: input.roundingIncrementMinor,
+            saleUnitLabel: counterUnitNoun(pack.presentation.dosageForm),
+          });
+        checkLoosePrice(input.printedMrpMinor, salePackUnits(levels, pack.id, at));
+        // The counter can also resolve children through a revised parent's version group.
+        for (const size of packLevelCanonicalUnits({
+          packLevels: versions,
+          packLevelId: pack.id,
+          at,
+        })) {
+          checkLoosePrice(input.printedMrpMinor, size);
+        }
+        for (const lot of pack.inventoryLots)
+          checkLoosePrice(lot.printedMrpMinor, lot.unitsPerPack);
+      } catch (error) {
+        domainError(error);
+      }
       const queued = await queueCatalogueCommand(
         ctx,
         pack.presentation.medicineId,
@@ -2156,11 +2198,15 @@ export const pharmacyMedicineRouter = router({
     .query(async ({ ctx, input }) => {
       const mrp = await ctx.db.medicinePackMrp.findFirst({ where: { id: input.mrpId } });
       if (!mrp) throw new TRPCError({ code: 'NOT_FOUND', message: 'Printed MRP not found.' });
-      return deriveLooseUnitPrice({
-        printedMrpMinor: mrp.printedMrpMinor,
-        canonicalUnitsInPack: input.canonicalUnitsInPack,
-        roundingIncrementMinor: mrp.roundingIncrementMinor,
-      });
+      try {
+        return deriveLooseUnitPrice({
+          printedMrpMinor: mrp.printedMrpMinor,
+          canonicalUnitsInPack: input.canonicalUnitsInPack,
+          roundingIncrementMinor: mrp.roundingIncrementMinor,
+        });
+      } catch (error) {
+        domainError(error);
+      }
     }),
 
   addBarcode: catalogueCommandProcedure

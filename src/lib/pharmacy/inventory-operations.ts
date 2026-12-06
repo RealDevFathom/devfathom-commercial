@@ -1492,6 +1492,20 @@ export async function closeRecall(
   // never be hidden by the snapshot and then overwritten with ACTIVE.
   const lockedBatches = await lockRecallBatches(db, scope.organizationId, notice);
   if (!lockedBatches.length) throw new PharmacyInventoryError('INVALID_STATE');
+  // G93: then the affected lots (the lot class follows the batch class in the
+  // global order), ascending id, organization-wide like this decision. A sale,
+  // transfer or adjustment that holds a lot finishes before the acknowledgement
+  // and holdings checks below read it, and one that starts later sees the batch
+  // state this transaction leaves.
+  await lockStockRowsFrom(
+    db,
+    scope.organizationId,
+    Prisma.sql`SELECT lot.id AS "inventoryLotId"
+      FROM "pharmacy_inventory_lots" lot
+      WHERE lot."organizationId" = ${scope.organizationId}
+        AND lot."manufacturingBatchId" IN (${Prisma.join(lockedBatches.map(({ id }) => id))})`,
+    { lot: 'update' }
+  );
   const affectedLots = {
     organizationId: scope.organizationId,
     ...(notice.batchId

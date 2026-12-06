@@ -53,13 +53,16 @@ function scopedDb() {
   const execute = vi.fn();
   const findUser = vi.fn();
   const findSuperseding = vi.fn().mockResolvedValue([]);
+  // The organisation's own wall clock judges the licence days; the pilot workspace is Karachi.
+  const findOrganization = vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' });
   const db = frozen({
     $queryRaw: query,
     $executeRaw: execute,
     user: { findFirst: findUser },
+    organization: { findUnique: findOrganization },
     pharmacySupplierLicence: { findMany: findSuperseding },
   }) as unknown as ScopedDb;
-  return { db, query, execute, findUser, findSuperseding };
+  return { db, query, execute, findUser, findSuperseding, findOrganization };
 }
 
 function sqlCall(mock: ReturnType<typeof vi.fn>, index = 0) {
@@ -239,7 +242,7 @@ describe('strict licence lookups', () => {
   });
 
   it.each([false, true])('maps evidence without modifying filings (empty: %s)', async (empty) => {
-    const { db, findSuperseding } = scopedDb();
+    const { db, findSuperseding, findOrganization } = scopedDb();
     const expiresAt = new Date('2026-06-30T00:00:00.000Z');
     const filings = frozen(
       empty
@@ -254,12 +257,32 @@ describe('strict licence lookups', () => {
       empty
         ? []
         : [
-            { expiresAt, verified: false, superseded: false },
-            { expiresAt, verified: true, superseded: true },
+            { expiresAt, timeZone: 'Asia/Karachi', verified: false, superseded: false },
+            { expiresAt, timeZone: 'Asia/Karachi', verified: true, superseded: true },
           ]
     );
     expect(findSuperseding).toHaveBeenCalledTimes(empty ? 0 : 1);
+    expect(findOrganization).toHaveBeenCalledWith({
+      where: { id: organizationId },
+      select: { timezone: true },
+    });
   });
+
+  it.each([null, undefined])(
+    'leaves the zone off the evidence when the organisation has none (%s)',
+    async (timezone) => {
+      const { db, findOrganization } = scopedDb();
+      findOrganization.mockResolvedValue(timezone === undefined ? null : { timezone });
+      const expiresAt = new Date('2026-06-30T00:00:00.000Z');
+      await expect(
+        strictLicenceEvidence(
+          db,
+          organizationId,
+          frozen([{ id: 'u1-new', expiresAt, verifiedAt: null }])
+        )
+      ).resolves.toEqual([{ expiresAt, verified: false, superseded: false }]);
+    }
+  );
 });
 
 function filing() {
@@ -315,19 +338,16 @@ describe('enforceSupplierCompliance', () => {
     {
       name: 'the first Karachi day at midnight',
       at: '2026-06-01T00:00:00+05:00',
-      knownFailure: false,
     },
     {
       name: 'the last Karachi day at its final millisecond',
       at: '2026-06-30T23:59:59.999+05:00',
-      knownFailure: true,
     },
   ];
 
-  for (const { name, at, knownFailure } of validDays) {
-    // Date-only licence expiry is compared as UTC midnight, rejecting most of the last Karachi day.
-    const checkDay = knownFailure ? it.fails : it;
-    checkDay(`accepts a verified licence on ${name}`, async () => {
+  for (const { name, at } of validDays) {
+    // Date-only licence days are judged on the organisation's calendar, whole first and last day.
+    it(`accepts a verified licence on ${name}`, async () => {
       const { db, execute } = scopedDb();
       const supplier = frozen({ id: supplierId, authorized: true, licences: [filing()] });
       await expect(

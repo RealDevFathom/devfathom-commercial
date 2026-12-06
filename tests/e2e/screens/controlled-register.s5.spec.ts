@@ -12,6 +12,7 @@ import { Client } from 'pg';
 
 import { resolvePharmacyE2eDatabaseUrl } from '../../../scripts/pharmacy-e2e-environment';
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
+import { removeSyntheticOwner, seedSyntheticOwner, type SyntheticOwner } from './synthetic-owner';
 
 test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy E2E seed.');
 
@@ -21,6 +22,16 @@ const menuName = 'Controlled register';
 const ownerEmail = 'controlled-register.s5.owner@pharmacy-counter-e2e.devfathom.invalid';
 const ownerId = 'user_controlled_register_s5_owner';
 const entryId = 'register_entry_s5_purchase';
+const overrideId = 'permission_controlled_register_s5_owner';
+const assignmentId = 'assignment_controlled_register_s5_owner';
+const syntheticOwner: SyntheticOwner = {
+  organizationId: PHARMACY_E2E.organizationId,
+  userId: ownerId,
+  email: ownerEmail,
+  name: 'Synthetic S5 Owner',
+  roleId: 'role_controlled_register_s5_owner',
+  sourceUserId: PHARMACY_E2E.adminId,
+};
 const widths = [375, 768, 1024, 1440] as const;
 const themes = ['light', 'dark'] as const;
 
@@ -49,7 +60,7 @@ test.beforeAll(async ({ browser, baseURL }) => {
     throw new Error('S5 requires a loopback app and database.');
   }
   const db = new Client({ connectionString: target.href });
-  const { organizationId, adminId, branchId, pharmacistId, medicines } = PHARMACY_E2E;
+  const { organizationId, branchId } = PHARMACY_E2E;
   await db.connect();
   try {
     const role = await db.query(
@@ -58,78 +69,62 @@ test.beforeAll(async ({ browser, baseURL }) => {
     expect(role.rows).toEqual([{ rolsuper: false, rolbypassrls: false }]);
     await db.query('BEGIN');
     await db.query("SELECT set_config('app.current_organization_id', $1, true)", [organizationId]);
-    // Use a real system Owner and a valid ledger-backed purchase on the existing seed. The
-    // register is append-only, so retain this idempotent fixture until the disposable DB is dropped.
-    await db.query(
-      `INSERT INTO organization_roles (id, "organizationId", key, name, "isSystem", "updatedAt")
-       VALUES ('role_controlled_register_s5_owner', $1, 'owner', 'Owner', true, now())
-       ON CONFLICT ("organizationId", key) DO NOTHING`,
-      [organizationId]
-    );
-    await db.query(
-      `INSERT INTO users
-         (id, "organizationId", "organizationRoleId", name, email, password, role, department, title, "updatedAt")
-       SELECT $1, u."organizationId", r.id, 'Synthetic S5 Owner', $2, u.password, 'ADMIN',
-         u.department, 'Owner', now()
-       FROM users u JOIN organization_roles r USING ("organizationId")
-       WHERE u."organizationId" = $3 AND u.id = $4 AND r.key = 'owner' AND r."isSystem"
-       ON CONFLICT (id) DO UPDATE SET password = EXCLUDED.password`,
-      [ownerId, ownerEmail, organizationId, adminId]
-    );
+    // Use a real system Owner. This spec owns its synthetic Owner user, safety override and
+    // branch assignment and removes them in afterAll. The ledger-backed purchase the screen
+    // lists is append-only, so it is seeded by scripts/seed-pharmacy-e2e.ts instead.
+    await seedSyntheticOwner(db, syntheticOwner);
     await db.query(
       `INSERT INTO user_permission_overrides
          (id, "organizationId", "userId", capability, effect, reason, "updatedAt")
-       VALUES ('permission_controlled_register_s5_owner', $1, $2, 'pharmacy:safety', 'ALLOW',
+       VALUES ($3, $1, $2, 'pharmacy:safety', 'ALLOW',
          'Synthetic S5 register owner fixture', now())
        ON CONFLICT ("userId", capability) DO NOTHING`,
-      [organizationId, ownerId]
+      [organizationId, ownerId, overrideId]
     );
     await db.query(
       `INSERT INTO pharmacy_branch_assignments
          (id, "organizationId", "branchId", "userId", "updatedAt")
-       VALUES ('assignment_controlled_register_s5_owner', $1, $2, $3, now())
+       VALUES ($4, $1, $2, $3, now())
        ON CONFLICT ("organizationId", "branchId", "userId") DO NOTHING`,
-      [organizationId, branchId, ownerId]
-    );
-    await db.query("SELECT set_config('app.current_user_id', $1, true)", [ownerId]);
-    await db.query(
-      `INSERT INTO pharmacy_controlled_register_entries
-         (id, "organizationId", "branchId", serial, "entryKind", "medicineId", "inventoryLotId",
-          "stockMovementId", "batchNumber", "quantityCanonicalUnits", "balanceDelta", "runningBalance",
-          "recordedByUserId", "witnessedByUserId", "counterpartyName", "createdAt")
-       SELECT $1, $2, $3,
-         (SELECT COALESCE(max(serial), 0) + 1 FROM pharmacy_controlled_register_entries
-          WHERE "organizationId" = $2 AND "branchId" = $3),
-         'PURCHASE', $4, m."inventoryLotId", m.id, $5, m."quantityUnits", m."quantityUnits",
-         pharmacy_controlled_stock_for_register($2, $3, m."inventoryLotId"),
-         $6, $7, 'Synthetic S5 Supplier', TIMESTAMP '2026-06-15 10:30:00'
-       FROM pharmacy_stock_movements m JOIN pharmacy_inventory_lots l
-         ON l."organizationId" = m."organizationId" AND l.id = m."inventoryLotId"
-       WHERE m."organizationId" = $2 AND m."branchId" = $3 AND m.kind = 'RECEIPT'
-         AND l."manufacturingBatchId" = $8
-       ORDER BY m.id LIMIT 1
-       ON CONFLICT (id) DO NOTHING`,
-      [
-        entryId,
-        organizationId,
-        branchId,
-        medicines.controlled.id,
-        medicines.controlled.batchNumber,
-        ownerId,
-        pharmacistId,
-        medicines.controlled.batchId,
-      ]
+      [organizationId, branchId, ownerId, assignmentId]
     );
     const entry = await db.query(
       'SELECT id FROM pharmacy_controlled_register_entries WHERE id = $1 AND "organizationId" = $2',
       [entryId, organizationId]
     );
-    expect(entry.rowCount, 'ledger-backed S5 register entry').toBe(1);
+    expect(entry.rowCount, 'ledger-backed S5 register entry (run the pharmacy E2E seed)').toBe(1);
     await db.query('COMMIT');
   } finally {
     await db.end();
   }
   ownerCookies = await signedInCookies(browser, baseURL, ownerEmail);
+});
+
+test.afterAll(async () => {
+  const target = new URL(resolvePharmacyE2eDatabaseUrl());
+  const db = new Client({ connectionString: target.href });
+  await db.connect();
+  try {
+    await db.query('BEGIN');
+    await db.query("SELECT set_config('app.current_organization_id', $1, true)", [
+      PHARMACY_E2E.organizationId,
+    ]);
+    await db.query(
+      'DELETE FROM pharmacy_branch_assignments WHERE id = $1 AND "organizationId" = $2',
+      [assignmentId, PHARMACY_E2E.organizationId]
+    );
+    await db.query(
+      'DELETE FROM user_permission_overrides WHERE id = $1 AND "organizationId" = $2',
+      [overrideId, PHARMACY_E2E.organizationId]
+    );
+    await removeSyntheticOwner(db, syntheticOwner);
+    await db.query('COMMIT');
+  } catch (error) {
+    await db.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    await db.end();
+  }
 });
 
 async function signIn(page: Page, email: string) {

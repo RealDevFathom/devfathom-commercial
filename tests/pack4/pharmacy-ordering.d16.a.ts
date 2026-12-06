@@ -494,6 +494,7 @@ const branch = { branchId: north };
 const person = { ...branch, customerId: customer(actors.north) };
 const placement = {
   ...person,
+  clientRequestKey: 'd16-place-retry-0001',
   fulfillment: 'COLLECT',
   intendedPaymentMethod: 'CASH',
   lines: [{ ...item, saleUnit: 'PACK', quantity: 1 }],
