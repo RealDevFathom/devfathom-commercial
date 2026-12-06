@@ -5,6 +5,8 @@
 export const PERMISSION_LABELS: Readonly<Record<string, string>> = {
   // DEV-66: a counter discount, up to the owner's maximum, without a manager's PIN.
   'pharmacy:discount': 'Give discounts without manager approval',
+  // OW1: work at every branch, given only by the owner.
+  'pharmacy:all-branches': 'Work at every branch',
 };
 
 /** "Give discounts without manager approval (pharmacy:discount)", or the action itself. */
