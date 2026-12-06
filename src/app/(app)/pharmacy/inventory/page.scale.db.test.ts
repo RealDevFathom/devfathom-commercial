@@ -236,11 +236,8 @@ describe.skipIf(!databaseUrl)('ordinary pharmacy inventory on a large branch', (
     const options = [...elements(picker?.props.children as ReactNode)].map(
       (node) => node.props.value
     );
-    expect(options).toHaveLength(lotCount);
-    expect(options.slice(0, 4)).toEqual([3, 1, 4, 1].map((n) => batchId(branchId, n)));
-    expect(options.slice(-3)).toEqual([lotCount - 1, 2, lotCount].map((n) => batchId(branchId, n)));
-    expect(new Set(options)).toEqual(
-      new Set([1, 2, 3, 4, lotCount - 1, lotCount].map((n) => batchId(branchId, n)))
-    );
+    // The picker offers the batches of the lots in view (one page of each list), not the whole
+    // branch: sellable lots 1, 4, 2 and the last, then the expired lot 3, then the held one.
+    expect(options).toEqual([1, 4, 2, lotCount, 3, lotCount - 1].map((n) => batchId(branchId, n)));
   }, 60_000);
 });
