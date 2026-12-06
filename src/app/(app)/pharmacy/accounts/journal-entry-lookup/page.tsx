@@ -252,7 +252,11 @@ function EntryDetail({
   const { entry } = result;
   const currencyLabel = entry.currency === 'PKR' ? 'Rs' : entry.currency;
   // The lookup caps the slice at 200 signed 32-bit line amounts, so even the totals are safe integers.
-  const money = (minor: string) => `${currencyLabel} ${formatMinor(Number(minor))}`;
+  const money = (minor: string) => {
+    const amount = Number(minor);
+    if (!/^-?\d+$/.test(minor) || !Number.isSafeInteger(amount)) return '—';
+    return `${amount < 0 ? '-' : ''}${currencyLabel} ${formatMinor(Math.abs(amount))}`;
+  };
   return (
     <SectionCard title="Authorized branch slice" titleLevel={2}>
       <ReportDetails>

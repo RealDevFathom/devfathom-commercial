@@ -340,7 +340,7 @@ describe('pharmacy report catalog filters', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Print / Save as PDF' }));
       expect(print).toHaveBeenCalledOnce();
       expect(screen.getByLabelText('From')).toHaveValue('2026-09-01');
-      expect(screen.getByLabelText('To')).toHaveValue('2026-09-04');
+      expect(screen.getByLabelText('To (included)')).toHaveValue('2026-09-04');
     } finally {
       print.mockRestore();
     }
@@ -534,7 +534,7 @@ describe('pharmacy report catalog filters', () => {
       receiptsPerStaffHour: 12,
       minimumStaff: 1,
     });
-    expect(screen.getByLabelText('To')).toHaveValue('2026-11-15');
+    expect(screen.getByLabelText('To (included)')).toHaveValue('2026-11-15');
     expect(screen.getByText('Updated 4 Sep 2026, 3:00 PM PKT')).toBeVisible();
     const calculation = screen
       .getByText(/to the start of the day after the last, in PKT\. Finance/)
