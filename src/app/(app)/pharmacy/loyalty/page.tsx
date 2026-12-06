@@ -57,7 +57,7 @@ async function loadLoyalty(text: (key: string) => string) {
     // Times show on the organisation's clock (UTC when it has no zone).
     const timeZone = ctx.organization?.timezone ?? null;
     const user = ctx.session?.user;
-    const branches = await caller.branches().catch((error: unknown) => {
+    const branches = await caller.branches().catch(async (error: unknown) => {
       // Keep the router's refusal authoritative and do not load any ledger data.
       if (
         error instanceof TRPCError &&
@@ -68,11 +68,26 @@ async function loadLoyalty(text: (key: string) => string) {
         (!ctx.organization || ctx.organization.id === user.organizationId) &&
         hasModule(ctx.entitlements, 'pharmacy-crm')
       ) {
-        return null;
+        const organizationId = user.organizationId;
+        const managerAssignment = await ctx.db.pharmacyBranchAssignment.findFirst({
+          where: {
+            organizationId,
+            userId: user.id,
+            active: true,
+            branch: { organizationId, active: true },
+            user: {
+              organizationId,
+              status: { in: ['ACTIVE', 'ON_LEAVE'] },
+              organizationRole: { organizationId, isSystem: true, key: 'manager' },
+            },
+          },
+          select: { id: true },
+        });
+        return { state: 'settings-denied' as const, isBranchManager: !!managerAssignment };
       }
       throw error;
     });
-    if (!branches) return { state: 'settings-denied' as const };
+    if ('state' in branches) return branches;
     if (!branches.length) return { state: 'empty' as const };
     const branchId = text('branchId') || branches[0]!.id;
     if (!branches.some((branch) => branch.id === branchId))
@@ -144,7 +159,14 @@ export default async function LoyaltyPage({
         {header}
         <SectionCard title="Loyalty access required" titleLevel={2}>
           <p role="alert" className="text-sm text-text-muted">
-            Only the owner or an administrator can change loyalty settings.
+            {data.isBranchManager ? (
+              <>
+                <span>Only the owner or an administrator can change loyalty settings.</span> Ask an
+                owner to change points.
+              </>
+            ) : (
+              'You cannot change points.'
+            )}
           </p>
         </SectionCard>
       </div>

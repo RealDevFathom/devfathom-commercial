@@ -1,28 +1,30 @@
 import { SectionCard } from '@/components/ui/section-card';
 import { supplierCreditFollowUp } from '@/lib/pharmacy/supplier-credit-follow-up';
-import { formatUtcInstant } from '@/lib/utc-instant';
+import { formatWorkspaceDateTime } from '@/lib/timezone';
+import { dateOnly } from '../_lib/console';
 
 const LIMIT = 5;
 const linkClass =
   'inline-flex min-h-11 items-center rounded-sm text-sm font-medium text-text-strong underline underline-offset-4 hover:text-text-body focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring';
 const money = (value: number) =>
   `PKR ${(value / 100).toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const date = (value: number) => formatUtcInstant(new Date(value));
 
 export function FollowUpQueue({
   queue,
   branchId,
+  timeZone,
 }: {
   queue: ReturnType<typeof supplierCreditFollowUp>;
   branchId: string;
+  timeZone?: string | null;
 }) {
   const returnHref = (id: string) =>
     `/pharmacy/purchasing/returns?${new URLSearchParams({ branch: branchId, return: id })}`;
   return (
     <SectionCard title="Supplier-credit follow-up" titleLevel={2}>
       <p className="text-sm text-text-muted">
-        As of {date(Date.parse(queue.asOf))}. Age measures time since issue, not a contractual
-        overdue deadline. Read-only priorities; reload for current records.
+        As of {formatWorkspaceDateTime(queue.asOf, timeZone)}. Age measures time since issue, not a
+        contractual overdue deadline. Read-only priorities; reload for current records.
       </p>
       <p className="mt-2 text-sm text-text-muted">
         Outstanding claims, allocated credit and recorded-but-unallocated credit are separate.
@@ -129,7 +131,7 @@ export function FollowUpQueue({
                   </p>
                   {row.deadline !== null ? (
                     <p className="text-xs text-text-muted">
-                      Earliest recorded deadline: {date(row.deadline)}
+                      Earliest recorded deadline: {dateOnly(new Date(row.deadline))}
                     </p>
                   ) : null}
                 </li>
