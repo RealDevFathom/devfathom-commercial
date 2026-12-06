@@ -276,9 +276,17 @@ function CloseShift({
                 onSettled: () => setApproverPin(''),
                 // The OPEN report cached for this shift would otherwise be shown as the closed
                 // shift's report; read the closed one back from the server.
-                onSuccess: () => {
-                  void utils.pharmacySales.shiftReport.invalidate({ branchId, shiftId: shift.id });
-                  onClosed();
+                // Wait for the refetch so the closed report, not the cached OPEN one, is what
+                // renders once the close is announced.
+                onSuccess: async () => {
+                  try {
+                    await utils.pharmacySales.shiftReport.invalidate({
+                      branchId,
+                      shiftId: shift.id,
+                    });
+                  } finally {
+                    onClosed();
+                  }
                 },
                 onError: () => void report.refetch(),
               }

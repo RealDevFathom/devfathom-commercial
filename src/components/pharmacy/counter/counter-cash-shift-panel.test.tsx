@@ -41,6 +41,7 @@ const report: CashShiftReport = {
 const mocks = vi.hoisted(() => ({
   closeMutate: vi.fn(),
   invalidateReport: vi.fn(),
+  reportStatus: 'OPEN' as 'OPEN' | 'CLOSED',
   openMutate: vi.fn(),
   requireCode: false,
   approvers: [{ id: 'manager-b', name: 'Bilal', isYou: false }],
@@ -60,7 +61,7 @@ vi.mock('@/lib/trpc', () => ({
           data:
             options.enabled === false
               ? undefined
-              : { report: { ...report, status: 'OPEN' }, toleranceMinor: 500, currency: 'PKR' },
+              : { report: { ...report, status: mocks.reportStatus }, toleranceMinor: 500, currency: 'PKR' },
           isLoading: false,
           error: null,
           refetch: vi.fn(),
@@ -108,6 +109,7 @@ function panel(status: Parameters<typeof CounterCashShiftPanel>[0]['status']) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.reportStatus = 'OPEN';
   mocks.requireCode = false;
 });
 afterEach(cleanup);
@@ -127,7 +129,7 @@ describe('DEV-958B counter cash shift panel', () => {
     );
   });
 
-  it('drops the cached open report of the shift once it closes, short or not', () => {
+  it('drops the cached open report of the shift once it closes, short or not', async () => {
     const onChanged = vi.fn();
     render(
       <CounterCashShiftPanel
@@ -147,13 +149,29 @@ describe('DEV-958B counter cash shift panel', () => {
       target: { value: 'Short change' },
     });
     fireEvent.click(screen.getAllByRole('button', { name: 'Close shift' }).at(-1)!);
-    const options = mocks.closeMutate.mock.calls[0]![1] as { onSuccess: () => void };
-    options.onSuccess();
+    const options = mocks.closeMutate.mock.calls[0]![1] as { onSuccess: () => Promise<void> };
+    let finishRefetch!: () => void;
+    mocks.invalidateReport.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishRefetch = () => {
+            mocks.reportStatus = 'CLOSED';
+            resolve();
+          };
+        })
+    );
+    const done = options.onSuccess();
     expect(mocks.invalidateReport).toHaveBeenCalledWith({
       branchId: 'branch-a',
       shiftId: 'shift-1',
     });
-    expect(onChanged).toHaveBeenCalled();
+    // The close is not announced while the cached OPEN report is still the one on hand.
+    await Promise.resolve();
+    expect(onChanged).not.toHaveBeenCalled();
+    finishRefetch();
+    await done;
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(mocks.reportStatus).toBe('CLOSED');
   });
 
   it('asks for a note within the tolerance, and a manager and PIN above it', () => {
