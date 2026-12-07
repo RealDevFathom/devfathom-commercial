@@ -306,6 +306,26 @@ describe('readImportedStock', () => {
     }
   );
 
+  it('counts reported stock without a character set that a SQL_ASCII database would read byte by byte', async () => {
+    const { queryRaw } = useBusiness();
+    queryRaw.mockResolvedValueOnce([zeroTotals]).mockResolvedValueOnce([]);
+
+    await readImportedStock({});
+
+    const [[count]] = queryRaw.mock.calls;
+    expect(count.text).not.toMatch(/btrim|ltrim|rtrim/i);
+    const pattern = count.values.find(
+      (value): value is string => typeof value === 'string' && value.startsWith('^(?:')
+    );
+    expect(pattern).toBeDefined();
+    // Every multi-byte space is a whole alternative, never a member of a [...] class.
+    const classes = [...pattern!.matchAll(/\[[^\]]*\]/g)].map((match) => match[0]);
+    expect(classes.join('')).toMatch(/^[\x00-\x7f]*$/);
+    expect(pattern).toContain('|\u00a0|');
+    expect(pattern).not.toContain('\u0085');
+    expect(pattern).not.toContain('[+-]');
+  });
+
   it.each([
     [firstBusiness, secondBusiness],
     [secondBusiness, firstBusiness],
