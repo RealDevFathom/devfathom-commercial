@@ -428,9 +428,42 @@ describe.skipIf(!runtimeUrl)('D8 general journal through the tenant tRPC caller'
           expect(await state()).toEqual(before);
         });
       });
-      // authorizeGeneralJournal checks an active branch without checking the actor’s assignment.
-      it.fails('gives the same refusal for an unassigned and absent branch', () => {
+      // OW4: authorizeGeneralJournal checks the actor's branch reach before it reads the branch.
+      it('gives the same refusal for an unassigned and absent branch', () => {
         expect(outcomes[0]).toEqual(outcomes[1]);
+      });
+
+      it('does not give a mere administrator the all-branches reach, only the owner or a holder', async () => {
+        await inFixture(async ({ db, actor, unassigned, hidden }) => {
+          // A mere administrator with every finance right is refused at the unassigned branch.
+          await expect(
+            asActor(
+              db,
+              actor,
+              (api) => invoke(api, name, unassigned.id, hidden.id) as Promise<unknown>
+            )
+          ).rejects.toMatchObject({ code: 'FORBIDDEN', message: branchMessage });
+          // The owner's own grant of the all-branches access admits them there.
+          await db.userPermissionOverride.create({
+            data: {
+              organizationId: actor.org.id,
+              userId: actor.userId,
+              capability: 'pharmacy:all-branches',
+              effect: 'ALLOW',
+              reason: 'D8 owner-given all-branches access',
+            },
+          });
+          // The call may succeed or fail on its own merits; it is never the branch refusal.
+          const admitted = await asActor(
+            db,
+            actor,
+            (api) => invoke(api, name, unassigned.id, hidden.id) as Promise<unknown>
+          ).then(
+            () => null,
+            (error: unknown) => error
+          );
+          expect((admitted as { message?: string } | null)?.message).not.toBe(branchMessage);
+        });
       });
     });
   });

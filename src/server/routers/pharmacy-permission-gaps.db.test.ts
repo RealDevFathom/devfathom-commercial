@@ -582,12 +582,35 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
         await expect(history(userId)).rejects.toMatchObject(OWNER_REQUIRED);
     });
 
-    it('admits a member explicitly granted the admin permission', async () => {
+    it('admits a member explicitly granted the admin permission, at the branch they are assigned to', async () => {
       await expect(history(P.granted)).resolves.toBeDefined();
-      await expect(branches(P.granted)).resolves.toEqual([
+      // OW4: admin:access alone reaches no branch; they see the branch they are assigned to.
+      await expect(branches(P.granted)).resolves.toEqual([{ id: MAIN, name: 'Main Branch' }]);
+    });
+
+    it('shows every branch to the owner and to the holder of the all-branches grant', async () => {
+      const both = [
         { id: DHA, name: 'DHA Branch' },
         { id: MAIN, name: 'Main Branch' },
-      ]);
+      ];
+      await expect(branches(P.owner)).resolves.toEqual(both);
+      const grant = await withTenantDb(ORG, (db) =>
+        db.userPermissionOverride.create({
+          data: {
+            userId: P.granted,
+            capability: 'pharmacy:all-branches',
+            effect: 'ALLOW',
+            reason: 'OW4 owner-given all-branches access',
+          },
+        })
+      );
+      try {
+        await expect(branches(P.granted)).resolves.toEqual(both);
+      } finally {
+        await withTenantDb(ORG, (db) =>
+          db.userPermissionOverride.delete({ where: { id: grant.id } })
+        );
+      }
     });
 
     it('still admits the owner', async () => {

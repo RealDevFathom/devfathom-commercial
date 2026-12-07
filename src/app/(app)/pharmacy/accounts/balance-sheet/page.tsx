@@ -1,3 +1,4 @@
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import type { Metadata } from 'next';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
@@ -43,17 +44,21 @@ export default async function PharmacyBalanceSheetPage({
     );
   }
 
-  const branches = await ctx.db.pharmacyBranch.findMany({
-    where: { organizationId: ctx.entitlements.organizationId, active: true },
-    orderBy: { name: 'asc' },
-    select: { id: true },
+  const reaches = await reachedBranchFilter(ctx.db, {
+    organizationId: ctx.entitlements.organizationId,
+    actorId: ctx.session!.user.id,
   });
+  const branches = (
+    await ctx.db.pharmacyBranch.findMany({
+      where: { organizationId: ctx.entitlements.organizationId, active: true },
+      orderBy: { name: 'asc' },
+      select: { id: true },
+    })
+  ).filter((branch) => reaches(branch.id));
   // Only an omitted branch may use the default. An explicit invalid scope must
   // never return another branch's financial balances.
   const branch =
-    query.branch === undefined
-      ? branches[0]
-      : branches.find(({ id }) => id === query.branch);
+    query.branch === undefined ? branches[0] : branches.find(({ id }) => id === query.branch);
   if (!branch) {
     return (
       <div className="min-w-0 space-y-6">

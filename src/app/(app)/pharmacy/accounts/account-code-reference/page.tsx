@@ -1,3 +1,4 @@
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import type { Metadata } from 'next';
 
 import { PageHeader } from '@/components/ui/page-header';
@@ -93,11 +94,17 @@ export default async function AccountCodeReferencePage({
     );
   }
 
-  const branches = await ctx.db.pharmacyBranch.findMany({
-    where: { organizationId: ctx.entitlements.organizationId, active: true },
-    orderBy: [{ name: 'asc' }, { id: 'asc' }],
-    select: { id: true, name: true },
+  const reaches = await reachedBranchFilter(ctx.db, {
+    organizationId: ctx.entitlements.organizationId,
+    actorId: ctx.session!.user.id,
   });
+  const branches = (
+    await ctx.db.pharmacyBranch.findMany({
+      where: { organizationId: ctx.entitlements.organizationId, active: true },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      select: { id: true, name: true },
+    })
+  ).filter((branch) => reaches(branch.id));
   const branch = hasRequestedBranch
     ? branches.find(({ id }) => id === requestedBranch)
     : branches[0];

@@ -16,9 +16,9 @@ export type PharmacyProcedureGate =
   { gate: string; lines: readonly string[] } | { gate: string; none: string };
 
 const accountsGate =
-  'adminProcedure (admin:access) + ADMIN role, Pharmacy Finance module, finance:read (a live grant or the system Owner, subject to deny) and an active branch of the organization';
+  'adminProcedure (admin:access) + ADMIN role, Pharmacy Finance module, finance:read (a live grant or the system Owner, subject to deny) and an active branch the person reaches (assigned to it, the owner, or a holder of the all-branches grant)';
 const bookkeepingGate =
-  'bookkeepingProcedure: admin:access + Pharmacy Finance module + finance:read (a live grant or the system Owner, subject to deny) + active branch';
+  'bookkeepingProcedure: admin:access + Pharmacy Finance module + finance:read (a live grant or the system Owner, subject to deny) + an active branch the person reaches (assigned to it, the owner, or a holder of the all-branches grant)';
 
 export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedureGate>> = {
   'organizationAdmin.roleAccess': {
@@ -110,8 +110,8 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyBranchAssignments.assign': {
-    gate: 'adminProcedure (admin:access)',
-    none: 'workspace administrators only (admin:access)',
+    gate: 'adminProcedure (admin:access) + the owner or a holder of the all-branches grant only; nobody assigns themselves',
+    none: 'owner, or someone the owner has given work at every branch',
   },
   'pharmacyBranchAssignments.cashModes': {
     gate: 'adminProcedure + pharmacy-core + live pharmacy owner, no support session',
@@ -122,8 +122,8 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'owner only',
   },
   'pharmacyBranchAssignments.list': {
-    gate: 'adminProcedure (admin:access)',
-    none: 'workspace administrators only (admin:access)',
+    gate: 'adminProcedure (admin:access); shows only branches the person reaches',
+    none: 'workspace administrators only (admin:access), at branches they reach',
   },
   'pharmacyBranchAssignments.otherBranchAvailability': {
     gate: 'adminProcedure (admin:access)',
@@ -134,8 +134,8 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyBranchAssignments.unassign': {
-    gate: 'adminProcedure (admin:access)',
-    none: 'workspace administrators only (admin:access)',
+    gate: 'adminProcedure (admin:access) + the owner or a holder of the all-branches grant only; nobody assigns themselves',
+    none: 'owner, or someone the owner has given work at every branch',
   },
   'pharmacyCameras.capturePending': {
     gate: 'cameraProcedure = adminProcedure (admin:access) + pharmacy-core',
@@ -765,16 +765,16 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyKhata.branches': {
-    gate: 'adminProcedure (admin:access) + pharmacy-counter module',
-    none: 'workspace administrators only (admin:access)',
+    gate: 'adminProcedure (admin:access) + pharmacy-counter module; lists only branches the person reaches',
+    none: 'workspace administrators only (admin:access), at branches they reach',
   },
   'pharmacyKhata.ledger': {
-    gate: 'adminProcedure (admin:access)',
-    none: 'workspace administrators only (admin:access)',
+    gate: 'adminProcedure (admin:access) + branch reach (assigned to the branch, the owner, or a holder of the all-branches grant)',
+    none: 'workspace administrators only (admin:access), at branches they reach',
   },
   'pharmacyKhata.sendReminder': {
-    gate: 'adminProcedure (admin:access) + pharmacy-crm module',
-    none: 'workspace administrators only (admin:access)',
+    gate: 'adminProcedure (admin:access) + pharmacy-crm module + branch reach (assigned to the branch, the owner, or a holder of the all-branches grant)',
+    none: 'workspace administrators only (admin:access), at branches they reach',
   },
   'pharmacyLoyalty.adjustPoints': {
     gate: "requireAdjustAccess -> owner-level (owner or all-branches holder, with admin:access) or requireDrawerManagerAccess (pharmacy:manage, branch reach) with own approval code and within the owner's manager limit",
@@ -830,133 +830,133 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
   },
   'pharmacyMarketing.approve': {
     gate: 'protectedProcedure + owner() (admin:access through can(), deny-wins) + pharmacy-crm module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.approveTemplate': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.assist': {
-    gate: 'owner() admin:access + CRM module (+ Ask Fathom setting)',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module (+ Ask Fathom setting)',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.attributeReceipts': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.basketHistory': {
-    gate: 'growthExecute: owner() admin:access + live active ADMIN record + CRM module + reports:operational AND reports:financial',
+    gate: 'growthExecute: owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + live active ADMIN record + CRM module + reports:operational AND reports:financial',
     lines: [
       'financial-reports/workspace-administrator-use-operational-6',
       'operational-reports/workspace-administrator-use-financial-5',
     ],
   },
   'pharmacyMarketing.branches': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.capture': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.createDraft': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.deliveryHistory': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.generateBaskets': {
-    gate: 'growthExecute: owner() admin:access + live active ADMIN record + CRM module + reports:operational AND reports:financial',
+    gate: 'growthExecute: owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + live active ADMIN record + CRM module + reports:operational AND reports:financial',
     lines: [
       'financial-reports/workspace-administrator-use-operational-6',
       'operational-reports/workspace-administrator-use-financial-5',
     ],
   },
   'pharmacyMarketing.generateGrowth': {
-    gate: 'growthExecute: owner() admin:access + live active ADMIN record + CRM module + reports:operational AND reports:financial (+ Ask Fathom on)',
+    gate: 'growthExecute: owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + live active ADMIN record + CRM module + reports:operational AND reports:financial (+ Ask Fathom on)',
     lines: [
       'financial-reports/workspace-administrator-use-operational-6',
       'operational-reports/workspace-administrator-use-financial-5',
     ],
   },
   'pharmacyMarketing.growthHistory': {
-    gate: 'growthExecute: owner() admin:access + live active ADMIN record + CRM module + reports:operational AND reports:financial',
+    gate: 'growthExecute: owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + live active ADMIN record + CRM module + reports:operational AND reports:financial',
     lines: [
       'financial-reports/workspace-administrator-use-operational-6',
       'operational-reports/workspace-administrator-use-financial-5',
     ],
   },
   'pharmacyMarketing.history': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.issueVoucher': {
-    gate: "owner() admin:access + CRM module; above the value cap a second approver's approval code (DISCOUNT approver) or solo owner's fresh approval code",
-    none: "workspace administrators only (admin:access) with the Pharmacy CRM module; the second approver's part is run-branches/be-second-approver-highvalue, not the issuer's",
+    gate: "owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module; above the value cap a second approver's approval code (DISCOUNT approver) or solo owner's fresh approval code",
+    none: "workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach; the second approver's part is run-branches/be-second-approver-highvalue, not the issuer's",
   },
   'pharmacyMarketing.preview': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.profileHealth': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.resumeSending': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.review': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.reviewBasket': {
-    gate: 'growthExecute: owner() admin:access + live active ADMIN record + CRM module + reports:operational AND reports:financial',
+    gate: 'growthExecute: owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + live active ADMIN record + CRM module + reports:operational AND reports:financial',
     lines: [
       'financial-reports/workspace-administrator-use-operational-6',
       'operational-reports/workspace-administrator-use-financial-5',
     ],
   },
   'pharmacyMarketing.reviewGrowth': {
-    gate: 'growthExecute: owner() admin:access + live active ADMIN record + CRM module + reports:operational AND reports:financial',
+    gate: 'growthExecute: owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + live active ADMIN record + CRM module + reports:operational AND reports:financial',
     lines: [
       'financial-reports/workspace-administrator-use-operational-6',
       'operational-reports/workspace-administrator-use-financial-5',
     ],
   },
   'pharmacyMarketing.reviewReply': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.revokeVoucher': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.sandbox': {
-    gate: 'owner() admin:access + CRM module; sandbox transaction re-checks active ADMIN',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module; sandbox transaction re-checks active ADMIN',
     none: 'workspace administrators only (admin:access and a live active ADMIN record) with the Pharmacy CRM module',
   },
   'pharmacyMarketing.sandboxDue': {
-    gate: 'owner() admin:access + CRM module; sandbox transaction re-checks active ADMIN',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module; sandbox transaction re-checks active ADMIN',
     none: 'workspace administrators only (admin:access and a live active ADMIN record) with the Pharmacy CRM module',
   },
   'pharmacyMarketing.sendPolicy': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.updateSendPolicy': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.voucherApprovers': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.vouchers': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMedicine.addAlias': {
     gate: 'catalogueCommandProcedure -> admin:access AND pharmacy:catalogue-edit to submit (queued); applied on approval replay under pharmacy:catalogue-review (or owner fallback)',
@@ -1549,8 +1549,8 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyPrinting.bridges': {
-    gate: 'adminProcedure (admin:access)',
-    none: 'workspace administrators only (admin:access)',
+    gate: 'adminProcedure (admin:access) + branch reach (assigned to the branch, the owner, or a holder of the all-branches grant)',
+    none: 'workspace administrators only (admin:access), at branches they reach',
   },
   'pharmacyPrinting.enqueueReceipt': {
     gate: 'requireCounterReceiptAccess: counter family ALLOW (pharmacy:counter OR pharmacy:dispense exact, or legacy pharmacy:receipt) + branch reach (assigned, owner or all-branches holder)',
@@ -1560,8 +1560,8 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyPrinting.enrollBridge': {
-    gate: 'adminProcedure (admin:access)',
-    none: 'workspace administrators only (admin:access)',
+    gate: 'adminProcedure (admin:access) + branch reach (assigned to the branch, the owner, or a holder of the all-branches grant)',
+    none: 'workspace administrators only (admin:access), at branches they reach',
   },
   'pharmacyPrinting.jobStatus': {
     gate: 'requireCounterReceiptAccess (pharmacy:counter OR pharmacy:dispense + branch assignment)',
@@ -1585,8 +1585,8 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyPrinting.revokeBridge': {
-    gate: 'adminProcedure (admin:access)',
-    none: 'workspace administrators only (admin:access)',
+    gate: 'adminProcedure (admin:access) + branch reach (assigned to the branch, the owner, or a holder of the all-branches grant)',
+    none: 'workspace administrators only (admin:access), at branches they reach',
   },
   'pharmacyPurchasing.allocateCentralReceipt': {
     gate: 'meta PROCUREMENT -> pharmacy:procurement; lib requireOrganizationPurchaser: owner or organization-wide central purchasing grant',
@@ -1867,7 +1867,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyReports.anomalySignals': {
-    gate: 'reports:operational + ownerFilters (reports:financial + role ADMIN)',
+    gate: 'reports:operational + ownerFilters (reports:financial + role ADMIN + branch reach: only the branches the person reaches)',
     lines: [
       'financial-reports/workspace-administrator-use-operational',
       'operational-reports/run-seasonal-calendar-demandspike',
@@ -1892,7 +1892,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyReports.categoryGrowth': {
-    gate: 'reports:operational + ownerFilters (reports:financial + role ADMIN)',
+    gate: 'reports:operational + ownerFilters (reports:financial + role ADMIN + branch reach: only the branches the person reaches)',
     lines: [
       'financial-reports/workspace-administrator-use-operational',
       'operational-reports/run-seasonal-calendar-demandspike',
@@ -1971,7 +1971,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyReports.expiryAdvice': {
-    gate: 'reports:operational + ownerFilters (reports:financial + role ADMIN)',
+    gate: 'reports:operational + ownerFilters (reports:financial + role ADMIN + branch reach: only the branches the person reaches)',
     lines: [
       'financial-reports/workspace-administrator-use-operational',
       'operational-reports/run-seasonal-calendar-demandspike',
@@ -1989,14 +1989,14 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyReports.lostSalesRecovery': {
-    gate: 'reports:operational + ownerFilters (reports:financial + role ADMIN)',
+    gate: 'reports:operational + ownerFilters (reports:financial + role ADMIN + branch reach: only the branches the person reaches)',
     lines: [
       'financial-reports/admin-view-repeat-lostsales-packflags',
       'operational-reports/admin-view-repeat-lostsales-packflags',
     ],
   },
   'pharmacyReports.marketing': {
-    gate: 'reports:operational + ownerFilters (reports:financial + role ADMIN)',
+    gate: 'reports:operational + ownerFilters (reports:financial + role ADMIN + branch reach: only the branches the person reaches)',
     lines: [
       'financial-reports/workspace-administrator-use-operational',
       'operational-reports/run-seasonal-calendar-demandspike',
@@ -2010,7 +2010,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyReports.packAuthenticationFlags': {
-    gate: 'reports:operational + ownerFilters (reports:financial + role ADMIN)',
+    gate: 'reports:operational + ownerFilters (reports:financial + role ADMIN + branch reach: only the branches the person reaches)',
     lines: [
       'financial-reports/admin-view-repeat-lostsales-packflags',
       'operational-reports/admin-view-repeat-lostsales-packflags',
@@ -2028,14 +2028,14 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['controlled-medicines/review-mark-ready-submit'],
   },
   'pharmacyReports.refreshAnomalies': {
-    gate: 'reports:operational + ownerFilters (reports:financial + role ADMIN)',
+    gate: 'reports:operational + ownerFilters (reports:financial + role ADMIN + branch reach: only the branches the person reaches)',
     lines: [
       'financial-reports/workspace-administrator-use-operational',
       'operational-reports/run-seasonal-calendar-demandspike',
     ],
   },
   'pharmacyReports.repeatPurchasing': {
-    gate: 'reports:operational + ownerFilters (reports:financial + role ADMIN)',
+    gate: 'reports:operational + ownerFilters (reports:financial + role ADMIN + branch reach: only the branches the person reaches)',
     lines: [
       'financial-reports/admin-view-repeat-lostsales-packflags',
       'operational-reports/admin-view-repeat-lostsales-packflags',

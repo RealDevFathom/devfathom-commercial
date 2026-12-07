@@ -61,3 +61,66 @@ export function reachFakes(
     },
   };
 }
+
+type AnyFn = (args?: never) => unknown;
+type FakeDb = Record<string, Record<string, unknown> | undefined>;
+
+/**
+ * OW4: adds the three reads `branchReach` makes to a fake database that already fakes other
+ * reads of the same tables. A call is the reach read only when it has the reach read's shape
+ * (`user.findFirst` selecting `permissionOverrides`, `pharmacyBranch.findMany` selecting only `id`
+ * ordered by id, `pharmacyBranchAssignment.findMany` selecting only `branchId`); every other call
+ * goes to the fake the test already had.
+ */
+export function withReach<T extends FakeDb>(
+  db: T,
+  kind: ReachKind,
+  options: { branches?: readonly string[]; assigned?: readonly string[]; status?: string } = {}
+): T {
+  const reach = reachFakes(kind, options);
+  const wrap = (
+    table: 'user' | 'pharmacyBranch' | 'pharmacyBranchAssignment',
+    method: 'findFirst' | 'findMany',
+    isReachCall: (args: Record<string, unknown> | undefined) => boolean,
+    fake: AnyFn
+  ) => {
+    const original = db[table]?.[method] as ((args?: unknown) => unknown) | undefined;
+    return vi.fn((args?: Record<string, unknown>) =>
+      isReachCall(args) || !original ? (fake as (a?: unknown) => unknown)(args) : original(args)
+    );
+  };
+  const select = (args?: Record<string, unknown>) =>
+    (args?.select ?? {}) as Record<string, unknown>;
+  return {
+    ...db,
+    user: {
+      ...db.user,
+      findFirst: wrap(
+        'user',
+        'findFirst',
+        (args) => 'permissionOverrides' in select(args),
+        reach.user.findFirst as AnyFn
+      ),
+    },
+    pharmacyBranch: {
+      ...db.pharmacyBranch,
+      findMany: wrap(
+        'pharmacyBranch',
+        'findMany',
+        (args) =>
+          Object.keys(select(args)).join() === 'id' &&
+          (args?.orderBy as { id?: string } | undefined)?.id === 'asc',
+        reach.pharmacyBranch.findMany as AnyFn
+      ),
+    },
+    pharmacyBranchAssignment: {
+      ...db.pharmacyBranchAssignment,
+      findMany: wrap(
+        'pharmacyBranchAssignment',
+        'findMany',
+        (args) => Object.keys(select(args)).join() === 'branchId',
+        reach.pharmacyBranchAssignment.findMany as AnyFn
+      ),
+    },
+  } as T;
+}

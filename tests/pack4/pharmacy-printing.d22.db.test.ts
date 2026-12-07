@@ -432,10 +432,44 @@ describe.skipIf(!databaseUrl)('D22 pharmacy printing caller on PostgreSQL 16', (
           expect(await snapshot(f)).toEqual(before);
         })
       );
-      // Defect: the admin bridge path checks tenant membership but not branch assignment.
-      it.fails('refuses a user assigned only to a different branch', () => {
+      // OW4: the admin bridge path checks branch reach, so admin:access alone reaches no branch.
+      it('refuses a user assigned only to a different branch', () => {
         expect(result).toMatchObject(outside);
       });
+
+      it('admits the owner and an all-branches holder at a branch they are not assigned to', () =>
+        fixture(async (f) => {
+          const grant = (capability: string) =>
+            scoped.withOrganizationDefaults(f.tx, f.otherBranch.org, (db) =>
+              db.userPermissionOverride.create({
+                data: {
+                  userId: f.otherBranch.id,
+                  capability,
+                  effect: 'ALLOW',
+                  reason: 'D22 owner-given access',
+                },
+              })
+            );
+          // The holder: the owner's personal all-branches grant.
+          await grant('pharmacy:all-branches');
+          const held = await refusal(
+            inRequest(f.tx, f.otherBranch, (c) => calls[name](c, f.own), { stop: 'bridge' })
+          ).catch(() => null);
+          expect(held?.message ?? boundaryStop).not.toBe(outside.message);
+        }));
+
+      it('does not admit a mere administrator whose role is ADMIN with only admin:access', () =>
+        fixture(async (f) => {
+          await scoped.withOrganizationDefaults(f.tx, f.otherBranch.org, (db) =>
+            db.user.update({ where: { id: f.otherBranch.id }, data: { role: 'ADMIN' } })
+          );
+          const refused = await refusal(
+            inRequest(f.tx, f.otherBranch, (c) => calls[name](c, f.own), { stop: 'bridge' })
+          );
+          expect([boundaryStop, outside.message]).toContain(refused?.message);
+          expect(refused?.message).not.toBe(undefined);
+          expect(refused).toMatchObject(outside);
+        }));
     });
   }
 

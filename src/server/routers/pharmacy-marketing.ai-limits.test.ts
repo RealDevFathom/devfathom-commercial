@@ -67,16 +67,22 @@ vi.mock('@/lib/ai/growth-recommendations', async () => ({
   )),
   generateGrowthRecommendations: mocks.growthGenerate,
 }));
+import { withReach, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 import { pharmacyMarketingRouter, MARKETING_AI_PER_USER_PER_MINUTE } from './pharmacy-marketing';
 import { clearRateLimit } from '@/lib/rate-limit';
-function caller(role = 'ADMIN') {
-  const transactionDb = {
-    user: { findFirst: mocks.actor, findUnique: mocks.permissions },
-    $queryRaw: mocks.branchMatch,
-    organization: { findUnique: mocks.organization },
-    pharmacyBranch: { findFirst: mocks.branch },
-    auditLog: { create: mocks.audit },
-  };
+/** OW4: by default a role ADMIN assigned to branch-a only. */
+function caller(role = 'ADMIN', who: { kind?: ReachKind; assigned?: string[] } = {}) {
+  const transactionDb = withReach(
+    {
+      user: { findFirst: mocks.actor, findUnique: mocks.permissions },
+      $queryRaw: mocks.branchMatch,
+      organization: { findUnique: mocks.organization },
+      pharmacyBranch: { findFirst: mocks.branch },
+      auditLog: { create: mocks.audit },
+    } as never,
+    who.kind ?? 'admin',
+    { branches: ['branch-a', 'branch-b'], assigned: who.assigned ?? ['branch-a'] }
+  ) as Record<string, unknown>;
   const db = { ...transactionDb, $transaction: mocks.transaction };
   mocks.transaction.mockImplementation((fn) => fn(transactionDb));
   return pharmacyMarketingRouter.createCaller({

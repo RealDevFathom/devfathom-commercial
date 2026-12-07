@@ -17,6 +17,11 @@ vi.mock('@/server/audit', async () => {
   };
 });
 
+import { withReach, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
+import {
+  BRANCH_ASSIGNMENT_AUTHORITY_REFUSAL,
+  BRANCH_ASSIGNMENT_SELF_REFUSAL,
+} from './pharmacy-branch-assignments';
 import { OPEN_ATTEMPT_STATUSES } from '@/lib/pharmacy/card-terminal/open-attempts';
 import type { TRPCContext } from '../trpc';
 import { pharmacyBranchAssignmentsRouter } from './pharmacy-branch-assignments';
@@ -30,8 +35,16 @@ const cashierRole = {
   ],
 };
 
-function fixture(role: 'ADMIN' | 'EMPLOYEE' = 'ADMIN') {
-  const db = {
+/**
+ * OW4: by default the signed-in person is a role ADMIN assigned to branch-a only. Assigning is for
+ * the owner or an all-branches holder, so tests about assigning pass `kind`.
+ */
+function fixture(
+  role: 'ADMIN' | 'EMPLOYEE' = 'ADMIN',
+  kind: ReachKind = 'admin',
+  assigned: string[] = ['branch-a']
+) {
+  const base = {
     pharmacyBranch: {
       findMany: vi.fn(async () => [{ id: 'branch-a', code: 'A', name: 'Counter A' }]),
       findFirst: vi.fn(async (args?: { where?: { id?: string } }) =>
@@ -78,6 +91,7 @@ function fixture(role: 'ADMIN' | 'EMPLOYEE' = 'ADMIN') {
       update: vi.fn(async () => ({ id: 'pba-1' })),
     },
   };
+  const db = withReach(base, kind, { branches: ['branch-a', 'branch-b'], assigned });
   const context = {
     db,
     entitlements: { organizationId: 'org-a', enabledModules: ['pharmacy-core'], modules: [] },
@@ -128,7 +142,7 @@ describe('pharmacy branch assignments', () => {
   });
 
   it('assigns and unassigns inside the session organization and records the audit', async () => {
-    const f = fixture();
+    const f = fixture('ADMIN', 'owner');
     await expect(f.caller.assign({ branchId: 'branch-a', userId: 'cashier-1' })).resolves.toEqual({
       id: 'pba-1',
     });
@@ -161,25 +175,25 @@ describe('pharmacy branch assignments', () => {
   });
 
   it('refuses another organization, a closed branch, and a member without a pharmacy role', async () => {
-    const foreign = fixture();
+    const foreign = fixture('ADMIN', 'owner');
     foreign.context.session.user.organizationId = 'org-b';
     await expect(
       foreign.caller.assign({ branchId: 'branch-a', userId: 'cashier-1' })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(foreign.db.pharmacyBranchAssignment.upsert).not.toHaveBeenCalled();
 
-    const closed = fixture();
+    const closed = fixture('ADMIN', 'owner');
     await expect(
       closed.caller.assign({ branchId: 'closed-branch', userId: 'cashier-1' })
     ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
 
-    const stranger = fixture();
+    const stranger = fixture('ADMIN', 'owner');
     await expect(
       stranger.caller.assign({ branchId: 'branch-a', userId: 'stranger-1' })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(stranger.db.pharmacyBranchAssignment.upsert).not.toHaveBeenCalled();
 
-    const missing = fixture();
+    const missing = fixture('ADMIN', 'owner');
     await expect(missing.caller.unassign({ assignmentId: 'missing' })).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });
@@ -188,6 +202,95 @@ describe('pharmacy branch assignments', () => {
   it('refuses a session that is not an administrator', async () => {
     const f = fixture('EMPLOYEE');
     await expect(f.caller.list()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});
+
+describe('OW4 who may change branch assignments', () => {
+  const assign = { branchId: 'branch-a', userId: 'cashier-1' };
+  const authority = { code: 'FORBIDDEN', message: BRANCH_ASSIGNMENT_AUTHORITY_REFUSAL };
+
+  it.each([
+    ['an administrator assigned to the branch', 'admin'],
+    ['an administrator assigned to no branch', 'admin-none'],
+  ] as const)('refuses %s: assign and unassign never reach the database', async (_label, who) => {
+    const f = fixture('ADMIN', 'admin', who === 'admin-none' ? [] : ['branch-a']);
+    await expect(f.caller.assign(assign)).rejects.toMatchObject(authority);
+    await expect(f.caller.unassign({ assignmentId: 'pba-1' })).rejects.toMatchObject(authority);
+    expect(f.db.pharmacyBranchAssignment.upsert).not.toHaveBeenCalled();
+    expect(f.db.pharmacyBranchAssignment.update).not.toHaveBeenCalled();
+    expect(f.db.pharmacyBranchAssignment.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('a refused administrator learns nothing about whether the branch or assignment exists', async () => {
+    const f = fixture();
+    const present = await f.caller.assign(assign).catch((error) => error);
+    const absent = await f.caller
+      .assign({ ...assign, branchId: 'no-such' })
+      .catch((error) => error);
+    expect(present.message).toBe(absent.message);
+    const a = await f.caller.unassign({ assignmentId: 'pba-1' }).catch((error) => error);
+    const b = await f.caller.unassign({ assignmentId: 'missing' }).catch((error) => error);
+    expect(a.message).toBe(b.message);
+  });
+
+  it.each(['owner', 'holder'] as const)(
+    'admits the %s to assign and unassign anywhere',
+    async (kind) => {
+      const f = fixture('ADMIN', kind, []);
+      await expect(f.caller.assign({ ...assign, branchId: 'branch-a' })).resolves.toEqual({
+        id: 'pba-1',
+      });
+      await expect(f.caller.unassign({ assignmentId: 'pba-1' })).resolves.toEqual({ id: 'pba-1' });
+    }
+  );
+
+  it.each(['owner', 'holder'] as const)(
+    'the %s cannot assign themselves to a branch',
+    async (kind) => {
+      const f = fixture('ADMIN', kind, []);
+      await expect(
+        f.caller.assign({ branchId: 'branch-a', userId: 'admin-1' })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: BRANCH_ASSIGNMENT_SELF_REFUSAL });
+      expect(f.db.pharmacyBranchAssignment.upsert).not.toHaveBeenCalled();
+    }
+  );
+
+  it('a holder cannot give a branch wider than their own reach', async () => {
+    // A branch outside the organisation's active branches is outside every reach.
+    const f = fixture('ADMIN', 'holder', []);
+    await expect(
+      f.caller.assign({ branchId: 'branch-elsewhere', userId: 'cashier-1' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+    expect(f.db.pharmacyBranchAssignment.upsert).not.toHaveBeenCalled();
+  });
+
+  it('list shows an administrator only the branches they reach, the owner every branch', async () => {
+    const admin = fixture('ADMIN', 'admin', ['branch-a']);
+    await admin.caller.list();
+    expect(admin.db.pharmacyBranch.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org-a', active: true, id: { in: ['branch-a'] } },
+      })
+    );
+    expect(admin.db.pharmacyBranchAssignment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org-a', active: true, branchId: { in: ['branch-a'] } },
+      })
+    );
+    const none = fixture('ADMIN', 'admin', []);
+    await none.caller.list();
+    expect(none.db.pharmacyBranch.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org-a', active: true, id: { in: [] } },
+      })
+    );
+    const owner = fixture('ADMIN', 'owner', []);
+    await owner.caller.list();
+    expect(owner.db.pharmacyBranch.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org-a', active: true, id: { in: ['branch-a', 'branch-b'] } },
+      })
+    );
   });
 });
 

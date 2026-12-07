@@ -1,3 +1,4 @@
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { SHOP_SCREEN_COPY as screenCopy } from '@/lib/pharmacy/plain-language';
 import { ReportDetails } from '@/components/pharmacy/report-details';
@@ -70,11 +71,17 @@ export default async function AccountActivityBridgePage({
     );
 
   const organizationId = ctx.entitlements.organizationId;
-  const branches = await ctx.db.pharmacyBranch.findMany({
-    where: { organizationId, active: true },
-    orderBy: { name: 'asc' },
-    select: { id: true, name: true },
+  const reaches = await reachedBranchFilter(ctx.db, {
+    organizationId,
+    actorId: ctx.session!.user.id,
   });
+  const branches = (
+    await ctx.db.pharmacyBranch.findMany({
+      where: { organizationId, active: true },
+      orderBy: { name: 'asc' },
+      select: { id: true, name: true },
+    })
+  ).filter((branch) => reaches(branch.id));
   const branch =
     query.branch === undefined
       ? branches[0]

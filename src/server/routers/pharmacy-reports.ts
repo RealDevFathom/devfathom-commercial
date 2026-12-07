@@ -8,6 +8,7 @@ import {
   readSupplierPosition,
 } from '@/lib/pharmacy/owner-watch';
 import { isLiveOrganizationOwner } from '@/lib/pharmacy/owner-data-export';
+import { branchReach, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import { canReadPharmacyLedger, canAccessPharmacyFinance } from '@/lib/pharmacy/finance-access';
 import { dashboardPeriods, readDailyTrade, readOwnerTrading } from '@/lib/pharmacy/owner-trading';
 import { readRepeatPurchasing, validateRepeatFilters } from '@/lib/pharmacy/repeat-purchasing';
@@ -138,21 +139,59 @@ async function reportScope(ctx: TRPCContext, reportBranches: 'ALL' | string[]) {
     branches: available.branches.filter((branch) => reportBranches.includes(branch.id)),
   };
 }
+/**
+ * OW4: the branches a person reaches (`branchReach`): every active branch for the owner or an
+ * all-branches holder, otherwise their assigned active branches. A role ADMIN or `admin:access`
+ * alone reaches none. Used by every report gate that was "owner or administrator".
+ */
+async function reportReach(ctx: TRPCContext, organizationId: string) {
+  return branchReach(
+    ctx.db,
+    { organizationId, actorId: ctx.session!.user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
+}
+
+/** `scope` narrowed to the branches the person reaches, for the owner-level report gates. */
+async function ownerScope(ctx: TRPCContext) {
+  const available = await scope(ctx);
+  const reach = await reportReach(ctx, available.organizationId);
+  return {
+    ...available,
+    branches: available.branches.filter((branch) => reach.branchIds.includes(branch.id)),
+    wholeBusiness: reach.organisationWide,
+  };
+}
+
 async function dashboardScope(ctx: TRPCContext, reportBranches: 'ALL' | string[]) {
   const available = await scope(ctx);
   const user = ctx.session?.user;
   if (!user?.id || user.organizationId !== available.organizationId)
     return { ...available, branches: [], owner: false, wholeBusiness: false, unassigned: false };
-  const owner = await isLiveOrganizationOwner(ctx.db, available.organizationId, user.id);
-  if (
-    owner ||
-    (await can(subjectFromSession(user), 'admin:access', undefined, {
-      db: ctx.db,
-      source: 'TRPC',
-      ip: ctx.requestMeta.ip,
-    }))
-  )
+  const reach = await reportReach(ctx, available.organizationId);
+  // OW4: the whole business only for organisation-wide reach (the owner or an all-branches
+  // holder). An administrator who is not organisation-wide sees the branches they reach.
+  if (reach.organisationWide) {
+    const owner = await isLiveOrganizationOwner(ctx.db, available.organizationId, user.id);
     return { ...available, owner, administrator: true, wholeBusiness: true, unassigned: false };
+  }
+  const administrator = await can(subjectFromSession(user), 'admin:access', undefined, {
+    db: ctx.db,
+    source: 'TRPC',
+    ip: ctx.requestMeta.ip,
+  });
+  if (administrator) {
+    const branches = available.branches.filter((branch) => reach.branchIds.includes(branch.id));
+    return {
+      ...available,
+      branches,
+      owner: false,
+      administrator: true,
+      wholeBusiness: false,
+      unassigned: branches.length === 0,
+    };
+  }
   const assigned = new Set(
     await assignedRegisterBranchIds(ctx.db, available.organizationId, user.id)
   );
@@ -332,7 +371,7 @@ async function requireFinancialReports(ctx: TRPCContext) {
 
 async function ownerFilters(ctx: TRPCContext, input: z.infer<typeof filters>) {
   await requireFinancialReports(ctx);
-  const available = await scope(ctx);
+  const available = await ownerScope(ctx);
   if (ctx.session!.user.role !== 'ADMIN')
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
   const branchIds = input.branchId
@@ -356,7 +395,7 @@ function reportDimensions(input: z.infer<typeof filters>) {
 }
 
 async function requireOwnerBranch(ctx: TRPCContext, branchId: string) {
-  const available = await scope(ctx);
+  const available = await ownerScope(ctx);
   if (ctx.session!.user.role !== 'ADMIN')
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
   if (!available.branches.some((branch) => branch.id === branchId))
@@ -1062,7 +1101,7 @@ export const pharmacyReportsRouter = router({
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
       const available = input.dashboard
         ? await dashboardScope(ctx, await pharmacyReportAccess(ctx))
-        : await scope(ctx);
+        : await ownerScope(ctx);
       // The RSC tenant facade otherwise gives each statement its own transaction, losing
       // the transaction-local branch context before the khata ledger is read.
       return ctx.db.$transaction((tx) =>
@@ -1560,12 +1599,13 @@ export const pharmacyReportsRouter = router({
   }),
   digestOverview: reports.query(async ({ ctx }) => {
     await requireFinancialReports(ctx);
-    const available = await scope(ctx);
+    const available = await ownerScope(ctx);
     if (ctx.session!.user.role !== 'ADMIN')
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
+    const reached = available.branches.map((branch) => branch.id);
     const [settings, history] = await Promise.all([
       ctx.db.pharmacyOwnerDigestSetting.findMany({
-        where: { userId: ctx.session!.user.id },
+        where: { userId: ctx.session!.user.id, branchId: { in: reached } },
         orderBy: { branch: { name: 'asc' } },
         select: {
           branchId: true,
@@ -1576,7 +1616,7 @@ export const pharmacyReportsRouter = router({
         },
       }),
       ctx.db.pharmacyOwnerDigestCapture.findMany({
-        where: { userId: ctx.session!.user.id },
+        where: { userId: ctx.session!.user.id, branchId: { in: reached } },
         orderBy: { capturedAt: 'desc' },
         take: 30,
         select: {
@@ -1601,7 +1641,7 @@ export const pharmacyReportsRouter = router({
   }),
   updateDigestSetting: reports.input(digestSetting).mutation(async ({ ctx, input }) => {
     await requireFinancialReports(ctx);
-    const available = await scope(ctx);
+    const available = await ownerScope(ctx);
     if (ctx.session!.user.role !== 'ADMIN')
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
     if (!available.branches.some((branch) => branch.id === input.branchId))

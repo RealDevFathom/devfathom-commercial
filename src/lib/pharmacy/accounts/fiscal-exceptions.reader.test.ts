@@ -3,7 +3,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import * as abac from '@/lib/abac';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { verticalForModuleKey } from '@/lib/module-catalog';
-import { readFiscalExceptions, type FiscalExceptionContext } from './fiscal-exceptions.reader';
+import { readFiscalExceptions, readFiscalExceptionBranches, type FiscalExceptionContext } from './fiscal-exceptions.reader';
+import { withReach, type ReachKind } from '../../../../tests/helpers/branch-reach-fakes';
 
 const filters = { branchId: 'branch-1', from: '2026-07-01', to: '2026-10-01' };
 const document = {
@@ -23,14 +24,17 @@ function context(db?: ScopedDb, organizationId = 'org-1', actorId = 'owner-1'): 
   } as unknown as FiscalExceptionContext;
 }
 
-function fakeDb() {
-  // No writable delegates are exposed: the reader has only these four read operations.
-  return {
+const REACHABLE = ['branch-1', 'foreign-branch', 'inactive-branch', 'missing-branch'];
+
+function fakeDb(who: { kind?: ReachKind; assigned?: string[] } = {}) {
+  // No writable delegates are exposed: the reader has only these read operations. OW4: by
+  // default the person is a role ADMIN assigned to the branches the tests ask about.
+  return withReach({
     organization: { findFirst: vi.fn().mockResolvedValue({ id: 'org-1' }) },
     pharmacyBranch: { findFirst: vi.fn().mockResolvedValue({ id: 'branch-1', name: 'Main' }) },
     pharmacyFiscalConfiguration: { findFirst: vi.fn().mockResolvedValue(null) },
     pharmacyFiscalDocument: { findMany: vi.fn().mockResolvedValue([document]) },
-  };
+  }, who.kind ?? 'admin', { branches: REACHABLE, assigned: who.assigned ?? REACHABLE });
 }
 
 describe('fiscal exception reader access and query isolation', () => {
@@ -110,6 +114,36 @@ describe('fiscal exception reader access and query isolation', () => {
       where: { organizationId: 'org-1', id: branchId, active: true }, select: { id: true, name: true, businessDayEndsAtHistory: true },
     });
     expectNoEvidenceRead();
+  });
+
+  // OW4: the branch must be one the person reaches; admin and report access alone reach none.
+  it('refuses an administrator assigned only to another branch, before any branch or fiscal read', async () => {
+    const other = fakeDb({ assigned: ['branch-2'] });
+    await expect(readFiscalExceptions(context(other as unknown as ScopedDb), filters))
+      .rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Branch is outside your active report scope.' });
+    expect(other.pharmacyBranch.findFirst).not.toHaveBeenCalled();
+    expect(other.pharmacyFiscalDocument.findMany).not.toHaveBeenCalled();
+  });
+
+  it('refuses an administrator with no assignment', async () => {
+    const none = fakeDb({ assigned: [] });
+    await expect(readFiscalExceptions(context(none as unknown as ScopedDb), filters))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(none.pharmacyFiscalDocument.findMany).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'holder'] as const)('admits the %s at a branch they are not assigned to', async (kind) => {
+    const wide = fakeDb({ kind, assigned: [] });
+    await expect(readFiscalExceptions(context(wide as unknown as ScopedDb), filters)).resolves.toMatchObject({ branch: { id: 'branch-1' } });
+  });
+
+  it('lists only the branches the person reaches', async () => {
+    const own = fakeDb({ assigned: ['branch-1'] });
+    (own.pharmacyBranch as { findMany?: unknown }).findMany = undefined;
+    const listed = vi.fn().mockResolvedValue([{ id: 'branch-1', name: 'Main' }]);
+    const db = withReach({ ...own, pharmacyBranch: { findFirst: own.pharmacyBranch.findFirst, findMany: listed } } as never, 'admin', { branches: REACHABLE, assigned: ['branch-1'] });
+    await readFiscalExceptionBranches(context(db as unknown as ScopedDb));
+    expect(listed).toHaveBeenCalledWith(expect.objectContaining({ where: { organizationId: 'org-1', active: true, id: { in: ['branch-1'] } } }));
   });
 
   it.each([{ to: '2026-10-02' }, { page: 20 }, { pageSize: 101 }, { organizationId: 'foreign' }])
@@ -224,6 +258,9 @@ dbSuite('fiscal evidence on PostgreSQL with enforced RLS and real report capabil
             id: branchId, organizationId, code: branchId, name: branchId,
             addressLine: 'Test', city: 'Test', provinceCode: 'TEST', active: !branchId.endsWith('_inactive'),
           } });
+          // OW4: the reader works at the branches they are assigned to (not the inactive one).
+          if (organizationId === org && !branchId.endsWith('_inactive') && branchId !== sibling)
+            await db.pharmacyBranchAssignment.create({ data: { organizationId, branchId, userId: actor } });
           for (const [index, status, createdAt, mode] of [
             [0, 'QUEUED', '2026-07-01', 'SANDBOX'],
             [1, 'REJECTED', '2026-07-02', 'SANDBOX'],
@@ -265,6 +302,16 @@ dbSuite('fiscal evidence on PostgreSQL with enforced RLS and real report capabil
         ...filters, branchId,
       }))).rejects.toMatchObject({ code: 'FORBIDDEN' });
     }
+  });
+
+  it('refuses a real administrator for a branch of their own business that they are not assigned to', async () => {
+    await expect(withTenantDb(org, (db) => readFiscalExceptions(context(db, org, actor), {
+      ...filters, branchId: sibling,
+    }))).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Branch is outside your active report scope.' });
+    const absent = await withTenantDb(org, (db) => readFiscalExceptions(context(db, org, actor), {
+      ...filters, branchId: `${branch}_nowhere`,
+    })).catch((error) => error);
+    expect(absent.message).toBe('Branch is outside your active report scope.');
   });
 
   it('paginates a real selected population without asserting complete coverage', async () => {

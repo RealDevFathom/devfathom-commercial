@@ -1,3 +1,4 @@
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import {
   isPharmacyActionForbidden,
   PHARMACY_FINANCE_ACCESS_DENIED_MESSAGE,
@@ -99,11 +100,17 @@ export default async function ChequeMaturityPage({
     );
   }
 
-  const branches = await ctx.db.pharmacyBranch.findMany({
-    where: { organizationId: ctx.entitlements.organizationId, active: true },
-    orderBy: { name: 'asc' },
-    select: { id: true, name: true },
+  const reaches = await reachedBranchFilter(ctx.db, {
+    organizationId: ctx.entitlements.organizationId,
+    actorId: ctx.session!.user.id,
   });
+  const branches = (
+    await ctx.db.pharmacyBranch.findMany({
+      where: { organizationId: ctx.entitlements.organizationId, active: true },
+      orderBy: { name: 'asc' },
+      select: { id: true, name: true },
+    })
+  ).filter((branch) => reaches(branch.id));
   const branchId =
     typeof requested === 'string'
       ? requested

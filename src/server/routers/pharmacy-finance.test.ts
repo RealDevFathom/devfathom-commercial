@@ -51,25 +51,39 @@ vi.mock('@/server/audit', () => ({
 }));
 
 import type { TRPCContext } from '../trpc';
+import { withReach, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 import { pharmacyFinanceRouter } from './pharmacy-finance';
 
-function caller(role = 'ADMIN', context: Partial<TRPCContext> = {}) {
+/**
+ * OW4: by default the signed-in person is a role ADMIN assigned to branch_1 only: a role ADMIN
+ * reaches no branch on its own. Pass `who` for the owner, an all-branches holder, or another
+ * assignment.
+ */
+function caller(
+  role = 'ADMIN',
+  context: Partial<TRPCContext> = {},
+  who: { kind?: ReachKind; assigned?: string[] } = {}
+) {
   return pharmacyFinanceRouter.createCaller({
-    db: {
-      $transaction: mocks.transaction,
-      pharmacyBranch: { findMany: mocks.branchFindMany, findFirst: mocks.branchFindFirst },
-      pharmacyPharmacovigilanceReport: {
-        findFirst: mocks.reportFindFirst,
-        findMany: mocks.reportFindMany,
-        update: mocks.reportUpdate,
-      },
-      pharmacyOwnerDigestSetting: { upsert: mocks.settingUpsert },
-      pharmacyBankStatementLine: { create: mocks.bankLineCreate },
-      pharmacyInventoryLot: { findMany: mocks.lotFindMany },
-      pharmacyManufacturingBatch: { findMany: mocks.batchFindMany },
-      medicine: { findMany: mocks.medicineFindMany },
-      pharmacyStockLocation: { findMany: mocks.locationFindMany },
-    },
+    db: withReach(
+      {
+        $transaction: mocks.transaction,
+        pharmacyBranch: { findMany: mocks.branchFindMany, findFirst: mocks.branchFindFirst },
+        pharmacyPharmacovigilanceReport: {
+          findFirst: mocks.reportFindFirst,
+          findMany: mocks.reportFindMany,
+          update: mocks.reportUpdate,
+        },
+        pharmacyOwnerDigestSetting: { upsert: mocks.settingUpsert },
+        pharmacyBankStatementLine: { create: mocks.bankLineCreate },
+        pharmacyInventoryLot: { findMany: mocks.lotFindMany },
+        pharmacyManufacturingBatch: { findMany: mocks.batchFindMany },
+        medicine: { findMany: mocks.medicineFindMany },
+        pharmacyStockLocation: { findMany: mocks.locationFindMany },
+      } as never,
+      who.kind ?? 'admin',
+      { branches: ['branch_1', 'branch_2'], assigned: who.assigned ?? ['branch_1'] }
+    ),
     entitlements: {
       organizationId: 'org_1',
       enabledModules: ['pharmacy-reports'],
@@ -338,7 +352,11 @@ describe('ledger date and dimension delegation', () => {
     mocks.branchFindFirst.mockImplementation(async ({ where }) => ({ id: where.id }));
     await Promise.all([
       caller().grossMargin({ ...input, by: 'branch' }),
-      caller().grossMargin({ ...input, branchId: 'branch_2', by: 'product' }),
+      caller('ADMIN', {}, { assigned: ['branch_2'] }).grossMargin({
+        ...input,
+        branchId: 'branch_2',
+        by: 'product',
+      }),
     ]);
     expect(mocks.margin.mock.calls.map((call) => [call[1], call[2].by])).toEqual([
       [{ organizationId: 'org_1', branchId: 'branch_1' }, 'branch'],
@@ -699,5 +717,76 @@ describe('financialStatements permission order', () => {
     });
     expect(mocks.branchFindFirst).not.toHaveBeenCalled();
     expect(mocks.branchFindMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('branch reach (OW4)', () => {
+  const refusal = { code: 'FORBIDDEN', message: 'Branch is outside your report scope.' };
+  const forecast = {
+    branchId: 'branch_2',
+    openingCashMinor: 1000,
+    salesCashEstimates: [],
+    payables: [],
+  };
+  const reads = {
+    perpetualValuation: (api: FinanceCaller) =>
+      api.perpetualValuation({ branchId: 'branch_2', at: input.to }),
+    grossMargin: (api: FinanceCaller) =>
+      api.grossMargin({ ...input, branchId: 'branch_2', by: 'branch' }),
+    leakageReport: (api: FinanceCaller) => api.leakageReport({ ...input, branchId: 'branch_2' }),
+    financialStatements: (api: FinanceCaller) =>
+      api.financialStatements({ ...input, branchId: 'branch_2', page: 1 }),
+    marginComparison: (api: FinanceCaller) =>
+      api.marginComparison({ ...input, branchId: 'branch_2' }),
+    cashFlowForecast: (api: FinanceCaller) =>
+      api.cashFlowForecast(forecast as unknown as Parameters<FinanceCaller['cashFlowForecast']>[0]),
+  } as const;
+
+  it.each(Object.keys(reads) as (keyof typeof reads)[])(
+    '%s refuses an administrator assigned to another branch before reading any branch',
+    async (name) => {
+      await expect(reads[name](caller())).rejects.toMatchObject(refusal);
+      expect(mocks.branchFindFirst).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['owner', 'holder'] as const)(
+    'a ledger report is served to the %s at a branch they are not assigned to',
+    async (kind) => {
+      mocks.branchFindFirst.mockResolvedValue({ id: 'branch_2' });
+      await expect(
+        reads.leakageReport(caller('ADMIN', {}, { kind, assigned: [] }))
+      ).resolves.toBeDefined();
+    }
+  );
+
+  it('an administrator is served at their own assigned branch only', async () => {
+    await expect(caller().leakageReport(input)).resolves.toBeDefined();
+    await expect(reads.leakageReport(caller())).rejects.toMatchObject(refusal);
+  });
+
+  it('the bookkeeping workspace refuses an unassigned administrator and serves the owner', async () => {
+    await expect(caller().workspace({ branchId: 'branch_2' })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Branch not found.',
+    });
+    expect(mocks.branchFindFirst).not.toHaveBeenCalled();
+  });
+
+  it('a bookkeeping write refuses an unassigned administrator before it writes', async () => {
+    await expect(
+      caller().importBankLine({
+        branchId: 'branch_2',
+        statementRef: 'S1',
+        lineReference: 'L1',
+        bookedAt: new Date('2026-09-01T00:00:00Z'),
+        amountMinor: 100,
+        description: 'Deposit',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'That record is not in this workspace.',
+    });
+    expect(mocks.bankLineCreate).not.toHaveBeenCalled();
   });
 });

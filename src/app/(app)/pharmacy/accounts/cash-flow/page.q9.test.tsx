@@ -1,5 +1,11 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+// OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
+// the person reaches every branch the page lists.
+vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
+  reachedBranchFilter: async () => () => true,
+}));
 
 const mocks = vi.hoisted(() => ({
   branches: vi.fn(),
@@ -12,6 +18,7 @@ vi.mock('@/lib/tenancy/tenant-actor', () => ({
 vi.mock('@/server/trpc', () => ({
   createTRPCContext: async () => ({
     entitlements: { organizationId: 'org' },
+    session: { user: { id: 'user-1' } },
     db: {
       pharmacyBranch: { findMany: mocks.branches },
       $transaction: (read: (transaction: object) => unknown) => read({}),

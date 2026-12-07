@@ -27,14 +27,20 @@ vi.mock('@/server/audit', () => ({
 import { hasModule } from '@/lib/entitlements';
 import type { TRPCContext } from '../trpc';
 import { pharmacyReportsRouter } from './pharmacy-reports';
+import { withReach, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 
-function caller(role = 'ADMIN') {
-  const db = {
-    pharmacyBranch: { findMany: mocks.branchFindMany, findFirst: vi.fn() },
-    pharmacyBranchAssignment: { findMany: vi.fn().mockResolvedValue([]) },
-    $queryRaw: vi.fn(),
-    $executeRaw: vi.fn(),
-  };
+/** OW4: by default a role ADMIN assigned to branch_1 only. */
+function caller(role = 'ADMIN', who: { kind?: ReachKind; assigned?: string[] } = {}) {
+  const db = withReach(
+    {
+      pharmacyBranch: { findMany: mocks.branchFindMany, findFirst: vi.fn() },
+      pharmacyBranchAssignment: { findMany: vi.fn().mockResolvedValue([]) },
+      $queryRaw: vi.fn(),
+      $executeRaw: vi.fn(),
+    } as never,
+    who.kind ?? 'admin',
+    { branches: ['branch_1', 'branch_2'], assigned: who.assigned ?? ['branch_1'] }
+  );
   return pharmacyReportsRouter.createCaller({
     db,
     entitlements: { organizationId: 'org_1', enabledModules: ['pharmacy-reports'], modules: [] },
@@ -136,5 +142,36 @@ describe('G9d winBackPreview procedure', () => {
       code: 'BAD_REQUEST',
     });
     expect(mocks.read).not.toHaveBeenCalled();
+  });
+});
+
+describe('OW4 winBackPreview needs the branch to be reached', () => {
+  beforeEach(() => {
+    mocks.can.mockReset().mockResolvedValue(true);
+    mocks.read.mockReset().mockResolvedValue({ items: [], total: 0 });
+    vi.mocked(hasModule).mockReturnValue(true);
+    mocks.branchFindMany.mockReset().mockResolvedValue([
+      { id: 'branch_1', name: 'Main' },
+      { id: 'branch_2', name: 'Other' },
+    ]);
+  });
+  const refusal = { code: 'FORBIDDEN', message: 'Branch is outside your report scope.' };
+
+  it('refuses an administrator assigned only to another branch', async () => {
+    await expect(caller().winBackPreview({ branchId: 'branch_2', page: 1 })).rejects.toMatchObject(
+      refusal
+    );
+    expect(mocks.read).not.toHaveBeenCalled();
+  });
+
+  it('refuses an administrator with no assignment', async () => {
+    await expect(
+      caller('ADMIN', { assigned: [] }).winBackPreview({ branchId: 'branch_1', page: 1 })
+    ).rejects.toMatchObject(refusal);
+  });
+
+  it.each(['owner', 'holder'] as const)('admits the %s at any branch', async (kind) => {
+    await caller('ADMIN', { kind, assigned: [] }).winBackPreview({ branchId: 'branch_2', page: 1 });
+    expect(mocks.read).toHaveBeenCalledTimes(1);
   });
 });

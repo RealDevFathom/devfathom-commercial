@@ -1,3 +1,4 @@
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { PHARMACY_COPY, SHOP_SCREEN_COPY as screenCopy } from '@/lib/pharmacy/plain-language';
 import { ReportDetails } from '@/components/pharmacy/report-details';
@@ -55,11 +56,17 @@ export default async function CashFlowPage({
       organization: actor.organization,
       support: actor.support,
     });
-    branches = await ctx.db.pharmacyBranch.findMany({
-      where: { organizationId: ctx.entitlements.organizationId, active: true },
-      orderBy: { name: 'asc' },
-      select: { id: true, name: true },
+    const reaches = await reachedBranchFilter(ctx.db, {
+      organizationId: ctx.entitlements.organizationId,
+      actorId: ctx.session!.user.id,
     });
+    branches = (
+      await ctx.db.pharmacyBranch.findMany({
+        where: { organizationId: ctx.entitlements.organizationId, active: true },
+        orderBy: { name: 'asc' },
+        select: { id: true, name: true },
+      })
+    ).filter((branch) => reaches(branch.id));
     branchId ??= branches[0]?.id;
     const selectedBranchId = branchId;
     if (selectedBranchId) {
