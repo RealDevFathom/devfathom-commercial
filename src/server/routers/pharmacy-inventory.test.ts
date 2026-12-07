@@ -79,6 +79,7 @@ import { FinancePostingError } from '@/lib/finance/journal';
 import { moduleForProcedure } from '@/lib/module-catalog';
 import { EXPIRY_CLAIM_MAX_POSITIONS } from '@/lib/pharmacy/expiry-claim';
 import { RECALL_ACKNOWLEDGE_REFUSAL } from '@/lib/pharmacy/recall-branch-reach';
+import { RECALL_NOTHING_HERE_REFUSAL } from '@/lib/pharmacy/recall-refusal';
 import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
 import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 
@@ -1824,7 +1825,7 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
       db.pharmacyStockBalance.findMany.mockResolvedValue([]);
       await expect(
         caller().acknowledgeRecall({ branchId: 'branch_a', recallNoticeId: 'recall_1' })
-      ).rejects.toMatchObject({ message: 'INVALID_STATE' });
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: RECALL_NOTHING_HERE_REFUSAL });
       expect(db.pharmacyRecallAcknowledgement.create).not.toHaveBeenCalled();
     });
 
