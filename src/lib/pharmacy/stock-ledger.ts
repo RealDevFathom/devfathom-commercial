@@ -609,6 +609,54 @@ export type AllocateForSaleInput = {
   saleUnit?: SaleUnitKind;
 };
 
+const saleLineLevelSelect = {
+  id: true,
+  presentationId: true,
+  level: true,
+  unitsPerParent: true,
+  parentPackLevelId: true,
+  effectiveFrom: true,
+  effectiveTo: true,
+  versionGroupId: true,
+  presentation: { select: { presentation: true, dosageForm: true } },
+} as const;
+
+export type SaleLineLevel = Prisma.PackLevelGetPayload<{ select: typeof saleLineLevelSelect }>;
+
+/** Every level of every presentation that owns one of `ids` (the rule's stored input). */
+export async function loadSaleLineLevels(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId'>,
+  ids: readonly string[]
+): Promise<SaleLineLevel[]> {
+  if (!ids.length) return [];
+  return db.packLevel.findMany({
+    where: {
+      organizationId: scope.organizationId,
+      presentation: {
+        organizationId: scope.organizationId,
+        packLevels: { some: { organizationId: scope.organizationId, id: { in: [...ids] } } },
+      },
+    },
+    select: saleLineLevelSelect,
+  });
+}
+
+/** From a preloaded set, the same levels `loadSaleLineLevels` would return for `ids`. */
+async function levelsForSaleLine(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId'>,
+  ids: readonly string[],
+  preloaded?: readonly SaleLineLevel[]
+): Promise<SaleLineLevel[]> {
+  if (!preloaded) return loadSaleLineLevels(db, scope, ids);
+  const wanted = new Set(ids);
+  const presentations = new Set(
+    preloaded.filter((level) => wanted.has(level.id)).map((level) => level.presentationId)
+  );
+  return preloaded.filter((level) => presentations.has(level.presentationId));
+}
+
 /**
  * T3e review 3: how each of `lots` may serve `line`, by THE rule (`saleLineLotFits`),
  * read from the stored levels of every presentation the line and the lots belong to.
@@ -619,7 +667,8 @@ export async function saleLineLotFitsFor(
   scope: Pick<LedgerScope, 'organizationId'>,
   line: SaleLineSize,
   lots: readonly { inventoryLotId: string; packLevelId?: string | null; unitsPerPack: number }[],
-  at: Date
+  at: Date,
+  preloadedLevels?: readonly SaleLineLevel[]
 ): Promise<Map<string, { fit: SaleLineLotFit; misSized: boolean; samePresentation: boolean }>> {
   const ids = [
     ...new Set(
@@ -628,28 +677,7 @@ export async function saleLineLotFitsFor(
       )
     ),
   ];
-  const levels = ids.length
-    ? await db.packLevel.findMany({
-        where: {
-          organizationId: scope.organizationId,
-          presentation: {
-            organizationId: scope.organizationId,
-            packLevels: { some: { organizationId: scope.organizationId, id: { in: ids } } },
-          },
-        },
-        select: {
-          id: true,
-          presentationId: true,
-          level: true,
-          unitsPerParent: true,
-          parentPackLevelId: true,
-          effectiveFrom: true,
-          effectiveTo: true,
-          versionGroupId: true,
-          presentation: { select: { presentation: true, dosageForm: true } },
-        },
-      })
-    : [];
+  const levels = await levelsForSaleLine(db, scope, ids, preloadedLevels);
   const fits = saleLineLotFits({
     packLevels: levels,
     presentations: new Map(levels.map((level) => [level.presentationId, level.presentation])),
@@ -703,14 +731,15 @@ export async function saleLineBuckets<
   scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
   line: SaleLineSize,
   rows: readonly Row[],
-  at: Date
+  at: Date,
+  preloadedLevels?: readonly SaleLineLevel[]
 ): Promise<{
   rows: Row[];
   skipped: Set<string>;
   wholePacks: Set<string>;
   misSized: boolean;
 }> {
-  const fits = await saleLineLotFitsFor(db, scope, line, rows, at);
+  const fits = await saleLineLotFitsFor(db, scope, line, rows, at, preloadedLevels);
   const allocationScope = { organizationId: scope.organizationId, branchId: scope.branchId, at };
   const skipped = new Set<string>();
   const wholePacks = new Set<string>();

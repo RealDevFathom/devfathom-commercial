@@ -34,7 +34,11 @@ import {
 } from './customer-portal';
 import { portalSyntheticSender, portalWhatsAppReady, reportPortalFailure } from './portal-delivery';
 import { portalSignInMessages } from './portal-sign-in-messages';
-import { MAX_PRESCRIPTION_FILE_BYTES, persistPrescriptionFile } from './prescription-files';
+import {
+  discardPrescriptionFile,
+  MAX_PRESCRIPTION_FILE_BYTES,
+  persistPrescriptionFile,
+} from './prescription-files';
 import { createWhatsAppProvider, readWhatsAppConfig } from './whatsapp/provider';
 
 const MAX_BODY_BYTES = 16 * 1024;
@@ -190,54 +194,70 @@ export async function portalContext(request: Request) {
 
       // A session revoked during the upload cannot write. Keep the same private
       // store and bounded image validation as the staff prescription flow.
-      return await withSession(async (db, current) => {
-        if (current.sessionId !== session.sessionId) return portalResponse.signedOut();
-        const customer = await db.pharmacyCustomer.findFirst({
-          where: { id: current.customerId, organizationId },
-          select: { patientId: true },
-        });
-        if (!customer) return portalResponse.signedOut();
-        const file = await persistPrescriptionFile(
-          organizationId,
-          `portal-customer:${current.customerId}`,
-          {
-            patientId: customer.patientId,
-            contentType: imageType.data,
-            dataBase64,
-          }
-        );
-        const created = await createPortalRequest(db, current, {
-          kind: 'RX_ORDER',
-          prescriptionFileRef: file.sourceFileRef,
-          note: parsedNote.data,
-        });
-        // Same transaction as the request. Identity and ids only: no file reference,
-        // note or other health detail.
-        await recordAudit(
-          {
+      // The file is written outside the transaction; if the transaction then fails
+      // (including its commit or the audit write) nothing points at it, so remove it.
+      let storedRef: string | null = null;
+      try {
+        return await withSession(async (db, current) => {
+          if (current.sessionId !== session.sessionId) return portalResponse.signedOut();
+          const customer = await db.pharmacyCustomer.findFirst({
+            where: { id: current.customerId, organizationId },
+            select: { patientId: true },
+          });
+          if (!customer) return portalResponse.signedOut();
+          const file = await persistPrescriptionFile(
             organizationId,
-            actorType: 'ANONYMOUS',
-            actorName: `portal-customer:${current.customerId}`,
-            source: 'REST_API',
-            category: 'PHARMACY',
-            operation: 'CREATE',
-            action: 'pharmacyPortal.uploadPrescription',
-            description: 'Patient uploaded a prescription through the portal',
-            targetType: 'PharmacyCustomerPortalRequest',
-            targetId: created.id,
-            httpMethod: 'POST',
-            path: '/api/pharmacy/portal/prescription-upload',
-            ip,
-            metadata: {
-              branchId: current.branchId,
-              customerId: current.customerId,
-              kind: 'RX_ORDER',
+            `portal-customer:${current.customerId}`,
+            {
+              patientId: customer.patientId,
+              contentType: imageType.data,
+              dataBase64,
+            }
+          );
+          storedRef = file.sourceFileRef;
+          const created = await createPortalRequest(db, current, {
+            kind: 'RX_ORDER',
+            prescriptionFileRef: file.sourceFileRef,
+            note: parsedNote.data,
+          });
+          // Same transaction as the request. Identity and ids only: no file reference,
+          // note or other health detail.
+          await recordAudit(
+            {
+              organizationId,
+              actorType: 'ANONYMOUS',
+              actorName: `portal-customer:${current.customerId}`,
+              source: 'REST_API',
+              category: 'PHARMACY',
+              operation: 'CREATE',
+              action: 'pharmacyPortal.uploadPrescription',
+              description: 'Patient uploaded a prescription through the portal',
+              targetType: 'PharmacyCustomerPortalRequest',
+              targetId: created.id,
+              httpMethod: 'POST',
+              path: '/api/pharmacy/portal/prescription-upload',
+              ip,
+              metadata: {
+                branchId: current.branchId,
+                customerId: current.customerId,
+                kind: 'RX_ORDER',
+              },
             },
-          },
-          db
-        );
-        return json({ ok: true, request: created });
-      });
+            db
+          );
+          return json({ ok: true, request: created });
+        });
+      } catch (error) {
+        if (storedRef) {
+          try {
+            await discardPrescriptionFile(organizationId, storedRef);
+          } catch {
+            // Never masks the original error; no patient detail or file reference.
+            console.error('Portal prescription cleanup failed after a failed upload.');
+          }
+        }
+        throw error;
+      }
     } catch (error) {
       if (error instanceof PharmacyPortalError)
         return portalResponse.invalid(PORTAL_ERROR_MESSAGES[error.reason]);
