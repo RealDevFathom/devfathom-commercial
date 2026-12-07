@@ -2062,6 +2062,24 @@ describe('owner dashboard effective access', () => {
       expect.objectContaining({ where: { organizationId: 'org_1', active: true } })
     );
   });
+  it('OW4b: the dashboard administrator flag is admin:access, not reach', async () => {
+    mocks.branchReach.mockResolvedValue({
+      organisationWide: true,
+      reason: 'all-branches-holder',
+      branchIds: EVERY_BRANCH,
+    });
+    mocks.can.mockImplementation(async (_subject, action) => action === 'reports:operational');
+    expect(await caller('EMPLOYEE').branches({ dashboard: true })).toMatchObject({
+      administrator: false,
+      branches: [{ id: 'assigned' }, { id: 'other' }],
+    });
+    mocks.can.mockImplementation(
+      async (_subject, action) => action === 'reports:operational' || action === 'admin:access'
+    );
+    expect(await caller('EMPLOYEE').branches({ dashboard: true })).toMatchObject({
+      administrator: true,
+    });
+  });
   it('shows a mere admin:access holder only the branches they reach, never the whole business', async () => {
     mocks.can.mockImplementation(
       async (_subject, action) => action === 'reports:operational' || action === 'admin:access'

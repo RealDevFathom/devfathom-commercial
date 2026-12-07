@@ -125,6 +125,8 @@ describe('pharmacy branch assignments', () => {
   it('lists active pharmacy members and their assignments', async () => {
     const f = fixture();
     await expect(f.caller.list()).resolves.toEqual({
+      mayAssign: false,
+      currentUserId: 'admin-1',
       branches: [{ id: 'branch-a', code: 'A', name: 'Counter A' }],
       members: [
         { id: 'cashier-1', name: 'Amina', email: 'amina@example.test', roleName: 'Cashier' },
@@ -264,6 +266,28 @@ describe('OW4 who may change branch assignments', () => {
     expect(f.db.pharmacyBranchAssignment.upsert).not.toHaveBeenCalled();
   });
 
+  it('OW4b: list reports the narrow assign decision and leaves the caller out of the members', async () => {
+    const caller = {
+      id: 'admin-1',
+      name: 'Owner',
+      email: 'o@example.test',
+      organizationRole: cashierRole,
+    };
+    for (const [kind, expected] of [
+      ['owner', true],
+      ['holder', true],
+      ['admin', false],
+    ] as const) {
+      const f = fixture('ADMIN', kind);
+      const people = await f.db.user.findMany();
+      vi.mocked(f.db.user.findMany).mockResolvedValue([caller, ...people] as never);
+      const result = await f.caller.list();
+      expect(result.mayAssign).toBe(expected);
+      expect(result.currentUserId).toBe('admin-1');
+      expect(result.members.map((member) => member.id)).toEqual(['cashier-1']);
+    }
+  });
+
   it('list shows an administrator only the branches they reach, the owner every branch', async () => {
     const admin = fixture('ADMIN', 'admin', ['branch-a']);
     await admin.caller.list();
@@ -339,6 +363,24 @@ describe('branch cash mode', () => {
         changes: { cashShiftsEnabled: { before: false, after: true } },
       }),
     });
+  });
+
+  it('OW4b: refuses all-capability access that is not role ADMIN', async () => {
+    const f = cashModeFixture();
+    f.tx.user.findFirst.mockResolvedValue({
+      id: 'admin-1',
+      organizationId: 'org-a',
+      role: 'EMPLOYEE',
+      status: 'ACTIVE',
+      organizationRole: { key: 'owner', isSystem: true, permissions: [] },
+      permissionOverrides: [],
+    } as never);
+    await expect(
+      f.caller.setCashMode({ branchId: 'branch-a', enabled: true })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(f.updateMany).not.toHaveBeenCalled();
   });
 
   it.each([true, false])(

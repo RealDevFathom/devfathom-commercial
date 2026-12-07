@@ -19,7 +19,12 @@ import {
 } from '@/lib/pharmacy/growth-insights';
 import { generateMarketingAttribution } from '@/lib/pharmacy/marketing-attribution';
 import { TRPCError } from '@trpc/server';
-import { branchReach, reachesBranch, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
+import {
+  branchReach,
+  reachesAllBranches,
+  reachesBranch,
+  SWITCHED_PATH_REACH,
+} from '@/lib/pharmacy/branch-admission';
 import { z } from 'zod';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { readAskFathomSettings } from '@/lib/ai/ask-fathom-settings';
@@ -152,6 +157,26 @@ async function scope(ctx: MarketingAccessContext, branchId: string): Promise<Mar
     // Intl refuses is UTC for both, never a RangeError.
     timezone: workspaceTimezone(organization.timezone),
   };
+}
+
+/**
+ * The send policy (weekly and monthly caps, quiet hours, the pause) is one setting for the whole
+ * organisation, not per branch. Changing it needs reach to every branch (the owner or a holder of
+ * the all-branches grant), not only the one branch the request names.
+ */
+async function requireOrganisationWideReach(db: ScopedDb, scope: MarketingScope) {
+  if (
+    !(await reachesAllBranches(
+      db,
+      { organizationId: scope.organizationId, actorId: scope.actorId },
+      SWITCHED_PATH_REACH
+    ))
+  )
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message:
+        'These send limits apply to every branch. Ask the owner to change them or to give you access to all branches.',
+    });
 }
 
 /**
@@ -407,17 +432,17 @@ export const pharmacyMarketingRouter = router({
     .input(marketingSendPolicyInput)
     .mutation(({ ctx, input }) => {
       const { branchId, ...settings } = input;
-      return execute(ctx, branchId, (db, scope) =>
-        updateMarketingSendPolicy(db, scope.organizationId, scope.actorId, settings)
-      );
+      return execute(ctx, branchId, async (db, scope) => {
+        await requireOrganisationWideReach(db, scope);
+        return updateMarketingSendPolicy(db, scope.organizationId, scope.actorId, settings);
+      });
     }),
-  resumeSending: protectedProcedure
-    .input(marketingScopeInput)
-    .mutation(({ ctx, input }) =>
-      execute(ctx, input.branchId, (db, scope) =>
-        resumeMarketingSending(db, scope.organizationId, scope.actorId)
-      )
-    ),
+  resumeSending: protectedProcedure.input(marketingScopeInput).mutation(({ ctx, input }) =>
+    execute(ctx, input.branchId, async (db, scope) => {
+      await requireOrganisationWideReach(db, scope);
+      return resumeMarketingSending(db, scope.organizationId, scope.actorId);
+    })
+  ),
   approveTemplate: protectedProcedure
     .input(marketingTemplateInput)
     .mutation(({ ctx, input }) =>

@@ -335,9 +335,12 @@ describe.skipIf(!url)('D3 pharmacy branch assignments on PostgreSQL 16', () => {
       const c = caller(db, b, 'owner');
       const result = await c.list();
       expect(result.branches.map((row) => row.id)).toEqual([target(b).branchId]);
+      // OW4b: the caller is not offered as the member to assign; their own assignment still lists.
       expect(result.members.map((row) => row.id).sort()).toEqual(
-        ['admin', 'denied', 'member', 'owner'].map((actor) => b + '_' + actor)
+        ['admin', 'denied', 'member'].map((actor) => b + '_' + actor)
       );
+      expect(result.mayAssign).toBe(true);
+      expect(result.currentUserId).toBe(b + '_owner');
       expect(result.assignments.map((row) => row.userId).sort()).toEqual([
         b + '_denied',
         b + '_member',

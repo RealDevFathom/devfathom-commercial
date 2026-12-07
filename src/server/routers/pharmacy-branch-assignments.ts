@@ -98,7 +98,9 @@ async function isOwner(
       },
     },
   });
-  return Boolean(actor && hasAllCapabilityAccess(actor));
+  // Owner means all-capability access AND role ADMIN, as `assertCanKeepConvertedBranchAccess`
+  // and the branch reach rule define it.
+  return Boolean(actor && actor.role === 'ADMIN' && hasAllCapabilityAccess(actor));
 }
 
 export const BRANCH_ASSIGNMENT_AUTHORITY_REFUSAL =
@@ -279,6 +281,11 @@ export const pharmacyBranchAssignmentsRouter = router({
       SWITCHED_PATH_REACH
     );
     const reached = { in: reach.branchIds };
+    // The same narrow decision `assign` and `unassign` make, so the screen can hide what the
+    // server would refuse. The server still decides.
+    const mayAssign = (await branchReach(ctx.db, { organizationId, actorId: ctx.session!.user.id }))
+      .organisationWide;
+    const currentUserId = ctx.session!.user.id;
     const [branches, people, rows] = await Promise.all([
       ctx.db.pharmacyBranch.findMany({
         where: { organizationId, active: true, id: reached },
@@ -300,7 +307,7 @@ export const pharmacyBranchAssignmentsRouter = router({
       }),
     ]);
     const members = people.flatMap((person) =>
-      mayAssignPharmacyBranch(person.organizationRole)
+      mayAssignPharmacyBranch(person.organizationRole) && person.id !== currentUserId
         ? [
             {
               id: person.id,
@@ -312,8 +319,15 @@ export const pharmacyBranchAssignmentsRouter = router({
         : []
     );
     const branchName = new Map(branches.map((branch) => [branch.id, branch.name]));
-    const memberName = new Map(members.map((member) => [member.id, member.name]));
+    // The caller is left out of the dropdown, not out of the list: their own assignments still show.
+    const memberName = new Map(
+      people
+        .filter((person) => mayAssignPharmacyBranch(person.organizationRole))
+        .map((person) => [person.id, person.name])
+    );
     return {
+      mayAssign,
+      currentUserId,
       branches,
       members,
       assignments: rows.flatMap((row) => {
