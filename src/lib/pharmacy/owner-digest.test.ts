@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   refreshPharmacyAnomalySignals: vi.fn(),
   readLicenceRenewalReminders: vi.fn(),
   can: vi.fn(),
+  reachesBranch: vi.fn(),
   resolveOrganizationEntitlements: vi.fn(),
   platformDb: { pharmacyOwnerDigestSetting: { findMany: vi.fn() } },
   tenantDb: {
@@ -17,6 +18,12 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/abac', async () => ({
   ...(await vi.importActual<typeof import('@/lib/abac')>('@/lib/abac')),
   can: mocks.can,
+}));
+vi.mock('@/lib/pharmacy/branch-admission', async () => ({
+  ...(await vi.importActual<typeof import('@/lib/pharmacy/branch-admission')>(
+    '@/lib/pharmacy/branch-admission'
+  )),
+  reachesBranch: mocks.reachesBranch,
 }));
 vi.mock('@/lib/entitlements', async () => ({
   ...(await vi.importActual<typeof import('@/lib/entitlements')>('@/lib/entitlements')),
@@ -77,6 +84,7 @@ describe('RPT-03 owner digest', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.can.mockResolvedValue(true);
+    mocks.reachesBranch.mockResolvedValue(true);
     mocks.resolveOrganizationEntitlements.mockResolvedValue({
       enabledModules: ['pharmacy-reports'],
     });
@@ -512,6 +520,17 @@ describe('RPT-03 owner digest', () => {
       'reports:financial',
       undefined,
       expect.objectContaining({ db: mocks.tenantDb, source: 'SYSTEM', now })
+    );
+  });
+
+  it('disables a due digest before composition when the person no longer reaches the branch', async () => {
+    mocks.reachesBranch.mockResolvedValue(false);
+    await expectDeniedDigestDisabled();
+    expect(mocks.reachesBranch).toHaveBeenCalledWith(
+      mocks.tenantDb,
+      { organizationId: 'org_1', actorId: 'user_1' },
+      'branch_1',
+      expect.objectContaining({ assignedWhileOnLeave: true })
     );
   });
 });

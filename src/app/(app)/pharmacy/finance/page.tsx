@@ -108,13 +108,12 @@ export default async function PharmacyFinancePage({
     organizationId,
     actorId: ctx.session!.user.id,
   });
-  const branches = (
-    await ctx.db.pharmacyBranch.findMany({
-      where: { organizationId, active: true },
-      orderBy: { name: 'asc' },
-      select: { id: true, name: true, businessDayEndsAtHistory: true },
-    })
-  ).filter((branch) => reaches(branch.id));
+  const activeBranches = await ctx.db.pharmacyBranch.findMany({
+    where: { organizationId, active: true },
+    orderBy: { name: 'asc' },
+    select: { id: true, name: true, businessDayEndsAtHistory: true },
+  });
+  const branches = activeBranches.filter((branch) => reaches(branch.id));
   const branch = branches.find((item) => item.id === query.branch) ?? branches[0] ?? null;
   if (!branch) {
     return (
@@ -124,11 +123,20 @@ export default async function PharmacyFinancePage({
           heading="Finance"
           description="Bookkeeping, reconciliation, close, and tax profile controls."
         />
-        <SectionCard title="Create an active branch first">
-          <p className="text-sm text-text-muted">
-            Finish pharmacy onboarding before recording branch finance.
-          </p>
-        </SectionCard>
+        {activeBranches.length > 0 ? (
+          <SectionCard title="No branch assigned to you">
+            <p className="text-sm text-text-muted">
+              You are not assigned to any branch yet. Ask the owner to assign you to one in Settings{' '}
+              {'>'} Branches.
+            </p>
+          </SectionCard>
+        ) : (
+          <SectionCard title="Create an active branch first">
+            <p className="text-sm text-text-muted">
+              Finish pharmacy onboarding before recording branch finance.
+            </p>
+          </SectionCard>
+        )}
       </div>
     );
   }

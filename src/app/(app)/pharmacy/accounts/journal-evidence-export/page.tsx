@@ -12,6 +12,7 @@ import {
   journalEvidenceCoverage,
   type JournalEvidencePage,
 } from '@/lib/pharmacy/accounts/journal-evidence-export';
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { pharmacyReportsRouter } from '@/server/routers/pharmacy-reports';
 import { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
@@ -104,7 +105,13 @@ export default async function JournalEvidenceExportPage({
   let branches: Array<{ id: string; name: string }> = [];
   let readFailed = false;
   try {
+    // Only the branches this person reaches, for the picker and for the branch check below.
+    const reaches = await reachedBranchFilter(ctx.db, {
+      organizationId: ctx.entitlements.organizationId,
+      actorId: ctx.session!.user.id,
+    });
     ({ branches } = await pharmacyReportsRouter.createCaller(ctx).branches());
+    branches = branches.filter((branch) => reaches(branch.id));
   } catch {
     readFailed = true;
   }

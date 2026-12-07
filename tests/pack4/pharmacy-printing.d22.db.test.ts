@@ -437,7 +437,7 @@ describe.skipIf(!databaseUrl)('D22 pharmacy printing caller on PostgreSQL 16', (
         expect(result).toMatchObject(outside);
       });
 
-      it('admits the owner and an all-branches holder at a branch they are not assigned to', () =>
+      it('admits a holder of the all-branches grant at a branch they are not assigned to', () =>
         fixture(async (f) => {
           const grant = (capability: string) =>
             scoped.withOrganizationDefaults(f.tx, f.otherBranch.org, (db) =>
