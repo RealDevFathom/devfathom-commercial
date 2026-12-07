@@ -10,6 +10,7 @@
 -- `pharmacy_inventory_lots.untracked` separates "untracked by design" from DEV-853 stock whose
 -- batch and expiry are simply not yet recorded.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE "pharmacy_goods_receipt_lines"
   ADD COLUMN IF NOT EXISTS "untracked" BOOLEAN NOT NULL DEFAULT false,

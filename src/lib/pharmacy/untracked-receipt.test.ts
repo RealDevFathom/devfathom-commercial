@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { packLevelRank, untrackedEligibility } from './untracked-receipt';
+import { packLevelRank, packVersionEffectiveAt, untrackedEligibility } from './untracked-receipt';
 
 const T0 = new Date('2026-01-01T00:00:00.000Z');
 const NOW = new Date('2026-06-01T00:00:00.000Z');
@@ -130,5 +130,71 @@ describe('untrackedEligibility', () => {
       },
     ];
     expect(untrackedEligibility(tree, 'strip', NOW)).toEqual({ eligible: true });
+  });
+});
+
+describe('unknown pack labels', () => {
+  it('an imported BOTTLE or VIAL under a box is not eligible; known sub-box labels are', () => {
+    for (const level of ['BOTTLE', 'VIAL', 'SACHET', 'AMPOULE']) {
+      const tree = levels([
+        { id: 'box', level: 'BOX' },
+        { id: 'x', level, parent: 'box' },
+      ]);
+      expect(untrackedEligibility(tree, 'x', NOW)).toEqual({
+        eligible: false,
+        reason: 'UNKNOWN_LEVEL',
+      });
+    }
+    for (const level of ['STRIP', 'UNIT']) {
+      const tree = levels([
+        { id: 'box', level: 'BOX' },
+        { id: 'x', level, parent: 'box' },
+      ]);
+      expect(untrackedEligibility(tree, 'x', NOW)).toEqual({ eligible: true });
+    }
+  });
+});
+
+describe('packVersionEffectiveAt', () => {
+  const to = new Date('2026-03-01T00:00:00.000Z');
+  it('keeps a time inside the window, clamps one before or after it', () => {
+    expect(packVersionEffectiveAt({ effectiveFrom: T0, effectiveTo: null }, NOW)).toEqual(NOW);
+    expect(packVersionEffectiveAt({ effectiveFrom: NOW, effectiveTo: null }, T0)).toEqual(NOW);
+    expect(packVersionEffectiveAt({ effectiveFrom: T0, effectiveTo: to }, NOW).getTime()).toBe(
+      to.getTime() - 1
+    );
+  });
+
+  it('a strip drafted on a since-revised version is still judged on that version', () => {
+    const tree = [
+      {
+        id: 'box',
+        level: 'BOX',
+        parentPackLevelId: null,
+        effectiveFrom: T0,
+        effectiveTo: null,
+        versionGroupId: 'box-group',
+      },
+      {
+        id: 'strip-v1',
+        level: 'STRIP',
+        parentPackLevelId: 'box',
+        effectiveFrom: T0,
+        effectiveTo: to,
+        versionGroupId: 'strip-group',
+      },
+      {
+        id: 'strip-v2',
+        level: 'STRIP',
+        parentPackLevelId: 'box',
+        effectiveFrom: to,
+        effectiveTo: null,
+        versionGroupId: 'strip-group',
+      },
+    ];
+    // At the posting time the old version is closed, so judged naively it is not found.
+    expect(untrackedEligibility(tree, 'strip-v1', NOW).eligible).toBe(false);
+    const at = packVersionEffectiveAt(tree[1]!, NOW);
+    expect(untrackedEligibility(tree, 'strip-v1', at)).toEqual({ eligible: true });
   });
 });

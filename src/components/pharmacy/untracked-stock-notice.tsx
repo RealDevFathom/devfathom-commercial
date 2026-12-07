@@ -15,12 +15,12 @@ export function UntrackedStockNotice({ rows }: { rows: readonly UntrackedStockRo
       <p className="font-medium text-text-strong">
         Untracked stock of this medicine exists — check it by hand
       </p>
-      <p className="mt-1">{UNTRACKED_RECALL_NOTICE}</p>
+      <p className="mt-1 text-text-body">{UNTRACKED_RECALL_NOTICE}</p>
       <ul className="mt-2 space-y-1">
         {rows.map((row) => (
           <li
             key={`${row.branchId}:${row.stockLocationId}`}
-            className="flex justify-between gap-4 tabular-nums"
+            className="flex flex-col gap-0.5 tabular-nums sm:flex-row sm:justify-between sm:gap-4"
           >
             <span>
               {row.branchName} · {row.locationName}

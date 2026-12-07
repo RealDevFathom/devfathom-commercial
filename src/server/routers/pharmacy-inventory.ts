@@ -41,6 +41,7 @@ import {
   reverseRecallQuarantine,
   type DrapNotice,
 } from '@/lib/pharmacy/drap-monitoring';
+import { recallUntrackedStock } from '@/lib/pharmacy/untracked-stock';
 import {
   acknowledgeRecall,
   allocateRequestedTransfer,
@@ -317,6 +318,26 @@ async function tenantAdminException(
     source: 'TRPC',
     ip: ctx.requestMeta?.ip ?? null,
   });
+}
+
+/**
+ * The branches a safety user's recall reads may show: `undefined` (every branch) for a verified
+ * tenant ADMIN with the inventory permission, otherwise only the caller's active branch
+ * assignments. The one rule shared by the recall trace, the recall review queue and the recall
+ * untracked-stock list.
+ */
+async function recallBranchIds(
+  ctx: TRPCContext,
+  organizationId: string,
+  actorId: string
+): Promise<string[] | undefined> {
+  if (await tenantAdminException(ctx, organizationId, actorId)) return undefined;
+  return (
+    await ctx.db.pharmacyBranchAssignment.findMany({
+      where: activeAssignmentOf(organizationId, actorId),
+      select: { branchId: true },
+    })
+  ).map((row) => row.branchId);
 }
 
 export const ADMIN_BRANCH_EXCEPTION_ACTION = 'pharmacy.inventory.admin_branch_exception';
@@ -1089,9 +1110,14 @@ export const pharmacyInventoryRouter = router({
     ),
 
   /** DEV-692: parsed DRAP recall alerts waiting for a person, plus recent decisions. */
-  drapRecallQueue: regulatory.query(async ({ ctx }) =>
-    drapRecallReviewQueue(ctx.db, actorFor(ctx))
-  ),
+  drapRecallQueue: regulatory.query(async ({ ctx }) => {
+    const scope = actorFor(ctx);
+    return drapRecallReviewQueue(
+      ctx.db,
+      scope,
+      await recallBranchIds(ctx, scope.organizationId, scope.actorId)
+    );
+  }),
 
   /** DEV-692: the only path from a recall draft to a recall notice and quarantine. */
   confirmDrapRecall: regulatory
@@ -1135,6 +1161,27 @@ export const pharmacyInventoryRouter = router({
       return patientRecords
         ? rows
         : rows.map((row) => ({ ...row, patientPhone: maskPhone(row.patientPhone) }));
+    }),
+
+  /**
+   * UR1: untracked stock (no batch or expiry) of the medicine a recall concerns, per branch and
+   * shelf, for the recall action screen. Limited to the caller's branches exactly like
+   * `recallTrace`. Information for a hand check only: nothing is quarantined or recalled.
+   */
+  drapRecallUntrackedStock: regulatory
+    .input(z.object({ recallNoticeId: z.string().min(1) }).strict())
+    .query(async ({ ctx, input }) => {
+      try {
+        const { organizationId, actorId } = actorFor(ctx);
+        return await recallUntrackedStock(
+          ctx.db,
+          organizationId,
+          input.recallNoticeId,
+          await recallBranchIds(ctx, organizationId, actorId)
+        );
+      } catch (error) {
+        domainError(error);
+      }
     }),
 
   reverseDrapRecall: regulatory
@@ -2100,14 +2147,7 @@ export const pharmacyInventoryRouter = router({
     .query(async ({ ctx, input }) => {
       try {
         const { organizationId, actorId } = actorFor(ctx);
-        const branchIds = (await tenantAdminException(ctx, organizationId, actorId))
-          ? undefined
-          : (
-              await ctx.db.pharmacyBranchAssignment.findMany({
-                where: activeAssignmentOf(organizationId, actorId),
-                select: { branchId: true },
-              })
-            ).map((row) => row.branchId);
+        const branchIds = await recallBranchIds(ctx, organizationId, actorId);
         return await recallTrace(ctx.db, organizationId, input.recallNoticeId, branchIds);
       } catch (error) {
         domainError(error);

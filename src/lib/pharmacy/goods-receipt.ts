@@ -60,7 +60,7 @@ import {
   type ReceiptDebitNoteLineDraft,
 } from './receiving';
 import { nearExpiryWarning, packIsExpired } from './gs1-datamatrix';
-import { assertUntrackedLineAllowed } from './untracked-receipt';
+import { assertUntrackedLineAllowed, UNTRACKED_SHELF_LIFE_NOT_CHECKED } from './untracked-receipt';
 import { assertSupplierEligible, landedCost } from './purchasing';
 import {
   readSupplierCompliancePolicy,
@@ -687,6 +687,19 @@ export async function postGoodsReceipt(
       },
     });
     lines[lines.length - 1]!.batchExpiryComparison = matched.batchExpiryComparison;
+    // UR1: the order's minimum shelf-life could not be checked for an untracked line (it has no
+    // expiry). Record that as an informational note on the line, so it is visible later. It is a
+    // note, not an exception: nothing is blocked and no exception row is opened.
+    if (
+      line.untracked &&
+      (terms?.minimumExpiryDays ?? 0) > 0 &&
+      !line.gs1Warnings.includes(UNTRACKED_SHELF_LIFE_NOT_CHECKED)
+    ) {
+      await db.pharmacyGoodsReceiptLine.update({
+        where: { id: line.id },
+        data: { gs1Warnings: [...line.gs1Warnings, UNTRACKED_SHELF_LIFE_NOT_CHECKED] },
+      });
+    }
     const lineExceptions = matched.exceptions.filter(
       (exception) =>
         lastLotOfOrderLine ||

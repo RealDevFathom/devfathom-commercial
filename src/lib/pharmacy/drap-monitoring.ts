@@ -521,7 +521,11 @@ export async function dismissDrapRecall(
  * DEV-692 review queue: pending recall drafts first, then the most recent
  * decisions. Counts (stock units) come from the database, not the parser.
  */
-export async function drapRecallReviewQueue(db: ScopedDb, scope: ActorScope) {
+export async function drapRecallReviewQueue(
+  db: ScopedDb,
+  scope: ActorScope,
+  branchIds?: readonly string[]
+) {
   const [pending, decided] = await Promise.all([
     db.pharmacyDrapIngest.findMany({
       where: {
@@ -600,9 +604,13 @@ export async function drapRecallReviewQueue(db: ScopedDb, scope: ActorScope) {
     const details = (row.matchDetails ?? {}) as { medicineId?: unknown };
     if (typeof details.medicineId === 'string') concernedMedicineIds.add(details.medicineId);
   }
-  const untrackedByMedicine = await untrackedStockForMedicines(db, scope.organizationId, [
-    ...concernedMedicineIds,
-  ]);
+  // `branchIds` is the caller's branch limit (undefined = every branch).
+  const untrackedByMedicine = await untrackedStockForMedicines(
+    db,
+    scope.organizationId,
+    [...concernedMedicineIds],
+    branchIds
+  );
   const unitsByBatch = new Map(stock.map((row) => [row.batchId, Number(row.units)]));
   const view = (row: (typeof pending)[number]) => {
     const payload = (row.recallPayload ?? {}) as Partial<DrapRecallNotice>;

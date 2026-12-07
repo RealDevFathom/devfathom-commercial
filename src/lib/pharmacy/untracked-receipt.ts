@@ -16,6 +16,12 @@ export const UNTRACKED_RECEIPT_DISCLAIMER =
   'Batch and expiry will not be recorded for this stock. A recall or an expiry alert cannot ' +
   'single these packs out, so staff must check this stock by hand. Buying by the box is recommended.';
 
+/**
+ * Informational note stored on a posted receipt line (in its existing warning list) when the
+ * purchase order's minimum shelf-life could not be compared because the line has no expiry.
+ */
+export const UNTRACKED_SHELF_LIFE_NOT_CHECKED = 'UNTRACKED_SHELF_LIFE_NOT_CHECKED';
+
 export const UNTRACKED_STOCK_LABEL = 'Untracked stock (no batch or expiry)';
 
 /** UNIT/leaf < STRIP < BOX = PACK < CARTON. */
@@ -27,9 +33,38 @@ export function packLevelRank(level: string): number {
   return LEVEL_RANK[level] ?? 0;
 }
 
+/**
+ * Only these stored labels are known to sit below box level: STRIP and the base-unit leaf UNIT.
+ * Any other label (an imported BOTTLE, VIAL, SACHET ...) is unknown and never eligible.
+ */
+const SUB_BOX_LEVEL_LABELS: ReadonlySet<string> = new Set(['STRIP', 'UNIT']);
+
+export function isKnownSubBoxLevel(level: string): boolean {
+  return SUB_BOX_LEVEL_LABELS.has(level);
+}
+
 export type UntrackedEligibility =
   | { eligible: true }
-  | { eligible: false; reason: 'PACK_LEVEL_NOT_FOUND' | 'TOP_LEVEL' | 'BOX_OR_ABOVE' };
+  | {
+      eligible: false;
+      reason: 'PACK_LEVEL_NOT_FOUND' | 'TOP_LEVEL' | 'BOX_OR_ABOVE' | 'UNKNOWN_LEVEL';
+    };
+
+/**
+ * The instant at which a pack level's own hierarchy version is in force for a line: `at` when it
+ * falls inside the version's window, else the nearest instant inside it. A line drafted on a
+ * version that is later revised keeps being judged against the version it was drafted on.
+ */
+export function packVersionEffectiveAt(
+  version: { effectiveFrom: Date; effectiveTo?: Date | null },
+  at: Date
+): Date {
+  if (at.getTime() < version.effectiveFrom.getTime()) return version.effectiveFrom;
+  if (version.effectiveTo && at.getTime() >= version.effectiveTo.getTime()) {
+    return new Date(version.effectiveTo.getTime() - 1);
+  }
+  return at;
+}
 
 /**
  * A line may be untracked only when its pack level has an effective parent AND ranks below BOX.
@@ -51,6 +86,7 @@ export function untrackedEligibility(
     effective.some((level) => level.id === selected.parentPackLevelId);
   if (!hasParent) return { eligible: false, reason: 'TOP_LEVEL' };
   if (packLevelRank(selected.level) >= BOX_RANK) return { eligible: false, reason: 'BOX_OR_ABOVE' };
+  if (!isKnownSubBoxLevel(selected.level)) return { eligible: false, reason: 'UNKNOWN_LEVEL' };
   return { eligible: true };
 }
 
@@ -101,10 +137,10 @@ export async function assertUntrackedLineAllowed(
       versionGroupId: true,
     },
   });
-  // A level whose version has been superseded keeps the conversion it carried (as receiving does).
+  // Judge the line against the pack version it was drafted on, even if that version was since
+  // revised or has not started yet (as tracked lines resolve theirs).
   const selected = levels.find((level) => level.id === pack.id);
-  const effectiveAt =
-    selected && selected.effectiveFrom.getTime() > at.getTime() ? selected.effectiveFrom : at;
+  const effectiveAt = selected ? packVersionEffectiveAt(selected, at) : at;
   const outcome = untrackedEligibility(levels, pack.id, effectiveAt);
   if (!outcome.eligible) throw new PharmacyReceivingError('UNTRACKED_NOT_ELIGIBLE');
 }

@@ -714,3 +714,230 @@ describeIfDatabase('UR1 recall surfacing', () => {
     expect(row.untrackedStock.map((item) => item.onHandUnits)).toEqual([10]);
   });
 });
+
+describeIfDatabase('UR1 review fixes', () => {
+  async function receiveUntrackedAt(f: Fixture, label: string, packs = 2) {
+    return inOrg(f.organizationId, async (db) => {
+      const receipt = await draft(db, f, label, [
+        { packLevelId: f.stripId, unitsPerPack: 10, untracked: true, packs },
+      ]);
+      return (await post(db, f, receipt.id)).lines[0]!.inventoryLotId;
+    });
+  }
+  async function receiveTrackedAt(f: Fixture, label: string, batch: string) {
+    return inOrg(f.organizationId, async (db) => {
+      const receipt = await draft(db, f, label, [
+        { packLevelId: f.stripId, unitsPerPack: 10, untracked: false, batchNumber: batch },
+      ]);
+      return (await post(db, f, receipt.id)).lines[0]!.inventoryLotId;
+    });
+  }
+  async function secondBranch(f: Fixture): Promise<Fixture> {
+    const shelf = await inOrg(ORG_A, async (db) => {
+      await branch(db, ORG_A, BRANCH_A2);
+      return db.pharmacyStockLocation.create({
+        data: {
+          organizationId: ORG_A,
+          branchId: BRANCH_A2,
+          code: `B2-${tag('rf')}`,
+          name: 'Counter shelf',
+          kind: 'STORE',
+        },
+      });
+    });
+    return { ...f, branchId: BRANCH_A2, storeId: shelf.id };
+  }
+
+  it('the recall review queue and recall untracked list are limited to the caller branches', async () => {
+    const f1 = await fixture(ORG_A, BRANCH_A1, 'limit');
+    await receiveUntrackedAt(f1, 'limit1', 2);
+    const f2 = await secondBranch(f1);
+    await receiveUntrackedAt(f2, 'limit2', 1);
+    const noticeId = await inOrg(ORG_A, async (db) => {
+      const scope = { organizationId: ORG_A, actorId: RECEIVER };
+      await deps.drap.ingestDrapNotice(db, scope, 'MANUAL', {
+        kind: 'RECALL',
+        sourceReference: `ALERT-LIMIT-${tag('l')}`,
+        drapRegistrationNumber: f1.registration,
+        batchNumbers: ['NOT-OURS'],
+        reason: 'Mislabelled',
+      });
+      const notice = await db.pharmacyRecallNotice.create({
+        data: {
+          organizationId: ORG_A,
+          medicineId: f1.medicineId,
+          reference: `RECALL-${tag('limit')}`,
+          reason: 'Synthetic',
+          createdById: RECEIVER,
+        },
+      });
+      return notice.id;
+    });
+    const seen = async (branchIds?: string[]) =>
+      inOrg(ORG_A, async (db) => {
+        const scope = { organizationId: ORG_A, actorId: RECEIVER };
+        const queue = await deps.drap.drapRecallReviewQueue(db, scope, branchIds);
+        const row = queue.pending.find((item) => item.medicine?.id === f1.medicineId)!;
+        const actions = await deps.stock.recallUntrackedStock(db, ORG_A, noticeId, branchIds);
+        return {
+          queue: row.untrackedStock.map((item) => item.branchId).sort(),
+          actions: actions.map((item) => item.branchId).sort(),
+        };
+      });
+    // a branch-limited safety user sees only their own branch
+    expect(await seen([BRANCH_A2])).toEqual({ queue: [BRANCH_A2], actions: [BRANCH_A2] });
+    expect(await seen([BRANCH_A1])).toEqual({ queue: [BRANCH_A1], actions: [BRANCH_A1] });
+    // a user with no active branch sees none
+    expect(await seen([])).toEqual({ queue: [], actions: [] });
+    // an owner (no branch limit) sees every branch
+    expect(await seen(undefined)).toEqual({
+      queue: [BRANCH_A1, BRANCH_A2].sort(),
+      actions: [BRANCH_A1, BRANCH_A2].sort(),
+    });
+  });
+
+  it('posts an untracked line drafted on a pack version that was revised afterwards', async () => {
+    const f = await fixture(ORG_A, BRANCH_A1, 'revised');
+    const receipt = await inOrg(ORG_A, (db) =>
+      draft(db, f, 'revised', [{ packLevelId: f.stripId, unitsPerPack: 10, untracked: true }])
+    );
+    await inOrg(ORG_A, async (db) => {
+      const v1 = await db.packLevel.findFirstOrThrow({
+        where: { organizationId: ORG_A, id: f.stripId },
+      });
+      const revisedAt = new Date('2026-08-01T00:00:00.000Z');
+      await db.packLevel.update({ where: { id: v1.id }, data: { effectiveTo: revisedAt } });
+      await db.packLevel.create({
+        data: {
+          organizationId: ORG_A,
+          presentationId: v1.presentationId,
+          parentPackLevelId: v1.parentPackLevelId,
+          versionGroupId: v1.versionGroupId,
+          version: v1.version + 1,
+          level: v1.level,
+          unitsPerParent: v1.unitsPerParent,
+          effectiveFrom: revisedAt,
+        },
+      });
+    });
+    // posting is at 2026-09-02, after the revision: eligibility is judged on the drafted version
+    const posted = await inOrg(ORG_A, (db) => post(db, f, receipt.id));
+    expect(posted.lines[0]!.batchExpiryComparison).toBe('SKIPPED_UNTRACKED');
+    // and a box is still refused at posting, never trusted from the client
+    const boxReceipt = await inOrg(ORG_A, (db) =>
+      draft(db, f, 'revised-box', [{ packLevelId: f.boxId, unitsPerPack: 100, untracked: true }])
+    );
+    expect(await reason(() => inOrg(ORG_A, (db) => post(db, f, boxReceipt.id)))).toContain(
+      'UNTRACKED_NOT_ELIGIBLE'
+    );
+  });
+
+  it('closing a medicine-wide recall needs an acknowledgement from each branch holding untracked stock', async () => {
+    const f1 = await fixture(ORG_A, BRANCH_A1, 'close');
+    await receiveTrackedAt(f1, 'close-b1', 'CLOSE-1');
+    await receiveTrackedAt(f1, 'close-b2', 'CLOSE-2');
+    await receiveUntrackedAt(f1, 'close-loose1', 1);
+    // a second branch that holds ONLY untracked stock of the medicine
+    const f2 = await secondBranch(f1);
+    await receiveUntrackedAt(f2, 'close-loose2', 1);
+    const noticeId = await inOrg(ORG_A, async (db) => {
+      const scope = { organizationId: ORG_A, actorId: RECEIVER };
+      const alert = await deps.drap.ingestDrapNotice(db, scope, 'MANUAL', {
+        kind: 'RECALL',
+        sourceReference: `ALERT-CLOSE-${tag('c')}`,
+        drapRegistrationNumber: f1.registration,
+        batchNumbers: ['CLOSE-1', 'CLOSE-2'],
+        reason: 'Sub-potent',
+      });
+      await deps.drap.confirmDrapRecall(db, scope, alert.id);
+      return (
+        await db.pharmacyRecallNotice.findFirstOrThrow({
+          where: { organizationId: ORG_A, medicineId: f1.medicineId },
+        })
+      ).id;
+    });
+    const operations = await import('./inventory-operations');
+    const ack = (branchId: string) =>
+      inOrg(ORG_A, (db) =>
+        operations.acknowledgeRecall(
+          db,
+          { organizationId: ORG_A, branchId, actorId: RECEIVER },
+          noticeId
+        )
+      );
+    const close = () =>
+      inOrg(ORG_A, (db) =>
+        operations.closeRecall(db, { organizationId: ORG_A, actorId: RECEIVER }, noticeId)
+      );
+    expect(await reason(close)).toContain('INVALID_STATE');
+    await ack(BRANCH_A1);
+    // the branch holding only untracked stock has not acknowledged yet
+    expect(await reason(close)).toContain('INVALID_STATE');
+    await ack(BRANCH_A2);
+    expect(await reason(close)).toBe('ACCEPTED');
+  });
+
+  it('records an informational note when the order shelf-life check is skipped for an untracked line', async () => {
+    const f = await fixture(ORG_A, BRANCH_A1, 'shelf');
+    const receiptId = await inOrg(ORG_A, async (db) => {
+      const order = await db.pharmacyPurchaseOrder.create({
+        data: {
+          organizationId: ORG_A,
+          branchId: f.branchId,
+          reference: `PO-${tag('shelf')}`,
+          status: 'SENT',
+          supplierId: f.supplierId,
+          createdByUserId: RECEIVER,
+          lines: {
+            create: {
+              lineNumber: 1,
+              medicineId: f.medicineId,
+              packLevelId: f.stripId,
+              orderedPacks: 5,
+              canonicalUnitsPerPack: 10,
+              orderedCanonicalUnits: 50,
+              listPricePerPackMinor: 1_000,
+              minimumExpiryDays: 180,
+            },
+          },
+        },
+        include: { lines: true },
+      });
+      const receipt = await draft(db, f, 'shelf', [
+        { packLevelId: f.stripId, unitsPerPack: 10, untracked: true, packs: 5 },
+      ]);
+      await db.pharmacyGoodsReceipt.update({
+        where: { id: receipt.id },
+        data: {
+          directPurchase: false,
+          bypassReason: null,
+          bypassApprovedByUserId: null,
+          bypassApprovedAt: null,
+          purchaseOrderId: order.id,
+          lines: {
+            update: {
+              where: { id: receipt.lines[0]!.id },
+              data: { purchaseOrderLineId: order.lines[0]!.id },
+            },
+          },
+        },
+      });
+      return receipt.id;
+    });
+    const posted = await inOrg(ORG_A, (db) => post(db, f, receiptId));
+    expect(posted.lines[0]!.batchExpiryComparison).toBe('SKIPPED_UNTRACKED');
+    const line = await inOrg(ORG_A, (db) =>
+      db.pharmacyGoodsReceiptLine.findFirstOrThrow({
+        where: { organizationId: ORG_A, goodsReceiptId: receiptId },
+      })
+    );
+    expect(line.gs1Warnings).toContain(deps.untracked.UNTRACKED_SHELF_LIFE_NOT_CHECKED);
+    // informational only: no exception row was opened and the stock is on the shelf
+    const exceptions = await inOrg(ORG_A, (db) =>
+      db.pharmacyReceivingException.count({
+        where: { organizationId: ORG_A, goodsReceiptId: receiptId },
+      })
+    );
+    expect(exceptions).toBe(0);
+  });
+});

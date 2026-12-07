@@ -3855,6 +3855,58 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
     });
   });
 
+  describe('UR1 recall untracked stock branch limit', () => {
+    const medicineNotice = () =>
+      db.pharmacyRecallNotice.findFirst.mockResolvedValue({
+        id: 'recall_1',
+        organizationId: 'org_a',
+        batchId: null,
+        medicineId: 'med_1',
+      });
+
+    it('limits the recall untracked list to the safety holder assigned branches', async () => {
+      sessionRole = 'EMPLOYEE';
+      grant([allow('pharmacy:safety')]);
+      medicineNotice();
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_a' }]);
+      db.pharmacyStockBalance.findMany.mockResolvedValue([]);
+      await caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' });
+      expect(db.pharmacyStockBalance.findMany.mock.calls[0]![0].where.branchId).toEqual({
+        in: ['branch_a'],
+      });
+    });
+
+    it('reads nothing for a safety holder with no branch assignment', async () => {
+      sessionRole = 'EMPLOYEE';
+      grant([allow('pharmacy:safety')]);
+      medicineNotice();
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+      await expect(
+        caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' })
+      ).resolves.toEqual([]);
+      expect(db.pharmacyStockBalance.findMany).not.toHaveBeenCalled();
+    });
+
+    it('shows a head-office ADMIN with inventory reach every branch', async () => {
+      grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+      confirmAdmin();
+      medicineNotice();
+      db.pharmacyStockBalance.findMany.mockResolvedValue([]);
+      await caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' });
+      expect(db.pharmacyStockBalance.findMany.mock.calls[0]![0].where).not.toHaveProperty(
+        'branchId'
+      );
+    });
+
+    it('requires the safety permission', async () => {
+      sessionRole = 'EMPLOYEE';
+      grant([allow('pharmacy:inventory')]);
+      await expect(
+        caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' })
+      ).rejects.toMatchObject(CAPABILITY_REFUSAL);
+    });
+  });
+
   describe('inventoryLotPage', () => {
     const rawCalls = () => db.$queryRaw.mock.calls.map(([sql]) => sql as Prisma.Sql);
 
