@@ -17,8 +17,11 @@ if (url) process.env.DATABASE_URL = url;
 const permission = { code: 'FORBIDDEN', message: 'You do not have permission for this action.' };
 const branchRefusal = { code: 'NOT_FOUND', message: 'NOT_FOUND' };
 const workspaceRefusal = { code: 'NOT_FOUND', message: 'NOT_FOUND' };
-// These two keep the tenant-only scope lookup, which this change leaves as it was.
+// The workspace check of these two is the tenant-only scope lookup, as it was. `quarantinePart`
+// now also needs branch reach (OW5); `acknowledgeRecall` still has no branch check.
 const tenantOnlyScope = ['quarantinePart', 'acknowledgeRecall'];
+// Still tenant-only for the branch: a known defect, pinned as an expected failure below.
+const stillTenantOnly: Name[] = ['acknowledgeRecall'];
 const tenantOnlyRefusal = {
   code: 'BAD_REQUEST',
   message: 'That record is not in this workspace.',
@@ -153,7 +156,7 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
     }
   );
 
-  it.each(branchNames.filter((name) => !wholePharmacy.includes(name)))(
+  it.each(branchNames.filter((name) => !stillTenantOnly.includes(name)))(
     '%s hides both existing and absent stock records at an unassigned branch',
     async (name) => {
       await scenario(async ({ db, api, branch, target, org }) => {
@@ -170,6 +173,7 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
 
   describe.each(wholePharmacy)('%s branch admission', (name) => {
     let outcome: unknown;
+    let ledgerCalls = 0;
     beforeAll(async () => {
       const ledger = await import('@/lib/pharmacy/inventory-operations');
       const stopped = 'D9 stopped before ledger access';
@@ -182,6 +186,7 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
           outcome = await call(api('unassigned'), name, branch, target, org + '-unassigned').catch(
             (e: unknown) => e
           );
+          ledgerCalls = stop.mock.calls.length;
           if (stop.mock.calls.length) expect(outcome).toMatchObject({ message: stopped });
           expect(await writes(db)).toEqual(before);
         });
@@ -189,10 +194,18 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
         stop.mockRestore();
       }
     });
-    // The regulatory resolver checks the tenant, then hands an unassigned branch to the ledger.
-    it.fails('refuses before the ledger receives any input', () =>
-      expect(outcome).toMatchObject(branchRefusal)
-    );
+    if (stillTenantOnly.includes(name)) {
+      // The regulatory resolver checks the tenant, then hands an unassigned branch to the ledger.
+      it.fails('refuses before the ledger receives any input', () =>
+        expect(outcome).toMatchObject(branchRefusal)
+      );
+    } else {
+      // OW5: a safety holder who does not reach the branch is refused before the ledger runs.
+      it('refuses before the ledger receives any input', () => {
+        expect(outcome).toMatchObject(branchRefusal);
+        expect(ledgerCalls).toBe(0);
+      });
+    }
   });
 
   describe('branch identifier opacity', () => {

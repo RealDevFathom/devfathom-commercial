@@ -165,6 +165,12 @@ const procedures: Array<[string, (caller: Caller) => Promise<unknown>, Refusal]>
 const closeProcedures = procedures.filter(([name]) =>
   ['dailyClose', 'closePreview', 'closeDay'].includes(name)
 );
+const otherProcedures = procedures.filter(([name]) => !closeProcedures.some(([n]) => n === name));
+/** OW5: the day close answers a branch the person does not reach with its own refusal. */
+const DAY_CLOSE_REFUSED: Refusal = {
+  code: 'FORBIDDEN',
+  message: 'Day-close permission is required to reconcile and close a day.',
+};
 
 let db: {
   $transaction: ReturnType<typeof vi.fn>;
@@ -261,7 +267,7 @@ describe('pharmacy drawer, close and cash procedures: the branch in the input', 
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(db.pharmacyBranch.findMany).not.toHaveBeenCalled();
   });
-  it.each(procedures)(
+  it.each(otherProcedures)(
     '%s refuses a branch that is not an active branch of the organization, touching nothing',
     async (_name, run, refusal) => {
       await expect(run(caller())).rejects.toMatchObject(refusal);
@@ -281,6 +287,32 @@ describe('pharmacy drawer, close and cash procedures: the branch in the input', 
   );
 
   it.each(closeProcedures)(
+    '%s refuses a branch the person does not reach, even the owner, with the day-close refusal and touches nothing',
+    async (_name, run) => {
+      // The branch is not an active branch of the organization, so nobody reaches it. The close
+      // family decides on reach first (OW5), so the refusal is the same for a missing branch and
+      // for one that is simply not theirs.
+      db.user.findFirst.mockResolvedValue(reachUserRow('owner'));
+      await expect(run(caller())).rejects.toMatchObject(DAY_CLOSE_REFUSED);
+      expect(db.$queryRaw).not.toHaveBeenCalled();
+      expect(db.$executeRaw).not.toHaveBeenCalled();
+      expect(db.pharmacyDailyClose.findFirst).not.toHaveBeenCalled();
+      expect(db.pharmacyDrawerSession.findFirst).not.toHaveBeenCalled();
+      expect(db.pharmacyDrawerMovement.create).not.toHaveBeenCalled();
+      expect(db.pharmacyTender.findFirst).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(closeProcedures)(
+    '%s refuses a mere administrator with no assignment at the branch, even an active one',
+    async (_name, run) => {
+      db.pharmacyBranch.findMany.mockResolvedValue([{ id: BRANCH }]);
+      await expect(run(caller())).rejects.toMatchObject(DAY_CLOSE_REFUSED);
+      expect(db.$queryRaw).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(closeProcedures)(
     '%s keeps the day-close capability gate in front of the branch check',
     async (_name, run) => {
       await expect(run(caller('EMPLOYEE'))).rejects.toMatchObject({
@@ -293,8 +325,10 @@ describe('pharmacy drawer, close and cash procedures: the branch in the input', 
   );
 
   it.each(closeProcedures)(
-    '%s lets a non-admin with pharmacy:close reach the normal branch scope check',
+    '%s lets a non-admin with pharmacy:close, assigned to the branch, reach the normal branch scope check',
     async (_name, run, refusal) => {
+      db.user.findFirst.mockResolvedValue(reachUserRow('staff'));
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: BRANCH }]);
       db.user.findUnique.mockResolvedValue({
         organizationRole: {
           permissions: [{ capability: 'pharmacy:close', effect: 'ALLOW' }],

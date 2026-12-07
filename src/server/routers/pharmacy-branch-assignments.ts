@@ -105,6 +105,12 @@ async function isOwner(
 
 export const BRANCH_ASSIGNMENT_AUTHORITY_REFUSAL =
   'Only the owner, or someone the owner has given all-branch access, can change who works at a branch.';
+/**
+ * For someone whose all-branches access was written by the administrator conversion and the owner
+ * has not kept yet: the same refusal, and the plain way out. Assigning never counts such access.
+ */
+export const BRANCH_ASSIGNMENT_AWAITING_OWNER_REFUSAL =
+  'Your all-branch access is waiting for the owner to confirm it. Ask the owner to open Team and choose Keep access. If your pharmacy has no owner yet, ask DevFathom support to set one.';
 export const BRANCH_ASSIGNMENT_SELF_REFUSAL = 'You cannot assign yourself to a branch.';
 
 /**
@@ -117,9 +123,21 @@ export const BRANCH_ASSIGNMENT_SELF_REFUSAL = 'You cannot assign yourself to a b
  * they do not reach themselves.
  */
 async function assignmentAuthority(ctx: TRPCContext, organizationId: string) {
-  const reach = await branchReach(ctx.db, { organizationId, actorId: ctx.session!.user.id });
-  if (!reach.organisationWide)
-    throw new TRPCError({ code: 'FORBIDDEN', message: BRANCH_ASSIGNMENT_AUTHORITY_REFUSAL });
+  const actor = { organizationId, actorId: ctx.session!.user.id };
+  const reach = await branchReach(ctx.db, actor);
+  if (!reach.organisationWide) {
+    // Not loosened: this only chooses which plain refusal to give. A conversion grant that is
+    // still waiting for the owner counts for nothing here, so say who can confirm it.
+    const waiting = await branchReach(ctx.db, actor, undefined, {
+      countUnacknowledgedConversion: true,
+    });
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: waiting.organisationWide
+        ? BRANCH_ASSIGNMENT_AWAITING_OWNER_REFUSAL
+        : BRANCH_ASSIGNMENT_AUTHORITY_REFUSAL,
+    });
+  }
   return reach;
 }
 

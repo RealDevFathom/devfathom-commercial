@@ -291,12 +291,7 @@ import {
 } from '@/lib/pharmacy/day-reopen-authorization';
 
 import { assertInOrganization } from '../org-refs';
-import {
-  branchReach,
-  reachesAllBranches,
-  reachesBranch,
-  SWITCHED_PATH_REACH,
-} from '@/lib/pharmacy/branch-admission';
+import { branchReach, reachesBranch, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import { managerBranchIds } from '../pharmacy-manager-branches';
 import {
   LOST_SALE_OUTCOMES,
@@ -1405,15 +1400,27 @@ export function requireDrawerManagerAccess(ctx: TRPCContext, branch: string): Pr
 async function closeAccessDecision(ctx: TRPCContext, branch?: string): Promise<boolean> {
   const user = ctx.session?.user;
   if (!user) return false;
+  const organizationId = ctx.entitlements?.organizationId;
+  if (!organizationId || user.organizationId !== organizationId) return false;
+  // Closing the day is allowed only where the person reaches the branch: every active branch for the
+  // owner (or a holder of the all-branches grant), otherwise the branches they are assigned to.
+  // Role ADMIN and the close permission say what they may do, never where.
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId, actorId: user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
+  const reached =
+    branch === undefined ? reach.branchIds.length > 0 : reach.branchIds.includes(branch);
+  if (!reached) return false;
   if (user.role === 'ADMIN') return true;
   const subject = subjectFromSession(user);
   const options = { db: ctx.db, source: 'TRPC' as const };
   if (await can(subject, 'pharmacy:close', undefined, options)) return true;
-  // DEV-31: a manager may close the day too, but only on a branch they are
-  // actively assigned to. An explicit `pharmacy:close` DENY, from the role or a
-  // user override, still wins over the manager grant.
-  const organizationId = ctx.entitlements?.organizationId;
-  if (organizationId && (await can(subject, 'pharmacy:manage', undefined, options))) {
+  // DEV-31: a manager may close the day too, on a branch they reach. An explicit
+  // `pharmacy:close` DENY, from the role or a user override, still wins over the manager grant.
+  if (await can(subject, 'pharmacy:manage', undefined, options)) {
     const member = await ctx.db.user.findUnique({
       where: { id: user.id },
       select: {
@@ -1442,20 +1449,7 @@ async function closeAccessDecision(ctx: TRPCContext, branch?: string): Promise<b
       member?.organizationId === organizationId &&
       !!member.status &&
       ACTIVE_STATUSES.has(member.status);
-    const assignment =
-      closeDenied || !activeMember
-        ? null
-        : await ctx.db.pharmacyBranchAssignment.findFirst({
-            where: {
-              organizationId,
-              userId: user.id,
-              ...(branch === undefined ? {} : { branchId: branch }),
-              active: true,
-              branch: { organizationId, active: true },
-            },
-            select: { branchId: true },
-          });
-    if (member && assignment) return true;
+    return !closeDenied && activeMember;
   }
   return false;
 }
@@ -1498,9 +1492,10 @@ async function requireCloseAccess(ctx: TRPCContext, branch: string) {
  * DEV-505: the branches `requireCloseAccess` would let this actor close, so the
  * day-close screen offers only those (DEV-127's `canClosePharmacyDay` answers
  * the rail and the console gate from the same rule). An administrator or a
- * `pharmacy:close` holder reaches every active branch; a Manager
- * (`pharmacy:manage`) only the active branches they are assigned to, unless
- * `pharmacy:close` is explicitly denied. Everyone else gets none. Each close
+ * `pharmacy:close` holder reaches the branches they reach (every active branch for the owner or
+ * an all-branches holder, otherwise their assigned ones); a Manager (`pharmacy:manage`) only
+ * the active branches they are assigned to, unless `pharmacy:close` is explicitly denied.
+ * Everyone else gets none. Each close
  * still re-runs `requireCloseAccess` on its branch.
  */
 export async function dayCloseBranchIds(ctx: TRPCContext): Promise<'ALL' | string[]> {
@@ -1513,13 +1508,23 @@ export async function dayCloseBranchIds(ctx: TRPCContext): Promise<'ALL' | strin
     !hasModule(ctx.entitlements, 'pharmacy-counter')
   )
     return [];
-  // OW3: only branch reach (owner or all-branches holder) makes the list unbounded by itself;
-  // the close-day capability decisions below are unchanged (a later step).
-  if (await reachesAllBranches(ctx.db, { organizationId, actorId: user.id }, SWITCHED_PATH_REACH))
-    return 'ALL';
+  // Day close is limited to the branches the person reaches: the owner and a holder of the
+  // all-branches grant every active branch, everyone else only their assigned active branches.
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId, actorId: user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
+  if (reach.organisationWide) return 'ALL';
   const options = { db: ctx.db, source: 'TRPC' as const };
-  if (await can(subjectFromSession(user), 'pharmacy:close', undefined, options)) return 'ALL';
-  return managerBranchIds(ctx, 'pharmacy:close');
+  if (
+    user.role === 'ADMIN' ||
+    (await can(subjectFromSession(user), 'pharmacy:close', undefined, options))
+  )
+    return reach.branchIds;
+  const manager = await managerBranchIds(ctx, 'pharmacy:close');
+  return manager.filter((id) => reach.branchIds.includes(id));
 }
 
 /**

@@ -25,31 +25,16 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
  */
 export type BranchActor = { organizationId: string; actorId: string };
 
-/** Inventory also admits other verified administrators, subject to its inventory capability. */
-export async function pharmacyBranchAdminKind(
-  db: ScopedDb,
-  actor: BranchActor
-): Promise<'system-owner' | 'legacy-owner' | 'other-admin' | null> {
-  const user = await db.user.findFirst({
-    where: {
-      id: actor.actorId,
-      organizationId: actor.organizationId,
-      role: 'ADMIN',
-      status: 'ACTIVE',
-    },
-    select: { organizationRole: { select: { key: true, isSystem: true } } },
-  });
-  if (!user) return null;
-  const role = user.organizationRole;
-  if (role?.isSystem && role.key === 'owner-operator') return 'system-owner';
-  if (role === null || (role?.isSystem && (role.key === 'owner' || role.key === 'admin')))
-    return 'legacy-owner';
-  return 'other-admin';
-}
-
+/**
+ * The owner rule, in one place: the organisation owner is a live ACTIVE person who has
+ * all-capability access (`hasAllCapabilityAccess`) AND whose `User.role` is ADMIN. Nothing else
+ * makes someone an owner: a role ADMIN without all-capability access is not one, and neither is
+ * a non-ADMIN who holds the system Owner role template. The owner reaches every active branch;
+ * anyone else reaches only what `branchReach` gives them (assignments, or the personal
+ * all-branches grant the owner delegated).
+ */
 export async function isBranchOwner(db: ScopedDb, actor: BranchActor): Promise<boolean> {
-  const kind = await pharmacyBranchAdminKind(db, actor);
-  return kind === 'system-owner' || kind === 'legacy-owner';
+  return (await branchReach(db, actor)).reason === 'owner';
 }
 
 /** Of the tenant's active branches, the ids `actor` is admitted to (see above). */
@@ -58,19 +43,8 @@ export async function admittedBranchIds(
   actor: BranchActor,
   branchIds?: readonly string[]
 ): Promise<Set<string>> {
-  const where = {
-    organizationId: actor.organizationId,
-    active: true,
-    ...(branchIds ? { id: { in: [...branchIds] } } : {}),
-  };
-  // OW3: the 'legacy-owner' / 'system-owner' kinds stay admitted everywhere in this step. Every
-  // other person reaches what `branchReach` gives: every active branch for the owner or a holder of
-  // the all-branches grant, otherwise only their assigned active branches. Role ADMIN alone never
-  // widens it.
-  if (await isBranchOwner(db, actor)) {
-    const branches = await db.pharmacyBranch.findMany({ where, select: { id: true } });
-    return new Set(branches.map((branch) => branch.id));
-  }
+  // The owner (every active branch), a holder of the all-branches grant, or the person's active
+  // assignments: `branchReach` alone. Role ADMIN, or an old administrator kind, never widens it.
   const reach = await branchReach(db, actor, undefined, GROUP_B_REACH);
   const wanted = branchIds ? new Set(branchIds) : null;
   return new Set(reach.branchIds.filter((id) => !wanted || wanted.has(id)));
@@ -125,8 +99,7 @@ export async function isAdmittedBranch(
 }
 
 /**
- * OW2: the one rule for where a person may work. Nothing calls it yet; the existing helpers
- * above keep their own meaning until they are switched to it.
+ * The one rule for where a person may work. Every pharmacy path decides through it.
  *
  * `organisationWide` is true only for a live, ACTIVE user who is the owner by definition A
  * (`hasAllCapabilityAccess`) or who holds a live, unexpired ALLOW of the all-branches grant
@@ -141,9 +114,6 @@ export async function isAdmittedBranch(
  * The ways a caller chooses how wide `branchReach` is. The default (no options) is the NARROW
  * answer; a path that needs the wide rule must ask for it by name.
  *
- * - `ownerWithoutAdminRole` (wide): the owner by the system `owner` role counts even when the
- *   person is not role ADMIN. By default a system Owner who is not role ADMIN is not an owner
- *   here, as every switched path required before.
  * - `countUnacknowledgedConversion` (wide): a grant the administrator conversion created and the
  *   owner has not yet acknowledged with "Keep access" counts. By default it does not: medicine
  *   setup, onboarding, owner import, staged review, pack label, safety, supplier compliance and
@@ -154,7 +124,6 @@ export async function isAdmittedBranch(
  *   one). Organisation-wide reach always needs an ACTIVE person. Off by default.
  */
 export type BranchReachOptions = {
-  ownerWithoutAdminRole?: boolean;
   countUnacknowledgedConversion?: boolean;
   assignedWhileOnLeave?: boolean;
 };
@@ -170,9 +139,8 @@ export const GROUP_B_REACH: BranchReachOptions = {
   assignedWhileOnLeave: true,
 };
 
-/** Ordering admitted a system Owner who is not role ADMIN, and counted an unacknowledged conversion grant, on develop. */
+/** Ordering counted an unacknowledged conversion grant on develop. The owner rule is the same everywhere. */
 export const ORDERING_REACH: BranchReachOptions = {
-  ownerWithoutAdminRole: true,
   countUnacknowledgedConversion: true,
 };
 
@@ -203,7 +171,6 @@ export function branchReach(
   const key = JSON.stringify([
     actor.organizationId,
     actor.actorId,
-    options.ownerWithoutAdminRole === true,
     options.countUnacknowledgedConversion === true,
     options.assignedWhileOnLeave === true,
   ]);
@@ -245,8 +212,7 @@ async function resolveBranchReach(
 
   let reason: BranchReach['reason'] = null;
   if (user.status === 'ACTIVE') {
-    if (hasAllCapabilityAccess(user) && (options.ownerWithoutAdminRole || user.role === 'ADMIN'))
-      reason = 'owner';
+    if (hasAllCapabilityAccess(user) && user.role === 'ADMIN') reason = 'owner';
     else {
       const rules = [
         ...user.permissionOverrides.filter(

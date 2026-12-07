@@ -32,7 +32,10 @@ const suffix = randomUUID().replaceAll('-', '').slice(0, 12);
 const id = (label: string) => `oi_${label}_${suffix}`;
 const org = id('org');
 const people = {
+  /** The owner by the one owner rule: role ADMIN with all-capability access (`*`), plus the Owner / Operator template. */
   owner: id('owner'),
+  /** OW5: an ADMIN with only the Owner / Operator template and no `*`: not the owner, assigned nowhere. */
+  proprietorTemplateAdmin: id('proprietor_template_admin'),
   /** A custom role granting administration, assigned to branch A only. */
   delegatedEmployee: id('delegated_employee'),
   /** The same custom role on an ADMIN account, assigned to branch A only. */
@@ -201,6 +204,7 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
         );
     const users: Array<[string, string, string]> = [
       [people.owner, id('role_owner'), 'ADMIN'],
+      [people.proprietorTemplateAdmin, id('role_owner'), 'ADMIN'],
       [people.delegatedEmployee, id('role_delegated'), 'EMPLOYEE'],
       [people.delegatedAdmin, id('role_delegated'), 'ADMIN'],
       [people.unassignedAdmin, id('role_delegated'), 'ADMIN'],
@@ -214,6 +218,11 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
          VALUES ($1, $2, $3, 'Synthetic person', $4, 'Pharmacy', 'Staff', $5, 'ACTIVE', now())`,
         [userId, org, roleId, `${userId}@owner-import.test`, role]
       );
+    await owner.query(
+      `INSERT INTO user_permission_overrides (id, "organizationId", "userId", capability, effect, reason, "updatedAt")
+       VALUES ($1, $2, $3, '*', 'ALLOW', 'Owner fixture: all-capability access', now())`,
+      [randomUUID(), org, people.owner]
+    );
     await owner.query(
       `INSERT INTO user_permission_overrides (id, "organizationId", "userId", capability, effect, reason, "updatedAt")
        VALUES ($1, $2, $3, 'pharmacy:all-branches', 'ALLOW', 'OW3 personal all-branches grant', now())`,
@@ -481,7 +490,23 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
       });
     });
 
-    it('admits the system owner-operator at every branch without an assignment', async () => {
+    it('refuses an ADMIN who only holds the Owner / Operator template at a branch they are not assigned to', async () => {
+      // OW5: the template is an operational bundle, not ownership.
+      expect(await stagedBranches(people.proprietorTemplateAdmin, 'ADMIN')).toEqual([]);
+      expect((await caller(people.proprietorTemplateAdmin, 'ADMIN').options()).branches).toEqual(
+        []
+      );
+      await expect(
+        caller(people.proprietorTemplateAdmin, 'ADMIN').preview(
+          file([row], branchB, location.storeB)
+        )
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: expect.stringContaining('outside your access'),
+      });
+    });
+
+    it('admits the owner (role ADMIN with all-capability access) at every branch without an assignment', async () => {
       expect((await stagedBranches(people.owner, 'ADMIN')).sort()).toEqual(
         [branchA, branchB].sort()
       );

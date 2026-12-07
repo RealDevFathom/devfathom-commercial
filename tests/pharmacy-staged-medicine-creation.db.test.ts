@@ -140,6 +140,18 @@ const soloTemplate = [
                   who === 'cashier' ? 'EMPLOYEE' : 'ADMIN',
                 ]
               );
+              if (who === 'editor') {
+                // The editor works at the branch too: an administrator reaches only assigned branches.
+                await c.query(
+                  `INSERT INTO pharmacy_branch_assignments (id,"organizationId","branchId","userId","updatedAt") VALUES ($1,$2,$3,$4,now())`,
+                  [
+                    id('editor_assignment_' + org),
+                    id(org),
+                    id('branch_' + org),
+                    id(who + '_' + org),
+                  ]
+                );
+              }
               if (who === 'reviewer') {
                 await c.query(
                   `INSERT INTO pharmacy_branch_assignments (id,"organizationId","branchId","userId","updatedAt") VALUES ($1,$2,$3,$4,now())`,

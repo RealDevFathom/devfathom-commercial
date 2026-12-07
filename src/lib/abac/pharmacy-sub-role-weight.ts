@@ -20,7 +20,8 @@ export const PHARMACY_WEIGHTY_SUB_ROLES: Readonly<Record<string, string>> = {
   'controlled-medicines':
     'Works the controlled medicines register and manages recalls for the whole pharmacy.',
   'run-branches': 'Runs the cash drawers, refunds and approvals at their branches.',
-  'close-the-day': 'Closes the day for every branch, with or without a branch assignment.',
+  'close-the-day':
+    'Closes the day at the branches they are assigned to, or at every branch if the owner gave them all-branches access.',
   'approve-purchase-orders':
     'Approves purchase orders someone else raised and sends approved orders to suppliers.',
   'receive-stock':

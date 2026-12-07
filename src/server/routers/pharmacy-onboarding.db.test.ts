@@ -135,8 +135,8 @@ describeIfDatabase('pharmacy onboarding router against PostgreSQL', () => {
               ($4,$5,$4,'Other tenant','1 Elsewhere','Karachi','SD',now())`,
       [branchId, organizationId, secondBranchId, otherBranchId, otherOrganizationId]
     );
-    // The session's person is the tenant owner: an active ADMIN without an organisation role.
-    // Branch admission reads this row, so it must exist.
+    // The session's person is the tenant owner: an active ADMIN holding all-capability access (`*`),
+    // as the one owner rule defines it. Branch admission reads this row, so it must exist.
     await withTenantDb(organizationId, async (db) => {
       const { seedDepartments } = await import('@/lib/test-support/departments');
       await seedDepartments(db, [organizationId], ['LEADERSHIP']);
@@ -148,6 +148,14 @@ describeIfDatabase('pharmacy onboarding router against PostgreSQL', () => {
           department: 'LEADERSHIP',
           title: 'Owner',
           role: 'ADMIN',
+          permissionOverrides: {
+            create: {
+              organizationId,
+              capability: '*',
+              effect: 'ALLOW',
+              reason: 'Owner fixture',
+            },
+          },
         },
       });
     });
@@ -162,6 +170,14 @@ describeIfDatabase('pharmacy onboarding router against PostgreSQL', () => {
           department: 'LEADERSHIP',
           title: 'Owner',
           role: 'ADMIN',
+          permissionOverrides: {
+            create: {
+              organizationId: otherOrganizationId,
+              capability: '*',
+              effect: 'ALLOW',
+              reason: 'Owner fixture',
+            },
+          },
         },
       });
     });

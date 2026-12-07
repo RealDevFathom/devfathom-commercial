@@ -20,6 +20,7 @@ vi.mock('@/server/audit', async () => {
 import { withReach, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 import {
   BRANCH_ASSIGNMENT_AUTHORITY_REFUSAL,
+  BRANCH_ASSIGNMENT_AWAITING_OWNER_REFUSAL,
   BRANCH_ASSIGNMENT_SELF_REFUSAL,
 } from './pharmacy-branch-assignments';
 import { OPEN_ATTEMPT_STATUSES } from '@/lib/pharmacy/card-terminal/open-attempts';
@@ -221,6 +222,19 @@ describe('OW4 who may change branch assignments', () => {
     expect(f.db.pharmacyBranchAssignment.upsert).not.toHaveBeenCalled();
     expect(f.db.pharmacyBranchAssignment.update).not.toHaveBeenCalled();
     expect(f.db.pharmacyBranchAssignment.findFirst).not.toHaveBeenCalled();
+  });
+
+  // OW5: an administrator whose only all-branches access is the conversion's, not yet kept by the
+  // owner, is still refused (assign does not count it), but is told plainly what to do.
+  it('refuses a converted-but-unkept administrator and says who can confirm the access', async () => {
+    const f = fixture('ADMIN', 'converted', []);
+    const awaiting = { code: 'FORBIDDEN', message: BRANCH_ASSIGNMENT_AWAITING_OWNER_REFUSAL };
+    await expect(f.caller.assign(assign)).rejects.toMatchObject(awaiting);
+    await expect(f.caller.unassign({ assignmentId: 'pba-1' })).rejects.toMatchObject(awaiting);
+    expect(f.db.pharmacyBranchAssignment.upsert).not.toHaveBeenCalled();
+    expect(f.db.pharmacyBranchAssignment.update).not.toHaveBeenCalled();
+    expect(BRANCH_ASSIGNMENT_AWAITING_OWNER_REFUSAL).toMatch(/Keep access/);
+    expect(BRANCH_ASSIGNMENT_AWAITING_OWNER_REFUSAL).toMatch(/no owner yet/);
   });
 
   it('a refused administrator learns nothing about whether the branch or assignment exists', async () => {

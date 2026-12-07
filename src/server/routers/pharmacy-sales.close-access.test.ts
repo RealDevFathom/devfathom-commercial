@@ -35,6 +35,7 @@ import { canClosePharmacyDay, pharmacySalesRouter } from './pharmacy-sales';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 const BRANCH = 'branch-1';
+const ALL_BRANCHES = [BRANCH, 'branch-2'];
 const businessDate = new Date('2026-10-20T00:00:00.000Z');
 const REFUSED = {
   code: 'FORBIDDEN',
@@ -58,11 +59,15 @@ function fixture(
     ),
     $queryRaw: vi.fn().mockResolvedValue([]),
     pharmacyBranch: {
-      findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
-        where.id.in.map((id) => ({ id }))
+      // The named branches, or (for `branchReach`) every active branch of the organization.
+      findMany: vi.fn(async ({ where }: { where: { id?: { in: string[] } } }) =>
+        (where.id?.in ?? ALL_BRANCHES).map((id) => ({ id }))
       ),
     },
     pharmacyBranchAssignment: {
+      findMany: vi.fn(async ({ where }: { where: { userId: string } }) =>
+        where.userId === 'user-1' ? assigned.map((branchId) => ({ branchId })) : []
+      ),
       findFirst: vi.fn(
         async ({ where }: { where: { branchId?: string; userId: string; active: boolean } }) => {
           // DEV-127: the rail asks without a branch ("assigned anywhere?").
@@ -77,6 +82,17 @@ function fixture(
       ),
     },
     user: {
+      // `branchReach`: the live person, in this organization only.
+      findFirst: vi.fn(async ({ where }: { where: { organizationId: string } }) =>
+        where.organizationId === (member.organizationId ?? 'org-1')
+          ? {
+              status: member.status ?? 'ACTIVE',
+              role,
+              organizationRole: { key: 'custom', isSystem: false, permissions: roleRules },
+              permissionOverrides: overrides,
+            }
+          : null
+      ),
       findUnique: vi.fn(async () => ({
         status: member.status ?? 'ACTIVE',
         organizationId: member.organizationId ?? 'org-1',
@@ -128,7 +144,13 @@ const paths: { name: string; run: (caller: Caller) => Promise<unknown>; command:
   },
 ];
 
-const admitted: { name: string; role: Rule[]; overrides?: Rule[]; session?: 'ADMIN' }[] = [
+const admitted: {
+  name: string;
+  role: Rule[];
+  overrides?: Rule[];
+  session?: 'ADMIN';
+  assigned?: string[];
+}[] = [
   { name: 'a manager', role: [allow('pharmacy:manage'), allow('pharmacy:orders')] },
   {
     name: 'a manager grant held as a user override',
@@ -137,7 +159,14 @@ const admitted: { name: string; role: Rule[]; overrides?: Rule[]; session?: 'ADM
   },
   { name: 'the owner template', role: [allow('pharmacy:*')] },
   { name: 'a day-close holder', role: [allow('pharmacy:close')] },
-  { name: 'a session owner', role: [], session: 'ADMIN' },
+  // The owner: role ADMIN with all-capability access. Reaches every branch, assigned or not.
+  { name: 'the owner', role: [allow('*')], session: 'ADMIN', assigned: [] },
+  {
+    name: 'a day-close holder given all-branches access by the owner',
+    role: [allow('pharmacy:close')],
+    overrides: [allow('pharmacy:all-branches')],
+    assigned: [],
+  },
 ];
 
 const refused: {
@@ -145,6 +174,7 @@ const refused: {
   role: Rule[];
   overrides?: Rule[];
   assigned?: string[];
+  admin?: boolean;
   member?: { status?: string; organizationId?: string };
 }[] = [
   {
@@ -163,6 +193,24 @@ const refused: {
     assigned: ['branch-2'],
   },
   { name: 'a manager with no branch assignment', role: [allow('pharmacy:manage')], assigned: [] },
+  // OW5: the capability says what, never where. A day-close holder closes only at a branch they
+  // reach, so one with no assignment, or assigned elsewhere, is refused.
+  {
+    name: 'a day-close holder with no branch assignment',
+    role: [allow('pharmacy:close')],
+    assigned: [],
+  },
+  {
+    name: 'a day-close holder assigned only to another branch',
+    role: [allow('pharmacy:close')],
+    assigned: ['branch-2'],
+  },
+  {
+    name: 'an administrator (role ADMIN, not the owner) with no branch assignment',
+    role: [allow('pharmacy:close')],
+    admin: true,
+    assigned: [],
+  },
   { name: 'a cashier', role: [allow('pharmacy:counter'), allow('pharmacy:orders')] },
   { name: 'a member with no grant', role: [] },
   {
@@ -189,7 +237,7 @@ describe('day close is manager or owner only (DEV-31)', () => {
   it.each(paths.flatMap((path) => admitted.map((who) => ({ ...path, who }))))(
     '$name admits $who.name',
     async ({ run, command, who }) => {
-      const f = fixture(who.role, who.overrides, who.session);
+      const f = fixture(who.role, who.overrides, who.session, who.assigned);
       await expect(run(f.caller)).resolves.toBeDefined();
       expect(command).toHaveBeenCalledTimes(1);
     }
@@ -198,7 +246,13 @@ describe('day close is manager or owner only (DEV-31)', () => {
   it.each(paths.flatMap((path) => refused.map((who) => ({ ...path, who }))))(
     '$name refuses $who.name before any read or write',
     async ({ run, who }) => {
-      const f = fixture(who.role, who.overrides, 'EMPLOYEE', who.assigned, who.member);
+      const f = fixture(
+        who.role,
+        who.overrides,
+        who.admin ? 'ADMIN' : 'EMPLOYEE',
+        who.assigned,
+        who.member
+      );
       await expect(run(f.caller)).rejects.toMatchObject(REFUSED);
       expect(f.db.$transaction).not.toHaveBeenCalled();
       expect(readPharmacyClose).not.toHaveBeenCalled();
@@ -212,7 +266,7 @@ describe('day close is manager or owner only (DEV-31)', () => {
 // branch, so every member the procedures admit somewhere is offered the close.
 describe('canClosePharmacyDay answers the close gate for some branch (DEV-127)', () => {
   it.each(admitted)('admits $name', async (who) => {
-    const f = fixture(who.role, who.overrides, who.session);
+    const f = fixture(who.role, who.overrides, who.session, who.assigned);
     await expect(canClosePharmacyDay(f.ctx)).resolves.toBe(true);
   });
 
@@ -224,13 +278,24 @@ describe('canClosePharmacyDay answers the close gate for some branch (DEV-127)',
     );
   });
 
-  it.each(refused.filter((who) => who.name !== 'a manager assigned only to another branch'))(
-    'refuses $name',
-    async (who) => {
-      const f = fixture(who.role, who.overrides, 'EMPLOYEE', who.assigned, who.member);
-      await expect(canClosePharmacyDay(f.ctx)).resolves.toBe(false);
-    }
-  );
+  it.each(
+    refused.filter(
+      (who) =>
+        ![
+          'a manager assigned only to another branch',
+          'a day-close holder assigned only to another branch',
+        ].includes(who.name)
+    )
+  )('refuses $name', async (who) => {
+    const f = fixture(
+      who.role,
+      who.overrides,
+      who.admin ? 'ADMIN' : 'EMPLOYEE',
+      who.assigned,
+      who.member
+    );
+    await expect(canClosePharmacyDay(f.ctx)).resolves.toBe(false);
+  });
 
   it('refuses a request with no signed-in user', async () => {
     const f = fixture([allow('pharmacy:close')]);

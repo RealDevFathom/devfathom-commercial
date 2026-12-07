@@ -46,8 +46,14 @@ function callerFor(tenant: string, tx: ScopedDb) {
         : prop === 'user'
           ? {
               findUnique: async () => ({ organizationRole: null, permissionOverrides: [] }),
-              // The same stand-in tenant owner (an ADMIN with no role yet) for branch access.
-              findFirst: async () => ({ organizationRole: null }),
+              // The same stand-in tenant owner for branch access: role ADMIN holding the system
+              // Owner role, which is all-capability access, so the owner by the one owner rule.
+              findFirst: async () => ({
+                status: 'ACTIVE',
+                role: 'ADMIN',
+                organizationRole: { key: 'owner', isSystem: true, permissions: [] },
+                permissionOverrides: [],
+              }),
             }
           : (target as Record<PropertyKey, unknown>)[prop],
   }) as unknown as ScopedDb;

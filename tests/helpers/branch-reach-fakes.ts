@@ -10,14 +10,16 @@ import { vi } from 'vitest';
  * - `holder`: ACTIVE, a personal ALLOW override of `pharmacy:all-branches` (every branch)
  * - `admin`: ACTIVE role ADMIN with an ordinary role and no grant: NOT organisation-wide, only
  *   assigned branches (the point of OW3)
+ * - `converted`: ACTIVE role ADMIN holding only the administrator conversion's all-branches grant,
+ *   which the owner has not kept yet (no creator, the conversion's reason text)
  * - `staff`: ACTIVE employee, assigned branches only
  */
-export type ReachKind = 'owner' | 'holder' | 'admin' | 'staff';
+export type ReachKind = 'owner' | 'holder' | 'admin' | 'staff' | 'converted';
 
 export function reachUserRow(kind: ReachKind, status = 'ACTIVE') {
   const base = {
     status,
-    role: kind === 'owner' || kind === 'admin' ? 'ADMIN' : 'EMPLOYEE',
+    role: kind === 'owner' || kind === 'admin' || kind === 'converted' ? 'ADMIN' : 'EMPLOYEE',
     organizationRole:
       kind === 'owner'
         ? {
@@ -33,7 +35,17 @@ export function reachUserRow(kind: ReachKind, status = 'ACTIVE') {
     permissionOverrides:
       kind === 'holder'
         ? [{ capability: 'pharmacy:all-branches', effect: 'ALLOW' }]
-        : ([] as { capability: string; effect: string }[]),
+        : kind === 'converted'
+          ? [
+              {
+                capability: 'pharmacy:all-branches',
+                effect: 'ALLOW',
+                createdById: null,
+                reason:
+                  'Converted from administrator branch exception on 2026-12-07; owner to review',
+              },
+            ]
+          : ([] as { capability: string; effect: string }[]),
   };
   return base;
 }

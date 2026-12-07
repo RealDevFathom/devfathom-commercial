@@ -617,7 +617,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyInventory.quarantinePart': {
-    gate: 'regulatory -> pharmacy:safety (any active branch of tenant, tenant-only scopeFor)',
+    gate: 'regulatory -> pharmacy:safety, and branch reach (assigned, owner or all-branches holder; reachedScopeFor)',
     lines: ['controlled-medicines/manage-recalls-whole-pharmacy'],
   },
   'pharmacyInventory.recallTrace': {
@@ -1881,7 +1881,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyReports.branches': {
-    gate: 'auditedProtectedProcedure + pharmacy-reports module; normal report scope or dashboard scope (live owner/admin:access across the tenant, otherwise active admitted branches)',
+    gate: 'auditedProtectedProcedure + pharmacy-reports module; normal report scope (the branches the person reaches) or dashboard scope (live owner/admin:access across the tenant, otherwise active admitted branches)',
     none: 'any signed-in member of the licensed workspace (branch picker list)',
   },
   'pharmacyReports.catalog': {
@@ -2214,7 +2214,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['financial-reports/workspace-administrator-run-dayclose'],
   },
   'pharmacySales.closeDay': {
-    gate: 'requireCloseAccess -> session ADMIN, or pharmacy:close (any branch), or pharmacy:manage at an assigned branch unless pharmacy:close is DENIED',
+    gate: 'requireCloseAccess -> at a branch the person reaches (assigned, owner or all-branches holder): session ADMIN, or pharmacy:close, or pharmacy:manage unless pharmacy:close is DENIED',
     lines: [
       'close-the-day/review-reconciliation-close-day',
       'run-branches/close-day-branches-unless',
@@ -2225,7 +2225,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['run-branches/run-cash-drawers-branches'],
   },
   'pharmacySales.closePreview': {
-    gate: 'requireCloseAccess -> ADMIN, pharmacy:close, or pharmacy:manage at assigned branch unless close DENIED',
+    gate: 'requireCloseAccess -> at a branch the person reaches: ADMIN, pharmacy:close, or pharmacy:manage unless close DENIED',
     lines: [
       'close-the-day/review-reconciliation-close-day',
       'run-branches/close-day-branches-unless',
@@ -2356,7 +2356,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacySales.dailyClose': {
-    gate: 'requireCloseAccess -> ADMIN, pharmacy:close, or pharmacy:manage at assigned branch unless close DENIED',
+    gate: 'requireCloseAccess -> at a branch the person reaches: ADMIN, pharmacy:close, or pharmacy:manage unless close DENIED',
     lines: [
       'close-the-day/review-reconciliation-close-day',
       'run-branches/close-day-branches-unless',
@@ -2367,7 +2367,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacySales.dayCloseBranches': {
-    gate: 'dayCloseBranchIds -> owner, all-branches holder or pharmacy:close (all branches), else pharmacy:manage assigned branches unless pharmacy:close DENIED',
+    gate: 'dayCloseBranchIds -> every branch for the owner or an all-branches holder, otherwise the assigned branches (ADMIN or pharmacy:close; pharmacy:manage unless pharmacy:close DENIED)',
     lines: [
       'close-the-day/review-reconciliation-close-day',
       'run-branches/close-day-branches-unless',

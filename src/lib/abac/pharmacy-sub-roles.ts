@@ -493,13 +493,13 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
   },
   {
     key: 'close-the-day',
-    label: 'Close the day for every branch',
+    label: 'Close the day at assigned branches',
     homeRole: 'pharmacist',
     actions: ['pharmacy:close'],
     allows: [
       {
         id: 'review-reconciliation-close-day',
-        text: 'Review the reconciliation and close the day at every branch, with or without a branch assignment',
+        text: 'Review the reconciliation and close the day at the branches you are assigned to. Only the owner, or someone the owner gave all-branches access, can close at every branch',
         sites: { 'src/server/routers/pharmacy-sales.ts': 3 },
       },
     ],

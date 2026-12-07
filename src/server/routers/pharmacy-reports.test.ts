@@ -384,6 +384,63 @@ describe('pharmacyReports.branches role scope (DEV-20)', () => {
     expect(mocks.assignmentFindMany).not.toHaveBeenCalled();
   });
 
+  // OW5: the grant says what a person may read; the branches they reach say where.
+  describe('an operational-report holder reaches only the branches they reach', () => {
+    beforeEach(() => {
+      mocks.can.mockImplementation(async (_subject, action) => action === 'reports:operational');
+      mocks.branchFindMany.mockResolvedValue([
+        { id: 'branch_1', name: 'Main', businessDayEndsAtHistory: [] },
+        { id: 'branch_2', name: 'Second', businessDayEndsAtHistory: [] },
+      ]);
+    });
+
+    it('lists only the assigned branch for a holder who is not organisation-wide', async () => {
+      reachOnly('branch_1');
+      const { branches } = await caller().branches();
+      expect(branches.map((branch) => branch.id)).toEqual(['branch_1']);
+    });
+
+    it('lists every active branch for a holder who works at every branch', async () => {
+      reachEverything();
+      const { branches } = await caller().branches();
+      expect(branches.map((branch) => branch.id)).toEqual(['branch_1', 'branch_2']);
+    });
+
+    it('refuses a holder who reaches no branch, whatever the grant', async () => {
+      reachOnly();
+      await expect(caller().catalog()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+
+    it('reads a branch-bound report only for a reached branch', async () => {
+      reachOnly('branch_1');
+      mocks.saleFindMany.mockResolvedValue([]);
+      const staff = { from: '2026-09-01', to: '2026-09-02' };
+      await expect(
+        caller().staffingSuggestions({ ...staff, branchId: 'branch_2' })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(
+        caller().staffingSuggestions({ ...staff, branchId: 'branch_1' })
+      ).resolves.toBeDefined();
+      await expect(caller().seasonalCalendar({ branchId: 'branch_2' })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    });
+
+    it('agrees with the assistant: the same branches for the same person', async () => {
+      // The assistant tool asks `reachedBranchIds` for the branches it may answer about.
+      const { reachedBranchIds } = await import('@/lib/pharmacy/finance-branch-reach');
+      for (const reached of [['branch_1'], ['branch_1', 'branch_2'], []]) {
+        reachOnly(...reached);
+        const assistant = await reachedBranchIds(context().db as never, {
+          organizationId: 'org_1',
+          actorId: 'user_admin',
+        });
+        const router = reached.length ? await caller().branches() : { branches: [] };
+        expect(router.branches.map((branch) => branch.id)).toEqual(assistant);
+      }
+    });
+  });
+
   it('sends each branch day-end change as a day and an hour, never the member who made it', async () => {
     mocks.can.mockImplementation(async (_subject, action) => action === 'reports:operational');
     mocks.branchFindMany.mockResolvedValue([
