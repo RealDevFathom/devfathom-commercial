@@ -83,6 +83,17 @@ export async function untrackedStockForMedicines(
 }
 
 /**
+ * One untracked-stock row on the recall action screen: the shelf row plus whether the branch has
+ * already acknowledged this recall (the existing `PharmacyRecallAcknowledgement`) and whether the
+ * recall is still open. Read-only information.
+ */
+export type RecallUntrackedStockRow = UntrackedStockRow & {
+  recallNoticeId: string;
+  recallOpen: boolean;
+  acknowledged: boolean;
+};
+
+/**
  * Untracked stock of the medicine a recall notice concerns (manual or DRAP, batch or
  * medicine scope), for the recall list and action screens. Read-only: the notice is not changed.
  */
@@ -91,10 +102,15 @@ export async function recallUntrackedStock(
   organizationId: string,
   recallNoticeId: string,
   branchIds?: readonly string[]
-): Promise<UntrackedStockRow[]> {
+): Promise<RecallUntrackedStockRow[]> {
   const notice = await db.pharmacyRecallNotice.findFirst({
     where: { id: recallNoticeId, organizationId },
-    select: { medicineId: true, batchId: true },
+    select: {
+      medicineId: true,
+      batchId: true,
+      status: true,
+      acknowledgements: { select: { branchId: true } },
+    },
   });
   if (!notice) return [];
   const medicineId =
@@ -109,5 +125,11 @@ export async function recallUntrackedStock(
       : undefined);
   if (!medicineId) return [];
   const byMedicine = await untrackedStockForMedicines(db, organizationId, [medicineId], branchIds);
-  return byMedicine.get(medicineId) ?? [];
+  const acknowledged = new Set((notice.acknowledgements ?? []).map((ack) => ack.branchId));
+  return (byMedicine.get(medicineId) ?? []).map((row) => ({
+    ...row,
+    recallNoticeId,
+    recallOpen: notice.status === 'OPEN',
+    acknowledged: acknowledged.has(row.branchId),
+  }));
 }

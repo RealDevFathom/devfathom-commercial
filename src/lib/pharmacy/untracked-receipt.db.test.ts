@@ -877,6 +877,55 @@ describeIfDatabase('UR1 review fixes', () => {
     expect(await reason(close)).toBe('ACCEPTED');
   });
 
+  it('the recall action list says which branches acknowledged, and another organisation sees nothing', async () => {
+    const f1 = await fixture(ORG_A, BRANCH_A1, 'ackrows');
+    await receiveUntrackedAt(f1, 'ackrows1', 2);
+    const f2 = await secondBranch(f1);
+    await receiveUntrackedAt(f2, 'ackrows2', 1);
+    const noticeId = await inOrg(ORG_A, async (db) => {
+      const notice = await db.pharmacyRecallNotice.create({
+        data: {
+          organizationId: ORG_A,
+          medicineId: f1.medicineId,
+          reference: `RECALL-${tag('ackrows')}`,
+          reason: 'Synthetic',
+          createdById: RECEIVER,
+        },
+      });
+      return notice.id;
+    });
+    const operations = await import('./inventory-operations');
+    const list = (branchIds?: string[]) =>
+      inOrg(ORG_A, (db) => deps.stock.recallUntrackedStock(db, ORG_A, noticeId, branchIds));
+    const state = async (branchIds?: string[]) =>
+      (await list(branchIds)).map((row) => [row.branchId, row.acknowledged, row.recallOpen]);
+    expect(await state()).toEqual([
+      [BRANCH_A1, false, true],
+      [BRANCH_A2, false, true],
+    ]);
+    await inOrg(ORG_A, (db) =>
+      operations.acknowledgeRecall(
+        db,
+        { organizationId: ORG_A, branchId: BRANCH_A1, actorId: RECEIVER },
+        noticeId
+      )
+    );
+    expect(await state()).toEqual([
+      [BRANCH_A1, true, true],
+      [BRANCH_A2, false, true],
+    ]);
+    // a branch-limited caller sees only their own branch
+    expect(await state([BRANCH_A2])).toEqual([[BRANCH_A2, false, true]]);
+    expect(await state([])).toEqual([]);
+    // another organisation cannot read this notice or its stock, even by naming the ids
+    expect(
+      await inOrg(ORG_B, (db) => deps.stock.recallUntrackedStock(db, ORG_A, noticeId))
+    ).toEqual([]);
+    expect(
+      await inOrg(ORG_B, (db) => deps.stock.recallUntrackedStock(db, ORG_B, noticeId))
+    ).toEqual([]);
+  });
+
   it('records an informational note when the order shelf-life check is skipped for an untracked line', async () => {
     const f = await fixture(ORG_A, BRANCH_A1, 'shelf');
     const receiptId = await inOrg(ORG_A, async (db) => {

@@ -4011,6 +4011,56 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
         caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' })
       ).rejects.toMatchObject(CAPABILITY_REFUSAL);
     });
+
+    it('reads only the session organisation and finds no notice of another organisation', async () => {
+      grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+      confirmReach('owner');
+      medicineNotice();
+      db.pharmacyStockBalance.findMany.mockResolvedValue([]);
+      await caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' });
+      expect(db.pharmacyRecallNotice.findFirst.mock.calls[0]![0].where).toMatchObject({
+        id: 'recall_1',
+        organizationId: 'org_a',
+      });
+      const read = db.pharmacyStockBalance.findMany.mock.calls[0]![0].where;
+      expect(read.organizationId).toBe('org_a');
+      expect(read.lot.organizationId).toBe('org_a');
+      // a notice id that belongs to another organisation is not found: nothing is read at all
+      db.pharmacyStockBalance.findMany.mockClear();
+      db.pharmacyRecallNotice.findFirst.mockResolvedValue(null);
+      await expect(
+        caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_of_org_b' })
+      ).resolves.toEqual([]);
+      expect(db.pharmacyStockBalance.findMany).not.toHaveBeenCalled();
+    });
+
+    it('says per row whether the branch has acknowledged and whether the recall is open', async () => {
+      grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+      confirmReach('owner');
+      db.pharmacyRecallNotice.findFirst.mockResolvedValue({
+        medicineId: 'med_1',
+        batchId: null,
+        status: 'OPEN',
+        acknowledgements: [{ branchId: 'branch_a' }],
+      });
+      const balance = (branchId: string, onHandUnits: number) => ({
+        branchId,
+        stockLocationId: `shelf_${branchId}`,
+        inventoryLotId: `lot_${branchId}`,
+        onHandUnits,
+        location: { name: 'Counter shelf' },
+        lot: { branch: { name: branchId }, batch: { medicineId: 'med_1' } },
+      });
+      db.pharmacyStockBalance.findMany.mockResolvedValue([
+        balance('branch_a', 4),
+        balance('branch_b', 9),
+      ]);
+      const rows = await caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' });
+      expect(rows.map((row) => [row.branchId, row.acknowledged, row.recallOpen])).toEqual([
+        ['branch_a', true, true],
+        ['branch_b', false, true],
+      ]);
+    });
   });
 
   describe('inventoryLotPage', () => {

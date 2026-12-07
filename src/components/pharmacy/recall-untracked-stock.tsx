@@ -1,0 +1,190 @@
+'use client';
+
+import { Button } from '@/components/ui/button';
+import { StatusPill } from '@/components/ui/status-pill';
+import { trpc } from '@/lib/trpc';
+import type { RecallUntrackedStockRow } from '@/lib/pharmacy/untracked-stock';
+
+/** What staff are told, in plain words, about stock that no batch recall can single out. */
+export const UNTRACKED_RECALL_DISCLAIMER =
+  'Batch and expiry were not recorded when this stock came in, so it cannot be matched to the ' +
+  'recall automatically. Check it by hand against the recalled batch.';
+
+type Branch = { branchId: string; branchName: string; acknowledged: boolean; rows: Row[] };
+type Row = RecallUntrackedStockRow;
+
+function byBranch(rows: readonly Row[]): Branch[] {
+  const branches = new Map<string, Branch>();
+  for (const row of rows) {
+    const branch = branches.get(row.branchId) ?? {
+      branchId: row.branchId,
+      branchName: row.branchName,
+      acknowledged: row.acknowledged,
+      rows: [],
+    };
+    branch.rows.push(row);
+    branches.set(row.branchId, branch);
+  }
+  return [...branches.values()];
+}
+
+/**
+ * Untracked stock of a recalled medicine at the branches the viewer reaches, with the existing
+ * branch acknowledgement. It informs and records an acknowledgement only: nothing is quarantined,
+ * blocked or moved from here.
+ */
+export function RecallUntrackedStockView({
+  title,
+  rows,
+  loading,
+  error,
+  pending,
+  ackError,
+  onRetry,
+  onAcknowledge,
+}: {
+  title: string;
+  rows?: readonly Row[];
+  loading?: boolean;
+  error?: boolean;
+  pending?: boolean;
+  ackError?: string;
+  onRetry: () => void;
+  onAcknowledge: (branchId: string) => Promise<unknown>;
+}) {
+  const branches = rows ? byBranch(rows) : [];
+  const open = rows?.some((row) => row.recallOpen) ?? false;
+  const waiting = open ? branches.filter((branch) => !branch.acknowledged) : [];
+  return (
+    <li className="space-y-3 py-5 first:pt-0 last:pb-0">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-medium">{title}</h3>
+        {rows && branches.length > 0 ? (
+          waiting.length > 0 ? (
+            <StatusPill status="needs-check" tone="warning" label="Check by hand" />
+          ) : (
+            <StatusPill
+              status="checked"
+              tone="success"
+              label={open ? 'Checked at every branch' : 'Recall closed'}
+            />
+          )
+        ) : null}
+      </div>
+      {loading ? (
+        <p role="status" className="text-sm text-text-muted">
+          Loading untracked stock…
+        </p>
+      ) : error || !rows ? (
+        <div className="space-y-2">
+          <p role="alert" className="text-sm">
+            Could not load untracked stock for this recall. Do not treat it as all clear. No stock
+            has been changed.
+          </p>
+          <Button variant="outline" onClick={onRetry}>
+            Retry
+          </Button>
+        </div>
+      ) : branches.length === 0 ? (
+        <p className="text-sm text-text-muted">
+          No untracked stock of this medicine at the branches you can see.
+        </p>
+      ) : (
+        <div className="space-y-3">
+          <p
+            role="note"
+            className="rounded-[var(--radius-sm)] border border-warning/30 bg-warning/10 p-3 text-sm text-text-body"
+          >
+            {UNTRACKED_RECALL_DISCLAIMER}
+          </p>
+          {waiting.length > 0 ? (
+            <p role="status" className="text-sm font-medium text-text-strong">
+              This recall is not all clear: {waiting.length}{' '}
+              {waiting.length === 1 ? 'branch has' : 'branches have'} untracked stock still to
+              check.
+            </p>
+          ) : null}
+          {ackError ? (
+            <p role="alert" className="text-sm text-destructive">
+              {ackError}
+            </p>
+          ) : null}
+          <ul className="divide-y divide-border-subtle rounded-[var(--radius-sm)] border border-border-subtle">
+            {branches.map((branch) => (
+              <li
+                key={branch.branchId}
+                className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="min-w-0">
+                  <p className="font-medium text-text-strong">{branch.branchName}</p>
+                  <ul className="mt-1 space-y-0.5 text-sm tabular-nums">
+                    {branch.rows.map((row) => (
+                      <li key={row.stockLocationId} className="flex justify-between gap-4">
+                        <span className="min-w-0 break-words">{row.locationName}</span>
+                        <span className="shrink-0">{row.onHandUnits} units on hand</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                {row0(branch).recallOpen ? (
+                  branch.acknowledged ? (
+                    <StatusPill status="acknowledged" tone="success" label="Branch acknowledged" />
+                  ) : (
+                    <Button
+                      size="touch"
+                      variant="outline"
+                      disabled={pending}
+                      aria-label={`Acknowledge ${branch.branchName} recall`}
+                      onClick={() => {
+                        void onAcknowledge(branch.branchId).catch(() => undefined);
+                      }}
+                    >
+                      Acknowledge branch
+                    </Button>
+                  )
+                ) : null}
+              </li>
+            ))}
+          </ul>
+          {open ? (
+            <p className="text-xs text-text-muted">
+              Acknowledging records that this branch has seen this recall. It does not quarantine,
+              block or move any stock.
+            </p>
+          ) : null}
+        </div>
+      )}
+    </li>
+  );
+}
+
+const row0 = (branch: Branch) => branch.rows[0]!;
+
+export function RecallUntrackedStock({
+  recallNoticeId,
+  title,
+}: {
+  recallNoticeId: string;
+  title: string;
+}) {
+  const query = trpc.pharmacyInventory.drapRecallUntrackedStock.useQuery(
+    { recallNoticeId },
+    { retry: false }
+  );
+  const acknowledge = trpc.pharmacyInventory.acknowledgeRecall.useMutation();
+  return (
+    <RecallUntrackedStockView
+      title={title}
+      rows={query.data}
+      loading={query.isLoading}
+      error={query.isError}
+      pending={query.isFetching || acknowledge.isPending}
+      ackError={acknowledge.error?.message}
+      onRetry={() => void query.refetch()}
+      onAcknowledge={async (branchId) => {
+        await acknowledge.mutateAsync({ branchId, recallNoticeId });
+        await query.refetch();
+      }}
+    />
+  );
+}
