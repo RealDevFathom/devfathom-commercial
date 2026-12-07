@@ -1951,7 +1951,10 @@ export default async function PharmacyInventoryPage({
                       </form>
                     </div>
                   ) : null}
-                  {recall.status === 'OPEN' && !acknowledged && holdsRecalled && !canAcknowledgeHere ? (
+                  {recall.status === 'OPEN' &&
+                  !acknowledged &&
+                  holdsRecalled &&
+                  !canAcknowledgeHere ? (
                     <p className="mt-2 text-xs text-text-muted">{RECALL_ACKNOWLEDGE_REFUSAL}</p>
                   ) : null}
                   {recall.status === 'OPEN' && !acknowledged && !holdsRecalled ? (

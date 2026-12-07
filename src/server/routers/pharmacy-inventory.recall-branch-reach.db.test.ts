@@ -442,10 +442,7 @@ describeIfDatabase('RC3 recalls act for the caller’s own branches', () => {
         await outcome(owner, (api) =>
           api.acknowledgeRecall({ branchId: ids.branchA, recallNoticeId: notice.id })
         )
-      ).toEqual({
-        code: 'BAD_REQUEST',
-        message: staleRefusals.RECALL_ALREADY_ACKNOWLEDGED_REFUSAL,
-      });
+      ).toEqual({ code: 'CONFLICT', message: 'A record with these details already exists.' });
       expect(await acknowledgements(notice.id)).toHaveLength(1);
     });
   });

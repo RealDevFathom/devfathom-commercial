@@ -20,6 +20,8 @@ describe('billReceiptLabel', () => {
   });
 
   it('names an issued bill by its receipt number', () => {
-    expect(billReceiptLabel({ receiptNumber: 'R-12', createdAt }, 'Asia/Karachi')).toBe('Receipt R-12');
+    expect(billReceiptLabel({ receiptNumber: 'R-12', createdAt }, 'Asia/Karachi')).toBe(
+      'Receipt R-12'
+    );
   });
 });

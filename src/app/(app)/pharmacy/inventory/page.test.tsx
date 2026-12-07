@@ -1342,6 +1342,19 @@ describe('RC3 recall refusals on the inventory page', () => {
     expect(noticeOf()).toEqual({ notice: RECALL_NOTHING_HERE_REFUSAL, kind: 'error' });
   });
 
+  it('says plainly that the branch already acknowledged when the repeat comes back as a duplicate conflict', async () => {
+    const { TRPCError } = await import('@trpc/server');
+    const { RECALL_ALREADY_ACKNOWLEDGED_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.acknowledgeRecall.mockRejectedValue(
+      new TRPCError({ code: 'CONFLICT', message: 'A record with these details already exists.' })
+    );
+    await show();
+    fireEvent.submit(screen.getByRole('button', { name: 'Acknowledge branch' }).closest('form')!);
+    await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+    expect(noticeOf()).toEqual({ notice: RECALL_ALREADY_ACKNOWLEDGED_REFUSAL, kind: 'error' });
+  });
+
   it('reads the touched branches once for every open recall', async () => {
     ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue(
       ['recall-1', 'recall-2', 'recall-3'].map((id) => ({ ...openRecall, id }))

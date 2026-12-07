@@ -1266,8 +1266,9 @@ export function ReturnForm({
                           checked={returnManual}
                           onChange={(event) => setReturnManual(event.target.checked)}
                         />
-                        No provider refund adapter is configured. Issue {CASH_LABEL} from this drawer;
-                        manual reversal required. I will reconcile the original provider separately.
+                        No provider refund adapter is configured. Issue {CASH_LABEL} from this
+                        drawer; manual reversal required. I will reconcile the original provider
+                        separately.
                       </label>
                     )}
                   </>
@@ -1372,8 +1373,8 @@ export function ReturnForm({
                     checked={manual}
                     onChange={(event) => setManual(event.target.checked)}
                   />
-                  No provider refund adapter is configured. Issue {CASH_LABEL} from this drawer; manual
-                  reversal required. I will reconcile the original provider separately.
+                  No provider refund adapter is configured. Issue {CASH_LABEL} from this drawer;
+                  manual reversal required. I will reconcile the original provider separately.
                 </label>
               )}
               <Button

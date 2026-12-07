@@ -36,13 +36,19 @@ describe('recallReachRefusal', () => {
 
 describe('recallStateRefusal', () => {
   it('repeats the plain sentences for a state refusal, and nothing else', () => {
-    for (const message of [
-      RECALL_NOT_OPEN_REFUSAL,
-      RECALL_NOTHING_HERE_REFUSAL,
-      RECALL_ALREADY_ACKNOWLEDGED_REFUSAL,
-    ])
+    for (const message of [RECALL_NOT_OPEN_REFUSAL, RECALL_NOTHING_HERE_REFUSAL])
       expect(recallStateRefusal(new TRPCError({ code: 'BAD_REQUEST', message }))).toBe(message);
-    expect(recallStateRefusal(new TRPCError({ code: 'BAD_REQUEST', message: 'INVALID_STATE' }))).toBeNull();
+    expect(
+      recallStateRefusal(
+        new TRPCError({ code: 'CONFLICT', message: 'A record with these details already exists.' })
+      )
+    ).toBe(RECALL_ALREADY_ACKNOWLEDGED_REFUSAL);
+    expect(
+      recallStateRefusal(new TRPCError({ code: 'CONFLICT', message: 'something else' }))
+    ).toBeNull();
+    expect(
+      recallStateRefusal(new TRPCError({ code: 'BAD_REQUEST', message: 'INVALID_STATE' }))
+    ).toBeNull();
     expect(
       recallStateRefusal(new TRPCError({ code: 'FORBIDDEN', message: RECALL_NOTHING_HERE_REFUSAL }))
     ).toBeNull();
@@ -50,7 +56,11 @@ describe('recallStateRefusal', () => {
   });
 
   it('names no other branch and no stock figure', () => {
-    for (const m of [RECALL_NOT_OPEN_REFUSAL, RECALL_NOTHING_HERE_REFUSAL, RECALL_ALREADY_ACKNOWLEDGED_REFUSAL])
+    for (const m of [
+      RECALL_NOT_OPEN_REFUSAL,
+      RECALL_NOTHING_HERE_REFUSAL,
+      RECALL_ALREADY_ACKNOWLEDGED_REFUSAL,
+    ])
       expect(m).not.toMatch(/\d/);
   });
 });
