@@ -1109,4 +1109,241 @@ describeIfDatabase('UR1 review fixes', () => {
     );
     expect(exceptions).toBe(0);
   });
+  describe('RC3 recall clarity and closing', () => {
+    const operations = () => import('./inventory-operations');
+    const ackAt = async (branchId: string, noticeId: string) =>
+      inOrg(ORG_A, async (db) =>
+        (await operations()).acknowledgeRecall(
+          db,
+          { organizationId: ORG_A, branchId, actorId: RECEIVER },
+          noticeId
+        )
+      );
+    const closeNotice = async (noticeId: string) =>
+      inOrg(ORG_A, async (db) =>
+        (await operations()).closeRecall(db, { organizationId: ORG_A, actorId: RECEIVER }, noticeId)
+      );
+    const medicineNotice = (f: Fixture) =>
+      inOrg(
+        ORG_A,
+        async (db) =>
+          (
+            await db.pharmacyRecallNotice.create({
+              data: {
+                organizationId: ORG_A,
+                medicineId: f.medicineId,
+                reference: `RECALL-${tag('rc3')}`,
+                reason: 'Synthetic',
+                createdById: RECEIVER,
+              },
+            })
+          ).id
+      );
+
+    it('lists untracked stock a confirmed medicine recall quarantined, and keeps the branch unacknowledged', async () => {
+      const f1 = await fixture(ORG_A, BRANCH_A1, 'rc3q');
+      await receiveTrackedAt(f1, 'rc3q-t', 'RC3Q-1');
+      // the second branch holds ONLY untracked stock of the medicine
+      const f2 = await secondBranch(f1);
+      await receiveUntrackedAt(f2, 'rc3q-u', 2);
+      const noticeId = await inOrg(ORG_A, async (db) => {
+        const scope = { organizationId: ORG_A, actorId: RECEIVER };
+        const alert = await deps.drap.ingestDrapNotice(db, scope, 'MANUAL', {
+          kind: 'RECALL',
+          sourceReference: `ALERT-RC3Q-${tag('q')}`,
+          drapRegistrationNumber: f1.registration,
+          reason: 'Contamination',
+        });
+        expect(alert.matchStatus).toBe('MATCHED');
+        await deps.drap.confirmDrapRecall(db, scope, alert.id);
+        return (
+          await db.pharmacyRecallNotice.findFirstOrThrow({
+            where: { organizationId: ORG_A, medicineId: f1.medicineId },
+          })
+        ).id;
+      });
+      // confirming moved the untracked units out of AVAILABLE and into QUARANTINE
+      const balances = await inOrg(ORG_A, (db) =>
+        db.pharmacyStockBalance.findMany({
+          where: {
+            organizationId: ORG_A,
+            branchId: BRANCH_A2,
+            lot: { batch: { medicineId: f1.medicineId } },
+          },
+          select: { disposition: true, onHandUnits: true },
+        })
+      );
+      expect(
+        balances.filter((b) => b.disposition === 'AVAILABLE').every((b) => b.onHandUnits === 0)
+      ).toBe(true);
+      expect(balances.find((b) => b.disposition === 'QUARANTINE')?.onHandUnits).toBe(20);
+      // the recall screen lists it as quarantined, never as "no untracked stock"
+      const rows = await inOrg(ORG_A, (db) =>
+        deps.stock.recallUntrackedStock(db, ORG_A, noticeId, [BRANCH_A2])
+      );
+      expect(rows).toEqual([
+        expect.objectContaining({
+          branchId: BRANCH_A2,
+          onHandUnits: 0,
+          quarantinedUnits: 20,
+          acknowledged: false,
+          recallOpen: true,
+        }),
+      ]);
+      expect(deps.stock.untrackedUnitsLabels(rows[0]!)).toEqual([
+        '20 units quarantined, check by hand',
+      ]);
+      // the ordinary stock reads still list only what is on hand (the inventory page is unchanged)
+      const onHandOnly = await inOrg(ORG_A, (db) =>
+        deps.stock.untrackedStockForMedicines(db, ORG_A, [f1.medicineId], [BRANCH_A2])
+      );
+      expect(onHandOnly.size).toBe(0);
+      // the branch is not clear until it acknowledges: closing refuses, then accepts
+      await ackAt(BRANCH_A1, noticeId);
+      expect(await reason(() => closeNotice(noticeId))).toContain('INVALID_STATE');
+      expect(await reason(() => ackAt(BRANCH_A2, noticeId))).toBe('ACCEPTED');
+      expect(await reason(() => closeNotice(noticeId))).toBe('ACCEPTED');
+    });
+
+    it('never says every branch acknowledged while a branch holding tracked stock has not', async () => {
+      const f1 = await fixture(ORG_A, BRANCH_A1, 'rc3w');
+      const trackedLot = await receiveTrackedAt(f1, 'rc3w-t', 'RC3W-1');
+      // the second branch holds ONLY untracked stock of the medicine
+      const f2 = await secondBranch(f1);
+      await receiveUntrackedAt(f2, 'rc3w-u', 2);
+      const noticeId = await inOrg(ORG_A, async (db) => {
+        const lot = await db.pharmacyInventoryLot.findFirstOrThrow({
+          where: { organizationId: ORG_A, id: trackedLot },
+          select: { manufacturingBatchId: true },
+        });
+        return (
+          await db.pharmacyRecallNotice.create({
+            data: {
+              organizationId: ORG_A,
+              batchId: lot.manufacturingBatchId,
+              reference: `RECALL-${tag('rc3w')}`,
+              reason: 'Synthetic',
+              createdById: RECEIVER,
+            },
+          })
+        ).id;
+      });
+      const listed = (branchIds?: string[]) =>
+        inOrg(ORG_A, (db) => deps.stock.recallUntrackedStock(db, ORG_A, noticeId, branchIds));
+      // only the branch with UNTRACKED stock acknowledges
+      await ackAt(BRANCH_A2, noticeId);
+      const seenByB = await listed([BRANCH_A2]);
+      expect(seenByB).toEqual([
+        expect.objectContaining({ branchId: BRANCH_A2, acknowledged: true }),
+      ]);
+      expect(seenByB.every((row) => row.allBranchesAcknowledged === false)).toBe(true);
+      // the close rule agrees: the tracked branch still has to acknowledge
+      expect(await reason(() => closeNotice(noticeId))).toContain('INVALID_STATE');
+      // the owner's full list says the same
+      expect((await listed()).every((row) => row.allBranchesAcknowledged === false)).toBe(true);
+      // once the tracked branch acknowledges too, it is true, and closing is accepted
+      await ackAt(BRANCH_A1, noticeId);
+      expect((await listed([BRANCH_A2])).every((row) => row.allBranchesAcknowledged)).toBe(true);
+      expect(await reason(() => closeNotice(noticeId))).toBe('ACCEPTED');
+    });
+
+    it('an inactive branch never blocks closing, and an active one still does', async () => {
+      const f1 = await fixture(ORG_A, BRANCH_A1, 'rc3i');
+      await receiveTrackedAt(f1, 'rc3i-1', 'RC3I-1');
+      const f2 = await secondBranch(f1);
+      await receiveTrackedAt(f2, 'rc3i-2', 'RC3I-2');
+      const noticeId = await medicineNotice(f1);
+      await ackAt(BRANCH_A1, noticeId);
+      // the second branch is active and holds stock: it must acknowledge first
+      expect(await reason(() => closeNotice(noticeId))).toContain('INVALID_STATE');
+      await inOrg(ORG_A, (db) =>
+        db.pharmacyBranch.updateMany({
+          where: { organizationId: ORG_A, id: BRANCH_A2 },
+          data: { active: false },
+        })
+      );
+      try {
+        expect(await reason(() => closeNotice(noticeId))).toBe('ACCEPTED');
+      } finally {
+        await inOrg(ORG_A, (db) =>
+          db.pharmacyBranch.updateMany({
+            where: { organizationId: ORG_A, id: BRANCH_A2 },
+            data: { active: true },
+          })
+        );
+      }
+    });
+
+    it('a recall whose stock sits only at an inactive branch can still be closed', async () => {
+      const f1 = await fixture(ORG_A, BRANCH_A1, 'rc3o');
+      const f2 = await secondBranch(f1);
+      await receiveTrackedAt(f2, 'rc3o-2', 'RC3O-1');
+      const noticeId = await medicineNotice(f1);
+      expect(await reason(() => closeNotice(noticeId))).toContain('INVALID_STATE');
+      await inOrg(ORG_A, (db) =>
+        db.pharmacyBranch.updateMany({
+          where: { organizationId: ORG_A, id: BRANCH_A2 },
+          data: { active: false },
+        })
+      );
+      try {
+        expect(await reason(() => closeNotice(noticeId))).toBe('ACCEPTED');
+      } finally {
+        await inOrg(ORG_A, (db) =>
+          db.pharmacyBranch.updateMany({
+            where: { organizationId: ORG_A, id: BRANCH_A2 },
+            data: { active: true },
+          })
+        );
+      }
+    });
+
+    it('lists stock sold since the recall for a branch holding only untracked stock', async () => {
+      const f1 = await fixture(ORG_A, BRANCH_A1, 'rc3s');
+      await receiveTrackedAt(f1, 'rc3s-t', 'RC3S-1');
+      const f2 = await secondBranch(f1);
+      const lotId = await receiveUntrackedAt(f2, 'rc3s-u', 2);
+      const noticeId = await medicineNotice(f1);
+      // one pack (ten units) leaves the untracked shelf after the recall was raised
+      await inOrg(ORG_A, (db) =>
+        db.pharmacyStockMovement.create({
+          data: {
+            organizationId: ORG_A,
+            branchId: BRANCH_A2,
+            inventoryLotId: lotId,
+            stockLocationId: f2.storeId,
+            kind: 'SALE',
+            disposition: 'AVAILABLE',
+            quantityUnits: -10,
+            sealedPackDelta: -1,
+            actorId: RECEIVER,
+            reason: 'Sold since the recall',
+            idempotencyKey: `rc3s-sale-${tag('s')}`,
+          },
+        })
+      );
+      const trace = (branchIds?: string[]) =>
+        inOrg(ORG_A, async (db) => {
+          const operations = await import('./inventory-operations');
+          return operations.recallTrace(db, ORG_A, noticeId, branchIds);
+        });
+      const untrackedRow = (rows: Awaited<ReturnType<typeof trace>>) =>
+        rows.filter((row) => row.branchId === BRANCH_A2);
+      const all = untrackedRow(await trace());
+      expect(all).toEqual([
+        expect.objectContaining({
+          branchId: BRANCH_A2,
+          inventoryLotId: lotId,
+          disposition: 'AVAILABLE',
+          units: 10,
+          soldUnits: 10,
+        }),
+      ]);
+      // the same row for the person who works at that branch, and nothing for another branch
+      expect(untrackedRow(await trace([BRANCH_A2]))).toEqual(all);
+      expect(await trace([BRANCH_A2])).toHaveLength(1);
+      expect(untrackedRow(await trace([BRANCH_A1]))).toEqual([]);
+      expect(await trace([])).toEqual([]);
+    });
+  });
 });

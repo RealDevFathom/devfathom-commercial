@@ -97,6 +97,18 @@ const CONVERTED = 'Converted from administrator branch exception on 2026-12-07; 
         message: CONVERTED_ACCESS_AWAITING_OWNER_REFUSAL,
       });
       await expect(requireAdmittedBranch(ctx, id('assigned'))).resolves.toBeUndefined();
+      // The waiting text is only for an active branch they would otherwise reach: an unknown or an
+      // inactive branch gets the ordinary refusal.
+      await c.query(
+        `INSERT INTO pharmacy_branches (id,"organizationId",code,name,"addressLine",city,"provinceCode",active,"updatedAt") VALUES ($1,$2,'closed','closed','Fixture street','Lahore','PB',false,now())`,
+        [id('closed'), org]
+      );
+      for (const branch of [id('closed'), id('never-existed')])
+        await expect(requireAdmittedBranch(ctx, branch)).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message:
+            'This branch is outside your access. Ask the pharmacy owner to assign you to it.',
+        });
 
       expect(
         await keepConvertedBranchAccess(createTenantDb(org, id('owner')), {

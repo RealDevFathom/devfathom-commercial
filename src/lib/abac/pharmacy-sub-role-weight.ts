@@ -18,7 +18,7 @@ export const PHARMACY_WEIGHTY_SUB_ROLES: Readonly<Record<string, string>> = {
   'review-catalogue':
     "Approves other people's medicine catalog changes, including prices, which applies them.",
   'controlled-medicines':
-    'Works the controlled medicines register and manages recalls at their assigned branches, or at every branch if they are the owner or hold all-branches access.',
+    'Works the controlled medicines register and manages recalls: acknowledges them and quarantines stock at their assigned branches, and acts on a whole recall only when they work at every branch it reaches (the owner, or someone with all-branches access, works at every branch).',
   'run-branches': 'Runs the cash drawers, refunds and approvals at their branches.',
   'close-the-day':
     'Closes the day at the branches they are assigned to, or at every branch if the owner gave them all-branches access.',

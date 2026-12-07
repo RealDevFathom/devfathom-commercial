@@ -1185,7 +1185,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'manage-recalls-whole-pharmacy',
-        text: 'Manage recalls for the whole pharmacy, see recall contact lists, block batches and quarantine stock at their assigned branches (at every branch only for the owner or someone the owner gave all-branches access). Closing a recall leaves its batches blocked until an authorized pharmacist explicitly releases each batch. The release records who cleared it and when, and cannot override another open recall',
+        text: 'Manage recalls, see recall contact lists, block batches and quarantine stock. You acknowledge a recall and quarantine stock at the branches you are assigned to. You raise, confirm, dismiss, reverse or close a recall, or block a batch, only when you work at every branch it reaches (the owner and anyone the owner gave all-branches access work at every branch). Closing a recall leaves its batches blocked until an authorized pharmacist explicitly releases each batch. The release records who cleared it and when, and cannot override another open recall',
         sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
       },
       {

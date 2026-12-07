@@ -13,10 +13,12 @@ const row = (over: Partial<Row> = {}): Row => ({
   stockLocationId: 'shelf-1',
   locationName: 'Counter shelf',
   onHandUnits: 20,
+  quarantinedUnits: 0,
   lotCount: 1,
   recallNoticeId: 'recall-1',
   recallOpen: true,
   acknowledged: false,
+  allBranchesAcknowledged: true,
   ...over,
 });
 
@@ -73,11 +75,41 @@ describe('recall untracked stock', () => {
     expect(screen.getByText(/does not quarantine, block or move any stock/)).toBeInTheDocument();
   });
 
-  it('shows checked once every branch has acknowledged', () => {
+  it('says the recall is still open once every branch has acknowledged', () => {
     view({ rows: [row({ acknowledged: true })] });
-    expect(screen.getByText('Checked at every branch')).toBeInTheDocument();
+    const pill = screen.getByText('All acknowledged, still open');
+    expect(pill).toBeInTheDocument();
+    // never green and never worded like a closed recall
+    expect(pill.closest('[data-tone]')).not.toHaveAttribute('data-tone', 'success');
+    expect(screen.queryByText('Checked at every branch')).not.toBeInTheDocument();
+    expect(screen.queryByText('Recall closed')).not.toBeInTheDocument();
+    expect(screen.getByText(/stays open until a person closes it/)).toBeInTheDocument();
     expect(screen.queryByText(/not all clear/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Acknowledge/ })).not.toBeInTheDocument();
+  });
+
+  it('never says every branch acknowledged when a branch the viewer cannot see has not', () => {
+    // staff at one branch: their branch acknowledged, the recall also touches a branch they do not see
+    view({ rows: [row({ acknowledged: true, allBranchesAcknowledged: false })] });
+    expect(screen.queryByText(/all acknowledged/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/every branch/i)).not.toBeInTheDocument();
+    expect(screen.getByText('Others still to acknowledge')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Other branches it touches still have to acknowledge/)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/not all clear/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the pill short and the units under the shelf name so nothing overflows at 375px', () => {
+    view({ rows: [row({ locationName: 'Shelf', onHandUnits: 0, quarantinedUnits: 6 })] });
+    // the units labels stack under the name on a phone instead of squeezing it
+    const name = screen.getByText('Shelf');
+    expect(name.closest('li')).toHaveClass('flex-col', 'sm:flex-row');
+    expect(name).toHaveClass('min-w-0', 'break-words');
+    expect(name.className).not.toMatch(/break-all|anywhere/);
+    // the pill text stays short; the full sentence lives in the text below it
+    for (const label of ['All acknowledged, still open', 'Others still to acknowledge'])
+      expect(label.length).toBeLessThanOrEqual(28);
   });
 
   it('offers no acknowledgement on a closed recall', () => {
@@ -89,6 +121,23 @@ describe('recall untracked stock', () => {
       'neutral'
     );
     expect(screen.queryByRole('button', { name: /Acknowledge/ })).not.toBeInTheDocument();
+  });
+
+  it('shows quarantined untracked stock as quarantined and not as all clear', () => {
+    view({ rows: [row({ onHandUnits: 0, quarantinedUnits: 6 })] });
+    expect(screen.getByText('6 units quarantined, check by hand')).toBeInTheDocument();
+    expect(screen.queryByText('0 units on hand')).not.toBeInTheDocument();
+    expect(screen.queryByText(/No untracked stock of this medicine/)).not.toBeInTheDocument();
+    // not acknowledged yet, so the branch is still waiting and the recall is not all clear
+    expect(screen.getByRole('status')).toHaveTextContent('not all clear');
+    expect(screen.getByText('Check by hand')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Acknowledge/ })).toBeInTheDocument();
+  });
+
+  it('shows both the units on hand and the quarantined units of one shelf', () => {
+    view({ rows: [row({ onHandUnits: 4, quarantinedUnits: 6 })] });
+    expect(screen.getByText('4 units on hand')).toBeInTheDocument();
+    expect(screen.getByText('6 units quarantined, check by hand')).toBeInTheDocument();
   });
 
   it('says so when there is no untracked stock', () => {

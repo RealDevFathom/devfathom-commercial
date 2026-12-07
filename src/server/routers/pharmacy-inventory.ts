@@ -45,6 +45,14 @@ import {
   reverseRecallQuarantine,
   type DrapNotice,
 } from '@/lib/pharmacy/drap-monitoring';
+import {
+  assertCanAcknowledgeRecallAt,
+  assertReachesRecallBranches,
+  batchBranchIds,
+  drapDraftBranchIds,
+  recallNoticeBranchIdsById,
+  recallTargetBranchIds,
+} from '@/lib/pharmacy/recall-branch-reach';
 import { recallUntrackedStockForNotices } from '@/lib/pharmacy/untracked-stock';
 import {
   acknowledgeRecall,
@@ -441,8 +449,8 @@ async function recordAdminBranchException(
  * signals, safety stock, supplier claims and the expiry markdown, return and
  * quarantine drafts), so a Manager holding `pharmacy:inventory` is refused every
  * branch they are not assigned to. `quarantinePart` is a `pharmacy:safety` procedure and uses
- * `reachedScopeFor` (branch reach, no inventory permission); only `acknowledgeRecall` keeps the
- * tenant-only scopeFor.
+ * `reachedScopeFor` (branch reach, no inventory permission); `acknowledgeRecall` takes the
+ * tenant-only scopeFor and then `assertCanAcknowledgeRecallAt` (RC3).
  */
 /** DEV-908: the live identity the owner check reads, never the session role. */
 function ownerParty(db: ScopedDb, organizationId: string, userId: string) {
@@ -1158,9 +1166,16 @@ export const pharmacyInventoryRouter = router({
     )
     .mutation(async ({ ctx, input }) =>
       ctx.db
-        .$transaction(async (tx) =>
-          confirmDrapRecall(txDb(tx), actorFor(ctx), input.ingestId, input.note)
-        )
+        .$transaction(async (tx) => {
+          // RC3: confirming quarantines stock at every branch holding the medicine, so the person
+          // must reach all of them.
+          await assertReachesRecallBranches(
+            txDb(tx),
+            actorFor(ctx),
+            await drapDraftBranchIds(txDb(tx), actorFor(ctx).organizationId, input.ingestId)
+          );
+          return confirmDrapRecall(txDb(tx), actorFor(ctx), input.ingestId, input.note);
+        })
         .catch(domainError)
     ),
 
@@ -1170,9 +1185,15 @@ export const pharmacyInventoryRouter = router({
     )
     .mutation(async ({ ctx, input }) =>
       ctx.db
-        .$transaction(async (tx) =>
-          dismissDrapRecall(txDb(tx), actorFor(ctx), input.ingestId, input.reason)
-        )
+        .$transaction(async (tx) => {
+          // RC3: dismissing hides the alert for every branch it would reach.
+          await assertReachesRecallBranches(
+            txDb(tx),
+            actorFor(ctx),
+            await drapDraftBranchIds(txDb(tx), actorFor(ctx).organizationId, input.ingestId)
+          );
+          return dismissDrapRecall(txDb(tx), actorFor(ctx), input.ingestId, input.reason);
+        })
         .catch(domainError)
     ),
 
@@ -1181,7 +1202,13 @@ export const pharmacyInventoryRouter = router({
   drapRecallActions: regulatory
     .input(z.object({ recallNoticeId: z.string().min(1) }).strict())
     .query(async ({ ctx, input }) => {
-      const rows = await recallActionList(ctx.db, actorFor(ctx), input.recallNoticeId);
+      const { organizationId, actorId } = actorFor(ctx);
+      const rows = await recallActionList(
+        ctx.db,
+        actorFor(ctx),
+        input.recallNoticeId,
+        await recallBranchIds(ctx, organizationId, actorId)
+      );
       const patientRecords = await can(
         subjectFromSession(ctx.session!.user),
         'pharmacy:prescriptions',
@@ -1223,9 +1250,24 @@ export const pharmacyInventoryRouter = router({
     )
     .mutation(async ({ ctx, input }) =>
       ctx.db
-        .$transaction(async (tx) =>
-          reverseRecallQuarantine(txDb(tx), actorFor(ctx), input.recallNoticeId, input.reason)
-        )
+        .$transaction(async (tx) => {
+          // RC3: reversing puts stock back at every branch the recall quarantined, and closes it.
+          await assertReachesRecallBranches(
+            txDb(tx),
+            actorFor(ctx),
+            await recallNoticeBranchIdsById(
+              txDb(tx),
+              actorFor(ctx).organizationId,
+              input.recallNoticeId
+            )
+          );
+          return reverseRecallQuarantine(
+            txDb(tx),
+            actorFor(ctx),
+            input.recallNoticeId,
+            input.reason
+          );
+        })
         .catch(domainError)
     ),
 
@@ -1489,6 +1531,12 @@ export const pharmacyInventoryRouter = router({
       return ctx.db.$transaction(async (tx) => {
         try {
           const actor = actorFor(ctx);
+          // RC3: a batch state change (recalling a batch, releasing it) is organisation wide.
+          await assertReachesRecallBranches(
+            txDb(tx),
+            actor,
+            await batchBranchIds(txDb(tx), actor.organizationId, input.manufacturingBatchId)
+          );
           const updated = await setManufacturingBatchState(
             txDb(tx),
             actor.organizationId,
@@ -2159,9 +2207,15 @@ export const pharmacyInventoryRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       try {
-        return await ctx.db.$transaction(async (tx) =>
-          createRecall(txDb(tx), actorFor(ctx), input)
-        );
+        return await ctx.db.$transaction(async (tx) => {
+          // RC3: raising a recall marks the batch or medicine recalled at every branch.
+          await assertReachesRecallBranches(
+            txDb(tx),
+            actorFor(ctx),
+            await recallTargetBranchIds(txDb(tx), actorFor(ctx).organizationId, input)
+          );
+          return createRecall(txDb(tx), actorFor(ctx), input);
+        });
       } catch (error) {
         domainError(error);
       }
@@ -2190,9 +2244,12 @@ export const pharmacyInventoryRouter = router({
     .mutation(async ({ ctx, input }) => {
       try {
         const scope = await scopeFor(ctx, input.branchId);
-        return await ctx.db.$transaction(async (tx) =>
-          acknowledgeRecall(txDb(tx), scope, input.recallNoticeId)
-        );
+        return await ctx.db.$transaction(async (tx) => {
+          // RC3: acknowledging is for a branch you work at. The owner, and a holder of the
+          // all-branches grant, work at every branch.
+          await assertCanAcknowledgeRecallAt(txDb(tx), scope, scope.branchId);
+          return acknowledgeRecall(txDb(tx), scope, input.recallNoticeId);
+        });
       } catch (error) {
         domainError(error);
       }
@@ -2202,9 +2259,19 @@ export const pharmacyInventoryRouter = router({
     .input(z.object({ recallNoticeId: z.string().min(1) }).strict())
     .mutation(async ({ ctx, input }) => {
       try {
-        return await ctx.db.$transaction(async (tx) =>
-          closeRecall(txDb(tx), actorFor(ctx), input.recallNoticeId)
-        );
+        return await ctx.db.$transaction(async (tx) => {
+          // RC3: closing ends the recall for every branch, so the person must reach all of them.
+          await assertReachesRecallBranches(
+            txDb(tx),
+            actorFor(ctx),
+            await recallNoticeBranchIdsById(
+              txDb(tx),
+              actorFor(ctx).organizationId,
+              input.recallNoticeId
+            )
+          );
+          return closeRecall(txDb(tx), actorFor(ctx), input.recallNoticeId);
+        });
       } catch (error) {
         domainError(error);
       }

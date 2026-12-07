@@ -98,13 +98,22 @@ export async function reachesBranch(
 export const CONVERTED_ACCESS_AWAITING_OWNER_REFUSAL =
   'Your all-branch access is waiting for the owner to confirm it. Ask the owner to choose Keep access for you in Team, or to assign you to this branch. If your pharmacy has no owner yet, ask DevFathom support to set one.';
 
-/** True when the person's wider access exists but is still waiting for the owner's "Keep access". */
-export async function hasUnkeptConvertedAccess(db: ScopedDb, actor: BranchActor): Promise<boolean> {
+/**
+ * True when the person's wider access exists but is still waiting for the owner's "Keep access".
+ * With `branchId`, only when that is an active branch of their organisation the converted access
+ * would reach: an inactive, foreign or unknown branch gets the ordinary refusal. Text only.
+ */
+export async function hasUnkeptConvertedAccess(
+  db: ScopedDb,
+  actor: BranchActor,
+  branchId?: string
+): Promise<boolean> {
   const wide = await branchReach(db, actor, undefined, {
     ...GROUP_B_REACH,
     countUnacknowledgedConversion: true,
   });
   if (!wide.organisationWide) return false;
+  if (branchId !== undefined && !wide.branchIds.includes(branchId)) return false;
   return !(await branchReach(db, actor, undefined, GROUP_B_REACH)).organisationWide;
 }
 

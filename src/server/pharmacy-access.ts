@@ -128,7 +128,7 @@ export async function requireAdmittedBranch(
   // Text only: say who can confirm access that is waiting for the owner. The decision is the same.
   throw new TRPCError({
     code: 'FORBIDDEN',
-    message: (await hasUnkeptConvertedAccess(db, actor))
+    message: (await hasUnkeptConvertedAccess(db, actor, branchId))
       ? CONVERTED_ACCESS_AWAITING_OWNER_REFUSAL
       : BRANCH_REFUSAL,
   });

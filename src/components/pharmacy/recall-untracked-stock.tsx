@@ -3,7 +3,7 @@
 import { Button } from '@/components/ui/button';
 import { StatusPill } from '@/components/ui/status-pill';
 import { trpc } from '@/lib/trpc';
-import type { RecallUntrackedStockRow } from '@/lib/pharmacy/untracked-stock';
+import { untrackedUnitsLabels, type RecallUntrackedStockRow } from '@/lib/pharmacy/untracked-stock';
 
 /** What staff are told, in plain words, about stock that no batch recall can single out. */
 export const UNTRACKED_RECALL_DISCLAIMER =
@@ -55,6 +55,8 @@ export function RecallUntrackedStockView({
   const branches = rows ? byBranch(rows) : [];
   const open = rows?.some((row) => row.recallOpen) ?? false;
   const waiting = open ? branches.filter((branch) => !branch.acknowledged) : [];
+  // Only the server knows every branch the recall touches; the rows are just the ones shown here.
+  const everyBranchAcknowledged = rows?.every((row) => row.allBranchesAcknowledged) ?? false;
   return (
     <li className="space-y-3 py-5 first:pt-0 last:pb-0">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -62,8 +64,12 @@ export function RecallUntrackedStockView({
         {rows && branches.length > 0 ? (
           waiting.length > 0 ? (
             <StatusPill status="needs-check" tone="warning" label="Check by hand" />
+          ) : open && everyBranchAcknowledged ? (
+            // Every branch has seen it, but the recall is still open until a person closes it.
+            <StatusPill status="open" tone="info" label="All acknowledged, still open" />
           ) : open ? (
-            <StatusPill status="checked" tone="success" label="Checked at every branch" />
+            // The branches listed here have acknowledged; others the recall touches have not.
+            <StatusPill status="needs-check" tone="warning" label="Others still to acknowledge" />
           ) : (
             // A closed recall still lists stock: never green, which reads as "this stock is safe".
             <StatusPill status="closed" tone="neutral" label="Recall closed" />
@@ -103,6 +109,13 @@ export function RecallUntrackedStockView({
               check.
             </p>
           ) : null}
+          {open && waiting.length === 0 ? (
+            <p className="text-sm text-text-muted">
+              {everyBranchAcknowledged
+                ? 'Every branch has acknowledged this recall. It stays open until a person closes it.'
+                : 'The branches listed here have acknowledged this recall. Other branches it touches still have to acknowledge it, so the recall is still open.'}
+            </p>
+          ) : null}
           {ackError ? (
             <p role="alert" className="text-sm text-destructive">
               {ackError}
@@ -118,9 +131,16 @@ export function RecallUntrackedStockView({
                   <p className="font-medium text-text-strong">{branch.branchName}</p>
                   <ul className="mt-1 space-y-0.5 text-sm tabular-nums">
                     {branch.rows.map((row) => (
-                      <li key={row.stockLocationId} className="flex justify-between gap-4">
+                      <li
+                        key={row.stockLocationId}
+                        className="flex flex-col gap-0.5 sm:flex-row sm:justify-between sm:gap-4"
+                      >
                         <span className="min-w-0 break-words">{row.locationName}</span>
-                        <span className="shrink-0">{row.onHandUnits} units on hand</span>
+                        <span className="flex flex-col sm:shrink-0 sm:text-right">
+                          {untrackedUnitsLabels(row).map((label) => (
+                            <span key={label}>{label}</span>
+                          ))}
+                        </span>
                       </li>
                     ))}
                   </ul>

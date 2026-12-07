@@ -1,4 +1,8 @@
-import { UNTRACKED_RECALL_NOTICE, type UntrackedStockRow } from '@/lib/pharmacy/untracked-stock';
+import {
+  UNTRACKED_RECALL_NOTICE,
+  untrackedUnitsLabels,
+  type UntrackedStockRow,
+} from '@/lib/pharmacy/untracked-stock';
 
 /**
  * UR1: shown wherever a recall concerns a medicine that has untracked stock on hand (received
@@ -25,7 +29,11 @@ export function UntrackedStockNotice({ rows }: { rows: readonly UntrackedStockRo
             <span>
               {row.branchName} · {row.locationName}
             </span>
-            <span>{row.onHandUnits} units on hand</span>
+            <span className="flex flex-col sm:items-end">
+              {untrackedUnitsLabels(row).map((label) => (
+                <span key={label}>{label}</span>
+              ))}
+            </span>
           </li>
         ))}
       </ul>

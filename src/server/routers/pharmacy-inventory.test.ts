@@ -78,6 +78,7 @@ import { Prisma } from '@/generated/prisma/client';
 import { FinancePostingError } from '@/lib/finance/journal';
 import { moduleForProcedure } from '@/lib/module-catalog';
 import { EXPIRY_CLAIM_MAX_POSITIONS } from '@/lib/pharmacy/expiry-claim';
+import { RECALL_ACKNOWLEDGE_REFUSAL } from '@/lib/pharmacy/recall-branch-reach';
 import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
 import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 
@@ -1724,7 +1725,17 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
     });
   });
 
+  /** RC3: the live person the reach rule reads: an active member, assigned to `branch_a` below. */
+  const assignedMember = () =>
+    db.user.findFirst.mockResolvedValue({
+      status: 'ACTIVE',
+      role: 'EMPLOYEE',
+      organizationRole: { key: 'safety', isSystem: false, permissions: [] },
+      permissionOverrides: [],
+    });
+
   it('allows an exact pharmacy:safety grant to acknowledge a recall', async () => {
+    assignedMember();
     db.user.findUnique.mockResolvedValue({
       organizationRole: {
         permissions: [{ capability: 'pharmacy:safety', effect: 'ALLOW' }],
@@ -1752,12 +1763,27 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
     });
   });
 
+  it('refuses a safety holder acknowledging for a branch they are not assigned to', async () => {
+    assignedMember();
+    db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_other' }]);
+    db.user.findUnique.mockResolvedValue({
+      organizationRole: { permissions: [{ capability: 'pharmacy:safety', effect: 'ALLOW' }] },
+      permissionOverrides: [],
+    });
+    await expect(
+      caller().acknowledgeRecall({ branchId: 'branch_a', recallNoticeId: 'recall_1' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: RECALL_ACKNOWLEDGE_REFUSAL });
+    expect(db.pharmacyRecallAcknowledgement.create).not.toHaveBeenCalled();
+  });
+
   describe('acknowledging a batch recall at a branch with only untracked stock', () => {
-    const safetyOnly = () =>
-      db.user.findUnique.mockResolvedValue({
+    const safetyOnly = () => {
+      assignedMember();
+      return db.user.findUnique.mockResolvedValue({
         organizationRole: { permissions: [{ capability: 'pharmacy:safety', effect: 'ALLOW' }] },
         permissionOverrides: [],
       });
+    };
     const batchNotice = () => {
       db.$queryRaw.mockResolvedValueOnce([{ id: 'recall_1' }] as never);
       db.pharmacyRecallNotice.findFirst.mockResolvedValue({
@@ -2906,13 +2932,13 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
 });
 
 /**
- * DEV-660 residual: branch-scoped procedures still on the tenant-only branch
- * check. DEV-505 moved every `pharmacy:inventory` procedure into
- * ASSIGNMENT_GATED; only `acknowledgeRecall` remains here (`quarantinePart` now needs reach). A new procedure
- * that takes a branchId must be placed in one of the two lists, so none skips
- * the decision.
+ * DEV-660 residual: branch-scoped procedures that are not in ASSIGNMENT_GATED. DEV-505 moved every
+ * `pharmacy:inventory` procedure into it. `acknowledgeRecall` is `pharmacy:safety`: it takes the
+ * tenant-only scope lookup and then needs recall branch reach (`assertCanAcknowledgeRecallAt`, RC3).
+ * No procedure is left on the tenant-only branch check alone (`quarantinePart`, OW5, is below). A
+ * new procedure that takes a branchId must be placed in one of the lists, so none skips the decision.
  */
-const TENANT_ONLY_BRANCH_PROCEDURES = ['acknowledgeRecall'];
+const RECALL_REACH_BRANCH_PROCEDURES = ['acknowledgeRecall'];
 /**
  * DEV-1052: `pharmacy:safety` procedures that do go through the branch assignment check
  * (`admittedScopeFor`). The tenant-ADMIN exception inside it still needs
@@ -2943,7 +2969,7 @@ describe('DEV-660 — every branch-scoped procedure is classified', () => {
       .sort();
     const classified = [
       ...ASSIGNMENT_GATED.map((gated) => gated.name),
-      ...TENANT_ONLY_BRANCH_PROCEDURES,
+      ...RECALL_REACH_BRANCH_PROCEDURES,
       ...SAFETY_ASSIGNMENT_GATED,
     ].sort();
 
