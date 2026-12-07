@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
-import { reachFakes, type ReachKind } from '../../../../../tests/helpers/branch-reach-fakes';
+import {
+  reachFakes,
+  reachUserRow,
+  type ReachKind,
+} from '../../../../../tests/helpers/branch-reach-fakes';
 
 const mocks = vi.hoisted(() => ({
   can: vi.fn(),
@@ -51,8 +55,9 @@ import type { TRPCContext } from '@/server/trpc';
 import { pharmacyLoyaltyRouter } from './loyalty-router';
 
 /** OW3: who the live record says the caller is. `admin` is role ADMIN with no grant. */
-function caller(kind: ReachKind, assigned: string[] = []) {
+function caller(kind: ReachKind, assigned: string[] = [], live?: ReturnType<typeof reachUserRow>) {
   const reach = reachFakes(kind, { branches: ['branch-a', 'branch-b'], assigned });
+  if (live) reach.user.findFirst.mockResolvedValue(live);
   const db = {
     $transaction: (run: (tx: unknown) => unknown) => run(db),
     ...reach,
@@ -201,5 +206,40 @@ describe('OW3 loyalty: the organisation-wide deactivation stays the owner’s al
     await expect(caller('owner').setMembership(off)).resolves.toMatchObject({
       loyaltyActive: false,
     });
+  });
+  const sameRefusal = {
+    code: 'FORBIDDEN',
+    message: 'Only the owner may deactivate a member for the whole organisation.',
+  };
+  it('admits an ADMIN who holds every capability (the real owner by the star grant)', async () => {
+    mocks.setMembership.mockResolvedValue({
+      customer: { id: 'customer-a' },
+      before: true,
+      after: false,
+      pointsBalance: 1,
+      changed: true,
+    });
+    const live = {
+      ...reachUserRow('admin'),
+      permissionOverrides: [{ capability: '*', effect: 'ALLOW' }],
+    };
+    await expect(caller('admin', [], live).setMembership(off)).resolves.toMatchObject({
+      loyaltyActive: false,
+    });
+  });
+  it('refuses a non-ADMIN holder of the system Owner role, as on develop', async () => {
+    const live = { ...reachUserRow('owner'), role: 'EMPLOYEE' };
+    await expect(caller('owner', [], live).setMembership(off)).rejects.toMatchObject(sameRefusal);
+    expect(mocks.setMembership).not.toHaveBeenCalled();
+  });
+  it('refuses a mere ADMIN without owner capabilities with the same error', async () => {
+    await expect(caller('admin', ['branch-b']).setMembership(off)).rejects.toMatchObject(
+      sameRefusal
+    );
+    expect(mocks.setMembership).not.toHaveBeenCalled();
+  });
+  it('refuses a pharmacy:all-branches grant holder who is not the owner with the same error', async () => {
+    await expect(caller('holder').setMembership(off)).rejects.toMatchObject(sameRefusal);
+    expect(mocks.setMembership).not.toHaveBeenCalled();
   });
 });

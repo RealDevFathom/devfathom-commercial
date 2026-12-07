@@ -3,7 +3,6 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { hasModule } from '@/lib/entitlements';
 import { can, subjectFromSession } from '@/lib/abac';
-import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import {
   branchReach,
   reachesAllBranches,
@@ -141,33 +140,22 @@ async function isOwner(ctx: TRPCContext) {
 }
 
 /**
- * OW3: the organisation-wide deactivation is the owner's alone (`hasAllCapabilityAccess` on the
- * live record), not an all-branches holder's and not an administrator's.
+ * OW3: the organisation-wide deactivation is the owner's alone, not an all-branches holder's and
+ * not an administrator's. The owner is decided by the one branch-reach rule with the switched-path
+ * options, so a person who holds the system Owner role but is not role ADMIN stays refused, as on
+ * develop.
  */
 async function isOrganisationOwner(ctx: TRPCContext) {
   const user = ctx.session!.user;
   if (!user.organizationId) return false;
-  const live = await ctx.db.user.findFirst({
-    where: { id: user.id, organizationId: user.organizationId },
-    select: {
-      status: true,
-      role: true,
-      organizationRole: {
-        select: {
-          key: true,
-          isSystem: true,
-          permissions: { select: { capability: true, effect: true } },
-        },
-      },
-      permissionOverrides: {
-        where: { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
-        select: { capability: true, effect: true },
-      },
-    },
-  });
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId: user.organizationId, actorId: user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
   return (
-    Boolean(live) &&
-    hasAllCapabilityAccess(live!) &&
+    reach.reason === 'owner' &&
     (await can(subjectFromSession(user), 'admin:access', undefined, { db: ctx.db }))
   );
 }

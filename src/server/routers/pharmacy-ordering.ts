@@ -26,7 +26,7 @@ import {
   PharmacyPortalError,
   type PortalRequestKind,
 } from '@/lib/pharmacy/customer-portal';
-import { reachesAllBranches } from '@/lib/pharmacy/branch-admission';
+import { ORDERING_REACH, reachesAllBranches } from '@/lib/pharmacy/branch-admission';
 import { actorManagesBranchDrawers } from '@/lib/pharmacy/counter-capability';
 import { portalWhatsAppReady } from '@/lib/pharmacy/portal-delivery';
 import { FamilyKhataError } from '@/lib/pharmacy/family-khata';
@@ -108,7 +108,7 @@ async function hasTenantWideOrdersAccess(
   if (!member) return false;
   const rules = [...member.permissionOverrides, ...(member.organizationRole?.permissions ?? [])];
   if (rules.some((rule) => rule.effect === 'DENY')) return false;
-  return reachesAllBranches(ctx.db, { organizationId, actorId });
+  return reachesAllBranches(ctx.db, { organizationId, actorId }, ORDERING_REACH);
 }
 
 /** The session tenant and actor, or UNAUTHORIZED / FORBIDDEN. */

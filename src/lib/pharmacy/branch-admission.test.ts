@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 
+import { CONVERTED_BRANCH_ACCESS_REASON_PREFIX } from '@/lib/team/converted-grant';
 import { runInBranchReachScope } from './branch-reach-scope';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
@@ -12,6 +13,7 @@ import {
   branchReach,
   branchReachAuditAnnotation,
   GROUP_B_REACH,
+  ORDERING_REACH,
   isAdmittedBranch,
   SWITCHED_PATH_REACH,
   mayReachAllBranchesWhere,
@@ -79,7 +81,9 @@ function dbFor(person: Person | null) {
   return { db, calls };
 }
 const actor = { organizationId: 'org', actorId: 'u1' };
-const reach = (person: Person | null) => branchReach(dbFor(person).db, actor);
+// The wide rule, opted into by name (the default is narrow); every assertion below is unchanged.
+const reach = (person: Person | null) =>
+  branchReach(dbFor(person).db, actor, undefined, ORDERING_REACH);
 const allow = (...capabilities: string[]): Rule[] =>
   capabilities.map((capability) => ({ capability, effect: 'ALLOW' }));
 const deny = (capability: string): Rule => ({ capability, effect: 'DENY' });
@@ -423,5 +427,56 @@ describe('OW3: branchReach is memoised for one request only', () => {
       await branchReach(db, actor, new Date());
     });
     expect(spy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('OW3: calling without options gives the narrow answer', () => {
+  const converted = {
+    capability: 'pharmacy:all-branches',
+    effect: 'ALLOW',
+    createdById: null,
+    reason: `${CONVERTED_BRANCH_ACCESS_REASON_PREFIX} test`,
+  };
+  it('does not count an unacknowledged converted grant by default (a)', async () => {
+    const person = { role: 'ADMIN', overrides: [converted], assigned: ['b1'] };
+    expect(await branchReach(dbFor(person).db, actor)).toEqual({
+      organisationWide: false,
+      reason: null,
+      branchIds: ['b1'],
+    });
+    expect(
+      await branchReach(dbFor(person).db, actor, undefined, { countUnacknowledgedConversion: true })
+    ).toMatchObject({ organisationWide: true, reason: 'all-branches-holder' });
+  });
+  it('does not treat a non-ADMIN system Owner role holder as the owner by default (b)', async () => {
+    const person = { role: 'EMPLOYEE', roleKey: 'owner', assigned: ['b2'] };
+    expect(await branchReach(dbFor(person).db, actor)).toEqual({
+      organisationWide: false,
+      reason: null,
+      branchIds: ['b2'],
+    });
+    expect(
+      await branchReach(dbFor(person).db, actor, undefined, { ownerWithoutAdminRole: true })
+    ).toMatchObject({ organisationWide: true, reason: 'owner' });
+  });
+  it('keeps every option in the memoisation key', async () => {
+    const { db } = dbFor({ role: 'EMPLOYEE', roleKey: 'owner', assigned: ['b1'] });
+    const leave = dbFor({ status: 'ON_LEAVE', assigned: ['b1'] }).db;
+    const conv = dbFor({ role: 'ADMIN', overrides: [converted], assigned: ['b1'] }).db;
+    await runInBranchReachScope(async () => {
+      expect((await branchReach(db, actor)).organisationWide).toBe(false);
+      expect(
+        (await branchReach(db, actor, undefined, { ownerWithoutAdminRole: true })).organisationWide
+      ).toBe(true);
+      expect((await branchReach(leave, actor)).branchIds).toEqual([]);
+      expect(
+        (await branchReach(leave, actor, undefined, { assignedWhileOnLeave: true })).branchIds
+      ).toEqual(['b1']);
+      expect((await branchReach(conv, actor)).organisationWide).toBe(false);
+      expect(
+        (await branchReach(conv, actor, undefined, { countUnacknowledgedConversion: true }))
+          .organisationWide
+      ).toBe(true);
+    });
   });
 });

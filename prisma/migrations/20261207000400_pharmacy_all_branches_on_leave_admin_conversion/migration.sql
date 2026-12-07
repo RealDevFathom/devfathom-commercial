@@ -7,8 +7,9 @@ SET LOCAL lock_timeout = '5s';
 -- and keep on return what they have today. The grant lives on a personal ALLOW override with no
 -- creator and no expiry, marked by the same reason text as the first conversion (so the owner
 -- review lists it, and a later demotion from ADMIN removes it). It never widens or lengthens anyone's
--- access: an on-leave administrator reaches nothing while on leave (branch reach needs an ACTIVE
--- user) and only the same branches as an active administrator on return. Re-runnable. Role-level
+-- access: an on-leave administrator keeps their assigned branches while on leave, as before
+-- (organisation-wide reach alone needs an ACTIVE person), and on return reaches only the same
+-- branches as an active administrator. Re-runnable. Role-level
 -- rows of the capability need no handling here: the first conversion deleted every one in
 -- pharmacy organisations and the access guard refuses to create new ones, so none can exist.
 SELECT set_config('app.is_platform_admin', 'true', true);

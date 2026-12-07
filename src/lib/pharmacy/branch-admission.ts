@@ -138,38 +138,42 @@ export async function isAdmittedBranch(
  * support session can never reach more than the user it acts as.
  */
 /**
- * The ways a caller narrows `branchReach` to what its path admitted before the one rule. The
- * default (no options) is the full rule. Every option only narrows organisation-wide reach or
- * widens nothing that the path did not already admit.
+ * The ways a caller chooses how wide `branchReach` is. The default (no options) is the NARROW
+ * answer; a path that needs the wide rule must ask for it by name.
  *
- * - `ownerNeedsAdminRole`: the owner by the system `owner` role counts only when the person is
- *   also role ADMIN, as every switched path required before (a system Owner who is not role ADMIN
- *   stays refused there).
- * - `ignoreUnacknowledgedConversion`: a grant the administrator conversion created and the owner
- *   has not yet acknowledged with "Keep access" does not count. Medicine setup, onboarding, owner
- *   import, staged review, pack label, safety, supplier compliance and own-pin never admitted an
- *   administrator across branches, so the conversion's grant must not start to there until the
- *   owner keeps it (or gives the grant personally, which is a different row).
+ * - `ownerWithoutAdminRole` (wide): the owner by the system `owner` role counts even when the
+ *   person is not role ADMIN. By default a system Owner who is not role ADMIN is not an owner
+ *   here, as every switched path required before.
+ * - `countUnacknowledgedConversion` (wide): a grant the administrator conversion created and the
+ *   owner has not yet acknowledged with "Keep access" counts. By default it does not: medicine
+ *   setup, onboarding, owner import, staged review, pack label, safety, supplier compliance and
+ *   own-pin never admitted an administrator across branches, so the conversion's grant must not
+ *   start to there until the owner keeps it (or gives the grant personally, a different row).
  * - `assignedWhileOnLeave`: staff on leave keep their assigned branches, as every path admitted
  *   them before (a session stays valid while on leave; suspended or inactive people never have
- *   one). Organisation-wide reach always needs an ACTIVE person.
+ *   one). Organisation-wide reach always needs an ACTIVE person. Off by default.
  */
 export type BranchReachOptions = {
-  ownerNeedsAdminRole?: boolean;
-  ignoreUnacknowledgedConversion?: boolean;
+  ownerWithoutAdminRole?: boolean;
+  countUnacknowledgedConversion?: boolean;
   assignedWhileOnLeave?: boolean;
 };
 
 /** What every path switched in OW3 admitted before: role ADMIN for the owner, on leave still admitted when assigned. */
 export const SWITCHED_PATH_REACH: BranchReachOptions = {
-  ownerNeedsAdminRole: true,
+  countUnacknowledgedConversion: true,
   assignedWhileOnLeave: true,
 };
 
 /** The medicine, onboarding, owner import, staged review, pack label, safety, supplier compliance and own-pin paths. */
 export const GROUP_B_REACH: BranchReachOptions = {
-  ...SWITCHED_PATH_REACH,
-  ignoreUnacknowledgedConversion: true,
+  assignedWhileOnLeave: true,
+};
+
+/** Ordering admitted a system Owner who is not role ADMIN, and counted an unacknowledged conversion grant, on develop. */
+export const ORDERING_REACH: BranchReachOptions = {
+  ownerWithoutAdminRole: true,
+  countUnacknowledgedConversion: true,
 };
 
 export type BranchReach = {
@@ -199,8 +203,8 @@ export function branchReach(
   const key = JSON.stringify([
     actor.organizationId,
     actor.actorId,
-    options.ownerNeedsAdminRole === true,
-    options.ignoreUnacknowledgedConversion === true,
+    options.ownerWithoutAdminRole === true,
+    options.countUnacknowledgedConversion === true,
     options.assignedWhileOnLeave === true,
   ]);
   let hit = perDb.get(key);
@@ -241,12 +245,12 @@ async function resolveBranchReach(
 
   let reason: BranchReach['reason'] = null;
   if (user.status === 'ACTIVE') {
-    if (hasAllCapabilityAccess(user) && (!options.ownerNeedsAdminRole || user.role === 'ADMIN'))
+    if (hasAllCapabilityAccess(user) && (options.ownerWithoutAdminRole || user.role === 'ADMIN'))
       reason = 'owner';
     else {
       const rules = [
         ...user.permissionOverrides.filter(
-          (rule) => !(options.ignoreUnacknowledgedConversion && isUnacknowledgedConversion(rule))
+          (rule) => options.countUnacknowledgedConversion || !isUnacknowledgedConversion(rule)
         ),
         ...(user.organizationRole?.permissions ?? []).filter((rule) => rule.effect === 'DENY'),
       ];
