@@ -6,9 +6,11 @@ import { POST } from './route';
 const mocks = vi.hoisted(() => ({
   session: vi.fn(),
   persist: vi.fn(),
+  discard: vi.fn(),
   submit: vi.fn(),
   limit: vi.fn(),
   audit: vi.fn(),
+  afterCommit: vi.fn(),
 }));
 vi.mock('@/lib/tenancy/host', () => ({
   requestHost: () => 'tenant.example.test',
@@ -16,11 +18,15 @@ vi.mock('@/lib/tenancy/host', () => ({
   isTenantLifecycleAccessible: () => true,
 }));
 vi.mock('@/lib/tenancy/scoped-db', () => ({
-  withTenantDb: async (_org: string, run: (db: unknown) => Promise<unknown>) =>
-    run({
+  withTenantDb: async (_org: string, run: (db: unknown) => Promise<unknown>) => {
+    const result = await run({
       pharmacyCustomer: { findFirst: async () => ({ patientId: 'patient' }) },
       auditLog: { create: mocks.audit },
-    }),
+    });
+    // Stands for the commit and anything after the body: it runs only once the body finished.
+    await mocks.afterCommit();
+    return result;
+  },
 }));
 vi.mock('@/lib/entitlements', () => ({
   resolveOrganizationEntitlements: async () => ({}),
@@ -39,6 +45,7 @@ vi.mock('@/lib/pharmacy/customer-portal', async (original) => ({
 vi.mock('@/lib/pharmacy/prescription-files', async (original) => ({
   ...(await original<typeof import('@/lib/pharmacy/prescription-files')>()),
   persistPrescriptionFile: mocks.persist,
+  discardPrescriptionFile: mocks.discard,
 }));
 
 function request(size: number) {
@@ -65,6 +72,7 @@ beforeEach(() => {
   mocks.persist.mockResolvedValue({ sourceFileRef: '/fixture' });
   mocks.submit.mockResolvedValue({ id: 'request' });
   mocks.audit.mockResolvedValue({});
+  mocks.discard.mockResolvedValue(undefined);
 });
 
 it('uses multipart to store the full 5 MB photo through the existing prescription store', async () => {
@@ -147,4 +155,37 @@ it('fails the upload when the audit write is rejected', async () => {
   // transaction callback (rolling the request back) and the route never answers success.
   await expect(POST(request(8))).rejects.toThrow('audit unavailable');
   expect(mocks.audit).toHaveBeenCalledTimes(1);
+});
+
+it('deletes exactly the stored photo when the transaction fails after it was stored', async () => {
+  mocks.audit.mockRejectedValueOnce(new Error('audit unavailable'));
+  await expect(POST(request(8))).rejects.toThrow('audit unavailable');
+  expect(mocks.discard).toHaveBeenCalledExactlyOnceWith('org', '/fixture');
+});
+
+it('deletes the stored photo when creating the request fails', async () => {
+  mocks.submit.mockRejectedValueOnce(new Error('request unavailable'));
+  await expect(POST(request(8))).rejects.toThrow('request unavailable');
+  expect(mocks.discard).toHaveBeenCalledExactlyOnceWith('org', '/fixture');
+});
+
+it('keeps the stored photo when the upload succeeds', async () => {
+  expect((await POST(request(8))).status).toBe(200);
+  expect(mocks.discard).not.toHaveBeenCalled();
+});
+
+it('keeps the stored photo when something fails after the transaction body finished', async () => {
+  mocks.afterCommit.mockRejectedValueOnce(new Error('commit acknowledgement lost'));
+  await expect(POST(request(8))).rejects.toThrow('commit acknowledgement lost');
+  expect(mocks.discard).not.toHaveBeenCalled();
+});
+
+it('does not mask the original error when the cleanup delete fails, and logs no patient detail', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  mocks.audit.mockRejectedValueOnce(new Error('audit unavailable'));
+  mocks.discard.mockRejectedValueOnce(new Error('disk gone /fixture'));
+  await expect(POST(request(8))).rejects.toThrow('audit unavailable');
+  expect(mocks.discard).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(log.mock.calls)).not.toContain('/fixture');
+  log.mockRestore();
 });

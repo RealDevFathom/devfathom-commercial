@@ -283,9 +283,16 @@ suite('PT1 portal home shows the family khata under row-level security (PostgreS
 
   it('accepts the portal upload audit row under the tenant policy', async () => {
     const main = await fixture(orgA, 'Audit', 100);
-    const row = await scoped.withTenantDb(orgA, async (db) => {
-      const created = await db.auditLog.create({
-        data: {
+    const requestId = `req_${suffix}`;
+    const { recordAudit } = await import('@/server/audit');
+    const rows = await scoped.withTenantDb(orgA, async (db) => {
+      await db.$queryRawUnsafe(
+        "SELECT set_config('app.current_branch_id', $1, true)",
+        main.branchId
+      );
+      // The real writer, as the upload route calls it, in the request's own transaction.
+      await recordAudit(
+        {
           organizationId: orgA,
           actorType: 'ANONYMOUS',
           actorName: `portal-customer:${main.customerId}`,
@@ -293,14 +300,24 @@ suite('PT1 portal home shows the family khata under row-level security (PostgreS
           category: 'PHARMACY',
           operation: 'CREATE',
           action: 'pharmacyPortal.uploadPrescription',
+          description: 'Patient uploaded a prescription through the portal',
           targetType: 'PharmacyCustomerPortalRequest',
-          targetId: `req_${suffix}`,
+          targetId: requestId,
+          httpMethod: 'POST',
+          path: '/api/pharmacy/portal/prescription-upload',
+          ip: '127.0.0.1',
           metadata: { branchId: main.branchId, customerId: main.customerId, kind: 'RX_ORDER' },
         },
-        select: { id: true },
-      });
-      return db.auditLog.findUnique({ where: { id: created.id } });
+        db
+      );
+      return db.auditLog.findMany({ where: { organizationId: orgA, targetId: requestId } });
     });
-    expect(row).toMatchObject({ organizationId: orgA, actorType: 'ANONYMOUS', outcome: 'SUCCESS' });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      organizationId: orgA,
+      actorType: 'ANONYMOUS',
+      action: 'pharmacyPortal.uploadPrescription',
+      outcome: 'SUCCESS',
+    });
   });
 });
