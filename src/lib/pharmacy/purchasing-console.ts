@@ -30,6 +30,7 @@ import { z } from 'zod';
 import { parseGs1DataMatrix, type Gs1Warning } from './gs1-datamatrix';
 import { normalizeMedicineText } from './medicine';
 import { packConversions, type PackLevelNode } from './pack-conversion';
+import { untrackedEligibility } from './untracked-receipt';
 import { packConversionLabel } from './pack-conversion-label';
 import {
   assertSupplierEligible,
@@ -288,6 +289,8 @@ export type PackOption = {
   canonicalUnitsPerPack: number;
   /** "1 CARTON = 5 STRIPs = 50 units", ready to print beside the quantity field. */
   conversionLabel: string;
+  /** UR1: this pack is below box level inside a larger pack, so it may be received untracked. */
+  untrackedEligible: boolean;
 };
 
 export type MedicineOption = {
@@ -486,6 +489,11 @@ export async function purchasingWorkspace(
             conversion.chain,
             conversion.canonicalUnitsPerPack
           ),
+          untrackedEligible: untrackedEligibility(
+            presentation.packLevels as PackLevelNode[],
+            conversion.packLevelId,
+            at
+          ).eligible,
         }))
       ),
     })),

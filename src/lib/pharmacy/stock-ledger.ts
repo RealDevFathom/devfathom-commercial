@@ -331,8 +331,11 @@ export type ReceiveLotInput = {
   supplierInvoiceRef: string;
   unitCostMinor: number;
   printedMrpMinor: number;
-  receivedExpiresAt: Date;
-  receivedExpiryPrecision: 'DAY' | 'MONTH';
+  /** UR1: null only for an untracked lot, which carries no batch and no expiry. */
+  receivedExpiresAt: Date | null;
+  receivedExpiryPrecision: 'DAY' | 'MONTH' | null;
+  /** UR1: received below box level with no batch or expiry, by design. */
+  untracked?: boolean;
   /**
    * Canonical units accepted onto the shelf. Zero posts no AVAILABLE movement
    * at all, which is what a wholly rejected delivery looks like.
@@ -408,6 +411,7 @@ export async function receiveLot(db: ScopedDb, scope: LedgerScope, input: Receiv
       printedMrpMinor: input.printedMrpMinor,
       receivedExpiresAt: input.receivedExpiresAt,
       receivedExpiryPrecision: input.receivedExpiryPrecision,
+      untracked: input.untracked === true,
       receivedAt,
     },
   });

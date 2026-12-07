@@ -126,6 +126,28 @@ describe('receiving bench lot arrival (#718)', () => {
       receivingLotArrived({ ...lot, productFamily: 'PHARMACEUTICAL', batchNumber: 'B1' })
     ).toBe(true);
   });
+  it('UR1: an explicit untracked medicine lot arrives with its packs, a blank batch alone never does', () => {
+    expect(receivingLotArrived({ ...lot, productFamily: 'PHARMACEUTICAL' })).toBe(false);
+    expect(receivingLotArrived({ ...lot, productFamily: 'PHARMACEUTICAL', untracked: true })).toBe(
+      true
+    );
+    expect(
+      receivingLotArrived({
+        ...lot,
+        productFamily: 'PHARMACEUTICAL',
+        untracked: true,
+        receivedPacks: '0',
+      })
+    ).toBe(false);
+    expect(
+      receivingLotArrived({
+        ...lot,
+        productFamily: 'PHARMACEUTICAL',
+        untracked: true,
+        primaryLot: false,
+      })
+    ).toBe(false);
+  });
   it('lets a non-drug first lot arrive with its packs and no batch', () => {
     expect(receivingLotArrived({ ...lot, productFamily: 'FRONT_SHOP' })).toBe(true);
     expect(receivingLotArrived({ ...lot, productFamily: 'FRONT_SHOP', receivedPacks: '0' })).toBe(

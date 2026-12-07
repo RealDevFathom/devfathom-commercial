@@ -49,16 +49,18 @@ import {
 import {
   assertGoodsReceiptTransition,
   assertSaleableOnReceipt,
-  matchReceiptLine,
+  matchReceiptLineResult,
   PharmacyReceivingError,
   receiptDebitNoteLines,
   receiptLineAllocatedChargeMinor,
   receiptLineUnitCostMinor,
+  type BatchExpiryComparison,
   type MatchException,
   type OrderedTerms,
   type ReceiptDebitNoteLineDraft,
 } from './receiving';
 import { nearExpiryWarning, packIsExpired } from './gs1-datamatrix';
+import { assertUntrackedLineAllowed, UNTRACKED_SHELF_LIFE_NOT_CHECKED } from './untracked-receipt';
 import { assertSupplierEligible, landedCost } from './purchasing';
 import {
   readSupplierCompliancePolicy,
@@ -92,6 +94,8 @@ export type PostGoodsReceiptResult = {
     recallReference?: string;
     acceptedMovementId: string | null;
     quarantineMovementId: string | null;
+    /** UR1: an untracked line skips the bill's batch and expiry comparison; says so here. */
+    batchExpiryComparison: BatchExpiryComparison;
   }>;
   /** Raised by this posting and OPEN until a human resolves them (PUR-04). */
   exceptions: ReadonlyArray<{ id: string; kind: MatchException['kind']; detail: string }>;
@@ -453,12 +457,33 @@ export async function postGoodsReceipt(
     ) {
       throw new PharmacyReceivingError('OCR_CONFIRMATION_REQUIRED');
     }
-    if (line.acceptedCanonicalUnits > 0 && packIsExpired(line.printedExpiry, input.at)) {
+    if (line.untracked) {
+      // UR1: enforced again at posting, not only when the line was drafted.
+      await assertUntrackedLineAllowed(
+        db,
+        scope.organizationId,
+        {
+          medicineId: line.medicineId,
+          packLevelId: line.packLevelId,
+          batchNumber: line.batchNumber,
+          printedExpiry: line.printedExpiry,
+          serialNumber: line.serialNumber,
+          acknowledgedById: line.untrackedAcknowledgedById,
+          acknowledgedAt: line.untrackedAcknowledgedAt,
+        },
+        input.at
+      );
+    } else if (
+      line.acceptedCanonicalUnits > 0 &&
+      line.printedExpiry &&
+      packIsExpired(line.printedExpiry, input.at)
+    ) {
       throw new PharmacyReceivingError('EXPIRED_PACK');
     }
     assertSaleableOnReceipt({
       batchNumber: line.batchNumber,
       printedExpiry: line.printedExpiry,
+      untracked: line.untracked,
       supplierInvoiceRef: receipt.supplierInvoiceRef,
       warrantyEvidenceRef: receipt.warrantyEvidenceRef,
       canonicalUnitsPerPack: line.canonicalUnitsPerPack,
@@ -543,12 +568,16 @@ export async function postGoodsReceipt(
       unitCostMinor +=
         costed(orderTerms.allocatedChargeMinor) - costed(line.allocatedOrderChargeMinor);
     }
-    const batch = await resolveManufacturingBatch(db, scope, {
-      medicineId: line.medicineId,
-      batchNumber: line.batchNumber,
-      printedExpiry: line.printedExpiry,
-      expiryPrecision: line.expiryPrecision,
-    });
+    // UR1: an untracked line gets its own batch row with no number and no expiry (the DEV-853
+    // pattern), so no later recording on one lot can relabel another's stock.
+    const batch = line.untracked
+      ? await createUntrackedBatch(db, scope, line.medicineId)
+      : await resolveManufacturingBatch(db, scope, {
+          medicineId: line.medicineId,
+          batchNumber: line.batchNumber!,
+          printedExpiry: line.printedExpiry!,
+          expiryPrecision: line.expiryPrecision!,
+        });
 
     const posted = await receiveLot(db, scope, {
       manufacturingBatchId: batch.id,
@@ -562,8 +591,9 @@ export async function postGoodsReceipt(
       supplierInvoiceRef: `${receipt.supplierInvoiceRef}#${line.lineNumber}`,
       unitCostMinor,
       printedMrpMinor: line.printedMrpMinor,
-      receivedExpiresAt: batch.expiresAt,
-      receivedExpiryPrecision: line.expiryPrecision,
+      receivedExpiresAt: line.untracked ? null : batch.expiresAt,
+      receivedExpiryPrecision: line.untracked ? null : line.expiryPrecision,
+      untracked: line.untracked,
       quantityUnits: line.acceptedCanonicalUnits,
       idempotencyKey: acceptedKey(line.id),
       // The receipt keeps the calendar date keyed on it (UTC midnight). Stock being posted is
@@ -581,8 +611,10 @@ export async function postGoodsReceipt(
           : undefined,
     });
 
-    const expiryDate = line.printedExpiry.toISOString().slice(0, 10);
-    const near = line.acceptedCanonicalUnits > 0 ? nearExpiryWarning(expiryDate, input.at) : null;
+    const near =
+      line.acceptedCanonicalUnits > 0 && line.printedExpiry
+        ? nearExpiryWarning(line.printedExpiry.toISOString().slice(0, 10), input.at)
+        : null;
     await db.pharmacyGoodsReceiptLine.update({
       where: { id: line.id },
       data: {
@@ -595,8 +627,12 @@ export async function postGoodsReceipt(
           : {}),
       },
     });
+    const lineBatchExpiryComparison: BatchExpiryComparison = line.untracked
+      ? 'SKIPPED_UNTRACKED'
+      : 'COMPARED';
     lines.push({
       goodsReceiptLineId: line.id,
+      batchExpiryComparison: lineBatchExpiryComparison,
       inventoryLotId: posted.lot.id,
       ...(posted.recallReference ? { recallReference: posted.recallReference } : {}),
       acceptedMovementId: posted.movement?.id ?? null,
@@ -620,7 +656,7 @@ export async function postGoodsReceipt(
       .reduce((total, other) => total + other.bonusCanonicalUnits, 0);
     const lastLotOfOrderLine = !siblings.some((other) => other.lineNumber > line.lineNumber);
     const terms = await orderedTermsFor(db, scope, line.purchaseOrderLineId, receipt.id);
-    const lineExceptions = matchReceiptLine({
+    const matched = matchReceiptLineResult({
       ordered: terms
         ? {
             ...terms,
@@ -639,16 +675,32 @@ export async function postGoodsReceipt(
         receivedAt: receipt.receivedAt,
         timeZone: terms?.schemeValidUntil ? await organizationTimeZone() : null,
         receivedPacks: line.receivedPacks,
-        batchNumber: line.batchNumber,
-        printedExpiry: line.printedExpiry,
-        expiryPrecision: line.expiryPrecision,
+        untracked: line.untracked,
+        batchNumber: line.batchNumber ?? undefined,
+        printedExpiry: line.printedExpiry ?? undefined,
+        expiryPrecision: line.expiryPrecision ?? undefined,
         billed: {
           paidPacks: line.billedPacks,
           batchNumber: line.billedBatchNumber,
           printedExpiry: line.billedPrintedExpiry,
         },
       },
-    }).filter(
+    });
+    lines[lines.length - 1]!.batchExpiryComparison = matched.batchExpiryComparison;
+    // UR1: the order's minimum shelf-life could not be checked for an untracked line (it has no
+    // expiry). Record that as an informational note on the line, so it is visible later. It is a
+    // note, not an exception: nothing is blocked and no exception row is opened.
+    if (
+      line.untracked &&
+      (terms?.minimumExpiryDays ?? 0) > 0 &&
+      !line.gs1Warnings.includes(UNTRACKED_SHELF_LIFE_NOT_CHECKED)
+    ) {
+      await db.pharmacyGoodsReceiptLine.update({
+        where: { id: line.id },
+        data: { gs1Warnings: [...line.gs1Warnings, UNTRACKED_SHELF_LIFE_NOT_CHECKED] },
+      });
+    }
+    const lineExceptions = matched.exceptions.filter(
       (exception) =>
         lastLotOfOrderLine ||
         (exception.kind !== 'SHORTAGE' &&
@@ -845,6 +897,22 @@ async function resolveManufacturingBatch(
     },
   });
   return { ...created, expiresAt };
+}
+
+/**
+ * UR1: an untracked lot's own manufacturing batch. The number and the expiry stay NULL (never
+ * invented), and every untracked lot gets a fresh row, so the (organization, medicine, number)
+ * key never merges two lots and a later correction on one cannot relabel another's stock.
+ */
+async function createUntrackedBatch(db: ScopedDb, scope: ReceivingScope, medicineId: string) {
+  return db.pharmacyManufacturingBatch.create({
+    data: {
+      organizationId: scope.organizationId,
+      medicineId,
+      batchNumber: null,
+      expiresAt: null,
+    },
+  });
 }
 
 /**

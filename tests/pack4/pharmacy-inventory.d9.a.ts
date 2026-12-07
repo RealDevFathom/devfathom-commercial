@@ -44,6 +44,7 @@ export function inputs(branchId: string, id: string, actorId: string) {
     confirmDrapRecall: { ingestId: id },
     dismissDrapRecall: { ingestId: id, reason },
     drapRecallActions: recall,
+    drapRecallUntrackedStock: recall,
     reverseDrapRecall: { ...recall, reason },
     createLocation: { branchId, code: 'D9-NEW', name: 'D9 shelf', kind: 'STORE' },
     recordTemperature: { branchId, stockLocationId: id, recordedAt: day, temperatureC: 4 },

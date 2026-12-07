@@ -118,6 +118,7 @@ export const PHARMACY_PROCEDURE_ENFORCED_GATES: Readonly<Record<string, readonly
   'pharmacyInventory.draftExpiryReturnClaim': ['pharmacy:inventory'],
   'pharmacyInventory.drapRecallActions': ['pharmacy:safety'],
   'pharmacyInventory.drapRecallQueue': ['pharmacy:safety'],
+  'pharmacyInventory.drapRecallUntrackedStock': ['pharmacy:safety'],
   'pharmacyInventory.enrollColdChainSensor': ['pharmacy:inventory'],
   'pharmacyInventory.expiryBoardLots': ['pharmacy:inventory OR pharmacy:safety'],
   'pharmacyInventory.importTemperatureCsv': ['pharmacy:inventory'],

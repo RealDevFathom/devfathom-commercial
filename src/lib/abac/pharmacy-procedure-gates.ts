@@ -549,6 +549,10 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
       'record-prescriptions/controlled-medicines-safety-see',
     ],
   },
+  'pharmacyInventory.drapRecallUntrackedStock': {
+    gate: 'regulatory = capabilityProcedure(pharmacy:safety); rows limited to active branch assignments, every branch for a verified tenant ADMIN with pharmacy:inventory',
+    lines: ['controlled-medicines/trace-recall-their-branches'],
+  },
   'pharmacyInventory.drapRecallQueue': {
     gate: 'regulatory -> pharmacy:safety (whole pharmacy)',
     lines: ['controlled-medicines/manage-recalls-whole-pharmacy'],
