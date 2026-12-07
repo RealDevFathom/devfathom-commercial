@@ -48,13 +48,13 @@ export default async function PharmacyBalanceSheetPage({
     organizationId: ctx.entitlements.organizationId,
     actorId: ctx.session!.user.id,
   });
-  const branches = (
-    await ctx.db.pharmacyBranch.findMany({
-      where: { organizationId: ctx.entitlements.organizationId, active: true },
-      orderBy: { name: 'asc' },
-      select: { id: true },
-    })
-  ).filter((branch) => reaches(branch.id));
+  const activeBranches = await ctx.db.pharmacyBranch.findMany({
+    where: { organizationId: ctx.entitlements.organizationId, active: true },
+    orderBy: { name: 'asc' },
+    select: { id: true },
+  });
+  const branches = activeBranches.filter((branch) => reaches(branch.id));
+  const unassigned = activeBranches.length > 0 && branches.length === 0;
   // Only an omitted branch may use the default. An explicit invalid scope must
   // never return another branch's financial balances.
   const branch =
@@ -67,11 +67,21 @@ export default async function PharmacyBalanceSheetPage({
           heading="Balance sheet"
           description="Classified posted balances and explicit accounting-equation gaps."
         />
-        <SectionCard title={query.branch === undefined ? 'No active branch' : 'Branch unavailable'}>
+        <SectionCard
+          title={
+            unassigned
+              ? 'No branch assigned to you'
+              : query.branch === undefined
+                ? 'No active branch'
+                : 'Branch unavailable'
+          }
+        >
           <p role="alert" className="text-sm text-text-muted">
-            {query.branch === undefined
-              ? 'An active in-tenant pharmacy branch is required.'
-              : 'The requested branch is not an active branch in your tenant. No financial rows are shown.'}
+            {unassigned
+              ? 'You are not assigned to any branch yet. Ask the owner to assign you to one in Settings > Branches.'
+              : query.branch === undefined
+                ? 'An active in-tenant pharmacy branch is required.'
+                : 'The requested branch is not an active branch in your tenant. No financial rows are shown.'}
           </p>
         </SectionCard>
       </div>

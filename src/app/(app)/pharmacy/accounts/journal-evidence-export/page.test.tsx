@@ -7,6 +7,11 @@ const mocks = vi.hoisted(() => ({
   financialStatements: vi.fn(),
   can: vi.fn(),
   branches: vi.fn(),
+  reaches: vi.fn(),
+}));
+vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
+  reachedBranchFilter: mocks.reaches,
 }));
 
 vi.mock('@/lib/abac', async () => ({
@@ -39,10 +44,11 @@ beforeEach(() => {
     support: null,
   });
   mocks.can.mockResolvedValue(true);
+  mocks.reaches.mockResolvedValue(() => true);
   mocks.branches.mockResolvedValue({ branches: [{ id: 'branch-1', name: 'Main pharmacy' }] });
   mocks.createTRPCContext.mockResolvedValue({
     session: { user: { id: 'owner-1', role: 'ADMIN' } },
-    entitlements: { enabledModules: ['pharmacy-reports'] },
+    entitlements: { organizationId: 'org-1', enabledModules: ['pharmacy-reports'] },
     db: {},
     requestMeta: { ip: null },
   });
@@ -169,6 +175,22 @@ describe('journal evidence export page', () => {
     expect(form.querySelector('button')?.type).toBe('submit');
     expect(form.querySelector('select[name="branch"]')?.textContent).toContain('Main pharmacy');
     expect(form.querySelector('input[name="branch"]')).toBeNull();
+  });
+
+  it('offers and reads only the branches the person reaches', async () => {
+    mocks.branches.mockResolvedValue({
+      branches: [
+        { id: 'branch-1', name: 'Main pharmacy' },
+        { id: 'branch-2', name: 'Other pharmacy' },
+      ],
+    });
+    mocks.reaches.mockResolvedValue((id: string) => id === 'branch-1');
+    const html = renderToStaticMarkup(
+      await Page({ searchParams: Promise.resolve({ ...valid, branch: 'branch-2' }) })
+    );
+    expect(html).toContain('Main pharmacy');
+    expect(html).not.toContain('Other pharmacy');
+    expect(mocks.financialStatements).not.toHaveBeenCalled();
   });
 
   it.each(['outside-organization', 'inactive-branch'])(

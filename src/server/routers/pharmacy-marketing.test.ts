@@ -22,6 +22,15 @@ const mocks = vi.hoisted(() => ({
   capture: vi.fn(),
   audit: vi.fn(),
   freshTransaction: vi.fn(),
+  updatePolicy: vi.fn(),
+  resumePolicy: vi.fn(),
+}));
+vi.mock('@/lib/pharmacy/marketing-send-policy', async () => ({
+  ...(await vi.importActual<typeof import('@/lib/pharmacy/marketing-send-policy')>(
+    '@/lib/pharmacy/marketing-send-policy'
+  )),
+  updateMarketingSendPolicy: mocks.updatePolicy,
+  resumeMarketingSending: mocks.resumePolicy,
 }));
 vi.mock('@/lib/tenancy/scoped-db', () => ({
   createTenantDb: vi.fn(),
@@ -460,6 +469,26 @@ describe('marketing send policy procedures (DEV-24)', () => {
       expect(mocks.transaction).not.toHaveBeenCalled();
     }
   );
+  it('OW4b: refuses an assigned administrator both writes on the organisation-wide policy', async () => {
+    await expect(caller('ADMIN').updateSendPolicy(settings)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: expect.stringContaining('apply to every branch'),
+    });
+    await expect(caller('ADMIN').resumeSending(input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: expect.stringContaining('apply to every branch'),
+    });
+    expect(mocks.updatePolicy).not.toHaveBeenCalled();
+    expect(mocks.resumePolicy).not.toHaveBeenCalled();
+  });
+  it.each(['owner', 'holder'] as const)('OW4b: lets the %s change the policy', async (kind) => {
+    mocks.updatePolicy.mockResolvedValue({ ok: true });
+    mocks.resumePolicy.mockResolvedValue({ ok: true });
+    await caller('ADMIN', { kind }).updateSendPolicy(settings);
+    await caller('ADMIN', { kind }).resumeSending(input);
+    expect(mocks.updatePolicy).toHaveBeenCalledTimes(1);
+    expect(mocks.resumePolicy).toHaveBeenCalledTimes(1);
+  });
   it('rejects a weekly cap above the monthly cap before any transaction', async () => {
     await expect(caller().updateSendPolicy({ ...settings, weeklyMax: 3 })).rejects.toThrow();
     expect(mocks.transaction).not.toHaveBeenCalled();

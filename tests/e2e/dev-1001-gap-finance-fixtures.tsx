@@ -80,6 +80,8 @@ function BranchAssignmentsFixture() {
       <PageHeader eyebrow="Pharmacy administration" heading="Branch assignments" />
       <SectionCard title="Assign pharmacy members">
         <BranchAssignmentsPanel
+          mayAssign
+          currentUserId="fixture-owner"
           branches={branches}
           members={members}
           assignments={[

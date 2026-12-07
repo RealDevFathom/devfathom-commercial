@@ -34,20 +34,26 @@ export default async function TaxProfileReviewPage({
     organizationId,
     actorId: ctx.session!.user.id,
   });
-  const branches = (
-    await ctx.db.pharmacyBranch.findMany({
-      where: { organizationId, active: true },
-      orderBy: { name: 'asc' },
-      select: { id: true, name: true },
-    })
-  ).filter((branch) => reaches(branch.id));
+  const activeBranches = await ctx.db.pharmacyBranch.findMany({
+    where: { organizationId, active: true },
+    orderBy: { name: 'asc' },
+    select: { id: true, name: true },
+  });
+  const branches = activeBranches.filter((branch) => reaches(branch.id));
   const branch = branches.find(({ id }) => id === query.branch) ?? branches[0];
   if (!branch)
     return (
       <Shell>
-        <SectionCard title="No active branch">
-          Create a branch before reviewing recorded tax configuration.
-        </SectionCard>
+        {activeBranches.length > 0 ? (
+          <SectionCard title="No branch assigned to you">
+            You are not assigned to any branch yet. Ask the owner to assign you to one in Settings{' '}
+            {'>'} Branches.
+          </SectionCard>
+        ) : (
+          <SectionCard title="No active branch">
+            Create a branch before reviewing recorded tax configuration.
+          </SectionCard>
+        )}
       </Shell>
     );
 

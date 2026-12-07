@@ -4,9 +4,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
 // the person reaches every branch the page lists.
+const reachMock = vi.hoisted(() => ({ reaches: (_id: string): boolean => true }));
 vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
   ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
-  reachedBranchFilter: async () => () => true,
+  reachedBranchFilter: async () => (id: string) => reachMock.reaches(id),
 }));
 import PharmacyFinancePage from './page';
 import { MarginComparisonSection } from './margin-comparison';
@@ -93,6 +94,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-09-12T12:00:00Z'));
   vi.clearAllMocks();
+  reachMock.reaches = () => true;
   mocks.branches.mockResolvedValue([
     { id: 'branch_1', name: 'Main' },
     { id: 'branch_2', name: 'Second authorized branch' },
@@ -545,4 +547,25 @@ it('explains view-only finance and disables posting', async () => {
   visit(tree);
   expect(postingButton).toBeDefined();
   expect(postingButton!.props).toMatchObject({ disabled: true });
+});
+
+describe('OW4b: a person who reaches no branch', () => {
+  const emptyState = async () =>
+    renderToStaticMarkup(await PharmacyFinancePage({ searchParams: Promise.resolve({}) }));
+
+  it('is told to ask the owner for a branch when the organisation has active branches', async () => {
+    reachMock.reaches = () => false;
+    const html = await emptyState();
+    expect(html).toContain('No branch assigned to you');
+    expect(html).toContain('You are not assigned to any branch yet.');
+    expect(html).toContain('Branches');
+    expect(html).not.toContain('Create an active branch first');
+  });
+
+  it('keeps the create-a-branch message for an organisation with no active branch', async () => {
+    mocks.branches.mockResolvedValue([]);
+    const html = await emptyState();
+    expect(html).toContain('Create an active branch first');
+    expect(html).not.toContain('not assigned to any branch');
+  });
 });

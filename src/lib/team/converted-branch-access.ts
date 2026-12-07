@@ -58,7 +58,8 @@ export async function listConvertedBranchAccess(
 ): Promise<ConvertedBranchAccess> {
   if (input.supportSession) return EMPTY;
   const actor = await loadAccessParty(db, input.organizationId, input.actorId, now);
-  if (!actor || !hasAllCapabilityAccess(actor)) return EMPTY;
+  // The owner: all-capability access AND role ADMIN, as `assertCanKeepConvertedBranchAccess`.
+  if (!actor || actor.role !== 'ADMIN' || !hasAllCapabilityAccess(actor)) return EMPTY;
   const live = [{ expiresAt: null }, { expiresAt: { gt: now } }];
   const rows = await db.userPermissionOverride.findMany({
     where: {

@@ -170,17 +170,19 @@ async function dashboardScope(ctx: TRPCContext, reportBranches: 'ALL' | string[]
   if (!user?.id || user.organizationId !== available.organizationId)
     return { ...available, branches: [], owner: false, wholeBusiness: false, unassigned: false };
   const reach = await reportReach(ctx, available.organizationId);
-  // OW4: the whole business only for organisation-wide reach (the owner or an all-branches
-  // holder). An administrator who is not organisation-wide sees the branches they reach.
-  if (reach.organisationWide) {
-    const owner = await isLiveOrganizationOwner(ctx.db, available.organizationId, user.id);
-    return { ...available, owner, administrator: true, wholeBusiness: true, unassigned: false };
-  }
+  // `administrator` is the `admin:access` decision, not reach: an all-branches holder who does
+  // not hold administrator access is not an administrator. Reach below only decides the branches.
   const administrator = await can(subjectFromSession(user), 'admin:access', undefined, {
     db: ctx.db,
     source: 'TRPC',
     ip: ctx.requestMeta.ip,
   });
+  // OW4: the whole business only for organisation-wide reach (the owner or an all-branches
+  // holder). An administrator who is not organisation-wide sees the branches they reach.
+  if (reach.organisationWide) {
+    const owner = await isLiveOrganizationOwner(ctx.db, available.organizationId, user.id);
+    return { ...available, owner, administrator, wholeBusiness: true, unassigned: false };
+  }
   if (administrator) {
     const branches = available.branches.filter((branch) => reach.branchIds.includes(branch.id));
     return {
