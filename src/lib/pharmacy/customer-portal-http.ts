@@ -194,9 +194,14 @@ export async function portalContext(request: Request) {
 
       // A session revoked during the upload cannot write. Keep the same private
       // store and bounded image validation as the staff prescription flow.
-      // The file is written outside the transaction; if the transaction then fails
-      // (including its commit or the audit write) nothing points at it, so remove it.
+      // The file is written outside the transaction. It is removed only when the
+      // transaction body itself threw, which rolls the request row back, so nothing points
+      // at it. Once the body has finished the row may be committed, so an error after that
+      // point (the commit, its acknowledgement, anything later) never deletes the file:
+      // when the code cannot know whether the commit happened, it keeps the photo. An
+      // orphan file is recoverable; a lost prescription photo is not.
       let storedRef: string | null = null;
+      let bodyFinished = false;
       try {
         return await withSession(async (db, current) => {
           if (current.sessionId !== session.sessionId) return portalResponse.signedOut();
@@ -245,10 +250,11 @@ export async function portalContext(request: Request) {
             },
             db
           );
+          bodyFinished = true;
           return json({ ok: true, request: created });
         });
       } catch (error) {
-        if (storedRef) {
+        if (storedRef && !bodyFinished) {
           try {
             await discardPrescriptionFile(organizationId, storedRef);
           } catch {

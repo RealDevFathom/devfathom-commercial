@@ -7,7 +7,7 @@
  * Runs as the restricted runtime role with the real `withTenantDb` transactions; skipped
  * without TEST_DATABASE_URL.
  */
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { withPlatformDb, withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
@@ -42,6 +42,32 @@ const tenant = <T>(fn: (db: ScopedDb) => Promise<T>, sc: { branchId: string } = 
   );
 const locations = new Map<string, string>();
 const ruleSetIds: string[] = [];
+// Another organisation holding stock of the same product name: it must never be counted.
+const rival = 'pf1r_' + randomUUID().slice(0, 8);
+const rivalUser = rival + '_user';
+const rivalScope = { organizationId: rival, branchId: rival + '_branch', actorId: rivalUser };
+const rivalTenant = <T>(fn: (db: ScopedDb) => Promise<T>) =>
+  withTenantDb(
+    rival,
+    async (db) => {
+      await db.$queryRaw`SELECT set_config('app.current_branch_id', ${rivalScope.branchId}, true)`;
+      return fn(db);
+    },
+    { timeout: 120000, userId: rivalUser }
+  );
+const who = {
+  org,
+  scope,
+  locations,
+  devices: new Map<string, string>(),
+};
+const rivalWho = {
+  org: rival,
+  scope: rivalScope,
+  locations: new Map<string, string>(),
+  devices: new Map<string, string>(),
+};
+type Who = typeof who;
 
 beforeAll(async () => {
   if (!TEST_DATABASE_URL) return;
@@ -103,6 +129,63 @@ beforeAll(async () => {
     locations.set(branchId, id);
   }
   ruleSetIds.push(await seedPharmacyRegulatoryProfile(withPlatformDb, tenant, scope.branchId));
+  await withPlatformDb((db) =>
+    db.organization.create({
+      data: {
+        id: rival,
+        slug: rival,
+        legalName: rival,
+        displayName: rival,
+        vertical: 'PHARMACY',
+        status: 'ACTIVE',
+        timezone: 'Asia/Karachi',
+      },
+    })
+  );
+  await withTenantDb(rival, async (db) => {
+    await seedDepartments(db as never, [rival], ['PHARMACY']);
+    await db.user.create({
+      data: {
+        id: rivalUser,
+        organizationId: rival,
+        name: rivalUser,
+        email: `${rivalUser}@example.invalid`,
+        department: 'PHARMACY',
+        title: 'Tester',
+        status: 'ACTIVE',
+      },
+    });
+  });
+  rivalWho.locations.set(
+    rivalScope.branchId,
+    await rivalTenant(async (db) => {
+      await db.pharmacyBranch.create({
+        data: {
+          id: rivalScope.branchId,
+          organizationId: rival,
+          code: rivalScope.branchId,
+          name: 'QA',
+          addressLine: 'QA',
+          city: 'QA',
+          provinceCode: 'PB',
+        },
+      });
+      return (
+        await db.pharmacyStockLocation.create({
+          data: {
+            organizationId: rival,
+            branchId: rivalScope.branchId,
+            code: randomUUID(),
+            name: 'Stock',
+            kind: 'STORE',
+          },
+        })
+      ).id;
+    })
+  );
+  ruleSetIds.push(
+    await seedPharmacyRegulatoryProfile(withPlatformDb, rivalTenant, rivalScope.branchId)
+  );
   await tenant(async (db) => {
     const patient = await db.pharmacyPatient.create({
       data: { organizationId: org, displayName: 'PF1 customer' },
@@ -126,13 +209,24 @@ type LotSpec = {
   level?: 'BOX' | 'STRIP';
   unitsPerPack: number;
   quantityUnits: number;
-  expiresAt?: string;
+  /** `null`: an undated, untracked lot (no batch number, no expiry). */
+  expiresAt?: string | null;
   state?: 'RECALLED' | 'QUARANTINED';
   branch?: typeof scope;
+  /** Units a supplier claim holds on this lot (INV-09). */
+  claimUnits?: number;
+  /** Units set aside for an offline counter (OFF-03). */
+  quotaUnits?: number;
 };
 
 /** BOX1 > STRIP10 > UNIT10 with the lots received in the order given. */
-async function medicineWith(db: ScopedDb, name: string, lots: LotSpec[]) {
+async function medicineWith(
+  db: ScopedDb,
+  name: string,
+  lots: LotSpec[],
+  ctx: Who = who
+) {
+  const { org, scope, locations } = ctx;
   const medicine = await db.medicine.create({
     data: {
       organizationId: org,
@@ -165,12 +259,13 @@ async function medicineWith(db: ScopedDb, name: string, lots: LotSpec[]) {
   for (const spec of lots) {
     const lotScope = spec.branch ?? scope;
     await db.$queryRaw`SELECT set_config('app.current_branch_id', ${lotScope.branchId}, true)`;
+    const undated = spec.expiresAt === null;
     const batch = await db.pharmacyManufacturingBatch.create({
       data: {
         organizationId: org,
         medicineId: medicine.id,
-        batchNumber: randomUUID(),
-        expiresAt: new Date(spec.expiresAt ?? '2031-01-01'),
+        batchNumber: undated ? null : randomUUID(),
+        expiresAt: undated ? null : new Date(spec.expiresAt ?? '2031-01-01'),
         expiryPrecision: 'DAY',
       },
     });
@@ -183,8 +278,9 @@ async function medicineWith(db: ScopedDb, name: string, lots: LotSpec[]) {
       supplierInvoiceRef: randomUUID(),
       unitCostMinor: 1,
       printedMrpMinor: 10_000,
-      receivedExpiresAt: batch.expiresAt as Date,
-      receivedExpiryPrecision: 'DAY',
+      receivedExpiresAt: undated ? null : (batch.expiresAt as Date),
+      receivedExpiryPrecision: undated ? null : 'DAY',
+      untracked: undated,
       quantityUnits: spec.quantityUnits,
       idempotencyKey: randomUUID(),
       receivedAt: new Date('2020-01-01'),
@@ -194,6 +290,46 @@ async function medicineWith(db: ScopedDb, name: string, lots: LotSpec[]) {
         where: { id: batch.id },
         data: { state: spec.state, stateReason: 'Synthetic', stateChangedAt: new Date() },
       });
+    if (spec.claimUnits)
+      await db.pharmacySupplierClaim.create({
+        data: {
+          organizationId: org,
+          branchId: lotScope.branchId,
+          inventoryLotId: lot.id,
+          reservedUnits: spec.claimUnits,
+          returnBy: new Date('2032-01-01'),
+          createdById: lotScope.actorId,
+        },
+      });
+    if (spec.quotaUnits) {
+      let deviceId = ctx.devices.get(lotScope.branchId);
+      if (!deviceId) {
+        deviceId = (
+          await db.pharmacyRegisteredDevice.create({
+            data: {
+              organizationId: org,
+              branchId: lotScope.branchId,
+              name: 'Synthetic till',
+              deviceSecretHash: randomBytes(32).toString('hex'),
+              enrolledByActorId: lotScope.actorId,
+            },
+          })
+        ).id;
+        ctx.devices.set(lotScope.branchId, deviceId);
+      }
+      await db.pharmacyDeviceLotQuota.create({
+        data: {
+          organizationId: org,
+          branchId: lotScope.branchId,
+          deviceId,
+          inventoryLotId: lot.id,
+          stockLocationId: locations.get(lotScope.branchId)!,
+          quotaUnits: spec.quotaUnits,
+          grantedByActorId: lotScope.actorId,
+          grantedAt: new Date('2020-01-02'),
+        },
+      });
+    }
     received.push(lot);
   }
   await db.$queryRaw`SELECT set_config('app.current_branch_id', ${scope.branchId}, true)`;
@@ -229,10 +365,17 @@ test('PF1-B1: batch availability equals the per-product rule across mixed lots',
     blocked: `${tag} eq blocked`,
     recalledFirst: `${tag} eq recalled-first`,
     expired: `${tag} eq expired`,
+    undated: `${tag} eq undated`,
+    held: `${tag} eq held`,
+    claimed: `${tag} eq claimed`,
     reserved: `${tag} eq reserved`,
     elsewhere: `${tag} eq elsewhere`,
     nostock: `${tag} eq nostock`,
   };
+  // Another organisation holds a lot of the very same product name; it is never counted.
+  const rivalMade = await rivalTenant((db) =>
+    medicineWith(db, names.plain, [{ unitsPerPack: 10, quantityUnits: 500 }], rivalWho)
+  );
   const made = await tenant(async (db) => {
     const m = {
       plain: await medicineWith(db, names.plain, [{ unitsPerPack: 10, quantityUnits: 50 }]),
@@ -255,9 +398,23 @@ test('PF1-B1: batch availability equals the per-product rule across mixed lots',
       recalledFirst: await medicineWith(db, names.recalledFirst, [
         { unitsPerPack: 10, quantityUnits: 40, state: 'RECALLED', expiresAt: '2030-01-01' },
       ]),
+      // A lot past its date (the first, which would set the line size) and a live one.
       expired: await medicineWith(db, names.expired, [
-        { unitsPerPack: 10, quantityUnits: 20, expiresAt: '2030-01-01' },
+        { unitsPerPack: 10, quantityUnits: 20, expiresAt: '2020-06-01' },
         { unitsPerPack: 10, quantityUnits: 20, expiresAt: '2031-01-01' },
+      ]),
+      // An undated, untracked lot is never treated as expired.
+      undated: await medicineWith(db, names.undated, [
+        { unitsPerPack: 10, quantityUnits: 30, expiresAt: null },
+        { unitsPerPack: 10, quantityUnits: 20, expiresAt: '2031-01-01' },
+      ]),
+      // An offline-counter quota is held back only while offline cash selling is in force.
+      held: await medicineWith(db, names.held, [
+        { unitsPerPack: 10, quantityUnits: 50, quotaUnits: 30 },
+      ]),
+      claimed: await medicineWith(db, names.claimed, [
+        { unitsPerPack: 10, quantityUnits: 50, claimUnits: 20 },
+        { unitsPerPack: 10, quantityUnits: 10, expiresAt: '2032-01-01' },
       ]),
       reserved: await medicineWith(db, names.reserved, [{ unitsPerPack: 10, quantityUnits: 60 }]),
       elsewhere: await medicineWith(db, names.elsewhere, [
@@ -292,8 +449,12 @@ test('PF1-B1: batch availability equals the per-product rule across mixed lots',
     medicineId: entry.medicine.id,
     packLevelId: entry.box.id,
   }));
+  const rivalPairs = [
+    { medicineId: rivalMade.medicine.id, packLevelId: rivalMade.strip.id },
+    { medicineId: rivalMade.medicine.id, packLevelId: rivalMade.box.id },
+  ];
   for (const branch of [scope, otherBranch]) {
-    const all = [...pairs, ...boxPairs];
+    const all = [...pairs, ...boxPairs, ...rivalPairs];
     const batch = await tenant((db) => reservableOrderPacksBatch(db, branch, all), branch);
     for (const pair of all) {
       const single = await tenant(
@@ -304,7 +465,12 @@ test('PF1-B1: batch availability equals the per-product rule across mixed lots',
     }
   }
   // Guard against a vacuous comparison: the fixture really exercises the rules.
-  const here = await tenant((db) => reservableOrderPacksBatch(db, scope, [...pairs, ...boxPairs]));
+  const here = await tenant((db) =>
+    reservableOrderPacksBatch(db, scope, [...pairs, ...boxPairs, ...rivalPairs])
+  );
+  // The other organisation's 500 units are invisible, by id and by name.
+  for (const pair of rivalPairs)
+    expect(here.get(`${pair.medicineId}:${pair.packLevelId}`)).toEqual({ units: 0, packs: 0 });
   const at = (entry: (typeof made)[keyof typeof made], level: 'strip' | 'box') =>
     here.get(`${entry.medicine.id}:${entry[level].id}`)!;
   expect(at(made.plain, 'strip')).toEqual({ units: 50, packs: 5 });
@@ -317,10 +483,21 @@ test('PF1-B1: batch availability equals the per-product rule across mixed lots',
   expect(at(made.reserved, 'strip')).toEqual({ units: 40, packs: 4 });
   expect(at(made.elsewhere, 'strip')).toEqual({ units: 20, packs: 2 });
   expect(at(made.nostock, 'strip')).toEqual({ units: 0, packs: 0 });
+  // The past-dated lot never counts, whichever lot is first; the live one does.
+  expect(at(made.expired, 'strip')).toEqual({ units: 20, packs: 2 });
+  // An undated lot is sellable (an unknown expiry is not an expired one).
+  expect(at(made.undated, 'strip')).toEqual({ units: 50, packs: 5 });
+  // Offline set-asides are ignored while offline cash selling is not in force.
+  expect(at(made.held, 'strip')).toEqual({ units: 50, packs: 5 });
+  // A supplier claim holds its units back from the page.
+  expect(at(made.claimed, 'strip')).toEqual({ units: 40, packs: 4 });
 
   // The page itself: what it lists is what the per-product rule says.
   const listed = await tenant((db) => listStorefrontCatalog(db, scope, `${tag} eq`));
   expect(listed.length).toBeGreaterThanOrEqual(5);
+  const plainRows = listed.filter((row) => row.medicineId === made.plain.medicine.id);
+  expect(plainRows.every((row) => row.availableUnits <= 50)).toBe(true);
+  expect(listed.some((row) => row.medicineId === rivalMade.medicine.id)).toBe(false);
   for (const row of listed) {
     const single = await tenant((db) =>
       reservableOrderPacks(db, scope, row.medicineId, row.packLevelId)

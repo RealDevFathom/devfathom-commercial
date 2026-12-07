@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   submit: vi.fn(),
   limit: vi.fn(),
   audit: vi.fn(),
+  afterCommit: vi.fn(),
 }));
 vi.mock('@/lib/tenancy/host', () => ({
   requestHost: () => 'tenant.example.test',
@@ -17,11 +18,15 @@ vi.mock('@/lib/tenancy/host', () => ({
   isTenantLifecycleAccessible: () => true,
 }));
 vi.mock('@/lib/tenancy/scoped-db', () => ({
-  withTenantDb: async (_org: string, run: (db: unknown) => Promise<unknown>) =>
-    run({
+  withTenantDb: async (_org: string, run: (db: unknown) => Promise<unknown>) => {
+    const result = await run({
       pharmacyCustomer: { findFirst: async () => ({ patientId: 'patient' }) },
       auditLog: { create: mocks.audit },
-    }),
+    });
+    // Stands for the commit and anything after the body: it runs only once the body finished.
+    await mocks.afterCommit();
+    return result;
+  },
 }));
 vi.mock('@/lib/entitlements', () => ({
   resolveOrganizationEntitlements: async () => ({}),
@@ -166,6 +171,12 @@ it('deletes the stored photo when creating the request fails', async () => {
 
 it('keeps the stored photo when the upload succeeds', async () => {
   expect((await POST(request(8))).status).toBe(200);
+  expect(mocks.discard).not.toHaveBeenCalled();
+});
+
+it('keeps the stored photo when something fails after the transaction body finished', async () => {
+  mocks.afterCommit.mockRejectedValueOnce(new Error('commit acknowledgement lost'));
+  await expect(POST(request(8))).rejects.toThrow('commit acknowledgement lost');
   expect(mocks.discard).not.toHaveBeenCalled();
 });
 
