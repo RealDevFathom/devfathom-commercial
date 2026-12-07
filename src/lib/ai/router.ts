@@ -277,20 +277,44 @@ const SETTINGS_FAILURE_LOG_MS = 60_000;
 const DEEP_STRATEGY_CACHE_MS = 30_000;
 const deepStrategyCache = new Map<string, { expiresAt: number; value: boolean }>();
 
-async function storedSettingsCached(now: Date): Promise<StoredAISettings | null> {
-  if (settingsCache && settingsCache.expiresAt > now.getTime()) return settingsCache.value;
-  let value: StoredAISettings | null;
+/**
+ * After a failed policy read, no further read is attempted for this long: callers in
+ * the interval get the outcome the failed read produced, so an outage is not hammered
+ * by one fresh failing query per AI request.
+ */
+const SETTINGS_FAILURE_RETRY_MS = 3_000;
+let settingsInFlight: Promise<StoredAISettings | null> | undefined;
+let settingsFailure: { until: number; error: unknown } | undefined;
+
+/**
+ * The outcome of a failed read: the last known policy while it is within
+ * SETTINGS_MAX_STALE_MS of its real read time, otherwise a fail-closed error. A failed
+ * read never refreshes `readAt`, so the last known policy is never extended.
+ */
+function settingsAfterFailure(nowMs: number, error: unknown): StoredAISettings | null {
+  if (settingsCache && nowMs - settingsCache.readAt <= SETTINGS_MAX_STALE_MS) {
+    return settingsCache.value;
+  }
+  throw new AIUnavailableError(
+    'SETTINGS_UNAVAILABLE',
+    'The AI routing policy could not be read, so AI is unavailable. Please retry shortly.',
+    { cause: error }
+  );
+}
+
+async function readStoredSettings(now: Date): Promise<StoredAISettings | null> {
   try {
-    value = await dependencies.storedSettings();
+    const value = await dependencies.storedSettings();
+    settingsCache = { value, readAt: now.getTime(), expiresAt: now.getTime() + SETTINGS_CACHE_MS };
+    settingsFailure = undefined;
+    return value;
   } catch (error) {
-    // A read that fails after one succeeded keeps the last known policy for at most
-    // SETTINGS_MAX_STALE_MS, so a short outage never turns a forced provider back into
-    // Auto. With no policy ever read, or one too old, the platform policy is unknown and
-    // could be a Force: fail closed, and read again on the next call (the failure is
-    // not cached).
+    // A failed read keeps the last known policy for at most SETTINGS_MAX_STALE_MS, so a
+    // short outage never turns a forced provider back into Auto. With no policy ever
+    // read, or one too old, the platform policy is unknown and could be a Force: fail
+    // closed. The failure is remembered only for SETTINGS_FAILURE_RETRY_MS.
     const nowMs = now.getTime();
-    const usable =
-      settingsCache !== undefined && nowMs - settingsCache.readAt <= SETTINGS_MAX_STALE_MS;
+    settingsFailure = { until: nowMs + SETTINGS_FAILURE_RETRY_MS, error };
     if (
       settingsFailureLoggedAt === undefined ||
       nowMs - settingsFailureLoggedAt >= SETTINGS_FAILURE_LOG_MS
@@ -299,22 +323,29 @@ async function storedSettingsCached(now: Date): Promise<StoredAISettings | null>
       console.error('[ai-router] could not read SuperAdmin AI settings', {
         error: errorName(error),
         hadPrevious: settingsCache !== undefined,
-        usingLastKnown: usable,
+        usingLastKnown:
+          settingsCache !== undefined && nowMs - settingsCache.readAt <= SETTINGS_MAX_STALE_MS,
       });
     }
-    if (!settingsCache || !usable) {
-      throw new AIUnavailableError(
-        'SETTINGS_UNAVAILABLE',
-        'The AI routing policy could not be read, so AI is unavailable. Please retry shortly.',
-        { cause: error }
-      );
-    }
-    // Serve the last known policy without extending its age: readAt stays the last real read.
-    settingsCache = { ...settingsCache, expiresAt: nowMs + SETTINGS_CACHE_MS };
-    return settingsCache.value;
+    return settingsAfterFailure(nowMs, error);
   }
-  settingsCache = { value, readAt: now.getTime(), expiresAt: now.getTime() + SETTINGS_CACHE_MS };
-  return value;
+}
+
+async function storedSettingsCached(now: Date): Promise<StoredAISettings | null> {
+  const nowMs = now.getTime();
+  if (settingsCache && settingsCache.expiresAt > nowMs) return settingsCache.value;
+  // One read at a time: concurrent callers share its outcome.
+  if (settingsInFlight) return settingsInFlight;
+  if (settingsFailure && nowMs < settingsFailure.until) {
+    return settingsAfterFailure(nowMs, settingsFailure.error);
+  }
+  const read = readStoredSettings(now);
+  settingsInFlight = read;
+  try {
+    return await read;
+  } finally {
+    if (settingsInFlight === read) settingsInFlight = undefined;
+  }
 }
 
 async function deepStrategyEnabledCached(organizationId: string, now: Date): Promise<boolean> {
@@ -1242,6 +1273,8 @@ export function __setRouterDependenciesForTests(overrides: Partial<RouterDepende
   dependencies = overrides ? { ...defaultDependencies, ...overrides } : defaultDependencies;
   settingsCache = undefined;
   settingsFailureLoggedAt = undefined;
+  settingsInFlight = undefined;
+  settingsFailure = undefined;
   deepStrategyCache.clear();
   circuits.clear();
   authAlertHours.clear();

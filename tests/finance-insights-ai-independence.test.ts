@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __setRouterDependenciesForTests } from '@/lib/ai/router';
 
 const boundaries = vi.hoisted(() => ({
   actor: vi.fn(),
@@ -229,6 +230,8 @@ async function confirmCompanySettings(f: ReturnType<typeof fixture>) {
 }
 
 beforeEach(() => {
+  // No platform Force: the legacy provider's availability reads the shared policy.
+  __setRouterDependenciesForTests({ storedSettings: async () => null });
   vi.clearAllMocks();
   boundaries.actor.mockReset();
   boundaries.tenantDb.mockReset().mockImplementation(() => {
@@ -251,6 +254,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  __setRouterDependenciesForTests(null);
   expect(boundaries.provider).not.toHaveBeenCalled();
   expect(boundaries.network).not.toHaveBeenCalled();
   useAssistant.getState().setOrganization(null);
