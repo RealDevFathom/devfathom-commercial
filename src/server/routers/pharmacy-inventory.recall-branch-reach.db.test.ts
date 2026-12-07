@@ -503,6 +503,47 @@ describeIfDatabase('RC3 recalls act for the caller’s own branches', () => {
     });
   });
 
+  describe('recallNoticeBranchIdsFor', () => {
+    it('answers every notice in one go, the same as one at a time, leaving out inactive branches', async () => {
+      const first = await seed('batched-a', [
+        { branchId: ids.branchA, units: 10 },
+        { branchId: ids.branchC, units: 10 },
+      ]);
+      const second = await seed('batched-b', [{ branchId: ids.branchB, units: 10 }]);
+      const one = await raise(first);
+      const two = await raise(second);
+      await withTenantDb(ORG, (db) =>
+        db.pharmacyBranch.updateMany({
+          where: { organizationId: ORG, id: ids.branchC },
+          data: { active: false },
+        })
+      );
+      try {
+        await withTenantDb(ORG, async (db) => {
+          const notices = [one, two].map((notice) => ({
+            id: notice.id,
+            batchId: notice.batchId ?? null,
+            medicineId: notice.medicineId ?? null,
+          }));
+          const batched = await refusals.recallNoticeBranchIdsFor(db, ORG, notices);
+          expect([...(batched.get(one.id) ?? [])]).toEqual([ids.branchA]);
+          expect([...(batched.get(two.id) ?? [])]).toEqual([ids.branchB]);
+          for (const notice of notices)
+            expect(await refusals.recallNoticeBranchIds(db, ORG, notice)).toEqual(
+              batched.get(notice.id)
+            );
+        });
+      } finally {
+        await withTenantDb(ORG, (db) =>
+          db.pharmacyBranch.updateMany({
+            where: { organizationId: ORG, id: ids.branchC },
+            data: { active: true },
+          })
+        );
+      }
+    });
+  });
+
   describe('createRecall and setBatchState', () => {
     it('refuse a person who does not reach every branch holding the stock', async () => {
       const seeded = await seed('raise', [

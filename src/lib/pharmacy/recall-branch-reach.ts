@@ -93,39 +93,97 @@ async function stockBranchIds(
   return new Set(lots.map((lot) => lot.branchId));
 }
 
+type ReachNotice = { id: string; batchId: string | null; medicineId: string | null };
+
 /**
- * The active branches a recall notice touches: those holding its batch or medicine (or untracked
- * stock of that medicine), plus those where it quarantined stock that is still held.
+ * The active branches each recall notice touches: those holding its batch or medicine (or
+ * untracked stock of that medicine), plus those where it quarantined stock that is still held.
+ * One read of the batches, one of the lots, one of the quarantine actions and one of the active
+ * branches serve every notice, however many there are.
  */
-export async function recallNoticeBranchIds(
+export async function recallNoticeBranchIdsFor(
   db: ScopedDb,
   organizationId: string,
-  notice: { id: string; batchId: string | null; medicineId: string | null }
-): Promise<Set<string>> {
-  const medicineId = await recallMedicineId(db, organizationId, notice);
-  const branches = medicineId
-    ? await stockBranchIds(db, organizationId, {
-        medicineIds: [medicineId],
-        ...(notice.batchId ? { batchIds: [notice.batchId] } : {}),
-      })
-    : new Set<string>();
+  notices: readonly ReachNotice[]
+): Promise<Map<string, Set<string>>> {
+  const result = new Map<string, Set<string>>(notices.map((notice) => [notice.id, new Set()]));
+  if (!notices.length) return result;
+  const batchIds = [
+    ...new Set(notices.flatMap((notice) => (notice.medicineId ? [] : (notice.batchId ?? [])))),
+  ];
+  const batchMedicine = new Map<string, string>();
+  if (batchIds.length)
+    for (const batch of await db.pharmacyManufacturingBatch.findMany({
+      where: { organizationId, id: { in: batchIds } },
+      select: { id: true, medicineId: true },
+    }))
+      batchMedicine.set(batch.id, batch.medicineId);
+  const medicineOf = (notice: ReachNotice) =>
+    notice.medicineId ?? (notice.batchId ? batchMedicine.get(notice.batchId) : undefined);
+  const medicineIds = [...new Set(notices.flatMap((notice) => medicineOf(notice) ?? []))];
+  if (medicineIds.length) {
+    // Same match as `stockBranchIds`, per notice: a batch recall also reaches untracked stock of
+    // its medicine (it carries no batch number); a medicine recall reaches every batch of it.
+    const lots = await db.pharmacyInventoryLot.findMany({
+      where: {
+        organizationId,
+        branch: { organizationId, active: true },
+        balances: { some: { onHandUnits: { gt: 0 } } },
+        batch: { medicineId: { in: medicineIds } },
+      },
+      select: {
+        branchId: true,
+        manufacturingBatchId: true,
+        untracked: true,
+        batch: { select: { medicineId: true } },
+      },
+    });
+    for (const notice of notices) {
+      const medicineId = medicineOf(notice);
+      if (!medicineId) continue;
+      const branches = result.get(notice.id)!;
+      for (const lot of lots) {
+        if (lot.batch.medicineId !== medicineId) continue;
+        if (!notice.batchId || lot.untracked || lot.manufacturingBatchId === notice.batchId)
+          branches.add(lot.branchId);
+      }
+    }
+  }
   const actions = await db.pharmacyRecallQuarantineAction.findMany({
     where: {
       organizationId,
-      recallNoticeId: notice.id,
+      recallNoticeId: { in: notices.map((notice) => notice.id) },
       reversedAt: null,
     },
-    distinct: ['branchId'],
-    select: { branchId: true },
+    distinct: ['recallNoticeId', 'branchId'],
+    select: { recallNoticeId: true, branchId: true },
   });
   if (actions.length) {
-    const active = await db.pharmacyBranch.findMany({
-      where: { organizationId, active: true, id: { in: actions.map((action) => action.branchId) } },
-      select: { id: true },
-    });
-    for (const branch of active) branches.add(branch.id);
+    const active = new Set(
+      (
+        await db.pharmacyBranch.findMany({
+          where: {
+            organizationId,
+            active: true,
+            id: { in: [...new Set(actions.map((action) => action.branchId))] },
+          },
+          select: { id: true },
+        })
+      ).map((branch) => branch.id)
+    );
+    for (const action of actions)
+      if (active.has(action.branchId)) result.get(action.recallNoticeId)?.add(action.branchId);
   }
-  return branches;
+  return result;
+}
+
+/** `recallNoticeBranchIdsFor` for one notice. */
+export async function recallNoticeBranchIds(
+  db: ScopedDb,
+  organizationId: string,
+  notice: ReachNotice
+): Promise<Set<string>> {
+  return (await recallNoticeBranchIdsFor(db, organizationId, [notice])).get(notice.id) ?? new Set();
 }
 
 /** The same for a recall notice read by id; an unknown notice touches no branch (the action itself refuses it). */

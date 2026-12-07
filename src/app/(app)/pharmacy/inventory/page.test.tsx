@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => ({
   reach: vi.fn(),
   untracked: vi.fn(),
   noticeBranches: vi.fn(),
+  noticeBranchesFor: vi.fn(),
+  toAcknowledge: vi.fn(),
   can: vi.fn(),
   redirect: vi.fn(),
   assigned: vi.fn(),
@@ -50,12 +52,17 @@ vi.mock('@/server/routers/pharmacy-inventory', () => ({
 vi.mock('@/lib/pharmacy/recall-branch-reach', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/pharmacy/recall-branch-reach')>()),
   recallActorReach: mocks.reach,
-  recallNoticeBranchIds: mocks.noticeBranches,
+  recallNoticeBranchIdsFor: mocks.noticeBranchesFor,
 }));
 vi.mock('@/lib/pharmacy/untracked-stock', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/pharmacy/untracked-stock')>();
   mocks.untracked.mockImplementation(actual.untrackedStockForMedicines);
-  return { ...actual, untrackedStockForMedicines: mocks.untracked };
+  mocks.toAcknowledge.mockImplementation(actual.recallBranchesToAcknowledgeFor);
+  return {
+    ...actual,
+    untrackedStockForMedicines: mocks.untracked,
+    recallBranchesToAcknowledgeFor: mocks.toAcknowledge,
+  };
 });
 vi.mock('./break-pack-form', () => ({
   BreakPackForm: (props: unknown) => {
@@ -201,6 +208,16 @@ beforeEach(() => {
   });
   mocks.reach.mockResolvedValue({ all: true, branchIds: new Set([branch.id]) });
   mocks.noticeBranches.mockResolvedValue(new Set([branch.id]));
+  mocks.noticeBranchesFor.mockImplementation(
+    async (_db: unknown, _org: string, notices: { id: string }[]) =>
+      new Map(
+        await Promise.all(notices.map(async (n) => [n.id, await mocks.noticeBranches(n)] as const))
+      )
+  );
+  mocks.toAcknowledge.mockImplementation(
+    async (_db: unknown, _org: string, notices: { id: string }[]) =>
+      new Map(notices.map((n) => [n.id, new Set([branch.id])]))
+  );
   mocks.cycleList.mockResolvedValue([]);
   mocks.createCount.mockResolvedValue({});
   mocks.approveCount.mockResolvedValue({});
@@ -1264,6 +1281,41 @@ describe('RC3 recall refusals on the inventory page', () => {
     expect(screen.getByText(RECALL_ALL_BRANCHES_REFUSAL)).toBeVisible();
     // their own branch can still be acknowledged
     expect(screen.getByRole('button', { name: 'Acknowledge branch' })).toBeEnabled();
+  });
+
+  it('counts acknowledgements against the active branches the recall touches, not every branch', async () => {
+    // three active branches in the organisation, but the recall touches only two of them
+    ctx.db.pharmacyBranch.findMany.mockResolvedValue([
+      branch,
+      { ...branch, id: 'branch-b' },
+      { ...branch, id: 'branch-c' },
+    ]);
+    mocks.toAcknowledge.mockResolvedValue(
+      new Map([['recall-1', new Set([branch.id, 'branch-b'])]])
+    );
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([
+      {
+        ...openRecall,
+        acknowledgements: [{ branchId: branch.id }, { branchId: 'branch-inactive' }],
+      },
+    ]);
+    await show();
+    expect(screen.getByText(/· 1\/2 branches acknowledged/)).toBeVisible();
+    expect(screen.queryByText(/\/3 branches/)).toBeNull();
+  });
+
+  it('reads the touched branches once for every open recall', async () => {
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue(
+      ['recall-1', 'recall-2', 'recall-3'].map((id) => ({ ...openRecall, id }))
+    );
+    await show();
+    expect(mocks.noticeBranchesFor).toHaveBeenCalledTimes(1);
+    expect(mocks.noticeBranchesFor.mock.calls[0]?.[2].map((n: { id: string }) => n.id)).toEqual([
+      'recall-1',
+      'recall-2',
+      'recall-3',
+    ]);
+    expect(mocks.toAcknowledge).toHaveBeenCalledTimes(1);
   });
 
   it('disables acknowledging, and says why, at a branch the person does not work at', async () => {
