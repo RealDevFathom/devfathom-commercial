@@ -52,10 +52,13 @@ import {
   type InventoryPickerKind,
 } from '@/lib/pharmacy/inventory-lot-picker';
 import { formatLotExpiry } from '@/lib/pharmacy/product-class';
-import { untrackedStockForMedicines } from '@/lib/pharmacy/untracked-stock';
+import {
+  recallBranchesToAcknowledgeFor,
+  untrackedStockForMedicines,
+} from '@/lib/pharmacy/untracked-stock';
 import {
   recallActorReach,
-  recallNoticeBranchIds,
+  recallNoticeBranchIdsFor,
   RECALL_ACKNOWLEDGE_REFUSAL,
   RECALL_ALL_BRANCHES_REFUSAL,
 } from '@/lib/pharmacy/recall-branch-reach';
@@ -617,14 +620,14 @@ export default async function PharmacyInventoryPage({
   // UR1: an open recall for a medicine that has untracked stock on this branch says so, with the
   // shelf, so staff check it by hand. Informational only; nothing is blocked because of it.
   const openRecalls = recalls.filter((recall) => recall.status === 'OPEN');
-  const recallBatchIds = openRecalls.flatMap((recall) => (recall.batchId ? [recall.batchId] : []));
+  const recallBatchIds = recalls.flatMap((recall) => (recall.batchId ? [recall.batchId] : []));
   const recallBatchMedicines = recallBatchIds.length
     ? await ctx.db.pharmacyManufacturingBatch.findMany({
         where: { organizationId, id: { in: recallBatchIds } },
         select: { id: true, medicineId: true },
       })
     : [];
-  const medicineOfRecall = (recall: (typeof recalls)[number]) =>
+  const medicineOfRecall = (recall: { medicineId: string | null; batchId: string | null }) =>
     recall.medicineId ??
     recallBatchMedicines.find((batch) => batch.id === recall.batchId)?.medicineId ??
     null;
@@ -643,16 +646,23 @@ export default async function PharmacyInventoryPage({
     actorId: ctx.session.user.id,
   });
   const canAcknowledgeHere = recallReach.branchIds.has(branch.id);
-  const recallsCloseable = new Map<string, boolean>();
-  for (const recall of openRecalls) {
-    recallsCloseable.set(
+  // One read of the touched branches serves every open recall.
+  const touchedByRecall = await recallNoticeBranchIdsFor(ctx.db, organizationId, openRecalls);
+  const recallsCloseable = new Map<string, boolean>(
+    openRecalls.map((recall) => [
       recall.id,
       recallReach.all ||
-        [...(await recallNoticeBranchIds(ctx.db, organizationId, recall))].every((id) =>
-          recallReach.branchIds.has(id)
-        )
-    );
-  }
+        [...(touchedByRecall.get(recall.id) ?? [])].every((id) => recallReach.branchIds.has(id)),
+    ])
+  );
+  // The "n/m branches acknowledged" count: m is the ACTIVE branches the recall touches, from the
+  // same list the close rule and the recall screen use. Numbers only; no other branch is named.
+  const toAcknowledge = await recallBranchesToAcknowledgeFor(
+    ctx.db,
+    organizationId,
+    recalls,
+    (recall) => medicineOfRecall(recall) ?? undefined
+  );
 
   async function perform(data: FormData) {
     'use server';
@@ -1039,7 +1049,9 @@ export default async function PharmacyInventoryPage({
                       </Link>
                     </TableCell>
                     <TableCell>{formatLotExpiry(lot.batch.expiresAt, when)}</TableCell>
-                    <TableCell>{balance.location.name}</TableCell>
+                    <TableCell className="[overflow-wrap:anywhere]">
+                      {balance.location.name}
+                    </TableCell>
                     <TableCell>
                       <StatusPill
                         status={label(balance.disposition)}
@@ -1142,7 +1154,9 @@ export default async function PharmacyInventoryPage({
                       </span>
                     </TableCell>
                     <TableCell>{formatLotExpiry(lot.batch.expiresAt, when)}</TableCell>
-                    <TableCell>{balance.location.name}</TableCell>
+                    <TableCell className="[overflow-wrap:anywhere]">
+                      {balance.location.name}
+                    </TableCell>
                     <TableCell>
                       <StatusPill status="Expired" tone="danger" />
                     </TableCell>
@@ -1217,12 +1231,14 @@ export default async function PharmacyInventoryPage({
           <div className="space-y-2">
             {locations.map((location) => (
               <div
-                className="flex items-center justify-between rounded-[var(--radius-sm)] border border-border-subtle p-3"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-border-subtle p-3"
                 key={location.id}
               >
-                <div>
-                  <p className="font-medium text-text-strong">{location.name}</p>
-                  <p className="text-xs text-text-muted">
+                <div className="min-w-0 flex-1 basis-48">
+                  <p className="font-medium text-text-strong [overflow-wrap:anywhere]">
+                    {location.name}
+                  </p>
+                  <p className="text-xs text-text-muted [overflow-wrap:anywhere]">
                     {label(location.kind)} · code {location.code}
                     {location.coldChain
                       ? ` · ${location.minimumTemperatureC}–${location.maximumTemperatureC} °C`
@@ -1321,7 +1337,7 @@ export default async function PharmacyInventoryPage({
                   className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] bg-surface-sunken p-3 text-sm"
                   key={log.id}
                 >
-                  <span>
+                  <span className="min-w-0 [overflow-wrap:anywhere]">
                     {log.location.name} · {log.temperatureC} °C · {when(log.recordedAt)}
                   </span>
                   <StatusPill
@@ -1649,7 +1665,7 @@ export default async function PharmacyInventoryPage({
             <ul className="mt-2 divide-y divide-border-subtle rounded-[var(--radius-sm)] border border-border-subtle">
               {heldPositions.map(({ lot, balance, hold, releasableUnits }) => (
                 <li className="p-3 text-sm" key={`${lot.id}:${balance.stockLocationId}`}>
-                  <p className="font-medium text-text-strong">
+                  <p className="font-medium text-text-strong [overflow-wrap:anywhere]">
                     {lotProductLabel(lot)} · {batchNumberLabel(lot.batch.batchNumber)} ·{' '}
                     {balance.location.name}
                   </p>
@@ -1883,8 +1899,13 @@ export default async function PharmacyInventoryPage({
                     <div>
                       <p className="font-medium text-text-strong">{recall.reference}</p>
                       <p className="text-xs text-text-muted">
-                        {recall.reason} · {recall.acknowledgements.length}/{branches.length}{' '}
-                        branches acknowledged
+                        {recall.reason} ·{' '}
+                        {
+                          recall.acknowledgements.filter((ack) =>
+                            toAcknowledge.get(recall.id)?.has(ack.branchId)
+                          ).length
+                        }
+                        /{toAcknowledge.get(recall.id)?.size ?? 0} branches acknowledged
                       </p>
                     </div>
                     <StatusPill status={label(recall.status)} tone={tone(recall.status)} />
@@ -2020,7 +2041,7 @@ export default async function PharmacyInventoryPage({
                     <p className="font-mono text-xs uppercase text-text-muted">
                       #{index + 1} · {label(signal.kind)} · due {when(signal.dueAt)}
                     </p>
-                    <h3 className="mt-1 font-semibold text-text-strong">
+                    <h3 className="mt-1 font-semibold text-text-strong [overflow-wrap:anywhere]">
                       {signal.medicine.productName}
                       {signal.location ? ` · ${signal.location.name}` : ''}
                     </h3>
