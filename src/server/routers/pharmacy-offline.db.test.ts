@@ -1046,6 +1046,43 @@ describeIfDatabase('offline transport authorization and conflicts', () => {
       );
     }
   });
+  it('OW3: refuses a mere role ADMIN (no all-branches grant, no assignment) at the offline counter', async () => {
+    const f = await setup();
+    const before = await f.counts();
+    const { resolveTenantActor } = await import('@/lib/tenancy/tenant-actor');
+    const admin = {
+      organization: { id: ORG_A },
+      session: { user: { id: ACTOR, role: 'ADMIN', organizationId: ORG_A } },
+    } as unknown as Awaited<ReturnType<typeof resolveTenantActor>>;
+    const asAdmin = () => vi.mocked(resolveTenantActor).mockResolvedValueOnce(admin);
+    await inOrg(ORG_A, (db) =>
+      db.userPermissionOverride.deleteMany({
+        where: { userId: ACTOR, capability: 'pharmacy:all-branches' },
+      })
+    );
+    try {
+      asAdmin();
+      expect((await f.call('establish')).status).toBe(403);
+      asAdmin();
+      expect((await f.call('snapshot')).status).toBe(403);
+      asAdmin();
+      const replay = await f.replay();
+      expect(replay.status).toBe(403);
+      expect(await replay.json()).toEqual({ error: 'branch_forbidden' });
+      expect(await f.counts()).toEqual(before);
+    } finally {
+      await inOrg(ORG_A, (db) =>
+        db.userPermissionOverride.create({
+          data: {
+            userId: ACTOR,
+            capability: 'pharmacy:all-branches',
+            effect: 'ALLOW',
+            reason: 'Offline counter test operator reaches every branch',
+          },
+        })
+      );
+    }
+  });
   it('refuses changed payload under an accepted key without another sale', async () => {
     const f = await setup();
     expect((await f.replay()).status).toBe(200);

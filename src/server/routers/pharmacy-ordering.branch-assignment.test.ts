@@ -448,6 +448,37 @@ describe('DEV-845 tenant-wide access yields to an explicit DENY', () => {
     expect(annotateAudit).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {
+      label: 'a user override',
+      overrides: [ALL_BRANCHES, { capability: 'reports:financial', effect: 'DENY' as const }],
+      rules: [ORDERS],
+    },
+    {
+      label: 'a role rule',
+      overrides: [ALL_BRANCHES],
+      rules: [ORDERS, { capability: 'pharmacy:refund', effect: 'DENY' as const }],
+    },
+  ])(
+    'refuses a holder of the all-branches grant with any live DENY on $label (as before the grant)',
+    async ({ overrides, rules }) => {
+      const { caller } = fixture({ role: 'EMPLOYEE', rules, overrides, assigned: [] });
+      await expect(caller.staffQueue({ branchId: 'branch-a' })).rejects.toMatchObject(OUTSIDE);
+      expect(listStaffCustomerOrders).not.toHaveBeenCalled();
+    }
+  );
+
+  it('admits the same holder with no DENY anywhere', async () => {
+    const { caller } = fixture({
+      role: 'EMPLOYEE',
+      rules: [ORDERS],
+      overrides: [ALL_BRANCHES],
+      assigned: [],
+    });
+    await caller.staffQueue({ branchId: 'branch-a' });
+    expect(listStaffCustomerOrders).toHaveBeenCalledOnce();
+  });
+
   it('still admits a tenant admin with a DENY at a branch they are assigned to', async () => {
     const { caller } = fixture({
       role: 'ADMIN',

@@ -85,14 +85,29 @@ const outsideScope = () =>
 
 /**
  * DEV-845 / OW3: whoever works at every branch reaches every active branch without an
- * assignment: the owner, or a holder of the personal all-branches grant. This is `branchReach`
- * alone; role ADMIN and `admin:access` do not cross branches.
+ * assignment: the owner, or a holder of the personal all-branches grant (`branchReach`), and only
+ * when no live DENY rule exists. Role ADMIN and `admin:access` do not cross branches.
  */
 async function hasTenantWideOrdersAccess(
   ctx: TRPCContext,
   organizationId: string,
   actorId: string
 ): Promise<boolean> {
+  // As before OW3: anyone with ANY live DENY rule (personal or role) is never organisation-wide
+  // here, a holder of the grant included.
+  const member = await ctx.db.user.findFirst({
+    where: { id: actorId, organizationId, status: 'ACTIVE' },
+    select: {
+      organizationRole: { select: { permissions: { select: { effect: true } } } },
+      permissionOverrides: {
+        where: { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+        select: { effect: true },
+      },
+    },
+  });
+  if (!member) return false;
+  const rules = [...member.permissionOverrides, ...(member.organizationRole?.permissions ?? [])];
+  if (rules.some((rule) => rule.effect === 'DENY')) return false;
   return reachesAllBranches(ctx.db, { organizationId, actorId });
 }
 
@@ -108,7 +123,7 @@ function staffActor(ctx: TRPCContext) {
 /**
  * DEV-845: `pharmacy:orders` says what a staff member may do; this says where.
  * A staff procedure acts only at a branch the session user holds an active
- * assignment to. A live tenant admin or owner keeps every active branch, and
+ * assignment to. The owner or an all-branches holder (with no live DENY rule) keeps every active branch, and
  * that exception is written to the audit entry. A solo owner assigned to the
  * branch passes on the assignment alone.
  */
@@ -373,7 +388,7 @@ export const pharmacyOrderingRouter = router({
       )
     ),
 
-  // DEV-845: runners at the caller's assigned branches (every branch for a tenant admin or owner).
+  // DEV-845: runners at the caller's assigned branches (every branch for the owner or an all-branches holder).
   runners: staffProcedure.query(async ({ ctx }) => {
     const organizationId = ctx.entitlements.organizationId;
     const branchIds = await staffBranchIds(ctx);
@@ -397,7 +412,7 @@ export const pharmacyOrderingRouter = router({
   }),
 
   // DEV-845: customers seen at the caller's assigned branches (an order, a sale
-  // or a refill subscription there); every customer for a tenant admin or owner.
+  // or a refill subscription there); every customer for the owner or an all-branches holder.
   customers: staffProcedure.query(async ({ ctx }) => {
     const organizationId = ctx.entitlements.organizationId;
     const branchIds = await staffBranchIds(ctx);

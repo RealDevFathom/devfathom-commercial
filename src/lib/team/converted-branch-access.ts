@@ -16,9 +16,10 @@ export type ConvertedBranchAccess = {
   /** Administrators converted by the migrations (all-branches personal exception). */
   converted: { userId: string; name: string }[];
   /**
-   * OW3: administrators who were NOT converted because a live deny on everything (`*`) or on all
-   * pharmacy access (`pharmacy:*`) would defeat the grant. They work only at their assigned
-   * branches unless the owner removes the deny or decides otherwise.
+   * OW3: administrators who were NOT converted: a live deny on everything (`*`), on all pharmacy
+   * access (`pharmacy:*`) or on the all-branches access itself would defeat the grant, or an
+   * override row for it already existed (an earlier decision, even an expired one). They work only
+   * at their assigned branches unless the owner removes the deny or decides otherwise.
    */
   notConverted: { userId: string; name: string; reason: string }[];
   /** Active non-admin members holding administrator access, with no branch limit today. */
@@ -29,7 +30,11 @@ const EMPTY: ConvertedBranchAccess = { converted: [], notConverted: [], withoutB
 
 /** The review's reason for an administrator who was not converted. */
 export const NOT_CONVERTED_DENY_REASON =
-  'A deny on everything or on all pharmacy access stopped the conversion. They work only at the branches they are assigned to.';
+  'A deny on everything, on all pharmacy access or on all-branches access stopped the conversion. They work only at the branches they are assigned to.';
+
+/** The review's reason for an administrator who already had an all-branches exception row. */
+export const NOT_CONVERTED_EXISTING_ROW_REASON =
+  'An earlier all-branches decision (for example an expired exception) already existed, so nothing was converted. They work only at the branches they are assigned to.';
 
 /** The statuses the conversion covers: an administrator on leave keeps their reach on return. */
 const CONVERTED_STATUSES = ['ACTIVE', 'ON_LEAVE'] as const;
@@ -139,18 +144,41 @@ export async function listConvertedBranchAccess(
     },
     orderBy: { name: 'asc' },
   });
-  const notConverted = admins
-    .filter(
-      (admin) =>
-        !hasAllCapabilityAccess(admin) &&
-        [...admin.permissionOverrides, ...(admin.organizationRole?.permissions ?? [])].some(
-          (rule) => rule.effect === 'DENY' && ['*', 'pharmacy:*'].includes(rule.capability)
-        ) &&
-        !admin.permissionOverrides.some(
-          (rule) => rule.capability === ALL_BRANCHES_ACTION && rule.effect === 'ALLOW'
-        )
-    )
-    .map((admin) => ({ userId: admin.id, name: admin.name, reason: NOT_CONVERTED_DENY_REASON }));
+  // Every row of the all-branches exception, in any state (expired included): the conversion left
+  // anyone with such a row alone, because the owner had already decided.
+  const existingRows = admins.length
+    ? await db.userPermissionOverride.findMany({
+        where: {
+          organizationId: input.organizationId,
+          capability: ALL_BRANCHES_ACTION,
+          userId: { in: admins.map((admin) => admin.id) },
+        },
+        select: { userId: true, effect: true, expiresAt: true },
+      })
+    : [];
+  const notConverted: ConvertedBranchAccess['notConverted'] = [];
+  for (const admin of admins) {
+    if (hasAllCapabilityAccess(admin)) continue;
+    const mine = existingRows.filter((row) => row.userId === admin.id);
+    // Someone who holds a live grant (converted or given) works at every branch: not listed here.
+    if (mine.some((row) => row.effect === 'ALLOW' && (!row.expiresAt || row.expiresAt > now)))
+      continue;
+    const denied = [
+      ...admin.permissionOverrides,
+      ...(admin.organizationRole?.permissions ?? []),
+    ].some(
+      (rule) =>
+        rule.effect === 'DENY' && ['*', 'pharmacy:*', ALL_BRANCHES_ACTION].includes(rule.capability)
+    );
+    if (denied)
+      notConverted.push({ userId: admin.id, name: admin.name, reason: NOT_CONVERTED_DENY_REASON });
+    else if (mine.length)
+      notConverted.push({
+        userId: admin.id,
+        name: admin.name,
+        reason: NOT_CONVERTED_EXISTING_ROW_REASON,
+      });
+  }
   return {
     converted: rows.map((row) => ({ userId: row.user.id, name: row.user.name })),
     notConverted,
@@ -215,8 +243,9 @@ export async function reportOrganisationWithoutOwner(
 /**
  * OW3: the owner's "Keep access" on the review card. Only the live owner (definition A, never a
  * support session) may do it. It turns the conversion's grant into the owner's own: the creator is
- * set to the owner and the reason rewritten, so it leaves the review list and is no longer removed
- * on demotion. Audited. Returns false when there is no converted grant to keep.
+ * set to the owner and the reason rewritten, so it leaves the review list, is no longer removed
+ * on demotion and counts in the office screens (medicine setup, safety and the rest) too. The
+ * caller verifies the owner's fresh PIN first. Never for the owner's own record. Audited. Returns false when there is no converted grant to keep.
  */
 export async function keepConvertedBranchAccess(
   db: ScopedDb,
@@ -233,6 +262,11 @@ export async function keepConvertedBranchAccess(
   const actor = await loadAccessParty(db, input.organizationId, input.actorId, now);
   if (!actor || !hasAllCapabilityAccess(actor))
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Only the owner can keep this access.' });
+  if (input.userId === input.actorId)
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'You cannot keep your own all-branches access. Another owner decides that.',
+    });
   const row = await db.userPermissionOverride.findFirst({
     where: {
       organizationId: input.organizationId,

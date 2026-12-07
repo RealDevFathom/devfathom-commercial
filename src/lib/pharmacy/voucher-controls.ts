@@ -1,4 +1,4 @@
-import { reachesBranch } from '@/lib/pharmacy/branch-admission';
+import { reachesBranch, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -74,8 +74,12 @@ export async function mayIssueVoucher(
     return false;
   // OW3: the issuer must also reach the branch (`branchReach`); role ADMIN does not cross.
   return (
-    (await reachesBranch(db, { organizationId, actorId: issuerId }, branchId)) &&
-    (await activeMemberMay(db, organizationId, issuerId, { owner: true }))
+    (await reachesBranch(
+      db,
+      { organizationId, actorId: issuerId },
+      branchId,
+      SWITCHED_PATH_REACH
+    )) && (await activeMemberMay(db, organizationId, issuerId, { owner: true }))
   );
 }
 

@@ -1,4 +1,4 @@
-import { reachesBranch } from '@/lib/pharmacy/branch-admission';
+import { reachesBranch, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import { z } from 'zod';
 import type { PharmacyPromotion } from '@/generated/prisma/client';
 import { can, subjectFromSession } from '@/lib/abac';
@@ -260,7 +260,7 @@ export async function promotionCreatorMayManage(
     });
     if (!user || user.organizationId !== organizationId || user.status !== 'ACTIVE') return false;
     if (!(await can(subjectFromSession(user), 'pharmacy:manage', undefined, { db }))) return false;
-    return reachesBranch(db, { organizationId, actorId: userId }, branchId);
+    return reachesBranch(db, { organizationId, actorId: userId }, branchId, SWITCHED_PATH_REACH);
   } catch {
     return false;
   }

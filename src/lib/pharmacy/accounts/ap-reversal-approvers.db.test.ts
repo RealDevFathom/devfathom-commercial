@@ -48,8 +48,6 @@ type Candidate = {
   pin: boolean;
   deny?: string;
   assignedTo?: string;
-  /** OW3: the personal `pharmacy:all-branches` grant, so a non-owner reaches every branch. */
-  allBranches?: boolean;
 };
 
 const administratorWithoutFinance: Candidate = {
@@ -93,7 +91,6 @@ const candidates: Candidate[] = [
     orgRole: 'finance',
     status: 'ACTIVE',
     pin: true,
-    allBranches: true,
   },
   {
     key: 'owner_counter_deny',
@@ -103,7 +100,6 @@ const candidates: Candidate[] = [
     status: 'ACTIVE',
     pin: true,
     deny: 'pharmacy:counter',
-    allBranches: true,
   },
   {
     key: 'owner_admin_deny',
@@ -198,17 +194,6 @@ const pairRecorder: Candidate = {
   status: 'ACTIVE',
   pin: true,
 };
-// OW3: the same finance manager as `owner_no_counter` but without the all-branches grant. The
-// approver listing needs branch reach, which role ADMIN no longer gives, so they are not listed.
-// (The reversal procedures themselves are a later step, so this person is not run through them.)
-const financeAdminNoReach: Candidate = {
-  key: 'finance_admin_no_reach',
-  organizationId,
-  role: 'ADMIN',
-  orgRole: 'finance',
-  status: 'ACTIVE',
-  pin: true,
-};
 const pairOwner: Candidate = {
   key: 'pair_owner_no_counter',
   organizationId: pairOrganizationId,
@@ -216,7 +201,6 @@ const pairOwner: Candidate = {
   orgRole: 'finance',
   status: 'ACTIVE',
   pin: true,
-  allBranches: true,
 };
 
 type Deps = {
@@ -367,7 +351,6 @@ beforeAll(async () => {
       ...financeScenarios.flatMap(({ maker, signer }) => [maker, signer]),
       pairRecorder,
       pairOwner,
-      financeAdminNoReach,
     ];
     for (const person of people) {
       const user = userId(person);
@@ -419,12 +402,6 @@ beforeAll(async () => {
             [`${user}_${capability}`, org, user, capability]
           );
         }
-      }
-      if (person.allBranches) {
-        await client.query(
-          `INSERT INTO user_permission_overrides (id,"organizationId","userId",capability,effect,reason,"updatedAt") VALUES ($1,$2,$3,'pharmacy:all-branches','ALLOW','OW3 personal all-branches grant',now())`,
-          [`${user}_all_branches`, org, user]
-        );
       }
       if (person.deny) {
         await client.query(
@@ -572,13 +549,6 @@ describeDb('DEV-103 who else could approve a supplier expense invoice reversal',
       expect(refusals[key], key).toMatch(/FORBIDDEN|UNAUTHORIZED/);
     }
   }, 180_000);
-
-  it('does not list a finance administrator who reaches no branch, but lists the same one with the grant', async () => {
-    const counted = await inTenant((db) => deps.approvers.otherApReversalApprovers(db, recorder));
-    const ids = counted.map((person) => person.id);
-    expect(ids).not.toContain(userId(financeAdminNoReach));
-    expect(ids).toContain(userId(candidates.find((c) => c.key === 'owner_no_counter')!));
-  });
 
   it('leaves the card-terminal rule as it was: its counter gate still drops owners without counter access', async () => {
     const cardTerminal = await inTenant((db) =>

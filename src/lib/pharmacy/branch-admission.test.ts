@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 
+import { runInBranchReachScope } from './branch-reach-scope';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
   admittedBranchIds,
@@ -10,12 +11,20 @@ import {
   BRANCH_REACH_REFUSAL,
   branchReach,
   branchReachAuditAnnotation,
+  GROUP_B_REACH,
+  isAdmittedBranch,
+  SWITCHED_PATH_REACH,
   mayReachAllBranchesWhere,
   reachesAllBranches,
   reachesBranch,
 } from './branch-admission';
 
-type Rule = { capability: string; effect: string };
+type Rule = {
+  capability: string;
+  effect: string;
+  createdById?: string | null;
+  reason?: string | null;
+};
 type Person = {
   status?: string;
   role?: string;
@@ -255,5 +264,164 @@ describe('OW3: admittedBranchIds, reachesBranch, reachesAllBranches', () => {
         },
       },
     ]);
+  });
+});
+
+const GRANT = 'pharmacy:all-branches';
+const converted: Rule = {
+  capability: GRANT,
+  effect: 'ALLOW',
+  createdById: null,
+  reason: 'Converted from administrator branch exception on 2026-12-07; owner to review',
+};
+const kept: Rule = {
+  capability: GRANT,
+  effect: 'ALLOW',
+  createdById: 'owner1',
+  reason: 'Kept by the owner after the administrator conversion review',
+};
+const ownerGiven: Rule = {
+  capability: GRANT,
+  effect: 'ALLOW',
+  createdById: 'owner1',
+  reason: 'Head office',
+};
+const groupB = (person: Person | null) =>
+  branchReach(dbFor(person).db, actor, undefined, GROUP_B_REACH);
+
+describe('OW3: a conversion grant the owner has not kept does not count in Group B', () => {
+  const admin = (rule: Rule): Person => ({
+    role: 'ADMIN',
+    roleKey: 'manager',
+    overrides: [rule],
+    assigned: ['b1'],
+  });
+  it('converted and unacknowledged: Group B keeps assignments only, the full check admits every branch', async () => {
+    expect((await groupB(admin(converted))).branchIds).toEqual(['b1']);
+    expect((await groupB(admin(converted))).organisationWide).toBe(false);
+    expect((await reach(admin(converted))).organisationWide).toBe(true);
+    expect(
+      (await branchReach(dbFor(admin(converted)).db, actor, undefined, SWITCHED_PATH_REACH))
+        .branchIds
+    ).toEqual(ALL);
+  });
+  it('converted then kept: counts in Group B too', async () => {
+    expect((await groupB(admin(kept))).branchIds).toEqual(ALL);
+  });
+  it('given by the owner personally: counts in Group B too', async () => {
+    expect((await groupB(admin(ownerGiven))).branchIds).toEqual(ALL);
+  });
+  it("a converted row with a creator, or a reason that is not the conversion's, is not the marker", async () => {
+    expect((await groupB(admin({ ...converted, createdById: 'owner1' }))).organisationWide).toBe(
+      true
+    );
+    expect((await groupB(admin({ ...converted, reason: 'Head office' }))).organisationWide).toBe(
+      true
+    );
+  });
+});
+
+describe('OW3: options that keep what a path admitted before', () => {
+  it('a system Owner who is not role ADMIN is refused where the path needed role ADMIN, and admitted by default', async () => {
+    const person: Person = { role: 'EMPLOYEE', roleKey: 'owner', assigned: ['b1'] };
+    const legacy = await branchReach(dbFor(person).db, actor, undefined, SWITCHED_PATH_REACH);
+    expect(legacy).toEqual({ organisationWide: false, reason: null, branchIds: ['b1'] });
+    expect((await reach(person)).organisationWide).toBe(true);
+  });
+  it('a system Owner with role ADMIN is the owner in every path', async () => {
+    const person: Person = { role: 'ADMIN', roleKey: 'owner' };
+    expect((await groupB(person)).branchIds).toEqual(ALL);
+  });
+  it('staff on leave keep their assigned branches where the path never checked status, but never cross branches', async () => {
+    const onLeave: Person = { status: 'ON_LEAVE', assigned: ['b2'] };
+    expect(
+      (await branchReach(dbFor(onLeave).db, actor, undefined, SWITCHED_PATH_REACH)).branchIds
+    ).toEqual(['b2']);
+    expect((await reach(onLeave)).branchIds).toEqual([]);
+    const suspended: Person = { status: 'SUSPENDED', assigned: ['b2'] };
+    expect(
+      (await branchReach(dbFor(suspended).db, actor, undefined, SWITCHED_PATH_REACH)).branchIds
+    ).toEqual([]);
+    const holderOnLeave: Person = { status: 'ON_LEAVE', overrides: allow(GRANT), assigned: ['b2'] };
+    const r = await branchReach(dbFor(holderOnLeave).db, actor, undefined, SWITCHED_PATH_REACH);
+    expect(r).toEqual({ organisationWide: false, reason: null, branchIds: ['b2'] });
+    const ownerOnLeave: Person = {
+      status: 'ON_LEAVE',
+      role: 'ADMIN',
+      roleKey: 'owner',
+      assigned: ['b2'],
+    };
+    expect(
+      (await branchReach(dbFor(ownerOnLeave).db, actor, undefined, GROUP_B_REACH)).organisationWide
+    ).toBe(false);
+  });
+});
+
+describe('OW3: Group B paths (admittedBranchIds) keep their earlier reach', () => {
+  it('refuses a system Owner who is not role ADMIN at an unassigned branch', async () => {
+    const person: Person = { role: 'EMPLOYEE', roleKey: 'owner', assigned: ['b1'] };
+    expect([...(await admittedBranchIds(dbFor(person).db, actor))].sort()).toEqual(['b1']);
+    expect(await isAdmittedBranch(dbFor(person).db, actor, 'b2')).toBe(false);
+  });
+  it('keeps a person on leave at their assigned branches', async () => {
+    const person: Person = { status: 'ON_LEAVE', assigned: ['b2'] };
+    expect([...(await admittedBranchIds(dbFor(person).db, actor))]).toEqual(['b2']);
+    expect(await isAdmittedBranch(dbFor(person).db, actor, 'b2')).toBe(true);
+  });
+  it('does not count a converted, unacknowledged grant, but counts a kept or given one', async () => {
+    const withGrant = (rule: Rule): Person => ({
+      role: 'ADMIN',
+      roleKey: 'manager',
+      overrides: [rule],
+      assigned: ['b1'],
+    });
+    expect([...(await admittedBranchIds(dbFor(withGrant(converted)).db, actor))]).toEqual(['b1']);
+    expect((await admittedBranchIds(dbFor(withGrant(kept)).db, actor)).size).toBe(3);
+    expect((await admittedBranchIds(dbFor(withGrant(ownerGiven)).db, actor)).size).toBe(3);
+  });
+});
+
+describe('OW3: branchReach is memoised for one request only', () => {
+  it('reads the person once per db, person and options inside one request scope', async () => {
+    const { db } = dbFor({ assigned: ['b1'] });
+    const spy = vi.spyOn(db.user, 'findFirst');
+    await runInBranchReachScope(async () => {
+      await branchReach(db, actor);
+      await branchReach(db, actor);
+      await reachesBranch(db, actor, 'b1');
+      expect(spy).toHaveBeenCalledTimes(1);
+      await branchReach(db, actor, undefined, GROUP_B_REACH);
+      expect(spy).toHaveBeenCalledTimes(2);
+      await branchReach(db, { organizationId: 'org', actorId: 'u2' });
+      await branchReach(db, { organizationId: 'org2', actorId: 'u1' });
+      expect(spy).toHaveBeenCalledTimes(4);
+    });
+  });
+  it('memoises nothing outside a request scope, and never across scopes', async () => {
+    const { db } = dbFor({ assigned: ['b1'] });
+    const spy = vi.spyOn(db.user, 'findFirst');
+    await branchReach(db, actor);
+    await branchReach(db, actor);
+    expect(spy).toHaveBeenCalledTimes(2);
+    await runInBranchReachScope(() => branchReach(db, actor));
+    await runInBranchReachScope(() => branchReach(db, actor));
+    expect(spy).toHaveBeenCalledTimes(4);
+  });
+  it('never shares a result across db handles (requests)', async () => {
+    const first = dbFor({ assigned: ['b1'] }).db;
+    const second = dbFor({ assigned: ['b2'] }).db;
+    await runInBranchReachScope(async () => {
+      expect((await branchReach(first, actor)).branchIds).toEqual(['b1']);
+      expect((await branchReach(second, actor)).branchIds).toEqual(['b2']);
+    });
+  });
+  it('is not memoised when a clock is passed', async () => {
+    const { db } = dbFor({ assigned: ['b1'] });
+    const spy = vi.spyOn(db.user, 'findFirst');
+    await runInBranchReachScope(async () => {
+      await branchReach(db, actor, new Date());
+      await branchReach(db, actor, new Date());
+    });
+    expect(spy).toHaveBeenCalledTimes(2);
   });
 });

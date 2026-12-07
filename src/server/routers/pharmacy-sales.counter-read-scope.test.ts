@@ -289,7 +289,8 @@ describe('the counter customer snapshot limits points history by branch (DEV-909
   it('shows staff, managers included, the history of their assigned branches only', async () => {
     await expect(snapshot(caller(), MAIN)).resolves.toBeDefined();
     expect(visibleBranches()).toEqual([MAIN]);
-    expect(db.pharmacyBranchAssignment.findMany).toHaveBeenLastCalledWith({
+    // The reach read (memoised for the call) is made once, ahead of the receipt-grant read.
+    expect(db.pharmacyBranchAssignment.findMany).toHaveBeenCalledWith({
       where: {
         organizationId: 'org-1',
         userId: 'cashier-1',

@@ -40,6 +40,7 @@ const ids = {
   roleOwner: `role_invasg_own_${suffix}`,
   roleWildcard: `role_invasg_all_${suffix}`,
   ownerRoleHolder: `user_invasg_own_${suffix}`,
+  owner: `user_invasg_ownadm_${suffix}`,
   wildcardEmployee: `user_invasg_all_${suffix}`,
   inactiveAdmin: `user_invasg_iadm_${suffix}`,
   demotedAdmin: `user_invasg_dadm_${suffix}`,
@@ -319,7 +320,8 @@ const ADMITTED_OUTCOME: Record<string, string | null> = {
 async function expectAdmittedEverywhere(
   api: InventoryCaller,
   branchId: string,
-  locationCode?: string
+  locationCode?: string,
+  roleAdmin = false
 ) {
   const calls = gatedCalls(api, branchId, locationCode);
   expect(calls).toHaveLength(18);
@@ -330,7 +332,9 @@ async function expectAdmittedEverywhere(
     );
     // Past the branch rule: each call answers its own domain outcome (null: it succeeded), never
     // the branch refusal, and the callers also assert the persisted exception audit row.
-    expect({ name, message }).toEqual({ name, message: ADMITTED_OUTCOME[name] });
+    // The digest's own session rule admits a role ADMIN (the owner) and refuses the holder.
+    const expected = name === 'stockSignalDigest' && roleAdmin ? null : ADMITTED_OUTCOME[name];
+    expect({ name, message }).toEqual({ name, message: expected });
   }
 }
 
@@ -416,6 +420,8 @@ beforeAll(async () => {
       // A non-owner holding the personal all-branches grant (OW3).
       { id: ids.holder, role: 'EMPLOYEE' as const, roleId: ids.roleA },
       { id: ids.ownerRoleHolder, role: 'EMPLOYEE' as const, roleId: ids.roleOwner },
+      // The owner proper: role ADMIN holding the system Owner role (OW3).
+      { id: ids.owner, role: 'ADMIN' as const, roleId: ids.roleOwner },
       { id: ids.wildcardEmployee, role: 'EMPLOYEE' as const, roleId: ids.roleWildcard },
       {
         id: ids.inactiveAdmin,
@@ -593,15 +599,15 @@ describeIfDatabase('inventory branch assignment against Postgres', () => {
 
   // The owner (system `owner` role) and a non-owner with the personal all-branches grant.
   const REACHES_ALL = [
-    ['the owner', 'ownerRoleHolder'],
+    ['the owner', 'owner'],
     ['a holder of the personal all-branches grant', 'holder'],
   ] as const;
 
   it.each(REACHES_ALL)('admits %s to every active branch, and audits it', async (_label, key) => {
     const actorId = ids[key];
-    await act(person(actorId), async (api, ctx) => {
-      await expectAdmittedEverywhere(api, ids.branchA, key);
-      await expectAdmittedEverywhere(api, ids.branchB, key);
+    await act(person(actorId, key === 'owner' ? 'ADMIN' : undefined), async (api, ctx) => {
+      await expectAdmittedEverywhere(api, ids.branchA, key, key === 'owner');
+      await expectAdmittedEverywhere(api, ids.branchB, key, key === 'owner');
       await expect(inventory.admittedInventoryBranchIds(ctx)).resolves.toEqual(
         new Set([ids.branchA, ids.branchB])
       );
@@ -701,6 +707,14 @@ describeIfDatabase('inventory branch assignment against Postgres', () => {
         );
         expect(outcome).toEqual({ name, ...refusalWithoutCapability(name) });
       }
+      await expect(inventory.admittedInventoryBranchIds(ctx)).resolves.toEqual(new Set());
+    });
+  });
+
+  it('refuses a non-admin holding the system Owner role template without an assignment', async () => {
+    // A role label is not the ADMIN role.
+    await act(person(ids.ownerRoleHolder), async (api, ctx) => {
+      await expectRefusedEverywhere(api, ids.branchA, OUTSIDE_SCOPE);
       await expect(inventory.admittedInventoryBranchIds(ctx)).resolves.toEqual(new Set());
     });
   });

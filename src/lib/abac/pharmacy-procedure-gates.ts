@@ -186,7 +186,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyCardTerminal.attempt': {
-    gate: 'protectedProcedure + requireCounterReceiptAccess(canonical pharmacy:counter + counter-family ALLOW + branch assignment/org admin)',
+    gate: 'protectedProcedure + requireCounterReceiptAccess(canonical pharmacy:counter + counter-family ALLOW + branch reach: assignment, the owner or an all-branches holder)',
     lines: ['take-payment/take-payment-branches-by'],
   },
   'pharmacyCardTerminal.availability': {
@@ -395,7 +395,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['controlled-medicines/manage-recalls-whole-pharmacy'],
   },
   'pharmacyInventory.acknowledgeSignal': {
-    gate: 'inventoryControl -> pharmacy:inventory (assigned branch; workspace admin with pharmacy:inventory at any branch, logged)',
+    gate: 'inventoryControl -> pharmacy:inventory (assigned branch; the owner or an all-branches holder with pharmacy:inventory at any branch, logged)',
     lines: ['manage-stock/work-stock-alerts', 'manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.allocateForSale': {
@@ -550,7 +550,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyInventory.drapRecallUntrackedStock': {
-    gate: 'regulatory = capabilityProcedure(pharmacy:safety); rows limited to active branch assignments, every branch for a verified tenant ADMIN with pharmacy:inventory',
+    gate: 'regulatory = capabilityProcedure(pharmacy:safety); rows limited to active branch assignments, every branch for the owner or an all-branches holder with pharmacy:inventory (role ADMIN alone is not enough)',
     lines: ['controlled-medicines/trace-recall-their-branches'],
   },
   'pharmacyInventory.drapRecallQueue': {
@@ -605,7 +605,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyInventory.onHand': {
-    gate: 'auditedProtectedProcedure + admittedScopeFor: any signed-in member assigned to the branch; workspace admin with pharmacy:inventory at any branch',
+    gate: 'auditedProtectedProcedure + admittedScopeFor: any signed-in member assigned to the branch; the owner or an all-branches holder with pharmacy:inventory at any branch',
     lines: ['manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.quarantineExpiring': {
@@ -721,11 +721,11 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['manage-stock/work-stock-alerts', 'manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.stockSignalDashboard': {
-    gate: 'auditedProtectedProcedure + admittedScopeFor: any signed-in member assigned to the branch; workspace admin with pharmacy:inventory at any branch',
+    gate: 'auditedProtectedProcedure + admittedScopeFor: any signed-in member assigned to the branch; the owner or an all-branches holder with pharmacy:inventory at any branch',
     lines: ['manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.stockSignalDigest': {
-    gate: "auditedProtectedProcedure + admittedScopeFor: a member assigned to the branch (workspace admin with pharmacy:inventory at any branch); only their own digest unless admin:access for another person's",
+    gate: "auditedProtectedProcedure + admittedScopeFor: a member assigned to the branch (the owner or an all-branches holder with pharmacy:inventory at any branch); only their own digest unless admin:access for another person's",
     lines: ['manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.temperatureZoneStatuses': {
@@ -777,7 +777,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyLoyalty.adjustPoints': {
-    gate: "requireAdjustAccess -> owner (session ADMIN + admin:access) or requireDrawerManagerAccess (pharmacy:manage, assigned branch) with own approval code and within the owner's manager limit",
+    gate: "requireAdjustAccess -> owner-level (owner or all-branches holder, with admin:access) or requireDrawerManagerAccess (pharmacy:manage, branch reach) with own approval code and within the owner's manager limit",
     lines: ['run-branches/run-cash-drawers-branches'],
   },
   'pharmacyLoyalty.branches': {
@@ -789,7 +789,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyLoyalty.customers': {
-    gate: 'adminProcedure (admin:access)',
+    gate: 'adminProcedure (admin:access) + branch reach of the requested branch (assigned, owner or all-branches holder)',
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyLoyalty.earnRate': {
@@ -797,11 +797,11 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyLoyalty.history': {
-    gate: 'requireHistoryAccess -> owner, or requireDrawerManagerAccess (pharmacy:manage) with history limited to assigned branches',
+    gate: 'requireHistoryAccess -> owner-level (owner or all-branches holder, with admin:access), or requireDrawerManagerAccess (pharmacy:manage) with history limited to the branches they reach',
     lines: ['run-branches/run-cash-drawers-branches'],
   },
   'pharmacyLoyalty.issueCard': {
-    gate: 'requireAdjustAccess -> owner or requireDrawerManagerAccess (pharmacy:manage)',
+    gate: 'requireAdjustAccess -> owner-level (owner or all-branches holder) or requireDrawerManagerAccess (pharmacy:manage)',
     lines: ['run-branches/run-cash-drawers-branches'],
   },
   'pharmacyLoyalty.liability': {
@@ -813,7 +813,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyLoyalty.revokeCard': {
-    gate: 'requireAdjustAccess -> owner or requireDrawerManagerAccess (pharmacy:manage)',
+    gate: 'requireAdjustAccess -> owner-level (owner or all-branches holder) or requireDrawerManagerAccess (pharmacy:manage)',
     lines: ['run-branches/run-cash-drawers-branches'],
   },
   'pharmacyLoyalty.setEarnRate': {
@@ -821,7 +821,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyLoyalty.setMembership': {
-    gate: 'enrol (active=true) -> owner or requireDrawerManagerAccess (pharmacy:manage); deactivate -> owner only',
+    gate: 'enrol (active=true) -> owner-level or requireDrawerManagerAccess (pharmacy:manage); deactivate -> the owner only (hasAllCapabilityAccess)',
     lines: ['run-branches/run-cash-drawers-branches'],
   },
   'pharmacyLoyalty.setReminderLanguage': {
@@ -1267,7 +1267,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'any signed-in member (customer storefront catalogue)',
   },
   'pharmacyOrdering.complete': {
-    gate: "capabilityProcedure('pharmacy:orders') + branch assignment or tenant admin/owner",
+    gate: "capabilityProcedure('pharmacy:orders') + branch assignment, or the owner or an all-branches holder (no live DENY rule)",
     lines: ['customer-orders/work-customer-order-queue'],
   },
   'pharmacyOrdering.createSubscription': {
@@ -1275,7 +1275,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['customer-orders/create-pause-cancel-repeatrefill'],
   },
   'pharmacyOrdering.customers': {
-    gate: "capabilityProcedure('pharmacy:orders'); customers seen at their assigned branches (all for tenant admin/owner)",
+    gate: "capabilityProcedure('pharmacy:orders'); customers seen at their assigned branches (all for the owner or an all-branches holder with no live DENY rule)",
     lines: ['customer-orders/place-orders-customer-see'],
   },
   'pharmacyOrdering.deliveryCommand': {
@@ -2256,7 +2256,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
   },
   'pharmacySales.counterLotOptions': {
     gate: 'assignedBranchScope only; no capability checked',
-    none: 'any signed-in member assigned to the branch (or a workspace administrator); no permission action is checked',
+    none: 'any signed-in member assigned to the branch (or the owner or an all-branches holder); no permission action is checked',
   },
   'pharmacySales.counterReceipt': {
     gate: 'requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt, branch reach (assigned, owner or all-branches holder)',
@@ -2446,7 +2446,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
   },
   'pharmacySales.drawerStatus': {
     gate: 'assignedBranchScope only; no capability checked',
-    none: 'any signed-in member assigned to the branch (or a workspace administrator); no permission action is checked',
+    none: 'any signed-in member assigned to the branch (or the owner or an all-branches holder); no permission action is checked',
   },
   'pharmacySales.fefoOverrideApprovers': {
     gate: 'requireCartWriteAccess -> pharmacy:counter or exact pharmacy:dispense (counter family not DENIED) at branch reach (assigned, owner or all-branches holder)',
@@ -2720,7 +2720,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
   },
   'pharmacySales.substituteProposals': {
     gate: 'assignedBranchScope only; no capability checked',
-    none: 'any signed-in member assigned to the branch (or a workspace administrator); no permission action is checked',
+    none: 'any signed-in member assigned to the branch (or the owner or an all-branches holder); no permission action is checked',
   },
   'pharmacySales.tender': {
     gate: "non-khata -> pharmacy:counter (canonical), cash into another's till only for pharmacy:manage, wallet needs customer's prepaid PIN; khata -> khataScope write (pharmacy:counter), over limit -> a pharmacy:manage approver's approval code (or sole manager password re-auth)",

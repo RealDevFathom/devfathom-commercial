@@ -16,6 +16,7 @@ import { requirePasswordReauthentication } from '@/lib/password-reauthentication
 import {
   admittedBranchIds,
   isBranchOwner,
+  GROUP_B_REACH,
   reachesAllBranches,
 } from '@/lib/pharmacy/branch-admission';
 import { ownPinProblem } from '@/lib/pharmacy/own-pin-policy';
@@ -252,7 +253,7 @@ export async function pinResetDenial(
   // OW3: the owner (any kind `isBranchOwner` knows) or a holder of the all-branches grant resets
   // across branches; everyone else only for a member who shares one of their reached branches.
   if (await isBranchOwner(db, { ...scope, actorId: actor.id })) return null;
-  if (await reachesAllBranches(db, { ...scope, actorId: actor.id })) return null;
+  if (await reachesAllBranches(db, { ...scope, actorId: actor.id }, GROUP_B_REACH)) return null;
   const actorBranches = await admittedBranchIds(db, { ...scope, actorId: actor.id });
   const shared =
     actorBranches.size > 0 &&

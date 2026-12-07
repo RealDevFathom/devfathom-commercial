@@ -3967,15 +3967,41 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
       expect(db.pharmacyStockBalance.findMany).not.toHaveBeenCalled();
     });
 
-    it('shows a head-office ADMIN with inventory reach every branch', async () => {
+    it.each(REACHES_EVERY_BRANCH)(
+      'shows the %s with inventory reach every branch',
+      async (kind) => {
+        grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+        confirmReach(kind);
+        medicineNotice();
+        db.pharmacyStockBalance.findMany.mockResolvedValue([]);
+        await caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' });
+        expect(db.pharmacyStockBalance.findMany.mock.calls[0]![0].where).not.toHaveProperty(
+          'branchId'
+        );
+      }
+    );
+
+    it('shows a mere role ADMIN (safety + inventory, no grant) only their assigned branches', async () => {
       grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
-      confirmAdmin();
+      confirmReach('admin');
       medicineNotice();
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_a' }]);
       db.pharmacyStockBalance.findMany.mockResolvedValue([]);
       await caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' });
-      expect(db.pharmacyStockBalance.findMany.mock.calls[0]![0].where).not.toHaveProperty(
-        'branchId'
-      );
+      expect(db.pharmacyStockBalance.findMany.mock.calls[0]![0].where.branchId).toEqual({
+        in: ['branch_a'],
+      });
+    });
+
+    it('shows a mere role ADMIN with no assignment nothing', async () => {
+      grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+      confirmReach('admin');
+      medicineNotice();
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+      await expect(
+        caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' })
+      ).resolves.toEqual([]);
+      expect(db.pharmacyStockBalance.findMany).not.toHaveBeenCalled();
     });
 
     it('requires the safety permission', async () => {

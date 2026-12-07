@@ -1,7 +1,7 @@
 import { can, subjectFromSession } from '@/lib/abac';
 import { capabilityMatches } from '@/lib/abac/capabilities';
 import { ACTIVE_STATUSES } from '@/lib/auth/session-state';
-import { reachesBranch } from '@/lib/pharmacy/branch-admission';
+import { reachesBranch, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 // DEV-295: accept canonical colon-delimited grants beside legacy dotted grants so migrated
@@ -104,7 +104,12 @@ export async function counterBranchAssignmentDenial(
   organizationId: string,
   branchId: string
 ): Promise<'branch_forbidden' | null> {
-  return (await reachesBranch(db, { organizationId, actorId: user.id }, branchId))
+  return (await reachesBranch(
+    db,
+    { organizationId, actorId: user.id },
+    branchId,
+    SWITCHED_PATH_REACH
+  ))
     ? null
     : 'branch_forbidden';
 }
@@ -156,5 +161,5 @@ export async function actorManagesBranchDrawers(
   )
     return false;
   // The member is already confirmed to belong to this organization above.
-  return reachesBranch(db, { organizationId, actorId: user.id }, branchId);
+  return reachesBranch(db, { organizationId, actorId: user.id }, branchId, SWITCHED_PATH_REACH);
 }

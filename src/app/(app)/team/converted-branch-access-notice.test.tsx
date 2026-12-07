@@ -61,8 +61,14 @@ describe('OW2: converted all-branches access notice', () => {
       },
     });
     render(<ConvertedBranchAccessNotice />);
-    fireEvent.click(screen.getByRole('button', { name: /Keep access.*Ayesha Khan/ }));
-    expect(state.keep).toHaveBeenCalledWith({ userId: 'u1' });
+    const keepButton = screen.getByRole('button', { name: /Keep access.*Ayesha Khan/ });
+    // Keeping needs the owner's fresh PIN: nothing is sent until it is typed.
+    expect((keepButton as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText(CONVERTED_BRANCH_ACCESS_COPY.pinLabel), {
+      target: { value: '4821' },
+    });
+    fireEvent.click(keepButton);
+    expect(state.keep).toHaveBeenCalledWith({ userId: 'u1', pin: '4821' });
     const skipped = screen.getByRole('list', { name: /not converted/i });
     expect(within(skipped).getByText('Dawood Malik')).toBeTruthy();
     expect(within(skipped).getByText('Denied everything.')).toBeTruthy();

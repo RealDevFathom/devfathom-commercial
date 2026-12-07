@@ -291,7 +291,12 @@ import {
 } from '@/lib/pharmacy/day-reopen-authorization';
 
 import { assertInOrganization } from '../org-refs';
-import { branchReach, reachesAllBranches, reachesBranch } from '@/lib/pharmacy/branch-admission';
+import {
+  branchReach,
+  reachesAllBranches,
+  reachesBranch,
+  SWITCHED_PATH_REACH,
+} from '@/lib/pharmacy/branch-admission';
 import { managerBranchIds } from '../pharmacy-manager-branches';
 import {
   LOST_SALE_OUTCOMES,
@@ -510,7 +515,8 @@ async function requireBranchReach(
     !(await reachesBranch(
       ctx.db,
       { organizationId: scope.organizationId, actorId: user.id },
-      branch
+      branch,
+      SWITCHED_PATH_REACH
     ))
   )
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
@@ -543,10 +549,12 @@ async function visibleLoyaltyBranches(
   scope: LedgerScope
 ): Promise<string[] | undefined> {
   const user = ctx.session!.user;
-  const reach = await branchReach(ctx.db, {
-    organizationId: scope.organizationId,
-    actorId: user.id,
-  });
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId: scope.organizationId, actorId: user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
   if (reach.organisationWide) return undefined;
   return [...new Set([scope.branchId, ...reach.branchIds])];
 }
@@ -1260,10 +1268,12 @@ async function counterReceiptGrant(
   const assigned = new Set(rows.map((row) => row.branchId));
   // OW3: crossing branches is `branchReach` alone (the owner, or a holder of the personal
   // all-branches grant). Role ADMIN, and an organization-role key, are not a branch grant.
-  const reach = await branchReach(ctx.db, {
-    organizationId: scope.organizationId,
-    actorId: user.id,
-  });
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId: scope.organizationId, actorId: user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
   return { scope, assigned, orgAdmin: reach.organisationWide };
 }
 
@@ -1333,7 +1343,12 @@ export async function canAccessPharmacyCounter(ctx: TRPCContext): Promise<boolea
     return false;
   }
 
-  const reach = await branchReach(ctx.db, { organizationId, actorId: user.id });
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId, actorId: user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
   const branch = await ctx.db.pharmacyBranch.findFirst({
     where: { organizationId, active: true, id: { in: reach.branchIds } },
     select: { id: true },
@@ -1500,7 +1515,8 @@ export async function dayCloseBranchIds(ctx: TRPCContext): Promise<'ALL' | strin
     return [];
   // OW3: only branch reach (owner or all-branches holder) makes the list unbounded by itself;
   // the close-day capability decisions below are unchanged (a later step).
-  if (await reachesAllBranches(ctx.db, { organizationId, actorId: user.id })) return 'ALL';
+  if (await reachesAllBranches(ctx.db, { organizationId, actorId: user.id }, SWITCHED_PATH_REACH))
+    return 'ALL';
   const options = { db: ctx.db, source: 'TRPC' as const };
   if (await can(subjectFromSession(user), 'pharmacy:close', undefined, options)) return 'ALL';
   return managerBranchIds(ctx, 'pharmacy:close');
@@ -1653,7 +1669,8 @@ export const pharmacySalesRouter = router({
         (await reachesBranch(
           ctx.db,
           { organizationId: user.organizationId, actorId: user.id },
-          input.branchId
+          input.branchId,
+          SWITCHED_PATH_REACH
         )) &&
         user.role === 'ADMIN'
           ? await branchScopeOrForbidden(ctx, input.branchId)
@@ -5157,7 +5174,12 @@ export const pharmacySalesRouter = router({
     const organizationId = ctx.entitlements?.organizationId;
     if (!organizationId) throw new TRPCError({ code: 'UNAUTHORIZED' });
     const user = ctx.session.user;
-    const reach = await branchReach(ctx.db, { organizationId, actorId: user.id });
+    const reach = await branchReach(
+      ctx.db,
+      { organizationId, actorId: user.id },
+      undefined,
+      SWITCHED_PATH_REACH
+    );
     const orgAdmin = reach.organisationWide;
     const [branches, organization] = await Promise.all([
       ctx.db.pharmacyBranch.findMany({

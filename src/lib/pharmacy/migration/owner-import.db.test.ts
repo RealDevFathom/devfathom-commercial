@@ -40,6 +40,10 @@ const people = {
   unassignedAdmin: id('unassigned_admin'),
   /** OW3: the same custom role on an account holding the personal all-branches grant. */
   branchHolder: id('branch_holder'),
+  /** OW3: an ADMIN the conversion gave the grant (no creator), not yet kept by the owner. */
+  convertedAdmin: id('converted_admin'),
+  /** OW3: the same, after the owner pressed "Keep access". */
+  keptAdmin: id('kept_admin'),
 };
 const branchA = id('branch_a');
 const branchB = id('branch_b');
@@ -201,6 +205,8 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
       [people.delegatedAdmin, id('role_delegated'), 'ADMIN'],
       [people.unassignedAdmin, id('role_delegated'), 'ADMIN'],
       [people.branchHolder, id('role_delegated'), 'EMPLOYEE'],
+      [people.convertedAdmin, id('role_delegated'), 'ADMIN'],
+      [people.keptAdmin, id('role_delegated'), 'ADMIN'],
     ];
     for (const [userId, roleId, role] of users)
       await owner.query(
@@ -212,6 +218,13 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
       `INSERT INTO user_permission_overrides (id, "organizationId", "userId", capability, effect, reason, "updatedAt")
        VALUES ($1, $2, $3, 'pharmacy:all-branches', 'ALLOW', 'OW3 personal all-branches grant', now())`,
       [randomUUID(), org, people.branchHolder]
+    );
+    // The conversion's grant (no creator, its reason text), and the same grant after "Keep access".
+    await owner.query(
+      `INSERT INTO user_permission_overrides (id, "organizationId", "userId", capability, effect, reason, "createdById", "updatedAt")
+       VALUES ($1, $2, $3, 'pharmacy:all-branches', 'ALLOW', 'Converted from administrator branch exception on 2026-12-07; owner to review', NULL, now()),
+              ($4, $2, $5, 'pharmacy:all-branches', 'ALLOW', 'Kept by the owner after the administrator conversion review', $6, now())`,
+      [randomUUID(), org, people.convertedAdmin, randomUUID(), people.keptAdmin, people.owner]
     );
     await tenant(async (tx) => {
       for (const branchId of [branchA, branchB])
@@ -422,6 +435,49 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
       await expect(delegated.preview(file([row], branchB, location.storeB))).rejects.toMatchObject({
         code: 'FORBIDDEN',
         message: expect.stringContaining('outside your access'),
+      });
+    });
+
+    describe('OW3: a conversion grant counts here only once the owner keeps it', () => {
+      const groupCAdmitted = (userId: string) =>
+        tenant(async (tx) => {
+          const { counterBranchAssignmentDenial } = await import('../counter-capability');
+          return counterBranchAssignmentDenial(
+            tx,
+            { id: userId, role: 'ADMIN', organizationId: org } as never,
+            org,
+            branchB
+          );
+        });
+
+      it('converted and unacknowledged: refused in medicine setup and import at an unassigned branch, admitted at the counter', async () => {
+        expect(await stagedBranches(people.convertedAdmin, 'ADMIN')).toEqual([]);
+        expect((await caller(people.convertedAdmin, 'ADMIN').options()).branches).toEqual([]);
+        await expect(
+          caller(people.convertedAdmin, 'ADMIN').preview(file([row], branchB, location.storeB))
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: expect.stringContaining('outside your access'),
+        });
+        expect(await groupCAdmitted(people.convertedAdmin)).toBeNull();
+      });
+
+      it('converted then kept: admitted in both', async () => {
+        expect((await stagedBranches(people.keptAdmin, 'ADMIN')).sort()).toEqual(
+          [branchA, branchB].sort()
+        );
+        expect(
+          (await caller(people.keptAdmin, 'ADMIN').preview(file([row], branchB, location.storeB)))
+            .canCommit
+        ).toBe(true);
+        expect(await groupCAdmitted(people.keptAdmin)).toBeNull();
+      });
+
+      it('given by the owner personally: admitted in both', async () => {
+        expect((await stagedBranches(people.branchHolder, 'EMPLOYEE')).sort()).toEqual(
+          [branchA, branchB].sort()
+        );
+        expect(await groupCAdmitted(people.branchHolder)).toBeNull();
       });
     });
 

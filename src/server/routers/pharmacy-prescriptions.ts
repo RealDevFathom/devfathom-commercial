@@ -16,7 +16,7 @@ import {
   searchCounterPatients,
 } from '@/lib/pharmacy/counter-prescriptions';
 import { auditPatientRead, maskedPatient } from '@/lib/pharmacy/patient-prescriptions';
-import { reachesAllBranches } from '@/lib/pharmacy/branch-admission';
+import { reachesAllBranches, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import { counterBranchAssignmentDenial } from '@/lib/pharmacy/counter-capability';
 import { captureRefillReminder, RefillSupportError } from '@/lib/pharmacy/refill-support';
 import {
@@ -698,7 +698,13 @@ export const pharmacyPrescriptionsRouter = router({
       // recorded (older than this rule, branch not provable) is left to an organisation admin.
       // OW3: the exception is whoever works at every branch (the owner or an all-branches holder). A missing fill is
       // reported by `captureRefillReminder` as before.
-      if (!(await reachesAllBranches(ctx.db, { organizationId, actorId: user.id }))) {
+      if (
+        !(await reachesAllBranches(
+          ctx.db,
+          { organizationId, actorId: user.id },
+          SWITCHED_PATH_REACH
+        ))
+      ) {
         const fill = await ctx.db.prescriptionFill.findFirst({
           where: { id: input.fillId, organizationId },
           select: { branchId: true },

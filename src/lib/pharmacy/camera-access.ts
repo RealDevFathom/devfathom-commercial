@@ -1,5 +1,5 @@
 import type { Prisma } from '@/generated/prisma/client';
-import { branchReach } from '@/lib/pharmacy/branch-admission';
+import { branchReach, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 type CameraScope = {
@@ -20,7 +20,9 @@ type CameraScope = {
 async function cameraBranchIds(db: ScopedDb, scope: CameraScope): Promise<string[]> {
   const { organizationId, user } = scope;
   if (!organizationId || !user.id || user.organizationId !== organizationId) return [];
-  return (await branchReach(db, { organizationId, actorId: user.id })).branchIds;
+  return (
+    await branchReach(db, { organizationId, actorId: user.id }, undefined, SWITCHED_PATH_REACH)
+  ).branchIds;
 }
 
 export async function hasPharmacyCameraBranchAccess(

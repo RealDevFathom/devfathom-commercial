@@ -1,4 +1,4 @@
-import { branchReach } from '@/lib/pharmacy/branch-admission';
+import { branchReach, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
@@ -39,7 +39,7 @@ export async function auditActorBranches(
   if (!member || member.status !== 'ACTIVE') return { all: false, anyBranch: false, branchIds: [] };
   // OW3: `anyBranch` is branch reach, never the role: a holder of the all-branches grant acts at
   // every branch; an administrator without it only at their assigned ones.
-  const reach = await branchReach(db, { organizationId, actorId: userId });
+  const reach = await branchReach(db, { organizationId, actorId: userId }, undefined, SWITCHED_PATH_REACH);
   const assignments = await db.pharmacyBranchAssignment.findMany({
     where: { organizationId, userId, active: true, branch: { organizationId, active: true } },
     select: { branchId: true },

@@ -79,6 +79,8 @@ const future = new Date(Date.now() + 30 * 86_400_000);
       await member('denyAdmin', owned, 'ADMIN', 'plain');
       await member('ownerGiven', owned, 'ADMIN', 'plain');
       await member('keepMe', owned, 'ADMIN', 'plain');
+      await member('denyExactAdmin', owned, 'ADMIN', 'plain');
+      await member('expiredRowAdmin', owned, 'ADMIN', 'plain');
       await member('cashierX', owned, 'EMPLOYEE', 'plain');
       await c.query(
         `INSERT INTO user_permission_overrides (id,"organizationId","userId",capability,effect,reason,"expiresAt","updatedAt") VALUES ($1,$2,$3,'admin:access','ALLOW','fixture',$4,now())`,
@@ -98,6 +100,15 @@ const future = new Date(Date.now() + 30 * 86_400_000);
       await c.query(
         `INSERT INTO user_permission_overrides (id,"organizationId","userId",capability,effect,reason,"updatedAt") VALUES ($1,$2,$3,'*','DENY','fixture',now())`,
         [id('deny_star'), owned, id('denyAdmin')]
+      );
+      // Skipped by the conversion too: an exact DENY of the grant, and an expired row that existed.
+      await c.query(
+        `INSERT INTO user_permission_overrides (id,"organizationId","userId",capability,effect,reason,"updatedAt") VALUES ($1,$2,$3,'pharmacy:all-branches','DENY','fixture',now())`,
+        [id('deny_exact'), owned, id('denyExactAdmin')]
+      );
+      await c.query(
+        `INSERT INTO user_permission_overrides (id,"organizationId","userId",capability,effect,reason,"expiresAt","updatedAt") VALUES ($1,$2,$3,'pharmacy:all-branches','ALLOW','fixture',now() - interval '1 day',now())`,
+        [id('expired_row'), owned, id('expiredRowAdmin')]
       );
     }, 60_000);
 
@@ -136,12 +147,15 @@ const future = new Date(Date.now() + 30 * 86_400_000);
     it('lists converted administrators on leave, and the ones skipped for a wildcard deny with the reason', async () => {
       const review = await list('owner');
       expect(review.converted.map((m) => m.userId)).toContain(id('convOnLeave'));
-      expect(review.notConverted).toEqual([
-        expect.objectContaining({
-          userId: id('denyAdmin'),
-          reason: expect.stringMatching(/deny/i),
-        }),
-      ]);
+      const { NOT_CONVERTED_DENY_REASON, NOT_CONVERTED_EXISTING_ROW_REASON } =
+        await import('@/lib/team/converted-branch-access');
+      const byUser = Object.fromEntries(review.notConverted.map((m) => [m.userId, m.reason]));
+      expect(Object.keys(byUser).sort()).toEqual(
+        [id('denyAdmin'), id('denyExactAdmin'), id('expiredRowAdmin')].sort()
+      );
+      expect(byUser[id('denyAdmin')]).toBe(NOT_CONVERTED_DENY_REASON);
+      expect(byUser[id('denyExactAdmin')]).toBe(NOT_CONVERTED_DENY_REASON);
+      expect(byUser[id('expiredRowAdmin')]).toBe(NOT_CONVERTED_EXISTING_ROW_REASON);
     });
 
     it('shows nobody anything unless the viewer is the owner, and nothing in a support session', async () => {
@@ -222,6 +236,11 @@ const future = new Date(Date.now() + 30 * 86_400_000);
         });
       await expect(keep('adminPlain', 'keepMe')).rejects.toMatchObject({ code: 'FORBIDDEN' });
       await expect(keep('owner', 'keepMe', true)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      // The owner can never keep (or approve) their own record: an explicit refusal.
+      await expect(keep('owner', 'owner')).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: expect.stringContaining('your own'),
+      });
       expect(await keep('owner', 'cashierX')).toBe(false);
       expect(await keep('owner', 'keepMe')).toBe(true);
       expect(await overrideOf('keepMe')).toEqual([

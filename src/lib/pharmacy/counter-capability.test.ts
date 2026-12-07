@@ -161,6 +161,30 @@ describe('counterBranchAssignmentDenial (OW3)', () => {
     await expect(denial(fixture({}), 'b-2')).resolves.toBe('branch_forbidden');
   });
 
+  it('keeps a person on leave at the branch they are assigned to, and nowhere else', async () => {
+    const db = () => fixture({ kind: 'staff', reachStatus: 'ON_LEAVE' });
+    await expect(denial(db())).resolves.toBeNull();
+    await expect(denial(db(), 'b-2')).resolves.toBe('branch_forbidden');
+  });
+
+  it('never gives an owner or a holder on leave every branch', async () => {
+    for (const kind of ['owner', 'holder'] as const)
+      await expect(
+        denial(fixture({ assigned: false, kind, reachStatus: 'ON_LEAVE' }))
+      ).resolves.toBe('branch_forbidden');
+  });
+
+  it('refuses a person holding the system Owner role who is not role ADMIN, as before (assigned branches only)', async () => {
+    const db = fixture({ assigned: false, kind: 'staff' });
+    db.user.findFirst.mockResolvedValue({
+      status: 'ACTIVE',
+      role: 'EMPLOYEE',
+      organizationRole: { key: 'owner', isSystem: true, permissions: [] },
+      permissionOverrides: [],
+    });
+    await expect(denial(db)).resolves.toBe('branch_forbidden');
+  });
+
   it('refuses an inactive user', async () => {
     await expect(denial(fixture({ kind: 'owner', reachStatus: 'SUSPENDED' }))).resolves.toBe(
       'branch_forbidden'

@@ -43,8 +43,10 @@ import { readPharmacyMemberAccess } from '@/lib/team/member-access';
 import {
   applyPharmacyMemberRoleTemplate,
   readPharmacyMemberTicking,
+  refuseSupportSessionPin,
   rethrowAccessChange,
   setPharmacyMemberSubRole,
+  verifyAccessPin,
 } from '@/lib/team/member-sub-role-edit';
 
 import { organizationPharmacySettingsRouter } from './organization-pharmacy-settings';
@@ -337,9 +339,33 @@ export const organizationAdminRouter = router({
   /** OW3: the owner keeps a converted administrator's all-branches access; it leaves the review. */
   keepConvertedBranchAccess: adminProcedure
     .meta(refuseSupportSession)
-    .input(z.object({ userId: z.string().trim().min(1).max(128) }).strict())
+    .input(
+      z
+        .object({
+          userId: z.string().trim().min(1).max(128),
+          pin: z.string().min(1).max(64).optional(),
+        })
+        .strict()
+    )
     .mutation(async ({ ctx, input }) => {
       assertPharmacySubRoles(ctx);
+      // Giving every-branch reach is as weighty as a weighty sub-role: the owner's fresh PIN, on
+      // the same shared verifier, checked in its own transaction before the change and never
+      // written to the request audit row.
+      annotateAudit(ctx, { skipInput: true, targetType: 'User', targetId: input.userId });
+      refuseSupportSessionPin({ supportSession: supportSession(ctx) });
+      if (
+        !(await verifyAccessPin({
+          organizationId: organizationId(ctx),
+          actorId: ctx.session.user.id,
+          pin: input.pin,
+          action: 'organizationAdmin.keepConvertedBranchAccess',
+        }))
+      )
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Enter your own PIN to keep this access.',
+        });
       const kept = await ctx.db.$transaction((tx) =>
         keepConvertedBranchAccess(tx as unknown as ScopedDb, {
           organizationId: organizationId(ctx),
@@ -353,7 +379,6 @@ export const organizationAdminRouter = router({
           code: 'NOT_FOUND',
           message: 'There is no converted access to keep.',
         });
-      annotateAudit(ctx, { targetType: 'User', targetId: input.userId });
       return { kept: true };
     }),
 
