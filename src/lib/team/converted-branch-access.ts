@@ -247,6 +247,21 @@ export async function reportOrganisationWithoutOwner(
  * on demotion and counts in the office screens (medicine setup, safety and the rest) too. The
  * caller verifies the owner's fresh PIN first. Never for the owner's own record. Audited. Returns false when there is no converted grant to keep.
  */
+/**
+ * OW4: the owner check on its own, so the caller can run it BEFORE the PIN is verified. A person
+ * who is not the owner is refused without any PIN check, so they can never burn the owner's PIN
+ * attempts or trigger the owner's lockout.
+ */
+export async function assertCanKeepConvertedBranchAccess(
+  db: ScopedDb,
+  input: { organizationId: string; actorId: string },
+  now: Date = new Date()
+): Promise<void> {
+  const actor = await loadAccessParty(db, input.organizationId, input.actorId, now);
+  if (!actor || actor.role !== 'ADMIN' || !hasAllCapabilityAccess(actor))
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Only the owner can keep this access.' });
+}
+
 export async function keepConvertedBranchAccess(
   db: ScopedDb,
   input: {
@@ -260,7 +275,7 @@ export async function keepConvertedBranchAccess(
   if (input.supportSession)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Only the owner can keep this access.' });
   const actor = await loadAccessParty(db, input.organizationId, input.actorId, now);
-  if (!actor || !hasAllCapabilityAccess(actor))
+  if (!actor || actor.role !== 'ADMIN' || !hasAllCapabilityAccess(actor))
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Only the owner can keep this access.' });
   if (input.userId === input.actorId)
     throw new TRPCError({

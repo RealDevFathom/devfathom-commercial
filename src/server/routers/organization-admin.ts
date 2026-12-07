@@ -35,6 +35,7 @@ import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { readUploadRegistryReport } from '@/lib/uploads/registry-report';
 import { readPharmacyRoleAccess, setPharmacyRoleSubRole } from '@/lib/team/role-sub-role-edit';
 import {
+  assertCanKeepConvertedBranchAccess,
   keepConvertedBranchAccess,
   listConvertedBranchAccess,
   reportOrganisationWithoutOwner,
@@ -354,6 +355,12 @@ export const organizationAdminRouter = router({
       // written to the request audit row.
       annotateAudit(ctx, { skipInput: true, targetType: 'User', targetId: input.userId });
       refuseSupportSessionPin({ supportSession: supportSession(ctx) });
+      // OW4: the owner check runs BEFORE the PIN is verified, so a person who is not the owner
+      // is refused without touching the owner's PIN attempts or lockout.
+      await assertCanKeepConvertedBranchAccess(ctx.db, {
+        organizationId: organizationId(ctx),
+        actorId: ctx.session.user.id,
+      });
       if (
         !(await verifyAccessPin({
           organizationId: organizationId(ctx),

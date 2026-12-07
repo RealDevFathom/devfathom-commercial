@@ -15,7 +15,8 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
  * would let approve, with the same gates, and nobody else:
  *   - `adminProcedure`: an active session and `admin:access`;
  *   - `authorizeGeneralJournal`: an owner-level (ADMIN) member of this organization with
- *     `finance:read`, at an active branch of it (an ADMIN may act at every such branch);
+ *     `finance:read`, at an active branch of it that they reach (OW4: assigned to it, the owner, or a holder of the
+ *     all-branches grant; a role ADMIN alone reaches nothing);
  *   - `actorMayRefund`: `pharmacy:manage`;
  *   - `authenticateRefundPin`: an unrevoked own PIN (an enrolled authenticator rides on it) on an
  *     ACTIVE staff profile of an ACTIVE member, so someone on leave, inactive or without a PIN

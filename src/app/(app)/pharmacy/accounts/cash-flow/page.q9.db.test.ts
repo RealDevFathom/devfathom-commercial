@@ -10,6 +10,7 @@ if (url) process.env.DATABASE_URL = url;
 const suite = url ? describe : describe.skip;
 const organizationId = `q9_${randomUUID()}`;
 const branchId = `${organizationId}_branch`;
+const actorId = `${organizationId}_admin`;
 const scope = { organizationId, branchId };
 
 vi.mock('@/lib/tenancy/tenant-actor', () => ({
@@ -21,7 +22,11 @@ vi.mock('@/lib/tenancy/tenant-actor', () => ({
 vi.mock('@/server/trpc', () => ({
   createTRPCContext: async () => {
     const { createTenantDb } = await import('@/lib/tenancy/scoped-db');
-    return { db: createTenantDb(organizationId), entitlements: { organizationId } };
+    return {
+      db: createTenantDb(organizationId),
+      entitlements: { organizationId },
+      session: { user: { id: actorId } },
+    };
   },
 }));
 vi.mock('@/server/routers/pharmacy-finance', () => ({
@@ -63,6 +68,23 @@ suite('cash-flow report date window on PostgreSQL', () => {
       `
     );
     await withTenantDb(organizationId, async (db) => {
+      // OW4: the page offers the branches the person reaches. A role ADMIN works at the branch
+      // they are assigned to.
+      await db.organizationDepartment.create({
+        data: { organizationId, key: 'FINANCE', name: 'Finance' },
+      });
+      await db.user.create({
+        data: {
+          id: actorId,
+          organizationId,
+          name: 'Q9 admin',
+          email: `${actorId}@example.invalid`,
+          department: 'FINANCE',
+          title: 'Accounts',
+          role: 'ADMIN',
+          status: 'ACTIVE',
+        },
+      });
       await db.pharmacyBranch.create({
         data: {
           id: branchId,
@@ -73,6 +95,9 @@ suite('cash-flow report date window on PostgreSQL', () => {
           city: 'Karachi',
           provinceCode: 'SD',
         },
+      });
+      await db.pharmacyBranchAssignment.create({
+        data: { organizationId, branchId, userId: actorId },
       });
       for (const [key, instant, amountMinor] of [
         ['late_sale', '2026-11-30T18:30:00Z', 14525],

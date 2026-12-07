@@ -1,4 +1,10 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+// OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
+// the person reaches every branch the page lists.
+vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
+  reachedBranchFilter: async () => () => true,
+}));
 import { renderToStaticMarkup } from 'react-dom/server';
 const mocks = vi.hoisted(() => ({
   can: vi.fn(),
@@ -33,6 +39,7 @@ vi.mock('@/server/trpc', async () => ({
 vi.mock('@/server/routers/pharmacy-reports', () => ({
   pharmacyReportsRouter: { createCaller: () => ({ branches: mocks.branches }) },
 }));
+import { withReach } from '../../../../../../tests/helpers/branch-reach-fakes';
 import { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 import type { TRPCContext } from '@/server/trpc';
 import { hasModule } from '@/lib/entitlements';
@@ -56,11 +63,16 @@ const totals = [
 ];
 function context(change: Record<string, unknown> = {}) {
   return {
-    db: {
-      $queryRaw: mocks.raw,
-      pharmacyBranch: { findFirst: mocks.branch },
-      financeJournalEntry: { findMany: mocks.journal, count: mocks.count },
-    },
+    // OW4: a role ADMIN assigned to branch_1 (the branch this report reads).
+    db: withReach(
+      {
+        $queryRaw: mocks.raw,
+        pharmacyBranch: { findFirst: mocks.branch },
+        financeJournalEntry: { findMany: mocks.journal, count: mocks.count },
+      } as never,
+      'admin',
+      { branches: ['branch_1'], assigned: ['branch_1'] }
+    ),
     entitlements: { organizationId: 'org_1', enabledModules: ['pharmacy-reports'], modules: [] },
     session: {
       user: { id: 'owner', role: 'ADMIN', status: 'ACTIVE', organizationId: 'org_1' },

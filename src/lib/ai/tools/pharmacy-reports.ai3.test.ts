@@ -1,3 +1,4 @@
+import { withReach } from '../../../../tests/helpers/branch-reach-fakes';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
@@ -31,7 +32,7 @@ function tools() {
     pharmacySupplierClaim: { count },
     pharmacyReceivingException: { count },
     branchRegulatoryProfile: { count },
-  } as never;
+  };
   return buildPharmacyReportTools(
     createAssistantHelpers(
       {
@@ -40,7 +41,11 @@ function tools() {
         role: 'ADMIN',
         enabledModules: ['pharmacy-reports', 'pharmacy-procurement'],
       },
-      db
+      // OW4: a role ADMIN assigned to the branches these tests ask about.
+      withReach(db as never, 'admin', {
+        branches: ['branch_1', 'branch_2'],
+        assigned: ['branch_1', 'branch_2'],
+      })
     )
   );
 }

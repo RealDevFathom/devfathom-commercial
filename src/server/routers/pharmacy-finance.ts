@@ -39,6 +39,7 @@ import {
   PHARMACY_FINANCE_READ,
 } from '@/lib/abac/pharmacy-finance-actions';
 import { canManagePharmacyAccounts } from '@/lib/pharmacy/finance-access';
+import { requireFinanceBranchReach } from '@/lib/pharmacy/finance-branch-reach';
 import { pharmacyFinanceGate } from '../pharmacy-finance-gate';
 import { assertInOrganization } from '../org-refs';
 import { adminProcedure, router, type TRPCContext } from '../trpc';
@@ -136,6 +137,12 @@ async function resolveReportScope(ctx: TRPCContext, branchId: string): Promise<R
       message: 'Organization is outside your report scope.',
     });
   }
+  await requireFinanceBranchReach(
+    ctx.db,
+    { organizationId, actorId: ctx.session?.user?.id ?? '' },
+    branchId,
+    { code: 'FORBIDDEN', message: 'Branch is outside your report scope.' }
+  );
   const branch = await ctx.db.pharmacyBranch.findFirst({
     where: { organizationId, id: branchId, active: true },
     select: { id: true },
@@ -211,6 +218,10 @@ async function scope(ctx: TRPCContext, branchId: string) {
   const organizationId = ctx.entitlements.organizationId;
   const actorId = ctx.session?.user?.id;
   if (!actorId) throw new TRPCError({ code: 'UNAUTHORIZED' });
+  await requireFinanceBranchReach(ctx.db, { organizationId, actorId }, branchId, {
+    code: 'BAD_REQUEST',
+    message: 'That record is not in this workspace.',
+  });
   await assertInOrganization(ctx.db.pharmacyBranch, organizationId, [branchId], { active: true });
   return { organizationId, branchId, actorId };
 }
@@ -472,6 +483,12 @@ export const pharmacyFinanceRouter = router({
         }
       }
       const organizationId = ctx.entitlements.organizationId;
+      await requireFinanceBranchReach(
+        ctx.db,
+        { organizationId, actorId: ctx.session!.user.id },
+        input.branchId,
+        { code: 'FORBIDDEN', message: 'Branch is outside your report scope.' }
+      );
       const branch = await ctx.db.pharmacyBranch.findFirst({
         where: { organizationId, id: input.branchId, active: true },
         select: { id: true },
@@ -493,6 +510,12 @@ export const pharmacyFinanceRouter = router({
     .input(z.object({ branchId: id }))
     .query(async ({ ctx, input }) => {
       const organizationId = ctx.entitlements.organizationId;
+      await requireFinanceBranchReach(
+        ctx.db,
+        { organizationId, actorId: ctx.session.user.id },
+        input.branchId,
+        { code: 'NOT_FOUND', message: 'Branch not found.' }
+      );
       const branch = await ctx.db.pharmacyBranch.findFirst({
         where: { organizationId, id: input.branchId, active: true },
         select: { id: true, name: true },

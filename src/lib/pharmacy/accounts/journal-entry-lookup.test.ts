@@ -21,6 +21,7 @@ vi.mock('@/server/audit', () => ({
 import { hasModule } from '@/lib/entitlements';
 import type { TRPCContext } from '@/server/trpc';
 import { journalEntryLookupRouter } from './journal-entry-lookup';
+import { withReach, type ReachKind } from '../../../../tests/helpers/branch-reach-fakes';
 
 const input = {
   branchId: '!',
@@ -28,12 +29,20 @@ const input = {
   from: '2026-08-01T00:00:00Z',
   to: '2026-08-02T00:00:00Z',
 };
-function caller(overrides: Partial<TRPCContext> = {}) {
+/** OW4: by default a role ADMIN assigned to the branch `!` only. */
+function caller(
+  overrides: Partial<TRPCContext> = {},
+  who: { kind?: ReachKind; assigned?: string[] } = {}
+) {
   return journalEntryLookupRouter.createCaller({
-    db: {
-      pharmacyBranch: { findFirst: mocks.branch },
-      financeJournalEntry: { findFirst: mocks.journal },
-    },
+    db: withReach(
+      {
+        pharmacyBranch: { findFirst: mocks.branch },
+        financeJournalEntry: { findFirst: mocks.journal },
+      } as never,
+      who.kind ?? 'admin',
+      { branches: ['!', 'other'], assigned: who.assigned ?? ['!'] }
+    ),
     entitlements: { organizationId: 'org_1', enabledModules: ['pharmacy-reports'], modules: [] },
     session: {
       expires: 'later',
@@ -168,9 +177,9 @@ describe('exact posted-journal lookup', () => {
   });
 
   it('rejects an overlong lookup window before any database read', async () => {
-    await expect(
-      caller().lookup({ ...input, to: '2026-11-02T00:00:00Z' })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(caller().lookup({ ...input, to: '2026-11-02T00:00:00Z' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
     expect(mocks.branch).not.toHaveBeenCalled();
     expect(mocks.journal).not.toHaveBeenCalled();
   });
@@ -241,9 +250,7 @@ describe('exact posted-journal lookup', () => {
     [
       'out-of-range amount',
       {
-        lines: [
-          { id: 'line-1', accountCode: 'CASH', side: 'DEBIT', amountMinor: 2_147_483_648 },
-        ],
+        lines: [{ id: 'line-1', accountCode: 'CASH', side: 'DEBIT', amountMinor: 2_147_483_648 }],
       },
     ],
   ])('returns no source detail for an invalid %s', async (_name, override) => {
@@ -326,4 +333,29 @@ describe('exact posted-journal lookup', () => {
     expect(mocks.journal).not.toHaveBeenCalled();
     expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'FAILURE' }));
   });
+});
+
+describe('posted-journal lookup branch reach (OW4)', () => {
+  const refusal = { code: 'FORBIDDEN', message: 'Branch is outside your report scope.' };
+
+  it('refuses an administrator assigned to another branch before any branch or journal read', async () => {
+    await expect(caller().lookup({ ...input, branchId: 'other' })).rejects.toMatchObject(refusal);
+    expect(mocks.branch).not.toHaveBeenCalled();
+    expect(mocks.journal).not.toHaveBeenCalled();
+  });
+
+  it('refuses an administrator with no assignment', async () => {
+    await expect(caller({}, { assigned: [] }).lookup(input)).rejects.toMatchObject(refusal);
+    expect(mocks.journal).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'holder'] as const)(
+    'admits the %s at a branch they are not assigned to',
+    async (kind) => {
+      mocks.branch.mockResolvedValue({ id: 'other' });
+      await expect(
+        caller({}, { kind, assigned: [] }).lookup({ ...input, branchId: 'other' })
+      ).resolves.toEqual({ status: 'NOT_FOUND' });
+    }
+  );
 });

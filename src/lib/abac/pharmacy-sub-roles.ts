@@ -614,7 +614,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'workspace-administrator-finance-access',
-        text: 'As a workspace administrator with finance access through a grant or as the workspace owner: approve supplier credit set-offs and reverse supplier invoices and payments with their authenticator code (or PIN, if the owner turned the authenticator off)',
+        text: 'As a workspace administrator with finance access through a grant or as the workspace owner, at a branch you work at (every branch for the owner or someone given work at every branch): approve supplier credit set-offs and reverse supplier invoices and payments with their authenticator code (or PIN, if the owner turned the authenticator off)',
         sites: { 'src/server/routers/pharmacy-ap-invoices.ts': 1 },
       },
       {
@@ -634,7 +634,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'reject-undo-credit-set-offs',
-        text: 'As a workspace administrator with finance access through a grant or as the workspace owner: reject a supplier credit set-off, or undo an approved one with their authenticator code (or PIN, if the owner turned the authenticator off)',
+        text: 'As a workspace administrator with finance access through a grant or as the workspace owner, at a branch you work at: reject a supplier credit set-off, or undo an approved one with their authenticator code (or PIN, if the owner turned the authenticator off)',
         sites: {},
       },
       {
@@ -1071,7 +1071,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'admin-view-repeat-lostsales-packflags',
-        text: 'As a workspace administrator with Use operational reports: view the repeat-purchasing, lost-sales recovery and pack-authentication flag reports for every branch',
+        text: 'As a workspace administrator with Use operational reports: view the repeat-purchasing, lost-sales recovery and pack-authentication flag reports for the branches you work at (every branch for the owner or someone given work at every branch)',
         sites: {},
       },
     ],
@@ -1144,7 +1144,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'admin-view-repeat-lostsales-packflags',
-        text: 'As a workspace administrator with Use financial reports: view the repeat-purchasing, lost-sales recovery and pack-authentication flag reports for every branch',
+        text: 'As a workspace administrator with Use financial reports: view the repeat-purchasing, lost-sales recovery and pack-authentication flag reports for the branches you work at (every branch for the owner or someone given work at every branch)',
         sites: {},
       },
     ],

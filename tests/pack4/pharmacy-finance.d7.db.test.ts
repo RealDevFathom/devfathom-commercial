@@ -24,6 +24,9 @@ const sibling = tenant + '_second';
 const outside = foreign + '_main';
 const absent = prefix + '_absent';
 const actor = tenant + '_admin';
+// OW4: the owner and an all-branches holder, neither assigned to any branch.
+const owner = tenant + '_owner';
+const holder = tenant + '_holder';
 const at = new Date('2024-06-04T12:00:00Z');
 const period = { from: '2024-06-01T00:00:00Z', to: '2024-06-08T00:00:00Z' };
 const rights = [
@@ -67,9 +70,11 @@ const operator = {
   title: 'D7',
 };
 
-function caller(client = db, support = false) {
+function caller(client = db, support = false, as = actor) {
   const user = {
     ...operator,
+    id: as,
+    email: as + '@example.invalid',
     isSupportSession: support,
     ...(support
       ? {
@@ -276,6 +281,41 @@ async function seed(organizationId: string, branches: string[]) {
     }
     if (organizationId !== tenant) return;
     await db.pharmacyBranchAssignment.create({ data: { branchId: assigned, userId: actor } });
+    // OW4: the owner is the system Owner role; the holder is a mere administrator who also holds
+    // the all-branches grant. Neither is assigned to a branch.
+    const ownerRole = await db.organizationRole.create({
+      data: { organizationId, key: 'owner', name: 'Owner', isSystem: true },
+    });
+    for (const id of [owner, holder]) {
+      await db.user.create({
+        data: {
+          id,
+          name: operator.name,
+          department: operator.department,
+          title: operator.title,
+          email: id + '@example.invalid',
+          role: 'ADMIN',
+          status: 'ACTIVE',
+          ...(id === owner ? { organizationRoleId: ownerRole.id } : {}),
+        },
+      });
+    }
+    await db.userPermissionOverride.createMany({
+      data: [
+        ...rights.map((capability) => ({
+          userId: holder,
+          capability,
+          effect: 'ALLOW' as const,
+          reason: 'D7 fixture',
+        })),
+        {
+          userId: holder,
+          capability: 'pharmacy:all-branches',
+          effect: 'ALLOW' as const,
+          reason: 'D7 owner-given all-branches access',
+        },
+      ],
+    });
     await db.userPermissionOverride.createMany({
       data: rights.map((capability) => ({
         userId: actor,
@@ -469,10 +509,22 @@ cases('D7 pharmacy finance under runtime RLS', () => {
         });
       }
 
-      // D7: the finance branch lookup checks the organization and active flag only.
-      it.fails('refuses an unassigned branch exactly like an absent branch', async () => {
+      // OW4: the branch must be one the person reaches; an unassigned branch reads like an absent one.
+      it('refuses an unassigned branch exactly like an absent branch', async () => {
         const nonexistent = await refusal(call(caller(), absent, missing));
         expect(await refusal(call(guardedCaller(), sibling, missing))).toEqual(nonexistent);
+      });
+
+      // OW4: the owner and an all-branches holder reach a branch they are not assigned to; the
+      // refusal an assigned administrator gets for it is the absent-branch refusal.
+      it.each([
+        ['owner', owner],
+        ['holder', holder],
+      ])('does not refuse the %s at an unassigned branch as out of scope', async (_label, who) => {
+        const result = await refusal(call(caller(db, false, who), sibling, missing)).catch(
+          () => null
+        );
+        expect(result).not.toEqual(branchRefusal(name));
       });
 
       if (name in mutations) {
@@ -494,6 +546,22 @@ cases('D7 pharmacy finance under runtime RLS', () => {
       }
     });
   }
+
+  // OW4: the owner and an all-branches holder are served at a branch they are not assigned to.
+  it.each([
+    ['owner', owner],
+    ['holder', holder],
+  ])('serves the bookkeeping workspace of an unassigned branch to the %s', async (_label, who) => {
+    await expect(caller(db, false, who).workspace({ branchId: sibling })).resolves.toBeDefined();
+  });
+
+  // ...and a mere administrator, with every right but no assignment and no grant, is not.
+  it('refuses the bookkeeping workspace of an unassigned branch to a mere administrator', async () => {
+    await expect(caller().workspace({ branchId: sibling })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Branch not found.',
+    });
+  });
 
   for (const [name, model] of [
     ['post', 'pharmacyBookkeepingTransaction'],

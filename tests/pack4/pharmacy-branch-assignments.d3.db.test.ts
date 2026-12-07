@@ -480,9 +480,9 @@ describe.skipIf(!url)('D3 pharmacy branch assignments on PostgreSQL 16', () => {
       }
     );
 
-    // The two listings and three branch-addressed writes reach a tenant-wide lookup with no assignment predicate.
-    // An unassigned administrator without a `*` grant is not organisation-wide, so list, assign and unassign stay pinned.
-    it.fails.each(['list', 'assign', 'unassign'] as const)(
+    // OW4: an unassigned administrator without the owner's authority is not organisation-wide, so
+    // list shows nothing and assign and unassign refuse before any tenant-wide lookup.
+    it.each(['list', 'assign', 'unassign'] as const)(
       '%s hides an unassigned branch as completely as an absent branch',
       (name) => {
         const result = observations.get(name)!;
@@ -491,6 +491,123 @@ describe.skipIf(!url)('D3 pharmacy branch assignments on PostgreSQL 16', () => {
         expect(result.present).toEqual(result.absent);
       }
     );
+  });
+
+  describe('OW4 who may change who works at a branch', () => {
+    const authority = {
+      code: 'FORBIDDEN',
+      message:
+        'Only the owner, or someone the owner has given all-branch access, can change who works at a branch.',
+    };
+
+    it('refuses a mere administrator assigned to the branch: assign and unassign change nothing', async () => {
+      await example(a, 'admin', async (db) => {
+        await db.pharmacyBranchAssignment.create({
+          data: { id: a + '_link_admin', branchId: target(a).branchId, userId: a + '_admin' },
+        });
+        const before = await state(db, a);
+        const c = caller(db, a, 'admin');
+        await expect(
+          c.assign({ branchId: target(a).branchId, userId: a + '_denied' })
+        ).rejects.toMatchObject(authority);
+        await expect(c.unassign({ assignmentId: target(a).assignmentId })).rejects.toMatchObject(
+          authority
+        );
+        expect(await state(db, a)).toEqual(before);
+      });
+    });
+
+    it('lets the all-branches holder assign and unassign, but never assign themselves', async () => {
+      await example(a, 'admin', async (db) => {
+        await db.userPermissionOverride.create({
+          data: {
+            organizationId: a,
+            userId: a + '_admin',
+            capability: 'pharmacy:all-branches',
+            effect: 'ALLOW',
+            reason: 'D3 owner-given all-branches access',
+          },
+        });
+        const c = caller(db, a, 'admin');
+        await expect(
+          c.assign({ branchId: target(a).branchId, userId: a + '_admin' })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'You cannot assign yourself to a branch.',
+        });
+        expect(await db.pharmacyBranchAssignment.count({ where: { userId: a + '_admin' } })).toBe(
+          0
+        );
+        await expect(c.unassign({ assignmentId: target(a).assignmentId })).resolves.toEqual({
+          id: target(a).assignmentId,
+        });
+        await expect(
+          c.assign({ branchId: target(a).branchId, userId: a + '_member' })
+        ).resolves.toEqual({ id: target(a).assignmentId });
+      });
+    });
+
+    it('the owner cannot assign themselves either', async () => {
+      await example(a, 'owner', async (db) => {
+        await db.pharmacyBranchAssignment.delete({ where: { id: a + '_link_owner' } });
+        await expect(
+          caller(db, a, 'owner').assign({ branchId: target(a).branchId, userId: a + '_owner' })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'You cannot assign yourself to a branch.',
+        });
+      });
+    });
+
+    it('list shows an assigned administrator only their branches and the owner every branch', async () => {
+      await example(a, 'admin', async (db) => {
+        await db.pharmacyBranch.create({
+          data: {
+            id: a + '_second',
+            code: 'D3B',
+            name: 'second',
+            addressLine: 'Fixture road',
+            city: 'Fixture city',
+            provinceCode: 'PB',
+          },
+        });
+        await db.pharmacyBranchAssignment.createMany({
+          data: [
+            { id: a + '_link_admin', branchId: target(a).branchId, userId: a + '_admin' },
+            { id: a + '_second_link', branchId: a + '_second', userId: a + '_member' },
+          ],
+        });
+        const own = await caller(db, a, 'admin').list();
+        expect(own.branches.map((row) => row.id)).toEqual([target(a).branchId]);
+        expect(own.assignments.every((row) => row.branchId === target(a).branchId)).toBe(true);
+        const all = await caller(db, a, 'owner').list();
+        expect(all.branches.map((row) => row.id).sort()).toEqual(
+          [target(a).branchId, a + '_second'].sort()
+        );
+        expect(all.assignments.map((row) => row.branchId)).toContain(a + '_second');
+      });
+    });
+
+    it('unassigning at a branch outside the holder reach reads as not found', async () => {
+      await example(a, 'admin', async (db) => {
+        await db.userPermissionOverride.create({
+          data: {
+            organizationId: a,
+            userId: a + '_admin',
+            capability: 'pharmacy:all-branches',
+            effect: 'ALLOW',
+            reason: 'D3 owner-given all-branches access',
+          },
+        });
+        await db.pharmacyBranch.update({
+          where: { id: target(a).branchId },
+          data: { active: false },
+        });
+        await expect(
+          caller(db, a, 'admin').unassign({ assignmentId: target(a).assignmentId })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Assignment was not found.' });
+      });
+    });
   });
 
   describe('retry of an authorized mutation', () => {

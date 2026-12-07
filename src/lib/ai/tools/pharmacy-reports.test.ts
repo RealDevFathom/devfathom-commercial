@@ -1,3 +1,4 @@
+import { withReach } from '../../../../tests/helpers/branch-reach-fakes';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createAnthropic } from '@ai-sdk/anthropic';
@@ -28,7 +29,7 @@ function toolExecute(timeZone = 'Asia/Karachi') {
     pharmacySupplierClaim: { count },
     pharmacyReceivingException: { count },
     branchRegulatoryProfile: { count },
-  } as never;
+  };
   const helpers = createAssistantHelpers(
     {
       organizationId: 'org_1',
@@ -36,7 +37,11 @@ function toolExecute(timeZone = 'Asia/Karachi') {
       role: 'ADMIN',
       enabledModules: ['pharmacy-reports'],
     },
-    db
+    // OW4: a role ADMIN assigned to the branches these tests ask about.
+    withReach(db as never, 'admin', {
+      branches: ['branch_1', 'branch_2'],
+      assigned: ['branch_1', 'branch_2'],
+    })
   );
   return buildPharmacyReportTools(helpers).askPharmacyReports.execute! as (input: {
     metricKeys: string[];
@@ -55,11 +60,14 @@ function ownerQuestionExecute(role = 'ADMIN') {
     pharmacySupplierClaim: { count },
     pharmacyReceivingException: { count },
     branchRegulatoryProfile: { count },
-  } as never;
+  };
   return buildPharmacyReportTools(
     createAssistantHelpers(
       { organizationId: 'org_1', userId: 'user_1', role, enabledModules: ['pharmacy-reports'] },
-      db
+      withReach(db as never, 'admin', {
+        branches: ['branch_1', 'branch_2'],
+        assigned: ['branch_1', 'branch_2'],
+      })
     )
   ).askPharmacyOwnerQuestion.execute! as (input: {
     topic: 'sales' | 'stock' | 'khata' | 'lost_demand';
@@ -238,7 +246,9 @@ describe('Ask Fathom pharmacy reports', () => {
     expect(queryRaw).not.toHaveBeenCalled();
     await expect(execute()(input)).resolves.toMatchObject({ kind: 'unknown' });
     expect(branchFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { organizationId: 'org_1', active: true } })
+      expect.objectContaining({
+        where: { organizationId: 'org_1', active: true, id: { in: ['branch_1', 'branch_2'] } },
+      })
     );
     expect(queryRaw).toHaveBeenCalled();
   });
@@ -436,10 +446,14 @@ const repeatResult = {
 
 function insightTools(role = 'ADMIN', enabledModules = ['pharmacy-reports']) {
   return buildPharmacyReportTools(
-    createAssistantHelpers({ organizationId: 'org_1', userId: 'user_1', role, enabledModules }, {
-      pharmacyBranch: { findMany: branchFindMany },
-      $queryRaw: queryRaw,
-    } as never)
+    createAssistantHelpers(
+      { organizationId: 'org_1', userId: 'user_1', role, enabledModules },
+      withReach(
+        { pharmacyBranch: { findMany: branchFindMany }, $queryRaw: queryRaw } as never,
+        'admin',
+        { branches: ['branch_1', 'branch_2'], assigned: ['branch_1', 'branch_2'] }
+      )
+    )
   );
 }
 function insightExecute(role = 'ADMIN') {
@@ -486,7 +500,9 @@ describe('pharmacy business insight execution', () => {
       '/pharmacy/finance?branch=branch_1&marginFrom=2026-06-01&marginTo=2026-07-01'
     );
     expect(branchFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { organizationId: 'org_1', active: true } })
+      expect.objectContaining({
+        where: { organizationId: 'org_1', active: true, id: { in: ['branch_1', 'branch_2'] } },
+      })
     );
     expect(queryRaw).toHaveBeenCalledTimes(1);
     expect(readRepeatPurchasing).not.toHaveBeenCalled();
@@ -685,4 +701,69 @@ it('uses the requested workspace clock on either side of Karachi midnight', asyn
       period: { from: date, to: date },
     });
   }
+});
+
+describe('OW4 the assistant answers only for branches the person reaches', () => {
+  function ownerQuestionAs(kind: 'admin' | 'owner', assigned: string[]) {
+    // Like the database: only the branches the query asks for come back.
+    branchFindMany.mockImplementation(async ({ where }: { where: { id?: { in: string[] } } }) =>
+      [
+        { id: 'branch_1', name: 'Main' },
+        { id: 'branch_2', name: 'Second' },
+      ].filter((row) => !where.id || where.id.in.includes(row.id))
+    );
+    const db = withReach(
+      {
+        organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
+        pharmacyBranch: { findMany: branchFindMany },
+        $queryRaw: queryRaw,
+      } as never,
+      kind,
+      { branches: ['branch_1', 'branch_2'], assigned }
+    );
+    return buildPharmacyReportTools(
+      createAssistantHelpers(
+        {
+          organizationId: 'org_1',
+          userId: 'user_1',
+          role: 'ADMIN',
+          enabledModules: ['pharmacy-reports'],
+        },
+        db
+      )
+    ).askPharmacyOwnerQuestion.execute! as (input: {
+      topic: 'sales';
+      branch: string;
+      from: string;
+      to: string;
+    }) => Promise<Record<string, unknown>>;
+  }
+  const ask = (branch: string) => ({
+    topic: 'sales' as const,
+    branch,
+    from: '2026-11-01',
+    to: '2026-11-07',
+  });
+
+  beforeEach(() => abacCan.mockResolvedValue(true));
+
+  it('does not find a branch the administrator is not assigned to', async () => {
+    const result = await ownerQuestionAs('admin', ['branch_1'])(ask('Second'));
+    expect(result.kind).not.toBe('answer');
+    expect(queryRaw).not.toHaveBeenCalled();
+    expect(branchFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org_1', active: true, id: { in: ['branch_1'] } },
+      })
+    );
+  });
+
+  it('finds every branch for the owner', async () => {
+    await ownerQuestionAs('owner', [])(ask('Second'));
+    expect(branchFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org_1', active: true, id: { in: ['branch_1', 'branch_2'] } },
+      })
+    );
+  });
 });

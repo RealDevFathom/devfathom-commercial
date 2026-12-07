@@ -19,6 +19,7 @@ import {
 } from '@/lib/pharmacy/growth-insights';
 import { generateMarketingAttribution } from '@/lib/pharmacy/marketing-attribution';
 import { TRPCError } from '@trpc/server';
+import { branchReach, reachesBranch, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import { z } from 'zod';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { readAskFathomSettings } from '@/lib/ai/ask-fathom-settings';
@@ -78,7 +79,8 @@ import { rateLimit } from '@/lib/rate-limit';
 import { protectedProcedure, router, type TRPCContext } from '../trpc';
 
 type MarketingAccessContext = Pick<TRPCContext, 'session' | 'entitlements' | 'audit'> & {
-  db: Pick<ScopedDb, 'organization' | 'pharmacyBranch'> & AuthzDb;
+  db: Pick<ScopedDb, 'organization' | 'pharmacyBranch' | 'user' | 'pharmacyBranchAssignment'> &
+    AuthzDb;
 };
 
 /**
@@ -127,7 +129,17 @@ async function scope(ctx: MarketingAccessContext, branchId: string): Promise<Mar
     where: { organizationId: organization.id, id: branchId, active: true },
     select: { id: true },
   });
-  if (!branch)
+  // OW4: `admin:access` says who may open Marketing; the branch must also be one the person
+  // reaches (assigned, the owner, or an all-branches holder). Same refusal as a missing branch.
+  if (
+    !branch ||
+    !(await reachesBranch(
+      ctx.db as ScopedDb,
+      { organizationId: organization.id, actorId: ctx.session!.user.id },
+      branchId,
+      SWITCHED_PATH_REACH
+    ))
+  )
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'An active pharmacy branch is required. Activate a branch or ask for access to one.',
@@ -371,8 +383,14 @@ export const pharmacyMarketingRouter = router({
     ),
   branches: protectedProcedure.query(async ({ ctx }) => {
     const organization = await owner(ctx);
+    const reach = await branchReach(
+      ctx.db,
+      { organizationId: organization.id, actorId: ctx.session!.user.id },
+      undefined,
+      SWITCHED_PATH_REACH
+    );
     return ctx.db.pharmacyBranch.findMany({
-      where: { organizationId: organization.id, active: true },
+      where: { organizationId: organization.id, active: true, id: { in: reach.branchIds } },
       select: { id: true, name: true },
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
     });

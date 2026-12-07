@@ -184,10 +184,45 @@ describe.skipIf(!url)('T4 voucher and bill guards', () => {
         },
       })
     );
+    // OW4: marketing also needs the branch to be one the person reaches, so the cashier works at
+    // branch A for this case: the grant alone still does not make them the owner.
+    const assignment = await withTenantDb(organizationId, (db) =>
+      db.pharmacyBranchAssignment.create({
+        data: { organizationId, branchId, userId: cashier },
+      })
+    );
     try {
       await expect(issue(context(cashier, 'EMPLOYEE'))).rejects.toMatchObject({
         code: 'FORBIDDEN',
         message: 'An active workspace owner is required to issue vouchers.',
+      });
+    } finally {
+      await withTenantDb(organizationId, (db) =>
+        db.pharmacyBranchAssignment.delete({ where: { id: assignment.id } })
+      );
+      await withTenantDb(organizationId, (db) =>
+        db.userPermissionOverride.delete({ where: { id: grant.id } })
+      );
+    }
+  });
+
+  it('refuses the same administrative marketing grant at a branch the cashier does not work at', async () => {
+    const grant = await withTenantDb(organizationId, (db) =>
+      db.userPermissionOverride.create({
+        data: {
+          organizationId,
+          userId: cashier,
+          capability: 'admin:access',
+          effect: 'ALLOW',
+          reason: 'Fixture marketing access',
+        },
+      })
+    );
+    try {
+      await expect(issue(context(cashier, 'EMPLOYEE'))).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message:
+          'An active pharmacy branch is required. Activate a branch or ask for access to one.',
       });
     } finally {
       await withTenantDb(organizationId, (db) =>
