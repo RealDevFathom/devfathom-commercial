@@ -78,6 +78,7 @@ import { Prisma } from '@/generated/prisma/client';
 import { FinancePostingError } from '@/lib/finance/journal';
 import { moduleForProcedure } from '@/lib/module-catalog';
 import { EXPIRY_CLAIM_MAX_POSITIONS } from '@/lib/pharmacy/expiry-claim';
+import { RECALL_ACKNOWLEDGE_REFUSAL } from '@/lib/pharmacy/recall-branch-reach';
 import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
 import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 
@@ -1667,7 +1668,17 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
     });
   });
 
+  /** RC3: the live person the reach rule reads: an active member, assigned to `branch_a` below. */
+  const assignedMember = () =>
+    db.user.findFirst.mockResolvedValue({
+      status: 'ACTIVE',
+      role: 'EMPLOYEE',
+      organizationRole: { key: 'safety', isSystem: false, permissions: [] },
+      permissionOverrides: [],
+    });
+
   it('allows an exact pharmacy:safety grant to acknowledge a recall', async () => {
+    assignedMember();
     db.user.findUnique.mockResolvedValue({
       organizationRole: {
         permissions: [{ capability: 'pharmacy:safety', effect: 'ALLOW' }],
@@ -1695,12 +1706,27 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
     });
   });
 
+  it('refuses a safety holder acknowledging for a branch they are not assigned to', async () => {
+    assignedMember();
+    db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_other' }]);
+    db.user.findUnique.mockResolvedValue({
+      organizationRole: { permissions: [{ capability: 'pharmacy:safety', effect: 'ALLOW' }] },
+      permissionOverrides: [],
+    });
+    await expect(
+      caller().acknowledgeRecall({ branchId: 'branch_a', recallNoticeId: 'recall_1' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: RECALL_ACKNOWLEDGE_REFUSAL });
+    expect(db.pharmacyRecallAcknowledgement.create).not.toHaveBeenCalled();
+  });
+
   describe('acknowledging a batch recall at a branch with only untracked stock', () => {
-    const safetyOnly = () =>
-      db.user.findUnique.mockResolvedValue({
+    const safetyOnly = () => {
+      assignedMember();
+      return db.user.findUnique.mockResolvedValue({
         organizationRole: { permissions: [{ capability: 'pharmacy:safety', effect: 'ALLOW' }] },
         permissionOverrides: [],
       });
+    };
     const batchNotice = () => {
       db.$queryRaw.mockResolvedValueOnce([{ id: 'recall_1' }] as never);
       db.pharmacyRecallNotice.findFirst.mockResolvedValue({

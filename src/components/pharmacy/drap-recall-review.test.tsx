@@ -248,6 +248,7 @@ describe('UR1 untracked stock on a recall alert', () => {
       stockLocationId: 'shelf-1',
       locationName: 'Counter shelf',
       onHandUnits: 20,
+      quarantinedUnits: 0,
       lotCount: 1,
     },
   ];
