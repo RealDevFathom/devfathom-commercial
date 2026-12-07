@@ -226,7 +226,7 @@ export function OwnerImportWizard() {
                 Download CSV template
               </a>
               <Link href="/pharmacy/medicines" className={buttonVariants({ variant: 'ghost' })}>
-                Medicine catalogue and packs
+                Medicine catalog and packs
               </Link>
             </div>
             <div className="grid min-w-0 gap-4 md:grid-cols-2">
@@ -420,7 +420,7 @@ export function OwnerImportWizard() {
                 <div className="mb-5 space-y-3 text-sm text-text-body">
                   <p>
                     Fix the listed errors in your source file or column mapping, then run the
-                    dry-run diff again. For an unmatched pack, check Medicine catalogue and packs
+                    dry-run diff again. For an unmatched pack, check Medicine catalog and packs
                     above. Nothing can be committed until every blocker is resolved.
                   </p>
                   <ImportCorrectionLinks hasMapping />

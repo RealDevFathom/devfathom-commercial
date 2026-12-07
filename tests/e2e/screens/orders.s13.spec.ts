@@ -12,7 +12,7 @@ const screens = [
     slug: 'orders',
     route: '/pharmacy/orders',
     menuName: 'Customer orders',
-    loaded: 'Orderable pharmacy catalogue',
+    loaded: 'Orderable pharmacy catalog',
     keyboard: (page: Page) =>
       page
         .getByRole('article')
@@ -324,7 +324,7 @@ test.describe('Orders screen matrix as seeded owner', () => {
         await loadScreen(page, screens[0]);
         const label = await page.getByText('Storefront', { exact: true }).boundingBox();
         const search = await page
-          .getByRole('textbox', { name: 'Search catalogue', exact: true })
+          .getByRole('textbox', { name: 'Search catalog', exact: true })
           .boundingBox();
         expect(label).not.toBeNull();
         expect(search).not.toBeNull();

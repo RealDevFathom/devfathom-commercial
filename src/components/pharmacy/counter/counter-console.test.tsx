@@ -5732,7 +5732,7 @@ describe('PharmacyCounterConsole search latency (DEV-575)', () => {
 
   afterEach(() => vi.useRealTimers());
 
-  it('adds 50 consecutive digit bursts as distinct operations with one warm catalogue lookup', async () => {
+  it('adds 50 consecutive digit bursts as distinct operations with one warm catalog lookup', async () => {
     const row = barcodeRow({ onHandUnits: 100 });
     mocks.searchQuery.mockResolvedValue({ rows: [row], truncated: false });
     const keys = new Set<string>();
@@ -5791,7 +5791,7 @@ describe('PharmacyCounterConsole search latency (DEV-575)', () => {
     expect(keys[2]).not.toBe(keys[1]);
   });
 
-  it('drops warm catalogue hints after a refused write and reads current restrictions on retry', async () => {
+  it('drops warm catalog hints after a refused write and reads current restrictions on retry', async () => {
     mocks.searchQuery.mockResolvedValue({ rows: [barcodeRow()], truncated: false });
     mocks.mutations
       .addLine!.mockResolvedValueOnce({})

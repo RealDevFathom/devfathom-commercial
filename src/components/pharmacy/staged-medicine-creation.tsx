@@ -121,7 +121,7 @@ export function StagedMedicineCreation({
   }
 
   return (
-    <SectionCard title="Create catalogue medicines from this file" titleLevel={3}>
+    <SectionCard title="Create catalog medicines from this file" titleLevel={3}>
       <div className="space-y-3 text-sm">
         <p className="text-text-muted">
           Each named row becomes one medicine with its MRP, purchase price and units per pack. A
@@ -173,7 +173,7 @@ export function StagedMedicineCreation({
         {state.aliasesNotAdded > 0 && (
           <p>
             {count(state.aliasesNotAdded)} rows have an old code or generic name that was not added:
-            the catalogue cannot search its characters. Open a row to see which.
+            the catalog cannot search its characters. Open a row to see which.
           </p>
         )}
         {state.matchedEarlier > 0 && (
@@ -210,7 +210,7 @@ export function StagedMedicineCreation({
           <>
             <StatusPill status="pending" label="Waiting for approval" />
             <p className="text-text-muted">
-              A different reviewer approves this request in Catalogue review. When nobody else can
+              A different reviewer approves this request in Catalog review. When nobody else can
               review, the owner approves it with their own PIN.
             </p>
           </>

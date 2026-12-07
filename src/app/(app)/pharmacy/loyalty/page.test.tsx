@@ -113,7 +113,7 @@ describe('DEV-746 earning rate card', () => {
     expect(screen.getByText(/Version 2, in effect since 10 Nov 2026\. /)).toBeInTheDocument();
     const history = screen.getByRole('region', { name: 'Earning rate history' });
     expect(history).toHaveTextContent('1.5% of spend');
-    expect(history).toHaveTextContent('1 Nov 2026, 8:00 AM UTC');
+    expect(history).toHaveTextContent('1 Nov 2026, 1:00 PM PKT');
     expect(history).not.toHaveTextContent('2026-11-01 08:00');
   });
   it('asks for the custom amount only when a custom option is chosen', async () => {
@@ -163,7 +163,7 @@ describe('ordinary loyalty history page', () => {
     );
     const row = screen.getByRole('link', { name: /Retail customer/ }).closest('tr')!;
     expect(row).toHaveTextContent('ending 1234');
-    expect(row).toHaveTextContent('customer-a');
+    expect(row).not.toHaveTextContent('customer-a');
     expect(row).toHaveTextContent('14');
     expect(screen.queryByText('Choose an account')).not.toBeInTheDocument();
     expect(mocks.customers).toHaveBeenCalledWith({ branchId: 'branch-a', query: '' });
@@ -531,6 +531,26 @@ describe('DEV-764 one balance across branches and membership', () => {
       'submit'
     );
     expect(screen.getByRole('button', { name: 'Record adjustment' })).toBeInTheDocument();
+  });
+
+  it('lists customers without showing the internal customer id as a loyalty number', async () => {
+    mocks.customers.mockResolvedValue({
+      customers: [
+        {
+          id: 'cm-internal-id-9f3',
+          displayName: 'Retail customer',
+          phoneLast4: '1234',
+          pointsBalance: 20,
+          loyaltyActive: true,
+        },
+      ],
+      hasMore: false,
+    });
+    await show();
+    const directory = screen.getByRole('region', { name: 'Loyalty customers' });
+    expect(within(directory).queryByRole('columnheader', { name: 'Loyalty no.' })).toBeNull();
+    expect(directory).not.toHaveTextContent('cm-internal-id-9f3');
+    expect(within(directory).getByRole('columnheader', { name: 'Membership' })).toBeVisible();
   });
 
   it('marks a deactivated member, offers re-enrolment and withholds adjustment', async () => {

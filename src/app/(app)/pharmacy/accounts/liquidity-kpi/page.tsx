@@ -344,13 +344,13 @@ function Results({
         {LIQUIDITY_KPI_COVERAGE}
       </p>
       <p className="mt-2 text-sm text-text-muted">
-        Coverage = (CASH + BANK) ÷ (accounts payable + goods-received accrual + card provider
+        Coverage = (cash + bank) ÷ (accounts payable + goods-received accrual + card provider
         refunds payable), each currency separately. This is a posted-ledger indicator, not a
         solvency, current or quick ratio, and currencies are never converted or combined.
       </p>
       {kpi.empty ? (
         <p className="mt-4 text-sm">
-          No posted CASH, BANK, accounts payable, goods-received accrual or provider refund
+          No posted cash, bank, accounts payable, goods-received accrual or provider refund
           liability rows were returned; this does not prove zero balances.
         </p>
       ) : (

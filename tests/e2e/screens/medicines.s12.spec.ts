@@ -18,7 +18,7 @@ const screens = [
   {
     slug: 'catalog',
     route: '/pharmacy/medicines',
-    heading: 'Medicine catalogue',
+    heading: 'Medicine catalog',
     ready: 'Source and branch',
     action: 'Download CSV template',
     denied: 'Catalog administration permission required',
@@ -213,9 +213,9 @@ async function ownerScreen(
     await expect(ready.or(denied)).toBeVisible();
     if (screen.slug === 'catalog') {
       // These independent client queries can begin after the server-rendered branch card appears.
-      await expect(
-        main.getByText(/Loading catalogue edits|Checking catalogue permission/)
-      ).toHaveCount(0);
+      await expect(main.getByText(/Loading catalog edits|Checking catalog permission/)).toHaveCount(
+        0
+      );
     }
     // The shell and prices page fetch after hydration; include those requests in the review.
     await page.waitForLoadState('networkidle');
@@ -296,8 +296,8 @@ test.describe('Medicine screens on a fresh pharmacy seed', () => {
       test.setTimeout(120_000);
       for (const settings of matrix) {
         await ownerScreen(browser, baseURL, owner, screen, settings, async (page) => {
-          // Each route's H1 differs from its shared Medicine catalog menu entry.
-          test.fail();
+          // The staged and prices routes' H1s still differ from the shared Medicine catalog menu entry.
+          test.fail(screen.slug !== 'catalog');
           await expect
             .soft(page.locator('h1'), `${settings.viewport.width} ${settings.theme}`)
             .toHaveText(menuName, { timeout: 1_000 });

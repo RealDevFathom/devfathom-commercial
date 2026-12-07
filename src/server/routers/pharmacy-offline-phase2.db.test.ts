@@ -844,7 +844,7 @@ describeIfDatabase('DEV-957 phase 2: the counter code signs exactly what the ser
     const { lease, snapshots, client } = await prepared(made, { leaseSize: 3, quotaUnits: 40 });
 
     // The browser runtime, verifier and composer, fed what the server just issued.
-    const [{ PharmacyCounterRuntime, createMemoryDriver }, verifier, catalogue, sale, queue] =
+    const [{ PharmacyCounterRuntime, createMemoryDriver }, verifier, catalog, sale, queue] =
       await Promise.all([
         import('@/lib/pharmacy/counter-offline-runtime'),
         import('@/lib/pharmacy/counter-snapshot-verifier'),
@@ -872,7 +872,7 @@ describeIfDatabase('DEV-957 phase 2: the counter code signs exactly what the ser
     await runtime.adoptLeases([
       { leaseId: lease.id, blockStart: lease.blockStart, blockEnd: lease.blockEnd, nextNumber: lease.nextNumber },
     ]);
-    const rows = catalogue.offlineSaleRows(runtime.snapshot(), Date.now());
+    const rows = catalog.offlineSaleRows(runtime.snapshot(), Date.now());
     const row = rows.find((candidate) => candidate.inventoryLotId === made.lotId)!;
     expect(row.roundingIncrementMinor).toBe(5);
     expect(row.saleUnits.map((unit) => [unit.kind, unit.canonicalUnitsPerSaleUnit])).toEqual([

@@ -54,8 +54,8 @@ async function loadLoyalty(text: (key: string) => string) {
   try {
     const ctx = await createTRPCContext();
     const caller = pharmacyLoyaltyRouter.createCaller(ctx);
-    // Times show on the organisation's clock (UTC when it has no zone).
-    const timeZone = ctx.organization?.timezone ?? null;
+    // Times show on the organisation's clock (Asia/Karachi when it has no zone).
+    const timeZone = ctx.organization?.timezone ?? 'Asia/Karachi';
     const user = ctx.session?.user;
     const branches = await caller.branches().catch(async (error: unknown) => {
       // Keep the router's refusal authoritative and do not load any ledger data.
@@ -401,7 +401,7 @@ export default async function LoyaltyPage({
               </caption>
               <thead className="font-mono text-xs uppercase">
                 <tr>
-                  {['Customer', 'Phone', 'Loyalty no.', 'Membership', 'Points'].map((t) => (
+                  {['Customer', 'Phone', 'Membership', 'Points'].map((t) => (
                     <th
                       key={t}
                       scope="col"
@@ -431,7 +431,6 @@ export default async function LoyaltyPage({
                     <td className="whitespace-nowrap p-3">
                       {c.phoneLast4 ? `ending ${c.phoneLast4}` : 'Not recorded'}
                     </td>
-                    <td className="break-all p-3 font-mono text-xs">{c.id}</td>
                     <td className="p-3">
                       <MembershipPill active={c.loyaltyActive !== false} />
                     </td>

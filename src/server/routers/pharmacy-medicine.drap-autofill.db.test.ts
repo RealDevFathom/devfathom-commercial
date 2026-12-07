@@ -228,7 +228,7 @@ describeIfDatabase('DEV-683 DRAP auto-fill against PostgreSQL', () => {
     expect(await medicinesWith('SYN-S1')).toHaveLength(1);
   });
 
-  it('shows the reviewer the catalogue medicine and lets a stated flag raise, never lower', async () => {
+  it('shows the reviewer the catalog medicine and lets a stated flag raise, never lower', async () => {
     // A manual draft, entered before any DRAP data for this number existed.
     const draft = await as(EDITOR, (api) =>
       api.addMedicineDraft({
