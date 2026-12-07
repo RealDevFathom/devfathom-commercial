@@ -3,7 +3,7 @@
 import { Button } from '@/components/ui/button';
 import { StatusPill } from '@/components/ui/status-pill';
 import { trpc } from '@/lib/trpc';
-import type { RecallUntrackedStockRow } from '@/lib/pharmacy/untracked-stock';
+import { untrackedUnitsLabels, type RecallUntrackedStockRow } from '@/lib/pharmacy/untracked-stock';
 
 /** What staff are told, in plain words, about stock that no batch recall can single out. */
 export const UNTRACKED_RECALL_DISCLAIMER =
@@ -63,7 +63,12 @@ export function RecallUntrackedStockView({
           waiting.length > 0 ? (
             <StatusPill status="needs-check" tone="warning" label="Check by hand" />
           ) : open ? (
-            <StatusPill status="checked" tone="success" label="Checked at every branch" />
+            // Every branch has seen it, but the recall is still open until a person closes it.
+            <StatusPill
+              status="open"
+              tone="info"
+              label="Every branch acknowledged. Recall still open"
+            />
           ) : (
             // A closed recall still lists stock: never green, which reads as "this stock is safe".
             <StatusPill status="closed" tone="neutral" label="Recall closed" />
@@ -103,6 +108,11 @@ export function RecallUntrackedStockView({
               check.
             </p>
           ) : null}
+          {open && waiting.length === 0 ? (
+            <p className="text-sm text-text-muted">
+              Every branch has acknowledged this recall. It stays open until a person closes it.
+            </p>
+          ) : null}
           {ackError ? (
             <p role="alert" className="text-sm text-destructive">
               {ackError}
@@ -120,7 +130,11 @@ export function RecallUntrackedStockView({
                     {branch.rows.map((row) => (
                       <li key={row.stockLocationId} className="flex justify-between gap-4">
                         <span className="min-w-0 break-words">{row.locationName}</span>
-                        <span className="shrink-0">{row.onHandUnits} units on hand</span>
+                        <span className="flex shrink-0 flex-col text-right">
+                          {untrackedUnitsLabels(row).map((label) => (
+                            <span key={label}>{label}</span>
+                          ))}
+                        </span>
                       </li>
                     ))}
                   </ul>

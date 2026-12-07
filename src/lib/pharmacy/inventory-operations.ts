@@ -1532,8 +1532,13 @@ export async function closeRecall(
         AND lot."manufacturingBatchId" IN (${Prisma.join(lockedBatches.map(({ id }) => id))})`,
     { lot: 'update' }
   );
+  // RC3: only an ACTIVE branch has to acknowledge. Nobody can acknowledge for an inactive branch
+  // (it is refused as unknown), so counting one would keep the recall open forever. The person
+  // closing still has to reach every active branch the recall touches (checked by the caller).
+  const activeBranch = { branch: { organizationId: scope.organizationId, active: true } };
   const affectedLots = {
     organizationId: scope.organizationId,
+    ...activeBranch,
     ...(notice.batchId
       ? { manufacturingBatchId: notice.batchId }
       : { batch: { medicineId: notice.medicineId! } }),
@@ -1549,10 +1554,27 @@ export async function closeRecall(
   const acknowledgedBranches = new Set(notice.acknowledgements.map(({ branchId }) => branchId));
   if (affectedBranches.some(({ branchId }) => !acknowledgedBranches.has(branchId)))
     throw new PharmacyInventoryError('INVALID_STATE');
-  // The branches the recall screen lists (untracked stock of the medicine) must acknowledge too.
-  // A medicine-scope recall already counted them above; a batch-scope one did not.
+  // The branches the recall screen lists (untracked stock of the medicine, on hand or already
+  // quarantined) must acknowledge too. A medicine-scope recall already counted them above; a
+  // batch-scope one did not.
   const untrackedBranches = await recallUntrackedBranchIds(db, scope.organizationId, notice);
-  if (untrackedBranches.some((branchId) => !acknowledgedBranches.has(branchId)))
+  const activeBranchIds = new Set(
+    (
+      await db.pharmacyBranch.findMany({
+        where: {
+          organizationId: scope.organizationId,
+          active: true,
+          id: { in: untrackedBranches },
+        },
+        select: { id: true },
+      })
+    ).map(({ id }) => id)
+  );
+  if (
+    untrackedBranches.some(
+      (branchId) => activeBranchIds.has(branchId) && !acknowledgedBranches.has(branchId)
+    )
+  )
     throw new PharmacyInventoryError('INVALID_STATE');
   if (!acknowledgedBranches.size) {
     // A registered batch can be recalled before receipt. No branch can

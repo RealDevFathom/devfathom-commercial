@@ -12,26 +12,52 @@ export const UNTRACKED_RECALL_NOTICE =
   'Untracked stock of this medicine exists (received without batch or expiry). A recall cannot ' +
   'single it out. Check this stock by hand.';
 
+/**
+ * What a shelf row says about its units, in plain words. Quarantined units are never "on hand":
+ * they are held back from sale, but nobody has checked them yet.
+ */
+export function untrackedUnitsLabels(row: {
+  onHandUnits: number;
+  quarantinedUnits: number;
+}): string[] {
+  const labels: string[] = [];
+  if (row.onHandUnits > 0 || row.quarantinedUnits === 0)
+    labels.push(`${row.onHandUnits} units on hand`);
+  if (row.quarantinedUnits > 0)
+    labels.push(`${row.quarantinedUnits} units quarantined, check by hand`);
+  return labels;
+}
+
 export type UntrackedStockRow = {
   medicineId: string;
   branchId: string;
   branchName: string;
   stockLocationId: string;
   locationName: string;
+  /** Units on the shelf that can still be sold (AVAILABLE). */
   onHandUnits: number;
+  /**
+   * Units a confirmed medicine recall moved to quarantine. They are not sold, but they are not
+   * checked either: a person still has to check them by hand. Always 0 unless the caller asked for
+   * quarantined stock.
+   */
+  quarantinedUnits: number;
   lotCount: number;
 };
 
 /**
- * Untracked stock on hand (AVAILABLE) for the given medicines, one row per medicine, branch and
- * shelf. Always organisation scoped; `branchIds` narrows it further when the caller is
- * branch-limited.
+ * Untracked stock for the given medicines, one row per medicine, branch and shelf. By default only
+ * stock on hand (AVAILABLE) is listed. The recall paths pass `includeQuarantined`, so stock a
+ * medicine-scope recall already quarantined is listed too (with `quarantinedUnits`) instead of
+ * disappearing from the screen. Always organisation scoped; `branchIds` narrows it further when the
+ * caller is branch-limited.
  */
 export async function untrackedStockForMedicines(
   db: ScopedDb,
   organizationId: string,
   medicineIds: readonly string[],
-  branchIds?: readonly string[]
+  branchIds?: readonly string[],
+  options: { includeQuarantined?: boolean } = {}
 ): Promise<Map<string, UntrackedStockRow[]>> {
   const byMedicine = new Map<string, UntrackedStockRow[]>();
   if (medicineIds.length === 0 || branchIds?.length === 0) return byMedicine;
@@ -39,7 +65,7 @@ export async function untrackedStockForMedicines(
     where: {
       organizationId,
       ...(branchIds ? { branchId: { in: [...branchIds] } } : {}),
-      disposition: 'AVAILABLE',
+      disposition: options.includeQuarantined ? { in: ['AVAILABLE', 'QUARANTINE'] } : 'AVAILABLE',
       onHandUnits: { gt: 0 },
       lot: { organizationId, untracked: true, batch: { medicineId: { in: [...medicineIds] } } },
     },
@@ -47,6 +73,7 @@ export async function untrackedStockForMedicines(
       branchId: true,
       stockLocationId: true,
       inventoryLotId: true,
+      disposition: true,
       onHandUnits: true,
       location: { select: { name: true } },
       lot: {
@@ -56,22 +83,31 @@ export async function untrackedStockForMedicines(
     orderBy: [{ branchId: 'asc' }, { stockLocationId: 'asc' }, { inventoryLotId: 'asc' }],
   });
   const rows = new Map<string, UntrackedStockRow>();
+  const lotsOfRow = new Map<string, Set<string>>();
+  const quarantined = (balance: { disposition: string }) => balance.disposition === 'QUARANTINE';
   for (const balance of balances) {
     const medicineId = balance.lot.batch.medicineId;
     const key = `${medicineId}:${balance.branchId}:${balance.stockLocationId}`;
     const existing = rows.get(key);
     if (existing) {
-      existing.onHandUnits += balance.onHandUnits;
-      existing.lotCount += 1;
+      if (quarantined(balance)) existing.quarantinedUnits += balance.onHandUnits;
+      else existing.onHandUnits += balance.onHandUnits;
+      const lots = lotsOfRow.get(key)!;
+      if (!lots.has(balance.inventoryLotId)) {
+        lots.add(balance.inventoryLotId);
+        existing.lotCount += 1;
+      }
       continue;
     }
+    lotsOfRow.set(key, new Set([balance.inventoryLotId]));
     const row: UntrackedStockRow = {
       medicineId,
       branchId: balance.branchId,
       branchName: balance.lot.branch.name,
       stockLocationId: balance.stockLocationId,
       locationName: balance.location.name,
-      onHandUnits: balance.onHandUnits,
+      onHandUnits: quarantined(balance) ? 0 : balance.onHandUnits,
+      quarantinedUnits: quarantined(balance) ? balance.onHandUnits : 0,
       lotCount: 1,
     };
     rows.set(key, row);
@@ -122,9 +158,11 @@ export async function recallUntrackedBranchIds(
 ): Promise<string[]> {
   const medicineId = await recallMedicineId(db, organizationId, notice);
   if (!medicineId) return [];
-  const rows = (await untrackedStockForMedicines(db, organizationId, [medicineId], branchIds)).get(
-    medicineId
-  );
+  const rows = (
+    await untrackedStockForMedicines(db, organizationId, [medicineId], branchIds, {
+      includeQuarantined: true,
+    })
+  ).get(medicineId);
   return [...new Set((rows ?? []).map((row) => row.branchId))];
 }
 
@@ -167,7 +205,9 @@ export async function recallUntrackedStockForNotices(
   const medicineOf = (notice: { medicineId: string | null; batchId: string | null }) =>
     notice.medicineId ?? (notice.batchId ? batchMedicine.get(notice.batchId) : undefined);
   const medicineIds = [...new Set(notices.flatMap((notice) => medicineOf(notice) ?? []))];
-  const byMedicine = await untrackedStockForMedicines(db, organizationId, medicineIds, branchIds);
+  const byMedicine = await untrackedStockForMedicines(db, organizationId, medicineIds, branchIds, {
+    includeQuarantined: true,
+  });
   return notices.flatMap((notice) => {
     const medicineId = medicineOf(notice);
     if (!medicineId) return [];
