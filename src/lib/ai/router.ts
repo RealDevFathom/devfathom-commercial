@@ -299,7 +299,7 @@ const SETTINGS_FAILURE_RETRY_MS = 3_000;
  * the cache out of order.
  */
 const SETTINGS_READ_TIMEOUT_MS = 5_000;
-let settingsInFlight: Promise<StoredAISettings | null> | undefined;
+let settingsInFlight: Promise<SettingsReadOutcome> | undefined;
 let settingsFailure: { until: number; error: unknown } | undefined;
 
 /**
@@ -348,47 +348,70 @@ function readStoredSettingsBounded(): Promise<StoredAISettings | null> {
   });
 }
 
-async function readStoredSettings(now: Date): Promise<StoredAISettings | null> {
+type SettingsReadOutcome =
+  | { ok: true; value: StoredAISettings | null }
+  | { ok: false; error: unknown; failedAt: number };
+
+/** Never earlier than `floorMs`, so a clock that steps back cannot shorten a window. */
+function freshNowMs(floorMs: number): number {
+  return Math.max(dependencies.now().getTime(), floorMs);
+}
+
+async function readStoredSettings(now: Date): Promise<SettingsReadOutcome> {
+  const startMs = now.getTime();
   try {
     const value = await readStoredSettingsBounded();
-    settingsCache = { value, readAt: now.getTime(), expiresAt: now.getTime() + SETTINGS_CACHE_MS };
+    settingsCache = { value, readAt: startMs, expiresAt: startMs + SETTINGS_CACHE_MS };
     settingsFailure = undefined;
-    return value;
+    return { ok: true, value };
   } catch (error) {
-    // A failed read keeps the last known policy for at most SETTINGS_MAX_STALE_MS, so a
-    // short outage never turns a forced provider back into Auto. With no policy ever
-    // read, or one too old, the platform policy is unknown and could be a Force: fail
-    // closed. The failure is remembered only for SETTINGS_FAILURE_RETRY_MS.
-    const nowMs = now.getTime();
-    settingsFailure = { until: nowMs + SETTINGS_FAILURE_RETRY_MS, error };
+    // The failure is timed from the moment the read failed (a timeout is ~5 s after it
+    // began), not from when it started, or its window would already be over.
+    const failedAt = freshNowMs(startMs);
+    settingsFailure = { until: failedAt + SETTINGS_FAILURE_RETRY_MS, error };
     if (
       settingsFailureLoggedAt === undefined ||
-      nowMs - settingsFailureLoggedAt >= SETTINGS_FAILURE_LOG_MS
+      failedAt - settingsFailureLoggedAt >= SETTINGS_FAILURE_LOG_MS
     ) {
-      settingsFailureLoggedAt = nowMs;
+      settingsFailureLoggedAt = failedAt;
       console.error('[ai-router] could not read SuperAdmin AI settings', {
         error: errorName(error),
         hadPrevious: settingsCache !== undefined,
         usingLastKnown:
-          settingsCache !== undefined && nowMs - settingsCache.readAt <= SETTINGS_MAX_STALE_MS,
+          settingsCache !== undefined && failedAt - settingsCache.readAt <= SETTINGS_MAX_STALE_MS,
       });
     }
-    return settingsAfterFailure(nowMs, error);
+    return { ok: false, error, failedAt };
   }
+}
+
+/**
+ * A failed read keeps the last known policy for at most SETTINGS_MAX_STALE_MS, so a
+ * short outage never turns a forced provider back into Auto. With no policy ever read,
+ * or one too old, the platform policy is unknown and could be a Force: fail closed.
+ * Every caller, including those that joined the in-flight read, is judged at its own
+ * current time.
+ */
+function settleOutcome(outcome: SettingsReadOutcome): StoredAISettings | null {
+  if (outcome.ok) return outcome.value;
+  return settingsAfterFailure(freshNowMs(outcome.failedAt), outcome.error);
 }
 
 async function storedSettingsCached(now: Date): Promise<StoredAISettings | null> {
   const nowMs = now.getTime();
   if (settingsCache && settingsCache.expiresAt > nowMs) return settingsCache.value;
   // One read at a time: concurrent callers share its outcome.
-  if (settingsInFlight) return settingsInFlight;
-  if (settingsFailure && nowMs < settingsFailure.until) {
-    return settingsAfterFailure(nowMs, settingsFailure.error);
+  if (settingsInFlight) return settleOutcome(await settingsInFlight);
+  if (settingsFailure) {
+    const current = freshNowMs(nowMs);
+    if (current < settingsFailure.until) {
+      return settingsAfterFailure(current, settingsFailure.error);
+    }
   }
   const read = readStoredSettings(now);
   settingsInFlight = read;
   try {
-    return await read;
+    return settleOutcome(await read);
   } finally {
     if (settingsInFlight === read) settingsInFlight = undefined;
   }
