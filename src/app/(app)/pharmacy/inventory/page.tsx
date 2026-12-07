@@ -1900,12 +1900,18 @@ export default async function PharmacyInventoryPage({
                       <p className="font-medium text-text-strong">{recall.reference}</p>
                       <p className="text-xs text-text-muted">
                         {recall.reason} ·{' '}
-                        {
-                          recall.acknowledgements.filter((ack) =>
-                            toAcknowledge.get(recall.id)?.has(ack.branchId)
-                          ).length
-                        }
-                        /{toAcknowledge.get(recall.id)?.size ?? 0} branches acknowledged
+                        {(toAcknowledge.get(recall.id)?.size ?? 0) === 0 ? (
+                          'No branch to acknowledge'
+                        ) : (
+                          <>
+                            {
+                              recall.acknowledgements.filter((ack) =>
+                                toAcknowledge.get(recall.id)?.has(ack.branchId)
+                              ).length
+                            }
+                            /{toAcknowledge.get(recall.id)?.size} branches acknowledged
+                          </>
+                        )}
                       </p>
                     </div>
                     <StatusPill status={label(recall.status)} tone={tone(recall.status)} />
