@@ -20,12 +20,19 @@ const stored = (mode: StoredAISettings['mode']): StoredAISettings => ({
 function setup(read: () => Promise<StoredAISettings | null>) {
   const clock = { now: new Date('2026-11-02T12:00:00Z') };
   const storedSettings = vi.fn(read);
+  const timers = new Set<() => void>();
   __setRouterDependenciesForTests({
     now: () => clock.now,
     storedSettings,
+    settingsTimer: (_ms: number, onTimeout: () => void) => {
+      timers.add(onTimeout);
+      return () => timers.delete(onTimeout);
+    },
   } as Partial<RouterDependencies>);
   return {
     storedSettings,
+    timers,
+    fireTimers: () => [...timers].forEach((fire) => fire()),
     advance: (ms: number) => {
       clock.now = new Date(clock.now.getTime() + ms);
     },
@@ -134,5 +141,122 @@ describe('the platform AI policy is read one request at a time', () => {
     h.advance(61_000);
     await expect(Promise.all(many(3))).rejects.toMatchObject({ reason: 'SETTINGS_UNAVAILABLE' });
     expect(h.storedSettings.mock.calls.length).toBeLessThanOrEqual(3);
+  });
+});
+
+describe('a stuck policy read is bounded', () => {
+  const never = () => new Promise<StoredAISettings | null>(() => undefined);
+
+  it('no previous policy: all 20 callers fail closed once the limit passes', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const h = setup(never);
+    const calls = settle(many());
+    await Promise.resolve();
+    h.fireTimers();
+    for (const r of await calls) {
+      expect(r).toMatchObject({
+        status: 'rejected',
+        reason: { name: 'AIUnavailableError', reason: 'SETTINGS_UNAVAILABLE' },
+      });
+    }
+    expect(h.storedSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('a previous policy inside five minutes is served to all callers', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let stuck = false;
+    const h = setup(() => (stuck ? never() : Promise.resolve(stored('ForceBedrock'))));
+    await expect(readForcedProvider({})).resolves.toBe('bedrock');
+    stuck = true;
+    h.advance(31_000);
+    const calls = Promise.all(many());
+    await Promise.resolve();
+    h.fireTimers();
+    await expect(calls).resolves.toEqual(Array(20).fill('bedrock'));
+  });
+
+  it('a previous policy older than five minutes fails closed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let stuck = false;
+    const h = setup(() => (stuck ? never() : Promise.resolve(stored('ForceBedrock'))));
+    await expect(readForcedProvider({})).resolves.toBe('bedrock');
+    stuck = true;
+    h.advance(5 * 60_000 + 1_000);
+    const calls = settle(many());
+    await Promise.resolve();
+    h.fireTimers();
+    for (const r of await calls) {
+      expect(r).toMatchObject({ status: 'rejected', reason: { reason: 'SETTINGS_UNAVAILABLE' } });
+    }
+  });
+
+  it('after the failure window a new read is attempted and its success is used', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let stuck = true;
+    const h = setup(() => (stuck ? never() : Promise.resolve(stored('ForceBedrock'))));
+    const first = settle(many(3));
+    await Promise.resolve();
+    h.fireTimers();
+    await first;
+    expect(h.storedSettings).toHaveBeenCalledTimes(1);
+    h.advance(1_000);
+    await expect(readForcedProvider({})).rejects.toMatchObject({ reason: 'SETTINGS_UNAVAILABLE' });
+    expect(h.storedSettings).toHaveBeenCalledTimes(1);
+    stuck = false;
+    h.advance(5_001);
+    await expect(readForcedProvider({})).resolves.toBe('bedrock');
+    expect(h.storedSettings).toHaveBeenCalledTimes(2);
+  });
+
+  it('the abandoned read resolving late changes nothing and throws nothing', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const lateResolvers: Array<(v: StoredAISettings | null) => void> = [];
+    const h = setup(
+      () => new Promise<StoredAISettings | null>((resolve) => lateResolvers.push(resolve))
+    );
+    const first = settle(many(2));
+    await Promise.resolve();
+    h.fireTimers();
+    await first;
+    lateResolvers[0](stored('ForceBedrock'));
+    await Promise.resolve();
+    await Promise.resolve();
+    h.advance(1_000);
+    // Still unknown: the late result must not have populated the cache.
+    await expect(readForcedProvider({})).rejects.toMatchObject({ reason: 'SETTINGS_UNAVAILABLE' });
+    expect(h.storedSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('the abandoned read rejecting late causes no unhandled rejection', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const lateRejectors: Array<(e: unknown) => void> = [];
+      const h = setup(
+        () => new Promise<StoredAISettings | null>((_, reject) => lateRejectors.push(reject))
+      );
+      const first = settle(many(2));
+      await Promise.resolve();
+      h.fireTimers();
+      await first;
+      lateRejectors[0](new Error('db finally failed'));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it('a read that settles in time leaves no pending timer', async () => {
+    const h = setup(async () => stored('Auto'));
+    await expect(readForcedProvider({})).resolves.toBeNull();
+    expect(h.timers.size).toBe(0);
+    const failing = setup(async () => {
+      throw new Error('db down');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await settle([readForcedProvider({})]);
+    expect(failing.timers.size).toBe(0);
   });
 });

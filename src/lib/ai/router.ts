@@ -172,6 +172,11 @@ export type RouterDependencies = {
    * tests so a stalled provider can be timed out without waiting.
    */
   attemptTimer: (ms: number, onTimeout: () => void) => () => void;
+  /**
+   * Starts the time limit on one policy read and returns its cancel function. Injected
+   * in tests so a stuck read can be timed out without waiting.
+   */
+  settingsTimer: (ms: number, onTimeout: () => void) => () => void;
 };
 
 /**
@@ -259,6 +264,11 @@ const defaultDependencies: RouterDependencies = {
     const timer = setTimeout(onTimeout, ms);
     return () => clearTimeout(timer);
   },
+  settingsTimer: (ms, onTimeout) => {
+    const timer = setTimeout(onTimeout, ms);
+    timer.unref?.();
+    return () => clearTimeout(timer);
+  },
 };
 
 let dependencies = defaultDependencies;
@@ -283,6 +293,12 @@ const deepStrategyCache = new Map<string, { expiresAt: number; value: boolean }>
  * by one fresh failing query per AI request.
  */
 const SETTINGS_FAILURE_RETRY_MS = 3_000;
+/**
+ * How long one policy read may take. Past this it is treated exactly like a failed read
+ * and abandoned: its late result is ignored, so it can neither hang callers nor change
+ * the cache out of order.
+ */
+const SETTINGS_READ_TIMEOUT_MS = 5_000;
 let settingsInFlight: Promise<StoredAISettings | null> | undefined;
 let settingsFailure: { until: number; error: unknown } | undefined;
 
@@ -302,9 +318,39 @@ function settingsAfterFailure(nowMs: number, error: unknown): StoredAISettings |
   );
 }
 
+/** One policy read bounded by SETTINGS_READ_TIMEOUT_MS; a late settle is ignored. */
+function readStoredSettingsBounded(): Promise<StoredAISettings | null> {
+  return new Promise((resolve, reject) => {
+    let abandoned = false;
+    let read: Promise<StoredAISettings | null>;
+    try {
+      read = Promise.resolve(dependencies.storedSettings());
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    const cancel = dependencies.settingsTimer(SETTINGS_READ_TIMEOUT_MS, () => {
+      abandoned = true;
+      reject(new Error('AI routing policy read timed out'));
+    });
+    read.then(
+      (value) => {
+        if (abandoned) return;
+        cancel();
+        resolve(value);
+      },
+      (error: unknown) => {
+        if (abandoned) return;
+        cancel();
+        reject(error);
+      }
+    );
+  });
+}
+
 async function readStoredSettings(now: Date): Promise<StoredAISettings | null> {
   try {
-    const value = await dependencies.storedSettings();
+    const value = await readStoredSettingsBounded();
     settingsCache = { value, readAt: now.getTime(), expiresAt: now.getTime() + SETTINGS_CACHE_MS };
     settingsFailure = undefined;
     return value;
