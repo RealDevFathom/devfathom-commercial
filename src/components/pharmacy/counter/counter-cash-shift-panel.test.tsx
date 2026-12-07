@@ -61,7 +61,11 @@ vi.mock('@/lib/trpc', () => ({
           data:
             options.enabled === false
               ? undefined
-              : { report: { ...report, status: mocks.reportStatus }, toleranceMinor: 500, currency: 'PKR' },
+              : {
+                  report: { ...report, status: mocks.reportStatus },
+                  toleranceMinor: 500,
+                  currency: 'PKR',
+                },
           isLoading: false,
           error: null,
           refetch: vi.fn(),

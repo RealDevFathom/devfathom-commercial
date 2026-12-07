@@ -62,12 +62,11 @@ export function RecallUntrackedStockView({
         {rows && branches.length > 0 ? (
           waiting.length > 0 ? (
             <StatusPill status="needs-check" tone="warning" label="Check by hand" />
+          ) : open ? (
+            <StatusPill status="checked" tone="success" label="Checked at every branch" />
           ) : (
-            <StatusPill
-              status="checked"
-              tone="success"
-              label={open ? 'Checked at every branch' : 'Recall closed'}
-            />
+            // A closed recall still lists stock: never green, which reads as "this stock is safe".
+            <StatusPill status="closed" tone="neutral" label="Recall closed" />
           )
         ) : null}
       </div>
@@ -160,31 +159,40 @@ export function RecallUntrackedStockView({
 
 const row0 = (branch: Branch) => branch.rows[0]!;
 
-export function RecallUntrackedStock({
-  recallNoticeId,
-  title,
+/**
+ * Every confirmed recall on the page, from ONE read (the server resolves the viewer's branch reach
+ * once and reads notices and balances once for all of them).
+ */
+export function RecallUntrackedStockList({
+  items,
 }: {
-  recallNoticeId: string;
-  title: string;
+  items: ReadonlyArray<{ recallNoticeId: string; title: string }>;
 }) {
+  const ids = items.map((item) => item.recallNoticeId);
   const query = trpc.pharmacyInventory.drapRecallUntrackedStock.useQuery(
-    { recallNoticeId },
-    { retry: false }
+    { recallNoticeIds: ids },
+    { retry: false, enabled: ids.length > 0 }
   );
   const acknowledge = trpc.pharmacyInventory.acknowledgeRecall.useMutation();
+  const rows = query.data as readonly Row[] | undefined;
   return (
-    <RecallUntrackedStockView
-      title={title}
-      rows={query.data}
-      loading={query.isLoading}
-      error={query.isError}
-      pending={query.isFetching || acknowledge.isPending}
-      ackError={acknowledge.error?.message}
-      onRetry={() => void query.refetch()}
-      onAcknowledge={async (branchId) => {
-        await acknowledge.mutateAsync({ branchId, recallNoticeId });
-        await query.refetch();
-      }}
-    />
+    <>
+      {items.map((item) => (
+        <RecallUntrackedStockView
+          key={item.recallNoticeId}
+          title={item.title}
+          rows={rows?.filter((row) => row.recallNoticeId === item.recallNoticeId)}
+          loading={query.isLoading}
+          error={query.isError}
+          pending={query.isFetching || acknowledge.isPending}
+          ackError={acknowledge.error?.message}
+          onRetry={() => void query.refetch()}
+          onAcknowledge={async (branchId) => {
+            await acknowledge.mutateAsync({ branchId, recallNoticeId: item.recallNoticeId });
+            await query.refetch();
+          }}
+        />
+      ))}
+    </>
   );
 }

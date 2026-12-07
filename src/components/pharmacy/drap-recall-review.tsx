@@ -11,7 +11,7 @@ import { StatusPill } from '@/components/ui/status-pill';
 import type { drapRecallReviewQueue } from '@/lib/pharmacy/drap-monitoring';
 import { trpc } from '@/lib/trpc';
 import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
-import { RecallUntrackedStock } from './recall-untracked-stock';
+import { RecallUntrackedStockList } from './recall-untracked-stock';
 import { UntrackedStockNotice } from './untracked-stock-notice';
 
 type QueueData = Awaited<ReturnType<typeof drapRecallReviewQueue>>;
@@ -333,17 +333,14 @@ export function DrapRecallReviewView({
         </p>
         {confirmed.length ? (
           <ul className="divide-y divide-border-subtle">
-            {confirmed.map((item) => (
-              <RecallUntrackedStock
-                key={item.id}
-                recallNoticeId={item.recallNoticeId!}
-                title={
-                  item.medicine
-                    ? medicineLabel(item.medicine)
-                    : (item.alert.productName ?? item.sourceReference)
-                }
-              />
-            ))}
+            <RecallUntrackedStockList
+              items={confirmed.map((item) => ({
+                recallNoticeId: item.recallNoticeId!,
+                title: item.medicine
+                  ? medicineLabel(item.medicine)
+                  : (item.alert.productName ?? item.sourceReference),
+              }))}
+            />
           </ul>
         ) : (
           <p>No confirmed DRAP recalls yet. Confirmed recalls appear here.</p>

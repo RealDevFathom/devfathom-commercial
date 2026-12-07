@@ -926,6 +926,126 @@ describeIfDatabase('UR1 review fixes', () => {
     ).toEqual([]);
   });
 
+  describe('acknowledging and closing a recall for a branch holding only untracked stock', () => {
+    async function recallOf(f: Fixture, scope: 'batch' | 'medicine', lotId?: string) {
+      return inOrg(ORG_A, async (db) => {
+        const lot = lotId
+          ? await db.pharmacyInventoryLot.findFirstOrThrow({
+              where: { organizationId: ORG_A, id: lotId },
+            })
+          : null;
+        const notice = await db.pharmacyRecallNotice.create({
+          data: {
+            organizationId: ORG_A,
+            ...(scope === 'batch'
+              ? { batchId: lot!.manufacturingBatchId }
+              : { medicineId: f.medicineId }),
+            reference: `RECALL-${tag('ackonly')}`,
+            reason: 'Synthetic',
+            createdById: RECEIVER,
+          },
+        });
+        return notice.id;
+      });
+    }
+    const ops = () => import('./inventory-operations');
+    const ackAt = async (branchId: string, noticeId: string, organizationId = ORG_A) => {
+      const operations = await ops();
+      return inOrg(organizationId, (db) =>
+        operations.acknowledgeRecall(db, { organizationId, branchId, actorId: RECEIVER }, noticeId)
+      );
+    };
+    const closeNotice = async (noticeId: string) => {
+      const operations = await ops();
+      return inOrg(ORG_A, (db) =>
+        operations.closeRecall(db, { organizationId: ORG_A, actorId: RECEIVER }, noticeId)
+      );
+    };
+    const listed = (noticeId: string) =>
+      inOrg(ORG_A, async (db) =>
+        (await deps.stock.recallUntrackedStock(db, ORG_A, noticeId))
+          .map((row) => row.branchId)
+          .sort()
+      );
+
+    it('a batch recall: the branch holding only untracked stock can acknowledge what the screen lists', async () => {
+      const f1 = await fixture(ORG_A, BRANCH_A1, 'bscope');
+      const lotId = await receiveTrackedAt(f1, 'bscope-t', 'BSCOPE-1');
+      const f2 = await secondBranch(f1);
+      await receiveUntrackedAt(f2, 'bscope-u', 1);
+      const noticeId = await recallOf(f1, 'batch', lotId);
+      // the screen lists the untracked-only branch as needing acknowledgement ...
+      expect(await listed(noticeId)).toEqual([BRANCH_A2]);
+      // ... so it must be able to acknowledge it
+      expect(await reason(() => ackAt(BRANCH_A2, noticeId))).toBe('ACCEPTED');
+      // nothing is quarantined, blocked or moved by an acknowledgement
+      const state = await inOrg(ORG_A, async (db) => ({
+        batch: await db.pharmacyManufacturingBatch.findFirstOrThrow({
+          where: { organizationId: ORG_A, lots: { some: { id: lotId } } },
+          select: { state: true },
+        }),
+        dispositions: await db.pharmacyStockBalance.findMany({
+          where: { organizationId: ORG_A, branchId: BRANCH_A2 },
+          select: { disposition: true, onHandUnits: true },
+        }),
+      }));
+      expect(state.batch.state).toBe('ACTIVE');
+      expect(state.dispositions.every((b) => b.disposition === 'AVAILABLE')).toBe(true);
+    });
+
+    it('a batch recall: closing needs exactly the branches holding the batch or listed untracked stock', async () => {
+      const f1 = await fixture(ORG_A, BRANCH_A1, 'bclose');
+      const lotId = await receiveTrackedAt(f1, 'bclose-t', 'BCLOSE-1');
+      const f2 = await secondBranch(f1);
+      await receiveUntrackedAt(f2, 'bclose-u', 1);
+      const noticeId = await recallOf(f1, 'batch', lotId);
+      expect(await reason(() => closeNotice(noticeId))).toContain('INVALID_STATE');
+      await ackAt(BRANCH_A1, noticeId);
+      // the listed branch has not acknowledged: closing still refuses
+      expect(await reason(() => closeNotice(noticeId))).toContain('INVALID_STATE');
+      await ackAt(BRANCH_A2, noticeId);
+      expect(await reason(() => closeNotice(noticeId))).toBe('ACCEPTED');
+    });
+
+    it('a batch recall does not make a branch with no listed stock need to acknowledge', async () => {
+      const f1 = await fixture(ORG_A, BRANCH_A1, 'bnone');
+      const lotId = await receiveTrackedAt(f1, 'bnone-t', 'BNONE-1');
+      await secondBranch(f1);
+      const noticeId = await recallOf(f1, 'batch', lotId);
+      expect(await listed(noticeId)).toEqual([]);
+      // a branch holding neither the batch nor untracked stock is refused
+      expect(await reason(() => ackAt(BRANCH_A2, noticeId))).toContain('INVALID_STATE');
+      await ackAt(BRANCH_A1, noticeId);
+      expect(await reason(() => closeNotice(noticeId))).toBe('ACCEPTED');
+    });
+
+    it('a medicine recall: untracked-only branch acknowledges, a branch with neither is refused', async () => {
+      const f1 = await fixture(ORG_A, BRANCH_A1, 'mscope');
+      await receiveTrackedAt(f1, 'mscope-t', 'MSCOPE-1');
+      const f2 = await secondBranch(f1);
+      await receiveUntrackedAt(f2, 'mscope-u', 1);
+      const noticeId = await recallOf(f1, 'medicine');
+      expect(await listed(noticeId)).toEqual([BRANCH_A2]);
+      expect(await reason(() => ackAt(BRANCH_A2, noticeId))).toBe('ACCEPTED');
+      const f3 = await fixture(ORG_A, `${BRANCH_A1}_x`, 'mscope-other');
+      expect(await reason(() => ackAt(f3.branchId, noticeId))).toContain('INVALID_STATE');
+    });
+
+    it("another organisation's stock never counts, and a closed recall is refused", async () => {
+      const f1 = await fixture(ORG_A, BRANCH_A1, 'xorg');
+      const lotId = await receiveTrackedAt(f1, 'xorg-t', 'XORG-1');
+      const noticeId = await recallOf(f1, 'batch', lotId);
+      // organisation B holds untracked stock of ITS OWN medicine at its own branch
+      const fb = await fixture(ORG_B, `${BRANCH_A1}_b`, 'xorg-b');
+      await receiveUntrackedAt(fb, 'xorg-bu', 1);
+      expect(await reason(() => ackAt(fb.branchId, noticeId, ORG_B))).toContain('INVALID_STATE');
+      expect(await reason(() => ackAt(fb.branchId, noticeId, ORG_A))).toContain('INVALID_STATE');
+      await ackAt(BRANCH_A1, noticeId);
+      await closeNotice(noticeId);
+      expect(await reason(() => ackAt(BRANCH_A1, noticeId))).toContain('INVALID_STATE');
+    });
+  });
+
   it('records an informational note when the order shelf-life check is skipped for an untracked line', async () => {
     const f = await fixture(ORG_A, BRANCH_A1, 'shelf');
     const receiptId = await inOrg(ORG_A, async (db) => {

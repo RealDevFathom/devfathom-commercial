@@ -94,42 +94,99 @@ export type RecallUntrackedStockRow = UntrackedStockRow & {
 };
 
 /**
- * Untracked stock of the medicine a recall notice concerns (manual or DRAP, batch or
- * medicine scope), for the recall list and action screens. Read-only: the notice is not changed.
+ * The medicine a recall notice concerns: named on a medicine-scope notice, or the medicine of the
+ * recalled batch on a batch-scope notice. The one rule the recall list, acknowledging and closing
+ * all use, so they cannot disagree about which branches hold untracked stock of the recall.
  */
-export async function recallUntrackedStock(
+export async function recallMedicineId(
   db: ScopedDb,
   organizationId: string,
-  recallNoticeId: string,
+  notice: { medicineId: string | null; batchId: string | null }
+): Promise<string | undefined> {
+  if (notice.medicineId) return notice.medicineId;
+  if (!notice.batchId) return undefined;
+  return (
+    await db.pharmacyManufacturingBatch.findFirst({
+      where: { organizationId, id: notice.batchId },
+      select: { medicineId: true },
+    })
+  )?.medicineId;
+}
+
+/** Branch ids (within `branchIds` when given) holding untracked stock of the recall's medicine. */
+export async function recallUntrackedBranchIds(
+  db: ScopedDb,
+  organizationId: string,
+  notice: { medicineId: string | null; batchId: string | null },
+  branchIds?: readonly string[]
+): Promise<string[]> {
+  const medicineId = await recallMedicineId(db, organizationId, notice);
+  if (!medicineId) return [];
+  const rows = (await untrackedStockForMedicines(db, organizationId, [medicineId], branchIds)).get(
+    medicineId
+  );
+  return [...new Set((rows ?? []).map((row) => row.branchId))];
+}
+
+/**
+ * Untracked stock of the medicines the given recall notices concern (manual or DRAP, batch or
+ * medicine scope), for the recall list and action screens. Read-only: no notice is changed.
+ * Notices of another organisation are never found. One query for the notices, one for the batches
+ * of batch-scope notices and one for the balances, whatever the number of notices.
+ */
+export async function recallUntrackedStockForNotices(
+  db: ScopedDb,
+  organizationId: string,
+  recallNoticeIds: readonly string[],
   branchIds?: readonly string[]
 ): Promise<RecallUntrackedStockRow[]> {
-  const notice = await db.pharmacyRecallNotice.findFirst({
-    where: { id: recallNoticeId, organizationId },
+  if (recallNoticeIds.length === 0) return [];
+  const notices = await db.pharmacyRecallNotice.findMany({
+    where: { id: { in: [...new Set(recallNoticeIds)] }, organizationId },
     select: {
+      id: true,
       medicineId: true,
       batchId: true,
       status: true,
       acknowledgements: { select: { branchId: true } },
     },
   });
-  if (!notice) return [];
-  const medicineId =
-    notice.medicineId ??
-    (notice.batchId
-      ? (
-          await db.pharmacyManufacturingBatch.findFirst({
-            where: { organizationId, id: notice.batchId },
-            select: { medicineId: true },
-          })
-        )?.medicineId
-      : undefined);
-  if (!medicineId) return [];
-  const byMedicine = await untrackedStockForMedicines(db, organizationId, [medicineId], branchIds);
-  const acknowledged = new Set((notice.acknowledgements ?? []).map((ack) => ack.branchId));
-  return (byMedicine.get(medicineId) ?? []).map((row) => ({
-    ...row,
-    recallNoticeId,
-    recallOpen: notice.status === 'OPEN',
-    acknowledged: acknowledged.has(row.branchId),
-  }));
+  const batchIds = [
+    ...new Set(
+      notices.flatMap((notice) => (notice.medicineId || !notice.batchId ? [] : [notice.batchId]))
+    ),
+  ];
+  const batchMedicine = new Map<string, string>();
+  if (batchIds.length > 0) {
+    for (const batch of await db.pharmacyManufacturingBatch.findMany({
+      where: { organizationId, id: { in: batchIds } },
+      select: { id: true, medicineId: true },
+    }))
+      batchMedicine.set(batch.id, batch.medicineId);
+  }
+  const medicineOf = (notice: { medicineId: string | null; batchId: string | null }) =>
+    notice.medicineId ?? (notice.batchId ? batchMedicine.get(notice.batchId) : undefined);
+  const medicineIds = [...new Set(notices.flatMap((notice) => medicineOf(notice) ?? []))];
+  const byMedicine = await untrackedStockForMedicines(db, organizationId, medicineIds, branchIds);
+  return notices.flatMap((notice) => {
+    const medicineId = medicineOf(notice);
+    if (!medicineId) return [];
+    const acknowledged = new Set((notice.acknowledgements ?? []).map((ack) => ack.branchId));
+    return (byMedicine.get(medicineId) ?? []).map((row) => ({
+      ...row,
+      recallNoticeId: notice.id,
+      recallOpen: notice.status === 'OPEN',
+      acknowledged: acknowledged.has(row.branchId),
+    }));
+  });
+}
+
+/** One notice's untracked stock: `recallUntrackedStockForNotices` for a single id. */
+export async function recallUntrackedStock(
+  db: ScopedDb,
+  organizationId: string,
+  recallNoticeId: string,
+  branchIds?: readonly string[]
+): Promise<RecallUntrackedStockRow[]> {
+  return recallUntrackedStockForNotices(db, organizationId, [recallNoticeId], branchIds);
 }

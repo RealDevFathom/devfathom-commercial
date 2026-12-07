@@ -83,6 +83,11 @@ describe('recall untracked stock', () => {
   it('offers no acknowledgement on a closed recall', () => {
     view({ rows: [row({ recallOpen: false })] });
     expect(screen.getByText('Recall closed')).toBeInTheDocument();
+    // never green on a closed recall that still lists stock
+    expect(screen.getByText('Recall closed').closest('[data-tone]')).toHaveAttribute(
+      'data-tone',
+      'neutral'
+    );
     expect(screen.queryByRole('button', { name: /Acknowledge/ })).not.toBeInTheDocument();
   });
 
