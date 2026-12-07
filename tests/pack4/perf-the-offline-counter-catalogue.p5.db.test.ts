@@ -295,6 +295,10 @@ describe.skipIf(!url)('P5 offline counter snapshot operation at tenant scale', (
           reason: 'P5 fixture operator',
         },
       });
+      // Counter staff are assigned to the branch they sell at; a role ADMIN does not cross branches.
+      await db.pharmacyBranchAssignment.create({
+        data: { branchId: real, userId: actor },
+      });
       return enrollPharmacyCounter(
         db,
         { organizationId: real, branchId: real, actorId: actor },
