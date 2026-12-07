@@ -94,6 +94,7 @@ import {
   resolveReceiptBatchIdentity,
   resolveReceiptRetailPrice,
 } from '@/lib/pharmacy/product-class';
+import { assertUntrackedLineAllowed } from '@/lib/pharmacy/untracked-receipt';
 import { assertProcurement } from '../pharmacy-procurement-access';
 import {
   assertDirectPurchaseAuthorized,
@@ -293,6 +294,8 @@ type ReceiptIdentityInput = {
   gs1Warnings?: readonly Gs1WarningCode[];
   gs1Payload?: string;
   invoiceCorrection?: boolean;
+  /** UR1: an acknowledged untracked line carries no batch and no expiry. */
+  untracked?: boolean;
   acceptedCanonicalUnits: number;
   receivedAt: Date;
 };
@@ -313,6 +316,39 @@ async function resolveReceiptLineIdentity(
   let serialNumber = line.serialNumber ?? null;
   let cartonCount: number | null = null;
   let warnings: Gs1WarningCode[] = [...(line.gs1Warnings ?? [])];
+
+  if (line.untracked) {
+    // UR1: the server already refused a serial or a scan on an untracked line. A plain GTIN is
+    // still checked against the medicine; no batch or expiry is resolved, expired or warned on.
+    if (gtin && gtinCheckDigit(gtin.slice(0, 13)) !== Number(gtin[13])) {
+      throw new PharmacyReceivingError('GS1_INVALID');
+    }
+    if (gtin) {
+      const codes = [gtin, gtin.startsWith('0') ? gtin.slice(1) : null].filter(
+        (code): code is string => Boolean(code)
+      );
+      const barcode = await db.medicineBarcode.findFirst({
+        where: {
+          organizationId,
+          normalizedCode: { in: codes.map((code) => normalizeMedicineText(code)) },
+        },
+        select: { presentation: { select: { medicineId: true } } },
+      });
+      if (!barcode || barcode.presentation.medicineId !== line.medicineId) {
+        throw new PharmacyReceivingError('GTIN_MEDICINE_MISMATCH');
+      }
+    }
+    return {
+      batchNumber: null,
+      printedExpiry: null,
+      expiryPrecision: null,
+      gtin,
+      serialNumber: null,
+      serialKey: null,
+      cartonCount: null,
+      gs1Warnings: warnings.filter((code) => code !== 'NEAR_EXPIRY'),
+    };
+  }
 
   if (line.gs1Payload) {
     const parsed = parseGs1DataMatrix(line.gs1Payload, line.receivedAt);
@@ -1598,6 +1634,12 @@ const purchasingRouter = router({
                   batchNumber: z.string().trim().min(1).max(120).optional(),
                   printedExpiry: z.date().optional(),
                   expiryPrecision: z.enum(['DAY', 'MONTH']),
+                  /**
+                   * UR1: an explicit choice to receive below box level with no batch and no
+                   * expiry. The server decides eligibility from the pack hierarchy; the
+                   * disclaimer must be acknowledged. Never inferred from a blank batch.
+                   */
+                  untracked: z.object({ acknowledged: z.boolean() }).strict().optional(),
                   printedMrpMinor: z.number().int().positive().optional(),
                   confirmedPackMrp: z
                     .object({
@@ -1786,7 +1828,28 @@ const purchasingRouter = router({
             // #718: a medicine keeps PUR-02 exactly (typed printed batch, expiry and DRAP MRP). A
             // non-drug item may arrive without a batch or expiry and is priced at the shop-set
             // retail price, so the counter never has to ask for a batch.
-            if (!isNonDrugRetail(item.productFamily)) {
+            if (line.untracked) {
+              if (!line.untracked.acknowledged) {
+                throw new PharmacyReceivingError('UNTRACKED_ACKNOWLEDGEMENT_REQUIRED');
+              }
+              // UR1: eligibility at draft; posting checks it again. A tracked line below is
+              // untouched, so a blank batch is never read as an untracked request.
+              await assertUntrackedLineAllowed(
+                db,
+                scope.organizationId,
+                {
+                  medicineId: line.medicineId,
+                  packLevelId: line.packLevelId,
+                  batchNumber: line.batchNumber,
+                  printedExpiry: line.printedExpiry,
+                  serialNumber: line.serialNumber,
+                  gs1Payload: line.gs1Payload,
+                  acknowledgedById: scope.actorId,
+                  acknowledgedAt: new Date(),
+                },
+                new Date()
+              );
+            } else if (!isNonDrugRetail(item.productFamily)) {
               const typed = resolveReceiptBatchIdentity({
                 productFamily: item.productFamily,
                 batchNumber: line.batchNumber,
@@ -1891,6 +1954,7 @@ const purchasingRouter = router({
               gs1Warnings: line.gs1Warnings,
               gs1Payload: line.gs1Payload,
               invoiceCorrection: line.invoiceCorrection,
+              untracked: Boolean(line.untracked),
               acceptedCanonicalUnits: quantities.acceptedCanonicalUnits,
               receivedAt: input.receivedAt,
             });
@@ -1943,6 +2007,9 @@ const purchasingRouter = router({
               batchNumber: identity.batchNumber,
               printedExpiry: identity.printedExpiry,
               expiryPrecision: identity.expiryPrecision,
+              untracked: Boolean(line.untracked),
+              untrackedAcknowledgedById: line.untracked ? scope.actorId : null,
+              untrackedAcknowledgedAt: line.untracked ? new Date() : null,
               printedMrpMinor,
               canonicalUnitsPerPack: line.canonicalUnitsPerPack,
               receivedPacks: line.receivedPacks,

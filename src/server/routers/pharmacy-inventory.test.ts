@@ -1042,6 +1042,54 @@ describe('PH-A5 expiry recovery integration', () => {
     });
   });
 
+  describe('UR1: undated and untracked lots refuse every expiry action', () => {
+    const lot = (untracked: boolean) => ({
+      printedMrpMinor: 5_000,
+      untracked,
+      batch: {
+        expiresAt: null,
+        batchNumber: null,
+        state: 'ACTIVE',
+        medicineId: 'medicine_1',
+        medicine: {
+          rx: false,
+          otc: true,
+          restricted: false,
+          controlled: false,
+          productFamily: 'PHARMACEUTICAL',
+        },
+      },
+    });
+    const position = {
+      branchId: 'branch_a',
+      inventoryLotId: 'lot_loose',
+      stockLocationId: 'location_1',
+    };
+
+    it('refuses a mark-down on an untracked lot with a plain message instead of throwing', async () => {
+      grant([allow('pharmacy:inventory')]);
+      db.pharmacyInventoryLot.findFirst.mockResolvedValue(lot(true));
+      await expect(
+        caller().draftExpiryMarkdown({ ...position, markdownPercent: 20, reason: 'Near expiry' })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('received without batch and expiry'),
+      });
+      expect(db.pharmacyStockSignalEvent.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses a mark-down on a DEV-853 undated lot with the record-it-first message', async () => {
+      grant([allow('pharmacy:inventory')]);
+      db.pharmacyInventoryLot.findFirst.mockResolvedValue(lot(false));
+      await expect(
+        caller().draftExpiryMarkdown({ ...position, markdownPercent: 20, reason: 'Near expiry' })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('Record its batch and expiry first'),
+      });
+    });
+  });
+
   it.each([
     ['Rx', { rx: true, restricted: false, controlled: false }],
     ['restricted', { rx: false, restricted: true, controlled: false }],
@@ -3811,6 +3859,58 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
       expect(text).toContain('l."branchId" IN (');
       expect(values).toContain('branch_b');
       expect(values).not.toContain('branch_a');
+    });
+  });
+
+  describe('UR1 recall untracked stock branch limit', () => {
+    const medicineNotice = () =>
+      db.pharmacyRecallNotice.findFirst.mockResolvedValue({
+        id: 'recall_1',
+        organizationId: 'org_a',
+        batchId: null,
+        medicineId: 'med_1',
+      });
+
+    it('limits the recall untracked list to the safety holder assigned branches', async () => {
+      sessionRole = 'EMPLOYEE';
+      grant([allow('pharmacy:safety')]);
+      medicineNotice();
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_a' }]);
+      db.pharmacyStockBalance.findMany.mockResolvedValue([]);
+      await caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' });
+      expect(db.pharmacyStockBalance.findMany.mock.calls[0]![0].where.branchId).toEqual({
+        in: ['branch_a'],
+      });
+    });
+
+    it('reads nothing for a safety holder with no branch assignment', async () => {
+      sessionRole = 'EMPLOYEE';
+      grant([allow('pharmacy:safety')]);
+      medicineNotice();
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+      await expect(
+        caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' })
+      ).resolves.toEqual([]);
+      expect(db.pharmacyStockBalance.findMany).not.toHaveBeenCalled();
+    });
+
+    it('shows a head-office ADMIN with inventory reach every branch', async () => {
+      grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+      confirmAdmin();
+      medicineNotice();
+      db.pharmacyStockBalance.findMany.mockResolvedValue([]);
+      await caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' });
+      expect(db.pharmacyStockBalance.findMany.mock.calls[0]![0].where).not.toHaveProperty(
+        'branchId'
+      );
+    });
+
+    it('requires the safety permission', async () => {
+      sessionRole = 'EMPLOYEE';
+      grant([allow('pharmacy:inventory')]);
+      await expect(
+        caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' })
+      ).rejects.toMatchObject(CAPABILITY_REFUSAL);
     });
   });
 

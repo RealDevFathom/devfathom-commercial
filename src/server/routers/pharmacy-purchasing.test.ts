@@ -1523,6 +1523,99 @@ describe('PUR-02 receiving / PUR-05 — drafting a goods receipt', () => {
     expect(line).not.toHaveProperty('organizationId');
   });
 
+  describe('UR1 receiving below box level without batch or expiry', () => {
+    const UNTRACKED_LINE = {
+      purchaseOrderLineId: 'poline_a',
+      medicineId: 'medicine_a',
+      packLevelId: 'pack_a',
+      expiryPrecision: 'DAY' as const,
+      printedMrpMinor: 25_000,
+      canonicalUnitsPerPack: 10,
+      receivedPacks: 3,
+      invoicedPricePerPackMinor: 10_000,
+      stockLocationId: 'loc_store',
+      untracked: { acknowledged: true },
+    };
+    const level = (id: string, name: string, parent: string | null, per: number) => ({
+      id,
+      level: name,
+      unitsPerParent: per,
+      parentPackLevelId: parent,
+      versionGroupId: `${id}_group`,
+      effectiveFrom: PAST,
+      effectiveTo: null,
+    });
+    /** BOX(1) > STRIP(10) > UNIT(10): pack_a is the strip, 10 units a pack. */
+    function boxStripUnit() {
+      db.packLevel.findMany.mockResolvedValue([
+        level('box_a', 'BOX', null, 1),
+        level('pack_a', 'STRIP', 'box_a', 10),
+        level('unit_a', 'UNIT', 'pack_a', 10),
+      ]);
+    }
+    const draftLine = () => db.pharmacyGoodsReceipt.create.mock.calls[0]![0].data.lines.create[0];
+
+    it('drafts an acknowledged untracked strip with no batch or expiry and stamps the acknowledgement', async () => {
+      boxStripUnit();
+      await caller().createGoodsReceipt({ ...RECEIPT, lines: [UNTRACKED_LINE] } as never);
+      expect(draftLine()).toMatchObject({
+        untracked: true,
+        batchNumber: null,
+        printedExpiry: null,
+        expiryPrecision: null,
+        untrackedAcknowledgedById: expect.any(String),
+        untrackedAcknowledgedAt: expect.any(Date),
+        acceptedCanonicalUnits: 30,
+      });
+    });
+
+    it('refuses an untracked line on a top-level pack or at box level', async () => {
+      // the default catalogue's pack_a is a top-level BOX
+      await expect(
+        caller().createGoodsReceipt({ ...RECEIPT, lines: [UNTRACKED_LINE] } as never)
+      ).rejects.toMatchObject({ message: 'UNTRACKED_NOT_ELIGIBLE' });
+      expect(db.pharmacyGoodsReceipt.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses an untracked line without the acknowledgement', async () => {
+      boxStripUnit();
+      await expect(
+        caller().createGoodsReceipt({
+          ...RECEIPT,
+          lines: [{ ...UNTRACKED_LINE, untracked: { acknowledged: false } }],
+        } as never)
+      ).rejects.toMatchObject({ message: 'UNTRACKED_ACKNOWLEDGEMENT_REQUIRED' });
+      expect(db.pharmacyGoodsReceipt.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses an untracked line that also carries a batch, an expiry or a serial', async () => {
+      boxStripUnit();
+      for (const [extra, reason] of [
+        [{ batchNumber: 'B-1' }, 'UNTRACKED_WITH_BATCH'],
+        [{ printedExpiry: EXPIRY }, 'UNTRACKED_WITH_BATCH'],
+        [{ gtin: '10614141000415', serialNumber: 'SER1' }, 'UNTRACKED_SERIALIZED'],
+      ] as const) {
+        await expect(
+          caller().createGoodsReceipt({
+            ...RECEIPT,
+            lines: [{ ...UNTRACKED_LINE, ...extra }],
+          } as never)
+        ).rejects.toMatchObject({ message: reason });
+      }
+      expect(db.pharmacyGoodsReceipt.create).not.toHaveBeenCalled();
+    });
+
+    it('never reads a blank batch on a tracked line as untracked', async () => {
+      boxStripUnit();
+      const { untracked, ...tracked } = UNTRACKED_LINE;
+      void untracked;
+      await expect(
+        caller().createGoodsReceipt({ ...RECEIPT, lines: [tracked] } as never)
+      ).rejects.toMatchObject({ message: 'MISSING_BATCH' });
+      expect(db.pharmacyGoodsReceipt.create).not.toHaveBeenCalled();
+    });
+  });
+
   it('receives a non-drug retail line with no batch, expiry or MRP at the shop retail price (#718)', async () => {
     db.medicine.findFirst.mockResolvedValue({
       id: 'medicine_a',
