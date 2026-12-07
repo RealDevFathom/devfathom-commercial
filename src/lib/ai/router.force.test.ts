@@ -360,6 +360,8 @@ describe('settings cache and the lock', () => {
       reason: 'SETTINGS_UNAVAILABLE',
     });
     readFails = false;
+    // The failed read is not retried for a few seconds; after that the policy is read again.
+    harness.advance(5_000);
     await expect(generate()).resolves.toMatchObject({ text: 'answer from openai' });
     expect(harness.counts).toEqual({ anthropic: 0, openai: 1, bedrock: 0 });
   });

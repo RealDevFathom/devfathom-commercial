@@ -1,17 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
   askFathomAvailability,
   readAskFathomSettings,
   readRoutedAvailabilityFor,
 } from './ask-fathom-settings';
+import { __setRouterDependenciesForTests } from './router';
 
 const findUnique = vi.fn();
 const db = { organization: { findUnique } } as unknown as ScopedDb;
 
 beforeEach(() => vi.resetAllMocks());
+afterEach(() => __setRouterDependenciesForTests(null));
 
 describe('AskFathom migration mapping', () => {
   it('adds the required default-true column to the physical Organization table', () => {
@@ -122,6 +124,10 @@ describe('the launcher and the chat share the routed state', () => {
   });
 
   it('reads the routed state only for the routed chain', async () => {
+    // A legacy selector still reads the platform policy (shared, cached); nothing forced here.
+    __setRouterDependenciesForTests({
+      storedSettings: async () => null,
+    });
     await expect(
       readRoutedAvailabilityFor({ ready: true, provider: 'groq', modelId: 'm' } as never)
     ).resolves.toBeNull();

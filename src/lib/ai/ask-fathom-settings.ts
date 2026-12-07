@@ -1,6 +1,10 @@
 import 'server-only';
 
-import { readAIProviderReadiness, type AIProviderReadiness } from '@/lib/ai/provider';
+import {
+  AIUnavailableError,
+  readAIProviderReadiness,
+  type AIProviderReadiness,
+} from '@/lib/ai/provider';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 type Env = Record<string, string | undefined>;
@@ -104,8 +108,22 @@ export async function readRoutedAvailabilityFor(
   provider: AIProviderReadiness,
   env: Env = process.env
 ): Promise<RoutedAvailability | null> {
-  if (!provider.ready || provider.provider !== 'auto') return null;
-  return (await import('./router')).readRoutedAvailability(env);
+  if (!provider.ready) return null;
+  const router = await import('./router');
+  if (provider.provider === 'auto') return router.readRoutedAvailability(env);
+  // A legacy AI_PROVIDER selector: the call path reads the same platform policy first and
+  // fails closed when it is unreadable, and a Force sends the call to the routed chain.
+  // Mirror both here. The read is the router's shared cached read, so this adds no query.
+  let forced: Awaited<ReturnType<typeof router.readForcedProvider>>;
+  try {
+    forced = await router.readForcedProvider(env);
+  } catch (error) {
+    if (error instanceof AIUnavailableError) {
+      return { available: false, reason: error.reason };
+    }
+    throw error;
+  }
+  return forced ? router.readRoutedAvailability(env) : null;
 }
 
 /** Server-side diagnostic for an unconfigured provider: setting names only, never values. */
