@@ -10,6 +10,8 @@ import { randomBytes } from 'node:crypto';
 
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
+
 process.env.PLATFORM_ENCRYPTION_KEY ??= randomBytes(32).toString('base64');
 
 const ORG = 'org_dev831';
@@ -24,6 +26,8 @@ const state = vi.hoisted(() => ({
   rules: [] as { capability: string; effect: string }[],
   memberStatus: 'ACTIVE' as string,
   assignedBranches: new Set<string>(),
+  // OW3: what the live user row says about the signed-in actor (branch reach reads it).
+  reachKind: 'staff' as ReachKind,
 }));
 
 const mocks = vi.hoisted(() => ({
@@ -83,7 +87,10 @@ vi.mock('@/lib/pharmacy/manual-payment-settings', () => ({
 
 const fakeDb = {
   $queryRaw: vi.fn(async () => []),
-  pharmacyBranch: { findFirst: vi.fn(async () => ({ id: BRANCH })) },
+  pharmacyBranch: {
+    findFirst: vi.fn(async () => ({ id: BRANCH })),
+    findMany: vi.fn(async () => [{ id: BRANCH }, { id: 'branch_other' }]),
+  },
   user: {
     findUnique: vi.fn(async () => ({
       status: state.memberStatus,
@@ -91,8 +98,9 @@ const fakeDb = {
       organizationRole: { permissions: state.rules },
       permissionOverrides: [],
     })),
+    findFirst: vi.fn(async () => reachUserRow(state.reachKind, state.memberStatus)),
   },
-  pharmacyBranchAssignment: { findFirst: mocks.assignmentLookup },
+  pharmacyBranchAssignment: { findMany: mocks.assignmentLookup },
   pharmacyInventoryLot: { findMany: vi.fn(async () => []) },
   medicine: { findMany: vi.fn(async () => []) },
   pharmacyDeviceLotQuota: { findMany: vi.fn(async () => []) },
@@ -113,6 +121,7 @@ beforeAll(async () => {
 
 function grantCashier() {
   state.role = 'EMPLOYEE';
+  state.reachKind = 'staff';
   state.grants = new Set(['pharmacy:orders', 'pharmacy:counter']);
   state.rules = [{ capability: 'pharmacy:counter', effect: 'ALLOW' }];
   state.memberStatus = 'ACTIVE';
@@ -126,10 +135,10 @@ beforeEach(() => {
     state.grants.has(action)
   );
   mocks.assignmentLookup.mockImplementation(
-    async ({ where }: { where: { branchId: string; userId: string; active: boolean } }) =>
-      where.userId === ACTOR && where.active && state.assignedBranches.has(where.branchId)
-        ? { branchId: where.branchId }
-        : null
+    async ({ where }: { where: { userId: string; active: boolean } }) =>
+      where.userId === ACTOR && where.active
+        ? [...state.assignedBranches].map((branchId) => ({ branchId }))
+        : []
   );
   mocks.issueOfflineSnapshot.mockImplementation(async (_db, _scope, input: { kind: string }) => ({
     kind: input.kind,
@@ -218,12 +227,7 @@ describe('DEV-831 offline counter operator authorization', () => {
     expect(await replay.json()).toEqual({ error: 'invalid_body' });
     expect(mocks.assignmentLookup).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({
-          organizationId: ORG,
-          userId: ACTOR,
-          branchId: BRANCH,
-          active: true,
-        }),
+        where: expect.objectContaining({ organizationId: ORG, userId: ACTOR, active: true }),
       })
     );
   });
@@ -260,8 +264,26 @@ describe('DEV-831 offline counter operator authorization', () => {
     await expectAllDenied(token, 'forbidden');
   });
 
-  it('keeps the organization administrator exception without a branch assignment', async () => {
+  it('refuses a mere organization administrator without a branch assignment (OW3)', async () => {
     state.role = 'ADMIN';
+    state.reachKind = 'admin';
+    state.assignedBranches.clear();
+    await expectAllDenied('', 'branch_forbidden');
+  });
+
+  it('still admits a mere administrator who is assigned to the branch', async () => {
+    state.role = 'ADMIN';
+    state.reachKind = 'admin';
+    const token = await establish();
+    expect((await call('snapshot', token)).status).toBe(200);
+  });
+
+  it.each<[string, ReachKind, string]>([
+    ['the owner', 'owner', 'ADMIN'],
+    ['a non-owner holding the personal all-branches grant', 'holder', 'EMPLOYEE'],
+  ])('admits %s without a branch assignment', async (_label, kind, role) => {
+    state.role = role;
+    state.reachKind = kind;
     state.assignedBranches.clear();
     const token = await establish();
     expect((await call('snapshot', token)).status).toBe(200);
@@ -293,9 +315,25 @@ describe('DEV-831 offline counter operator authorization', () => {
     expect(mocks.reserveReceiptNumberBlock).not.toHaveBeenCalled();
   });
 
-  it('lets an organization administrator lease without a branch assignment', async () => {
+  it('refuses a mere organization administrator a lease without a branch assignment (OW3)', async () => {
     const token = await establish();
     state.role = 'ADMIN';
+    state.reachKind = 'admin';
+    state.grants = new Set(['admin:access']);
+    state.assignedBranches.clear();
+    const response = await call('lease', token, { size: 1 });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'branch_forbidden' });
+    expect(mocks.reserveReceiptNumberBlock).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, ReachKind, string]>([
+    ['the owner', 'owner', 'ADMIN'],
+    ['a non-owner holding the personal all-branches grant', 'holder', 'EMPLOYEE'],
+  ])('lets %s lease without a branch assignment', async (_label, kind, role) => {
+    const token = await establish();
+    state.role = role;
+    state.reachKind = kind;
     state.grants = new Set(['admin:access']);
     state.assignedBranches.clear();
     expect((await call('lease', token, { size: 1 })).status).toBe(200);

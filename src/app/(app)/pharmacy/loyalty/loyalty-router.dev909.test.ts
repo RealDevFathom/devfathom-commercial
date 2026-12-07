@@ -39,14 +39,19 @@ vi.mock('@/lib/pharmacy/loyalty-membership', async () => ({
   )),
   setLoyaltyMembership: mocks.setMembership,
 }));
+import { reachFakes } from '../../../../../tests/helpers/branch-reach-fakes';
 import type { TRPCContext } from '@/server/trpc';
 import { pharmacyLoyaltyRouter } from './loyalty-router';
 
 function caller(role: 'ADMIN' | 'MEMBER', userId = role === 'ADMIN' ? 'owner-a' : 'manager-a') {
+  const reach = reachFakes(role === 'ADMIN' ? 'owner' : 'staff', {
+    branches: ['branch-a', 'branch-b', 'branch-c'],
+  });
   const db = {
     $transaction: (run: (tx: unknown) => unknown) => run(db),
+    user: reach.user,
     pharmacyBranchAssignment: { findMany: mocks.assignments },
-    pharmacyBranch: { findFirst: mocks.branch },
+    pharmacyBranch: { findMany: reach.pharmacyBranch.findMany, findFirst: mocks.branch },
     pharmacyCustomer: { findFirst: mocks.customer },
     pharmacyLoyaltyPointsEntry: {
       aggregate: mocks.aggregate,
@@ -184,6 +189,7 @@ describe('DEV-909 a branch manager reads history for their branches only', () =>
         branch: { organizationId: 'org-a', active: true },
       },
       select: { branchId: true },
+      orderBy: { branchId: 'asc' },
     });
     // The balance is the one organization-wide balance.
     expect(mocks.aggregate).toHaveBeenCalledWith({
@@ -211,7 +217,9 @@ describe('DEV-909 a branch manager reads history for their branches only', () =>
   it('refuses a cashier, or a manager of another branch, before any ledger read', async () => {
     mocks.managerGate.mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
     await expect(caller('MEMBER').history(read)).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    expect(mocks.assignments).not.toHaveBeenCalled();
+    // OW3: the one read of the caller's branch reach happens before the gate; no ledger is read.
+    expect(mocks.assignments).toHaveBeenCalledTimes(1);
+    expect(mocks.entries).not.toHaveBeenCalled();
     expect(mocks.customer).not.toHaveBeenCalled();
     expect(mocks.aggregate).not.toHaveBeenCalled();
     expect(mocks.entries).not.toHaveBeenCalled();

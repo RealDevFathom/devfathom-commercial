@@ -40,11 +40,27 @@ type Person = {
   org: string;
   role: 'ADMIN' | 'EMPLOYEE';
   branchId: string | null;
+  /** OW3: 'owner' holds the system owner role; 'holder' has the personal all-branches grant. */
+  reach?: 'owner' | 'holder';
 };
 const P = {
   north: { id: `ux12_north_${suffix}`, org: X.org, role: 'EMPLOYEE', branchId: X.north },
   unassigned: { id: `ux12_none_${suffix}`, org: X.org, role: 'EMPLOYEE', branchId: null },
   admin: { id: `ux12_admin_${suffix}`, org: X.org, role: 'ADMIN', branchId: null },
+  owner: {
+    id: `ux12_owner_${suffix}`,
+    org: X.org,
+    role: 'ADMIN',
+    branchId: null,
+    reach: 'owner',
+  },
+  holder: {
+    id: `ux12_holder_${suffix}`,
+    org: X.org,
+    role: 'EMPLOYEE',
+    branchId: null,
+    reach: 'holder',
+  },
   foreign: { id: `ux12_foreign_${suffix}`, org: Y.org, role: 'EMPLOYEE', branchId: Y.branch },
 } satisfies Record<string, Person>;
 const PEOPLE: Person[] = Object.values(P);
@@ -171,8 +187,9 @@ beforeAll(async () => {
           await tx.organizationRole.create({
             data: {
               id: `role_${entry.id}`,
-              key: `role_${entry.id}`,
+              key: entry.reach === 'owner' ? 'owner' : `role_${entry.id}`,
               name: entry.id,
+              isSystem: entry.reach === 'owner',
               permissions: {
                 create: GRANTS.map((capability) => ({ capability, effect: 'ALLOW' as const })),
               },
@@ -190,6 +207,15 @@ beforeAll(async () => {
               organizationRoleId: `role_${entry.id}`,
             },
           });
+          if (entry.reach === 'holder')
+            await tx.userPermissionOverride.create({
+              data: {
+                userId: entry.id,
+                capability: 'pharmacy:all-branches',
+                effect: 'ALLOW',
+                reason: 'OW3 personal all-branches grant',
+              },
+            });
           if (entry.branchId)
             await tx.pharmacyBranchAssignment.create({
               data: { userId: entry.id, branchId: entry.branchId, active: true },
@@ -276,8 +302,17 @@ describeIfDatabase('X12 prescription fills are branch-scoped', () => {
     expect(JSON.stringify(workspace)).not.toContain(fillIds[1]!);
   });
 
-  it('shows an organisation admin the fills of every branch', async () => {
+  it('shows a mere ADMIN with no assignment no branch and no fill', async () => {
     const workspace = await as(P.admin, (api) => api.pharmacyPrescriptions.workspace());
+    expect(workspace.branches).toEqual([]);
+    expect(shownFills(workspace)).toEqual([]);
+  });
+
+  it.each([
+    ['the owner', P.owner],
+    ['a holder of the all-branches grant', P.holder],
+  ])('shows %s the fills of every branch', async (_label, entry) => {
+    const workspace = await as(entry, (api) => api.pharmacyPrescriptions.workspace());
     expect(
       shownFills(workspace)
         .map((fill) => fill.id)
@@ -302,8 +337,15 @@ describeIfDatabase('X12 exportPatient is branch-scoped like the workspace', () =
     expect(await exported(P.unassigned)).toEqual([]);
   });
 
-  it('exports every branch’s fills to an organisation admin', async () => {
-    expect((await exported(P.admin)).sort()).toEqual([...fillIds].sort());
+  it('exports no fills to a mere ADMIN with no assignment', async () => {
+    expect(await exported(P.admin)).toEqual([]);
+  });
+
+  it.each([
+    ['the owner', P.owner],
+    ['a holder of the all-branches grant', P.holder],
+  ])('exports every branch’s fills to %s', async (_label, entry) => {
+    expect((await exported(entry)).sort()).toEqual([...fillIds].sort());
   });
 });
 

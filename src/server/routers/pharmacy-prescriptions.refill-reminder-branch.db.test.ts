@@ -3,7 +3,8 @@
  * PostgreSQL with FORCE row level security, as the NOSUPERUSER/NOBYPASSRLS runtime role.
  *
  * `pharmacy:dispense` says *what* a pharmacist may do; the reminder's branch still needs an
- * active assignment, or the session ADMIN (owner) exception. A refused request writes no
+ * active assignment, or to reach every branch (the owner, or the personal all-branches grant;
+ * role ADMIN alone does not). A refused request writes no
  * reminder. A branch of another organization gets the same refusal as a missing one. Real
  * router, real ABAC; only the tRPC audit-log writer is stubbed.
  *
@@ -58,6 +59,8 @@ const X = {
   /** Never created. */
   missing: `br938_missing_${suffix}`,
   owner: `u938_owner_${suffix}`,
+  admin: `u938_admin_${suffix}`,
+  holder: `u938_holder_${suffix}`,
   pharmacist: `u938_pharm_${suffix}`,
 };
 /** Another tenant, with its own active branch. */
@@ -66,6 +69,8 @@ const fills: string[] = [];
 
 type Actor = { userId: string; tenantRole: 'ADMIN' | 'EMPLOYEE' };
 const OWNER: Actor = { userId: X.owner, tenantRole: 'ADMIN' };
+const ADMIN_ONLY: Actor = { userId: X.admin, tenantRole: 'ADMIN' };
+const HOLDER: Actor = { userId: X.holder, tenantRole: 'EMPLOYEE' };
 const PHARMACIST: Actor = { userId: X.pharmacist, tenantRole: 'EMPLOYEE' };
 
 function context(db: ScopedDb, actor: Actor) {
@@ -165,12 +170,16 @@ beforeAll(async () => {
       await seedDepartments(tx, [X.org], ['LEADERSHIP']);
       for (const [userId, tenantRole] of [
         [X.owner, 'ADMIN'],
+        [X.admin, 'ADMIN'],
+        [X.holder, 'EMPLOYEE'],
         [X.pharmacist, 'EMPLOYEE'],
       ] as const) {
         await tx.organizationRole.create({
           data: {
             id: `role_${userId}`,
-            key: `role_${userId}`,
+            // OW3: the owner holds the system owner role; everyone else an ordinary role.
+            key: userId === X.owner ? 'owner' : `role_${userId}`,
+            isSystem: userId === X.owner,
             name: userId,
             permissions: {
               create: ['pharmacy:dispense', 'pharmacy:prescriptions'].map((capability) => ({
@@ -193,6 +202,14 @@ beforeAll(async () => {
           },
         });
       }
+      await tx.userPermissionOverride.create({
+        data: {
+          userId: X.holder,
+          capability: 'pharmacy:all-branches',
+          effect: 'ALLOW',
+          reason: 'OW3 personal all-branches grant',
+        },
+      });
       for (const [id, code] of [
         [X.north, 'NOR'],
         [X.south, 'SOU'],
@@ -254,7 +271,7 @@ beforeAll(async () => {
         },
         include: { lines: true },
       });
-      for (let sequence = 1; sequence <= 4; sequence += 1) {
+      for (let sequence = 1; sequence <= 6; sequence += 1) {
         const fill = await tx.prescriptionFill.create({
           data: {
             // DEV-962: dispensed at north, the pharmacist's branch.
@@ -314,6 +331,22 @@ describeIfDatabase('DEV-938 refill reminder branch assignment (runtime role, RLS
     await expect(
       as(OWNER, (api) => api.captureRefillReminder(reminder(X.south, fillId)))
     ).resolves.toMatchObject({ branchId: X.south, capturedByUserId: X.owner });
+    expect(await remindersFor(fillId)).toBe(1);
+  });
+
+  it('refuses a mere ADMIN at a branch they are not assigned to and writes nothing', async () => {
+    const fillId = fills[4]!;
+    await expect(
+      settle(as(ADMIN_ONLY, (api) => api.captureRefillReminder(reminder(X.south, fillId))))
+    ).resolves.toEqual(OUTSIDE_SCOPE);
+    expect(await remindersFor(fillId)).toBe(0);
+  });
+
+  it('lets a holder of the personal all-branches grant record at an unassigned branch', async () => {
+    const fillId = fills[5]!;
+    await expect(
+      as(HOLDER, (api) => api.captureRefillReminder(reminder(X.south, fillId)))
+    ).resolves.toMatchObject({ branchId: X.south, capturedByUserId: X.holder });
     expect(await remindersFor(fillId)).toBe(1);
   });
 });

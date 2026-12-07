@@ -58,6 +58,8 @@ import {
 import { addReservedSaleLine, createSale } from './sales';
 
 const scope = { organizationId: 'org', branchId: 'branch', actorId: 'cashier' };
+// OW3: branch reach reads `organizationRole` and `permissionOverrides` off the live user row.
+const plain = { organizationRole: null, permissionOverrides: [] as unknown[] };
 const DUE = new Date('2026-12-01T05:00:00.000Z');
 
 const otc = { saleable: true, otc: true, rx: false, restricted: false, controlled: false };
@@ -166,7 +168,11 @@ function fakeDb(
     // DEV-631: today's business day, and whether its latest close still stands.
     organization: { findUnique: async () => ({ timezone: 'UTC' }) },
     // DEV-958A: the branch's "day ends at" hour; none stored reads as midnight.
-    pharmacyBranch: { findFirst: async () => null },
+    pharmacyBranch: {
+      findFirst: async () => null,
+      // OW3: the active branches an owner or all-branches holder reaches.
+      findMany: vi.fn(async () => [{ id: 'branch' }]),
+    },
     pharmacyDailyClose: { findFirst: vi.fn(async () => options.dayClose ?? null) },
     pharmacyCustomer: {
       findFirst: async () => ({
@@ -232,10 +238,18 @@ function fakeDb(
     // T3e review 3: the sale-line lot rule reads the stored levels; none are stored here.
     packLevel: { findMany: vi.fn(async () => []) },
     user: {
-      findFirst: async () => ({ id: 'pharmacist', organizationId: 'org', status: 'ACTIVE' }),
+      findFirst: async () => ({
+        id: 'pharmacist',
+        organizationId: 'org',
+        status: 'ACTIVE',
+        ...plain,
+      }),
     },
     // DEV-941: the pharmacist works at this branch.
     pharmacyBranchAssignment: {
+      findMany: vi.fn(async ({ where }: { where: { userId: string } }) =>
+        where.userId === 'pharmacist' ? [{ branchId: 'branch' }] : []
+      ),
       findFirst: vi.fn(async ({ where }: { where: { userId: string; branchId: string } }) =>
         where.userId === 'pharmacist' && where.branchId === 'branch' ? { branchId: 'branch' } : null
       ),
@@ -501,6 +515,7 @@ describe('DEV-73 Rx cycle pharmacist approval', () => {
       id: 'elsewhere',
       organizationId: 'org',
       status: 'ACTIVE',
+      ...plain,
     });
     await expect(
       approveRefillCycle(
@@ -516,12 +531,11 @@ describe('DEV-73 Rx cycle pharmacist approval', () => {
       message:
         'This pharmacist is not assigned to this branch. Only a pharmacist assigned to this branch can approve its refills.',
     });
-    expect(db.pharmacyBranchAssignment.findFirst).toHaveBeenCalledWith(
+    expect(db.pharmacyBranchAssignment.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
           organizationId: 'org',
           userId: 'elsewhere',
-          branchId: 'branch',
           active: true,
         }),
       })
@@ -529,15 +543,54 @@ describe('DEV-73 Rx cycle pharmacist approval', () => {
     expect(writes.some(([name]) => name === 'cycle.update' || name === 'audit.create')).toBe(false);
   });
 
-  it('DEV-941: accepts an organisation admin’s PIN at a branch they hold no assignment to', async () => {
+  it('OW3: refuses a mere ADMIN’s PIN at a branch they hold no assignment to, and writes nothing', async () => {
     vi.mocked(can).mockResolvedValue(true);
-    const { db } = fakeDb({ cycle: awaiting });
+    const { db, writes } = fakeDb({ cycle: awaiting });
     db.user.findFirst = async () => ({
       id: 'admin',
       organizationId: 'org',
       status: 'ACTIVE',
       role: 'ADMIN',
+      ...plain,
     });
+    await expect(
+      approveRefillCycle(
+        db as never,
+        scope,
+        'cycle-1',
+        { approvedByUserId: 'admin', credentialId: 'cred-1' },
+        COVERING
+      )
+    ).rejects.toMatchObject({ name: 'RefillCycleApprovalDenied', reason: 'BRANCH' });
+    expect(writes.some(([name]) => name === 'cycle.update' || name === 'audit.create')).toBe(false);
+  });
+
+  it.each([
+    [
+      'the owner (ADMIN holding *)',
+      {
+        role: 'ADMIN',
+        organizationRole: {
+          key: 'admin',
+          isSystem: false,
+          permissions: [{ capability: '*', effect: 'ALLOW' }],
+        },
+        permissionOverrides: [],
+      },
+    ],
+    [
+      'a non-owner holding the all-branches override',
+      {
+        role: 'EMPLOYEE',
+        organizationRole: null,
+        permissionOverrides: [{ capability: 'pharmacy:all-branches', effect: 'ALLOW' }],
+      },
+    ],
+  ])('OW3: accepts %s PIN at a branch they hold no assignment to', async (_name, reach) => {
+    vi.mocked(can).mockResolvedValue(true);
+    const { db } = fakeDb({ cycle: awaiting });
+    db.user.findFirst = async () =>
+      ({ id: 'admin', organizationId: 'org', status: 'ACTIVE', ...reach }) as never;
     await expect(
       approveRefillCycle(
         db as never,

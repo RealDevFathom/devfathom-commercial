@@ -40,6 +40,10 @@ vi.mock('@/lib/abac', () => ({
 vi.mock('@/lib/auth/session-state', () => ({ responseForPasswordChange: () => null }));
 vi.mock('@/lib/cameras/camera-gateway-runtime', () => ({ cameraGatewayRuntime: mocks.runtime }));
 
+import {
+  reachUserRow,
+  type ReachKind,
+} from '../../../../../../../tests/helpers/branch-reach-fakes';
 import { CameraTransportError } from '@/lib/cameras/mediamtx';
 import { verticalForModuleKey } from '@/lib/module-catalog';
 import { GET } from './route';
@@ -59,6 +63,8 @@ let grants: Grant[];
 let camera: Record<string, unknown> | null;
 let branches: { id: string; organizationId: string; active: boolean }[];
 let assignments: { organizationId: string; branchId: string; userId: string; active: boolean }[];
+// OW3: what the live user row says about the viewer; the default viewer is the owner.
+let reachKind: ReachKind;
 
 function gateway(over: Record<string, unknown> = {}) {
   return {
@@ -96,15 +102,23 @@ function makeDb() {
         camera && matches(camera, where) ? camera : null
       ),
     },
+    user: { findFirst: vi.fn(async () => reachUserRow(reachKind)) },
     pharmacyBranch: {
-      findFirst: vi.fn(async ({ where }: { where: Where }) => {
-        const hit = branches.find((b) => matches(b, where));
-        return hit ? { id: hit.id } : null;
-      }),
+      findMany: vi.fn(async ({ where }: { where: Where }) =>
+        branches.filter((b) => matches(b, where)).map((b) => ({ id: b.id }))
+      ),
     },
     pharmacyBranchAssignment: {
-      findFirst: vi.fn(async ({ where }: { where: Where }) =>
-        assignments.find((a) => matches(a, where)) ? { id: 'assignment' } : null
+      findMany: vi.fn(async ({ where }: { where: Where & { branch: Where } }) =>
+        assignments
+          .filter(
+            (a) =>
+              a.organizationId === where.organizationId &&
+              a.userId === where.userId &&
+              a.active === where.active &&
+              branches.some((b) => b.id === a.branchId && b.active === where.branch.active)
+          )
+          .map((a) => ({ branchId: a.branchId }))
       ),
     },
   };
@@ -160,6 +174,7 @@ beforeEach(() => {
     { id: 'branch_b', organizationId: 'org_a', active: true },
   ];
   assignments = [];
+  reachKind = 'owner';
   mocks.actor = actor();
   mocks.db = makeDb();
   mocks.hasModule.mockReset().mockReturnValue(true);
@@ -211,6 +226,7 @@ describe('authorized playback', () => {
   });
 
   it('admits an assigned non-ADMIN for their branch only', async () => {
+    reachKind = 'staff';
     mocks.actor = actor({ user: { id: 'manager_1', role: 'MANAGER' } });
     grants = [grant({ viewerId: 'manager_1' })];
     expect((await call()).status).toBe(403);
@@ -227,6 +243,32 @@ describe('authorized playback', () => {
       userId: 'manager_1',
       active: true,
     });
+    expect((await call()).status).toBe(200);
+  });
+
+  it('refuses a mere ADMIN not assigned to the branch (OW3), and admits them once assigned', async () => {
+    reachKind = 'admin';
+    mocks.actor = actor({ user: { id: 'admin_1', role: 'ADMIN' } });
+    grants = [grant({ viewerId: 'admin_1' })];
+    expect((await call()).status).toBe(403);
+    assignments.push({
+      organizationId: 'org_a',
+      branchId: 'branch_a',
+      userId: 'admin_1',
+      active: true,
+    });
+    expect((await call()).status).toBe(200);
+  });
+
+  it.each<[string, ReachKind]>([
+    ['the owner', 'owner'],
+    ['a non-owner holding the personal all-branches grant', 'holder'],
+  ])('admits %s at a branch they are not assigned to', async (_label, kind) => {
+    reachKind = kind;
+    mocks.actor = actor({
+      user: { id: 'viewer_1', role: kind === 'owner' ? 'ADMIN' : 'EMPLOYEE' },
+    });
+    grants = [grant({ viewerId: 'viewer_1' })];
     expect((await call()).status).toBe(200);
   });
 

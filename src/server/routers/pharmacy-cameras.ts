@@ -171,7 +171,7 @@ export const pharmacyCamerasRouter = router({
     // Configured mode holds real cameras: only the branches this caller may use,
     // and only their gateways and cameras, filtered in the queries themselves.
     const scopedBranches: Prisma.PharmacyBranchWhereInput = isConfiguredMode()
-      ? pharmacyCameraBranchFilter({
+      ? await pharmacyCameraBranchFilter(ctx.db, {
           organizationId,
           user: ctx.session.user,
         })

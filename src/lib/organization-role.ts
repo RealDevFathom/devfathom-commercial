@@ -2,7 +2,7 @@ import type { Prisma } from '@/generated/prisma/client';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import {
-  ALL_BRANCHES_CAPABILITY,
+  ALL_BRANCHES_ACTION,
   ALL_BRANCHES_ROLE_REFUSAL,
 } from '@/lib/abac/pharmacy-sub-role-weight';
 
@@ -42,7 +42,7 @@ export async function replaceRolePermissions(
   if (
     requested.some(
       (row) =>
-        row.capability === ALL_BRANCHES_CAPABILITY &&
+        row.capability === ALL_BRANCHES_ACTION &&
         row.effect === 'ALLOW' &&
         !current.some((held) => held.capability === row.capability && held.effect === 'ALLOW')
     )

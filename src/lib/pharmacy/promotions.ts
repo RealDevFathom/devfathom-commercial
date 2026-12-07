@@ -1,3 +1,4 @@
+import { reachesBranch, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import { z } from 'zod';
 import type { PharmacyPromotion } from '@/generated/prisma/client';
 import { can, subjectFromSession } from '@/lib/abac';
@@ -241,8 +242,8 @@ export async function priceCounterPromotion(
 
 /**
  * QA-8: the creator must still satisfy what creating a promotion required: an active member
- * holding `pharmacy:manage` (a custom deny wins) and, unless an organization ADMIN, an active
- * assignment to the promotion's branch. Any lookup failure fails closed: the discount is not
+ * holding `pharmacy:manage` (a custom deny wins) and, and branch reach of the promotion's branch
+ * (`branchReach`: assigned, or the owner / an all-branches holder). Any lookup failure fails closed: the discount is not
  * applied, but the sale line is never blocked.
  */
 export async function promotionCreatorMayManage(
@@ -259,18 +260,7 @@ export async function promotionCreatorMayManage(
     });
     if (!user || user.organizationId !== organizationId || user.status !== 'ACTIVE') return false;
     if (!(await can(subjectFromSession(user), 'pharmacy:manage', undefined, { db }))) return false;
-    if (user.role === 'ADMIN') return true;
-    const assignment = await db.pharmacyBranchAssignment.findFirst({
-      where: {
-        organizationId,
-        userId,
-        branchId,
-        active: true,
-        branch: { organizationId, active: true },
-      },
-      select: { branchId: true },
-    });
-    return assignment?.branchId === branchId;
+    return reachesBranch(db, { organizationId, actorId: userId }, branchId, SWITCHED_PATH_REACH);
   } catch {
     return false;
   }

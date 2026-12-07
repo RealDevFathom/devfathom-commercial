@@ -35,6 +35,7 @@ import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { readUploadRegistryReport } from '@/lib/uploads/registry-report';
 import { readPharmacyRoleAccess, setPharmacyRoleSubRole } from '@/lib/team/role-sub-role-edit';
 import {
+  keepConvertedBranchAccess,
   listConvertedBranchAccess,
   reportOrganisationWithoutOwner,
 } from '@/lib/team/converted-branch-access';
@@ -42,8 +43,10 @@ import { readPharmacyMemberAccess } from '@/lib/team/member-access';
 import {
   applyPharmacyMemberRoleTemplate,
   readPharmacyMemberTicking,
+  refuseSupportSessionPin,
   rethrowAccessChange,
   setPharmacyMemberSubRole,
+  verifyAccessPin,
 } from '@/lib/team/member-sub-role-edit';
 
 import { organizationPharmacySettingsRouter } from './organization-pharmacy-settings';
@@ -322,9 +325,62 @@ export const organizationAdminRouter = router({
     if (!supportSession(ctx))
       await withPlatformDb((platformDb) =>
         reportOrganisationWithoutOwner(ctx.db, platformDb, orgId)
-      ).catch(() => false);
+      ).catch((error: unknown) => {
+        // Never swallowed: nobody can review the conversion and support has not been told.
+        console.error('[organization-admin] could not report an organisation with no owner', {
+          organizationId: orgId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return false;
+      });
     return review;
   }),
+
+  /** OW3: the owner keeps a converted administrator's all-branches access; it leaves the review. */
+  keepConvertedBranchAccess: adminProcedure
+    .meta(refuseSupportSession)
+    .input(
+      z
+        .object({
+          userId: z.string().trim().min(1).max(128),
+          pin: z.string().min(1).max(64).optional(),
+        })
+        .strict()
+    )
+    .mutation(async ({ ctx, input }) => {
+      assertPharmacySubRoles(ctx);
+      // Giving every-branch reach is as weighty as a weighty sub-role: the owner's fresh PIN, on
+      // the same shared verifier, checked in its own transaction before the change and never
+      // written to the request audit row.
+      annotateAudit(ctx, { skipInput: true, targetType: 'User', targetId: input.userId });
+      refuseSupportSessionPin({ supportSession: supportSession(ctx) });
+      if (
+        !(await verifyAccessPin({
+          organizationId: organizationId(ctx),
+          actorId: ctx.session.user.id,
+          pin: input.pin,
+          action: 'organizationAdmin.keepConvertedBranchAccess',
+        }))
+      )
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Enter your own PIN to keep this access.',
+        });
+      const kept = await ctx.db.$transaction((tx) =>
+        keepConvertedBranchAccess(tx as unknown as ScopedDb, {
+          organizationId: organizationId(ctx),
+          actorId: ctx.session.user.id,
+          userId: input.userId,
+          supportSession: supportSession(ctx),
+        })
+      );
+      if (!kept)
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'There is no converted access to keep.',
+        });
+      return { kept: true };
+    }),
 
   /**
    * DEV-959B: tick or untick one sub-role for one pharmacy member. Stored as a personal

@@ -36,6 +36,7 @@ import {
 import { recordTrpcAudit } from '@/server/audit';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 const attempt = {
@@ -68,7 +69,7 @@ function fixture(capabilities: string[] = ['pharmacy:counter']) {
     organization: { findUnique: vi.fn().mockResolvedValue({ status: 'ACTIVE' }) },
     $queryRaw: vi.fn().mockResolvedValue([]),
     $transaction: vi.fn(),
-    user: { findUnique: vi.fn(async () => member) },
+    user: withReachUser({ findUnique: vi.fn(async () => member) }),
     pharmacyBranchAssignment: {
       findMany: vi.fn(async () => [{ branchId: 'branch-a' }]),
       findFirst: vi.fn(async () => ({ branchId: 'branch-a' })),

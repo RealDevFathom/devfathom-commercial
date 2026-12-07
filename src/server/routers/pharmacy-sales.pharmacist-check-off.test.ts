@@ -31,6 +31,7 @@ import { addSaleLine } from '@/lib/pharmacy/sales';
 import { annotateAudit } from '@/server/audit';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 
@@ -69,7 +70,7 @@ function cashierCaller(stored: Stored) {
     medicine: {
       findFirst: async () => ({ id: 'medicine-1', controlled: true, manufacturer: 'Maker' }),
     },
-    user: {
+    user: withReachUser({
       findUnique: async () => ({
         status: 'ACTIVE',
         organizationId: 'org-1',
@@ -78,7 +79,7 @@ function cashierCaller(stored: Stored) {
         },
         permissionOverrides: [],
       }),
-    },
+    }),
     restaurantOperatorCredential: { findFirst: credential },
     pharmacyOwnerPolicy: { findUnique: policy },
   };

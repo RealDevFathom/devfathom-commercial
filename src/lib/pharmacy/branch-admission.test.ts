@@ -3,15 +3,30 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 
+import { CONVERTED_BRANCH_ACCESS_REASON_PREFIX } from '@/lib/team/converted-grant';
+import { runInBranchReachScope } from './branch-reach-scope';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
+  admittedBranchIds,
   assertBranchReach,
   BRANCH_REACH_REFUSAL,
   branchReach,
   branchReachAuditAnnotation,
+  GROUP_B_REACH,
+  ORDERING_REACH,
+  isAdmittedBranch,
+  SWITCHED_PATH_REACH,
+  mayReachAllBranchesWhere,
+  reachesAllBranches,
+  reachesBranch,
 } from './branch-admission';
 
-type Rule = { capability: string; effect: string };
+type Rule = {
+  capability: string;
+  effect: string;
+  createdById?: string | null;
+  reason?: string | null;
+};
 type Person = {
   status?: string;
   role?: string;
@@ -28,6 +43,11 @@ function dbFor(person: Person | null) {
     user: {
       findFirst: async (args: unknown) => {
         calls.user = args;
+        // The owner-kind lookup asks for role ADMIN + ACTIVE; honour it as the database would.
+        const where = (args as { where: { role?: string; status?: string } }).where;
+        if (where.role !== undefined && (person?.role ?? 'EMPLOYEE') !== where.role) return null;
+        if (where.status !== undefined && (person?.status ?? 'ACTIVE') !== where.status)
+          return null;
         return person
           ? {
               status: person.status ?? 'ACTIVE',
@@ -47,7 +67,8 @@ function dbFor(person: Person | null) {
     pharmacyBranch: {
       findMany: async (args: unknown) => {
         calls.branches = args;
-        return ALL.map((id) => ({ id }));
+        const wanted = (args as { where: { id?: { in: string[] } } }).where.id?.in;
+        return ALL.filter((id) => !wanted || wanted.includes(id)).map((id) => ({ id }));
       },
     },
     pharmacyBranchAssignment: {
@@ -60,7 +81,9 @@ function dbFor(person: Person | null) {
   return { db, calls };
 }
 const actor = { organizationId: 'org', actorId: 'u1' };
-const reach = (person: Person | null) => branchReach(dbFor(person).db, actor);
+// The wide rule, opted into by name (the default is narrow); every assertion below is unchanged.
+const reach = (person: Person | null) =>
+  branchReach(dbFor(person).db, actor, undefined, ORDERING_REACH);
 const allow = (...capabilities: string[]): Rule[] =>
   capabilities.map((capability) => ({ capability, effect: 'ALLOW' }));
 const deny = (capability: string): Rule => ({ capability, effect: 'DENY' });
@@ -201,5 +224,259 @@ describe('OW2: branchReachAuditAnnotation', () => {
   it('writes nothing for the owner or an assigned person', () => {
     expect(branchReachAuditAnnotation({ reason: 'owner' }, 'b1')).toBeNull();
     expect(branchReachAuditAnnotation({ reason: null }, 'b1')).toBeNull();
+  });
+});
+
+describe('OW3: admittedBranchIds, reachesBranch, reachesAllBranches', () => {
+  const admitted = async (person: Person | null, ids?: string[]) =>
+    [...(await admittedBranchIds(dbFor(person).db, actor, ids))].sort();
+
+  it('refuses a mere other-admin a branch they are not assigned to', async () => {
+    const admin: Person = { role: 'ADMIN', roleKey: 'manager', assigned: ['b1'] };
+    expect(await admitted(admin, ['b2', 'b3'])).toEqual([]);
+    expect(await admitted(admin)).toEqual(['b1']);
+    expect(await reachesBranch(dbFor(admin).db, actor, 'b2')).toBe(false);
+    expect(await reachesAllBranches(dbFor(admin).db, actor)).toBe(false);
+  });
+  it('admits a holder of the all-branches grant to every active branch', async () => {
+    const holder: Person = { overrides: allow('pharmacy:all-branches'), assigned: ['b1'] };
+    expect(await admitted(holder)).toEqual(ALL);
+    expect(await admitted(holder, ['b2', 'b3'])).toEqual(['b2', 'b3']);
+    expect(await reachesBranch(dbFor(holder).db, actor, 'b3')).toBe(true);
+    expect(await reachesAllBranches(dbFor(holder).db, actor)).toBe(true);
+  });
+  it('keeps the system owner and the legacy owner admitted to every active branch', async () => {
+    expect(await admitted({ role: 'ADMIN', roleKey: 'owner-operator' })).toEqual(ALL);
+    expect(await admitted({ role: 'ADMIN', roleKey: 'owner' }, ['b2'])).toEqual(['b2']);
+    // No organisation role yet: the account that set the pharmacy up.
+    expect(await admitted({ role: 'ADMIN' })).toEqual(ALL);
+  });
+  it('gives an employee and an inactive holder their assignments or nothing', async () => {
+    expect(await admitted({ assigned: ['b2'] })).toEqual(['b2']);
+    expect(
+      await admitted({ status: 'INACTIVE', overrides: allow('pharmacy:all-branches') })
+    ).toEqual([]);
+  });
+  it('builds a candidate prefilter that is a superset: ADMIN, the owner role, or the grant', () => {
+    const where = mayReachAllBranchesWhere('org');
+    expect(where.OR).toEqual([
+      { role: 'ADMIN' },
+      { organizationRole: { key: 'owner', isSystem: true } },
+      {
+        permissionOverrides: {
+          some: { organizationId: 'org', capability: 'pharmacy:all-branches', effect: 'ALLOW' },
+        },
+      },
+    ]);
+  });
+});
+
+const GRANT = 'pharmacy:all-branches';
+const converted: Rule = {
+  capability: GRANT,
+  effect: 'ALLOW',
+  createdById: null,
+  reason: 'Converted from administrator branch exception on 2026-12-07; owner to review',
+};
+const kept: Rule = {
+  capability: GRANT,
+  effect: 'ALLOW',
+  createdById: 'owner1',
+  reason: 'Kept by the owner after the administrator conversion review',
+};
+const ownerGiven: Rule = {
+  capability: GRANT,
+  effect: 'ALLOW',
+  createdById: 'owner1',
+  reason: 'Head office',
+};
+const groupB = (person: Person | null) =>
+  branchReach(dbFor(person).db, actor, undefined, GROUP_B_REACH);
+
+describe('OW3: a conversion grant the owner has not kept does not count in Group B', () => {
+  const admin = (rule: Rule): Person => ({
+    role: 'ADMIN',
+    roleKey: 'manager',
+    overrides: [rule],
+    assigned: ['b1'],
+  });
+  it('converted and unacknowledged: Group B keeps assignments only, the full check admits every branch', async () => {
+    expect((await groupB(admin(converted))).branchIds).toEqual(['b1']);
+    expect((await groupB(admin(converted))).organisationWide).toBe(false);
+    expect((await reach(admin(converted))).organisationWide).toBe(true);
+    expect(
+      (await branchReach(dbFor(admin(converted)).db, actor, undefined, SWITCHED_PATH_REACH))
+        .branchIds
+    ).toEqual(ALL);
+  });
+  it('converted then kept: counts in Group B too', async () => {
+    expect((await groupB(admin(kept))).branchIds).toEqual(ALL);
+  });
+  it('given by the owner personally: counts in Group B too', async () => {
+    expect((await groupB(admin(ownerGiven))).branchIds).toEqual(ALL);
+  });
+  it("a converted row with a creator, or a reason that is not the conversion's, is not the marker", async () => {
+    expect((await groupB(admin({ ...converted, createdById: 'owner1' }))).organisationWide).toBe(
+      true
+    );
+    expect((await groupB(admin({ ...converted, reason: 'Head office' }))).organisationWide).toBe(
+      true
+    );
+  });
+});
+
+describe('OW3: options that keep what a path admitted before', () => {
+  it('a system Owner who is not role ADMIN is refused where the path needed role ADMIN, and admitted by default', async () => {
+    const person: Person = { role: 'EMPLOYEE', roleKey: 'owner', assigned: ['b1'] };
+    const legacy = await branchReach(dbFor(person).db, actor, undefined, SWITCHED_PATH_REACH);
+    expect(legacy).toEqual({ organisationWide: false, reason: null, branchIds: ['b1'] });
+    expect((await reach(person)).organisationWide).toBe(true);
+  });
+  it('a system Owner with role ADMIN is the owner in every path', async () => {
+    const person: Person = { role: 'ADMIN', roleKey: 'owner' };
+    expect((await groupB(person)).branchIds).toEqual(ALL);
+  });
+  it('staff on leave keep their assigned branches where the path never checked status, but never cross branches', async () => {
+    const onLeave: Person = { status: 'ON_LEAVE', assigned: ['b2'] };
+    expect(
+      (await branchReach(dbFor(onLeave).db, actor, undefined, SWITCHED_PATH_REACH)).branchIds
+    ).toEqual(['b2']);
+    expect((await reach(onLeave)).branchIds).toEqual([]);
+    const suspended: Person = { status: 'SUSPENDED', assigned: ['b2'] };
+    expect(
+      (await branchReach(dbFor(suspended).db, actor, undefined, SWITCHED_PATH_REACH)).branchIds
+    ).toEqual([]);
+    const holderOnLeave: Person = { status: 'ON_LEAVE', overrides: allow(GRANT), assigned: ['b2'] };
+    const r = await branchReach(dbFor(holderOnLeave).db, actor, undefined, SWITCHED_PATH_REACH);
+    expect(r).toEqual({ organisationWide: false, reason: null, branchIds: ['b2'] });
+    const ownerOnLeave: Person = {
+      status: 'ON_LEAVE',
+      role: 'ADMIN',
+      roleKey: 'owner',
+      assigned: ['b2'],
+    };
+    expect(
+      (await branchReach(dbFor(ownerOnLeave).db, actor, undefined, GROUP_B_REACH)).organisationWide
+    ).toBe(false);
+  });
+});
+
+describe('OW3: Group B paths (admittedBranchIds) keep their earlier reach', () => {
+  it('refuses a system Owner who is not role ADMIN at an unassigned branch', async () => {
+    const person: Person = { role: 'EMPLOYEE', roleKey: 'owner', assigned: ['b1'] };
+    expect([...(await admittedBranchIds(dbFor(person).db, actor))].sort()).toEqual(['b1']);
+    expect(await isAdmittedBranch(dbFor(person).db, actor, 'b2')).toBe(false);
+  });
+  it('keeps a person on leave at their assigned branches', async () => {
+    const person: Person = { status: 'ON_LEAVE', assigned: ['b2'] };
+    expect([...(await admittedBranchIds(dbFor(person).db, actor))]).toEqual(['b2']);
+    expect(await isAdmittedBranch(dbFor(person).db, actor, 'b2')).toBe(true);
+  });
+  it('does not count a converted, unacknowledged grant, but counts a kept or given one', async () => {
+    const withGrant = (rule: Rule): Person => ({
+      role: 'ADMIN',
+      roleKey: 'manager',
+      overrides: [rule],
+      assigned: ['b1'],
+    });
+    expect([...(await admittedBranchIds(dbFor(withGrant(converted)).db, actor))]).toEqual(['b1']);
+    expect((await admittedBranchIds(dbFor(withGrant(kept)).db, actor)).size).toBe(3);
+    expect((await admittedBranchIds(dbFor(withGrant(ownerGiven)).db, actor)).size).toBe(3);
+  });
+});
+
+describe('OW3: branchReach is memoised for one request only', () => {
+  it('reads the person once per db, person and options inside one request scope', async () => {
+    const { db } = dbFor({ assigned: ['b1'] });
+    const spy = vi.spyOn(db.user, 'findFirst');
+    await runInBranchReachScope(async () => {
+      await branchReach(db, actor);
+      await branchReach(db, actor);
+      await reachesBranch(db, actor, 'b1');
+      expect(spy).toHaveBeenCalledTimes(1);
+      await branchReach(db, actor, undefined, GROUP_B_REACH);
+      expect(spy).toHaveBeenCalledTimes(2);
+      await branchReach(db, { organizationId: 'org', actorId: 'u2' });
+      await branchReach(db, { organizationId: 'org2', actorId: 'u1' });
+      expect(spy).toHaveBeenCalledTimes(4);
+    });
+  });
+  it('memoises nothing outside a request scope, and never across scopes', async () => {
+    const { db } = dbFor({ assigned: ['b1'] });
+    const spy = vi.spyOn(db.user, 'findFirst');
+    await branchReach(db, actor);
+    await branchReach(db, actor);
+    expect(spy).toHaveBeenCalledTimes(2);
+    await runInBranchReachScope(() => branchReach(db, actor));
+    await runInBranchReachScope(() => branchReach(db, actor));
+    expect(spy).toHaveBeenCalledTimes(4);
+  });
+  it('never shares a result across db handles (requests)', async () => {
+    const first = dbFor({ assigned: ['b1'] }).db;
+    const second = dbFor({ assigned: ['b2'] }).db;
+    await runInBranchReachScope(async () => {
+      expect((await branchReach(first, actor)).branchIds).toEqual(['b1']);
+      expect((await branchReach(second, actor)).branchIds).toEqual(['b2']);
+    });
+  });
+  it('is not memoised when a clock is passed', async () => {
+    const { db } = dbFor({ assigned: ['b1'] });
+    const spy = vi.spyOn(db.user, 'findFirst');
+    await runInBranchReachScope(async () => {
+      await branchReach(db, actor, new Date());
+      await branchReach(db, actor, new Date());
+    });
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('OW3: calling without options gives the narrow answer', () => {
+  const converted = {
+    capability: 'pharmacy:all-branches',
+    effect: 'ALLOW',
+    createdById: null,
+    reason: `${CONVERTED_BRANCH_ACCESS_REASON_PREFIX} test`,
+  };
+  it('does not count an unacknowledged converted grant by default (a)', async () => {
+    const person = { role: 'ADMIN', overrides: [converted], assigned: ['b1'] };
+    expect(await branchReach(dbFor(person).db, actor)).toEqual({
+      organisationWide: false,
+      reason: null,
+      branchIds: ['b1'],
+    });
+    expect(
+      await branchReach(dbFor(person).db, actor, undefined, { countUnacknowledgedConversion: true })
+    ).toMatchObject({ organisationWide: true, reason: 'all-branches-holder' });
+  });
+  it('does not treat a non-ADMIN system Owner role holder as the owner by default (b)', async () => {
+    const person = { role: 'EMPLOYEE', roleKey: 'owner', assigned: ['b2'] };
+    expect(await branchReach(dbFor(person).db, actor)).toEqual({
+      organisationWide: false,
+      reason: null,
+      branchIds: ['b2'],
+    });
+    expect(
+      await branchReach(dbFor(person).db, actor, undefined, { ownerWithoutAdminRole: true })
+    ).toMatchObject({ organisationWide: true, reason: 'owner' });
+  });
+  it('keeps every option in the memoisation key', async () => {
+    const { db } = dbFor({ role: 'EMPLOYEE', roleKey: 'owner', assigned: ['b1'] });
+    const leave = dbFor({ status: 'ON_LEAVE', assigned: ['b1'] }).db;
+    const conv = dbFor({ role: 'ADMIN', overrides: [converted], assigned: ['b1'] }).db;
+    await runInBranchReachScope(async () => {
+      expect((await branchReach(db, actor)).organisationWide).toBe(false);
+      expect(
+        (await branchReach(db, actor, undefined, { ownerWithoutAdminRole: true })).organisationWide
+      ).toBe(true);
+      expect((await branchReach(leave, actor)).branchIds).toEqual([]);
+      expect(
+        (await branchReach(leave, actor, undefined, { assignedWhileOnLeave: true })).branchIds
+      ).toEqual(['b1']);
+      expect((await branchReach(conv, actor)).organisationWide).toBe(false);
+      expect(
+        (await branchReach(conv, actor, undefined, { countUnacknowledgedConversion: true }))
+          .organisationWide
+      ).toBe(true);
+    });
   });
 });

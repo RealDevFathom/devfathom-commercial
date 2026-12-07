@@ -642,7 +642,7 @@ export async function approveRefillCycle(
   }
   // DEV-941 / DEV-962: the PIN must belong to someone who may sign a prescription check at
   // the cycle's branch: an ACTIVE member holding the dispensing permission with an active
-  // assignment to it, or an organisation admin. The shared rule (`rxReviewSignerDenial`),
+  // assignment to it, or the owner or an all-branches holder. The shared rule (`rxReviewSignerDenial`),
   // read live inside the approval's transaction, so the two never drift.
   const approverDenial = await rxReviewSignerDenial(db, {
     organizationId: scope.organizationId,
@@ -1080,7 +1080,7 @@ export async function listRefillCyclePrescriptionCandidates(
 /**
  * Staff profiles the screen may offer to sign a prescription cycle: active members
  * with a live staff PIN who hold the dispensing capability and may act at the
- * branch (DEV-941: an active assignment to it, or an organisation admin). When
+ * branch (DEV-941: an active assignment to it, or the owner or an all-branches holder). When
  * nobody else qualifies (the solo rule), the actor's own profile is offered so a
  * sole owner-pharmacist can self-approve by re-entering their PIN; the approval
  * itself re-checks everything and records the self-approval in the audit.

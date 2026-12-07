@@ -1,3 +1,4 @@
+import { removeConvertedBranchAccessOnDemotion } from '@/lib/team/converted-grant';
 import { isPharmacyFinanceAction } from '@/lib/abac/pharmacy-finance-actions';
 /**
  * DEV-959B — the one guard every change to a pharmacy member's access goes through.
@@ -37,7 +38,7 @@ import {
   type PharmacySubRoleState,
 } from '@/lib/abac/pharmacy-sub-roles';
 import {
-  ALL_BRANCHES_CAPABILITY,
+  ALL_BRANCHES_ACTION,
   ALL_BRANCHES_ROLE_REFUSAL,
   ALL_BRANCHES_SUB_ROLE_KEY,
   isWeightyPharmacySubRole,
@@ -510,10 +511,33 @@ export async function guardPharmacyAccessChanges<T>(
     if (
       roleChanged &&
       targetAfter.organizationRole?.permissions.some(
-        (rule) => rule.capability === ALL_BRANCHES_CAPABILITY && rule.effect === 'ALLOW'
+        (rule) => rule.capability === ALL_BRANCHES_ACTION && rule.effect === 'ALLOW'
       )
     )
       throw new TRPCError({ code: 'FORBIDDEN', message: ALL_BRANCHES_ROLE_REFUSAL });
+    // OW3: moved away from role ADMIN, a person converted from administrator loses the all-branches
+    // reach the conversion kept for them (an owner-given grant stays). Same transaction, audited.
+    if (targetBefore && targetBefore.role === 'ADMIN' && targetAfter.role !== 'ADMIN')
+      await removeConvertedBranchAccessOnDemotion(tx, {
+        organizationId: input.organizationId,
+        userId: targetAfter.id,
+        userName: targetAfter.name,
+        from: targetBefore.role,
+        to: targetAfter.role,
+        actor: {
+          id: actor?.id ?? null,
+          name: actor?.name ?? (input.actor.kind === 'system' ? input.actor.source : null),
+          role: actor?.role ?? null,
+          source:
+            input.actor.kind === 'member'
+              ? 'TRPC'
+              : input.actor.source === 'SCIM'
+                ? 'REST_API'
+                : input.actor.source === 'SSO'
+                  ? 'AUTH'
+                  : 'SYSTEM',
+        },
+      });
     if (!relevant) continue;
 
     // OW2: one owner test for the all-branches ability, definition A (`hasAllCapabilityAccess`):

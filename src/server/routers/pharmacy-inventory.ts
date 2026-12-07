@@ -14,7 +14,11 @@ import { absentWhenOutOfScope, RECORD_NOT_FOUND, recordNotFound } from '@/server
 import { z } from 'zod';
 
 import { Prisma } from '@/generated/prisma/client';
-import { pharmacyBranchAdminKind } from '@/lib/pharmacy/branch-admission';
+import {
+  isBranchOwner,
+  reachesAllBranches,
+  SWITCHED_PATH_REACH,
+} from '@/lib/pharmacy/branch-admission';
 import { arrangementFor, PharmacyInventoryError } from '@/lib/pharmacy/inventory';
 import {
   INVENTORY_LOT_MAX_PAGE,
@@ -282,29 +286,31 @@ function activeAssignmentOf(organizationId: string, userId: string) {
 }
 
 /**
- * DEV-660 (Saad: "ADMIN = Owner", for inventory branch access only): an ADMIN of
- * the session tenant reaches every active branch of that tenant without an
- * individual assignment. The session's role is only a pre-filter; the user
- * record decides, and it must belong to this tenant, be ADMIN and be ACTIVE. An
- * Owner role template, a `*` grant or any other label does not qualify, and a
- * demoted, deactivated or other-tenant user is refused. This grants branch scope
- * only — capability checks (and an explicit DENY) still run first.
+ * DEV-660 / OW3: whoever reaches every active branch of the session tenant works at any of
+ * them without an individual assignment: the tenant owner (including the built-in
+ * 'system-owner' / 'legacy-owner' kinds `isBranchOwner` knows, which stay in this step) and a
+ * holder of the personal all-branches grant (`branchReach`). Role ADMIN, a custom
+ * administrator role or `admin:access` alone never qualify, and a demoted, deactivated or
+ * other-tenant user is refused (the live user record decides, not the session role). This
+ * grants branch scope only; capability checks (and an explicit DENY) still run first.
  */
 async function isActiveTenantAdmin(
   ctx: TRPCContext,
   organizationId: string,
   userId: string
 ): Promise<boolean> {
-  if (ctx.session?.user?.role !== 'ADMIN') return false;
-  // Inventory admits every verified admin kind, including delegated administrators.
-  return (await pharmacyBranchAdminKind(ctx.db, { organizationId, actorId: userId })) !== null;
+  const actor = { organizationId, actorId: userId };
+  return (
+    (await isBranchOwner(ctx.db, actor)) ||
+    (await reachesAllBranches(ctx.db, actor, SWITCHED_PATH_REACH))
+  );
 }
 
 /**
  * The exception is an inventory privilege, so it also needs the canonical
  * `pharmacy:inventory` capability through `can()` (deny-wins). An explicit DENY
  * — on the user or the role, `pharmacy:*` or `*` included — or no inventory
- * grant at all leaves an ADMIN with only the branches they are assigned to,
+ * grant at all leaves the person with only the branches they are assigned to,
  * including on the reads that carry no capability of their own.
  */
 async function tenantAdminException(
@@ -321,9 +327,10 @@ async function tenantAdminException(
 }
 
 /**
- * The branches a safety user's recall reads may show: `undefined` (every branch) for a verified
- * tenant ADMIN with the inventory permission, otherwise only the caller's active branch
- * assignments. The one rule shared by the recall trace, the recall review queue and the recall
+ * The branches a safety user's recall reads may show: `undefined` (every branch) for whoever
+ * reaches every branch (the owner or an all-branches holder, through `tenantAdminException`) with
+ * the inventory permission, otherwise only the caller's active branch assignments. A role ADMIN
+ * alone is not enough. The one rule shared by the recall trace, the recall review queue and the recall
  * untracked-stock list.
  */
 async function recallBranchIds(
@@ -427,7 +434,7 @@ async function recordAdminBranchException(
 /**
  * DEV-211 / DEV-660: besides being an active branch of the session tenant, the
  * requested branch must carry an active assignment for the session actor, or the
- * actor must be a verified active ADMIN of the tenant who holds the canonical
+ * actor must reach every branch (the owner or an all-branches holder) and hold the canonical
  * `pharmacy:inventory` capability — that exception writes its own audit row
  * first. It guards the stock-creating and
  * stock-removing mutations (createLocation, receiveLot, createCount, writeOff),
@@ -556,7 +563,7 @@ async function releaseHeldStock(ctx: TRPCContext, input: z.infer<typeof quaranti
 /**
  * The active branches of the session tenant the session actor is admitted to —
  * the same rule as admittedScopeFor, as a set: every active branch for a
- * verified active tenant ADMIN holding `pharmacy:inventory`, otherwise the
+ * owner or all-branches holder holding `pharmacy:inventory`, otherwise the
  * assigned ones. The inventory pages
  * offer only these, so the default branch and a `?branch=` value are both ones
  * the gated reads admit.
@@ -2139,7 +2146,7 @@ export const pharmacyInventoryRouter = router({
   /**
    * DEV-965: a recall trace names stock and units sold per branch, so it needs the
    * safety permission (like the other recall procedures) and shows only the caller's
-   * active branch assignments. A verified tenant ADMIN with the inventory permission
+   * active branch assignments. The owner or an all-branches holder with the inventory permission
    * (the inventory branch exception, `admittedInventoryBranchIds`) sees every branch.
    */
   recallTrace: regulatory
@@ -2526,8 +2533,8 @@ export const pharmacyInventoryRouter = router({
 
   /**
    * PUR-07 role dashboards: live signals per kind and accountable owner.
-   * DEV-660: audited like the other branch stock reads, so a tenant ADMIN's
-   * branch-assignment exception is recorded. Same session and module checks.
+   * DEV-660: audited like the other branch stock reads, so the owner's or an all-branches
+   * holder's branch-assignment exception is recorded. Same session and module checks.
    */
   stockSignalDashboard: auditedProtectedProcedure
     .input(z.object({ branchId }).strict())

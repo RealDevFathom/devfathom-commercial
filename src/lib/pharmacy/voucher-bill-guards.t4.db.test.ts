@@ -7,7 +7,11 @@ import { pharmacyMarketingRouter } from '@/server/routers/pharmacy-marketing';
 import { pharmacySalesRouter } from '@/server/routers/pharmacy-sales';
 import type { TRPCContext } from '@/server/trpc';
 import { applyBillDiscount } from './bill-discount-service';
-import { assertVoucherIssuerRights, VoucherIssuerRevoked } from './voucher-controls';
+import {
+  assertVoucherIssuerRights,
+  mayIssueVoucher,
+  VoucherIssuerRevoked,
+} from './voucher-controls';
 
 const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
@@ -16,6 +20,7 @@ const branchId = randomUUID();
 const owner = randomUUID();
 const cashier = randomUUID();
 const manager = randomUUID();
+const mereAdmin = randomUUID();
 const saleId = randomUUID();
 
 function context(id: string, role: 'ADMIN' | 'EMPLOYEE') {
@@ -82,6 +87,7 @@ describe.skipIf(!url)('T4 voucher and bill guards', () => {
         [owner, 'ADMIN'],
         [cashier, 'EMPLOYEE'],
         [manager, 'EMPLOYEE'],
+        [mereAdmin, 'ADMIN'],
       ] as const)
         await db.user.create({
           data: {
@@ -95,6 +101,16 @@ describe.skipIf(!url)('T4 voucher and bill guards', () => {
             department: 'LEADERSHIP',
           },
         });
+      // OW3: the ADMIN issuer works across branches by the personal grant, not by role ADMIN.
+      await db.userPermissionOverride.create({
+        data: {
+          organizationId,
+          userId: owner,
+          capability: 'pharmacy:all-branches',
+          effect: 'ALLOW',
+          reason: 'OW3 personal all-branches grant',
+        },
+      });
       await db.userPermissionOverride.create({
         data: {
           organizationId,
@@ -147,6 +163,13 @@ describe.skipIf(!url)('T4 voucher and bill guards', () => {
       ).rejects.toBeInstanceOf(VoucherIssuerRevoked);
       await db.userPermissionOverride.delete({ where: { id: deny.id } });
     });
+  });
+
+  it('lets the holder of the all-branches grant issue at the branch, and a mere ADMIN not', async () => {
+    const may = (actorId: string) =>
+      withTenantDb(organizationId, (db) => mayIssueVoucher(db, organizationId, branchId, actorId));
+    await expect(may(owner)).resolves.toBe(true);
+    await expect(may(mereAdmin)).resolves.toBe(false);
   });
 
   it('keeps an administrative marketing grant alone from issuing a voucher', async () => {

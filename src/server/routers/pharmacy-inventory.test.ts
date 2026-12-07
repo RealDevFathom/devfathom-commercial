@@ -79,6 +79,7 @@ import { FinancePostingError } from '@/lib/finance/journal';
 import { moduleForProcedure } from '@/lib/module-catalog';
 import { EXPIRY_CLAIM_MAX_POSITIONS } from '@/lib/pharmacy/expiry-claim';
 import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
+import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 
 import { admittedInventoryBranchIds, pharmacyInventoryRouter } from './pharmacy-inventory';
 import type { TRPCContext } from '../trpc';
@@ -2245,25 +2246,43 @@ const ADMIN_EXCEPTION_AUDIT = expect.objectContaining({
   },
 });
 
+/** OW3: the live-user read `branchReach` makes for everyone (status, role, role rules, overrides). */
+const REACH_RECORD_QUERY = expect.objectContaining({
+  where: { id: 'user_a', organizationId: 'org_a' },
+});
+
 /**
- * The user record the database holds for user_a. `confirmAdmin()` makes it an
- * ACTIVE ADMIN of `tenant`; any lookup asking for something else finds nothing.
+ * The user record the database holds for user_a, as `reachUserRow(kind)` describes it: the
+ * `owner` (system Owner role, role ADMIN), the `holder` (personal all-branches ALLOW, role
+ * EMPLOYEE) or a mere `admin` (role ADMIN, ordinary role, no grant). The record answers both
+ * lookups the router makes: the owner-kind check (asks for role ADMIN + ACTIVE and reads the
+ * role's key and isSystem) and the `branchReach` read (id + tenant only). Any other tenant finds
+ * nothing.
  */
-function confirmAdmin(tenant = 'org_a') {
+function confirmReach(kind: ReachKind, tenant = 'org_a') {
+  const row = reachUserRow(kind);
   db.user.findFirst.mockImplementation(
     async ({
       where,
     }: {
       where: { id?: string; organizationId?: string; role?: string; status?: string };
-    }) =>
-      where.id === 'user_a' &&
-      where.organizationId === tenant &&
-      where.role === 'ADMIN' &&
-      where.status === 'ACTIVE'
-        ? { organizationRole: { key: 'custom-inventory', isSystem: false } }
-        : null
+    }) => {
+      if (where.id !== 'user_a' || where.organizationId !== tenant) return null;
+      if (where.role === undefined) return row;
+      return where.role === row.role && where.status === row.status
+        ? {
+            organizationRole: {
+              key: row.organizationRole.key,
+              isSystem: row.organizationRole.isSystem,
+            },
+          }
+        : null;
+    }
   );
 }
+
+/** The true owner and the all-branches holder: the two who work at every branch (OW3). */
+const REACHES_EVERY_BRANCH = ['owner', 'holder'] as const;
 
 const asksForAdminRecord = () =>
   db.user.findFirst.mock.calls.some(
@@ -2344,18 +2363,22 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
 
       await expect(invoke()).rejects.toMatchObject(OUTSIDE_SCOPE);
       expect(db.pharmacyBranchAssignment.findFirst).toHaveBeenCalledWith(ASSIGNMENT_QUERY);
-      expect(asksForAdminRecord()).toBe(false);
+      // OW3: no session-role prefilter; the live user record is read for every caller who is
+      // not assigned, and finds no owner or all-branches holder here.
+      expect(db.user.findFirst).toHaveBeenCalledWith(REACH_RECORD_QUERY);
       expect(db.auditLog.create).not.toHaveBeenCalled();
       expect(dataAccess()).toEqual([]);
     }
   );
 
-  it.each(ASSIGNMENT_GATED)(
-    'admits a verified active tenant ADMIN to $name without an assignment, and audits it',
-    async ({ name, capability, invoke }) => {
+  it.each(
+    ASSIGNMENT_GATED.flatMap((gated) => REACHES_EVERY_BRANCH.map((kind) => ({ ...gated, kind })))
+  )(
+    'admits $name for the $kind of the tenant without an assignment, and audits it',
+    async ({ name, capability, invoke, kind }) => {
       grant([allow(capability)]);
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-      confirmAdmin();
+      confirmReach(kind);
 
       const outcome = await invoke().then(
         () => null,
@@ -2368,11 +2391,30 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
       if ((outcome as { code?: string } | null)?.code === 'NOT_FOUND') {
         expect(ABSENT_RECORD_WHEN_ADMITTED, name).toContain(name);
       }
-      expect(db.user.findFirst).toHaveBeenCalledWith(ADMIN_RECORD_QUERY);
+      // The owner is known by the live owner-kind check alone; the holder by `branchReach`.
+      expect(db.user.findFirst).toHaveBeenCalledWith(
+        kind === 'owner' ? ADMIN_RECORD_QUERY : REACH_RECORD_QUERY
+      );
       // Written on the request's own client, awaited, exactly once per use ...
       expect(db.auditLog.create).toHaveBeenCalledExactlyOnceWith({ data: ADMIN_EXCEPTION_AUDIT });
       // ... and the same row is re-written idempotently after the transaction ends.
       await expectIdempotentReinsert();
+    }
+  );
+
+  it.each(ASSIGNMENT_GATED)(
+    'refuses $name for a mere ADMIN (custom role, no all-branches grant) at an unassigned branch',
+    async ({ capability, invoke }) => {
+      // OW3: role ADMIN, a custom administrator role and the inventory capability together
+      // admit no branch. Only assignment, the owner or the personal all-branches grant do.
+      grant([allow(capability)]);
+      db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+      confirmReach('admin');
+
+      await expect(invoke()).rejects.toMatchObject(OUTSIDE_SCOPE);
+      expect(db.user.findFirst).toHaveBeenCalledWith(REACH_RECORD_QUERY);
+      expect(db.auditLog.create).not.toHaveBeenCalled();
+      expect(dataAccess()).toEqual([]);
     }
   );
 
@@ -2396,7 +2438,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     async ({ capability, invoke }) => {
       grant([allow(capability)]);
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-      confirmAdmin('org_b');
+      confirmReach('owner', 'org_b');
 
       await expect(invoke()).rejects.toMatchObject(OUTSIDE_SCOPE);
       expect(db.auditLog.create).not.toHaveBeenCalled();
@@ -2416,7 +2458,10 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
 
       await expect(invoke()).rejects.toMatchObject(OUTSIDE_SCOPE);
-      expect(asksForAdminRecord()).toBe(false);
+      // OW3: the live record is read for everyone and decides; the role label and the grant
+      // read through can() do not admit a branch when it is not the owner's or holder's.
+      expect(asksForAdminRecord()).toBe(true);
+      expect(db.user.findFirst).toHaveBeenCalledWith(REACH_RECORD_QUERY);
       expect(dataAccess()).toEqual([]);
     }
   );
@@ -2428,7 +2473,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
       // which carry no capability, refuse because the exception itself needs it.
       grant([allow(capability)], [deny(capability)]);
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-      confirmAdmin();
+      confirmReach('owner');
 
       await expect(invoke()).rejects.toMatchObject(refusalWithoutCapability(name));
       expect(db.auditLog.create).not.toHaveBeenCalled();
@@ -2441,7 +2486,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     async ({ name, invoke }) => {
       grant([]);
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-      confirmAdmin();
+      confirmReach('owner');
 
       await expect(invoke()).rejects.toMatchObject(refusalWithoutCapability(name));
       expect(db.auditLog.create).not.toHaveBeenCalled();
@@ -2454,7 +2499,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     async ({ capability, invoke }) => {
       grant([allow(capability)]);
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-      confirmAdmin();
+      confirmReach('owner');
       db.auditLog.create.mockRejectedValue(new Error('audit store unavailable'));
 
       // The refusal is the audit failure itself, not whatever the ledger answers later.
@@ -2469,7 +2514,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     async ({ capability, invoke }) => {
       grant([allow(capability)]);
       db.pharmacyBranch.findMany.mockResolvedValue([]);
-      confirmAdmin();
+      confirmReach('owner');
 
       await expect(invoke()).rejects.toMatchObject({
         code: 'NOT_FOUND',
@@ -2529,7 +2574,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     async (denied) => {
       grant([allow('pharmacy:inventory')], [deny(denied)]);
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-      confirmAdmin();
+      confirmReach('owner');
 
       await expect(caller().nearExpiryBoard({ branchId: 'branch_a' })).rejects.toMatchObject(
         CAPABILITY_REFUSAL
@@ -2547,7 +2592,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     try {
       grant([allow('pharmacy:inventory')]);
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-      confirmAdmin();
+      confirmReach('owner');
       mocks.withTenantDb.mockRejectedValue(new Error('pool exhausted'));
 
       await caller().nearExpiryBoard({ branchId: 'branch_a' });
@@ -2572,7 +2617,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     async (_label, profile, flagged) => {
       grant([allow('pharmacy:inventory')]);
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-      confirmAdmin();
+      confirmReach('owner');
       const findPlaceholder = vi.fn().mockResolvedValue(profile);
       Object.assign(db, { branchRegulatoryProfile: { findFirst: findPlaceholder } });
 
@@ -2600,7 +2645,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     };
     grant([allow('pharmacy:inventory')]);
     db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-    confirmAdmin();
+    confirmReach('owner');
 
     await caller().nearExpiryBoard({ branchId: 'branch_a' });
     expect(db.auditLog.create).toHaveBeenCalledExactlyOnceWith({
@@ -2619,7 +2664,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
 
   it('uses the assignment, not the exception, for an assigned ADMIN', async () => {
     grant([allow('pharmacy:inventory')]);
-    confirmAdmin();
+    confirmReach('admin');
 
     await expect(
       caller().createLocation({ branchId: 'branch_a', code: 'MAIN', name: 'Main', kind: 'STORE' })
@@ -2653,37 +2698,50 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     });
   });
 
-  it('lists every active branch of the tenant for a verified ADMIN', async () => {
-    grant([allow('pharmacy:inventory')]);
-    confirmAdmin();
-    db.pharmacyBranch.findMany.mockResolvedValue([{ id: 'branch_a' }, { id: 'branch_b' }]);
-    const ctx = {
-      db,
-      entitlements: { organizationId: 'org_a' },
-      session: { user: { id: 'user_a', role: 'ADMIN', status: 'ACTIVE' } },
-    } as unknown as TRPCContext;
+  it.each(REACHES_EVERY_BRANCH)(
+    'lists every active branch of the tenant for the %s of the tenant',
+    async (kind) => {
+      grant([allow('pharmacy:inventory')]);
+      confirmReach(kind);
+      db.pharmacyBranch.findMany.mockResolvedValue([{ id: 'branch_a' }, { id: 'branch_b' }]);
+      const ctx = {
+        db,
+        entitlements: { organizationId: 'org_a' },
+        session: { user: { id: 'user_a', role: 'ADMIN', status: 'ACTIVE' } },
+      } as unknown as TRPCContext;
 
-    await expect(admittedInventoryBranchIds(ctx)).resolves.toEqual(
-      new Set(['branch_a', 'branch_b'])
-    );
-    expect(db.user.findFirst).toHaveBeenCalledWith(ADMIN_RECORD_QUERY);
-    expect(db.pharmacyBranch.findMany).toHaveBeenCalledWith({
-      where: { organizationId: 'org_a', active: true },
-      select: { id: true },
-    });
-    expect(db.pharmacyBranchAssignment.findMany).not.toHaveBeenCalled();
-  });
+      await expect(admittedInventoryBranchIds(ctx)).resolves.toEqual(
+        new Set(['branch_a', 'branch_b'])
+      );
+      expect(db.user.findFirst).toHaveBeenCalledWith(
+        kind === 'owner' ? ADMIN_RECORD_QUERY : REACH_RECORD_QUERY
+      );
+      expect(db.pharmacyBranch.findMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org_a', active: true },
+        select: { id: true },
+      });
+      expect(db.pharmacyBranchAssignment.findMany).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([
-    ['without any inventory grant', [] as Rule[], [] as Rule[]],
+    ['owner without any inventory grant', [] as Rule[], [] as Rule[], 'owner' as ReachKind],
     [
-      'with an explicit inventory DENY',
+      'owner with an explicit inventory DENY',
       [allow('pharmacy:inventory')],
       [deny('pharmacy:inventory')],
+      'owner' as ReachKind,
     ],
-  ])('lists only assigned branches for a verified ADMIN %s', async (_label, role, overrides) => {
+    // OW3: a mere ADMIN holding the inventory capability is no longer admitted to every branch.
+    [
+      'mere ADMIN holding the inventory grant',
+      [allow('pharmacy:inventory')],
+      [],
+      'admin' as ReachKind,
+    ],
+  ])('lists only assigned branches for a verified %s', async (_label, role, overrides, kind) => {
     grant(role, overrides);
-    confirmAdmin();
+    confirmReach(kind);
     db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_a' }]);
     const ctx = {
       db,
@@ -2977,7 +3035,7 @@ describe('manual quarantine resolution authorization', () => {
     // The tenant-ADMIN exception is an inventory privilege; safety alone does not carry it.
     grant([allow('pharmacy:safety')]);
     db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-    confirmAdmin();
+    confirmReach('owner');
     heldBy({ SAFETY: 20 });
     await expect(caller().releaseSafetyQuarantine(input)).rejects.toMatchObject({
       code: 'NOT_FOUND',
@@ -3803,7 +3861,7 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
 
     it('refuses an ADMIN whose safety permission is explicitly denied', async () => {
       grant([allow('pharmacy:safety'), allow('pharmacy:inventory')], [deny('pharmacy:safety')]);
-      confirmAdmin();
+      confirmReach('owner');
       notice();
       await expect(caller().recallTrace({ recallNoticeId: 'recall_1' })).rejects.toMatchObject(
         CAPABILITY_REFUSAL
@@ -3840,18 +3898,33 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
       expect(db.$queryRaw).not.toHaveBeenCalled();
     });
 
-    it('shows a head-office ADMIN with inventory reach every branch', async () => {
+    it.each(REACHES_EVERY_BRANCH)(
+      'shows the %s of the tenant with inventory reach every branch',
+      async (kind) => {
+        grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+        confirmReach(kind);
+        notice();
+        db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+        await caller().recallTrace({ recallNoticeId: 'recall_1' });
+        expect(lastRawRead().text).not.toContain('l."branchId" IN (');
+      }
+    );
+
+    it('keeps a mere ADMIN with inventory reach to their assigned branches', async () => {
+      // OW3: role ADMIN plus the inventory capability is no longer a head-office reach.
       grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
-      confirmAdmin();
+      confirmReach('admin');
       notice();
-      db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_b' }]);
       await caller().recallTrace({ recallNoticeId: 'recall_1' });
-      expect(lastRawRead().text).not.toContain('l."branchId" IN (');
+      const { text, values } = lastRawRead();
+      expect(text).toContain('l."branchId" IN (');
+      expect(values).toContain('branch_b');
     });
 
     it('keeps an ADMIN without inventory reach to their assigned branches', async () => {
       grant([allow('pharmacy:safety')]);
-      confirmAdmin();
+      confirmReach('owner');
       notice();
       db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_b' }]);
       await caller().recallTrace({ recallNoticeId: 'recall_1' });
@@ -3894,15 +3967,41 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
       expect(db.pharmacyStockBalance.findMany).not.toHaveBeenCalled();
     });
 
-    it('shows a head-office ADMIN with inventory reach every branch', async () => {
+    it.each(REACHES_EVERY_BRANCH)(
+      'shows the %s with inventory reach every branch',
+      async (kind) => {
+        grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+        confirmReach(kind);
+        medicineNotice();
+        db.pharmacyStockBalance.findMany.mockResolvedValue([]);
+        await caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' });
+        expect(db.pharmacyStockBalance.findMany.mock.calls[0]![0].where).not.toHaveProperty(
+          'branchId'
+        );
+      }
+    );
+
+    it('shows a mere role ADMIN (safety + inventory, no grant) only their assigned branches', async () => {
       grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
-      confirmAdmin();
+      confirmReach('admin');
       medicineNotice();
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_a' }]);
       db.pharmacyStockBalance.findMany.mockResolvedValue([]);
       await caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' });
-      expect(db.pharmacyStockBalance.findMany.mock.calls[0]![0].where).not.toHaveProperty(
-        'branchId'
-      );
+      expect(db.pharmacyStockBalance.findMany.mock.calls[0]![0].where.branchId).toEqual({
+        in: ['branch_a'],
+      });
+    });
+
+    it('shows a mere role ADMIN with no assignment nothing', async () => {
+      grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+      confirmReach('admin');
+      medicineNotice();
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+      await expect(
+        caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' })
+      ).resolves.toEqual([]);
+      expect(db.pharmacyStockBalance.findMany).not.toHaveBeenCalled();
     });
 
     it('requires the safety permission', async () => {

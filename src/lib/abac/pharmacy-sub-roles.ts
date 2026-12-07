@@ -880,7 +880,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'workspace-administrator-reach-stock',
-        text: 'As a workspace administrator, reach stock at every branch, with each access logged',
+        text: 'As the owner or someone given work at every branch, reach stock at every branch, with each access logged',
         sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
       },
       {
@@ -1203,7 +1203,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'trace-recall-their-branches',
-        text: "Trace a recall's stock and units sold at their branches; a workspace administrator with Manage stock sees every branch",
+        text: "Trace a recall's stock and units sold at their branches; the owner, or someone given work at every branch, with Manage stock sees every branch",
         sites: {},
       },
       {

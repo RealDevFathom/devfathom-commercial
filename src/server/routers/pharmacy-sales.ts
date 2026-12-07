@@ -291,6 +291,12 @@ import {
 } from '@/lib/pharmacy/day-reopen-authorization';
 
 import { assertInOrganization } from '../org-refs';
+import {
+  branchReach,
+  reachesAllBranches,
+  reachesBranch,
+  SWITCHED_PATH_REACH,
+} from '@/lib/pharmacy/branch-admission';
 import { managerBranchIds } from '../pharmacy-manager-branches';
 import {
   LOST_SALE_OUTCOMES,
@@ -492,75 +498,65 @@ async function marginScopeFor(
       message: 'Pharmacist or manager permission is required to view brand margins.',
     });
   }
-  // Branch stock, cost and margin stay inside the caller's active branch assignment.
-  // Only a session ADMIN of this organization may read any of its active branches.
-  if (user.role === 'ADMIN' && user.organizationId === scope.organizationId) return scope;
-  const assignment = await ctx.db.pharmacyBranchAssignment.findMany({
-    where: {
-      organizationId: scope.organizationId,
-      userId: user.id,
-      branchId: branch,
-      active: true,
-      branch: { organizationId: scope.organizationId, active: true },
-    },
-    select: { branchId: true },
-  });
-  if (!assignment.some((row) => row.branchId === branch)) {
+  // Branch stock, cost and margin stay inside the caller's branch reach (OW3): an active
+  // assignment, or the owner / holder of the all-branches grant. Role ADMIN does not cross.
+  return requireBranchReach(ctx, scope, branch);
+}
+
+/** OW3: the one branch-reach refusal for the helpers below (`branchReach`, never the role). */
+async function requireBranchReach(
+  ctx: TRPCContext,
+  scope: LedgerScope,
+  branch: string
+): Promise<LedgerScope> {
+  const user = ctx.session!.user;
+  if (
+    user.organizationId !== scope.organizationId ||
+    !(await reachesBranch(
+      ctx.db,
+      { organizationId: scope.organizationId, actorId: user.id },
+      branch,
+      SWITCHED_PATH_REACH
+    ))
+  )
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
-  }
   return scope;
 }
 
 /**
  * DEV-876: a counter read (stock, lots, substitutes, upsells, pack scans, the
  * drawer and the customer's loyalty and credit) stays inside the caller's active
- * branch assignment, as the counter's writes already do. A branch outside the
- * workspace keeps `scopeFor`'s refusal; only a session ADMIN of this organization
- * may read an active branch they are not assigned to.
+ * branch reach, as the counter's writes already do. A branch outside the
+ * workspace keeps `scopeFor`'s refusal; only the owner or a holder of the all-branches
+ * grant may read an active branch they are not assigned to.
  */
 async function assignedBranchScope(ctx: TRPCContext, branch: string): Promise<LedgerScope> {
   const scope = await scopeFor(ctx, branch);
   const user = ctx.session!.user;
   if (user.organizationId !== scope.organizationId)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
-  if (user.role === 'ADMIN') return scope;
-  const assignment = await ctx.db.pharmacyBranchAssignment.findMany({
-    where: {
-      organizationId: scope.organizationId,
-      userId: user.id,
-      branchId: branch,
-      active: true,
-      branch: { organizationId: scope.organizationId, active: true },
-    },
-    select: { branchId: true },
-  });
-  if (!assignment.some((row) => row.branchId === branch)) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
-  }
-  return scope;
+  return requireBranchReach(ctx, scope, branch);
 }
 
 /**
- * DEV-909: a customer's detailed points history is shown for every branch only to a session
- * ADMIN of the organization (the owner). Other staff, branch managers included, see it for the
- * active branches they are assigned to; the shared points balance is not limited.
+ * DEV-909 / OW3: a customer's detailed points history is shown for every branch only to someone
+ * who works at every branch (the owner or a holder of the all-branches grant). Other staff, branch
+ * managers and administrators included, see it for the active branches they are assigned to; the
+ * shared points balance is not limited.
  */
 async function visibleLoyaltyBranches(
   ctx: TRPCContext,
   scope: LedgerScope
 ): Promise<string[] | undefined> {
   const user = ctx.session!.user;
-  if (user.role === 'ADMIN' && user.organizationId === scope.organizationId) return undefined;
-  const rows = await ctx.db.pharmacyBranchAssignment.findMany({
-    where: {
-      organizationId: scope.organizationId,
-      userId: user.id,
-      active: true,
-      branch: { organizationId: scope.organizationId, active: true },
-    },
-    select: { branchId: true },
-  });
-  return [...new Set([scope.branchId, ...rows.map((row) => row.branchId)])];
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId: scope.organizationId, actorId: user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
+  if (reach.organisationWide) return undefined;
+  return [...new Set([scope.branchId, ...reach.branchIds])];
 }
 
 type SaleLineInput = Parameters<typeof addSaleLine>[2];
@@ -569,27 +565,13 @@ const COUNTER_LINE_PRICING = { applyCounterPromotions: true } as const;
 
 /**
  * #727: promotions are managed by a `pharmacy:manage` holder (capability checked by the
- * procedure) for a branch they are assigned to; an organization ADMIN may use any branch.
+ * procedure) for a branch they reach (assigned, or the owner / an all-branches holder).
  */
 async function promotionScope(ctx: TRPCContext, branch: string): Promise<LedgerScope> {
   const scope = await branchScopeOrForbidden(ctx, branch);
   if (ctx.organization?.vertical !== 'PHARMACY')
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Pharmacy workspace required.' });
-  const user = ctx.session!.user;
-  if (user.role === 'ADMIN' && user.organizationId === scope.organizationId) return scope;
-  const assignment = await ctx.db.pharmacyBranchAssignment.findFirst({
-    where: {
-      organizationId: scope.organizationId,
-      userId: user.id,
-      branchId: branch,
-      active: true,
-      branch: { organizationId: scope.organizationId, active: true },
-    },
-    select: { branchId: true },
-  });
-  if (assignment?.branchId !== branch)
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
-  return scope;
+  return requireBranchReach(ctx, scope, branch);
 }
 type CounterLineRequest = Omit<
   SaleLineInput,
@@ -1284,10 +1266,15 @@ async function counterReceiptGrant(
     select: { branchId: true },
   });
   const assigned = new Set(rows.map((row) => row.branchId));
-  // Session role only. An organization-role key is not an administrator grant.
-  // An assigned admin still reaches every other active branch of this organization.
-  const orgAdmin = user.role === 'ADMIN' && user.organizationId === scope.organizationId;
-  return { scope, assigned, orgAdmin };
+  // OW3: crossing branches is `branchReach` alone (the owner, or a holder of the personal
+  // all-branches grant). Role ADMIN, and an organization-role key, are not a branch grant.
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId: scope.organizationId, actorId: user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
+  return { scope, assigned, orgAdmin: reach.organisationWide };
 }
 
 function annotateOrgAdminReceiptAccess(ctx: TRPCContext, branch: string, assigned: Set<string>) {
@@ -1356,14 +1343,14 @@ export async function canAccessPharmacyCounter(ctx: TRPCContext): Promise<boolea
     return false;
   }
 
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId, actorId: user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
   const branch = await ctx.db.pharmacyBranch.findFirst({
-    where: {
-      organizationId,
-      active: true,
-      ...(user.role === 'ADMIN'
-        ? {}
-        : { branchAssignments: { some: { organizationId, userId: user.id, active: true } } }),
-    },
+    where: { organizationId, active: true, id: { in: reach.branchIds } },
     select: { id: true },
   });
   if (!branch) return false;
@@ -1526,7 +1513,10 @@ export async function dayCloseBranchIds(ctx: TRPCContext): Promise<'ALL' | strin
     !hasModule(ctx.entitlements, 'pharmacy-counter')
   )
     return [];
-  if (user.role === 'ADMIN') return 'ALL';
+  // OW3: only branch reach (owner or all-branches holder) makes the list unbounded by itself;
+  // the close-day capability decisions below are unchanged (a later step).
+  if (await reachesAllBranches(ctx.db, { organizationId, actorId: user.id }, SWITCHED_PATH_REACH))
+    return 'ALL';
   const options = { db: ctx.db, source: 'TRPC' as const };
   if (await can(subjectFromSession(user), 'pharmacy:close', undefined, options)) return 'ALL';
   return managerBranchIds(ctx, 'pharmacy:close');
@@ -1673,8 +1663,16 @@ export const pharmacySalesRouter = router({
   manualPaymentSettings: protectedProcedure
     .input(z.object({ branchId }))
     .query(async ({ ctx, input }) => {
+      const user = ctx.session!.user;
       const scope =
-        ctx.session!.user.role === 'ADMIN'
+        user.organizationId &&
+        (await reachesBranch(
+          ctx.db,
+          { organizationId: user.organizationId, actorId: user.id },
+          input.branchId,
+          SWITCHED_PATH_REACH
+        )) &&
+        user.role === 'ADMIN'
           ? await branchScopeOrForbidden(ctx, input.branchId)
           : await requireCounterReceiptAccess(ctx, input.branchId, true);
       return readManualPaymentSettings(ctx.db, scope);
@@ -5169,27 +5167,23 @@ export const pharmacySalesRouter = router({
 
   /**
    * The branches this counter may open a bill against, with the money format.
-   * DEV-830 (F04): the caller's active assignments, as the counter's gate admits them;
-   * a session ADMIN of this organization keeps every active branch.
+   * DEV-830 (F04) / OW3: the caller's branch reach, as the counter's gate admits it: their
+   * active assignments, or every active branch for the owner and an all-branches holder.
    */
   counterBranches: protectedProcedure.query(async ({ ctx }) => {
     const organizationId = ctx.entitlements?.organizationId;
     if (!organizationId) throw new TRPCError({ code: 'UNAUTHORIZED' });
     const user = ctx.session.user;
-    const orgAdmin = user.role === 'ADMIN' && user.organizationId === organizationId;
+    const reach = await branchReach(
+      ctx.db,
+      { organizationId, actorId: user.id },
+      undefined,
+      SWITCHED_PATH_REACH
+    );
+    const orgAdmin = reach.organisationWide;
     const [branches, organization] = await Promise.all([
       ctx.db.pharmacyBranch.findMany({
-        where: {
-          organizationId,
-          active: true,
-          ...(orgAdmin
-            ? {}
-            : {
-                branchAssignments: {
-                  some: { organizationId, userId: user.id, active: true },
-                },
-              }),
-        },
+        where: { organizationId, active: true, id: { in: reach.branchIds } },
         // DEV-958A: the hour each branch's business day ends at, so the counter stamps the
         // same day the server checks.
         select: {

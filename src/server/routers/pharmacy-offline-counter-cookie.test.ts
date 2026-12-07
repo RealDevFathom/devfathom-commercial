@@ -11,6 +11,8 @@ import { randomBytes } from 'node:crypto';
 
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
+
 process.env.PLATFORM_ENCRYPTION_KEY ??= randomBytes(32).toString('base64');
 
 const ORG = 'org_dev957';
@@ -24,6 +26,9 @@ const state = vi.hoisted(() => ({
   role: 'ADMIN' as string,
   grants: new Set<string>(),
   support: null as unknown,
+  // OW3: what the live user row says about the actor (branch reach reads it).
+  reachKind: 'owner' as ReachKind,
+  assigned: [] as string[],
 }));
 const mocks = vi.hoisted(() => ({
   can: vi.fn(),
@@ -65,8 +70,12 @@ vi.mock('@/lib/pharmacy/manual-payment-settings', () => ({
 
 const fakeDb = {
   $queryRaw: vi.fn(async () => []),
-  pharmacyBranch: { findFirst: vi.fn(async () => ({ id: BRANCH })) },
+  pharmacyBranch: {
+    findFirst: vi.fn(async () => ({ id: BRANCH })),
+    findMany: vi.fn(async () => [{ id: BRANCH }]),
+  },
   user: {
+    findFirst: vi.fn(async () => reachUserRow(state.reachKind)),
     findUnique: vi.fn(async () => ({
       status: 'ACTIVE',
       organizationId: ORG,
@@ -74,7 +83,9 @@ const fakeDb = {
       permissionOverrides: [],
     })),
   },
-  pharmacyBranchAssignment: { findFirst: vi.fn(async () => ({ branchId: BRANCH })) },
+  pharmacyBranchAssignment: {
+    findMany: vi.fn(async () => state.assigned.map((branchId) => ({ branchId }))),
+  },
   pharmacyInventoryLot: { findMany: vi.fn(async () => []) },
   medicine: { findMany: vi.fn(async () => []) },
   pharmacyDeviceLotQuota: { findMany: vi.fn(async () => []) },
@@ -97,6 +108,8 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   state.role = 'ADMIN';
+  state.reachKind = 'owner';
+  state.assigned = [BRANCH];
   state.support = null;
   state.grants = new Set(['admin:access', 'pharmacy:orders', 'pharmacy:counter']);
   mocks.can.mockImplementation(async (_subject: unknown, action: string) =>
@@ -385,11 +398,34 @@ describe('DEV-957 bind route: setting the device cookie', () => {
 
     state.support = null;
     state.role = 'EMPLOYEE';
-    fakeDb.pharmacyBranchAssignment.findFirst.mockResolvedValueOnce(null as never);
+    state.reachKind = 'staff';
+    state.assigned = [];
     response = await bind.bindPharmacyCounterBrowser(bindRequest({ origin: ORIGIN }));
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: 'unauthorized_device' });
     expect(mocks.auditCreate).not.toHaveBeenCalled();
+  });
+
+  it('refuses a mere administrator who is not assigned to the branch (OW3)', async () => {
+    state.grants = new Set(['admin:access']);
+    state.reachKind = 'admin';
+    state.assigned = [];
+    const response = await bind.bindPharmacyCounterBrowser(bindRequest({ origin: ORIGIN }));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'unauthorized_device' });
+    expect(mocks.auditCreate).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, ReachKind, string]>([
+    ['the owner', 'owner', 'ADMIN'],
+    ['a non-owner holding the personal all-branches grant', 'holder', 'EMPLOYEE'],
+  ])('binds for %s without a branch assignment', async (_label, kind, role) => {
+    state.grants = new Set(['admin:access']);
+    state.role = role;
+    state.reachKind = kind;
+    state.assigned = [];
+    const response = await bind.bindPharmacyCounterBrowser(bindRequest({ origin: ORIGIN }));
+    expect(response.status).toBe(200);
   });
 
   it("refuses another tenant's, a revoked and a malformed secret", async () => {

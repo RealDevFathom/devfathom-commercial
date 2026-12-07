@@ -19,6 +19,7 @@ vi.mock('@/server/audit', () => ({
 import { Prisma } from '@/generated/prisma/client';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 const input = {
@@ -37,9 +38,10 @@ function fixture(
     registeredDevice?: { branchId: string; status: 'ACTIVE' | 'REVOKED' } | null;
   } = {}
 ) {
+  const cashierName = vi.fn().mockResolvedValue(null);
   const db = {
     $queryRaw: vi.fn().mockResolvedValue([]),
-    user: {
+    user: withReachUser({
       findUnique: vi.fn().mockResolvedValue({
         status: 'ACTIVE',
         organizationId: 'org-1',
@@ -49,8 +51,8 @@ function fixture(
         permissionOverrides: [],
       }),
       // DEV-821: the name of the cashier who runs an open till.
-      findFirst: vi.fn().mockResolvedValue(null),
-    },
+      findFirst: cashierName,
+    }),
     pharmacyBranch: {
       findMany: vi.fn(
         async ({ where }: { where: { id: { in: string[] }; organizationId: string } }) =>
@@ -92,7 +94,7 @@ function fixture(
     requestMeta: { ip: null, userAgent: null },
     audit: { detail: {} },
   } as unknown as TRPCContext;
-  return { db, caller: app.createCaller(context).pharmacySales };
+  return { db, cashierName, caller: app.createCaller(context).pharmacySales };
 }
 
 // DEV-630: money writes book on the branch's current business day, so the clock is
@@ -217,7 +219,7 @@ describe('pharmacySales.drawerStatus', () => {
       operatingCashierId: 'actor-1',
     };
     f.db.pharmacyDrawerSession.findFirst.mockResolvedValue(drawer);
-    f.db.user.findFirst.mockResolvedValue({ name: 'Asha' });
+    f.cashierName.mockResolvedValue({ name: 'Asha' });
     await expect(
       f.caller.drawerStatus({ branchId: 'branch-1', deviceId: 'counter-device' })
     ).resolves.toEqual({
@@ -251,7 +253,7 @@ describe('pharmacySales.drawerStatus', () => {
       openedByActorId: 'cashier-2',
       operatingCashierId: null,
     });
-    f.db.user.findFirst.mockResolvedValue({ name: 'Bilal' });
+    f.cashierName.mockResolvedValue({ name: 'Bilal' });
     await expect(
       f.caller.drawerStatus({ branchId: 'branch-1', deviceId: 'counter-device' })
     ).resolves.toMatchObject({ operatingCashier: { name: 'Bilal', isYou: false } });

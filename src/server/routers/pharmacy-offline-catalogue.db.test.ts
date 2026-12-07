@@ -261,6 +261,16 @@ beforeAll(async () => {
         reason: 'Offline counter test',
       },
     });
+    // OW3: this operator works at every fixture branch through the personal all-branches grant
+    // (role ADMIN alone reaches only assigned branches).
+    await db.userPermissionOverride.create({
+      data: {
+        userId: ACTOR,
+        capability: 'pharmacy:all-branches',
+        effect: 'ALLOW',
+        reason: 'Offline counter test operator reaches every branch',
+      },
+    });
   });
 }, 180_000);
 

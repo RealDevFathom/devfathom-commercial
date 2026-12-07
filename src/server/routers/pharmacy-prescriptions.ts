@@ -16,6 +16,7 @@ import {
   searchCounterPatients,
 } from '@/lib/pharmacy/counter-prescriptions';
 import { auditPatientRead, maskedPatient } from '@/lib/pharmacy/patient-prescriptions';
+import { reachesAllBranches, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import { counterBranchAssignmentDenial } from '@/lib/pharmacy/counter-capability';
 import { captureRefillReminder, RefillSupportError } from '@/lib/pharmacy/refill-support';
 import {
@@ -244,7 +245,7 @@ export const pharmacyPrescriptionsRouter = router({
         select: { id: true, name: true },
       });
       // DEV-941: refill reminders belong to a branch. A pharmacist sees only the branches
-      // they are assigned to, an organisation admin every branch: the counter's branch rule,
+      // they are assigned to, the owner or an all-branches holder every branch: the counter's branch rule,
       // as `captureRefillReminder` writes them and `decideReview` signs at a branch.
       const visible = await Promise.all(
         activeBranches.map(
@@ -682,7 +683,7 @@ export const pharmacyPrescriptionsRouter = router({
       // DEV-938: a reminder is recorded only at a branch the caller works at, as
       // every other branch-scoped dispensing action. A branch of another
       // organization, an inactive one and a missing one get the same refusal;
-      // only a session ADMIN of this organization may use any of its branches.
+      // only the owner or an all-branches holder may use any of its branches (OW3).
       const branch = await ctx.db.pharmacyBranch.findFirst({
         where: { id: input.branchId, organizationId, active: true },
         select: { id: true },
@@ -695,9 +696,15 @@ export const pharmacyPrescriptionsRouter = router({
       // DEV-962: a fill has one reminder slot, and only the branch that dispensed the fill may
       // take it, so another branch cannot use it up. A fill whose dispensing branch is not
       // recorded (older than this rule, branch not provable) is left to an organisation admin.
-      // The session ADMIN exception is the same as the branch rule above. A missing fill is
+      // OW3: the exception is whoever works at every branch (the owner or an all-branches holder). A missing fill is
       // reported by `captureRefillReminder` as before.
-      if (user.role !== 'ADMIN') {
+      if (
+        !(await reachesAllBranches(
+          ctx.db,
+          { organizationId, actorId: user.id },
+          SWITCHED_PATH_REACH
+        ))
+      ) {
         const fill = await ctx.db.prescriptionFill.findFirst({
           where: { id: input.fillId, organizationId },
           select: { branchId: true },

@@ -38,7 +38,7 @@ const ids = {
   here: `user_x7_here_${suffix}`,
   /** A pharmacist assigned only to another branch of the same organisation. */
   elsewhere: `user_x7_elsewhere_${suffix}`,
-  /** An organisation admin holding the dispensing right, assigned to no branch. */
+  /** An organisation admin holding the dispensing right and the all-branches grant, assigned to no branch. */
   admin: `user_x7_admin_${suffix}`,
   /** A pharmacist assigned here, marked on leave. */
   onLeave: `user_x7_leave_${suffix}`,
@@ -305,6 +305,15 @@ beforeAll(async () => {
   await tenant(async (tx) => {
     await tx.branchRegulatoryProfile.create({
       data: { ...profile, premises: { addressLine: '1 Road', city: 'Lahore' } },
+    });
+    // OW3: this ADMIN fixture is a cross-branch actor by the personal grant, not by role ADMIN.
+    await tx.userPermissionOverride.create({
+      data: {
+        userId: ids.admin,
+        capability: 'pharmacy:all-branches',
+        effect: 'ALLOW',
+        reason: 'OW3 personal all-branches grant',
+      },
     });
     await tx.userPermissionOverride.create({
       data: {

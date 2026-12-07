@@ -3,13 +3,13 @@
  * NOBYPASSRLS role, through the tenant-scoped client. The router unit tests pin
  * the query shapes; this proves their meaning on real rows.
  *
- * Rule (Saad, "ADMIN = Owner" for inventory branch access only): an active
- * assignment to an active branch of the tenant, or a user record that is an
- * ACTIVE ADMIN of the same tenant, which reaches every active branch and is
- * audited. Refused: an inactive or sibling-only assignment, a deactivated or
- * demoted ADMIN still holding an ADMIN session, another tenant's ADMIN, an
- * Owner-role or `*`-role non-admin, an inactive branch and another tenant's
- * branch. The exception needs the canonical pharmacy:inventory capability, so an
+ * Rule (OW3): an active assignment to an active branch of the tenant, or a user who
+ * reaches every active branch (the owner, or a holder of the personal
+ * `pharmacy:all-branches` grant), which is audited. Role ADMIN alone is not enough.
+ * Refused: an inactive or sibling-only assignment, a mere ADMIN without an
+ * assignment, a deactivated or demoted ADMIN still holding an ADMIN session,
+ * another tenant's ADMIN, a `*`-role non-admin, an inactive branch and another
+ * tenant's branch. The exception needs the canonical pharmacy:inventory capability, so an
  * ADMIN with an explicit DENY or no inventory grant is refused everywhere, reads
  * included, and each use writes a persisted audit row. Skipped unless
  * TEST_DATABASE_URL names that role on a migrated disposable database.
@@ -40,6 +40,7 @@ const ids = {
   roleOwner: `role_invasg_own_${suffix}`,
   roleWildcard: `role_invasg_all_${suffix}`,
   ownerRoleHolder: `user_invasg_own_${suffix}`,
+  owner: `user_invasg_ownadm_${suffix}`,
   wildcardEmployee: `user_invasg_all_${suffix}`,
   inactiveAdmin: `user_invasg_iadm_${suffix}`,
   demotedAdmin: `user_invasg_dadm_${suffix}`,
@@ -52,6 +53,7 @@ const ids = {
   sibling: `user_invasg_sib_${suffix}`,
   closed: `user_invasg_cls_${suffix}`,
   admin: `user_invasg_adm_${suffix}`,
+  holder: `user_invasg_hold_${suffix}`,
   outsider: `user_invasg_out_${suffix}`,
 };
 
@@ -114,11 +116,15 @@ async function act<T>(
 /** All 18 assignment-checked procedures, as one caller would reach them. */
 function gatedCalls(
   api: InventoryCaller,
-  branchId: string
+  branchId: string,
+  locationCode = 'X'
 ): Array<[string, () => Promise<unknown>]> {
   const key = `${branchId}-${suffix}`;
   return [
-    ['createLocation', () => api.createLocation({ branchId, code: 'X', name: 'X', kind: 'STORE' })],
+    [
+      'createLocation',
+      () => api.createLocation({ branchId, code: locationCode, name: 'X', kind: 'STORE' }),
+    ],
     [
       'receiveLot',
       () =>
@@ -302,7 +308,8 @@ const ADMITTED_OUTCOME: Record<string, string | null> = {
   receiveTransferLine: 'CROSS_BRANCH_REFERENCE',
   receiveTransferWithVariance: 'CROSS_BRANCH_REFERENCE',
   stockSignalDashboard: null,
-  stockSignalDigest: null,
+  // Past the branch rule; the digest's own owner-or-ADMIN session rule answers (these actors are not role ADMIN).
+  stockSignalDigest: 'Only the owner of this digest or an administrator can read it.',
   temperatureZoneStatuses: null,
   transfer: 'NOT_FOUND',
   transferBoard: null,
@@ -310,8 +317,13 @@ const ADMITTED_OUTCOME: Record<string, string | null> = {
 };
 
 /** Every one of the 18 gets past the branch rule: whatever follows is not a scope refusal. */
-async function expectAdmittedEverywhere(api: InventoryCaller, branchId: string) {
-  const calls = gatedCalls(api, branchId);
+async function expectAdmittedEverywhere(
+  api: InventoryCaller,
+  branchId: string,
+  locationCode?: string,
+  roleAdmin = false
+) {
+  const calls = gatedCalls(api, branchId, locationCode);
   expect(calls).toHaveLength(18);
   for (const [name, call] of calls) {
     const message = await call().then(
@@ -320,7 +332,9 @@ async function expectAdmittedEverywhere(api: InventoryCaller, branchId: string) 
     );
     // Past the branch rule: each call answers its own domain outcome (null: it succeeded), never
     // the branch refusal, and the callers also assert the persisted exception audit row.
-    expect({ name, message }).toEqual({ name, message: ADMITTED_OUTCOME[name] });
+    // The digest's own session rule admits a role ADMIN (the owner) and refuses the holder.
+    const expected = name === 'stockSignalDigest' && roleAdmin ? null : ADMITTED_OUTCOME[name];
+    expect({ name, message }).toEqual({ name, message: expected });
   }
 }
 
@@ -403,7 +417,11 @@ beforeAll(async () => {
       { id: ids.sibling, role: 'EMPLOYEE' as const, roleId: ids.roleA },
       { id: ids.closed, role: 'EMPLOYEE' as const, roleId: ids.roleA },
       { id: ids.admin, role: 'ADMIN' as const, roleId: ids.roleA },
+      // A non-owner holding the personal all-branches grant (OW3).
+      { id: ids.holder, role: 'EMPLOYEE' as const, roleId: ids.roleA },
       { id: ids.ownerRoleHolder, role: 'EMPLOYEE' as const, roleId: ids.roleOwner },
+      // The owner proper: role ADMIN holding the system Owner role (OW3).
+      { id: ids.owner, role: 'ADMIN' as const, roleId: ids.roleOwner },
       { id: ids.wildcardEmployee, role: 'EMPLOYEE' as const, roleId: ids.roleWildcard },
       {
         id: ids.inactiveAdmin,
@@ -437,6 +455,14 @@ beforeAll(async () => {
         capability: 'pharmacy:inventory',
         effect: 'DENY',
         reason: 'DEV-660 explicit deny regression',
+      },
+    });
+    await tx.userPermissionOverride.create({
+      data: {
+        userId: ids.holder,
+        capability: 'pharmacy:all-branches',
+        effect: 'ALLOW',
+        reason: 'OW3 personal all-branches grant',
       },
     });
     await tx.pharmacyBranchAssignment.createMany({
@@ -556,10 +582,32 @@ describeIfDatabase('inventory branch assignment against Postgres', () => {
     });
   });
 
-  it('admits a verified active tenant ADMIN to every active branch, and audits it', async () => {
+  it('refuses a mere tenant ADMIN at a branch they are not assigned to, and audits nothing', async () => {
     await act(person(ids.admin, 'ADMIN'), async (api, ctx) => {
-      await expectAdmittedEverywhere(api, ids.branchA);
-      await expectAdmittedEverywhere(api, ids.branchB);
+      await expectRefusedEverywhere(api, ids.branchA, OUTSIDE_SCOPE);
+      await expectRefusedEverywhere(api, ids.branchB, OUTSIDE_SCOPE);
+      await expect(inventory.admittedInventoryBranchIds(ctx)).resolves.toEqual(new Set());
+    });
+    await withTenantDb(ids.orgA, async (tx) => {
+      await expect(
+        tx.auditLog.count({
+          where: { actorId: ids.admin, action: inventory.ADMIN_BRANCH_EXCEPTION_ACTION },
+        })
+      ).resolves.toBe(0);
+    });
+  });
+
+  // The owner (system `owner` role) and a non-owner with the personal all-branches grant.
+  const REACHES_ALL = [
+    ['the owner', 'owner'],
+    ['a holder of the personal all-branches grant', 'holder'],
+  ] as const;
+
+  it.each(REACHES_ALL)('admits %s to every active branch, and audits it', async (_label, key) => {
+    const actorId = ids[key];
+    await act(person(actorId, key === 'owner' ? 'ADMIN' : undefined), async (api, ctx) => {
+      await expectAdmittedEverywhere(api, ids.branchA, key, key === 'owner');
+      await expectAdmittedEverywhere(api, ids.branchB, key, key === 'owner');
       await expect(inventory.admittedInventoryBranchIds(ctx)).resolves.toEqual(
         new Set([ids.branchA, ids.branchB])
       );
@@ -569,7 +617,7 @@ describeIfDatabase('inventory branch assignment against Postgres', () => {
       for (const branchId of [ids.branchA, ids.branchB]) {
         const rows = await tx.auditLog.findMany({
           where: {
-            actorId: ids.admin,
+            actorId,
             action: inventory.ADMIN_BRANCH_EXCEPTION_ACTION,
             targetType: 'PharmacyBranch',
             targetId: branchId,
@@ -599,7 +647,7 @@ describeIfDatabase('inventory branch assignment against Postgres', () => {
       withTenantDb(ids.orgA, (tx) =>
         tx.auditLog.count({
           where: {
-            actorId: ids.admin,
+            actorId: ids.holder,
             action: inventory.ADMIN_BRANCH_EXCEPTION_ACTION,
             targetId: ids.branchB,
           },
@@ -611,7 +659,7 @@ describeIfDatabase('inventory branch assignment against Postgres', () => {
       withTenantDb(
         ids.orgA,
         async (tx) => {
-          const ctx = context(tx, ids.orgA, person(ids.admin, 'ADMIN'));
+          const ctx = context(tx, ids.orgA, person(ids.holder));
           const api = inventory.pharmacyInventoryRouter.createCaller(ctx) as InventoryCaller;
           await expect(api.transferBoard({ branchId: ids.branchB })).resolves.toEqual([]);
           throw new Error('abort the request transaction');
@@ -623,8 +671,8 @@ describeIfDatabase('inventory branch assignment against Postgres', () => {
     await expect.poll(count, { timeout: 5_000, interval: 100 }).toBe(before + 1);
   });
 
-  it("still refuses that ADMIN an inactive branch and another tenant's branch", async () => {
-    await act(person(ids.admin, 'ADMIN'), async (api) => {
+  it("still refuses a branch-reaching person an inactive branch and another tenant's branch", async () => {
+    await act(person(ids.holder), async (api) => {
       await expectRefusedEverywhere(api, ids.closedBranch, NOT_IN_WORKSPACE);
       await expectRefusedEverywhere(api, ids.branchOther, NOT_IN_WORKSPACE);
     });

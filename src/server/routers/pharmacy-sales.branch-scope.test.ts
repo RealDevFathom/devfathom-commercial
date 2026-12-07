@@ -31,6 +31,7 @@ vi.mock('@/server/audit', () => ({
   recordTrpcAudit: vi.fn(),
 }));
 
+import { reachUserRow } from '../../../tests/helpers/branch-reach-fakes';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
 
@@ -177,7 +178,7 @@ let db: {
   pharmacyDrawerMovement: { create: ReturnType<typeof vi.fn> };
   pharmacyTender: { findFirst: ReturnType<typeof vi.fn> };
   organization: { findUnique: ReturnType<typeof vi.fn> };
-  user: { findUnique: ReturnType<typeof vi.fn> };
+  user: { findUnique: ReturnType<typeof vi.fn>; findFirst: ReturnType<typeof vi.fn> };
 };
 
 function caller(role = 'ADMIN'): Caller {
@@ -216,7 +217,11 @@ beforeEach(() => {
     pharmacyDrawerMovement: { create: vi.fn().mockResolvedValue({}) },
     pharmacyTender: { findFirst: vi.fn().mockResolvedValue(null) },
     organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
-    user: { findUnique: vi.fn().mockResolvedValue(null) },
+    // OW3: the live row `branchReach` reads. A mere role ADMIN, assigned nowhere.
+    user: {
+      findUnique: vi.fn().mockResolvedValue(null),
+      findFirst: vi.fn().mockResolvedValue(reachUserRow('admin')),
+    },
   };
 });
 
@@ -312,6 +317,7 @@ describe('pharmacy drawer, close and cash procedures: the branch in the input', 
       permissionOverrides: [],
     });
     db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: BRANCH }]);
+    db.user.findFirst.mockResolvedValue(reachUserRow('staff'));
     await expect(
       caller('EMPLOYEE').openDrawer({
         branchId: BRANCH,

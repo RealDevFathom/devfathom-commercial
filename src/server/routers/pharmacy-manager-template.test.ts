@@ -61,6 +61,8 @@ const template = (key: string): Rule[] =>
     effect: 'ALLOW' as const,
   }));
 const deny = (capability: string): Rule => ({ capability, effect: 'DENY' });
+const star: Rule = { capability: '*', effect: 'ALLOW' };
+const allBranches: Rule = { capability: 'pharmacy:all-branches', effect: 'ALLOW' };
 
 function fixture({
   roleRules = template('manager'),
@@ -77,6 +79,13 @@ function fixture({
     { id: ASSIGNED, name: 'Assigned', code: 'A', city: null },
     { id: OTHER, name: 'Other', code: 'O', city: null },
   ];
+  const member = {
+    role,
+    status: 'ACTIVE',
+    organizationId: ORG,
+    organizationRole: { key: 'manager', isSystem: true, permissions: roleRules },
+    permissionOverrides: overrides,
+  };
   const db = {
     $transaction: vi.fn(async (callback: (tx: unknown) => unknown): Promise<unknown> =>
       callback(db)
@@ -109,13 +118,9 @@ function fixture({
       ),
     },
     user: {
-      findUnique: vi.fn(async () => ({
-        role,
-        status: 'ACTIVE',
-        organizationId: ORG,
-        organizationRole: { key: 'manager', isSystem: true, permissions: roleRules },
-        permissionOverrides: overrides,
-      })),
+      findUnique: vi.fn(async () => member),
+      // OW3: `branchReach` reads the live row (status, role, role rules, overrides).
+      findFirst: vi.fn(async () => member),
     },
   };
   const ctx = {
@@ -186,8 +191,19 @@ describe('DEV-505 Manager template: day close', () => {
     await expect(caller.pharmacySales.dayCloseBranches()).rejects.toMatchObject(FORBIDDEN);
   });
 
-  it('keeps every branch for an administrator', async () => {
+  it('OW3: refuses a mere administrator with no assignment and no all-branches grant', async () => {
     const { caller } = fixture({ role: 'ADMIN', roleRules: [], assigned: [] });
+    await expect(caller.pharmacySales.dayCloseBranches()).rejects.toMatchObject(FORBIDDEN);
+  });
+
+  it.each([
+    ['an administrator holding the * allow', { role: 'ADMIN' as const, roleRules: [star] }],
+    [
+      'a non-owner holding the all-branches override',
+      { role: 'EMPLOYEE' as const, roleRules: [], overrides: [allBranches] },
+    ],
+  ])('keeps every branch for %s', async (_name, options) => {
+    const { caller } = fixture({ ...options, assigned: [] });
     const result = await caller.pharmacySales.dayCloseBranches();
     expect(result.branches.map((branch) => branch.id)).toEqual([ASSIGNED, OTHER]);
   });

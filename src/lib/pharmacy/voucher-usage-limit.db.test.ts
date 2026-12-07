@@ -182,6 +182,16 @@ beforeAll(async () => {
         status: 'ACTIVE',
       },
     });
+    // OW3: the issuer reaches the branch through the personal all-branches grant.
+    await db.userPermissionOverride.create({
+      data: {
+        organizationId: org,
+        userId: owner,
+        capability: 'pharmacy:all-branches',
+        effect: 'ALLOW',
+        reason: 'OW3 personal all-branches grant',
+      },
+    });
     await db.pharmacyBranch.create({
       data: {
         id: scope.branchId,

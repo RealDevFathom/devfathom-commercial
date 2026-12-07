@@ -52,6 +52,7 @@ import {
 import { recordPharmacyCashMovement } from '@/lib/pharmacy/settlement';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 type Rule = { capability: string; effect: 'ALLOW' | 'DENY' };
@@ -67,7 +68,7 @@ function fixture(roleRules: Rule[]) {
   };
   const db = {
     $queryRaw: vi.fn(async () => []),
-    user: { findUnique: vi.fn(async () => member) },
+    user: withReachUser({ findUnique: vi.fn(async () => member) }),
     pharmacyBranch: {
       findMany: vi.fn(async (args: { where: { id: { in: string[] } } }) =>
         args.where.id.in.map((id) => ({ id }))

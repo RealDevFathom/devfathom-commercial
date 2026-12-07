@@ -44,12 +44,17 @@ vi.mock('@/lib/pharmacy/customer-loyalty', async () => ({
   readLoyaltyLiability: mocks.liability,
   readLoyaltyLiabilitySnapshot: mocks.liabilitySnapshot,
 }));
+import { reachFakes } from '../../../../../tests/helpers/branch-reach-fakes';
 import type { TRPCContext } from '@/server/trpc';
 import { PharmacyLoyaltyError } from '@/lib/pharmacy/customer-loyalty';
 import { pharmacyLoyaltyRouter } from './loyalty-router';
 
 function caller(role = 'ADMIN') {
   const db = {
+    ...reachFakes(role === 'ADMIN' ? 'owner' : 'staff', {
+      branches: ['branch-a'],
+      assigned: ['branch-a'],
+    }),
     $queryRaw: mocks.queryRaw,
     $transaction: (run: (tx: unknown) => unknown) => run(db),
     pharmacyLoyaltyProgramVersion: {

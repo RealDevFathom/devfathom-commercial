@@ -219,7 +219,11 @@ const ROLE_RULES: Record<string, [string, 'ALLOW' | 'DENY'][]> = {
             id(f.key),
             capability,
             effect,
-            when === 'expired' ? new Date(Date.now() - 86_400_000) : null,
+            when === 'expired'
+              ? new Date(Date.now() - 86_400_000)
+              : when === 'live'
+                ? new Date(Date.now() + 30 * 86_400_000)
+                : null,
           ]
         );
     }

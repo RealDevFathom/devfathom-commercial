@@ -73,11 +73,16 @@ describe('recordTrpcAudit branch', () => {
 // in that branch's log. The branch stays only when the person really works there.
 describe('recordTrpcAudit branch of a refused request', () => {
   const BRANCHES = ['branch_north', 'branch_south'];
-  const PEOPLE: Record<string, { owner: boolean; admin?: boolean; branches: string[] }> = {
+  const PEOPLE: Record<
+    string,
+    { owner: boolean; admin?: boolean; holder?: boolean; branches: string[] }
+  > = {
     north_cashier: { owner: false, branches: ['branch_north'] },
     owner_1: { owner: true, branches: [] },
-    // An ADMIN without `*`: the counter lets them act at every branch.
+    // An ADMIN without `*` or the all-branches grant: only the branch they are assigned to (OW3).
     north_admin: { owner: false, admin: true, branches: ['branch_north'] },
+    // A non-owner holding the personal all-branches grant acts at every branch.
+    north_holder: { owner: false, holder: true, branches: ['branch_north'] },
   };
 
   async function record(args: {
@@ -90,8 +95,8 @@ describe('recordTrpcAudit branch of a refused request', () => {
     const db = {
       auditLog: { create },
       pharmacyBranch: {
-        findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
-          BRANCHES.filter((id) => where.id.in.includes(id)).map((id) => ({ id }))
+        findMany: vi.fn(async ({ where }: { where: { id?: { in: string[] } } }) =>
+          BRANCHES.filter((id) => !where.id || where.id.in.includes(id)).map((id) => ({ id }))
         ),
       },
       user: {
@@ -104,7 +109,9 @@ describe('recordTrpcAudit branch of a refused request', () => {
             organizationRole: person.owner
               ? { key: 'owner', isSystem: true, permissions: [] }
               : { key: person.admin ? 'manager' : 'cashier', isSystem: true, permissions: [] },
-            permissionOverrides: [],
+            permissionOverrides: person.holder
+              ? [{ capability: 'pharmacy:all-branches', effect: 'ALLOW' }]
+              : [],
           };
         }),
       },
@@ -185,9 +192,21 @@ describe('recordTrpcAudit branch of a refused request', () => {
     expect(data.metadata).toEqual({ requestedBranchId: 'branch_south', actorBranchIds: [] });
   });
 
-  it("keeps an ADMIN's refusal at the branch they acted at, as the counter lets them", async () => {
+  it("places an ADMIN's refusal at the branch they work at: role ADMIN does not cross branches", async () => {
     const data = await record({
       actorId: 'north_admin',
+      input: { branchId: 'branch_south' },
+      outcome: 'FAILURE',
+    });
+    expect(data.metadata).toEqual({
+      requestedBranchId: 'branch_south',
+      actorBranchIds: ['branch_north'],
+    });
+  });
+
+  it("keeps an all-branches holder's refusal at the branch named, as the counter lets them", async () => {
+    const data = await record({
+      actorId: 'north_holder',
       input: { branchId: 'branch_south' },
       outcome: 'FAILURE',
     });

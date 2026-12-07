@@ -119,6 +119,7 @@ import {
   readPharmacyReceiptTaxIdentity,
   savePharmacyReceiptFormat,
 } from '@/lib/pharmacy/receipt-print';
+import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 import { router, type TRPCContext } from '../trpc';
 import { canAccessPharmacyCounter, pharmacySalesRouter } from './pharmacy-sales';
 
@@ -131,7 +132,12 @@ const dispense: Permission[] = [{ capability: 'pharmacy:dispense', effect: 'ALLO
 function fixture(
   permissions: Permission[],
   role: 'EMPLOYEE' | 'ADMIN' = 'EMPLOYEE',
-  overrides: Permission[] = []
+  overrides: Permission[] = [],
+  /**
+   * OW3: who the live user row says the caller is. By default the row is built from the same
+   * role and rules, so a role ADMIN holding `*` is the owner and any other ADMIN is a mere admin.
+   */
+  kind?: ReachKind
 ) {
   let printCopyCount = 0;
   const db = {
@@ -142,27 +148,46 @@ function fixture(
         organizationRole: { permissions },
         permissionOverrides: overrides,
       })),
+      // OW3: the live row `branchReach` reads (it is looked up by id and organization).
+      findFirst: vi.fn(async (args: { where: { organizationId?: string } }) =>
+        args.where.organizationId && args.where.organizationId !== 'org-a'
+          ? null
+          : kind
+            ? reachUserRow(kind)
+            : {
+                status: 'ACTIVE',
+                role,
+                organizationRole: { key: 'custom', isSystem: false, permissions },
+                permissionOverrides: overrides,
+              }
+      ),
     },
     pharmacyBranch: {
-      findMany: vi.fn(async (args: { where: { id: { in: string[] }; organizationId?: string } }) =>
-        args.where.organizationId && args.where.organizationId !== 'org-a'
-          ? []
-          : args.where.id.in
-              .filter((id) => id !== 'foreign-branch' && id !== 'closed-branch')
-              .map((id) => ({ id }))
+      findMany: vi.fn(
+        async (args: { where: { id?: { in: string[] }; organizationId?: string } }) =>
+          args.where.organizationId && args.where.organizationId !== 'org-a'
+            ? []
+            : (args.where.id?.in ?? ['branch-a', 'branch-b'])
+                .filter((id) => id !== 'foreign-branch' && id !== 'closed-branch')
+                .map((id) => ({ id }))
       ),
-      findFirst: vi.fn(async (args?: { where?: { id?: string; organizationId?: string } }) => {
-        const id = args?.where?.id;
-        const organizationId = args?.where?.organizationId;
-        if (organizationId && organizationId !== 'org-a') return null;
-        if (id === 'foreign-branch' || id === 'closed-branch') return null;
-        return {
-          id: id ?? 'branch-a',
-          name: 'Counter',
-          receiptLayout: null,
-          receiptLayoutRevision: 0,
-        };
-      }),
+      findFirst: vi.fn(
+        async (args?: { where?: { id?: string | { in: string[] }; organizationId?: string } }) => {
+          // OW3: `canAccessPharmacyCounter` asks for the first of the branches the person reaches.
+          const wanted = args?.where?.id;
+          const id = typeof wanted === 'object' ? wanted.in[0] : wanted;
+          if (typeof wanted === 'object' && id === undefined) return null;
+          const organizationId = args?.where?.organizationId;
+          if (organizationId && organizationId !== 'org-a') return null;
+          if (id === 'foreign-branch' || id === 'closed-branch') return null;
+          return {
+            id: id ?? 'branch-a',
+            name: 'Counter',
+            receiptLayout: null,
+            receiptLayoutRevision: 0,
+          };
+        }
+      ),
     },
     pharmacyBranchAssignment: {
       findMany: vi.fn(async () => [] as { branchId: string }[]),
@@ -269,11 +294,7 @@ describe('DEV-52 server-authorized Counter navigation', () => {
     assign(f, ['branch-a']);
     await expect(access(f)).resolves.toBe(true);
     expect(f.db.pharmacyBranch.findFirst).toHaveBeenCalledWith({
-      where: {
-        organizationId: 'org-a',
-        active: true,
-        branchAssignments: { some: { organizationId: 'org-a', userId: 'user-a', active: true } },
-      },
+      where: { organizationId: 'org-a', active: true, id: { in: ['branch-a'] } },
       select: { id: true },
     });
   });
@@ -288,10 +309,19 @@ describe('DEV-52 server-authorized Counter navigation', () => {
 
   it('refuses an unassigned member and preserves the granted administrator exception', async () => {
     await expect(access(fixture(dispense))).resolves.toBe(false);
+    // OW3: a role ADMIN holding only `pharmacy:*` is not the owner and has no assignment.
     const admin = fixture([{ capability: 'pharmacy:*', effect: 'ALLOW' }], 'ADMIN');
-    await expect(access(admin)).resolves.toBe(true);
-    expect(admin.context.audit.detail).toEqual({});
+    await expect(access(admin)).resolves.toBe(false);
     await expect(access(fixture([], 'ADMIN'))).resolves.toBe(false);
+  });
+
+  it.each([
+    ['an ADMIN holding *', fixture([{ capability: '*', effect: 'ALLOW' }], 'ADMIN')],
+    ['the system owner', fixture(dispense, 'ADMIN', [], 'owner')],
+    ['a holder of the all-branches grant', fixture(dispense, 'EMPLOYEE', [], 'holder')],
+  ])('admits %s to the counter without a branch assignment', async (_name, owner) => {
+    await expect(access(owner)).resolves.toBe(true);
+    expect(owner.context.audit.detail).toEqual({});
   });
 
   it('refuses missing active branches, inactive members and tenant mismatches', async () => {
@@ -406,6 +436,8 @@ describe('counter receipt authorization', () => {
     ],
   ])('maps a shared %s regulatory denial to FORBIDDEN', async (name, run) => {
     const f = fixture([{ capability: 'pharmacy:counter', effect: 'ALLOW' }], 'ADMIN');
+    // OW3: a role ADMIN reaches only the branch they are assigned to.
+    assign(f, ['branch-a']);
     // The gate now lives inside createSale/applyPharmacyTender so every caller shares it.
     const denied = new BranchOperationDeniedError('PROFILE_MISSING');
     if (name === 'create') vi.mocked(createSale).mockRejectedValueOnce(denied);
@@ -1154,22 +1186,34 @@ describe('counter receipt authorization', () => {
     expect(paused.db.pharmacySale.findMany).not.toHaveBeenCalled();
   });
 
-  it('lets a session admin of this organization read without an assignment and records why', async () => {
+  it('refuses a role ADMIN who has no assignment and no all-branches grant', async () => {
     const f = fixture(dispense, 'ADMIN');
     await expect(
       f.caller().counterReceipt({ branchId: 'branch-a', saleId: 'sale-a' })
-    ).resolves.toMatchObject({
-      receiptNumber: 7,
-    });
-    expect(f.context.audit.detail).toMatchObject({
-      targetType: 'PharmacyBranch',
-      targetId: 'branch-a',
-      metadata: {
-        branchId: 'branch-a',
-        reason: 'org-admin-receipt-access-without-branch-assignment',
-      },
-    });
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+    expect(readCounterReceipt).not.toHaveBeenCalled();
+    expect(f.context.audit.detail).toEqual({});
   });
+
+  it.each(['owner', 'holder'] as const)(
+    'lets the %s read without an assignment and records why',
+    async (kind) => {
+      const f = fixture(dispense, kind === 'owner' ? 'ADMIN' : 'EMPLOYEE', [], kind);
+      await expect(
+        f.caller().counterReceipt({ branchId: 'branch-a', saleId: 'sale-a' })
+      ).resolves.toMatchObject({
+        receiptNumber: 7,
+      });
+      expect(f.context.audit.detail).toMatchObject({
+        targetType: 'PharmacyBranch',
+        targetId: 'branch-a',
+        metadata: {
+          branchId: 'branch-a',
+          reason: 'org-admin-receipt-access-without-branch-assignment',
+        },
+      });
+    }
+  );
 
   it('does not treat a custom organization role as an administrator', async () => {
     const custom = fixture([{ capability: 'pharmacy:dispense', effect: 'ALLOW' }]);
@@ -1179,7 +1223,7 @@ describe('counter receipt authorization', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
-  it('lets a session admin read a branch they are not assigned to even when another branch is', async () => {
+  it('refuses a role ADMIN assigned only to another branch', async () => {
     const admin = fixture(dispense, 'ADMIN');
     assign(admin, ['branch-b']);
     await expect(
@@ -1188,11 +1232,27 @@ describe('counter receipt authorization', () => {
         saleId: 'sale-a',
         locale: 'en',
       })
-    ).resolves.toMatchObject({ status: 'READY', reprint: false, copyNumber: 1 });
-    expect(admin.context.audit.detail).toMatchObject({
-      metadata: { reason: 'org-admin-receipt-access' },
-    });
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+    expect(readCounterReceipt).not.toHaveBeenCalled();
   });
+
+  it.each(['owner', 'holder'] as const)(
+    'lets the %s read a branch they are not assigned to even when another branch is',
+    async (kind) => {
+      const admin = fixture(dispense, kind === 'owner' ? 'ADMIN' : 'EMPLOYEE', [], kind);
+      assign(admin, ['branch-b']);
+      await expect(
+        admin.caller().counterReceiptPrintJob({
+          branchId: 'branch-a',
+          saleId: 'sale-a',
+          locale: 'en',
+        })
+      ).resolves.toMatchObject({ status: 'READY', reprint: false, copyNumber: 1 });
+      expect(admin.context.audit.detail).toMatchObject({
+        metadata: { reason: 'org-admin-receipt-access' },
+      });
+    }
+  );
 
   describe.each(['counterReceiptBrowserPrint', 'counterReceiptBrowserPrintDispatched'] as const)(
     '%s sale ID bounds',
@@ -1207,7 +1267,7 @@ describe('counter receipt authorization', () => {
       it.each([0, 129])(
         'rejects a %i-character sale ID in direct tRPC calls before receipt or print-state access',
         async (length) => {
-          const f = fixture(dispense, 'ADMIN');
+          const f = fixture(dispense, 'ADMIN', [], 'owner');
 
           await expect(call(f.caller(), 's'.repeat(length))).rejects.toMatchObject({
             code: 'BAD_REQUEST',
@@ -1220,7 +1280,7 @@ describe('counter receipt authorization', () => {
       );
 
       it('accepts a 128-character sale ID in direct tRPC calls', async () => {
-        const f = fixture(dispense, 'ADMIN');
+        const f = fixture(dispense, 'ADMIN', [], 'owner');
 
         await expect(call(f.caller(), 's'.repeat(128))).resolves.toMatchObject(
           procedure === 'counterReceiptBrowserPrint'
@@ -1235,7 +1295,7 @@ describe('counter receipt authorization', () => {
   it.each(['counterReceiptPrintJob', 'counterReceiptBrowserPrint'] as const)(
     '%s rejects a caller-controlled marker before receipt or allocation access',
     async (procedure) => {
-      const f = fixture(dispense, 'ADMIN');
+      const f = fixture(dispense, 'ADMIN', [], 'owner');
       await expect(
         f.caller()[procedure]({
           branchId: 'branch-a',
@@ -1252,7 +1312,7 @@ describe('counter receipt authorization', () => {
   );
 
   it('allocates one original then durably marks and audits every later copy', async () => {
-    const f = fixture(dispense, 'ADMIN');
+    const f = fixture(dispense, 'ADMIN', [], 'owner');
     const input = { branchId: 'branch-a', saleId: 'sale-a', locale: 'en' as const };
 
     await expect(f.caller().counterReceiptPrintJob(input)).resolves.toMatchObject({
@@ -1275,7 +1335,7 @@ describe('counter receipt authorization', () => {
   });
 
   it('shares durable copy numbering between browser and ESC/POS transports', async () => {
-    const f = fixture(dispense, 'ADMIN');
+    const f = fixture(dispense, 'ADMIN', [], 'owner');
     const input = { branchId: 'branch-a', saleId: 'sale-a', locale: 'en' as const };
 
     await expect(f.caller().counterReceiptBrowserPrint(input)).resolves.toEqual({
@@ -1291,7 +1351,7 @@ describe('counter receipt authorization', () => {
   });
 
   it('durably audits failed browser preflight without consuming the original', async () => {
-    const f = fixture(dispense, 'ADMIN');
+    const f = fixture(dispense, 'ADMIN', [], 'owner');
     const input = { branchId: 'branch-a', saleId: 'sale-a', locale: 'en' as const };
     await expect(f.caller().counterReceiptBrowserPrintFailed(input)).resolves.toEqual({
       recorded: true,
@@ -1315,7 +1375,7 @@ describe('counter receipt authorization', () => {
   });
 
   it('binds each browser allocation to the requesting operator and locale', async () => {
-    const f = fixture(dispense, 'ADMIN');
+    const f = fixture(dispense, 'ADMIN', [], 'owner');
     const input = { branchId: 'branch-a', saleId: 'sale-a', locale: 'ur' as const };
 
     await expect(f.caller().counterReceiptBrowserPrint(input)).resolves.toEqual({
@@ -1333,7 +1393,7 @@ describe('counter receipt authorization', () => {
   });
 
   it("records a browser dispatch only against the caller's own allocation", async () => {
-    const f = fixture(dispense, 'ADMIN');
+    const f = fixture(dispense, 'ADMIN', [], 'owner');
     const input = { branchId: 'branch-a', saleId: 'sale-a', locale: 'en' as const, copyNumber: 1 };
 
     await expect(f.caller().counterReceiptBrowserPrintDispatched(input)).resolves.toEqual({
@@ -1350,7 +1410,7 @@ describe('counter receipt authorization', () => {
   });
 
   it('treats a repeated confirmation of a recorded allocation as idempotent success', async () => {
-    const f = fixture(dispense, 'ADMIN');
+    const f = fixture(dispense, 'ADMIN', [], 'owner');
     vi.mocked(f.db.$executeRaw).mockResolvedValueOnce(0);
     vi.mocked(f.db.$queryRaw).mockResolvedValueOnce([{ recorded: true }] as never);
 
@@ -1365,7 +1425,7 @@ describe('counter receipt authorization', () => {
   });
 
   it('rejects confirming an allocation that belongs to another operator or locale', async () => {
-    const f = fixture(dispense, 'ADMIN');
+    const f = fixture(dispense, 'ADMIN', [], 'owner');
     vi.mocked(f.db.$executeRaw).mockResolvedValueOnce(0);
     vi.mocked(f.db.$queryRaw).mockResolvedValueOnce([] as never);
 
@@ -1382,7 +1442,7 @@ describe('counter receipt authorization', () => {
   it('does not consume the original copy when thermal validation falls back inside a tenant transaction', async () => {
     // ScopedDb reuses the request's transaction, so a caught validation error
     // does not roll back an allocation made before the error.
-    const f = fixture(dispense, 'ADMIN');
+    const f = fixture(dispense, 'ADMIN', [], 'owner');
     const input = { branchId: 'branch-a', saleId: 'sale-a', locale: 'en' as const };
     vi.mocked(buildPharmacyReceiptEscPosJob).mockImplementationOnce(() => {
       throw new RawPrintValidationError('UNSUPPORTED_PRINT_TEXT');
@@ -1412,7 +1472,7 @@ describe('counter receipt authorization', () => {
       showChannel: true,
     };
     vi.mocked(savePharmacyReceiptFormat).mockResolvedValue({ layout, revision: 1 });
-    const admin = fixture(dispense, 'ADMIN');
+    const admin = fixture(dispense, 'ADMIN', [], 'owner');
     await expect(
       admin.caller().counterSaveReceiptFormat({ branchId: 'branch-a', revision: 0, layout })
     ).resolves.toMatchObject({ revision: 1 });
@@ -1450,8 +1510,8 @@ describe('counter receipt authorization', () => {
       };
       take: number;
     };
-    function lookupFixture(assigned: string[], role?: 'ADMIN') {
-      const f = fixture(dispense, role);
+    function lookupFixture(assigned: string[], role?: 'ADMIN', kind?: ReachKind) {
+      const f = fixture(dispense, role, [], kind);
       assign(f, assigned);
       const find = async ({ where, take }: LookupArgs) =>
         sales
@@ -1553,13 +1613,24 @@ describe('counter receipt authorization', () => {
       expect(none.db.pharmacySale.findMany).not.toHaveBeenCalled();
     });
 
-    it('lets an unassigned session admin search the active branch and records why', async () => {
+    it('does not let an unassigned role ADMIN search the active branch', async () => {
       const f = lookupFixture([], 'ADMIN');
       await expect(
         f.caller().lookupReceiptByNumber({ branchId: 'branch-a', receiptNumber: 7 })
-      ).resolves.toEqual([expect.objectContaining({ id: 'sale-a' })]);
-      expect(searchedBranches(f)).toEqual(['branch-a']);
+      ).resolves.toEqual([]);
+      expect(f.db.pharmacySale.findMany).not.toHaveBeenCalled();
     });
+
+    it.each(['owner', 'holder'] as const)(
+      'lets an unassigned %s search the active branch',
+      async (kind) => {
+        const f = lookupFixture([], kind === 'owner' ? 'ADMIN' : undefined, kind);
+        await expect(
+          f.caller().lookupReceiptByNumber({ branchId: 'branch-a', receiptNumber: 7 })
+        ).resolves.toEqual([expect.objectContaining({ id: 'sale-a' })]);
+        expect(searchedBranches(f)).toEqual(['branch-a']);
+      }
+    );
   });
 
   it('denies a branch that is not in the session organization before the sale is read', async () => {
