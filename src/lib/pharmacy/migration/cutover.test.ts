@@ -1,8 +1,15 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
-import { cutOver, hashArchiveBytes, PharmacyCutoverError, recordLegacyArchive } from './cutover';
+import {
+  cutOver,
+  cutoverWindowTransactionCount,
+  hashArchiveBytes,
+  PharmacyCutoverError,
+  recordLegacyArchive,
+  rollBack,
+} from './cutover';
 
 const scope = {
   organizationId: 'synthetic-org',
@@ -86,4 +93,54 @@ describe('cutover window input', () => {
       expect(create).not.toHaveBeenCalled();
     }
   );
+});
+
+describe('rollback and window bounds', () => {
+  afterEach(() => vi.useRealTimers());
+
+  const effectiveAt = new Date('2026-09-10T00:00:00.000Z');
+  const cutoverRow = {
+    id: 'synthetic-cutover',
+    kind: 'CUTOVER',
+    effectiveAt,
+    rollbackDeadline: new Date('2026-09-20T00:00:00.000Z'),
+    legacyArchiveId: 'synthetic-archive',
+  };
+
+  it('refuses a rollback dated before the cutover took effect, writing nothing', async () => {
+    const create = vi.fn();
+    const db = {
+      pharmacyCutoverEvent: { findMany: vi.fn().mockResolvedValue([cutoverRow]), create },
+    } as unknown as ScopedDb;
+    const result = rollBack(db, scope, {
+      at: new Date(effectiveAt.getTime() - 1),
+      reason: 'Synthetic rollback',
+    });
+    await expect(result).rejects.toMatchObject({ reason: 'ROLLBACK_BEFORE_CUTOVER' });
+    await expect(result).rejects.toThrow('before the cutover');
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('still allows a rollback at the exact cutover instant', async () => {
+    const create = vi.fn().mockResolvedValue({ id: 'synthetic-rollback' });
+    const db = {
+      pharmacyCutoverEvent: { findMany: vi.fn().mockResolvedValue([cutoverRow]), create },
+    } as unknown as ScopedDb;
+    await rollBack(db, scope, { at: effectiveAt, reason: 'Synthetic rollback' });
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it('bounds the open window at now when no rollback exists', async () => {
+    const now = new Date('2026-09-15T12:00:00.000Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const count = vi.fn().mockResolvedValue(3);
+    const findFirst = vi.fn().mockResolvedValueOnce(cutoverRow).mockResolvedValueOnce(null);
+    const db = {
+      pharmacyCutoverEvent: { findFirst },
+      pharmacySale: { count },
+    } as unknown as ScopedDb;
+    await expect(cutoverWindowTransactionCount(db, scope, cutoverRow.id)).resolves.toBe(3);
+    expect(count.mock.calls[0]?.[0].where.createdAt).toEqual({ gte: effectiveAt, lte: now });
+  });
 });

@@ -359,8 +359,7 @@ describeWithDatabase('cutover against restricted PostgreSQL', () => {
     expect(rollback).toMatchObject({ effectiveAt: end, cutoverEventId: cutoff.id });
   });
 
-  // rollBack checks the upper endpoint only, so it can persist a rollback that sorts before its cutover.
-  it.fails('refuses a rollback one millisecond before its cutover', async () => {
+  it('refuses a rollback one millisecond before its cutover', async () => {
     const scope = await branch();
     await startCutover(scope);
     await expect(
@@ -368,8 +367,7 @@ describeWithDatabase('cutover against restricted PostgreSQL', () => {
     ).rejects.toMatchObject({ name: 'PharmacyCutoverError' });
   });
 
-  // The active-window count has no upper bound, despite the documented "to now" cutoff.
-  it.fails('excludes future-dated sales from an open cutover window', async () => {
+  it('excludes future-dated sales from an open cutover window', async () => {
     const scope = await branch();
     const cutoff = await startCutover(scope);
     await addSale(scope, start, 1);
