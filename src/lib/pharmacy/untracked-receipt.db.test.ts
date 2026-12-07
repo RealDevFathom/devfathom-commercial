@@ -1205,6 +1205,48 @@ describeIfDatabase('UR1 review fixes', () => {
       expect(await reason(() => closeNotice(noticeId))).toBe('ACCEPTED');
     });
 
+    it('never says every branch acknowledged while a branch holding tracked stock has not', async () => {
+      const f1 = await fixture(ORG_A, BRANCH_A1, 'rc3w');
+      const trackedLot = await receiveTrackedAt(f1, 'rc3w-t', 'RC3W-1');
+      // the second branch holds ONLY untracked stock of the medicine
+      const f2 = await secondBranch(f1);
+      await receiveUntrackedAt(f2, 'rc3w-u', 2);
+      const noticeId = await inOrg(ORG_A, async (db) => {
+        const lot = await db.pharmacyInventoryLot.findFirstOrThrow({
+          where: { organizationId: ORG_A, id: trackedLot },
+          select: { manufacturingBatchId: true },
+        });
+        return (
+          await db.pharmacyRecallNotice.create({
+            data: {
+              organizationId: ORG_A,
+              batchId: lot.manufacturingBatchId,
+              reference: `RECALL-${tag('rc3w')}`,
+              reason: 'Synthetic',
+              createdById: RECEIVER,
+            },
+          })
+        ).id;
+      });
+      const listed = (branchIds?: string[]) =>
+        inOrg(ORG_A, (db) => deps.stock.recallUntrackedStock(db, ORG_A, noticeId, branchIds));
+      // only the branch with UNTRACKED stock acknowledges
+      await ackAt(BRANCH_A2, noticeId);
+      const seenByB = await listed([BRANCH_A2]);
+      expect(seenByB).toEqual([
+        expect.objectContaining({ branchId: BRANCH_A2, acknowledged: true }),
+      ]);
+      expect(seenByB.every((row) => row.allBranchesAcknowledged === false)).toBe(true);
+      // the close rule agrees: the tracked branch still has to acknowledge
+      expect(await reason(() => closeNotice(noticeId))).toContain('INVALID_STATE');
+      // the owner's full list says the same
+      expect((await listed()).every((row) => row.allBranchesAcknowledged === false)).toBe(true);
+      // once the tracked branch acknowledges too, it is true, and closing is accepted
+      await ackAt(BRANCH_A1, noticeId);
+      expect((await listed([BRANCH_A2])).every((row) => row.allBranchesAcknowledged)).toBe(true);
+      expect(await reason(() => closeNotice(noticeId))).toBe('ACCEPTED');
+    });
+
     it('an inactive branch never blocks closing, and an active one still does', async () => {
       const f1 = await fixture(ORG_A, BRANCH_A1, 'rc3i');
       await receiveTrackedAt(f1, 'rc3i-1', 'RC3I-1');

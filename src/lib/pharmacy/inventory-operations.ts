@@ -28,7 +28,7 @@ import {
   type QuarantineReleaseRights,
 } from './quarantine-holds';
 import type { LedgerScope } from './stock-ledger';
-import { recallUntrackedBranchIds } from './untracked-stock';
+import { recallBranchesToAcknowledge, recallUntrackedBranchIds } from './untracked-stock';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
 import { hasKnownExpiryPassed } from './unrecorded-batch';
 
@@ -1543,38 +1543,11 @@ export async function closeRecall(
       ? { manufacturingBatchId: notice.batchId }
       : { batch: { medicineId: notice.medicineId! } }),
   };
-  const affectedBranches = await db.pharmacyInventoryLot.findMany({
-    where: {
-      ...affectedLots,
-      balances: { some: { onHandUnits: { gt: 0 } } },
-    },
-    distinct: ['branchId'],
-    select: { branchId: true },
-  });
   const acknowledgedBranches = new Set(notice.acknowledgements.map(({ branchId }) => branchId));
-  if (affectedBranches.some(({ branchId }) => !acknowledgedBranches.has(branchId)))
-    throw new PharmacyInventoryError('INVALID_STATE');
-  // The branches the recall screen lists (untracked stock of the medicine, on hand or already
-  // quarantined) must acknowledge too. A medicine-scope recall already counted them above; a
-  // batch-scope one did not.
-  const untrackedBranches = await recallUntrackedBranchIds(db, scope.organizationId, notice);
-  const activeBranchIds = new Set(
-    (
-      await db.pharmacyBranch.findMany({
-        where: {
-          organizationId: scope.organizationId,
-          active: true,
-          id: { in: untrackedBranches },
-        },
-        select: { id: true },
-      })
-    ).map(({ id }) => id)
-  );
-  if (
-    untrackedBranches.some(
-      (branchId) => activeBranchIds.has(branchId) && !acknowledgedBranches.has(branchId)
-    )
-  )
+  // The one list the recall screen also reads: holding branches plus branches with untracked stock
+  // (on hand or already quarantined), active ones only.
+  const mustAcknowledge = await recallBranchesToAcknowledge(db, scope.organizationId, notice);
+  if ([...mustAcknowledge].some((branchId) => !acknowledgedBranches.has(branchId)))
     throw new PharmacyInventoryError('INVALID_STATE');
   if (!acknowledgedBranches.size) {
     // A registered batch can be recalled before receipt. No branch can

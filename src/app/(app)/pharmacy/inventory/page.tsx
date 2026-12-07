@@ -53,6 +53,13 @@ import {
 } from '@/lib/pharmacy/inventory-lot-picker';
 import { formatLotExpiry } from '@/lib/pharmacy/product-class';
 import { untrackedStockForMedicines } from '@/lib/pharmacy/untracked-stock';
+import {
+  recallActorReach,
+  recallNoticeBranchIds,
+  RECALL_ACKNOWLEDGE_REFUSAL,
+  RECALL_ALL_BRANCHES_REFUSAL,
+} from '@/lib/pharmacy/recall-branch-reach';
+import { recallReachRefusal } from '@/lib/pharmacy/recall-refusal';
 import { UntrackedStockNotice } from '@/components/pharmacy/untracked-stock-notice';
 import {
   listQuarantineHolds,
@@ -107,6 +114,9 @@ const tone = (value: string): 'neutral' | 'success' | 'warning' | 'danger' =>
         : 'neutral';
 // These recall procedures are gated by `regulatory` (pharmacy:safety), not pharmacy:inventory,
 // so a refusal on them must not be explained as missing inventory access.
+/** Recall actions whose branch-reach refusal the page repeats word for word. */
+const RECALL_REFUSAL_ACTIONS = new Set(['create-recall', 'ack-recall', 'close-recall']);
+
 const SAFETY_GATED_ACTIONS = new Set([
   'create-recall',
   'ack-recall',
@@ -166,12 +176,19 @@ function Empty({ children }: { children: React.ReactNode }) {
 function Submit({
   children,
   destructive = false,
+  disabled = false,
 }: {
   children: React.ReactNode;
   destructive?: boolean;
+  disabled?: boolean;
 }) {
   return (
-    <Button size="sm" type="submit" variant={destructive ? 'destructive' : 'secondary'}>
+    <Button
+      disabled={disabled}
+      size="sm"
+      type="submit"
+      variant={destructive ? 'destructive' : 'secondary'}
+    >
       {children}
     </Button>
   );
@@ -615,8 +632,27 @@ export default async function PharmacyInventoryPage({
     ctx.db,
     organizationId,
     [...new Set(openRecalls.flatMap((recall) => medicineOfRecall(recall) ?? []))],
-    [branch.id]
+    [branch.id],
+    // A medicine recall that quarantined this stock must not make the notice vanish.
+    { includeQuarantined: true }
   );
+  // RC3: what this person may do, from the same reach the server checks. A button the server
+  // would refuse is disabled, with the reason in plain words beside it.
+  const recallReach = await recallActorReach(ctx.db, {
+    organizationId,
+    actorId: ctx.session.user.id,
+  });
+  const canAcknowledgeHere = recallReach.branchIds.has(branch.id);
+  const recallsCloseable = new Map<string, boolean>();
+  for (const recall of openRecalls) {
+    recallsCloseable.set(
+      recall.id,
+      recallReach.all ||
+        [...(await recallNoticeBranchIds(ctx.db, organizationId, recall))].every((id) =>
+          recallReach.branchIds.has(id)
+        )
+    );
+  }
 
   async function perform(data: FormData) {
     'use server';
@@ -821,6 +857,8 @@ export default async function PharmacyInventoryPage({
       destination = url(
         branchId,
         (action === 'release-batch' ? releaseBatchRefusal(error) : null) ??
+          // RC3: the server's own plain sentence when a recall action is refused for branch reach.
+          (RECALL_REFUSAL_ACTIONS.has(action) ? recallReachRefusal(error) : null) ??
           (action === 'release-quarantine' ? quarantineReleaseRefusal(error) : null) ??
           (accessDenied
             ? PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE
@@ -1859,22 +1897,30 @@ export default async function PharmacyInventoryPage({
                     </div>
                   ) : null}
                   {recall.status === 'OPEN' ? (
-                    <div className="mt-3 flex gap-2">
+                    <div className="mt-3 flex flex-wrap gap-2">
                       {!acknowledged ? (
                         <form action={perform}>
                           <input name="action" type="hidden" value="ack-recall" />
                           <input name="branchId" type="hidden" value={branch.id} />
                           <input name="noticeId" type="hidden" value={recall.id} />
-                          <Submit>Acknowledge branch</Submit>
+                          <Submit disabled={!canAcknowledgeHere}>Acknowledge branch</Submit>
                         </form>
                       ) : null}
                       <form action={perform}>
                         <input name="action" type="hidden" value="close-recall" />
                         <input name="branchId" type="hidden" value={branch.id} />
                         <input name="noticeId" type="hidden" value={recall.id} />
-                        <Submit>Close after reconciliation</Submit>
+                        <Submit disabled={!recallsCloseable.get(recall.id)}>
+                          Close after reconciliation
+                        </Submit>
                       </form>
                     </div>
+                  ) : null}
+                  {recall.status === 'OPEN' && !acknowledged && !canAcknowledgeHere ? (
+                    <p className="mt-2 text-xs text-text-muted">{RECALL_ACKNOWLEDGE_REFUSAL}</p>
+                  ) : null}
+                  {recall.status === 'OPEN' && !recallsCloseable.get(recall.id) ? (
+                    <p className="mt-2 text-xs text-text-muted">{RECALL_ALL_BRANCHES_REFUSAL}</p>
                   ) : null}
                 </div>
               );

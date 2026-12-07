@@ -18,6 +18,7 @@ const row = (over: Partial<Row> = {}): Row => ({
   recallNoticeId: 'recall-1',
   recallOpen: true,
   acknowledged: false,
+  allBranchesAcknowledged: true,
   ...over,
 });
 
@@ -76,7 +77,7 @@ describe('recall untracked stock', () => {
 
   it('says the recall is still open once every branch has acknowledged', () => {
     view({ rows: [row({ acknowledged: true })] });
-    const pill = screen.getByText('Every branch acknowledged. Recall still open');
+    const pill = screen.getByText('All acknowledged, still open');
     expect(pill).toBeInTheDocument();
     // never green and never worded like a closed recall
     expect(pill.closest('[data-tone]')).not.toHaveAttribute('data-tone', 'success');
@@ -85,6 +86,30 @@ describe('recall untracked stock', () => {
     expect(screen.getByText(/stays open until a person closes it/)).toBeInTheDocument();
     expect(screen.queryByText(/not all clear/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Acknowledge/ })).not.toBeInTheDocument();
+  });
+
+  it('never says every branch acknowledged when a branch the viewer cannot see has not', () => {
+    // staff at one branch: their branch acknowledged, the recall also touches a branch they do not see
+    view({ rows: [row({ acknowledged: true, allBranchesAcknowledged: false })] });
+    expect(screen.queryByText(/all acknowledged/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/every branch/i)).not.toBeInTheDocument();
+    expect(screen.getByText('Others still to acknowledge')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Other branches it touches still have to acknowledge/)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/not all clear/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the pill short and the units under the shelf name so nothing overflows at 375px', () => {
+    view({ rows: [row({ locationName: 'Shelf', onHandUnits: 0, quarantinedUnits: 6 })] });
+    // the units labels stack under the name on a phone instead of squeezing it
+    const name = screen.getByText('Shelf');
+    expect(name.closest('li')).toHaveClass('flex-col', 'sm:flex-row');
+    expect(name).toHaveClass('min-w-0', 'break-words');
+    expect(name.className).not.toMatch(/break-all|anywhere/);
+    // the pill text stays short; the full sentence lives in the text below it
+    for (const label of ['All acknowledged, still open', 'Others still to acknowledge'])
+      expect(label.length).toBeLessThanOrEqual(28);
   });
 
   it('offers no acknowledgement on a closed recall', () => {

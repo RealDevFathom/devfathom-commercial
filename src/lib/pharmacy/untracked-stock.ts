@@ -127,6 +127,12 @@ export type RecallUntrackedStockRow = UntrackedStockRow & {
   recallNoticeId: string;
   recallOpen: boolean;
   acknowledged: boolean;
+  /**
+   * True only when EVERY active branch the recall touches (tracked or untracked stock, whether or
+   * not the viewer reaches it) has acknowledged: the close rule's own list. A person who sees only
+   * some branches must never read "every branch" from the rows they can see.
+   */
+  allBranchesAcknowledged: boolean;
 };
 
 /**
@@ -164,6 +170,83 @@ export async function recallUntrackedBranchIds(
     })
   ).get(medicineId);
   return [...new Set((rows ?? []).map((row) => row.branchId))];
+}
+
+type AcknowledgeNotice = { id: string; batchId: string | null; medicineId: string | null };
+
+/**
+ * The ACTIVE branches that must acknowledge each recall before a person may close it: those holding
+ * stock (any disposition) of its batch, or of its medicine for a medicine-scope recall, plus those
+ * holding untracked stock of the medicine (on hand or already quarantined). Nobody can acknowledge
+ * for an inactive branch, so it is never counted. The one list the close rule and the recall screen
+ * share. `medicineOf` is the medicine each notice concerns; one read of the lots serves every notice.
+ */
+export async function recallBranchesToAcknowledgeFor(
+  db: ScopedDb,
+  organizationId: string,
+  notices: readonly AcknowledgeNotice[],
+  medicineOf: (notice: AcknowledgeNotice) => string | undefined
+): Promise<Map<string, Set<string>>> {
+  const result = new Map<string, Set<string>>(notices.map((notice) => [notice.id, new Set()]));
+  const batchIds = [...new Set(notices.flatMap((notice) => notice.batchId ?? []))];
+  const medicineScope = [
+    ...new Set(notices.flatMap((notice) => (notice.batchId ? [] : (notice.medicineId ?? [])))),
+  ];
+  const untrackedMedicines = [...new Set(notices.flatMap((notice) => medicineOf(notice) ?? []))];
+  if (!batchIds.length && !medicineScope.length && !untrackedMedicines.length) return result;
+  const lots = await db.pharmacyInventoryLot.findMany({
+    where: {
+      organizationId,
+      branch: { organizationId, active: true },
+      balances: { some: { onHandUnits: { gt: 0 } } },
+      OR: [
+        ...(batchIds.length ? [{ manufacturingBatchId: { in: batchIds } }] : []),
+        ...(medicineScope.length ? [{ batch: { medicineId: { in: medicineScope } } }] : []),
+        ...(untrackedMedicines.length
+          ? [{ untracked: true, batch: { medicineId: { in: untrackedMedicines } } }]
+          : []),
+      ],
+    },
+    select: {
+      branchId: true,
+      manufacturingBatchId: true,
+      untracked: true,
+      batch: { select: { medicineId: true } },
+      balances: { where: { onHandUnits: { gt: 0 } }, select: { disposition: true } },
+    },
+  });
+  for (const notice of notices) {
+    const branches = result.get(notice.id)!;
+    const medicineId = medicineOf(notice);
+    for (const lot of lots) {
+      const holdsRecalled = notice.batchId
+        ? lot.manufacturingBatchId === notice.batchId
+        : !!notice.medicineId && lot.batch.medicineId === notice.medicineId;
+      // untracked stock counts while it is on hand or quarantined, like the recall screen's list
+      const untrackedHere =
+        lot.untracked &&
+        !!medicineId &&
+        lot.batch.medicineId === medicineId &&
+        lot.balances.some((b) => b.disposition === 'AVAILABLE' || b.disposition === 'QUARANTINE');
+      if (holdsRecalled || untrackedHere) branches.add(lot.branchId);
+    }
+  }
+  return result;
+}
+
+/** `recallBranchesToAcknowledgeFor` for one notice. */
+export async function recallBranchesToAcknowledge(
+  db: ScopedDb,
+  organizationId: string,
+  notice: { batchId: string | null; medicineId: string | null }
+): Promise<Set<string>> {
+  const medicineId = await recallMedicineId(db, organizationId, notice);
+  const one = { id: 'notice', batchId: notice.batchId, medicineId: notice.medicineId };
+  return (
+    (await recallBranchesToAcknowledgeFor(db, organizationId, [one], () => medicineId)).get(
+      'notice'
+    ) ?? new Set()
+  );
 }
 
 /**
@@ -208,17 +291,27 @@ export async function recallUntrackedStockForNotices(
   const byMedicine = await untrackedStockForMedicines(db, organizationId, medicineIds, branchIds, {
     includeQuarantined: true,
   });
-  return notices.flatMap((notice) => {
+  const everyBranch = await recallBranchesToAcknowledgeFor(db, organizationId, notices, medicineOf);
+  const rows: RecallUntrackedStockRow[] = [];
+  for (const notice of notices) {
     const medicineId = medicineOf(notice);
-    if (!medicineId) return [];
+    if (!medicineId) continue;
+    const noticeRows = byMedicine.get(medicineId) ?? [];
+    if (noticeRows.length === 0) continue;
     const acknowledged = new Set((notice.acknowledgements ?? []).map((ack) => ack.branchId));
-    return (byMedicine.get(medicineId) ?? []).map((row) => ({
-      ...row,
-      recallNoticeId: notice.id,
-      recallOpen: notice.status === 'OPEN',
-      acknowledged: acknowledged.has(row.branchId),
-    }));
-  });
+    const allBranchesAcknowledged = [...(everyBranch.get(notice.id) ?? [])].every((branchId) =>
+      acknowledged.has(branchId)
+    );
+    for (const row of noticeRows)
+      rows.push({
+        ...row,
+        recallNoticeId: notice.id,
+        recallOpen: notice.status === 'OPEN',
+        acknowledged: acknowledged.has(row.branchId),
+        allBranchesAcknowledged,
+      });
+  }
+  return rows;
 }
 
 /** One notice's untracked stock: `recallUntrackedStockForNotices` for a single id. */

@@ -17,6 +17,10 @@ const mocks = vi.hoisted(() => ({
   holds: vi.fn(),
   createLocation: vi.fn(),
   acknowledgeRecall: vi.fn(),
+  closeRecall: vi.fn(),
+  reach: vi.fn(),
+  untracked: vi.fn(),
+  noticeBranches: vi.fn(),
   can: vi.fn(),
   redirect: vi.fn(),
   assigned: vi.fn(),
@@ -42,6 +46,17 @@ vi.mock('@/server/routers/pharmacy-inventory', () => ({
   admittedInventoryBranchIds: mocks.assigned,
   pharmacyInventoryRouter: { createCaller: mocks.caller },
 }));
+// RC3: what the person may do comes from the same reach the server checks; each test says who.
+vi.mock('@/lib/pharmacy/recall-branch-reach', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/pharmacy/recall-branch-reach')>()),
+  recallActorReach: mocks.reach,
+  recallNoticeBranchIds: mocks.noticeBranches,
+}));
+vi.mock('@/lib/pharmacy/untracked-stock', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/pharmacy/untracked-stock')>();
+  mocks.untracked.mockImplementation(actual.untrackedStockForMedicines);
+  return { ...actual, untrackedStockForMedicines: mocks.untracked };
+});
 vi.mock('./break-pack-form', () => ({
   BreakPackForm: (props: unknown) => {
     mocks.form(props);
@@ -179,10 +194,13 @@ beforeEach(() => {
     quarantineExpiring: mocks.quarantineExpiring,
     createLocation: mocks.createLocation,
     acknowledgeRecall: mocks.acknowledgeRecall,
+    closeRecall: mocks.closeRecall,
     dailyCycleCountList: mocks.cycleList,
     createCount: mocks.createCount,
     approveCount: mocks.approveCount,
   });
+  mocks.reach.mockResolvedValue({ all: true, branchIds: new Set([branch.id]) });
+  mocks.noticeBranches.mockResolvedValue(new Set([branch.id]));
   mocks.cycleList.mockResolvedValue([]);
   mocks.createCount.mockResolvedValue({});
   mocks.approveCount.mockResolvedValue({});
@@ -1173,6 +1191,130 @@ describe('Stock location creation access (issue #976)', () => {
       notice: 'The inventory action could not be completed. Review the fields and try again.',
       kind: 'error',
     });
+  });
+});
+
+describe('RC3 recall refusals on the inventory page', () => {
+  const openRecall = {
+    id: 'recall-1',
+    reference: 'RC-1',
+    reason: 'Contamination',
+    status: 'OPEN',
+    acknowledgements: [],
+  };
+  const noticeOf = () => {
+    const destination = new URL(String(mocks.redirect.mock.calls[0]?.[0]), 'http://localhost');
+    return {
+      notice: destination.searchParams.get('notice'),
+      kind: destination.searchParams.get('kind'),
+    };
+  };
+
+  it("shows the server's plain refusal when close is refused for a branch the person does not work at", async () => {
+    const { TRPCError } = await import('@trpc/server');
+    const { RECALL_ALL_BRANCHES_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.closeRecall.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: RECALL_ALL_BRANCHES_REFUSAL })
+    );
+    await show();
+    fireEvent.submit(
+      screen.getByRole('button', { name: 'Close after reconciliation' }).closest('form')!
+    );
+    await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+    expect(noticeOf()).toEqual({ notice: RECALL_ALL_BRANCHES_REFUSAL, kind: 'error' });
+  });
+
+  it("shows the server's plain refusal for acknowledging at another branch", async () => {
+    const { TRPCError } = await import('@trpc/server');
+    const { RECALL_ACKNOWLEDGE_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.acknowledgeRecall.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: RECALL_ACKNOWLEDGE_REFUSAL })
+    );
+    await show();
+    fireEvent.submit(screen.getByRole('button', { name: 'Acknowledge branch' }).closest('form')!);
+    await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+    expect(noticeOf()).toEqual({ notice: RECALL_ACKNOWLEDGE_REFUSAL, kind: 'error' });
+  });
+
+  it('never passes a raw internal message through', async () => {
+    const { TRPCError } = await import('@trpc/server');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.closeRecall.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'relation "pharmacy_recall_notices" is locked' })
+    );
+    await show();
+    fireEvent.submit(
+      screen.getByRole('button', { name: 'Close after reconciliation' }).closest('form')!
+    );
+    await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+    expect(noticeOf().notice).toBe(
+      'The inventory action could not be completed. Review the fields and try again.'
+    );
+  });
+
+  it('disables close, and says why, for staff who do not work at every branch the recall touches', async () => {
+    const { RECALL_ALL_BRANCHES_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.reach.mockResolvedValue({ all: false, branchIds: new Set([branch.id]) });
+    mocks.noticeBranches.mockResolvedValue(new Set([branch.id, 'branch-other']));
+    await show();
+    expect(screen.getByRole('button', { name: 'Close after reconciliation' })).toBeDisabled();
+    expect(screen.getByText(RECALL_ALL_BRANCHES_REFUSAL)).toBeVisible();
+    // their own branch can still be acknowledged
+    expect(screen.getByRole('button', { name: 'Acknowledge branch' })).toBeEnabled();
+  });
+
+  it('disables acknowledging, and says why, at a branch the person does not work at', async () => {
+    const { RECALL_ACKNOWLEDGE_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.reach.mockResolvedValue({ all: false, branchIds: new Set(['branch-other']) });
+    await show();
+    expect(screen.getByRole('button', { name: 'Acknowledge branch' })).toBeDisabled();
+    expect(screen.getByText(RECALL_ACKNOWLEDGE_REFUSAL)).toBeVisible();
+  });
+
+  it('keeps the untracked-stock notice for stock a medicine recall already quarantined', async () => {
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([
+      { ...openRecall, medicineId: 'medicine' },
+    ]);
+    mocks.untracked.mockResolvedValue(
+      new Map([
+        [
+          'medicine',
+          [
+            {
+              medicineId: 'medicine',
+              branchId: branch.id,
+              branchName: 'Main',
+              stockLocationId: 'rack',
+              locationName: 'Rack',
+              onHandUnits: 0,
+              quarantinedUnits: 20,
+              lotCount: 1,
+            },
+          ],
+        ],
+      ])
+    );
+    await show();
+    expect(mocks.untracked).toHaveBeenCalledWith(
+      expect.anything(),
+      'org',
+      ['medicine'],
+      [branch.id],
+      { includeQuarantined: true }
+    );
+    expect(screen.getByText('20 units quarantined, check by hand')).toBeVisible();
+  });
+
+  it('keeps both buttons enabled for someone who reaches every branch', async () => {
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.noticeBranches.mockResolvedValue(new Set([branch.id, 'branch-other']));
+    await show();
+    expect(screen.getByRole('button', { name: 'Close after reconciliation' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Acknowledge branch' })).toBeEnabled();
   });
 });
 
