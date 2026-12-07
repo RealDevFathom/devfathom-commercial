@@ -745,7 +745,7 @@ describe.skipIf(!url)('owner dashboard and reports on the same completed sale', 
           expect(Object.fromEntries(rows.map((row) => [row.label, row.value]))).toEqual({
             'Purchase orders': 1,
             'Supplier submission approvals': 1,
-            'Catalogue edits': 1,
+            'Catalog edits': 1,
             'Price-change proposals': 1,
             'Register incident approvals': 1,
             'Pharmacist review items': 1,

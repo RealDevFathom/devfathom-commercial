@@ -111,7 +111,7 @@ const compoundGates: Partial<
   },
 };
 const reviewerRefusal =
-  'Ask a catalogue reviewer to decide this edit. When nobody else holds catalogue review permission, a pharmacy owner can approve it with their own approval code or PIN.';
+  'Ask a catalog reviewer to decide this edit. When nobody else holds catalog review permission, a pharmacy owner can approve it with their own approval code or PIN.';
 function refusal(role: RoleKey, job: Job) {
   switch (job) {
     case 'prescription':
@@ -127,7 +127,7 @@ function refusal(role: RoleKey, job: Job) {
     case 'import':
       return role === 'owner'
         ? reviewerRefusal
-        : 'Your role cannot open the catalogue queue. Ask a catalogue editor to submit the change or a catalogue reviewer to decide it.';
+        : 'Your role cannot open the catalog queue. Ask a catalog editor to submit the change or a catalog reviewer to decide it.';
     case 'closeDay':
       return 'Day-close permission is required to reconcile and close a day.';
     case 'controlledReturn':

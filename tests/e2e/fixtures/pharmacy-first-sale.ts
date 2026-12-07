@@ -440,7 +440,7 @@ export async function freshPharmacyFirstSale(
           has: grantor.getByRole('heading', { name: ownerName, exact: true }),
         })
       );
-      const reviewLabel = 'Approve medicine catalogue changes';
+      const reviewLabel = 'Approve medicine catalog changes';
       const tick = grantor.getByRole('checkbox', { name: new RegExp(`^${reviewLabel}`) });
       await click(tick);
       const confirmation = grantor.getByRole('form', { name: `Give ${reviewLabel}?` });

@@ -465,13 +465,13 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
   },
   {
     key: 'review-catalogue',
-    label: 'Approve medicine catalogue changes',
+    label: 'Approve medicine catalog changes',
     homeRole: 'pharmacist',
     actions: ['pharmacy:catalogue-review'],
     allows: [
       {
         id: 'approve-reject-others-catalogue',
-        text: "Approve or reject others' catalogue edits, which applies them (prices, packs, printed MRP, barcodes, ingredients), and publish or withdraw reviewed medicines",
+        text: "Approve or reject others' catalog edits, which applies them (prices, packs, printed MRP, barcodes, ingredients), and publish or withdraw reviewed medicines",
         sites: { 'src/server/routers/pharmacy-medicine.ts': 1 },
       },
       {
@@ -1235,13 +1235,13 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
   },
   {
     key: 'suggest-catalogue-edits',
-    label: 'Suggest medicine catalogue changes',
+    label: 'Suggest medicine catalog changes',
     homeRole: 'owner',
     actions: ['pharmacy:catalogue-edit'],
     allows: [
       {
         id: 'only-workspace-administrator-add',
-        text: 'Only as a workspace administrator: add new medicines as unsaleable drafts and propose catalogue changes for review',
+        text: 'Only as a workspace administrator: add new medicines as unsaleable drafts and propose catalog changes for review',
         sites: { 'src/server/routers/pharmacy-medicine.ts': 1 },
       },
       {
@@ -1251,7 +1251,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'owner-approve-no-reviewer',
-        text: 'As the owner and a workspace administrator, while nobody else can review: approve catalogue changes, review medicine details and publish or withdraw medicines, approving with a fresh authenticator code (or PIN, if the owner turned the authenticator off)',
+        text: 'As the owner and a workspace administrator, while nobody else can review: approve catalog changes, review medicine details and publish or withdraw medicines, approving with a fresh authenticator code (or PIN, if the owner turned the authenticator off)',
         sites: {},
       },
     ],

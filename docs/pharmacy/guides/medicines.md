@@ -4,14 +4,14 @@
 
 Use this screen to set up and check the shop's medicine list. You can bring in a list from a file, check what the file said, add a draft for one medicine, or ask to correct a medicine name.
 
-Open **Stock**, then **Medicine catalog**. The page is headed **Medicine catalogue**. If **Medicine catalog** is already on the top bar, click it there. The review screen for pharmacists is headed **Catalogue review**.
+Open **Stock**, then **Medicine catalog**. The page is headed **Medicine catalog**. If **Medicine catalog** is already on the top bar, click it there. The review screen for pharmacists is headed **Catalog review**.
 
 ![The Medicine catalogue screen in a sample pharmacy](img/medicines-overview.png)
 
 ## Who can use it
 
 - The owner or someone who runs the shop's workspace can open the full page. Ask the owner if you can see the page but cannot add or change anything.
-- A pharmacist the shop has set up to review medicine changes can use **Catalogue review** to check and decide requests. Their screen does not show the upload or add-medicine forms.
+- A pharmacist the shop has set up to review medicine changes can use **Catalog review** to check and decide requests. Their screen does not show the upload or add-medicine forms.
 - If you work only at the counter, ask the owner or reviewing pharmacist to handle a change. Use your own sign-in.
 
 ## Five things you can do here
@@ -37,8 +37,8 @@ Open **Stock**, then **Medicine catalog**. The page is headed **Medicine catalog
 
 ### 3. Get a file approved and create the medicines
 
-1. Open the file and check its rows. Under **Create catalogue medicines from this file**, click **Ask to create 2 medicines**. The number on your button will match your file.
-2. Ask the reviewing pharmacist to open **Catalogue edits awaiting approval**. On the review screen, they click **Review proposed medicines**, then **Medicine details** on the rows they need to check.
+1. Open the file and check its rows. Under **Create catalog medicines from this file**, click **Ask to create 2 medicines**. The number on your button will match your file.
+2. Ask the reviewing pharmacist to open **Catalog edits awaiting approval**. On the review screen, they click **Review proposed medicines**, then **Medicine details** on the rows they need to check.
 3. The reviewer clicks **Approve edit** if the file is right or **Reject edit** if it is not. If nobody else can review, the owner follows the approval prompt shown on the page. Use only your own code or PIN.
 4. After approval, go back to the file and reload the page. Click **Create medicines**. Wait for the result. Approval by itself does not create the medicines. Creation does not put stock on the shelf.
 
@@ -55,8 +55,8 @@ Open **Stock**, then **Medicine catalog**. The page is headed **Medicine catalog
 
 ### 5. Ask to correct a medicine name
 
-1. Go to **Catalogue edits awaiting approval**. Type at least two letters in **Find catalogue item to edit**.
-2. Choose the right **Catalogue item**. Type the corrected name in **Proposed product name**.
+1. Go to **Catalog edits awaiting approval**. Type at least two letters in **Find catalog item to edit**.
+2. Choose the right **Catalog item**. Type the corrected name in **Proposed product name**.
 3. Click **Submit edit for review**. The old name stays in use until a reviewer approves the change.
 4. The reviewer checks the old and new names in the request, then clicks **Approve edit** or **Reject edit**.
 
@@ -68,12 +68,12 @@ Open **Stock**, then **Medicine catalog**. The page is headed **Medicine catalog
 | **No batches on this page**                                                                                                 | Check your branch and file. If no file has been sent for review yet, use **Stage a source file**.                                                 |
 | **Rows ready for column mapping**                                                                                           | Check where the headings point. If you supplied a quantity, tell the screen whether it counts packs or units.                                     |
 | **Rows staged for review** or **This file was already staged**                                                              | Open the saved file and check the rows. You do not need to send the same file again.                                                              |
-| **No candidates match** or **No matching catalogue items**                                                                  | Check the spelling and try a shorter name. When checking a file, clear the search, choose **All candidates** or open a different file.            |
+| **No candidates match** or **No matching catalog items**                                                                    | Check the spelling and try a shorter name. When checking a file, clear the search, choose **All candidates** or open a different file.            |
 | **Not supplied**, **Not recorded**, or a missing batch, expiry date or price                                                | The old file did not give the screen a usable value. Check the pack or the original paperwork. Do not guess.                                      |
-| **Not reviewed yet** on a file row                                                                                          | Check **Catalogue medicine** in the row details to see if it was created. The old file row keeps this label even after approval and creation.     |
+| **Not reviewed yet** on a file row                                                                                          | Check **Catalog medicine** in the row details to see if it was created. The old file row keeps this label even after approval and creation.       |
 | **Name collision — keep separate**                                                                                          | Two items look alike in the file. Check both packs before asking anyone to change the names.                                                      |
 | **Waiting for approval** or **Pending review**                                                                              | Ask the reviewer to check the request. Do not send a second copy.                                                                                 |
-| **No catalogue edits are awaiting review**                                                                                  | There is nothing waiting in this list. If you expected a request, check that it was sent and reopen the page.                                     |
+| **No catalog edits are awaiting review**                                                                                    | There is nothing waiting in this list. If you expected a request, check that it was sent and reopen the page.                                     |
 | **You submitted this edit, so another reviewer must approve it**                                                            | Ask the person named on the screen. Do not use someone else's sign-in, PIN or code.                                                               |
 | **Approved — ready to create**                                                                                              | Click **Create medicines** when ready.                                                                                                            |
 | **Request rejected** or **Edit rejected.**                                                                                  | Ask the reviewer what needs fixing. Check the file or name before making another request.                                                         |
@@ -82,7 +82,7 @@ Open **Stock**, then **Medicine catalog**. The page is headed **Medicine catalog
 | **All medicines created**                                                                                                   | The medicine entries were made or matched. Check any notes about earlier matches, missing barcodes or other details left out. No stock was added. |
 | **Finished: … rows not created**                                                                                            | Open the row links or use **Could not be created**. Correct those rows in the file and send it again. Matches already made are not added twice.   |
 | **No DRAP reference data has been uploaded**, **DRAP reference search is unavailable** or **No DRAP reference row matches** | Check the spelling. You can fill the draft by hand if you have the correct facts. Ask the pharmacist if you are not sure.                         |
-| **Already in catalogue**                                                                                                    | Do not add another copy. Check the existing entry.                                                                                                |
+| **Already in catalog**                                                                                                      | Do not add another copy. Check the existing entry.                                                                                                |
 | **Unsaved draft**                                                                                                           | Check the filled details and use **Confirm and save draft**. If the row was wrong, use **Clear auto-fill**.                                       |
 | **… is required.** or **Choose yes or no.**                                                                                 | Fill the marked field or choose an answer. Do not guess at the prescription or controlled drug answers.                                           |
 | **… was saved as a draft**                                                                                                  | Nothing is ready to sell. Ask for the draft to be checked and published.                                                                          |
@@ -104,7 +104,7 @@ Open **Stock**, then **Medicine catalog**. The page is headed **Medicine catalog
 
 ## Problems found
 
-1. The template mentions opening stock, but this page does not add it. Open **Medicine catalog** and read the text under **Medicine import template**. Then read the line under **Medicine catalogue** at the top. You can bring in the old counts for reference, but enter and check actual stock separately.
-2. A row can still say **Not reviewed yet** after its medicine is created. Stage a file, get it approved and click **Create medicines**. Open one of its medicine names. The top of the detail says **Not reviewed yet**, even though **Catalogue medicine** says **Created**. Use the latter to check what was created.
+1. The template mentions opening stock, but this page does not add it. Open **Medicine catalog** and read the text under **Medicine import template**. Then read the line under **Medicine catalog** at the top. You can bring in the old counts for reference, but enter and check actual stock separately.
+2. A row can still say **Not reviewed yet** after its medicine is created. Stage a file, get it approved and click **Create medicines**. Open one of its medicine names. The top of the detail says **Not reviewed yet**, even though **Catalog medicine** says **Created**. Use the latter to check what was created.
 3. The pharmacist's review screen can miss drafts added by hand. In a shop where the owner adds medicines and a separate pharmacist reviews changes, save a draft with **Confirm and save draft**. As the owner, open **Medicine reference connectors** and find the draft under **Reference review workbench**. **accept** is refused, and **Publish assertions** stays grey. Open **Medicine catalog** as the reviewing pharmacist. The draft and the workbench are missing. The file approval steps still work, but this draft cannot be published by those two people from this screen.
 4. For a file with one medicine, the request button reads **Ask to create 1 medicines**. Pick a file with one named row and click **Stage for review** to see it. The count is one.

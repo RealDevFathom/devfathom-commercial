@@ -155,7 +155,7 @@ describe('ordinary loyalty history page', () => {
         selector: ':not([data-select-field-native][aria-hidden="true"])',
       })
     ).toBeInTheDocument();
-    expect(screen.getByLabelText('Name, phone or loyalty number')).toBeInTheDocument();
+    expect(screen.getByLabelText('Name or phone number')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Search' })).toHaveAttribute('type', 'submit');
     expect(screen.getByRole('link', { name: /Retail customer/ })).toHaveAttribute(
       'href',
@@ -172,7 +172,7 @@ describe('ordinary loyalty history page', () => {
   it('searches as the user types without a submit', async () => {
     vi.useFakeTimers();
     await show({ branchId: 'branch-a' });
-    fireEvent.change(screen.getByLabelText('Name, phone or loyalty number'), {
+    fireEvent.change(screen.getByLabelText('Name or phone number'), {
       target: { value: 'Ahmed' },
     });
     expect(mocks.replace).not.toHaveBeenCalled();

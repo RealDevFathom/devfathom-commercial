@@ -229,7 +229,7 @@ function ownerFile() {
           );
           assert.equal(
             refusedLink.notCreatedReason,
-            'A value in this row is not accepted by the catalogue. Correct the row in the file and upload the file again: medicines already created are matched, never made twice.'
+            'A value in this row is not accepted by the catalog. Correct the row in the file and upload the file again: medicines already created are matched, never made twice.'
           );
           // The row's own detail shows the reason.
           const detail = await staging.stagedDetail({

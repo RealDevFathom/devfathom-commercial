@@ -1,4 +1,4 @@
-import { formatWorkspaceDateTime } from '@/lib/timezone';
+import { formatWorkspaceDateTime, pharmacyShopTimezone } from '@/lib/timezone';
 import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
 import { unstable_rethrow } from 'next/navigation';
@@ -184,7 +184,7 @@ async function loadPrepaid(customerId?: string) {
     const ctx = await createTRPCContext();
     const caller = pharmacyPrepaidRouter.createCaller(ctx);
     const overview = await caller.overview({ customerId });
-    return { ...overview, timeZone: ctx.organization?.timezone ?? 'Asia/Karachi' };
+    return { ...overview, timeZone: pharmacyShopTimezone(ctx.organization?.timezone) };
   } catch (error) {
     unstable_rethrow(error);
     return null;

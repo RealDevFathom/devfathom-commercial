@@ -104,7 +104,7 @@ Your **medicine list** holds each medicine with:
 
 When a connected source proposes a regulated change to the medicine list, the change waits for review. A person with the **catalogue review** job confirms or rejects it. Confirmed changes are then published to the list. TODO(confirm): which kinds of edits made directly by staff also go through review.
 
-Catalogue review is one of the [three protected jobs](#the-three-protected-jobs).
+Catalog review is one of the [three protected jobs](#the-three-protected-jobs).
 
 ---
 
@@ -246,11 +246,11 @@ audit trail. TODO(confirm): the complete list of audited actions and who can vie
 
 Three pharmacy jobs carry extra risk, so DevFathom treats them differently from everything else:
 
-| Job                  | What it means                                                                                                                                                          | Where it happens                                                   |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| **Dispensing**       | Handing over medicines against a prescription                                                                                                                          | Prescriptions and pharmacist queue                                 |
-| **Safety**           | Working on the controlled-drugs register: corrections, register incidents, inspection packs, record holds; some controlled actions also require an independent witness | Controlled-drugs register and protected controlled-stock workflows |
-| **Catalogue review** | Confirming or rejecting regulated medicine-list changes before they go live                                                                                            | Medicine list                                                      |
+| Job                | What it means                                                                                                                                                          | Where it happens                                                   |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| **Dispensing**     | Handing over medicines against a prescription                                                                                                                          | Prescriptions and pharmacist queue                                 |
+| **Safety**         | Working on the controlled-drugs register: corrections, register incidents, inspection packs, record holds; some controlled actions also require an independent witness | Controlled-drugs register and protected controlled-stock workflows |
+| **Catalog review** | Confirming or rejecting regulated medicine-list changes before they go live                                                                                            | Medicine list                                                      |
 
 ### The rules in plain words
 

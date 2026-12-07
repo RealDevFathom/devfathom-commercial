@@ -11,7 +11,7 @@ import { StatusPill } from '@/components/ui/status-pill';
 import { createTRPCContext } from '@/server/trpc';
 import { hasModule } from '@/lib/entitlements';
 import { pharmacyLoyaltyRouter } from './loyalty-router';
-import { formatWorkspaceDate, formatWorkspaceDateTime } from '@/lib/timezone';
+import { formatWorkspaceDate, formatWorkspaceDateTime, pharmacyShopTimezone } from '@/lib/timezone';
 import { LoyaltyCustomerSearch } from './customer-search';
 import { savedEarnChoice } from './earn-rate-choice';
 import { EarnRateForm } from './earn-rate-form';
@@ -55,7 +55,7 @@ async function loadLoyalty(text: (key: string) => string) {
     const ctx = await createTRPCContext();
     const caller = pharmacyLoyaltyRouter.createCaller(ctx);
     // Times show on the organisation's clock (Asia/Karachi when it has no zone).
-    const timeZone = ctx.organization?.timezone ?? 'Asia/Karachi';
+    const timeZone = pharmacyShopTimezone(ctx.organization?.timezone);
     const user = ctx.session?.user;
     const branches = await caller.branches().catch(async (error: unknown) => {
       // Keep the router's refusal authoritative and do not load any ledger data.
@@ -443,14 +443,13 @@ export default async function LoyaltyPage({
         )}
         {hasMore && (
           <p role="status" className="mt-3 text-sm">
-            Showing the first 50 matches. Refine the name, phone or loyalty number to find another
-            account.
+            Showing the first 50 matches. Refine the name or phone number to find another account.
           </p>
         )}
         {!customers.length && (
           <p role="status" className="mt-3 text-sm">
-            No matching customers. Try another name, phone or loyalty number, or link a consenting
-            customer at the counter.
+            No matching customers. Try another name or phone number, or link a consenting customer
+            at the counter.
           </p>
         )}
       </SectionCard>
