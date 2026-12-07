@@ -1304,6 +1304,14 @@ describe('RC3 recall refusals on the inventory page', () => {
     expect(screen.queryByText(/\/3 branches/)).toBeNull();
   });
 
+  it('says there is no branch to acknowledge when the recall touches no active branch', async () => {
+    mocks.toAcknowledge.mockResolvedValue(new Map([['recall-1', new Set<string>()]]));
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    await show();
+    expect(screen.getByText(/· No branch to acknowledge/)).toBeVisible();
+    expect(screen.queryByText(/0\/0 branches/)).toBeNull();
+  });
+
   it('reads the touched branches once for every open recall', async () => {
     ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue(
       ['recall-1', 'recall-2', 'recall-3'].map((id) => ({ ...openRecall, id }))

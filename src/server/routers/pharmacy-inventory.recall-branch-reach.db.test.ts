@@ -584,6 +584,296 @@ describeIfDatabase('RC3 recalls act for the caller’s own branches', () => {
     });
   });
 
+  describe('recallNoticeBranchIdsFor: fixed expectations', () => {
+    type Target = { batchId?: string | null; medicineId?: string | null };
+
+    /** A notice written straight to the table, so the expected branches come from the seed alone. */
+    const notice = (target: Target) =>
+      withTenantDb(ORG, (db) =>
+        db.pharmacyRecallNotice.create({
+          data: {
+            organizationId: ORG,
+            batchId: target.batchId ?? null,
+            medicineId: target.medicineId ?? null,
+            reference: tag('fixed'),
+            reason: 'Fixed expectation',
+            createdById: ids.owner,
+          },
+          select: { id: true, batchId: true, medicineId: true },
+        })
+      );
+
+    /** A quarantine action by this notice at this branch, reversed or not. */
+    const quarantined = (
+      recallNoticeId: string,
+      seeded: Seed,
+      branchId: string,
+      state: { reversed: boolean } = { reversed: false }
+    ) =>
+      withTenantDb(ORG, async (db) => {
+        const ingest = await db.pharmacyDrapIngest.create({
+          data: {
+            organizationId: ORG,
+            sourceReference: tag('fixed-source'),
+            adapter: 'MANUAL',
+            kind: 'RECALL',
+            payloadHash: tag('fixed-payload'),
+            matchStatus: 'MATCHED',
+            matchDetails: {},
+            recallNoticeId,
+            reviewStatus: 'CONFIRMED',
+            reviewedById: ids.owner,
+            reviewedAt: new Date(),
+            ingestedById: ids.owner,
+          },
+          select: { id: true },
+        });
+        // The action points at real ledger rows; the receipt movement stands in for both legs.
+        const movement = await db.pharmacyStockMovement.findFirstOrThrow({
+          where: { organizationId: ORG, inventoryLotId: seeded.lots.get(branchId)!.lotId },
+          orderBy: { createdAt: 'asc' },
+          select: { id: true },
+        });
+        await db.pharmacyRecallQuarantineAction.create({
+          data: {
+            organizationId: ORG,
+            ingestId: ingest.id,
+            recallNoticeId,
+            branchId,
+            inventoryLotId: seeded.lots.get(branchId)!.lotId,
+            stockLocationId: seeded.lots.get(branchId)!.locationId,
+            quantityUnits: 1,
+            removedMovementId: movement.id,
+            heldMovementId: movement.id,
+            ...(state.reversed
+              ? { reversedById: ids.owner, reversedAt: new Date(), reversalReason: 'Reversed' }
+              : {}),
+          },
+        });
+      });
+
+    const reach = (recall: { id: string; batchId: string | null; medicineId: string | null }) =>
+      withTenantDb(ORG, async (db) =>
+        [
+          ...((await refusals.recallNoticeBranchIdsFor(db, ORG, [recall])).get(recall.id) ?? []),
+        ].sort()
+      );
+
+    /** The branch still has the lot, but nothing on hand: it counts only through a quarantine action. */
+    const emptied = (seeded: Seed, branchId: string) =>
+      withTenantDb(ORG, async (db) => {
+        const movements = await db.pharmacyStockMovement.findMany({
+          where: {
+            organizationId: ORG,
+            branchId,
+            inventoryLotId: seeded.lots.get(branchId)!.lotId,
+          },
+          select: { id: true },
+        });
+        await ledger.reverseMovements(
+          db,
+          { organizationId: ORG, branchId, actorId: ids.owner },
+          {
+            movementIds: movements.map((m) => m.id),
+            reason: 'Test: nothing on hand',
+            at: new Date(),
+          }
+        );
+      });
+
+    const setActive = (branchId: string, active: boolean) =>
+      withTenantDb(ORG, (db) =>
+        db.pharmacyBranch.updateMany({
+          where: { organizationId: ORG, id: branchId },
+          data: { active },
+        })
+      );
+
+    it('a medicine-scoped recall reaches every branch holding that medicine, and no other medicine', async () => {
+      const recalled = await seed('fx-medicine', [
+        { branchId: ids.branchA, units: 5 },
+        { branchId: ids.branchB, units: 5 },
+      ]);
+      await seed('fx-other-medicine', [{ branchId: ids.branchC, units: 5 }]);
+      const recall = await notice({ medicineId: recalled.medicineId });
+      expect(await reach(recall)).toEqual([ids.branchA, ids.branchB].sort());
+    });
+
+    it('a batch recall also reaches untracked stock of its medicine, and not tracked stock of other batches', async () => {
+      const seeded = await seed('fx-untracked', [
+        { branchId: ids.branchA, units: 5 },
+        { branchId: ids.branchB, units: 5 },
+      ]);
+      // Branch A's stock carries no batch number (untracked); branch B's is an ordinary lot of
+      // another batch. The recalled batch has no stock anywhere.
+      await withTenantDb(ORG, (db) =>
+        db.pharmacyInventoryLot.update({
+          where: {
+            organizationId_id: { organizationId: ORG, id: seeded.lots.get(ids.branchA)!.lotId },
+          },
+          data: { untracked: true, receivedExpiresAt: null, receivedExpiryPrecision: null },
+        })
+      );
+      const recalledBatch = await withTenantDb(ORG, (db) =>
+        db.pharmacyManufacturingBatch.create({
+          data: {
+            organizationId: ORG,
+            medicineId: seeded.medicineId,
+            batchNumber: `B-${tag('fx-empty')}`,
+            expiresAt: new Date(Date.now() + 90 * 86_400_000),
+            expiryPrecision: 'DAY',
+          },
+        })
+      );
+      const recall = await notice({ batchId: recalledBatch.id });
+      expect(await reach(recall)).toEqual([ids.branchA]);
+    });
+
+    it('a branch with no stock is reached through a quarantine action that is not reversed', async () => {
+      const seeded = await seed('fx-quarantine', [
+        { branchId: ids.branchA, units: 5 },
+        { branchId: ids.branchB, units: 5 },
+      ]);
+      await emptied(seeded, ids.branchB);
+      const recall = await notice({ medicineId: seeded.medicineId });
+      expect(await reach(recall)).toEqual([ids.branchA]);
+      await quarantined(recall.id, seeded, ids.branchB);
+      expect(await reach(recall)).toEqual([ids.branchA, ids.branchB].sort());
+    });
+
+    it('a reversed quarantine action does not reach its branch', async () => {
+      const seeded = await seed('fx-reversed', [
+        { branchId: ids.branchA, units: 5 },
+        { branchId: ids.branchB, units: 5 },
+      ]);
+      await emptied(seeded, ids.branchB);
+      const recall = await notice({ medicineId: seeded.medicineId });
+      await quarantined(recall.id, seeded, ids.branchB, { reversed: true });
+      expect(await reach(recall)).toEqual([ids.branchA]);
+    });
+
+    it('an inactive branch is left out, whether it holds stock or only a quarantine action', async () => {
+      const seeded = await seed('fx-inactive', [
+        { branchId: ids.branchA, units: 5 },
+        { branchId: ids.branchB, units: 5 },
+        { branchId: ids.branchC, units: 5 },
+      ]);
+      await emptied(seeded, ids.branchC);
+      const recall = await notice({ medicineId: seeded.medicineId });
+      await quarantined(recall.id, seeded, ids.branchC);
+      expect(await reach(recall)).toEqual([ids.branchA, ids.branchB, ids.branchC].sort());
+      await setActive(ids.branchB, false);
+      await setActive(ids.branchC, false);
+      try {
+        expect(await reach(recall)).toEqual([ids.branchA]);
+      } finally {
+        await setActive(ids.branchB, true);
+        await setActive(ids.branchC, true);
+      }
+    });
+
+    it('another organisation’s branch and stock are never reached', async () => {
+      const other = `org_rc5_other_${suffix}`;
+      const foreignBranch = `br_rc5_foreign_${suffix}`;
+      await withPlatformDb((tx) =>
+        tx.$executeRawUnsafe(
+          `INSERT INTO organizations (id, slug, "legalName", "displayName", vertical, status, "deploymentMode", "createdAt", "updatedAt")
+           VALUES ($1, $1, 'Other', 'Other', 'PHARMACY', 'ACTIVE', 'SHARED', now(), now())`,
+          other
+        )
+      );
+      // the other organisation holds stock of its own medicine at its own branch
+      const foreign = await withTenantDb(other, async (db) => {
+        await db.pharmacyBranch.create({
+          data: {
+            id: foreignBranch,
+            code: 'X',
+            name: 'Foreign branch',
+            addressLine: '1 Road',
+            city: 'Lahore',
+            provinceCode: 'PB',
+          },
+        });
+        const medicine = await db.medicine.create({
+          data: {
+            organizationId: other,
+            productName: `Foreign ${suffix}`,
+            productFamily: 'PHARMACEUTICAL',
+            drapRegistrationNumber: `DRAP-FOREIGN-${suffix}`,
+            presentations: { create: { organizationId: other, presentation: 'Tablet' } },
+          },
+          include: { presentations: true },
+        });
+        const packLevel = await db.packLevel.create({
+          data: {
+            organizationId: other,
+            presentationId: medicine.presentations[0]!.id,
+            versionGroupId: `strip-foreign-${suffix}`,
+            version: 1,
+            level: 'STRIP',
+            unitsPerParent: 1,
+            effectiveFrom: new Date('2026-01-01T00:00:00.000Z'),
+          },
+        });
+        const expiresAt = new Date(Date.now() + 90 * 86_400_000);
+        const batch = await db.pharmacyManufacturingBatch.create({
+          data: {
+            organizationId: other,
+            medicineId: medicine.id,
+            batchNumber: `B-FOREIGN-${suffix}`,
+            expiresAt,
+            expiryPrecision: 'DAY',
+          },
+        });
+        const location = await db.pharmacyStockLocation.create({
+          data: {
+            organizationId: other,
+            branchId: foreignBranch,
+            code: 'S-FOREIGN',
+            name: 'Shelf',
+            kind: 'STORE',
+          },
+        });
+        await ledger.receiveLot(
+          db,
+          { organizationId: other, branchId: foreignBranch, actorId: ids.owner },
+          {
+            manufacturingBatchId: batch.id,
+            packLevelId: packLevel.id,
+            stockLocationId: location.id,
+            unitsPerPack: 1,
+            supplierName: 'Distributor Ltd',
+            supplierInvoiceRef: `INV-FOREIGN-${suffix}`,
+            unitCostMinor: 1200,
+            printedMrpMinor: 2000,
+            receivedExpiresAt: expiresAt,
+            receivedExpiryPrecision: 'DAY',
+            quantityUnits: 5,
+            idempotencyKey: `receipt-foreign-${suffix}`,
+            receivedAt: new Date('2026-02-01T00:00:00.000Z'),
+          }
+        );
+        return { medicineId: medicine.id, batchId: batch.id };
+      });
+      // sanity: from inside the other organisation the stock is there
+      await withTenantDb(other, async (db) => {
+        expect([
+          ...((
+            await refusals.recallNoticeBranchIdsFor(db, other, [
+              { id: 'n', medicineId: foreign.medicineId, batchId: null },
+            ])
+          ).get('n') ?? []),
+        ]).toEqual([foreignBranch]);
+      });
+      // from this organisation, neither the foreign medicine nor the foreign batch reaches it
+      expect(await reach({ id: 'n1', medicineId: foreign.medicineId, batchId: null })).toEqual([]);
+      expect(await reach({ id: 'n2', medicineId: null, batchId: foreign.batchId })).toEqual([]);
+      const seeded = await seed('fx-foreign', [{ branchId: ids.branchA, units: 5 }]);
+      const recall = await notice({ medicineId: seeded.medicineId });
+      expect(await reach(recall)).toEqual([ids.branchA]);
+    });
+  });
+
   describe('createRecall and setBatchState', () => {
     it('refuse a person who does not reach every branch holding the stock', async () => {
       const seeded = await seed('raise', [

@@ -119,6 +119,8 @@ export async function recallNoticeBranchIdsFor(
         balances: { some: { onHandUnits: { gt: 0 } } },
         batch: { medicineId: { in: medicineIds } },
       },
+      // A lot has one batch, so (batch, branch, untracked) is all the matching below needs.
+      distinct: ['manufacturingBatchId', 'branchId', 'untracked'],
       select: {
         branchId: true,
         manufacturingBatchId: true,
