@@ -31,7 +31,7 @@ vi.mock('@/lib/pharmacy/settlement', async (original) => ({
 import { closePharmacyDay, readPharmacyClose } from '@/lib/pharmacy/day-close';
 import { cutPharmacyDailyClose } from '@/lib/pharmacy/settlement';
 import { router, type TRPCContext } from '../trpc';
-import { canClosePharmacyDay, pharmacySalesRouter } from './pharmacy-sales';
+import { canClosePharmacyDay, dayCloseBranchIds, pharmacySalesRouter } from './pharmacy-sales';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 const BRANCH = 'branch-1';
@@ -264,6 +264,27 @@ describe('day close is manager or owner only (DEV-31)', () => {
 
 // DEV-127: the rail and the day-close console ask the same decision without a
 // branch, so every member the procedures admit somewhere is offered the close.
+// OW5: the list the day-close screen offers must agree with the close itself.
+describe('dayCloseBranchIds agrees with requireCloseAccess', () => {
+  it('lists no branch for an all-branches holder who holds neither close nor manage', async () => {
+    const f = fixture(
+      [allow('pharmacy:counter')],
+      [allow('pharmacy:all-branches')],
+      'EMPLOYEE',
+      []
+    );
+    await expect(dayCloseBranchIds(f.ctx)).resolves.toEqual([]);
+    await expect(f.caller.closePreview({ branchId: BRANCH, businessDate })).rejects.toMatchObject(
+      REFUSED
+    );
+  });
+
+  it('still lists every branch for an all-branches holder who may close', async () => {
+    const f = fixture([allow('pharmacy:close')], [allow('pharmacy:all-branches')], 'EMPLOYEE', []);
+    await expect(dayCloseBranchIds(f.ctx)).resolves.toBe('ALL');
+  });
+});
+
 describe('canClosePharmacyDay answers the close gate for some branch (DEV-127)', () => {
   it.each(admitted)('admits $name', async (who) => {
     const f = fixture(who.role, who.overrides, who.session, who.assigned);

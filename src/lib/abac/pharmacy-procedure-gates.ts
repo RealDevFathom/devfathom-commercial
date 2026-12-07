@@ -1881,7 +1881,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyReports.branches': {
-    gate: 'auditedProtectedProcedure + pharmacy-reports module; normal report scope (the branches the person reaches) or dashboard scope (live owner/admin:access across the tenant, otherwise active admitted branches)',
+    gate: 'auditedProtectedProcedure + pharmacy-reports module; normal report scope (the branches the person reaches: every active branch only for the owner or an all-branches holder, otherwise their assigned branches) or dashboard scope (the same reach; admin:access only decides the administrator view, never where)',
     none: 'any signed-in member of the licensed workspace (branch picker list)',
   },
   'pharmacyReports.catalog': {

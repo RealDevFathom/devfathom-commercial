@@ -14,14 +14,14 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
  * administration) says what they may do; this says at which branch. A branch id in a
  * payload is admitted only when it is an active branch of the tenant AND either
  *
- * - the person is the tenant's owner: an ACTIVE tenant ADMIN whose role is the built-in
- *   Owner / Operator, Owner or Administrator role, or who has no role yet (the account that set the
- *   pharmacy up), or
+ * - the person is the organisation owner by the one owner rule below (an ACTIVE ADMIN with
+ *   all-capability access), or
  * - the person reaches the branch by `branchReach`: the owner, a holder of the personal
- *   all-branches grant, or a person with an active assignment to that branch.
+ *   all-branches grant the owner kept, or a person with an active assignment to that branch.
  *
- * A custom role never admits a branch by itself, whatever it grants, and role ADMIN does not
- * either.
+ * A custom role never admits a branch by itself, whatever it grants. Role ADMIN alone does not
+ * either, and neither do the old built-in Owner / Operator, Owner or Administrator role keys, or
+ * having no role yet: the old "legacy-owner" and "system-owner" kinds no longer admit anyone.
  */
 export type BranchActor = { organizationId: string; actorId: string };
 
@@ -90,6 +90,24 @@ export async function reachesBranch(
   return (await branchReach(db, actor, undefined, options)).branchIds.includes(branchId);
 }
 
+/**
+ * Said in place of a plain refusal to someone whose all-branches grant came from the
+ * administrator conversion and the owner has not kept yet. Text only: the decision is unchanged.
+ * The branch-assignment screen uses the same sentence (BRANCH_ASSIGNMENT_AWAITING_OWNER_REFUSAL).
+ */
+export const CONVERTED_ACCESS_AWAITING_OWNER_REFUSAL =
+  'Your all-branch access is waiting for the owner to confirm it. Ask the owner to choose Keep access for you in Team, or to assign you to this branch. If your pharmacy has no owner yet, ask DevFathom support to set one.';
+
+/** True when the person's wider access exists but is still waiting for the owner's "Keep access". */
+export async function hasUnkeptConvertedAccess(db: ScopedDb, actor: BranchActor): Promise<boolean> {
+  const wide = await branchReach(db, actor, undefined, {
+    ...GROUP_B_REACH,
+    countUnacknowledgedConversion: true,
+  });
+  if (!wide.organisationWide) return false;
+  return !(await branchReach(db, actor, undefined, GROUP_B_REACH)).organisationWide;
+}
+
 export async function isAdmittedBranch(
   db: ScopedDb,
   actor: BranchActor,
@@ -115,10 +133,11 @@ export async function isAdmittedBranch(
  * answer; a path that needs the wide rule must ask for it by name.
  *
  * - `countUnacknowledgedConversion` (wide): a grant the administrator conversion created and the
- *   owner has not yet acknowledged with "Keep access" counts. By default it does not: medicine
- *   setup, onboarding, owner import, staged review, pack label, safety, supplier compliance and
- *   own-pin never admitted an administrator across branches, so the conversion's grant must not
- *   start to there until the owner keeps it (or gives the grant personally, a different row).
+ *   owner has not yet acknowledged with "Keep access" counts. By default it does not: on
+ *   medicine setup, onboarding, owner import, staged review, pack label, safety, supplier
+ *   compliance and own-pin, an administrator who is not the owner reaches every branch only
+ *   once the owner keeps the converted grant (or gives the grant personally, a different row);
+ *   until then they act at assigned branches only.
  * - `assignedWhileOnLeave`: staff on leave keep their assigned branches, as every path admitted
  *   them before (a session stays valid while on leave; suspended or inactive people never have
  *   one). Organisation-wide reach always needs an ACTIVE person. Off by default.

@@ -878,8 +878,9 @@ export const pharmacyReportsRouter = router({
     }),
   /**
    * DEV-20: every pharmacy dashboard reads this list, so it never refuses a signed-in member
-   * of the licensed workspace. Operational-report holders see every active branch; anyone
-   * else sees only the active branches they are assigned to (possibly none). A session that
+   * of the licensed workspace. The branches listed are the ones the person reaches: every
+   * active branch for the owner or an all-branches holder, otherwise only the active branches
+   * they are assigned to (possibly none); holding the operational-reports permission does not widen it. A session that
    * does not belong to this organization gets an empty list.
    */
   branches: auditedProtectedProcedure

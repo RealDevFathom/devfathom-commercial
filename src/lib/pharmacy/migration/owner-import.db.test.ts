@@ -466,7 +466,7 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
           caller(people.convertedAdmin, 'ADMIN').preview(file([row], branchB, location.storeB))
         ).rejects.toMatchObject({
           code: 'FORBIDDEN',
-          message: expect.stringContaining('outside your access'),
+          message: expect.stringContaining('waiting for the owner to confirm it'),
         });
         expect(await groupCAdmitted(people.convertedAdmin)).toBeNull();
       });

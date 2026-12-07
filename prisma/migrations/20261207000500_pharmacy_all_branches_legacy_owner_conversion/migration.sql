@@ -4,16 +4,28 @@ SET LOCAL lock_timeout = '5s';
 -- (hasAllCapabilityAccess, mirrored exactly below) AND role ADMIN. Until now the 'legacy-owner'
 -- and 'system-owner' kinds of pharmacyBranchAdminKind were also admitted at every branch by the
 -- inventory, own-pin and Group B paths: an ACTIVE role-ADMIN user with NO organisation role, or
--- with the system role key 'owner', 'admin' or 'owner-operator'. Those who are not an owner by
--- the rule would otherwise lose that reach silently, so each gets a personal
--- pharmacy:all-branches ALLOW override with no creator and no expiry, marked by the SAME reason
--- text as the earlier conversions (20261207000100 and 20261207000400) so the owner review lists
--- it ("Keep access" confirms it, untick removes it, demotion from ADMIN removes it). It only
--- PRESERVES reach a person really has today; it never gives anyone more, or for longer. Skipped,
--- exactly as before: a live DENY of pharmacy:all-branches, pharmacy:* or * on the person or
--- their role (the grant would be dead), and anyone who already has an override row for the
--- capability in any state, including expired or already converted. Re-runnable; most pharmacy
--- people in this position already hold the earlier conversion's row and are left untouched.
+-- with the system role key 'owner', 'admin' or 'owner-operator'.
+--
+-- What this migration does: for those people who are not an owner by the rule, it writes a
+-- personal pharmacy:all-branches ALLOW override with no creator and no expiry, marked by the
+-- SAME reason text as the earlier conversions (20261207000100 and 20261207000400), so the owner
+-- review lists it ("Keep access" confirms it, untick removes it, demotion from ADMIN removes
+-- it). It never gives anyone more reach, or reach for longer, than they have today. Skipped: a
+-- live DENY of pharmacy:all-branches, pharmacy:* or * on the person or their role (the grant
+-- would be dead), and anyone who already has an override row for the capability in any state,
+-- including expired or already converted. Re-runnable.
+--
+-- What it does NOT do:
+--  * It does not keep every-branch reach for these people until the owner acts. A converted grant
+--    that the owner has not yet kept (acknowledged) does NOT count on the Group B paths (medicine,
+--    onboarding, owner import, staged review, pack label, safety, supplier compliance;
+--    admittedBranchIds with GROUP_B_REACH) nor on the cross-branch PIN reset. Until the owner
+--    presses "Keep access", those people act only at branches they are assigned to there.
+--  * It usually writes nothing: migrations 20261207000100 and 20261207000400 already gave most of
+--    these people a row, and this one skips anyone who has a row.
+--  * It creates no grant for non-administrators (holders of pharmacy:close, reports:operational,
+--    pharmacy:safety, or an EMPLOYEE on the system Owner template). They now act only at assigned
+--    branches; the owner restores reach by assigning branches or giving the all-branches grant.
 SELECT set_config('app.is_platform_admin', 'true', true);
 
 WITH live AS (

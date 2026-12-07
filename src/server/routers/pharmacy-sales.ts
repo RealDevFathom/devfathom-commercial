@@ -1516,7 +1516,9 @@ export async function dayCloseBranchIds(ctx: TRPCContext): Promise<'ALL' | strin
     undefined,
     SWITCHED_PATH_REACH
   );
-  if (reach.organisationWide) return 'ALL';
+  // An organisation-wide person who holds neither the close nor the manage permission cannot
+  // close anywhere, so list nothing: the list must agree with `requireCloseAccess`.
+  if (reach.organisationWide) return (await closeAccessDecision(ctx)) ? 'ALL' : [];
   const options = { db: ctx.db, source: 'TRPC' as const };
   if (
     user.role === 'ADMIN' ||
