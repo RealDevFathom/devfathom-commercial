@@ -283,8 +283,9 @@ describe.skipIf(!databaseUrl)('D27 pharmacy sales boundaries', () => {
           }
         });
       });
-      // pharmacy:close covers any branch, including unassigned ones.
-      it('covers every branch', () => expect(limited).toBe(false));
+      // OW5: pharmacy:close says what, never where. Without an assignment (or the owner's
+      // all-branches grant) it does not cover an unassigned branch.
+      it('covers only the branches the member reaches', () => expect(limited).toBe(true));
     }
   );
 

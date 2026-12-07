@@ -15,6 +15,8 @@ import { isLockedOut } from '@/lib/restaurant/operator-credentials';
 import { requirePasswordReauthentication } from '@/lib/password-reauthentication';
 import {
   admittedBranchIds,
+  CONVERTED_ACCESS_AWAITING_OWNER_REFUSAL,
+  hasUnkeptConvertedAccess,
   isBranchOwner,
   GROUP_B_REACH,
   reachesAllBranches,
@@ -244,13 +246,17 @@ export async function pinResetDenial(
   if (actor.id === target.id) return 'Change your own PIN under Your PIN.';
   if (!(await managesStaffPins(db, actor)))
     return 'Only the owner or a manager who manages staff can reset a PIN.';
-  if (hasAllCapabilityAccess(actor)) return null;
-  if (hasAllCapabilityAccess(target) || target.role === 'ADMIN')
-    return "Only the owner can reset this person's PIN.";
+  const allCapability = hasAllCapabilityAccess(actor);
   // The restaurant caller has no pharmacy branches and passes no organisation.
+  if (allCapability && !organizationId) return null;
+  // In pharmacy the owner is all-capability access AND role ADMIN (the one owner rule): a
+  // non-administrator on the Owner template is not the owner and may not reset an administrator.
+  const isOwner = allCapability && (!organizationId || actor.role === 'ADMIN');
+  if (!isOwner && (hasAllCapabilityAccess(target) || target.role === 'ADMIN'))
+    return "Only the owner can reset this person's PIN.";
   if (!organizationId) return null;
   const scope = { organizationId };
-  // OW3: the owner (any kind `isBranchOwner` knows) or a holder of the all-branches grant resets
+  // The owner (all-capability access AND role ADMIN) or a holder of the all-branches grant resets
   // across branches; everyone else only for a member who shares one of their reached branches.
   if (await isBranchOwner(db, { ...scope, actorId: actor.id })) return null;
   if (await reachesAllBranches(db, { ...scope, actorId: actor.id }, GROUP_B_REACH)) return null;
@@ -266,5 +272,8 @@ export async function pinResetDenial(
       },
       select: { id: true },
     }));
-  return shared ? null : 'You can only reset the PIN of someone who works at one of your branches.';
+  if (shared) return null;
+  if (await hasUnkeptConvertedAccess(db, { ...scope, actorId: actor.id }))
+    return CONVERTED_ACCESS_AWAITING_OWNER_REFUSAL;
+  return 'You can only reset the PIN of someone who works at one of your branches.';
 }

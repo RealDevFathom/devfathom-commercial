@@ -15,6 +15,7 @@ import {
   GROUP_B_REACH,
   ORDERING_REACH,
   isAdmittedBranch,
+  isBranchOwner,
   SWITCHED_PATH_REACH,
   mayReachAllBranchesWhere,
   reachesAllBranches,
@@ -245,11 +246,37 @@ describe('OW3: admittedBranchIds, reachesBranch, reachesAllBranches', () => {
     expect(await reachesBranch(dbFor(holder).db, actor, 'b3')).toBe(true);
     expect(await reachesAllBranches(dbFor(holder).db, actor)).toBe(true);
   });
-  it('keeps the system owner and the legacy owner admitted to every active branch', async () => {
-    expect(await admitted({ role: 'ADMIN', roleKey: 'owner-operator' })).toEqual(ALL);
+  it('admits only the owner (role ADMIN with all-capability access) to every active branch', async () => {
+    expect(await admitted({ role: 'ADMIN', roleKey: 'owner' })).toEqual(ALL);
     expect(await admitted({ role: 'ADMIN', roleKey: 'owner' }, ['b2'])).toEqual(['b2']);
-    // No organisation role yet: the account that set the pharmacy up.
-    expect(await admitted({ role: 'ADMIN' })).toEqual(ALL);
+    expect(await isBranchOwner(dbFor({ role: 'ADMIN', roleKey: 'owner' }).db, actor)).toBe(true);
+  });
+  it('no longer admits the old legacy kinds: Owner / Operator, the admin role or no role at all', async () => {
+    // OW5: an ADMIN with the Owner / Operator template, the system `admin` role, or no
+    // organisation role has no all-capability access, so reaches only what they are assigned to.
+    for (const person of [
+      { role: 'ADMIN', roleKey: 'owner-operator', assigned: ['b1'] },
+      { role: 'ADMIN', roleKey: 'admin', assigned: ['b1'] },
+      { role: 'ADMIN', assigned: ['b1'] },
+    ] satisfies Person[]) {
+      expect(await admitted(person)).toEqual(['b1']);
+      expect(await admitted(person, ['b2', 'b3'])).toEqual([]);
+      expect(await isBranchOwner(dbFor(person).db, actor)).toBe(false);
+    }
+  });
+  it('refuses a non-ADMIN holding the system Owner role template: not an owner', async () => {
+    const person: Person = { role: 'EMPLOYEE', roleKey: 'owner', assigned: ['b2'] };
+    expect(await admitted(person)).toEqual(['b2']);
+    expect(await isBranchOwner(dbFor(person).db, actor)).toBe(false);
+  });
+  it('makes isBranchOwner the owner rule: false for a holder of the grant, an inactive owner or a missing user', async () => {
+    expect(
+      await isBranchOwner(dbFor({ overrides: allow('pharmacy:all-branches') }).db, actor)
+    ).toBe(false);
+    expect(
+      await isBranchOwner(dbFor({ role: 'ADMIN', roleKey: 'owner', status: 'SUSPENDED' }).db, actor)
+    ).toBe(false);
+    expect(await isBranchOwner(dbFor(null).db, actor)).toBe(false);
   });
   it('gives an employee and an inactive holder their assignments or nothing', async () => {
     expect(await admitted({ assigned: ['b2'] })).toEqual(['b2']);
@@ -326,11 +353,15 @@ describe('OW3: a conversion grant the owner has not kept does not count in Group
 });
 
 describe('OW3: options that keep what a path admitted before', () => {
-  it('a system Owner who is not role ADMIN is refused where the path needed role ADMIN, and admitted by default', async () => {
+  it('a system Owner who is not role ADMIN is not the owner on any path, wide options included', async () => {
     const person: Person = { role: 'EMPLOYEE', roleKey: 'owner', assigned: ['b1'] };
     const legacy = await branchReach(dbFor(person).db, actor, undefined, SWITCHED_PATH_REACH);
     expect(legacy).toEqual({ organisationWide: false, reason: null, branchIds: ['b1'] });
-    expect((await reach(person)).organisationWide).toBe(true);
+    expect(await reach(person)).toEqual({
+      organisationWide: false,
+      reason: null,
+      branchIds: ['b1'],
+    });
   });
   it('a system Owner with role ADMIN is the owner in every path', async () => {
     const person: Person = { role: 'ADMIN', roleKey: 'owner' };
@@ -455,9 +486,13 @@ describe('OW3: calling without options gives the narrow answer', () => {
       reason: null,
       branchIds: ['b2'],
     });
+    // OW5: there is no wide option for it; the owner rule is the same on every path.
     expect(
-      await branchReach(dbFor(person).db, actor, undefined, { ownerWithoutAdminRole: true })
-    ).toMatchObject({ organisationWide: true, reason: 'owner' });
+      await branchReach(dbFor(person).db, actor, undefined, {
+        ...SWITCHED_PATH_REACH,
+        ...ORDERING_REACH,
+      })
+    ).toMatchObject({ organisationWide: false, reason: null });
   });
   it('keeps every option in the memoisation key', async () => {
     const { db } = dbFor({ role: 'EMPLOYEE', roleKey: 'owner', assigned: ['b1'] });
@@ -466,8 +501,8 @@ describe('OW3: calling without options gives the narrow answer', () => {
     await runInBranchReachScope(async () => {
       expect((await branchReach(db, actor)).organisationWide).toBe(false);
       expect(
-        (await branchReach(db, actor, undefined, { ownerWithoutAdminRole: true })).organisationWide
-      ).toBe(true);
+        (await branchReach(db, actor, undefined, { assignedWhileOnLeave: true })).organisationWide
+      ).toBe(false);
       expect((await branchReach(leave, actor)).branchIds).toEqual([]);
       expect(
         (await branchReach(leave, actor, undefined, { assignedWhileOnLeave: true })).branchIds

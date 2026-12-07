@@ -3,12 +3,7 @@ import 'server-only';
 import { TRPCError } from '@trpc/server';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
-import {
-  branchReach,
-  isBranchOwner,
-  SWITCHED_PATH_REACH,
-  type BranchActor,
-} from './branch-admission';
+import { branchReach, SWITCHED_PATH_REACH, type BranchActor } from './branch-admission';
 import { RECALL_ACKNOWLEDGE_REFUSAL, RECALL_ALL_BRANCHES_REFUSAL } from './recall-refusal';
 import { isAllBatches } from './drap-recall-lock';
 import { recallMedicineId } from './untracked-stock';
@@ -26,23 +21,16 @@ export type RecallActorReach = { all: boolean; branchIds: ReadonlySet<string> };
 
 /**
  * The active branches the person reaches. Same rule the inventory router already uses for branch
- * admission: the owner (`isBranchOwner`) or a holder of the all-branches grant reaches every active
- * branch, everyone else only their active assignments.
+ * admission, and `branchReach` alone decides it: the owner (all-capability access AND role ADMIN)
+ * or a holder of the all-branches grant reaches every active branch, everyone else only their
+ * active assignments. Role ADMIN without all-capability access reaches only assignments.
  */
 export async function recallActorReach(
   db: ScopedDb,
   actor: BranchActor
 ): Promise<RecallActorReach> {
   const reach = await branchReach(db, actor, undefined, SWITCHED_PATH_REACH);
-  if (reach.organisationWide) return { all: true, branchIds: new Set(reach.branchIds) };
-  if (await isBranchOwner(db, actor)) {
-    const branches = await db.pharmacyBranch.findMany({
-      where: { organizationId: actor.organizationId, active: true },
-      select: { id: true },
-    });
-    return { all: true, branchIds: new Set(branches.map((branch) => branch.id)) };
-  }
-  return { all: false, branchIds: new Set(reach.branchIds) };
+  return { all: reach.organisationWide, branchIds: new Set(reach.branchIds) };
 }
 
 export async function assertCanAcknowledgeRecallAt(

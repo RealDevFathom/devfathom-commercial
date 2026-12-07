@@ -1471,6 +1471,63 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
     expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
   });
 
+  describe('quarantinePart needs branch reach (OW5)', () => {
+    const quarantine = () =>
+      caller().quarantinePart({
+        branchId: 'branch_a',
+        inventoryLotId: 'lot_1',
+        stockLocationId: 'location_1',
+        units: 10,
+        reason: 'Suspected contamination',
+        idempotencyKeyPrefix: 'quarantine-1',
+      });
+    beforeEach(() => {
+      grant([allow('pharmacy:safety')]);
+      db.pharmacyInventoryLot.findFirst.mockResolvedValue({ id: 'lot_1', unitsPerPack: 10 });
+      db.pharmacyStockBalance.findFirst.mockResolvedValue({
+        onHandUnits: 20,
+        sealedPacks: 2,
+        looseUnits: 0,
+      });
+      db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+      db.pharmacyBranch.findMany.mockImplementation(
+        async ({ where }: { where: { id?: { in: string[] } } }) =>
+          (where.id?.in ?? ['branch_a']).map((id) => ({ id }))
+      );
+    });
+
+    it.each(['staff', 'admin'] as const)(
+      'refuses a safety holder (%s) at a branch they do not reach, before any stock access',
+      async (kind) => {
+        confirmReach(kind);
+        await expect(quarantine()).rejects.toMatchObject(OUTSIDE_SCOPE);
+        expect(db.pharmacyInventoryLot.findFirst).not.toHaveBeenCalled();
+        expect(db.pharmacyStockBalance.findFirst).not.toHaveBeenCalled();
+        expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
+        expect(db.auditLog.create).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(REACHES_EVERY_BRANCH)(
+      'admits the %s without an assignment, with no inventory permission, and audits it',
+      async (kind) => {
+        confirmReach(kind);
+        await quarantine();
+        expect(db.pharmacyStockMovement.create).toHaveBeenCalled();
+        expect(db.auditLog.create).toHaveBeenCalledExactlyOnceWith({ data: ADMIN_EXCEPTION_AUDIT });
+      }
+    );
+
+    it('admits an assigned safety holder on the assignment alone', async () => {
+      db.pharmacyBranchAssignment.findFirst.mockResolvedValue({ id: 'assignment_1' });
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_a' }]);
+      await quarantine();
+      expect(db.pharmacyStockMovement.create).toHaveBeenCalled();
+      expect(db.auditLog.create).not.toHaveBeenCalled();
+    });
+  });
+
   it('runs quarantine through the real router with exact pharmacy:safety authority', async () => {
     // The explicit inventory DENY makes this a regression test for the procedure
     // declaration itself: changing quarantinePart back to inventoryControl must
@@ -2309,12 +2366,6 @@ const ASSIGNMENT_GATED: ReadonlyArray<{
   },
 ];
 
-/** The user-record lookup that confirms a session ADMIN is a live ADMIN of this tenant. */
-const ADMIN_RECORD_QUERY = {
-  where: { id: 'user_a', organizationId: 'org_a', role: 'ADMIN', status: 'ACTIVE' },
-  select: { organizationRole: { select: { key: true, isSystem: true } } },
-};
-
 /** The dedicated, awaited audit row each use of the ADMIN exception writes. */
 const ADMIN_EXCEPTION_AUDIT = expect.objectContaining({
   id: expect.any(String),
@@ -2479,10 +2530,8 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
       if ((outcome as { code?: string } | null)?.code === 'NOT_FOUND') {
         expect(ABSENT_RECORD_WHEN_ADMITTED, name).toContain(name);
       }
-      // The owner is known by the live owner-kind check alone; the holder by `branchReach`.
-      expect(db.user.findFirst).toHaveBeenCalledWith(
-        kind === 'owner' ? ADMIN_RECORD_QUERY : REACH_RECORD_QUERY
-      );
+      // The owner and the holder are both known by the one live `branchReach` read.
+      expect(db.user.findFirst).toHaveBeenCalledWith(REACH_RECORD_QUERY);
       // Written on the request's own client, awaited, exactly once per use ...
       expect(db.auditLog.create).toHaveBeenCalledExactlyOnceWith({ data: ADMIN_EXCEPTION_AUDIT });
       // ... and the same row is re-written idempotently after the transaction ends.
@@ -2515,7 +2564,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
 
       await expect(invoke()).rejects.toMatchObject(OUTSIDE_SCOPE);
-      expect(db.user.findFirst).toHaveBeenCalledWith(ADMIN_RECORD_QUERY);
+      expect(db.user.findFirst).toHaveBeenCalledWith(REACH_RECORD_QUERY);
       expect(db.auditLog.create).not.toHaveBeenCalled();
       expect(dataAccess()).toEqual([]);
     }
@@ -2548,7 +2597,6 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
       await expect(invoke()).rejects.toMatchObject(OUTSIDE_SCOPE);
       // OW3: the live record is read for everyone and decides; the role label and the grant
       // read through can() do not admit a branch when it is not the owner's or holder's.
-      expect(asksForAdminRecord()).toBe(true);
       expect(db.user.findFirst).toHaveBeenCalledWith(REACH_RECORD_QUERY);
       expect(dataAccess()).toEqual([]);
     }
@@ -2801,9 +2849,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
       await expect(admittedInventoryBranchIds(ctx)).resolves.toEqual(
         new Set(['branch_a', 'branch_b'])
       );
-      expect(db.user.findFirst).toHaveBeenCalledWith(
-        kind === 'owner' ? ADMIN_RECORD_QUERY : REACH_RECORD_QUERY
-      );
+      expect(db.user.findFirst).toHaveBeenCalledWith(REACH_RECORD_QUERY);
       expect(db.pharmacyBranch.findMany).toHaveBeenCalledWith({
         where: { organizationId: 'org_a', active: true },
         select: { id: true },
@@ -2838,7 +2884,12 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     } as unknown as TRPCContext;
 
     await expect(admittedInventoryBranchIds(ctx)).resolves.toEqual(new Set(['branch_a']));
-    expect(db.pharmacyBranch.findMany).not.toHaveBeenCalled();
+    // `branchReach` lists the active branches itself for an owner; the all-branches listing the
+    // exception makes is the one that must not run.
+    expect(db.pharmacyBranch.findMany).not.toHaveBeenCalledWith({
+      where: { organizationId: 'org_a', active: true },
+      select: { id: true },
+    });
   });
 
   it('lists only assigned branches for an ADMIN session the record does not confirm', async () => {
@@ -2881,20 +2932,20 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
 });
 
 /**
- * DEV-660 residual: branch-scoped procedures still on the tenant-only branch
- * check. DEV-505 moved every `pharmacy:inventory` procedure into
- * ASSIGNMENT_GATED; only the `pharmacy:safety` ones remain here. A new procedure
- * that takes a branchId must be placed in one of the two lists, so none skips
- * the decision.
+ * DEV-660 residual: branch-scoped procedures that are not in ASSIGNMENT_GATED. DEV-505 moved every
+ * `pharmacy:inventory` procedure into it. `acknowledgeRecall` is `pharmacy:safety`: it takes the
+ * tenant-only scope lookup and then needs recall branch reach (`assertCanAcknowledgeRecallAt`, RC3).
+ * No procedure is left on the tenant-only branch check alone (`quarantinePart`, OW5, is below). A
+ * new procedure that takes a branchId must be placed in one of the lists, so none skips the decision.
  */
-const TENANT_ONLY_BRANCH_PROCEDURES = ['quarantinePart', 'acknowledgeRecall'];
+const RECALL_REACH_BRANCH_PROCEDURES = ['acknowledgeRecall'];
 /**
  * DEV-1052: `pharmacy:safety` procedures that do go through the branch assignment check
  * (`admittedScopeFor`). The tenant-ADMIN exception inside it still needs
  * `pharmacy:inventory`, so they are not in ASSIGNMENT_GATED, whose cases grant one capability;
  * "manual quarantine resolution authorization" below covers them.
  */
-const SAFETY_ASSIGNMENT_GATED = ['releaseSafetyQuarantine'];
+const SAFETY_ASSIGNMENT_GATED = ['releaseSafetyQuarantine', 'quarantinePart'];
 
 function takesBranchId(schema: unknown): boolean {
   const zod = schema as {
@@ -2918,7 +2969,7 @@ describe('DEV-660 — every branch-scoped procedure is classified', () => {
       .sort();
     const classified = [
       ...ASSIGNMENT_GATED.map((gated) => gated.name),
-      ...TENANT_ONLY_BRANCH_PROCEDURES,
+      ...RECALL_REACH_BRANCH_PROCEDURES,
       ...SAFETY_ASSIGNMENT_GATED,
     ].sort();
 

@@ -35,6 +35,7 @@ const ids = {
   safetyB: `user_rc3_sb_${suffix}`,
   nobody: `user_rc3_none_${suffix}`,
   holder: `user_rc3_holder_${suffix}`,
+  legacyAdmin: `user_rc3_legacy_${suffix}`,
 };
 
 type Person = { id: string; role: 'ADMIN' | 'EMPLOYEE' };
@@ -47,6 +48,8 @@ const safetyA: Person = { id: ids.safetyA, role: 'EMPLOYEE' };
 const safetyB: Person = { id: ids.safetyB, role: 'EMPLOYEE' };
 const nobody: Person = { id: ids.nobody, role: 'EMPLOYEE' };
 const holder: Person = { id: ids.holder, role: 'EMPLOYEE' };
+// Role ADMIN with no organisation role and no all-capability access: not the owner by the owner rule.
+const legacyAdmin: Person = { id: ids.legacyAdmin, role: 'ADMIN' };
 
 let withTenantDb: typeof import('@/lib/tenancy/scoped-db').withTenantDb;
 let withPlatformDb: typeof import('@/lib/tenancy/scoped-db').withPlatformDb;
@@ -319,6 +322,23 @@ beforeAll(async () => {
     await person(ids.nobody, []);
     // A holder of the exact personal all-branches grant, with the safety permission, never assigned.
     await person(ids.holder, [{ capability: 'pharmacy:all-branches' }]);
+    // A role ADMIN with no organisation role, not assigned anywhere, who holds only the safety
+    // permission by name. The owner rule does not make this person an owner.
+    await db.user.create({
+      data: {
+        id: ids.legacyAdmin,
+        name: `Person ${ids.legacyAdmin}`,
+        email: `${ids.legacyAdmin}@example.test`,
+        department: 'LEADERSHIP',
+        title: 'Pharmacy',
+        role: 'ADMIN',
+        permissionOverrides: {
+          create: [
+            { capability: 'pharmacy:safety', effect: 'ALLOW' as const, reason: 'RC3 test grant' },
+          ],
+        },
+      },
+    });
     await db.pharmacyBranchAssignment.createMany({
       data: [
         { userId: ids.safetyA, branchId: ids.branchA },
@@ -379,6 +399,26 @@ describeIfDatabase('RC3 recalls act for the caller’s own branches', () => {
           api.acknowledgeRecall({ branchId: ids.branchB, recallNoticeId: second.id })
         )
       ).toEqual({ resolved: true });
+    });
+  });
+
+  describe('a role ADMIN who is not the owner', () => {
+    it('reaches no unassigned branch on any recall path', async () => {
+      const seeded = await seed('legacy-admin', [
+        { branchId: ids.branchA, units: 10 },
+        { branchId: ids.branchB, units: 10 },
+      ]);
+      const notice = await raise(seeded);
+      expect(
+        await outcome(legacyAdmin, (api) =>
+          api.acknowledgeRecall({ branchId: ids.branchA, recallNoticeId: notice.id })
+        )
+      ).toEqual({ code: 'FORBIDDEN', message: refusals.RECALL_ACKNOWLEDGE_REFUSAL });
+      expect(await acknowledgements(notice.id)).toEqual([]);
+      expect(
+        await outcome(legacyAdmin, (api) => api.closeRecall({ recallNoticeId: notice.id }))
+      ).toEqual({ code: 'FORBIDDEN', message: refusals.RECALL_ALL_BRANCHES_REFUSAL });
+      expect((await noticeState(notice.id)).status).toBe('OPEN');
     });
   });
 

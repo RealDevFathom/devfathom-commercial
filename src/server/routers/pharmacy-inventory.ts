@@ -15,8 +15,8 @@ import { z } from 'zod';
 
 import { Prisma } from '@/generated/prisma/client';
 import {
-  isBranchOwner,
   reachesAllBranches,
+  reachesBranch,
   SWITCHED_PATH_REACH,
 } from '@/lib/pharmacy/branch-admission';
 import { arrangementFor, PharmacyInventoryError } from '@/lib/pharmacy/inventory';
@@ -295,10 +295,10 @@ function activeAssignmentOf(organizationId: string, userId: string) {
 
 /**
  * DEV-660 / OW3: whoever reaches every active branch of the session tenant works at any of
- * them without an individual assignment: the tenant owner (including the built-in
- * 'system-owner' / 'legacy-owner' kinds `isBranchOwner` knows, which stay in this step) and a
- * holder of the personal all-branches grant (`branchReach`). Role ADMIN, a custom
- * administrator role or `admin:access` alone never qualify, and a demoted, deactivated or
+ * them without an individual assignment: the tenant owner (all-capability access AND role ADMIN)
+ * and a holder of the personal all-branches grant (`branchReach`). Role ADMIN, a custom
+ * administrator role, the system Owner template on a non-ADMIN, or `admin:access` alone never
+ * qualify, and a demoted, deactivated or
  * other-tenant user is refused (the live user record decides, not the session role). This
  * grants branch scope only; capability checks (and an explicit DENY) still run first.
  */
@@ -307,11 +307,7 @@ async function isActiveTenantAdmin(
   organizationId: string,
   userId: string
 ): Promise<boolean> {
-  const actor = { organizationId, actorId: userId };
-  return (
-    (await isBranchOwner(ctx.db, actor)) ||
-    (await reachesAllBranches(ctx.db, actor, SWITCHED_PATH_REACH))
-  );
+  return reachesAllBranches(ctx.db, { organizationId, actorId: userId }, SWITCHED_PATH_REACH);
 }
 
 /**
@@ -452,8 +448,9 @@ async function recordAdminBranchException(
  * procedure (counts, pack breaks, quarantine release, temperature logs, stock
  * signals, safety stock, supplier claims and the expiry markdown, return and
  * quarantine drafts), so a Manager holding `pharmacy:inventory` is refused every
- * branch they are not assigned to. Only the `pharmacy:safety` procedures
- * (quarantinePart, acknowledgeRecall) keep the tenant-only scopeFor.
+ * branch they are not assigned to. `quarantinePart` is a `pharmacy:safety` procedure and uses
+ * `reachedScopeFor` (branch reach, no inventory permission); `acknowledgeRecall` takes the
+ * tenant-only scopeFor and then `assertCanAcknowledgeRecallAt` (RC3).
  */
 /** DEV-908: the live identity the owner check reads, never the session role. */
 function ownerParty(db: ScopedDb, organizationId: string, userId: string) {
@@ -514,6 +511,32 @@ async function admittedScopeFor(ctx: TRPCContext, branch: string): Promise<Ledge
   });
   if (assignment) return scope;
   if (await tenantAdminException(ctx, scope.organizationId, scope.actorId)) {
+    await recordAdminBranchException(ctx, scope, branch);
+    return scope;
+  }
+  throw recordNotFound();
+}
+
+/**
+ * A safety holder acts at a branch only when they reach it (an active assignment, the owner, or a
+ * holder of the all-branches grant), whatever other permission they hold. A branch they do not
+ * reach reads as not found, as for the stock reads. The workspace check stays `scopeFor`'s.
+ */
+async function reachedScopeFor(ctx: TRPCContext, branch: string): Promise<LedgerScope> {
+  const scope = await scopeFor(ctx, branch);
+  const assignment = await ctx.db.pharmacyBranchAssignment.findFirst({
+    where: { ...activeAssignmentOf(scope.organizationId, scope.actorId), branchId: branch },
+    select: { id: true },
+  });
+  if (assignment) return scope;
+  if (
+    await reachesBranch(
+      ctx.db,
+      { organizationId: scope.organizationId, actorId: scope.actorId },
+      branch,
+      SWITCHED_PATH_REACH
+    )
+  ) {
     await recordAdminBranchException(ctx, scope, branch);
     return scope;
   }
@@ -1918,7 +1941,7 @@ export const pharmacyInventoryRouter = router({
     .mutation(async ({ ctx, input }) => {
       try {
         return await ctx.db.$transaction(async (tx) =>
-          quarantinePart(txDb(tx), await scopeFor(ctx, input.branchId), input)
+          quarantinePart(txDb(tx), await reachedScopeFor(ctx, input.branchId), input)
         );
       } catch (error) {
         domainError(error);

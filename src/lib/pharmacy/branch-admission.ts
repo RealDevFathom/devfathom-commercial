@@ -14,42 +14,27 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
  * administration) says what they may do; this says at which branch. A branch id in a
  * payload is admitted only when it is an active branch of the tenant AND either
  *
- * - the person is the tenant's owner: an ACTIVE tenant ADMIN whose role is the built-in
- *   Owner / Operator, Owner or Administrator role, or who has no role yet (the account that set the
- *   pharmacy up), or
+ * - the person is the organisation owner by the one owner rule below (an ACTIVE ADMIN with
+ *   all-capability access), or
  * - the person reaches the branch by `branchReach`: the owner, a holder of the personal
- *   all-branches grant, or a person with an active assignment to that branch.
+ *   all-branches grant the owner kept, or a person with an active assignment to that branch.
  *
- * A custom role never admits a branch by itself, whatever it grants, and role ADMIN does not
- * either.
+ * A custom role never admits a branch by itself, whatever it grants. Role ADMIN alone does not
+ * either, and neither do the old built-in Owner / Operator, Owner or Administrator role keys, or
+ * having no role yet: the old "legacy-owner" and "system-owner" kinds no longer admit anyone.
  */
 export type BranchActor = { organizationId: string; actorId: string };
 
-/** Inventory also admits other verified administrators, subject to its inventory capability. */
-export async function pharmacyBranchAdminKind(
-  db: ScopedDb,
-  actor: BranchActor
-): Promise<'system-owner' | 'legacy-owner' | 'other-admin' | null> {
-  const user = await db.user.findFirst({
-    where: {
-      id: actor.actorId,
-      organizationId: actor.organizationId,
-      role: 'ADMIN',
-      status: 'ACTIVE',
-    },
-    select: { organizationRole: { select: { key: true, isSystem: true } } },
-  });
-  if (!user) return null;
-  const role = user.organizationRole;
-  if (role?.isSystem && role.key === 'owner-operator') return 'system-owner';
-  if (role === null || (role?.isSystem && (role.key === 'owner' || role.key === 'admin')))
-    return 'legacy-owner';
-  return 'other-admin';
-}
-
+/**
+ * The owner rule, in one place: the organisation owner is a live ACTIVE person who has
+ * all-capability access (`hasAllCapabilityAccess`) AND whose `User.role` is ADMIN. Nothing else
+ * makes someone an owner: a role ADMIN without all-capability access is not one, and neither is
+ * a non-ADMIN who holds the system Owner role template. The owner reaches every active branch;
+ * anyone else reaches only what `branchReach` gives them (assignments, or the personal
+ * all-branches grant the owner delegated).
+ */
 export async function isBranchOwner(db: ScopedDb, actor: BranchActor): Promise<boolean> {
-  const kind = await pharmacyBranchAdminKind(db, actor);
-  return kind === 'system-owner' || kind === 'legacy-owner';
+  return (await branchReach(db, actor)).reason === 'owner';
 }
 
 /** Of the tenant's active branches, the ids `actor` is admitted to (see above). */
@@ -58,19 +43,8 @@ export async function admittedBranchIds(
   actor: BranchActor,
   branchIds?: readonly string[]
 ): Promise<Set<string>> {
-  const where = {
-    organizationId: actor.organizationId,
-    active: true,
-    ...(branchIds ? { id: { in: [...branchIds] } } : {}),
-  };
-  // OW3: the 'legacy-owner' / 'system-owner' kinds stay admitted everywhere in this step. Every
-  // other person reaches what `branchReach` gives: every active branch for the owner or a holder of
-  // the all-branches grant, otherwise only their assigned active branches. Role ADMIN alone never
-  // widens it.
-  if (await isBranchOwner(db, actor)) {
-    const branches = await db.pharmacyBranch.findMany({ where, select: { id: true } });
-    return new Set(branches.map((branch) => branch.id));
-  }
+  // The owner (every active branch), a holder of the all-branches grant, or the person's active
+  // assignments: `branchReach` alone. Role ADMIN, or an old administrator kind, never widens it.
   const reach = await branchReach(db, actor, undefined, GROUP_B_REACH);
   const wanted = branchIds ? new Set(branchIds) : null;
   return new Set(reach.branchIds.filter((id) => !wanted || wanted.has(id)));
@@ -116,6 +90,33 @@ export async function reachesBranch(
   return (await branchReach(db, actor, undefined, options)).branchIds.includes(branchId);
 }
 
+/**
+ * Said in place of a plain refusal to someone whose all-branches grant came from the
+ * administrator conversion and the owner has not kept yet. Text only: the decision is unchanged.
+ * The branch-assignment screen uses the same sentence (BRANCH_ASSIGNMENT_AWAITING_OWNER_REFUSAL).
+ */
+export const CONVERTED_ACCESS_AWAITING_OWNER_REFUSAL =
+  'Your all-branch access is waiting for the owner to confirm it. Ask the owner to choose Keep access for you in Team, or to assign you to this branch. If your pharmacy has no owner yet, ask DevFathom support to set one.';
+
+/**
+ * True when the person's wider access exists but is still waiting for the owner's "Keep access".
+ * With `branchId`, only when that is an active branch of their organisation the converted access
+ * would reach: an inactive, foreign or unknown branch gets the ordinary refusal. Text only.
+ */
+export async function hasUnkeptConvertedAccess(
+  db: ScopedDb,
+  actor: BranchActor,
+  branchId?: string
+): Promise<boolean> {
+  const wide = await branchReach(db, actor, undefined, {
+    ...GROUP_B_REACH,
+    countUnacknowledgedConversion: true,
+  });
+  if (!wide.organisationWide) return false;
+  if (branchId !== undefined && !wide.branchIds.includes(branchId)) return false;
+  return !(await branchReach(db, actor, undefined, GROUP_B_REACH)).organisationWide;
+}
+
 export async function isAdmittedBranch(
   db: ScopedDb,
   actor: BranchActor,
@@ -125,8 +126,7 @@ export async function isAdmittedBranch(
 }
 
 /**
- * OW2: the one rule for where a person may work. Nothing calls it yet; the existing helpers
- * above keep their own meaning until they are switched to it.
+ * The one rule for where a person may work. Every pharmacy path decides through it.
  *
  * `organisationWide` is true only for a live, ACTIVE user who is the owner by definition A
  * (`hasAllCapabilityAccess`) or who holds a live, unexpired ALLOW of the all-branches grant
@@ -141,20 +141,17 @@ export async function isAdmittedBranch(
  * The ways a caller chooses how wide `branchReach` is. The default (no options) is the NARROW
  * answer; a path that needs the wide rule must ask for it by name.
  *
- * - `ownerWithoutAdminRole` (wide): the owner by the system `owner` role counts even when the
- *   person is not role ADMIN. By default a system Owner who is not role ADMIN is not an owner
- *   here, as every switched path required before.
  * - `countUnacknowledgedConversion` (wide): a grant the administrator conversion created and the
- *   owner has not yet acknowledged with "Keep access" counts. By default it does not: medicine
- *   setup, onboarding, owner import, staged review, pack label, safety, supplier compliance and
- *   own-pin never admitted an administrator across branches, so the conversion's grant must not
- *   start to there until the owner keeps it (or gives the grant personally, a different row).
+ *   owner has not yet acknowledged with "Keep access" counts. By default it does not: on
+ *   medicine setup, onboarding, owner import, staged review, pack label, safety, supplier
+ *   compliance and own-pin, an administrator who is not the owner reaches every branch only
+ *   once the owner keeps the converted grant (or gives the grant personally, a different row);
+ *   until then they act at assigned branches only.
  * - `assignedWhileOnLeave`: staff on leave keep their assigned branches, as every path admitted
  *   them before (a session stays valid while on leave; suspended or inactive people never have
  *   one). Organisation-wide reach always needs an ACTIVE person. Off by default.
  */
 export type BranchReachOptions = {
-  ownerWithoutAdminRole?: boolean;
   countUnacknowledgedConversion?: boolean;
   assignedWhileOnLeave?: boolean;
 };
@@ -170,9 +167,8 @@ export const GROUP_B_REACH: BranchReachOptions = {
   assignedWhileOnLeave: true,
 };
 
-/** Ordering admitted a system Owner who is not role ADMIN, and counted an unacknowledged conversion grant, on develop. */
+/** Ordering counted an unacknowledged conversion grant on develop. The owner rule is the same everywhere. */
 export const ORDERING_REACH: BranchReachOptions = {
-  ownerWithoutAdminRole: true,
   countUnacknowledgedConversion: true,
 };
 
@@ -203,7 +199,6 @@ export function branchReach(
   const key = JSON.stringify([
     actor.organizationId,
     actor.actorId,
-    options.ownerWithoutAdminRole === true,
     options.countUnacknowledgedConversion === true,
     options.assignedWhileOnLeave === true,
   ]);
@@ -245,8 +240,7 @@ async function resolveBranchReach(
 
   let reason: BranchReach['reason'] = null;
   if (user.status === 'ACTIVE') {
-    if (hasAllCapabilityAccess(user) && (options.ownerWithoutAdminRole || user.role === 'ADMIN'))
-      reason = 'owner';
+    if (hasAllCapabilityAccess(user) && user.role === 'ADMIN') reason = 'owner';
     else {
       const rules = [
         ...user.permissionOverrides.filter(

@@ -187,6 +187,10 @@ describeIfDatabase('X10 branch admission, against PostgreSQL with RLS', () => {
           reason: 'X10 fixture',
         },
       });
+      // The owner by the one owner rule: role ADMIN with all-capability access (`*`).
+      await db.userPermissionOverride.create({
+        data: { userId: OWNER, capability: '*', effect: 'ALLOW', reason: 'X10 owner fixture' },
+      });
       await db.pharmacyBranchAssignment.create({ data: { userId: BUYER, branchId: A } });
 
       await db.pharmacySupplier.create({
@@ -338,9 +342,8 @@ describeIfDatabase('X10 branch admission, against PostgreSQL with RLS', () => {
     });
 
     it('reads licence renewals only for admitted branches', async () => {
-      const { readLicenceRenewalReminders } = await import(
-        '@/lib/pharmacy/licence-renewal-operations'
-      );
+      const { readLicenceRenewalReminders } =
+        await import('@/lib/pharmacy/licence-renewal-operations');
       const none = await withTenantDb(ORG, (db) =>
         readLicenceRenewalReminders(db, { organizationId: ORG, branchIds: [] })
       );
@@ -409,7 +412,9 @@ describeIfDatabase('X10 branch admission, against PostgreSQL with RLS', () => {
         api.compliance.skips({ goodsReceiptId: fixture.receiptA })
       );
       expect(ownReceipt.length).toBeGreaterThan(0);
-      const owner = await as(OWNER, (api) => api.compliance.skips({ purchaseOrderId: fixture.poB }));
+      const owner = await as(OWNER, (api) =>
+        api.compliance.skips({ purchaseOrderId: fixture.poB })
+      );
       expect(owner).toHaveLength(1);
     });
   });

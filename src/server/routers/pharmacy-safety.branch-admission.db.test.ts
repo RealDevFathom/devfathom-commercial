@@ -142,6 +142,12 @@ describeIfDatabase('X9 branch admission for incident approval and legal holds', 
         [id, ORG, title, `${id}@example.test`, role]
       );
     }
+    // The owner by the one owner rule: role ADMIN with all-capability access (`*`).
+    await owner.query(
+      `INSERT INTO user_permission_overrides (id, "organizationId", "userId", capability, effect, reason, "updatedAt")
+       VALUES ($1,$2,$3,'*','ALLOW','Owner fixture',now())`,
+      [`x9_owner_all_${suffix}`, ORG, OWNER_USER]
+    );
     await owner.query(
       `INSERT INTO audit_logs ("id","organizationId","source","category","action")
        VALUES ($1,$2,'SYSTEM','PHARMACY','x9.fixture')`,

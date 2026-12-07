@@ -18,6 +18,7 @@ import { gzipSync } from 'node:zlib';
 import { pharmacyStagedReviewRouter } from './pharmacy-staged-review';
 import { syntheticLegacyCatalogue } from '@/lib/pharmacy/migration/fixtures/synthetic-legacy-catalogue';
 import type { TRPCContext } from '../trpc';
+import { reachUserRow } from '../../../tests/helpers/branch-reach-fakes';
 
 const scope = { branchId: 'branch_a', sourceId: 'source_a', batchId: 'batch_a' };
 function makeDb() {
@@ -42,8 +43,8 @@ function makeDb() {
     },
     user: {
       findUnique: vi.fn().mockResolvedValue({ organizationRole: null, permissionOverrides: [] }),
-      // The tenant owner (an ADMIN with no role yet) reaches every branch.
-      findFirst: vi.fn().mockResolvedValue({ organizationRole: null }),
+      // The owner by the one rule (system Owner role AND role ADMIN) reaches every branch.
+      findFirst: vi.fn().mockResolvedValue(reachUserRow('owner')),
     },
     pharmacyBranch: {
       findFirst: vi.fn().mockResolvedValue({ id: 'branch_a' }),

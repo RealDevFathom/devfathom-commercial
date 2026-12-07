@@ -97,26 +97,36 @@ import {
 const reports = capabilityProcedure('reports:operational');
 
 /**
- * DEV-505: who may read the operational reports, and over which branches.
- * `reports:operational` keeps its organization-wide reach (Owner, Owner /
- * Operator, Auditor). A Manager (`pharmacy:manage`) reads the same operational
- * reports for the active branches they are assigned to and no others, unless
- * `reports:operational` is explicitly denied to them. The Manager template does
- * not carry `reports:operational` itself, so this never widens the finance,
- * accounts or digest surfaces that grant reaches organization-wide.
+ * DEV-505 / OW5: who may read the operational reports, and over which branches. The
+ * `reports:operational` grant says what a person may read; the branches are the ones they reach
+ * (`branchReach`): `'ALL'` only for someone who works at every branch (the owner, or an
+ * all-branches holder), otherwise the active branches they are assigned to, even for a holder of
+ * the grant. A Manager (`pharmacy:manage`) without the grant reads the same reports for their
+ * assigned branches, unless `reports:operational` is explicitly denied. The Manager template does
+ * not carry `reports:operational` itself, so this never widens the finance, accounts or digest
+ * surfaces that grant reaches.
  */
-export async function pharmacyReportAccess(ctx: TRPCContext): Promise<'ALL' | string[]> {
+export async function pharmacyReportAccessDetail(
+  ctx: TRPCContext
+): Promise<{ granted: boolean; branches: 'ALL' | string[] }> {
   const user = ctx.session?.user;
-  if (!user?.id) return [];
-  if (
-    await can(subjectFromSession(user), 'reports:operational', undefined, {
-      db: ctx.db,
-      source: 'TRPC',
-      ip: ctx.requestMeta.ip,
-    })
-  )
-    return 'ALL';
-  return managerBranchIds(ctx, 'reports:operational');
+  if (!user?.id) return { granted: false, branches: [] };
+  const granted = await can(subjectFromSession(user), 'reports:operational', undefined, {
+    db: ctx.db,
+    source: 'TRPC',
+    ip: ctx.requestMeta.ip,
+  });
+  const organizationId = ctx.entitlements?.organizationId;
+  if (granted) {
+    if (!organizationId || user.organizationId !== organizationId) return { granted, branches: [] };
+    const reach = await reportReach(ctx, organizationId);
+    return { granted, branches: reach.organisationWide ? 'ALL' : reach.branchIds };
+  }
+  return { granted, branches: await managerBranchIds(ctx, 'reports:operational') };
+}
+
+export async function pharmacyReportAccess(ctx: TRPCContext): Promise<'ALL' | string[]> {
+  return (await pharmacyReportAccessDetail(ctx)).branches;
 }
 
 /** Operational reports a Manager may also run, narrowed to their branches. */
@@ -405,7 +415,7 @@ async function requireOwnerBranch(ctx: TRPCContext, branchId: string) {
 }
 
 async function requireReportBranch(ctx: TRPCContext, branchId: string) {
-  const available = await scope(ctx);
+  const available = await ownerScope(ctx);
   if (!available.branches.some((branch) => branch.id === branchId))
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
   return { organizationId: available.organizationId, branchId };
@@ -868,8 +878,9 @@ export const pharmacyReportsRouter = router({
     }),
   /**
    * DEV-20: every pharmacy dashboard reads this list, so it never refuses a signed-in member
-   * of the licensed workspace. Operational-report holders see every active branch; anyone
-   * else sees only the active branches they are assigned to (possibly none). A session that
+   * of the licensed workspace. The branches listed are the ones the person reaches: every
+   * active branch for the owner or an all-branches holder, otherwise only the active branches
+   * they are assigned to (possibly none); holding the operational-reports permission does not widen it. A session that
    * does not belong to this organization gets an empty list.
    */
   branches: auditedProtectedProcedure
@@ -1141,7 +1152,7 @@ export const pharmacyReportsRouter = router({
         .strict()
     )
     .query(async ({ ctx, input }) => {
-      const available = await scope(ctx);
+      const available = await ownerScope(ctx);
       if (!available.branches.some((branch) => branch.id === input.branchId))
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
       try {

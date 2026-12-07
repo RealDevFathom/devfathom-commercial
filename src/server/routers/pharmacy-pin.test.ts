@@ -105,7 +105,7 @@ type Where = Record<string, unknown>;
 function world() {
   const users = new Map<string, Member>(
     [
-      member('owner', 'EMPLOYEE', 'owner'),
+      member('owner', 'ADMIN', 'owner'),
       member('admin', 'ADMIN', null),
       member('manager', 'EMPLOYEE', 'manager'),
       member('cashier', 'EMPLOYEE', 'cashier'),
@@ -189,6 +189,12 @@ function world() {
           [...users.values()].filter(
             (user) => user.organizationId === where.organizationId && user.id !== where.id.not
           )
+      ),
+    },
+    // The active branches `branchReach` lists for the owner: the one the manager and the cashier share.
+    pharmacyBranch: {
+      findMany: vi.fn(async ({ where }: { where: { organizationId: string } }) =>
+        where.organizationId === ORG ? [{ id: 'branch-1' }] : []
       ),
     },
     // Branch assignments: the manager and the cashier share branch-1.

@@ -167,6 +167,12 @@ async function seedTenant(tx: ScopedDb, organizationId: string, sites: (typeof h
         email: `${person.id}@example.test`,
         department: 'LEADERSHIP',
         title: 'Synthetic staff',
+        // The owners are owners by the one owner rule: role ADMIN with all-capability access.
+        ...(person.role === 'ADMIN' && {
+          permissionOverrides: {
+            create: { organizationId, capability: '*', effect: 'ALLOW', reason: 'Owner fixture' },
+          },
+        }),
       },
     });
     if (role) {
