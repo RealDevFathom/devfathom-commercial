@@ -388,6 +388,12 @@ describe('physical count prerequisites', () => {
     expect(card.queryByText('0', { exact: true })).not.toBeInTheDocument();
   });
 
+  it('lets the count form shrink to one column so a long lot name cannot scroll the page sideways', async () => {
+    await show();
+    const form = screen.getByRole('button', { name: 'Freeze count scope' }).closest('form')!;
+    expect(form).toHaveClass('grid-cols-1', 'sm:grid-cols-2', 'min-w-0');
+  });
+
   it('explains a missing location only when the branch has none', async () => {
     ctx.db.pharmacyStockLocation.findMany.mockResolvedValue([]);
     lots.mockResolvedValue([]);

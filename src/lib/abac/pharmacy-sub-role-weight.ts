@@ -16,7 +16,7 @@ export const PHARMACY_WEIGHTY_SUB_ROLES: Readonly<Record<string, string>> = {
   'record-prescriptions':
     'Opens patient records and prescription photos, and records prescriptions and consents.',
   'review-catalogue':
-    "Approves other people's medicine catalogue changes, including prices, which applies them.",
+    "Approves other people's medicine catalog changes, including prices, which applies them.",
   'controlled-medicines':
     'Works the controlled medicines register and manages recalls for the whole pharmacy.',
   'run-branches': 'Runs the cash drawers, refunds and approvals at their branches.',

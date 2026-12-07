@@ -105,7 +105,7 @@ async function loadReview(
 export async function StagedMedicineCatalogue({
   searchParams,
   route = '/pharmacy/medicines',
-  heading = 'Medicine catalogue',
+  heading = 'Medicine catalog',
   ctx,
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
@@ -130,7 +130,7 @@ export async function StagedMedicineCatalogue({
     <PageHeader
       eyebrow="Pharmacy / source review"
       heading={heading}
-      description="Review preserved medicine names, source counts and prices before you create catalogue medicines. Stock is not added here."
+      description="Review preserved medicine names, source counts and prices before you create catalog medicines. Stock is not added here."
     />
   );
   if ('errorCode' in loaded) {
@@ -169,9 +169,9 @@ export async function StagedMedicineCatalogue({
       {header}
       <SectionCard title="Source references, separate from physical stock" titleLevel={2}>
         <p className="text-sm text-text-muted">
-          Staged means unverified source evidence. A draft catalogue entry needs validated identity
+          Staged means unverified source evidence. A draft catalog entry needs validated identity
           and pack metadata. Verified means an explicit review accepted the facts. Sellable also
-          requires stock and sale checks. Reading this list creates nothing: catalogue medicines are
+          requires stock and sale checks. Reading this list creates nothing: catalog medicines are
           created only from an approved request for the whole file, and no stock balance is posted.
         </p>
         <p className="mt-3 text-sm text-text-muted">
@@ -327,7 +327,7 @@ export async function StagedMedicineCatalogue({
           </ul>
           <div
             role="region"
-            aria-label="Staged medicine catalogue"
+            aria-label="Staged medicine catalog"
             tabIndex={0}
             className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
@@ -407,8 +407,8 @@ export async function StagedMedicineCatalogue({
           <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
             {Object.entries({
               'Original status': detail.status,
-              Catalogue: detail.catalogueStatus,
-              'Catalogue medicine': detail.catalogueMedicine?.notCreatedReason
+              Catalog: detail.catalogueStatus,
+              'Catalog medicine': detail.catalogueMedicine?.notCreatedReason
                 ? `Not created. ${detail.catalogueMedicine.notCreatedReason}`
                 : detail.catalogueMedicine
                   ? `${detail.catalogueMedicine.outcome === 'MATCHED' ? 'Already created from an earlier file' : 'Created'} · MRP ${createdPrice(detail.catalogueMedicine.mrpMinor)} · purchase price ${createdPrice(detail.catalogueMedicine.purchasePriceMinor)} · units per pack ${detail.catalogueMedicine.unitsPerPack ?? 'not recorded'}`
@@ -426,7 +426,7 @@ export async function StagedMedicineCatalogue({
                   ? `${detail.catalogueMedicine.supplierName} — matched to your supplier`
                   : `${detail.catalogueMedicine.supplierName} — not one of your suppliers, so it was not linked. Add the supplier in Purchasing if you buy from them.`,
               'Search names not added': detail.catalogueMedicine?.aliasesNotAdded.length
-                ? `${detail.catalogueMedicine.aliasesNotAdded.join(', ')}: the catalogue cannot search these characters, so they were not added as an old code or generic name`
+                ? `${detail.catalogueMedicine.aliasesNotAdded.join(', ')}: the catalog cannot search these characters, so they were not added as an old code or generic name`
                 : null,
               'Reorder level':
                 detail.catalogueMedicine?.reorderLevelPacks == null
@@ -479,10 +479,10 @@ export async function StagedMedicineCatalogue({
           </dl>
           <p className="mt-4 text-sm text-text-muted">
             Name is the source product name. A classname of NARCOTICS imports the item as a
-            controlled medicine; correct a wrong flag through the catalogue edit path. Other
-            classname values, lowercase name and Category are unverified legacy groupings. aliasname
-            is a legacy code, not a verified barcode. saleprice is the MRP and purprice is the price
-            the pharmacy pays the distributor; both are shown as recorded in the old file.
+            controlled medicine; correct a wrong flag through the catalog edit path. Other classname
+            values, lowercase name and Category are unverified legacy groupings. aliasname is a
+            legacy code, not a verified barcode. saleprice is the MRP and purprice is the price the
+            pharmacy pays the distributor; both are shown as recorded in the old file.
           </p>
           <h3 className="mt-6 font-semibold">Retained review flags and exceptions</h3>
           <ul className="mt-3 space-y-1 break-words text-sm">

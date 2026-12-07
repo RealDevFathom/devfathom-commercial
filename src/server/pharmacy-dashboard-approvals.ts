@@ -127,10 +127,10 @@ export async function readDashboardApprovals(
     });
     const price = eligible.filter((edit) => edit.operation === 'setPackPrice').length;
     add(
-      'Catalogue edits',
+      'Catalog edits',
       eligible.length - price,
       '/pharmacy/medicines',
-      'Pending catalogue decisions excluding pack prices'
+      'Pending catalog decisions excluding pack prices'
     );
     add(
       'Price-change proposals',

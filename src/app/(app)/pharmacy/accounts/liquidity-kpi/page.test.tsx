@@ -139,6 +139,17 @@ describe('LiquidityKpiPage', () => {
     expect(output).not.toContain('Infinity');
   });
 
+  it('explains the coverage formula in plain words, never as account codes', async () => {
+    mocks.financialStatements.mockResolvedValue(report([account('CASH', 'PKR', '10')]));
+    const output = await html(query);
+    expect(output).toContain('Coverage = (cash + bank)');
+    expect(output).not.toMatch(/\bCASH\b|\bBANK\b/);
+    mocks.financialStatements.mockResolvedValue(report([account('INVENTORY', 'PKR', '10')]));
+    const empty = await html(query);
+    expect(empty).toContain('No posted cash, bank, accounts payable');
+    expect(empty).not.toMatch(/\bCASH\b|\bBANK\b/);
+  });
+
   it('shows unavailable coverage and flags for zero, missing and unusual balances', async () => {
     mocks.financialStatements.mockResolvedValue(
       report([

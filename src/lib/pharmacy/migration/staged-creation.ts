@@ -488,26 +488,26 @@ const CORRECT_AND_UPLOAD =
 export function notCreatedReason(error: unknown): string {
   const state = sqlState(error) ?? '';
   if (state === '23505')
-    return `A code or barcode in this row is already used in your catalogue.${CORRECT_AND_UPLOAD}`;
+    return `A code or barcode in this row is already used in your catalog.${CORRECT_AND_UPLOAD}`;
   if (state === '22001' || state.startsWith('54'))
-    return `A cell in this row is too long for the catalogue.${CORRECT_AND_UPLOAD}`;
+    return `A cell in this row is too long for the catalog.${CORRECT_AND_UPLOAD}`;
   if (state === '22003')
-    return `A number in this row is too large for the catalogue.${CORRECT_AND_UPLOAD}`;
+    return `A number in this row is too large for the catalog.${CORRECT_AND_UPLOAD}`;
   if (state.startsWith('22'))
-    return `A cell in this row has characters the catalogue cannot store.${CORRECT_AND_UPLOAD}`;
-  return `A value in this row is not accepted by the catalogue.${CORRECT_AND_UPLOAD}`;
+    return `A cell in this row has characters the catalog cannot store.${CORRECT_AND_UPLOAD}`;
+  return `A value in this row is not accepted by the catalog.${CORRECT_AND_UPLOAD}`;
 }
 
-const NO_NAME_REASON = `This row has no medicine name the catalogue can use.${CORRECT_AND_UPLOAD}`;
+const NO_NAME_REASON = `This row has no medicine name the catalog can use.${CORRECT_AND_UPLOAD}`;
 
 /** The cause of a refusal in a few plain words, for the message when many rows share it. */
 export function refusalCause(error: unknown): string {
   const state = sqlState(error) ?? '';
-  if (state === '23505') return 'a code or barcode is already used in your catalogue';
-  if (state === '22001' || state.startsWith('54')) return 'a cell is too long for the catalogue';
-  if (state === '22003') return 'a number is too large for the catalogue';
-  if (state.startsWith('22')) return 'a cell has characters the catalogue cannot store';
-  return 'a value is not accepted by the catalogue';
+  if (state === '23505') return 'a code or barcode is already used in your catalog';
+  if (state === '22001' || state.startsWith('54')) return 'a cell is too long for the catalog';
+  if (state === '22003') return 'a number is too large for the catalog';
+  if (state.startsWith('22')) return 'a cell has characters the catalog cannot store';
+  return 'a value is not accepted by the catalog';
 }
 
 /**

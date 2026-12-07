@@ -18,7 +18,7 @@ vi.mock('@/components/pharmacy/add-medicine-form', () => ({
   AddMedicineForm: () => <div>Add medicine form</div>,
 }));
 vi.mock('@/components/pharmacy/catalogue-approval-queue', () => ({
-  CatalogueApprovalQueue: () => <div>Catalogue approval queue</div>,
+  CatalogueApprovalQueue: () => <div>Catalog approval queue</div>,
 }));
 vi.mock('@/lib/pharmacy/licensed-reference-connectors', () => ({
   medicineConnectorHealth: () => [],
@@ -29,7 +29,7 @@ import MedicinePage from './page';
 afterEach(cleanup);
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.staged.mockResolvedValue(<div>Staged catalogue</div>);
+  mocks.staged.mockResolvedValue(<div>Staged catalog</div>);
 });
 
 function member(role: string) {
@@ -45,8 +45,8 @@ describe('DEV-19 medicine page access', () => {
     member('EMPLOYEE');
     mocks.can.mockResolvedValue(true);
     render(await MedicinePage({}));
-    expect(screen.getByRole('heading', { name: 'Catalogue review', level: 1 })).toBeVisible();
-    expect(screen.getByText('Catalogue approval queue')).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Catalog review', level: 1 })).toBeVisible();
+    expect(screen.getByText('Catalog approval queue')).toBeVisible();
     expect(screen.queryByText('Existing workbench')).toBeNull();
     expect(screen.queryByText('Add medicine form')).toBeNull();
     expect(mocks.staged).not.toHaveBeenCalled();
@@ -58,7 +58,7 @@ describe('DEV-19 medicine page access', () => {
     );
   });
 
-  it('refuses a member without catalogue review or administration', async () => {
+  it('refuses a member without catalog review or administration', async () => {
     member('EMPLOYEE');
     mocks.can.mockResolvedValue(false);
     render(await MedicinePage({}));
@@ -66,17 +66,17 @@ describe('DEV-19 medicine page access', () => {
       screen.getByRole('heading', { name: 'Catalog administration permission required' })
     ).toBeVisible();
     expect(
-      screen.getByText(/Ask a pharmacist with catalogue review permission to review this import/)
+      screen.getByText(/Ask a pharmacist with catalog review permission to review this import/)
     ).toBeVisible();
-    expect(screen.queryByText('Catalogue approval queue')).toBeNull();
+    expect(screen.queryByText('Catalog approval queue')).toBeNull();
     expect(mocks.staged).not.toHaveBeenCalled();
   });
 
-  it('keeps the full catalogue for an administrator', async () => {
+  it('keeps the full catalog for an administrator', async () => {
     member('ADMIN');
     render(await MedicinePage({}));
-    expect(screen.getByText('Staged catalogue')).toBeVisible();
-    expect(screen.getByText('Catalogue approval queue')).toBeVisible();
+    expect(screen.getByText('Staged catalog')).toBeVisible();
+    expect(screen.getByText('Catalog approval queue')).toBeVisible();
     expect(screen.getByText('Existing workbench')).toBeInTheDocument();
     expect(screen.getByText('Add medicine form')).toBeVisible();
     expect(mocks.can).not.toHaveBeenCalled();

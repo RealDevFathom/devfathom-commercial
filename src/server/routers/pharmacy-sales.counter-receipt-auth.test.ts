@@ -1693,7 +1693,7 @@ describe('DEV-878 counter search suggestion access', () => {
     'tenant-mismatch',
     'inactive',
     'module-off',
-  ])('refuses %s before catalogue or alternative reads', async (kind) => {
+  ])('refuses %s before catalog or alternative reads', async (kind) => {
     const f = fixture(
       kind === 'no-grant' ? [] : [{ capability: 'pharmacy:counter', effect: 'ALLOW' }],
       'EMPLOYEE',

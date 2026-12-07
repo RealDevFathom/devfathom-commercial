@@ -88,7 +88,7 @@ export default async function TaxProfileReviewPage({
 
   return (
     <Shell>
-      <SectionCard title="Compare recorded versions" eyebrow="PHARM-ACCOUNTS-TAX-PROFILE-REVIEW">
+      <SectionCard title="Compare recorded versions" eyebrow="Tax profile review">
         <p className="mb-5 text-sm text-text-muted">
           Recorded configuration evidence only. This does not validate statutory returns or rates,
           sale eligibility, or compliance.

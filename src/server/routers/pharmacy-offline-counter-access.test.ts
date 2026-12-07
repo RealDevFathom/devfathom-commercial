@@ -187,7 +187,7 @@ async function expectAllDenied(token: string, error: string) {
 }
 
 describe('DEV-831 offline counter operator authorization', () => {
-  it('X3 reads the signed catalogue presentations and pack levels for this business only', async () => {
+  it('X3 reads the signed catalog presentations and pack levels for this business only', async () => {
     const token = await establish();
     expect((await call('snapshot', token)).status).toBe(200);
     const read = (fakeDb.medicine.findMany.mock.calls as unknown[][]).find(

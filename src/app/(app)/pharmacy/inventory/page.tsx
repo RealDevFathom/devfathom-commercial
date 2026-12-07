@@ -1310,7 +1310,10 @@ export default async function PharmacyInventoryPage({
         </SectionCard>
         <SectionCard title="Physical count" eyebrow="Stock count · frozen snapshot">
           {hasAvailableStock && locations.length ? (
-            <form action={perform} className="grid gap-3 sm:grid-cols-2">
+            <form
+              action={perform}
+              className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 [&>*]:min-w-0"
+            >
               <input name="action" type="hidden" value="create-count" />
               <input name="branchId" type="hidden" value={branch.id} />
               <LotPicker
@@ -1525,7 +1528,10 @@ export default async function PharmacyInventoryPage({
       <SectionCard title="Adjustments and write-off custody" eyebrow="Stock corrections">
         {hasWriteOffStock &&
         (writeOffWitnesses.witnesses.length || writeOffWitnesses.soloSelfWitness) ? (
-          <form action={perform} className="grid gap-3 md:grid-cols-3">
+          <form
+            action={perform}
+            className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3 [&>*]:min-w-0"
+          >
             <input name="action" type="hidden" value="write-off" />
             <input name="branchId" type="hidden" value={branch.id} />
             <LotPicker
@@ -1691,7 +1697,10 @@ export default async function PharmacyInventoryPage({
         eyebrow="Branch transfers · allocate → approve → dispatch → receive"
       >
         {hasAvailableStock && destinationLocations.length ? (
-          <form action={perform} className="grid gap-3 md:grid-cols-3">
+          <form
+            action={perform}
+            className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3 [&>*]:min-w-0"
+          >
             <input name="action" type="hidden" value="allocate-transfer" />
             <input name="branchId" type="hidden" value={branch.id} />
             <LotPicker
@@ -1793,7 +1802,10 @@ export default async function PharmacyInventoryPage({
             </Link>
           </p>
           {recallLotPage.total > 0 ? (
-            <form action={perform} className="grid gap-3 sm:grid-cols-2">
+            <form
+              action={perform}
+              className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 [&>*]:min-w-0"
+            >
               <input name="action" type="hidden" value="create-recall" />
               <input name="branchId" type="hidden" value={branch.id} />
               <LotPicker

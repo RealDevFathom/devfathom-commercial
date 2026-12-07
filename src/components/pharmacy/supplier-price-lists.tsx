@@ -40,7 +40,7 @@ function change(minor: number | null, bps: number | null) {
 
 const MATCH_LABEL = {
   MATCHED: 'Matched',
-  NO_MATCH: 'Not in catalogue',
+  NO_MATCH: 'Not in catalog',
   AMBIGUOUS: 'Needs mapping',
 };
 
@@ -202,10 +202,10 @@ export function SupplierPriceListsConsole({
       )}
       <SectionCard title="Import a distributor price list" titleLevel={2}>
         <p className="mb-4 text-sm text-text-muted">
-          Prices are per pack in PKR. Rows are matched by pack barcode, or by the exact catalogue
-          name or alias. Importing never changes a price: changed MRPs become drafts that an owner
-          or administrator other than the importer approves one by one. PDF lists: export or copy
-          them to Excel or CSV first.
+          Prices are per pack in PKR. Rows are matched by pack barcode, or by the exact catalog name
+          or alias. Importing never changes a price: changed MRPs become drafts that an owner or
+          administrator other than the importer approves one by one. PDF lists: export or copy them
+          to Excel or CSV first.
         </p>
         <div className="mb-5 flex flex-wrap gap-3">
           <a

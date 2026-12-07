@@ -29,7 +29,7 @@ const file = (names: string[]) =>
     ...names.map((name) => `${name},${name.replace(/ /g, '-')},10,50.00,40.00,1,GENERAL,,`),
   ].join('\n') + '\n';
 const STOPPED =
-  'Creating stopped: many rows were refused for the same reason: a value is not accepted by the catalogue. Nothing was recorded for these rows, and medicines already created are kept. Tell your administrator.';
+  'Creating stopped: many rows were refused for the same reason: a value is not accepted by the catalog. Nothing was recorded for these rows, and medicines already created are kept. Tell your administrator.';
 
 (ownerUrl && runtimeUrl ? describe : describe.skip)(
   'DEV-1002 a refusal of every row stops the step and records nothing',

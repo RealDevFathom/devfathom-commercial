@@ -27,7 +27,7 @@ async function readable<T>(run: () => Promise<T>, fallback = 'Nothing was change
     unstable_rethrow(error);
     if (error instanceof TRPCError) {
       if (error.code === 'FORBIDDEN' || error.code === 'UNAUTHORIZED')
-        return { error: 'You need catalogue edit or review permission for this.' };
+        return { error: 'You need catalog edit or review permission for this.' };
       if (['BAD_REQUEST', 'CONFLICT', 'NOT_FOUND', 'PRECONDITION_FAILED'].includes(error.code))
         return { error: error.message };
       if (

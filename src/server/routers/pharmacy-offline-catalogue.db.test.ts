@@ -88,7 +88,7 @@ async function bulkBranch(): Promise<Made> {
         id: branchId,
         organizationId: ORG,
         code: branchId,
-        name: 'Catalogue branch',
+        name: 'Catalog branch',
         addressLine: '1 Test Road',
         city: 'Lahore',
         provinceCode: 'PB',
@@ -264,7 +264,7 @@ beforeAll(async () => {
   });
 }, 180_000);
 
-describeIfDatabase('offline counter catalogue is not truncated at 1,000', () => {
+describeIfDatabase('offline counter catalog is not truncated at 1,000', () => {
   it('signs every stocked medicine and lot, stocked first, and says it is complete', async () => {
     const made = await bulkBranch();
     const body = await snapshotOf(made);

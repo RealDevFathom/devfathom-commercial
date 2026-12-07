@@ -26,7 +26,7 @@ The till at the counter. DevFathom keeps track of the cash going in and out of i
 **Catalogue (medicine list)**
 Your list of medicines, with each medicine's ingredients, form, pack sizes, MRP and barcodes.
 
-**Catalogue review**
+**Catalog review**
 Confirming or rejecting regulated medicine-list changes proposed by connected sources before they go live. This is a _protected job_.
 
 **Controlled-drugs register**

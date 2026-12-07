@@ -94,7 +94,7 @@ describe('#979 pharmacy rail capability read', () => {
     }
   });
 
-  it('offers the catalogue to a member whose exact review grant is resolved by ABAC', async () => {
+  it('offers the catalog to a member whose exact review grant is resolved by ABAC', async () => {
     mocks.can.mockImplementation(
       async (_subject, action) => action === 'pharmacy:catalogue-review'
     );
@@ -103,7 +103,7 @@ describe('#979 pharmacy rail capability read', () => {
     ).toEqual(['pharmacy:catalogue-review']);
   });
 
-  it('returns exactly what the ABAC engine grants, in catalogue order', async () => {
+  it('returns exactly what the ABAC engine grants, in catalog order', async () => {
     mocks.can.mockImplementation(
       async (_subject: unknown, action: string) =>
         action === 'reports:operational' || action === 'pharmacy:procurement'

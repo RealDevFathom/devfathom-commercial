@@ -300,8 +300,7 @@ const INVITE_COPY_BY_VERTICAL: Record<OrganizationVertical, InviteCopy> = {
   },
   PHARMACY: {
     staffRoleLabel: 'Pharmacy staff role',
-    staffRoleHelp:
-      'Choose the pharmacy role that controls dispensing, catalogue and counter access.',
+    staffRoleHelp: 'Choose the pharmacy role that controls dispensing, catalog and counter access.',
     noRoleOption: 'No pharmacy role',
     namePlaceholder: 'Ali Raza',
     emailPlaceholder: 'ali@pharmacy.pk',

@@ -126,7 +126,7 @@ describe('staged review authorization and reads', () => {
     expect(db.pharmacyMigrationBatch.findFirst).not.toHaveBeenCalled();
     expect(db.pharmacyMigrationRow.findMany).not.toHaveBeenCalled();
   });
-  it('requires catalogue edit for both upload steps even for an administrator', async () => {
+  it('requires catalog edit for both upload steps even for an administrator', async () => {
     db.user.findUnique.mockResolvedValue({
       organizationRole: null,
       permissionOverrides: [{ capability: 'pharmacy:catalogue-edit', effect: 'DENY' }],
@@ -223,7 +223,7 @@ describe('staged review authorization and reads', () => {
     );
   });
   it('DEV-1002: lists the rows a bulk creation could not create, each with its reason', async () => {
-    const reason = 'A value in this row is not accepted by the catalogue.';
+    const reason = 'A value in this row is not accepted by the catalog.';
     db.pharmacyStagedMedicineLink.findMany
       .mockResolvedValueOnce([{ sourceKey: 'key' }])
       .mockResolvedValueOnce([{ sourceKey: 'key', notCreatedReason: reason }]);
@@ -496,15 +496,15 @@ describe('production batch staging', () => {
   });
 });
 
-describe('DEV-851 legacy catalogue staging', () => {
+describe('DEV-851 legacy catalog staging', () => {
   const legacy = readFileSync(
     join(process.cwd(), 'src/lib/pharmacy/migration/fixtures/legacy-catalogue-export-synthetic.csv')
   );
-  const catalogue = Buffer.from(syntheticLegacyCatalogue(18_933));
+  const catalog = Buffer.from(syntheticLegacyCatalogue(18_933));
   const legacyStaging = {
     branchId: 'branch_a',
     fileName: 'legacy-catalogue.csv',
-    content: gzipSync(catalogue).toString('base64'),
+    content: gzipSync(catalog).toString('base64'),
     encoding: 'gzip' as const,
     mapping: { product: 0, pack: 3, mrp: 4, cost: 5, quantity: 6 },
     quantityUnit: 'PACKS' as const,
@@ -562,7 +562,7 @@ describe('DEV-851 legacy catalogue staging', () => {
       id: 'source_prev',
       kind: 'EXCEL_CSV',
       fileName: 'legacy-catalogue.csv',
-      byteSize: BigInt(catalogue.length),
+      byteSize: BigInt(catalog.length),
       contentHash: 'b'.repeat(64),
     });
     db.pharmacyMigrationBatch.findMany.mockResolvedValue([

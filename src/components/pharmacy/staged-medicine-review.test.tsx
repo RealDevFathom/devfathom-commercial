@@ -39,7 +39,7 @@ vi.mock('@/components/pharmacy/add-medicine-form', () => ({
   AddMedicineForm: () => <div>Add medicine form</div>,
 }));
 vi.mock('@/components/pharmacy/catalogue-approval-queue', () => ({
-  CatalogueApprovalQueue: () => <div>Catalogue approval queue</div>,
+  CatalogueApprovalQueue: () => <div>Catalog approval queue</div>,
 }));
 import MedicinePage from '@/app/(app)/pharmacy/medicines/page';
 import Page from '@/app/(app)/pharmacy/medicines/staged/page';
@@ -51,7 +51,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.context.mockResolvedValue({ session: { user: { role: 'ADMIN' } } });
   mocks.creation.mockResolvedValue({
-    error: 'You need catalogue edit or review permission for this.',
+    error: 'You need catalog edit or review permission for this.',
   });
   mocks.branches.mockResolvedValue([{ id: 'branch_a', name: 'Branch A' }]);
   mocks.batches.mockResolvedValue({ batches: [], total: 0 });
@@ -65,12 +65,12 @@ beforeEach(() => {
   });
 });
 describe('staged medicine review UI', () => {
-  it('shows staged review within the normal medicine catalogue', async () => {
+  it('shows staged review within the normal medicine catalog', async () => {
     render(await MedicinePage({}));
-    expect(screen.getByRole('heading', { name: 'Medicine catalogue', level: 1 })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Medicine catalog', level: 1 })).toBeTruthy();
     expect(mocks.batches).toHaveBeenCalledWith({ branchId: 'branch_a', page: 1 });
     expect(screen.getByText('Existing workbench')).toBeTruthy();
-    expect(screen.getByText('Catalogue approval queue')).toBeVisible();
+    expect(screen.getByText('Catalog approval queue')).toBeVisible();
   });
   it('builds the request context once and starts explicit-selection loads concurrently', async () => {
     let releaseBranches: (value: unknown) => void = () => undefined;
@@ -165,7 +165,7 @@ describe('staged medicine review UI', () => {
     expect(screen.getAllByText('Staged — unverified').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Not reviewed yet').length).toBeGreaterThan(0);
     expect(screen.getByText(/waiting for review/)).toBeTruthy();
-    expect(screen.getByText(/done by a catalogue editor or reviewer/)).toBeTruthy();
+    expect(screen.getByText(/done by a catalog editor or reviewer/)).toBeTruthy();
     expect(screen.queryByText(/use “Create medicines” below/)).toBeNull();
     expect(screen.queryByText(/not available on this screen yet/)).toBeNull();
     expect(screen.getByText('MRP (the sale price printed on the pack)')).toBeTruthy();
@@ -178,7 +178,7 @@ describe('staged medicine review UI', () => {
     expect(listCells.map((c) => c.textContent)).toContain('1');
     expect(within(screen.getAllByRole('table')[0]!).queryByText('1.0000')).toBeNull();
   });
-  it('tells a catalogue editor to create medicines and shows plain words, never raw codes', async () => {
+  it('tells a catalog editor to create medicines and shows plain words, never raw codes', async () => {
     mocks.creation.mockResolvedValue({ data: { candidates: 1 } });
     const row = stagedReference(
       {
@@ -217,7 +217,7 @@ describe('staged medicine review UI', () => {
       })
     );
     expect(screen.getByText(/use “Create medicines” below/)).toBeTruthy();
-    expect(screen.getByText(/before you create catalogue medicines/)).toBeTruthy();
+    expect(screen.getByText(/before you create catalog medicines/)).toBeTruthy();
     expect(
       screen.getByText('Another medicine has almost the same name: kept separate')
     ).toBeTruthy();
