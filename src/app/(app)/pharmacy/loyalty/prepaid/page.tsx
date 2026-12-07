@@ -168,7 +168,7 @@ export default async function PrepaidPage({
                 {e.refundable !== null && (
                   <p>{e.refundable ? 'Refundable' : 'Non-refundable'} upfront payment</p>
                 )}
-                <p>Reference: {e.id}</p>
+                {Number.isInteger(e.sequence) && <p>Entry no. {e.sequence}</p>}
               </div>
             ))
           ) : (

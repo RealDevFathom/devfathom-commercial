@@ -1312,6 +1312,36 @@ describe('RC3 recall refusals on the inventory page', () => {
     expect(screen.queryByText(/0\/0 branches/)).toBeNull();
   });
 
+  it('offers no Acknowledge button when the recall touches no active branch', async () => {
+    mocks.toAcknowledge.mockResolvedValue(new Map([['recall-1', new Set<string>()]]));
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    await show();
+    expect(screen.queryByRole('button', { name: 'Acknowledge branch' })).toBeNull();
+  });
+
+  it('offers no Acknowledge button at a branch that holds none of the recalled stock, and says so without naming another branch', async () => {
+    const { RECALL_NOTHING_HERE_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    mocks.toAcknowledge.mockResolvedValue(new Map([['recall-1', new Set(['branch-other'])]]));
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    await show();
+    expect(screen.queryByRole('button', { name: 'Acknowledge branch' })).toBeNull();
+    expect(screen.getByText(RECALL_NOTHING_HERE_REFUSAL)).toBeVisible();
+    expect(screen.queryByText(/branch-other/)).toBeNull();
+  });
+
+  it("shows the server's plain state sentence when an acknowledgement is refused for state", async () => {
+    const { TRPCError } = await import('@trpc/server');
+    const { RECALL_NOTHING_HERE_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.acknowledgeRecall.mockRejectedValue(
+      new TRPCError({ code: 'BAD_REQUEST', message: RECALL_NOTHING_HERE_REFUSAL })
+    );
+    await show();
+    fireEvent.submit(screen.getByRole('button', { name: 'Acknowledge branch' }).closest('form')!);
+    await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+    expect(noticeOf()).toEqual({ notice: RECALL_NOTHING_HERE_REFUSAL, kind: 'error' });
+  });
+
   it('reads the touched branches once for every open recall', async () => {
     ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue(
       ['recall-1', 'recall-2', 'recall-3'].map((id) => ({ ...openRecall, id }))

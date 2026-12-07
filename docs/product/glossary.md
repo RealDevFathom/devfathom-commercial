@@ -23,7 +23,7 @@ Your company as it appears in DevFathom. Each business sees only its own informa
 **Cash drawer**
 The till at the counter. DevFathom keeps track of the cash going in and out of it during the day.
 
-**Catalogue (medicine list)**
+**Catalog (medicine list)**
 Your list of medicines, with each medicine's ingredients, form, pack sizes, MRP and barcodes.
 
 **Catalog review**
@@ -90,7 +90,7 @@ The doctor or other professional who wrote a prescription.
 A written order from a prescriber for a patient's medicines.
 
 **Protected job**
-One of three pharmacy jobs that must each be given to a named person on purpose: _dispensing_, _safety_ and _catalogue review_. Admin rights and "all permissions" do not include them; they come only from a role or grant that names them. See the [pharmacy guide](pharmacy-guide.md#the-three-protected-jobs).
+One of three pharmacy jobs that must each be given to a named person on purpose: _dispensing_, _safety_ and _catalog review_. Admin rights and "all permissions" do not include them; they come only from a role or grant that names them. See the [pharmacy guide](pharmacy-guide.md#the-three-protected-jobs).
 
 **Purchase order (PO)**
 A formal order you send to a supplier.

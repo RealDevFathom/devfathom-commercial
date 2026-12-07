@@ -4,7 +4,11 @@ import { describe, expect, it } from 'vitest';
 import {
   RECALL_ACKNOWLEDGE_REFUSAL,
   RECALL_ALL_BRANCHES_REFUSAL,
+  RECALL_ALREADY_ACKNOWLEDGED_REFUSAL,
+  RECALL_NOT_OPEN_REFUSAL,
+  RECALL_NOTHING_HERE_REFUSAL,
   recallReachRefusal,
+  recallStateRefusal,
 } from './recall-refusal';
 
 describe('recallReachRefusal', () => {
@@ -27,5 +31,26 @@ describe('recallReachRefusal', () => {
     ).toBeNull();
     expect(recallReachRefusal(new Error(RECALL_ALL_BRANCHES_REFUSAL))).toBeNull();
     expect(recallReachRefusal(undefined)).toBeNull();
+  });
+});
+
+describe('recallStateRefusal', () => {
+  it('repeats the plain sentences for a state refusal, and nothing else', () => {
+    for (const message of [
+      RECALL_NOT_OPEN_REFUSAL,
+      RECALL_NOTHING_HERE_REFUSAL,
+      RECALL_ALREADY_ACKNOWLEDGED_REFUSAL,
+    ])
+      expect(recallStateRefusal(new TRPCError({ code: 'BAD_REQUEST', message }))).toBe(message);
+    expect(recallStateRefusal(new TRPCError({ code: 'BAD_REQUEST', message: 'INVALID_STATE' }))).toBeNull();
+    expect(
+      recallStateRefusal(new TRPCError({ code: 'FORBIDDEN', message: RECALL_NOTHING_HERE_REFUSAL }))
+    ).toBeNull();
+    expect(recallStateRefusal(new Error(RECALL_NOTHING_HERE_REFUSAL))).toBeNull();
+  });
+
+  it('names no other branch and no stock figure', () => {
+    for (const m of [RECALL_NOT_OPEN_REFUSAL, RECALL_NOTHING_HERE_REFUSAL, RECALL_ALREADY_ACKNOWLEDGED_REFUSAL])
+      expect(m).not.toMatch(/\d/);
   });
 });

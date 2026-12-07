@@ -19,6 +19,7 @@ import { trpc } from '@/lib/trpc';
 import { browserUuid } from '@/lib/browser-uuid';
 import { counterErrorMessage } from '@/lib/pharmacy/counter-messages';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
+import { tenderTypeLabel } from '@/lib/pharmacy/finance-labels';
 import { amountInputError, amountInputToMinor } from '@/lib/money-input';
 import { formatLotExpiry } from '@/lib/pharmacy/product-class';
 import {
@@ -33,6 +34,9 @@ import {
   serializePrintDocument,
 } from '@/lib/browser-print/print-window';
 import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
+
+/** The payment method named in the manual-reversal wording, as the receipt names it. */
+const CASH_LABEL = tenderTypeLabel('CASH');
 
 const returnInputSchema = z.object({
   branchId: z.string(),
@@ -1262,7 +1266,7 @@ export function ReturnForm({
                           checked={returnManual}
                           onChange={(event) => setReturnManual(event.target.checked)}
                         />
-                        No provider refund adapter is configured. Issue CASH from this drawer;
+                        No provider refund adapter is configured. Issue {CASH_LABEL} from this drawer;
                         manual reversal required. I will reconcile the original provider separately.
                       </label>
                     )}
@@ -1368,7 +1372,7 @@ export function ReturnForm({
                     checked={manual}
                     onChange={(event) => setManual(event.target.checked)}
                   />
-                  No provider refund adapter is configured. Issue CASH from this drawer; manual
+                  No provider refund adapter is configured. Issue {CASH_LABEL} from this drawer; manual
                   reversal required. I will reconcile the original provider separately.
                 </label>
               )}
@@ -1424,7 +1428,7 @@ export function ReturnForm({
               row.refunds.map((item) => (
                 <p key={item.id}>
                   {row.type} refund: PKR {formatMinor(item.amountMinor)}
-                  {item.manualReversalRequired ? ' · CASH — manual reversal required' : ''}
+                  {item.manualReversalRequired ? ` · ${CASH_LABEL} — manual reversal required` : ''}
                 </p>
               ))
             )}

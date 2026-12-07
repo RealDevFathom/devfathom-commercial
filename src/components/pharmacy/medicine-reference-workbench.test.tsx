@@ -190,8 +190,9 @@ it('explains a missing catalogue-review grant instead of a generic denial', () =
   };
   render(<MedicineReferenceWorkbench health={[]} />);
   expect(screen.getByRole('alert')).toHaveTextContent(
-    'needs the pharmacy:catalogue-review permission granted to your role by name'
+    'needs the “Approve medicine catalog changes” permission granted to your role by name'
   );
+  expect(screen.getByRole('alert')).not.toHaveTextContent('pharmacy:catalogue-review');
   expect(screen.getByRole('alert')).toHaveTextContent('pharmacy:* do not include it');
 });
 it('preserves the proposal and announces a failed confirmation', () => {

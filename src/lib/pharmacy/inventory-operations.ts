@@ -31,6 +31,11 @@ import type { LedgerScope } from './stock-ledger';
 import { recallBranchesToAcknowledge, recallUntrackedBranchIds } from './untracked-stock';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
 import { hasKnownExpiryPassed } from './unrecorded-batch';
+import {
+  RECALL_ALREADY_ACKNOWLEDGED_REFUSAL,
+  RECALL_NOT_OPEN_REFUSAL,
+  RECALL_NOTHING_HERE_REFUSAL,
+} from './recall-refusal';
 
 /** Serialize recall-authority decisions that can overlap at batch or medicine scope. */
 export async function lockRecallAuthority(db: ScopedDb, organizationId: string) {
@@ -1457,11 +1462,12 @@ export async function acknowledgeRecall(db: ScopedDb, scope: LedgerScope, notice
     WHERE id = ${noticeId} AND "organizationId" = ${scope.organizationId}
     FOR UPDATE
   `);
-  if (!lockedNotice) throw new PharmacyInventoryError('INVALID_STATE');
+  if (!lockedNotice)
+    throw new PharmacyInventoryError('INVALID_STATE', RECALL_NOT_OPEN_REFUSAL);
   const notice = await db.pharmacyRecallNotice.findFirst({
     where: { id: noticeId, organizationId: scope.organizationId, status: 'OPEN' },
   });
-  if (!notice) throw new PharmacyInventoryError('INVALID_STATE');
+  if (!notice) throw new PharmacyInventoryError('INVALID_STATE', RECALL_NOT_OPEN_REFUSAL);
   const affectedLot = await db.pharmacyInventoryLot.findFirst({
     where: {
       organizationId: scope.organizationId,
@@ -1478,7 +1484,12 @@ export async function acknowledgeRecall(db: ScopedDb, scope: LedgerScope, notice
     !affectedLot &&
     !(await recallUntrackedBranchIds(db, scope.organizationId, notice, [scope.branchId])).length
   )
-    throw new PharmacyInventoryError('INVALID_STATE');
+    throw new PharmacyInventoryError('INVALID_STATE', RECALL_NOTHING_HERE_REFUSAL);
+  const already = await db.pharmacyRecallAcknowledgement.findFirst({
+    where: { organizationId: scope.organizationId, recallNoticeId: noticeId, branchId: scope.branchId },
+    select: { id: true },
+  });
+  if (already) throw new PharmacyInventoryError('INVALID_STATE', RECALL_ALREADY_ACKNOWLEDGED_REFUSAL);
   return db.pharmacyRecallAcknowledgement.create({
     data: {
       organizationId: scope.organizationId,
