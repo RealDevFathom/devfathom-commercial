@@ -4,10 +4,13 @@ import type { Prisma } from '@/generated/prisma/client';
 
 import { originalCount, readImportedStock, type ImportedStockQuery } from './imported-stock';
 
-const { createTRPCContext, resolveTenantActor } = vi.hoisted(() => ({
+const { can, createTRPCContext, resolveTenantActor } = vi.hoisted(() => ({
+  can: vi.fn(async () => true),
   createTRPCContext: vi.fn(),
   resolveTenantActor: vi.fn(),
 }));
+
+vi.mock('@/lib/abac', () => ({ can, subjectFromSession: (user: unknown) => user }));
 
 vi.mock('@/server/trpc', () => ({ createTRPCContext }));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor }));
@@ -31,6 +34,7 @@ function useBusiness(organizationId = firstBusiness) {
       organizationId,
       enabledModules: Object.freeze(['pharmacy-inventory']),
     }),
+    requestMeta: Object.freeze({ ip: '203.0.113.7' }),
     db: Object.freeze({ $queryRaw: queryRaw }),
   });
 
@@ -86,6 +90,19 @@ describe('originalCount', () => {
 });
 
 describe('readImportedStock', () => {
+  it('J23: reads nothing for a member without the inventory capability', async () => {
+    const { queryRaw } = useBusiness();
+    can.mockResolvedValueOnce(false);
+    await expect(readImportedStock({})).resolves.toBeNull();
+    expect(can).toHaveBeenLastCalledWith(
+      expect.objectContaining({ organizationId: firstBusiness }),
+      'pharmacy:inventory',
+      undefined,
+      expect.anything()
+    );
+    expect(queryRaw).not.toHaveBeenCalled();
+  });
+
   it.each<{
     name: string;
     query: ImportedStockQuery;

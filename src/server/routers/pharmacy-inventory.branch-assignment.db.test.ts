@@ -277,10 +277,17 @@ const READS = new Set([
 ]);
 /**
  * The branch stock reads carry no capability of their own, so they refuse at the branch rule
- * with the one NOT_FOUND refusal. transferBoard sits behind pharmacy:inventory (PR #994), so
- * for a caller without that capability it refuses at the capability check instead.
+ * with the one NOT_FOUND refusal. transferBoard sits behind pharmacy:inventory (PR #994), and so
+ * do the stock reads of the inventory page (J23): a caller without that capability is refused at
+ * the capability check instead.
  */
-const CAPABILITY_GATED_READS = new Set(['transferBoard']);
+const CAPABILITY_GATED_READS = new Set([
+  'transferBoard',
+  'nearExpiryBoard',
+  'inventoryLotPage',
+  'expiryBoardLots',
+  'temperatureZoneStatuses',
+]);
 /** The exact refusal of one procedure for a caller who holds no inventory capability. */
 const refusalWithoutCapability = (name: string) =>
   READS.has(name) && !CAPABILITY_GATED_READS.has(name) ? OUTSIDE_SCOPE : CAPABILITY_REFUSAL;

@@ -271,7 +271,7 @@ export async function appendControlledPurchaseEntries(
       manufacturer: string | null;
       inventoryLotId: string;
       stockMovementId: string;
-      batchNumber: string;
+      batchNumber: string | null;
       quantityCanonicalUnits: number;
       counterpartyName: string;
     }[];

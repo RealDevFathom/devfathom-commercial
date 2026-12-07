@@ -52,6 +52,8 @@ import {
   type InventoryPickerKind,
 } from '@/lib/pharmacy/inventory-lot-picker';
 import { formatLotExpiry } from '@/lib/pharmacy/product-class';
+import { untrackedStockForMedicines } from '@/lib/pharmacy/untracked-stock';
+import { UntrackedStockNotice } from '@/components/pharmacy/untracked-stock-notice';
 import {
   listQuarantineHolds,
   QUARANTINE_SAFETY_RELEASE_REFUSED,
@@ -286,6 +288,24 @@ export default async function PharmacyInventoryPage({
   // #979: `createLocation` is an inventory-control write; a counter-only role
   // is not offered a form the server would refuse.
   const canControlInventory = await inventoryControlAllowed(ctx);
+  // Server-side refusal before any stock, count, transfer, recall or signal read: a signed-in
+  // member with neither inventory nor safety permission (e.g. a cashier assigned to the branch)
+  // gets no data. Safety staff keep the page: it is where they release safety quarantine and
+  // acknowledge safety recalls.
+  if (!canControlInventory && !(await safetyReleaseAllowed(ctx))) {
+    return (
+      <div className="min-w-0 space-y-6">
+        <PageHeader
+          eyebrow="Pharmacy operations"
+          heading="Inventory"
+          description="Lots, counts, transfers, recalls, and ranked stock actions."
+        />
+        <SectionCard title="Permission required">
+          <p className="text-sm text-text-muted">{PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE}</p>
+        </SectionCard>
+      </div>
+    );
+  }
   const viewerId = ctx.session.user.id;
   // DEV-594: offer the expiry advisor where the owner reviews expiring stock.
   const advice = await readPharmacyAdviceAccess(ctx);
@@ -577,6 +597,26 @@ export default async function PharmacyInventoryPage({
   ]);
   const writeOffOptions = inventoryPickerOptions('writeOff', lots);
   const recallOptions = inventoryPickerOptions('recall', recallLotPage.rows);
+  // UR1: an open recall for a medicine that has untracked stock on this branch says so, with the
+  // shelf, so staff check it by hand. Informational only; nothing is blocked because of it.
+  const openRecalls = recalls.filter((recall) => recall.status === 'OPEN');
+  const recallBatchIds = openRecalls.flatMap((recall) => (recall.batchId ? [recall.batchId] : []));
+  const recallBatchMedicines = recallBatchIds.length
+    ? await ctx.db.pharmacyManufacturingBatch.findMany({
+        where: { organizationId, id: { in: recallBatchIds } },
+        select: { id: true, medicineId: true },
+      })
+    : [];
+  const medicineOfRecall = (recall: (typeof recalls)[number]) =>
+    recall.medicineId ??
+    recallBatchMedicines.find((batch) => batch.id === recall.batchId)?.medicineId ??
+    null;
+  const untrackedByMedicine = await untrackedStockForMedicines(
+    ctx.db,
+    organizationId,
+    [...new Set(openRecalls.flatMap((recall) => medicineOfRecall(recall) ?? []))],
+    [branch.id]
+  );
 
   async function perform(data: FormData) {
     'use server';
@@ -1799,6 +1839,13 @@ export default async function PharmacyInventoryPage({
                     </div>
                     <StatusPill status={label(recall.status)} tone={tone(recall.status)} />
                   </div>
+                  {recall.status === 'OPEN' ? (
+                    <div className="mt-3">
+                      <UntrackedStockNotice
+                        rows={untrackedByMedicine.get(medicineOfRecall(recall) ?? '') ?? []}
+                      />
+                    </div>
+                  ) : null}
                   {recall.status === 'OPEN' ? (
                     <div className="mt-3 flex gap-2">
                       {!acknowledged ? (

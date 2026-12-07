@@ -204,6 +204,7 @@ function CloseShift({
     { enabled: expanded, staleTime: 60_000 }
   );
   const close = trpc.pharmacySales.closeShift.useMutation();
+  const utils = trpc.useUtils();
   const countedMinor = typedMinor(counted);
   const expected = report.data?.report.cash.expectedMinor ?? null;
   const tolerance = report.data?.toleranceMinor ?? 0;
@@ -273,7 +274,20 @@ function CloseShift({
               {
                 // The PIN is never kept after an attempt, accepted or refused.
                 onSettled: () => setApproverPin(''),
-                onSuccess: () => onClosed(),
+                // The OPEN report cached for this shift would otherwise be shown as the closed
+                // shift's report; read the closed one back from the server.
+                // Wait for the refetch so the closed report, not the cached OPEN one, is what
+                // renders once the close is announced.
+                onSuccess: async () => {
+                  try {
+                    await utils.pharmacySales.shiftReport.invalidate({
+                      branchId,
+                      shiftId: shift.id,
+                    });
+                  } finally {
+                    onClosed();
+                  }
+                },
                 onError: () => void report.refetch(),
               }
             );

@@ -205,9 +205,6 @@ test('journey 24: a customer signs in, sees their branch receipts, and sends a p
 
     await test.step('Require the audit log to record the accepted upload', async () => {
       const entries = await requestAudit(pool, journey, requestId);
-      // Develop persists the photo and RX_ORDER in customer-portal-http.ts:199–215,
-      // but never writes the successful create event to the tenant audit log.
-      test.fail(true, 'A successful portal prescription upload has no audit row on develop.');
       expect(entries).toEqual([{ targetId: requestId, operation: 'CREATE', outcome: 'SUCCESS' }]);
     });
   } finally {
@@ -233,9 +230,6 @@ test('journey 24: the portal displays the linked branch khata account and balanc
     const displayed = await khata.innerText();
     const linkedAccount = page.getByText(`${main.name} Family Khata`, { exact: true });
     const visible = await linkedAccount.isVisible();
-    // Develop: the portal's "me" handler leaves app.current_branch_id unset, so
-    // forced RLS hides the known family account. Keep both user assertions.
-    test.fail(true, 'My pharmacy currently shows zero for a nonzero khata balance.');
     expect({ displayed, visible }).toEqual({
       displayed: expect.stringContaining(money(main.khata)),
       visible: true,

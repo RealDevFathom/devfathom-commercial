@@ -10,6 +10,11 @@ const { createTRPCContext, resolveTenantActor } = vi.hoisted(() => ({
 }));
 vi.mock('@/server/trpc', () => ({ createTRPCContext }));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor }));
+// These suites check decimal tallies for a synthetic user; the capability gate has its own tests.
+vi.mock('@/lib/abac', () => ({
+  can: vi.fn(async () => true),
+  subjectFromSession: (user: unknown) => user,
+}));
 
 const url = process.env.TEST_DATABASE_URL;
 const ownQuantities = [
@@ -33,6 +38,7 @@ function useTenant(organizationId: string) {
     organization,
     session,
     entitlements: { organizationId, enabledModules: ['pharmacy-inventory'] },
+    requestMeta: { ip: null },
     db: scoped.createTenantDb(organizationId),
   });
 }

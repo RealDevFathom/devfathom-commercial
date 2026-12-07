@@ -47,6 +47,7 @@ const matched = {
   candidateMedicines: [],
   batches: [{ id: 'batch-a', batchNumber: '26A059', availableUnits: 12 }],
   candidateBatches: [],
+  untrackedStock: [],
   allBatches: false,
   batchesChanged: false,
   recallScope: 'BATCH' as const,
@@ -206,4 +207,46 @@ it('shows a decision made at 00:30 on its Karachi calendar date', () => {
   expect(screen.getByRole('region', { name: 'Recent DRAP recall decisions' })).toHaveTextContent(
     '2026-11-02'
   );
+});
+
+describe('UR1 untracked stock on a recall alert', () => {
+  const untrackedStock = [
+    {
+      medicineId: 'med-a',
+      branchId: 'branch-1',
+      branchName: 'Gulberg',
+      stockLocationId: 'shelf-1',
+      locationName: 'Counter shelf',
+      onHandUnits: 20,
+      lotCount: 1,
+    },
+  ];
+
+  it('says untracked stock exists with its branch and shelf, and changes nothing', () => {
+    const base = handlers();
+    render(
+      <DrapRecallReviewView
+        {...base}
+        data={{ pending: [{ ...matched, untrackedStock }], decided: [] }}
+      />
+    );
+    expect(screen.getByRole('note')).toHaveTextContent('Untracked stock of this medicine exists');
+    expect(screen.getByRole('note')).toHaveTextContent('Gulberg · Counter shelf');
+    expect(screen.getByRole('note')).toHaveTextContent('20 units on hand');
+    // the batch match and its units are reported on their own, untouched
+    expect(screen.getByText('12 units available')).toBeInTheDocument();
+    expect(base.onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('shows it for an unmatched alert too, and nothing when there is none', () => {
+    const { rerender } = render(
+      <DrapRecallReviewView
+        {...handlers()}
+        data={{ pending: [{ ...unmatched, untrackedStock }], decided: [] }}
+      />
+    );
+    expect(screen.getByRole('note')).toBeInTheDocument();
+    rerender(<DrapRecallReviewView {...handlers()} data={{ pending: [unmatched], decided: [] }} />);
+    expect(screen.queryByRole('note')).not.toBeInTheDocument();
+  });
 });

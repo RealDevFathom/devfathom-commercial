@@ -166,6 +166,26 @@ const DOMAIN_MESSAGES: Record<string, { message: string; field?: string }> = {
       "A serialized pack is received one pack per line. Scan each pack's 2D code; its serial is never copied to other packs.",
     field: 'receivedPacks',
   },
+  UNTRACKED_NOT_ELIGIBLE: {
+    message:
+      'Only a strip or unit below box level, inside a larger pack, can be received without batch and expiry. Receive this pack with its batch and expiry.',
+    field: 'packLevelId',
+  },
+  UNTRACKED_ACKNOWLEDGEMENT_REQUIRED: {
+    message:
+      'Tick that you understand batch and expiry will not be recorded before receiving this line without them.',
+    field: 'batchNumber',
+  },
+  UNTRACKED_SERIALIZED: {
+    message:
+      'A serialized or scanned 2D pack always carries its batch and expiry. Untick "Receive without batch and expiry", or clear the scan.',
+    field: 'serialNumber',
+  },
+  UNTRACKED_WITH_BATCH: {
+    message:
+      'A line received without batch and expiry must leave the batch and expiry blank. Clear them, or untick "Receive without batch and expiry".',
+    field: 'batchNumber',
+  },
   CARTON_PACK_COUNT: {
     message:
       'This GS1-128 carton label states a different pack count. Receive the count printed on the carton, or enter the packs by hand.',
@@ -189,6 +209,10 @@ const KNOWN_REJECTIONS = new Set([
   'PACK_CONVERSION_MISMATCH',
   'SERIALIZED_PACK_QUANTITY',
   'CARTON_PACK_COUNT',
+  'UNTRACKED_NOT_ELIGIBLE',
+  'UNTRACKED_ACKNOWLEDGEMENT_REQUIRED',
+  'UNTRACKED_SERIALIZED',
+  'UNTRACKED_WITH_BATCH',
   'REVERSAL_STOCK_MOVED',
   'REVERSAL_RECALL_HOLD',
   'REVERSAL_PACKS_OPENED',

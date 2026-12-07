@@ -13,6 +13,7 @@ import {
   assertGoodsReceiptTransition,
   assertSaleableOnReceipt,
   matchReceiptLine,
+  matchReceiptLineResult,
   PharmacyReceivingError,
   receiptDebitNoteLines,
   receiptLineQuantities,
@@ -906,5 +907,90 @@ describe('DEV-691 — GRN, purchase order and distributor bill three-way match',
     });
     expect(exceptions.map((exception) => exception.kind)).toEqual(['DAMAGE']);
     expect(receiptDebitNoteLines({ exceptions, line: LINE })).toEqual([]);
+  });
+});
+
+describe('UR1 untracked receipt lines', () => {
+  const evidence = {
+    supplierInvoiceRef: 'INV-1',
+    warrantyEvidenceRef: 'W-1',
+    canonicalUnitsPerPack: 10,
+    printedMrpMinor: 1_000,
+    supplier: { authorized: true, licences: [] },
+    supplierCompliance: { checksEnabled: false, version: 0 },
+    at: new Date('2026-06-01T00:00:00.000Z'),
+  } as unknown as SaleableEvidence;
+
+  it('accepts an untracked line with neither batch nor expiry', () => {
+    expect(() =>
+      assertSaleableOnReceipt({
+        ...evidence,
+        batchNumber: null,
+        printedExpiry: null,
+        untracked: true,
+      })
+    ).not.toThrow();
+  });
+
+  it('never reads a blank batch on a tracked line as untracked', () => {
+    expect(() =>
+      assertSaleableOnReceipt({ ...evidence, batchNumber: null, printedExpiry: null })
+    ).toThrow(expect.objectContaining({ reason: 'MISSING_BATCH' }));
+    expect(() =>
+      assertSaleableOnReceipt({ ...evidence, batchNumber: '  ', printedExpiry: null })
+    ).toThrow(expect.objectContaining({ reason: 'MISSING_BATCH' }));
+  });
+
+  it('refuses an untracked line that also carries a batch or an expiry', () => {
+    expect(() =>
+      assertSaleableOnReceipt({
+        ...evidence,
+        batchNumber: 'B1',
+        printedExpiry: null,
+        untracked: true,
+      })
+    ).toThrow(expect.objectContaining({ reason: 'UNTRACKED_WITH_BATCH' }));
+    expect(() =>
+      assertSaleableOnReceipt({
+        ...evidence,
+        batchNumber: null,
+        printedExpiry: new Date('2027-01-01T00:00:00.000Z'),
+        untracked: true,
+      })
+    ).toThrow(expect.objectContaining({ reason: 'UNTRACKED_WITH_BATCH' }));
+  });
+
+  it('skips the bill batch and expiry comparison and says so', () => {
+    const received = {
+      canonicalUnitsPerPack: 10,
+      arrivedCanonicalUnits: 100,
+      rejectedCanonicalUnits: 0,
+      rejectionReason: null,
+      invoicedPricePerPackMinor: 100,
+      receivedPacks: 10,
+      billed: {
+        paidPacks: 10,
+        batchNumber: 'BILL-1',
+        printedExpiry: new Date('2027-01-01T00:00:00.000Z'),
+      },
+    };
+    const tracked = matchReceiptLineResult({
+      ordered: null,
+      received: {
+        ...received,
+        batchNumber: 'PACK-1',
+        printedExpiry: new Date('2028-05-01T00:00:00.000Z'),
+      },
+    });
+    expect(tracked.batchExpiryComparison).toBe('COMPARED');
+    expect(tracked.exceptions.map((exception) => exception.kind)).toEqual(
+      expect.arrayContaining(['BATCH_CONFLICT', 'EXPIRY_CONFLICT'])
+    );
+    const untracked = matchReceiptLineResult({
+      ordered: null,
+      received: { ...received, untracked: true },
+    });
+    expect(untracked.batchExpiryComparison).toBe('SKIPPED_UNTRACKED');
+    expect(untracked.exceptions).toEqual([]);
   });
 });

@@ -11,6 +11,7 @@ import { StatusPill } from '@/components/ui/status-pill';
 import type { drapRecallReviewQueue } from '@/lib/pharmacy/drap-monitoring';
 import { trpc } from '@/lib/trpc';
 import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
+import { UntrackedStockNotice } from './untracked-stock-notice';
 
 type QueueData = Awaited<ReturnType<typeof drapRecallReviewQueue>>;
 type QueueItem = QueueData['pending'][number];
@@ -171,6 +172,7 @@ function PendingAlert({
       </div>
       <AlertEvidence item={item} />
       <MatchSummary item={item} />
+      <UntrackedStockNotice rows={item.untrackedStock} />
       {mode === 'idle' ? (
         <div className="flex flex-wrap gap-2">
           {item.matchStatus === 'MATCHED' ? (
