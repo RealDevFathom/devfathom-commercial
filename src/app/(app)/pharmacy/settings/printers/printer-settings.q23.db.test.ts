@@ -109,6 +109,16 @@ describe.skipIf(!runtimeUrl)('Q23 printer permissions in PostgreSQL', () => {
       await db.pharmacyBranchAssignment.create({
         data: { userId: cashier, branchId: localBranch },
       });
+      // OW3: these two ADMIN fixtures stand in for people who work across branches, so they hold
+      // the personal all-branches grant; branch reach no longer follows role ADMIN.
+      await db.userPermissionOverride.createMany({
+        data: [owner, denied].map((userId) => ({
+          userId,
+          capability: 'pharmacy:all-branches',
+          effect: 'ALLOW' as const,
+          reason: 'OW3 personal all-branches grant',
+        })),
+      });
       await db.userPermissionOverride.create({
         data: {
           userId: denied,

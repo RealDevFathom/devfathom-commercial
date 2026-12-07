@@ -24,6 +24,7 @@ import { linkLoyaltyCardToSale } from '@/lib/pharmacy/loyalty-card';
 import { toAuditJson } from '@/server/audit';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 const BRANCH = 'branch-main';
@@ -44,7 +45,7 @@ function fixture(options: { capabilities: string[]; assignedBranches: string[] }
     pharmacyBranchAssignment: {
       findMany: vi.fn(async () => options.assignedBranches.map((branchId) => ({ branchId }))),
     },
-    user: {
+    user: withReachUser({
       findUnique: vi.fn(async () => ({
         status: 'ACTIVE',
         organizationId: 'org-1',
@@ -53,7 +54,7 @@ function fixture(options: { capabilities: string[]; assignedBranches: string[] }
         },
         permissionOverrides: [],
       })),
-    },
+    }),
   };
   const context = {
     db,

@@ -54,12 +54,16 @@ const P = {
   safety: `perm_gaps_safety_${suffix}`, // pharmacy:safety only
   finance: `perm_gaps_finance_${suffix}`, // Finance template: reports:*
   granted: `perm_gaps_granted_${suffix}`, // Inventory + an explicit admin:access ALLOW
-  owner: `perm_gaps_owner_${suffix}`, // ADMIN, Owner template, no branch assignment
-  deniedOwner: `perm_gaps_denied_${suffix}`, // ADMIN, Owner template, admin:access DENY
+  owner: `perm_gaps_owner_${suffix}`, // ADMIN, the system owner role, no branch assignment
+  // ADMIN, Owner template, admin:access DENY; a DENY makes them no owner, so they reach every
+  // branch only through the personal all-branches grant (OW3).
+  deniedOwner: `perm_gaps_denied_${suffix}`,
+  mereAdmin: `perm_gaps_mere_${suffix}`, // ADMIN, safety + inventory, no assignment, no grant (OW3)
+  holder: `perm_gaps_holder_${suffix}`, // EMPLOYEE, safety + inventory, the all-branches grant, no assignment
 };
 type Role = 'ADMIN' | 'EMPLOYEE';
 const roleOf = (id: string): Role =>
-  id === P.owner || id === P.deniedOwner ? 'ADMIN' : 'EMPLOYEE';
+  id === P.owner || id === P.deniedOwner || id === P.mereAdmin ? 'ADMIN' : 'EMPLOYEE';
 
 const PERMISSION = { code: 'FORBIDDEN', message: 'You do not have permission for this action.' };
 const OUTSIDE = { code: 'NOT_FOUND', message: 'NOT_FOUND' };
@@ -186,6 +190,7 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
         pharmacist: ['pharmacy:dispense', 'pharmacy:catalogue-review', 'pharmacy:close'],
         inventory: ['pharmacy:inventory'],
         safety: ['pharmacy:safety'],
+        safetyInventory: ['pharmacy:safety', 'pharmacy:inventory'],
         finance: ['reports:operational', 'reports:financial'],
         owner: ['pharmacy:*', 'reports:operational', 'reports:financial', 'pharmacy:safety'],
       };
@@ -195,7 +200,9 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
         await db.organizationRole.create({
           data: {
             id: roleId[key],
-            key: `${key}-${suffix}`,
+            // OW3: the head-office owner holds the system `owner` role (the owner by definition).
+            key: key === 'owner' ? 'owner' : `${key}-${suffix}`,
+            isSystem: key === 'owner',
             name: key,
             permissions: {
               create: capabilities.map((capability) => ({ capability, effect: 'ALLOW' })),
@@ -212,6 +219,8 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
         [P.granted, 'inventory'],
         [P.owner, 'owner'],
         [P.deniedOwner, 'owner'],
+        [P.mereAdmin, 'safetyInventory'],
+        [P.holder, 'safetyInventory'],
       ];
       for (const [id, key] of people) {
         await db.user.create({
@@ -234,6 +243,12 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
             effect: 'DENY',
             reason: 'DEV-965 explicit deny',
           },
+          ...[P.deniedOwner, P.holder].map((userId) => ({
+            userId,
+            capability: 'pharmacy:all-branches',
+            effect: 'ALLOW' as const,
+            reason: 'OW3 personal all-branches grant',
+          })),
           {
             userId: P.granted,
             capability: 'admin:access',
@@ -458,12 +473,20 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
       expect(rows.map((row) => row.inventoryLotId)).not.toContain(fixture.dhaLotId);
     });
 
-    it('shows the head-office owner every branch', async () => {
-      const rows = await trace(P.owner);
+    it.each([
+      ['head-office owner', P.owner],
+      ['holder of the all-branches grant', P.holder],
+    ])('shows the %s every branch', async (_who, userId) => {
+      const rows = await trace(userId);
       expect(new Set(rows.map((row) => row.branchId))).toEqual(new Set([MAIN, DHA]));
       expect(rows.map((row) => row.inventoryLotId)).toEqual(
         expect.arrayContaining([fixture.mainLotId, fixture.dhaLotId])
       );
+    });
+
+    it('shows a mere ADMIN with the safety permission and no assignment no branch', async () => {
+      const rows = await trace(P.mereAdmin);
+      expect(rows).toEqual([]);
     });
   });
 
@@ -507,7 +530,7 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
     });
 
     it('refuses an ADMIN whose admin permission is explicitly denied', async () => {
-      // No branch assignment: the inventory ADMIN exception admits them to the branch
+      // No branch assignment: the personal all-branches grant admits them to the branch
       // (pharmacy:* covers pharmacy:inventory); the digest rule then refuses.
       await expect(digest(P.deniedOwner, P.stock)).rejects.toMatchObject(DIGEST_REFUSAL);
     });

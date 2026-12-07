@@ -5,10 +5,14 @@ vi.mock('server-only', () => ({}));
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
+  admittedBranchIds,
   assertBranchReach,
   BRANCH_REACH_REFUSAL,
   branchReach,
   branchReachAuditAnnotation,
+  mayReachAllBranchesWhere,
+  reachesAllBranches,
+  reachesBranch,
 } from './branch-admission';
 
 type Rule = { capability: string; effect: string };
@@ -28,6 +32,11 @@ function dbFor(person: Person | null) {
     user: {
       findFirst: async (args: unknown) => {
         calls.user = args;
+        // The owner-kind lookup asks for role ADMIN + ACTIVE; honour it as the database would.
+        const where = (args as { where: { role?: string; status?: string } }).where;
+        if (where.role !== undefined && (person?.role ?? 'EMPLOYEE') !== where.role) return null;
+        if (where.status !== undefined && (person?.status ?? 'ACTIVE') !== where.status)
+          return null;
         return person
           ? {
               status: person.status ?? 'ACTIVE',
@@ -47,7 +56,8 @@ function dbFor(person: Person | null) {
     pharmacyBranch: {
       findMany: async (args: unknown) => {
         calls.branches = args;
-        return ALL.map((id) => ({ id }));
+        const wanted = (args as { where: { id?: { in: string[] } } }).where.id?.in;
+        return ALL.filter((id) => !wanted || wanted.includes(id)).map((id) => ({ id }));
       },
     },
     pharmacyBranchAssignment: {
@@ -201,5 +211,49 @@ describe('OW2: branchReachAuditAnnotation', () => {
   it('writes nothing for the owner or an assigned person', () => {
     expect(branchReachAuditAnnotation({ reason: 'owner' }, 'b1')).toBeNull();
     expect(branchReachAuditAnnotation({ reason: null }, 'b1')).toBeNull();
+  });
+});
+
+describe('OW3: admittedBranchIds, reachesBranch, reachesAllBranches', () => {
+  const admitted = async (person: Person | null, ids?: string[]) =>
+    [...(await admittedBranchIds(dbFor(person).db, actor, ids))].sort();
+
+  it('refuses a mere other-admin a branch they are not assigned to', async () => {
+    const admin: Person = { role: 'ADMIN', roleKey: 'manager', assigned: ['b1'] };
+    expect(await admitted(admin, ['b2', 'b3'])).toEqual([]);
+    expect(await admitted(admin)).toEqual(['b1']);
+    expect(await reachesBranch(dbFor(admin).db, actor, 'b2')).toBe(false);
+    expect(await reachesAllBranches(dbFor(admin).db, actor)).toBe(false);
+  });
+  it('admits a holder of the all-branches grant to every active branch', async () => {
+    const holder: Person = { overrides: allow('pharmacy:all-branches'), assigned: ['b1'] };
+    expect(await admitted(holder)).toEqual(ALL);
+    expect(await admitted(holder, ['b2', 'b3'])).toEqual(['b2', 'b3']);
+    expect(await reachesBranch(dbFor(holder).db, actor, 'b3')).toBe(true);
+    expect(await reachesAllBranches(dbFor(holder).db, actor)).toBe(true);
+  });
+  it('keeps the system owner and the legacy owner admitted to every active branch', async () => {
+    expect(await admitted({ role: 'ADMIN', roleKey: 'owner-operator' })).toEqual(ALL);
+    expect(await admitted({ role: 'ADMIN', roleKey: 'owner' }, ['b2'])).toEqual(['b2']);
+    // No organisation role yet: the account that set the pharmacy up.
+    expect(await admitted({ role: 'ADMIN' })).toEqual(ALL);
+  });
+  it('gives an employee and an inactive holder their assignments or nothing', async () => {
+    expect(await admitted({ assigned: ['b2'] })).toEqual(['b2']);
+    expect(
+      await admitted({ status: 'INACTIVE', overrides: allow('pharmacy:all-branches') })
+    ).toEqual([]);
+  });
+  it('builds a candidate prefilter that is a superset: ADMIN, the owner role, or the grant', () => {
+    const where = mayReachAllBranchesWhere('org');
+    expect(where.OR).toEqual([
+      { role: 'ADMIN' },
+      { organizationRole: { key: 'owner', isSystem: true } },
+      {
+        permissionOverrides: {
+          some: { organizationId: 'org', capability: 'pharmacy:all-branches', effect: 'ALLOW' },
+        },
+      },
+    ]);
   });
 });

@@ -1,3 +1,4 @@
+import { reachesBranch } from '@/lib/pharmacy/branch-admission';
 import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -71,7 +72,11 @@ export async function mayIssueVoucher(
     !hasModule(await resolveOrganizationEntitlements(organizationId, db), 'pharmacy-crm')
   )
     return false;
-  return activeMemberMay(db, organizationId, issuerId, { owner: true });
+  // OW3: the issuer must also reach the branch (`branchReach`); role ADMIN does not cross.
+  return (
+    (await reachesBranch(db, { organizationId, actorId: issuerId }, branchId)) &&
+    (await activeMemberMay(db, organizationId, issuerId, { owner: true }))
+  );
 }
 
 /**

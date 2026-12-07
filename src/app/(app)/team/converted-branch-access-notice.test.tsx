@@ -1,9 +1,19 @@
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ query: vi.fn() }));
+const state = vi.hoisted(() => ({ query: vi.fn(), keep: vi.fn(), invalidate: vi.fn() }));
 vi.mock('@/lib/trpc', () => ({
-  trpc: { organizationAdmin: { convertedBranchAccess: { useQuery: state.query } } },
+  trpc: {
+    useUtils: () => ({
+      organizationAdmin: { convertedBranchAccess: { invalidate: state.invalidate } },
+    }),
+    organizationAdmin: {
+      convertedBranchAccess: { useQuery: state.query },
+      keepConvertedBranchAccess: {
+        useMutation: () => ({ mutate: state.keep, isPending: false, error: null }),
+      },
+    },
+  },
 }));
 vi.mock('./member-access-panel', () => ({
   MemberAccessButton: ({ userId, name }: { userId: string; name: string }) => (
@@ -42,8 +52,23 @@ describe('OW2: converted all-branches access notice', () => {
       screen.getByRole('button', { name: 'Review Bilal Raza' }).getAttribute('data-user')
     ).toBe('u2');
   });
+  it('offers Keep access per converted member and lists skipped administrators with the reason', () => {
+    state.query.mockReturnValue({
+      data: {
+        converted: [{ userId: 'u1', name: 'Ayesha Khan' }],
+        notConverted: [{ userId: 'u9', name: 'Dawood Malik', reason: 'Denied everything.' }],
+        withoutBranchLimit: [],
+      },
+    });
+    render(<ConvertedBranchAccessNotice />);
+    fireEvent.click(screen.getByRole('button', { name: /Keep access.*Ayesha Khan/ }));
+    expect(state.keep).toHaveBeenCalledWith({ userId: 'u1' });
+    const skipped = screen.getByRole('list', { name: /not converted/i });
+    expect(within(skipped).getByText('Dawood Malik')).toBeTruthy();
+    expect(within(skipped).getByText('Denied everything.')).toBeTruthy();
+  });
   it.each([
-    ['nobody was converted', { data: { converted: [], withoutBranchLimit: [] } }],
+    ['nobody was converted', { data: { converted: [], notConverted: [], withoutBranchLimit: [] } }],
     [
       'the viewer is not the owner (server returns nothing)',
       { data: { converted: [], withoutBranchLimit: [] } },

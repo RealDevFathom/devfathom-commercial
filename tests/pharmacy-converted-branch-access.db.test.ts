@@ -72,9 +72,32 @@ const future = new Date(Date.now() + 30 * 86_400_000);
       await member('inactive', owned, 'EMPLOYEE', 'access', 'INACTIVE');
       await member('nothing', owned, 'EMPLOYEE', 'plain');
       await member('lonelyAdmin', noOwner, 'ADMIN', 'plain');
+      // OW3: converted administrators (one on leave), one skipped for a wildcard deny, a
+      // demotion target given the grant by the owner, and an owner-kept grant.
+      await member('convAdmin', owned, 'ADMIN', 'plain');
+      await member('convOnLeave', owned, 'ADMIN', 'plain', 'ON_LEAVE');
+      await member('denyAdmin', owned, 'ADMIN', 'plain');
+      await member('ownerGiven', owned, 'ADMIN', 'plain');
+      await member('keepMe', owned, 'ADMIN', 'plain');
+      await member('cashierX', owned, 'EMPLOYEE', 'plain');
       await c.query(
         `INSERT INTO user_permission_overrides (id,"organizationId","userId",capability,effect,reason,"expiresAt","updatedAt") VALUES ($1,$2,$3,'admin:access','ALLOW','fixture',$4,now())`,
         [id('ex'), owned, id('byException'), future]
+      );
+      const grant = (key: string, reason: string, createdBy: string | null) =>
+        c.query(
+          `INSERT INTO user_permission_overrides (id,"organizationId","userId",capability,effect,reason,"createdById","updatedAt") VALUES ($1,$2,$3,'pharmacy:all-branches','ALLOW',$4,$5,now())`,
+          [id(`g_${key}`), owned, id(key), reason, createdBy]
+        );
+      const CONVERTED =
+        'Converted from administrator branch exception on 2026-12-07; owner to review';
+      await grant('convAdmin', CONVERTED, null);
+      await grant('convOnLeave', CONVERTED, null);
+      await grant('keepMe', CONVERTED, null);
+      await grant('ownerGiven', 'Ticked on the team screen', id('owner'));
+      await c.query(
+        `INSERT INTO user_permission_overrides (id,"organizationId","userId",capability,effect,reason,"updatedAt") VALUES ($1,$2,$3,'*','DENY','fixture',now())`,
+        [id('deny_star'), owned, id('denyAdmin')]
       );
     }, 60_000);
 
@@ -105,13 +128,107 @@ const future = new Date(Date.now() + 30 * 86_400_000);
         [id('byRole'), null],
       ]);
       // Administrators, owners, inactive members and members without the access are not listed.
-      expect(review.converted).toEqual([]);
+      expect(review.converted.map((m) => m.userId).sort()).toEqual(
+        [id('convAdmin'), id('convOnLeave'), id('keepMe')].sort()
+      );
+    });
+
+    it('lists converted administrators on leave, and the ones skipped for a wildcard deny with the reason', async () => {
+      const review = await list('owner');
+      expect(review.converted.map((m) => m.userId)).toContain(id('convOnLeave'));
+      expect(review.notConverted).toEqual([
+        expect.objectContaining({
+          userId: id('denyAdmin'),
+          reason: expect.stringMatching(/deny/i),
+        }),
+      ]);
     });
 
     it('shows nobody anything unless the viewer is the owner, and nothing in a support session', async () => {
+      const nothing = { converted: [], notConverted: [], withoutBranchLimit: [] };
       for (const actor of ['adminPlain', 'byRole', 'nothing'])
-        expect(await list(actor)).toEqual({ converted: [], withoutBranchLimit: [] });
-      expect(await list('owner', true)).toEqual({ converted: [], withoutBranchLimit: [] });
+        expect(await list(actor)).toEqual(nothing);
+      expect(await list('owner', true)).toEqual(nothing);
+    });
+
+    const overrideOf = async (key: string) =>
+      rows(
+        `SELECT reason, "createdById" FROM user_permission_overrides WHERE "userId"=$1 AND capability='pharmacy:all-branches'`,
+        [id(key)]
+      );
+    const auditOf = (action: string, target: string) =>
+      rows(
+        `SELECT action, "actorId", metadata FROM audit_logs WHERE "organizationId"=$1 AND action=$2 AND "targetId"=$3`,
+        [owned, action, id(target)]
+      );
+
+    it('removes only a converted grant when its holder is moved away from ADMIN, in the same transaction, with an audit row', async () => {
+      const { guardPharmacyAccessChanges } = await import('@/lib/team/pharmacy-access-guard');
+      const { CONVERTED_GRANT_REMOVED_AUDIT_ACTION } = await import('@/lib/team/converted-grant');
+      const { withTenantDb } = await import('@/lib/tenancy/scoped-db');
+      const demote = (key: string, fail = false) =>
+        withTenantDb(
+          owned,
+          (db) =>
+            guardPharmacyAccessChanges(
+              db,
+              {
+                organizationId: owned,
+                actor: { kind: 'system', source: 'PLATFORM' },
+                targetIds: [id(key)],
+                pinVerified: false,
+                action: 'test.demote',
+                describe: (name: string) => `Demoted ${name}`,
+                mode: 'role',
+              },
+              async () => {
+                await db.user.update({ where: { id: id(key) }, data: { role: 'EMPLOYEE' } });
+                if (fail) throw new Error('rollback');
+                return { targetIds: [id(key)], value: null };
+              }
+            ),
+          { userId: id('owner') }
+        );
+      // A failed demotion leaves the grant alone: the removal shares its transaction.
+      await expect(demote('convAdmin', true)).rejects.toThrow('rollback');
+      expect(await overrideOf('convAdmin')).toHaveLength(1);
+
+      await demote('convAdmin');
+      expect(await overrideOf('convAdmin')).toEqual([]);
+      const audit = await auditOf(CONVERTED_GRANT_REMOVED_AUDIT_ACTION, 'convAdmin');
+      expect(audit).toHaveLength(1);
+      expect(audit[0].metadata).toMatchObject({
+        role: { before: 'ADMIN', after: 'EMPLOYEE' },
+        removed: 1,
+      });
+
+      // An owner-given grant is never removed automatically.
+      await demote('ownerGiven');
+      expect(await overrideOf('ownerGiven')).toHaveLength(1);
+      expect(await auditOf(CONVERTED_GRANT_REMOVED_AUDIT_ACTION, 'ownerGiven')).toEqual([]);
+    });
+
+    it('lets only the owner keep converted access: it leaves the list, is audited, and then survives demotion', async () => {
+      const { keepConvertedBranchAccess } = await import('@/lib/team/converted-branch-access');
+      const { CONVERTED_GRANT_KEPT_AUDIT_ACTION, KEPT_BRANCH_ACCESS_REASON } =
+        await import('@/lib/team/converted-grant');
+      const { createTenantDb } = await import('@/lib/tenancy/scoped-db');
+      const keep = (actor: string, user: string, supportSession = false) =>
+        keepConvertedBranchAccess(createTenantDb(owned, id(actor)), {
+          organizationId: owned,
+          actorId: id(actor),
+          userId: id(user),
+          supportSession,
+        });
+      await expect(keep('adminPlain', 'keepMe')).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(keep('owner', 'keepMe', true)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(await keep('owner', 'cashierX')).toBe(false);
+      expect(await keep('owner', 'keepMe')).toBe(true);
+      expect(await overrideOf('keepMe')).toEqual([
+        { reason: KEPT_BRANCH_ACCESS_REASON, createdById: id('owner') },
+      ]);
+      expect(await auditOf(CONVERTED_GRANT_KEPT_AUDIT_ACTION, 'keepMe')).toHaveLength(1);
+      expect((await list('owner')).converted.map((m) => m.userId)).not.toContain(id('keepMe'));
     });
 
     it('writes one support audit row for an organisation with no owner, once only', async () => {

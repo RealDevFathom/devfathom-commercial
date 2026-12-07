@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { TRPCError } from '@trpc/server';
+import type { Prisma } from '@/generated/prisma/client';
 import { decideFromRules } from '@/lib/abac/capabilities';
 import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import { ALL_BRANCHES_ACTION } from '@/lib/pharmacy/branch-reach';
@@ -14,9 +15,11 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
  * - the person is the tenant's owner: an ACTIVE tenant ADMIN whose role is the built-in
  *   Owner / Operator, Owner or Administrator role, or who has no role yet (the account that set the
  *   pharmacy up), or
- * - the person holds an active assignment to that branch.
+ * - the person reaches the branch by `branchReach`: the owner, a holder of the personal
+ *   all-branches grant, or a person with an active assignment to that branch.
  *
- * A custom role never admits a branch by itself, whatever it grants.
+ * A custom role never admits a branch by itself, whatever it grants, and role ADMIN does not
+ * either.
  */
 export type BranchActor = { organizationId: string; actorId: string };
 
@@ -58,20 +61,52 @@ export async function admittedBranchIds(
     active: true,
     ...(branchIds ? { id: { in: [...branchIds] } } : {}),
   };
+  // OW3: the 'legacy-owner' / 'system-owner' kinds stay admitted everywhere in this step. Every
+  // other person reaches what `branchReach` gives: every active branch for the owner or a holder of
+  // the all-branches grant, otherwise only their assigned active branches. Role ADMIN alone never
+  // widens it.
   if (await isBranchOwner(db, actor)) {
     const branches = await db.pharmacyBranch.findMany({ where, select: { id: true } });
     return new Set(branches.map((branch) => branch.id));
   }
-  const assignments = await db.pharmacyBranchAssignment.findMany({
-    where: {
-      organizationId: actor.organizationId,
-      userId: actor.actorId,
-      active: true,
-      branch: where,
-    },
-    select: { branchId: true },
-  });
-  return new Set(assignments.map((row) => row.branchId));
+  const reach = await branchReach(db, actor);
+  const wanted = branchIds ? new Set(branchIds) : null;
+  return new Set(reach.branchIds.filter((id) => !wanted || wanted.has(id)));
+}
+
+/**
+ * OW3: a database pre-filter for "people who might reach every branch", for the member lists
+ * that narrow candidates before the exact check (`branchReach`, `counterBranchAssignmentDenial`)
+ * runs on each. It is a superset on purpose: role ADMIN (an owner by definition A is always an
+ * ADMIN with `*` or holds the system `owner` role) and anyone with a personal ALLOW row of the
+ * all-branches grant. It never decides access; the exact check does.
+ */
+export function mayReachAllBranchesWhere(organizationId: string): Prisma.UserWhereInput {
+  return {
+    OR: [
+      { role: 'ADMIN' },
+      { organizationRole: { key: 'owner', isSystem: true } },
+      {
+        permissionOverrides: {
+          some: { organizationId, capability: ALL_BRANCHES_ACTION, effect: 'ALLOW' },
+        },
+      },
+    ],
+  };
+}
+
+/** OW3: whether the person works at every branch (the owner or a holder of the grant). */
+export async function reachesAllBranches(db: ScopedDb, actor: BranchActor): Promise<boolean> {
+  return (await branchReach(db, actor)).organisationWide;
+}
+
+/** OW3: whether `branchId` is an active branch the person reaches, by `branchReach` alone. */
+export async function reachesBranch(
+  db: ScopedDb,
+  actor: BranchActor,
+  branchId: string
+): Promise<boolean> {
+  return (await branchReach(db, actor)).branchIds.includes(branchId);
 }
 
 export async function isAdmittedBranch(

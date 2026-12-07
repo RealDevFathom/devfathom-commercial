@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { reachUserRow } from '../../../tests/helpers/branch-reach-fakes';
 
 // DEV-879: these fixtures model an approver with no approval authenticator, so the PIN is
 // checked exactly as before. approval-authenticator.test.ts covers the authenticator path.
@@ -136,6 +137,8 @@ function callerFor(
       findFirst: async () => ({ id: 'medicine-1', controlled: true, manufacturer: 'Maker' }),
     },
     user: {
+      // OW3: the live row `branchReach` reads; the actor is assigned staff, never an owner.
+      findFirst: async () => reachUserRow('staff'),
       findUnique: async () => ({
         status: 'ACTIVE',
         organizationId: 'org-1',

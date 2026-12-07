@@ -2,7 +2,6 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
 import { can, subjectFromSession } from '@/lib/abac';
-import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import {
   cancelMyCustomerOrder,
   completeCustomerOrder,
@@ -27,6 +26,7 @@ import {
   PharmacyPortalError,
   type PortalRequestKind,
 } from '@/lib/pharmacy/customer-portal';
+import { reachesAllBranches } from '@/lib/pharmacy/branch-admission';
 import { actorManagesBranchDrawers } from '@/lib/pharmacy/counter-capability';
 import { portalWhatsAppReady } from '@/lib/pharmacy/portal-delivery';
 import { FamilyKhataError } from '@/lib/pharmacy/family-khata';
@@ -84,37 +84,16 @@ const outsideScope = () =>
   new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
 
 /**
- * DEV-845: a live tenant admin or owner reaches every active branch without an
- * assignment. The user record decides, not the session role, and any explicit
- * DENY rule (override or role) withdraws the exception, as in owner-access.
+ * DEV-845 / OW3: whoever works at every branch reaches every active branch without an
+ * assignment: the owner, or a holder of the personal all-branches grant. This is `branchReach`
+ * alone; role ADMIN and `admin:access` do not cross branches.
  */
 async function hasTenantWideOrdersAccess(
   ctx: TRPCContext,
   organizationId: string,
   actorId: string
 ): Promise<boolean> {
-  const member = await ctx.db.user.findFirst({
-    where: { id: actorId, organizationId, status: 'ACTIVE' },
-    select: {
-      role: true,
-      status: true,
-      organizationRole: {
-        select: {
-          key: true,
-          isSystem: true,
-          permissions: { select: { capability: true, effect: true } },
-        },
-      },
-      permissionOverrides: {
-        where: { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
-        select: { capability: true, effect: true },
-      },
-    },
-  });
-  if (!member) return false;
-  const rules = [...member.permissionOverrides, ...(member.organizationRole?.permissions ?? [])];
-  if (rules.some((rule) => rule.effect === 'DENY')) return false;
-  return member.role === 'ADMIN' || hasAllCapabilityAccess(member);
+  return reachesAllBranches(ctx.db, { organizationId, actorId });
 }
 
 /** The session tenant and actor, or UNAUTHORIZED / FORBIDDEN. */

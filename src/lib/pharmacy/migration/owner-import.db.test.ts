@@ -38,6 +38,8 @@ const people = {
   /** The same custom role on an ADMIN account, assigned to branch A only. */
   delegatedAdmin: id('delegated_admin'),
   unassignedAdmin: id('unassigned_admin'),
+  /** OW3: the same custom role on an account holding the personal all-branches grant. */
+  branchHolder: id('branch_holder'),
 };
 const branchA = id('branch_a');
 const branchB = id('branch_b');
@@ -198,6 +200,7 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
       [people.delegatedEmployee, id('role_delegated'), 'EMPLOYEE'],
       [people.delegatedAdmin, id('role_delegated'), 'ADMIN'],
       [people.unassignedAdmin, id('role_delegated'), 'ADMIN'],
+      [people.branchHolder, id('role_delegated'), 'EMPLOYEE'],
     ];
     for (const [userId, roleId, role] of users)
       await owner.query(
@@ -205,6 +208,11 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
          VALUES ($1, $2, $3, 'Synthetic person', $4, 'Pharmacy', 'Staff', $5, 'ACTIVE', now())`,
         [userId, org, roleId, `${userId}@owner-import.test`, role]
       );
+    await owner.query(
+      `INSERT INTO user_permission_overrides (id, "organizationId", "userId", capability, effect, reason, "updatedAt")
+       VALUES ($1, $2, $3, 'pharmacy:all-branches', 'ALLOW', 'OW3 personal all-branches grant', now())`,
+      [randomUUID(), org, people.branchHolder]
+    );
     await tenant(async (tx) => {
       for (const branchId of [branchA, branchB])
         await tx.pharmacyBranch.create({
@@ -379,8 +387,13 @@ suite('P05a / P10 owner opening import on PostgreSQL', () => {
         routers
           .router({ pharmacyMedicine: routers.medicine })
           .createCaller(context(userId, 'ADMIN')).pharmacyMedicine;
+      // OW3: the request names branch B because its requester reaches every branch (the personal
+      // grant); the person who runs it later is assigned to branch A only and is refused.
+      const request = await medicineCaller(people.branchHolder).createStagedMedicines({
+        batchId,
+        branchId: branchB,
+      });
       const api = medicineCaller(people.delegatedAdmin);
-      const request = await api.createStagedMedicines({ batchId, branchId: branchB });
       expect(request).toMatchObject({
         status: 'PENDING',
         changes: { json: { reorderBranchId: branchB } },

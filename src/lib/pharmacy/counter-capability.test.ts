@@ -6,7 +6,8 @@ vi.mock('@/lib/abac', async () => ({
   can: abac.can,
 }));
 
-import { actorManagesBranchDrawers } from './counter-capability';
+import { reachFakes, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
+import { actorManagesBranchDrawers, counterBranchAssignmentDenial } from './counter-capability';
 
 type Rule = { capability: string; effect: 'ALLOW' | 'DENY' };
 const manager: Rule[] = [
@@ -19,9 +20,18 @@ function fixture(options: {
   overrides?: Rule[];
   member?: { status: string; organizationId: string } | null;
   assigned?: boolean;
+  kind?: ReachKind;
+  reachStatus?: string;
 }) {
+  const reach = reachFakes(options.kind ?? 'staff', {
+    branches: ['b-1', 'b-2'],
+    assigned: options.assigned === false ? [] : ['b-1'],
+    status: options.reachStatus,
+  });
   return {
+    ...reach,
     user: {
+      ...reach.user,
       findUnique: vi.fn().mockResolvedValue(
         options.member === null
           ? null
@@ -33,9 +43,6 @@ function fixture(options: {
               permissionOverrides: options.overrides ?? [],
             }
       ),
-    },
-    pharmacyBranchAssignment: {
-      findFirst: vi.fn().mockResolvedValue(options.assigned === false ? null : { branchId: 'b-1' }),
     },
   };
 }
@@ -57,15 +64,15 @@ describe('actorManagesBranchDrawers (DEV-821)', () => {
       undefined,
       expect.objectContaining({ db, source: 'TRPC' })
     );
-    expect(db.pharmacyBranchAssignment.findFirst).toHaveBeenCalledWith({
+    expect(db.pharmacyBranchAssignment.findMany).toHaveBeenCalledWith({
       where: {
         organizationId: 'org-1',
         userId: 'user-1',
-        branchId: 'b-1',
         active: true,
         branch: { organizationId: 'org-1', active: true },
       },
       select: { branchId: true },
+      orderBy: { branchId: 'asc' },
     });
   });
 
@@ -105,9 +112,58 @@ describe('actorManagesBranchDrawers (DEV-821)', () => {
     await expect(decide(fixture(options))).resolves.toBe(false);
   });
 
-  it('admits a session ADMIN of the organization on any of its branches', async () => {
-    const db = fixture({ assigned: false });
+  it('refuses a mere session ADMIN at a branch they are not assigned to (OW3)', async () => {
+    const db = fixture({ assigned: false, kind: 'admin' });
+    await expect(decide(db, { ...employee, role: 'ADMIN' })).resolves.toBe(false);
+    expect(db.pharmacyBranchAssignment.findMany).toHaveBeenCalledOnce();
+  });
+
+  it('admits a mere ADMIN at a branch they are assigned to', async () => {
+    const db = fixture({ kind: 'admin' });
     await expect(decide(db, { ...employee, role: 'ADMIN' })).resolves.toBe(true);
-    expect(db.pharmacyBranchAssignment.findFirst).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, ReachKind]>([
+    ['the owner', 'owner'],
+    ['a holder of the all-branches grant', 'holder'],
+  ])('admits %s at an unassigned branch', async (_label, kind) => {
+    const db = fixture({ assigned: false, kind });
+    await expect(decide(db)).resolves.toBe(true);
+    expect(db.pharmacyBranchAssignment.findMany).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the live branch-reach user row is not ACTIVE', async () => {
+    const db = fixture({ kind: 'owner', reachStatus: 'SUSPENDED' });
+    await expect(decide(db)).resolves.toBe(false);
+  });
+});
+
+describe('counterBranchAssignmentDenial (OW3)', () => {
+  const denial = (db: ReturnType<typeof fixture>, branchId = 'b-1') =>
+    counterBranchAssignmentDenial(db as never, employee, 'org-1', branchId);
+
+  it.each<[string, ReachKind]>([
+    ['the owner', 'owner'],
+    ['a holder of the all-branches grant', 'holder'],
+  ])('passes %s at an unassigned branch', async (_label, kind) => {
+    await expect(denial(fixture({ assigned: false, kind }))).resolves.toBeNull();
+  });
+
+  it('refuses a mere ADMIN at an unassigned branch', async () => {
+    const db = fixture({ assigned: false, kind: 'admin' });
+    await expect(
+      counterBranchAssignmentDenial(db as never, { ...employee, role: 'ADMIN' }, 'org-1', 'b-1')
+    ).resolves.toBe('branch_forbidden');
+  });
+
+  it('passes an assigned user and refuses another branch', async () => {
+    await expect(denial(fixture({}))).resolves.toBeNull();
+    await expect(denial(fixture({}), 'b-2')).resolves.toBe('branch_forbidden');
+  });
+
+  it('refuses an inactive user', async () => {
+    await expect(denial(fixture({ kind: 'owner', reachStatus: 'SUSPENDED' }))).resolves.toBe(
+      'branch_forbidden'
+    );
   });
 });

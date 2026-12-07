@@ -35,6 +35,7 @@ import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { readUploadRegistryReport } from '@/lib/uploads/registry-report';
 import { readPharmacyRoleAccess, setPharmacyRoleSubRole } from '@/lib/team/role-sub-role-edit';
 import {
+  keepConvertedBranchAccess,
   listConvertedBranchAccess,
   reportOrganisationWithoutOwner,
 } from '@/lib/team/converted-branch-access';
@@ -322,9 +323,39 @@ export const organizationAdminRouter = router({
     if (!supportSession(ctx))
       await withPlatformDb((platformDb) =>
         reportOrganisationWithoutOwner(ctx.db, platformDb, orgId)
-      ).catch(() => false);
+      ).catch((error: unknown) => {
+        // Never swallowed: nobody can review the conversion and support has not been told.
+        console.error('[organization-admin] could not report an organisation with no owner', {
+          organizationId: orgId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return false;
+      });
     return review;
   }),
+
+  /** OW3: the owner keeps a converted administrator's all-branches access; it leaves the review. */
+  keepConvertedBranchAccess: adminProcedure
+    .meta(refuseSupportSession)
+    .input(z.object({ userId: z.string().trim().min(1).max(128) }).strict())
+    .mutation(async ({ ctx, input }) => {
+      assertPharmacySubRoles(ctx);
+      const kept = await ctx.db.$transaction((tx) =>
+        keepConvertedBranchAccess(tx as unknown as ScopedDb, {
+          organizationId: organizationId(ctx),
+          actorId: ctx.session.user.id,
+          userId: input.userId,
+          supportSession: supportSession(ctx),
+        })
+      );
+      if (!kept)
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'There is no converted access to keep.',
+        });
+      annotateAudit(ctx, { targetType: 'User', targetId: input.userId });
+      return { kept: true };
+    }),
 
   /**
    * DEV-959B: tick or untick one sub-role for one pharmacy member. Stored as a personal

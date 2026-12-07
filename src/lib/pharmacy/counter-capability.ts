@@ -1,6 +1,7 @@
 import { can, subjectFromSession } from '@/lib/abac';
 import { capabilityMatches } from '@/lib/abac/capabilities';
 import { ACTIVE_STATUSES } from '@/lib/auth/session-state';
+import { reachesBranch } from '@/lib/pharmacy/branch-admission';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 // DEV-295: accept canonical colon-delimited grants beside legacy dotted grants so migrated
@@ -90,9 +91,10 @@ export async function counterOperatorDenial(
 }
 
 /**
- * Branch-assignment gate alone: an organization ADMIN may act in any branch of
- * their organization, everyone else needs an active assignment to an active
- * branch. Managers who lease receipt blocks, grant lot quota or reject offline
+ * Branch gate alone, decided only by `branchReach` (OW3): the owner and a holder of the
+ * personal all-branches grant may act in any active branch of their organization,
+ * everyone else needs an active assignment to an active branch. Role ADMIN, and
+ * `admin:access`, do not cross branches. Managers who lease receipt blocks, grant lot quota or reject offline
  * commands pass `admin:access` instead of the counter grant, so they use this
  * check directly.
  */
@@ -102,18 +104,9 @@ export async function counterBranchAssignmentDenial(
   organizationId: string,
   branchId: string
 ): Promise<'branch_forbidden' | null> {
-  if (user.role === 'ADMIN') return null;
-  const assignment = await db.pharmacyBranchAssignment.findFirst({
-    where: {
-      organizationId,
-      userId: user.id,
-      branchId,
-      active: true,
-      branch: { organizationId, active: true },
-    },
-    select: { branchId: true },
-  });
-  return assignment ? null : 'branch_forbidden';
+  return (await reachesBranch(db, { organizationId, actorId: user.id }, branchId))
+    ? null
+    : 'branch_forbidden';
 }
 
 const DRAWER_MANAGER_CAPABILITIES = ['pharmacy:manage', 'pharmacy.manage'] as const;
@@ -123,8 +116,8 @@ const DRAWER_MANAGER_CAPABILITIES = ['pharmacy:manage', 'pharmacy.manage'] as co
  * of the branch rather than only a till they run. It is the counter's drawer-manager
  * gate as a decision: the canonical `pharmacy:manage` grant, an active membership of
  * this organization whose rules give a manager ALLOW with no DENY in the counter
- * family (an explicit DENY wins), and an active assignment to the branch (or the
- * session ADMIN exception). Evaluated live, so a revoked grant counts at once.
+ * family (an explicit DENY wins), and branch reach of the branch (`branchReach`: assigned,
+ * owner or all-branches holder). Evaluated live, so a revoked grant counts at once.
  */
 export async function actorManagesBranchDrawers(
   db: ScopedDb,
@@ -163,16 +156,5 @@ export async function actorManagesBranchDrawers(
   )
     return false;
   // The member is already confirmed to belong to this organization above.
-  if (user.role === 'ADMIN') return true;
-  const assignment = await db.pharmacyBranchAssignment.findFirst({
-    where: {
-      organizationId,
-      userId: user.id,
-      branchId,
-      active: true,
-      branch: { organizationId, active: true },
-    },
-    select: { branchId: true },
-  });
-  return Boolean(assignment);
+  return reachesBranch(db, { organizationId, actorId: user.id }, branchId);
 }

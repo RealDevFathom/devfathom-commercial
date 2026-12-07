@@ -25,6 +25,7 @@ import {
   rankSameSaltBrandsByMargin,
   suggestHigherMarginBrandMix,
 } from '@/lib/pharmacy/substitute-finder';
+import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
 
@@ -32,12 +33,16 @@ const app = router({ pharmacySales: pharmacySalesRouter });
 
 function caller(
   rules: { capability: string; effect: 'ALLOW' | 'DENY' }[],
-  { assignedBranches = ['branch-1'], role = 'EMPLOYEE' } = {}
+  {
+    assignedBranches = ['branch-1'],
+    role = 'EMPLOYEE',
+    kind = role === 'ADMIN' ? 'admin' : 'staff',
+  }: { assignedBranches?: string[]; role?: 'EMPLOYEE' | 'ADMIN'; kind?: ReachKind } = {}
 ) {
   const db = {
     pharmacyBranch: {
-      findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
-        where.id.in.map((id) => ({ id }))
+      findMany: vi.fn(async ({ where }: { where: { id?: { in: string[] } } }) =>
+        (where.id?.in ?? ['branch-1', 'branch-2']).map((id) => ({ id }))
       ),
       findFirst: vi.fn(async () => ({ id: 'branch-1' })),
     },
@@ -55,6 +60,8 @@ function caller(
         organizationRole: { permissions: rules },
         permissionOverrides: [],
       })),
+      // OW3: the live row `branchReach` reads.
+      findFirst: vi.fn(async () => reachUserRow(kind)),
     },
     auditLog: { create: vi.fn().mockResolvedValue({ id: 'audit-1' }) },
   };
@@ -147,11 +154,25 @@ describe('#745 brand margin optimiser access', () => {
     expect(suggestHigherMarginBrandMix).not.toHaveBeenCalled();
   });
 
-  it('lets an organization admin read any active branch without an assignment', async () => {
-    await caller([{ capability: 'pharmacy:manage', effect: 'ALLOW' }], {
-      assignedBranches: [],
-      role: 'ADMIN',
-    }).sameSaltMarginRanking(rankInput);
-    expect(rankSameSaltBrandsByMargin).toHaveBeenCalledTimes(1);
+  it('refuses a role ADMIN with no assignment and no all-branches grant', async () => {
+    await expect(
+      caller([{ capability: 'pharmacy:manage', effect: 'ALLOW' }], {
+        assignedBranches: [],
+        role: 'ADMIN',
+      }).sameSaltMarginRanking(rankInput)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(rankSameSaltBrandsByMargin).not.toHaveBeenCalled();
   });
+
+  it.each(['owner', 'holder'] as const)(
+    'lets the %s read any active branch without an assignment',
+    async (kind) => {
+      await caller([{ capability: 'pharmacy:manage', effect: 'ALLOW' }], {
+        assignedBranches: [],
+        role: 'ADMIN',
+        kind,
+      }).sameSaltMarginRanking(rankInput);
+      expect(rankSameSaltBrandsByMargin).toHaveBeenCalledTimes(1);
+    }
+  );
 });

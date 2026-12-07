@@ -217,6 +217,15 @@ async function seed(db: ScopedDb, f: Fixture) {
   await tenantDb.withOrganizationDefaults(db, f.home, async (tx) => {
     for (const site of [f.main, f.other]) await addBranch(tx, site.branchId);
     await addActor(tx, f.staff, f.main.branchId);
+    // OW3: the reviewer works across branches by the personal grant, not by role ADMIN.
+    await tx.userPermissionOverride.create({
+      data: {
+        userId: f.staff.id,
+        capability: 'pharmacy:all-branches',
+        effect: 'ALLOW',
+        reason: 'OW3 personal all-branches grant',
+      },
+    });
     await addActor(tx, f.cashier, f.main.branchId, 'pharmacy:manage');
     await addActor(tx, f.branchStaff, f.other.branchId);
     for (const right of permissions) await addActor(tx, f.denied[right], f.main.branchId, right);

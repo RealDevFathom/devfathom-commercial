@@ -24,6 +24,7 @@ vi.mock('@/server/audit', () => ({
 import { pharmacyMedicineRouter } from './pharmacy-medicine';
 import type { TRPCContext } from '../trpc';
 import { moduleForProcedure } from '@/lib/module-catalog';
+import { reachUserRow } from '../../../tests/helpers/branch-reach-fakes';
 
 const tabletPresentation = {
   medicineId: 'medicine_a',
@@ -55,7 +56,10 @@ function makeDb() {
     user: {
       findUnique: vi.fn().mockResolvedValue({ organizationRole: null, permissionOverrides: [] }),
       findMany: vi.fn().mockResolvedValue([]),
+      // OW3: the live row `branchReach` reads for the session actor: an ordinary assigned member.
+      findFirst: vi.fn().mockResolvedValue(reachUserRow('staff')),
     },
+    pharmacyBranch: { findMany: vi.fn().mockResolvedValue([{ id: 'branch_a' }]) },
     ingredient: model(),
     medicine: {
       ...model(),
