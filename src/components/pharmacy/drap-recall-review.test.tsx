@@ -2,10 +2,16 @@ import { EntitlementsProvider } from '@/components/entitlements-provider';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
+const allowed = vi.hoisted(() => ({ value: true }));
+vi.mock('@/lib/pharmacy/page-capability', () => ({
+  pageCapabilityAllowed: async () => allowed.value,
+}));
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     pharmacyInventory: {
       drapRecallQueue: { useQuery: () => ({ isLoading: true }) },
+      drapRecallUntrackedStock: { useQuery: () => ({ isLoading: true }) },
+      acknowledgeRecall: { useMutation: () => ({}) },
       confirmDrapRecall: { useMutation: () => ({}) },
       dismissDrapRecall: { useMutation: () => ({}) },
     },
@@ -68,10 +74,34 @@ const handlers = () => ({
 });
 
 describe('DRAP recall review screen', () => {
-  it('renders the route with one heading and an accessible loading state', () => {
-    render(<DrapRecallAlertsPage />);
+  it('renders the route with one heading and an accessible loading state', async () => {
+    allowed.value = true;
+    render(await DrapRecallAlertsPage());
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('DRAP recall alerts');
     expect(screen.getByRole('status')).toHaveTextContent('Loading');
+  });
+
+  it('refuses at page level a person without the safety capability', async () => {
+    allowed.value = false;
+    render(await DrapRecallAlertsPage());
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('DRAP recall alerts');
+    expect(screen.getByRole('alert')).toHaveTextContent('pharmacy safety access');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    allowed.value = true;
+  });
+
+  it('lists a confirmed recall under recalls in progress', () => {
+    render(
+      <DrapRecallReviewView
+        {...handlers()}
+        data={{
+          pending: [],
+          decided: [{ ...matched, reviewStatus: 'CONFIRMED', recallNoticeId: 'recall-1' }],
+        }}
+      />
+    );
+    expect(screen.getByRole('heading', { name: 'Recalls in progress' })).toBeInTheDocument();
+    expect(screen.getByText('Loading untracked stock…')).toBeInTheDocument();
   });
 
   it('renders error, permission and empty states', () => {

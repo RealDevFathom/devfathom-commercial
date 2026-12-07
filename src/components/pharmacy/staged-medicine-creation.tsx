@@ -185,8 +185,8 @@ export function StagedMedicineCreation({
         {state.barcodesNotAttached > 0 && (
           <p>
             {count(state.barcodesNotAttached)} barcodes were not added: they already belong to
-            another pack, the medicine already existed, they are longer than 64 characters, or
-            they have characters a scan would not match. Open a row to see which barcode.
+            another pack, the medicine already existed, they are longer than 64 characters, or they
+            have characters a scan would not match. Open a row to see which barcode.
           </p>
         )}
         {review && state.aliasesNotAdded + state.barcodesNotAttached > 0 && (

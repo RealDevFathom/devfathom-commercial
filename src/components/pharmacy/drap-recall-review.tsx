@@ -11,6 +11,7 @@ import { StatusPill } from '@/components/ui/status-pill';
 import type { drapRecallReviewQueue } from '@/lib/pharmacy/drap-monitoring';
 import { trpc } from '@/lib/trpc';
 import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
+import { RecallUntrackedStockList } from './recall-untracked-stock';
 import { UntrackedStockNotice } from './untracked-stock-notice';
 
 type QueueData = Awaited<ReturnType<typeof drapRecallReviewQueue>>;
@@ -271,6 +272,9 @@ export function DrapRecallReviewView({
   onDismiss: (ingestId: string, reason: string) => Promise<unknown>;
 }) {
   const timeZone = useWorkspaceTimeZone();
+  const confirmed = (data?.decided ?? []).filter(
+    (item) => item.reviewStatus === 'CONFIRMED' && item.recallNoticeId
+  );
   if (forbidden)
     return (
       <SectionCard title="Recall review permission required" titleLevel={2}>
@@ -319,6 +323,27 @@ export function DrapRecallReviewView({
           </ul>
         ) : (
           <p>No DRAP recall alerts are waiting. New alerts appear here after the daily check.</p>
+        )}
+      </SectionCard>
+      <SectionCard title="Recalls in progress" titleLevel={2}>
+        <p className="mb-4 text-sm text-text-muted">
+          Untracked stock of each confirmed recall&apos;s medicine at the branches you can see. This
+          list informs and records branch acknowledgements only; stock is never moved or blocked
+          from here.
+        </p>
+        {confirmed.length ? (
+          <ul className="divide-y divide-border-subtle">
+            <RecallUntrackedStockList
+              items={confirmed.map((item) => ({
+                recallNoticeId: item.recallNoticeId!,
+                title: item.medicine
+                  ? medicineLabel(item.medicine)
+                  : (item.alert.productName ?? item.sourceReference),
+              }))}
+            />
+          </ul>
+        ) : (
+          <p>No confirmed DRAP recalls yet. Confirmed recalls appear here.</p>
         )}
       </SectionCard>
       <SectionCard title="Recent decisions" titleLevel={2}>

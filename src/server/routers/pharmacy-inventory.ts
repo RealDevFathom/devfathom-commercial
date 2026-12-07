@@ -45,7 +45,7 @@ import {
   reverseRecallQuarantine,
   type DrapNotice,
 } from '@/lib/pharmacy/drap-monitoring';
-import { recallUntrackedStock } from '@/lib/pharmacy/untracked-stock';
+import { recallUntrackedStockForNotices } from '@/lib/pharmacy/untracked-stock';
 import {
   acknowledgeRecall,
   allocateRequestedTransfer,
@@ -1171,19 +1171,20 @@ export const pharmacyInventoryRouter = router({
     }),
 
   /**
-   * UR1: untracked stock (no batch or expiry) of the medicine a recall concerns, per branch and
-   * shelf, for the recall action screen. Limited to the caller's branches exactly like
+   * UR1: untracked stock (no batch or expiry) of the medicines the given recalls concern, per branch and
+   * shelf (rows carry their recall id), for the recall action screen. Limited to the caller's branches exactly like
    * `recallTrace`. Information for a hand check only: nothing is quarantined or recalled.
    */
   drapRecallUntrackedStock: regulatory
-    .input(z.object({ recallNoticeId: z.string().min(1) }).strict())
+    .input(z.object({ recallNoticeIds: z.array(z.string().min(1)).min(1).max(50) }).strict())
     .query(async ({ ctx, input }) => {
       try {
         const { organizationId, actorId } = actorFor(ctx);
-        return await recallUntrackedStock(
+        // One branch-reach lookup and three reads for every recall shown on the page.
+        return await recallUntrackedStockForNotices(
           ctx.db,
           organizationId,
-          input.recallNoticeId,
+          input.recallNoticeIds,
           await recallBranchIds(ctx, organizationId, actorId)
         );
       } catch (error) {

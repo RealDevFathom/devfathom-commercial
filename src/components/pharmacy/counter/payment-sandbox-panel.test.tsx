@@ -19,7 +19,9 @@ function setup() {
       onRecorded={async () => {}}
     />
   );
-  fireEvent.change(screen.getByLabelText('Amount (in paisa, 100 paisa = 1 rupee)'), { target: { value: '200' } });
+  fireEvent.change(screen.getByLabelText('Amount (in paisa, 100 paisa = 1 rupee)'), {
+    target: { value: '200' },
+  });
   fireEvent.change(screen.getByLabelText('Evidence reason'), {
     target: { value: 'Synthetic evidence' },
   });

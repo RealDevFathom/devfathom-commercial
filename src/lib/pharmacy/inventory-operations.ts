@@ -28,6 +28,7 @@ import {
   type QuarantineReleaseRights,
 } from './quarantine-holds';
 import type { LedgerScope } from './stock-ledger';
+import { recallUntrackedBranchIds } from './untracked-stock';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
 import { hasKnownExpiryPassed } from './unrecorded-batch';
 
@@ -1471,7 +1472,13 @@ export async function acknowledgeRecall(db: ScopedDb, scope: LedgerScope, notice
     },
     select: { id: true },
   });
-  if (!affectedLot) throw new PharmacyInventoryError('INVALID_STATE');
+  // A batch recall also reaches a branch that holds only untracked stock of the medicine: the
+  // recall screen lists it, so it must be able to acknowledge it (same rule as that list).
+  if (
+    !affectedLot &&
+    !(await recallUntrackedBranchIds(db, scope.organizationId, notice, [scope.branchId])).length
+  )
+    throw new PharmacyInventoryError('INVALID_STATE');
   return db.pharmacyRecallAcknowledgement.create({
     data: {
       organizationId: scope.organizationId,
@@ -1541,6 +1548,11 @@ export async function closeRecall(
   });
   const acknowledgedBranches = new Set(notice.acknowledgements.map(({ branchId }) => branchId));
   if (affectedBranches.some(({ branchId }) => !acknowledgedBranches.has(branchId)))
+    throw new PharmacyInventoryError('INVALID_STATE');
+  // The branches the recall screen lists (untracked stock of the medicine) must acknowledge too.
+  // A medicine-scope recall already counted them above; a batch-scope one did not.
+  const untrackedBranches = await recallUntrackedBranchIds(db, scope.organizationId, notice);
+  if (untrackedBranches.some((branchId) => !acknowledgedBranches.has(branchId)))
     throw new PharmacyInventoryError('INVALID_STATE');
   if (!acknowledgedBranches.size) {
     // A registered batch can be recalled before receipt. No branch can

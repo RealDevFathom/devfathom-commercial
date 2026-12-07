@@ -1695,6 +1695,68 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
     });
   });
 
+  describe('acknowledging a batch recall at a branch with only untracked stock', () => {
+    const safetyOnly = () =>
+      db.user.findUnique.mockResolvedValue({
+        organizationRole: { permissions: [{ capability: 'pharmacy:safety', effect: 'ALLOW' }] },
+        permissionOverrides: [],
+      });
+    const batchNotice = () => {
+      db.$queryRaw.mockResolvedValueOnce([{ id: 'recall_1' }] as never);
+      db.pharmacyRecallNotice.findFirst.mockResolvedValue({
+        id: 'recall_1',
+        batchId: 'batch_1',
+        medicineId: null,
+      });
+      db.pharmacyInventoryLot.findFirst.mockResolvedValue(null);
+      db.pharmacyManufacturingBatch.findFirst.mockResolvedValue({ medicineId: 'med_1' });
+    };
+
+    it('accepts it when the branch holds untracked stock of the medicine, in its own organisation only', async () => {
+      safetyOnly();
+      batchNotice();
+      db.pharmacyStockBalance.findMany.mockResolvedValue([
+        {
+          branchId: 'branch_a',
+          stockLocationId: 'shelf_1',
+          inventoryLotId: 'lot_u',
+          onHandUnits: 3,
+          location: { name: 'Counter shelf' },
+          lot: { branch: { name: 'A' }, batch: { medicineId: 'med_1' } },
+        },
+      ]);
+      await caller().acknowledgeRecall({ branchId: 'branch_a', recallNoticeId: 'recall_1' });
+      const where = db.pharmacyStockBalance.findMany.mock.calls[0]![0].where;
+      expect(where).toMatchObject({
+        organizationId: 'org_a',
+        branchId: { in: ['branch_a'] },
+        lot: { organizationId: 'org_a', untracked: true },
+      });
+      expect(db.pharmacyRecallAcknowledgement.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('still refuses a branch holding neither the batch nor untracked stock', async () => {
+      safetyOnly();
+      batchNotice();
+      db.pharmacyStockBalance.findMany.mockResolvedValue([]);
+      await expect(
+        caller().acknowledgeRecall({ branchId: 'branch_a', recallNoticeId: 'recall_1' })
+      ).rejects.toMatchObject({ message: 'INVALID_STATE' });
+      expect(db.pharmacyRecallAcknowledgement.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses a role ADMIN without the safety capability', async () => {
+      db.user.findUnique.mockResolvedValue({
+        organizationRole: { permissions: [] },
+        permissionOverrides: [],
+      });
+      await expect(
+        caller().acknowledgeRecall({ branchId: 'branch_a', recallNoticeId: 'recall_1' })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(db.pharmacyRecallAcknowledgement.create).not.toHaveBeenCalled();
+    });
+  });
+
   it('refuses a transfer whose source and destination are the same location', async () => {
     grant([allow('pharmacy:inventory')]);
     await expect(
@@ -3937,12 +3999,15 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
 
   describe('UR1 recall untracked stock branch limit', () => {
     const medicineNotice = () =>
-      db.pharmacyRecallNotice.findFirst.mockResolvedValue({
-        id: 'recall_1',
-        organizationId: 'org_a',
-        batchId: null,
-        medicineId: 'med_1',
-      });
+      db.pharmacyRecallNotice.findMany.mockResolvedValue([
+        {
+          id: 'recall_1',
+          batchId: null,
+          medicineId: 'med_1',
+          status: 'OPEN',
+          acknowledgements: [],
+        },
+      ]);
 
     it('limits the recall untracked list to the safety holder assigned branches', async () => {
       sessionRole = 'EMPLOYEE';
@@ -3950,7 +4015,7 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
       medicineNotice();
       db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_a' }]);
       db.pharmacyStockBalance.findMany.mockResolvedValue([]);
-      await caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' });
+      await caller().drapRecallUntrackedStock({ recallNoticeIds: ['recall_1'] });
       expect(db.pharmacyStockBalance.findMany.mock.calls[0]![0].where.branchId).toEqual({
         in: ['branch_a'],
       });
@@ -3962,7 +4027,7 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
       medicineNotice();
       db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
       await expect(
-        caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' })
+        caller().drapRecallUntrackedStock({ recallNoticeIds: ['recall_1'] })
       ).resolves.toEqual([]);
       expect(db.pharmacyStockBalance.findMany).not.toHaveBeenCalled();
     });
@@ -3974,7 +4039,7 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
         confirmReach(kind);
         medicineNotice();
         db.pharmacyStockBalance.findMany.mockResolvedValue([]);
-        await caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' });
+        await caller().drapRecallUntrackedStock({ recallNoticeIds: ['recall_1'] });
         expect(db.pharmacyStockBalance.findMany.mock.calls[0]![0].where).not.toHaveProperty(
           'branchId'
         );
@@ -3987,7 +4052,7 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
       medicineNotice();
       db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_a' }]);
       db.pharmacyStockBalance.findMany.mockResolvedValue([]);
-      await caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' });
+      await caller().drapRecallUntrackedStock({ recallNoticeIds: ['recall_1'] });
       expect(db.pharmacyStockBalance.findMany.mock.calls[0]![0].where.branchId).toEqual({
         in: ['branch_a'],
       });
@@ -3999,7 +4064,7 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
       medicineNotice();
       db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
       await expect(
-        caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' })
+        caller().drapRecallUntrackedStock({ recallNoticeIds: ['recall_1'] })
       ).resolves.toEqual([]);
       expect(db.pharmacyStockBalance.findMany).not.toHaveBeenCalled();
     });
@@ -4008,11 +4073,120 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
       sessionRole = 'EMPLOYEE';
       grant([allow('pharmacy:inventory')]);
       await expect(
-        caller().drapRecallUntrackedStock({ recallNoticeId: 'recall_1' })
+        caller().drapRecallUntrackedStock({ recallNoticeIds: ['recall_1'] })
       ).rejects.toMatchObject(CAPABILITY_REFUSAL);
     });
-  });
 
+    it('reads only the session organisation and finds no notice of another organisation', async () => {
+      grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+      confirmReach('owner');
+      medicineNotice();
+      db.pharmacyStockBalance.findMany.mockResolvedValue([]);
+      await caller().drapRecallUntrackedStock({ recallNoticeIds: ['recall_1'] });
+      expect(db.pharmacyRecallNotice.findMany.mock.calls[0]![0].where).toMatchObject({
+        id: { in: ['recall_1'] },
+        organizationId: 'org_a',
+      });
+      const read = db.pharmacyStockBalance.findMany.mock.calls[0]![0].where;
+      expect(read.organizationId).toBe('org_a');
+      expect(read.lot.organizationId).toBe('org_a');
+      // a notice id that belongs to another organisation is not found: nothing is read at all
+      db.pharmacyStockBalance.findMany.mockClear();
+      db.pharmacyRecallNotice.findMany.mockResolvedValue([]);
+      await expect(
+        caller().drapRecallUntrackedStock({ recallNoticeIds: ['recall_of_org_b'] })
+      ).resolves.toEqual([]);
+      expect(db.pharmacyStockBalance.findMany).not.toHaveBeenCalled();
+    });
+
+    it('says per row whether the branch has acknowledged and whether the recall is open', async () => {
+      grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+      confirmReach('owner');
+      db.pharmacyRecallNotice.findMany.mockResolvedValue([
+        {
+          id: 'recall_1',
+          medicineId: 'med_1',
+          batchId: null,
+          status: 'OPEN',
+          acknowledgements: [{ branchId: 'branch_a' }],
+        },
+      ]);
+      const balance = (branchId: string, onHandUnits: number) => ({
+        branchId,
+        stockLocationId: `shelf_${branchId}`,
+        inventoryLotId: `lot_${branchId}`,
+        onHandUnits,
+        location: { name: 'Counter shelf' },
+        lot: { branch: { name: branchId }, batch: { medicineId: 'med_1' } },
+      });
+      db.pharmacyStockBalance.findMany.mockResolvedValue([
+        balance('branch_a', 4),
+        balance('branch_b', 9),
+      ]);
+      const rows = await caller().drapRecallUntrackedStock({ recallNoticeIds: ['recall_1'] });
+      expect(rows.map((row) => [row.branchId, row.acknowledged, row.recallOpen])).toEqual([
+        ['branch_a', true, true],
+        ['branch_b', false, true],
+      ]);
+    });
+    it('answers several recalls with one read of notices and one of balances', async () => {
+      grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+      confirmReach('admin');
+      db.pharmacyBranchAssignment.findMany.mockClear();
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_a' }]);
+      db.pharmacyRecallNotice.findMany.mockResolvedValue([
+        {
+          id: 'recall_1',
+          medicineId: 'med_1',
+          batchId: null,
+          status: 'OPEN',
+          acknowledgements: [],
+        },
+        {
+          id: 'recall_2',
+          medicineId: null,
+          batchId: 'batch_2',
+          status: 'CLOSED',
+          acknowledgements: [],
+        },
+      ]);
+      db.pharmacyManufacturingBatch.findMany.mockResolvedValue([
+        { id: 'batch_2', medicineId: 'med_2' },
+      ]);
+      const balance = (medicineId: string) => ({
+        branchId: 'branch_a',
+        stockLocationId: `shelf_${medicineId}`,
+        inventoryLotId: `lot_${medicineId}`,
+        onHandUnits: 1,
+        location: { name: 'Shelf' },
+        lot: { branch: { name: 'A' }, batch: { medicineId } },
+      });
+      db.pharmacyStockBalance.findMany.mockClear();
+      db.pharmacyStockBalance.findMany.mockResolvedValue([balance('med_1'), balance('med_2')]);
+      const rows = await caller().drapRecallUntrackedStock({
+        recallNoticeIds: ['recall_1', 'recall_2'],
+      });
+      expect(rows.map((row) => [row.recallNoticeId, row.medicineId, row.recallOpen])).toEqual([
+        ['recall_1', 'med_1', true],
+        ['recall_2', 'med_2', false],
+      ]);
+      expect(db.pharmacyRecallNotice.findMany).toHaveBeenCalledTimes(1);
+      expect(db.pharmacyStockBalance.findMany).toHaveBeenCalledTimes(1);
+      expect(db.pharmacyStockBalance.findMany.mock.calls[0]![0].where.branchId).toEqual({
+        in: ['branch_a'],
+      });
+    });
+
+    it('refuses an empty list and more than fifty recalls', async () => {
+      grant([allow('pharmacy:safety')]);
+      await expect(caller().drapRecallUntrackedStock({ recallNoticeIds: [] })).rejects.toBeTruthy();
+      await expect(
+        caller().drapRecallUntrackedStock({
+          recallNoticeIds: Array.from({ length: 51 }, (_, i) => `r${i}`),
+        })
+      ).rejects.toBeTruthy();
+    });
+  });
   describe('inventoryLotPage', () => {
     const rawCalls = () => db.$queryRaw.mock.calls.map(([sql]) => sql as Prisma.Sql);
 

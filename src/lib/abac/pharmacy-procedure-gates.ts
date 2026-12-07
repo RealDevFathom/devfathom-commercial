@@ -550,11 +550,11 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyInventory.drapRecallUntrackedStock': {
-    gate: 'regulatory = capabilityProcedure(pharmacy:safety); rows limited to active branch assignments, every branch for the owner or an all-branches holder with pharmacy:inventory (role ADMIN alone is not enough)',
+    gate: 'regulatory = capabilityProcedure(pharmacy:safety); rows limited to active branch assignments, every branch for the owner or an all-branches holder with pharmacy:inventory (role ADMIN alone is not enough); each row also says whether the branch has acknowledged the recall (read only)',
     lines: ['controlled-medicines/trace-recall-their-branches'],
   },
   'pharmacyInventory.drapRecallQueue': {
-    gate: 'regulatory -> pharmacy:safety (whole pharmacy)',
+    gate: 'regulatory = capabilityProcedure(pharmacy:safety); alerts and their untracked stock limited to active branch assignments, every branch for the owner or an all-branches holder with pharmacy:inventory (role ADMIN alone is not enough)',
     lines: ['controlled-medicines/manage-recalls-whole-pharmacy'],
   },
   'pharmacyInventory.enrollColdChainSensor': {
