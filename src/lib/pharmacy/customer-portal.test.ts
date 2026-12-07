@@ -389,8 +389,10 @@ describe('DEV-15 customer requests', () => {
   });
 
   it('accepts a khata payment notice only for the customer’s own account with Raast set up', async () => {
+    const bind = vi.fn(async () => undefined);
     const make = (account: unknown, settings: unknown) =>
       asDb({
+        $queryRaw: bind,
         pharmacyFamilyAccount: { findFirst: async () => account },
         pharmacyBranch: { findFirst: async () => ({ manualPaymentSettings: settings }) },
         pharmacyCustomerPortalRequest: { create: vi.fn(async () => ({ id: 'r-1' })) },
@@ -414,6 +416,8 @@ describe('DEV-15 customer requests', () => {
         input
       )
     ).resolves.toEqual({ id: 'r-1' });
+    // The branch is bound from the session before the family account is read.
+    expect(bind).toHaveBeenCalledTimes(3);
   });
 
   it('lets a customer cancel only their own pending request', async () => {

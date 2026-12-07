@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   persist: vi.fn(),
   submit: vi.fn(),
   limit: vi.fn(),
+  audit: vi.fn(),
 }));
 vi.mock('@/lib/tenancy/host', () => ({
   requestHost: () => 'tenant.example.test',
@@ -16,7 +17,10 @@ vi.mock('@/lib/tenancy/host', () => ({
 }));
 vi.mock('@/lib/tenancy/scoped-db', () => ({
   withTenantDb: async (_org: string, run: (db: unknown) => Promise<unknown>) =>
-    run({ pharmacyCustomer: { findFirst: async () => ({ patientId: 'patient' }) } }),
+    run({
+      pharmacyCustomer: { findFirst: async () => ({ patientId: 'patient' }) },
+      auditLog: { create: mocks.audit },
+    }),
 }));
 vi.mock('@/lib/entitlements', () => ({
   resolveOrganizationEntitlements: async () => ({}),
@@ -60,6 +64,7 @@ beforeEach(() => {
   mocks.limit.mockResolvedValue({ ok: true });
   mocks.persist.mockResolvedValue({ sourceFileRef: '/fixture' });
   mocks.submit.mockResolvedValue({ id: 'request' });
+  mocks.audit.mockResolvedValue({});
 });
 
 it('uses multipart to store the full 5 MB photo through the existing prescription store', async () => {
@@ -107,4 +112,39 @@ it('does not store a photo if the portal session was revoked while uploading', a
   expect((await POST(request(8))).status).toBe(401);
   expect(mocks.persist).not.toHaveBeenCalled();
   expect(mocks.submit).not.toHaveBeenCalled();
+});
+
+it('writes one audit row for the accepted upload without file contents or health details', async () => {
+  expect((await POST(request(8))).status).toBe(200);
+  expect(mocks.audit).toHaveBeenCalledExactlyOnceWith({
+    data: expect.objectContaining({
+      organizationId: 'org',
+      actorType: 'ANONYMOUS',
+      actorName: 'portal-customer:customer',
+      source: 'REST_API',
+      category: 'PHARMACY',
+      operation: 'CREATE',
+      action: 'pharmacyPortal.uploadPrescription',
+      targetType: 'PharmacyCustomerPortalRequest',
+      targetId: 'request',
+      metadata: { branchId: 'main', customerId: 'customer', kind: 'RX_ORDER' },
+    }),
+  });
+  const text = JSON.stringify(mocks.audit.mock.calls[0]);
+  expect(text).not.toContain('test note');
+  expect(text).not.toContain('/fixture');
+});
+
+it('writes no audit row when the upload is refused', async () => {
+  mocks.session.mockResolvedValueOnce(session).mockResolvedValueOnce(null);
+  await POST(request(8));
+  expect(mocks.audit).not.toHaveBeenCalled();
+});
+
+it('fails the upload when the audit write is rejected', async () => {
+  mocks.audit.mockRejectedValueOnce(new Error('audit unavailable'));
+  // The audit row shares the request's transaction, so its failure propagates out of the
+  // transaction callback (rolling the request back) and the route never answers success.
+  await expect(POST(request(8))).rejects.toThrow('audit unavailable');
+  expect(mocks.audit).toHaveBeenCalledTimes(1);
 });
