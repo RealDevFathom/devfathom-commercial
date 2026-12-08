@@ -1,3 +1,5 @@
+BEGIN;
+
 -- A ready order that has no counter sale yet may be cancelled or expired, so its held
 -- stock is not stuck. Once a counter sale is linked, release is refused as before.
 -- Replaces only the transition guard; all other rules are unchanged.
@@ -31,3 +33,5 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$;
+
+COMMIT;
