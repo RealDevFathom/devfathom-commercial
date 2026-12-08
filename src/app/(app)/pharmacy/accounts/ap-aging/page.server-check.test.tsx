@@ -5,6 +5,12 @@
  */
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+// OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
+// the person reaches every branch the page lists.
+vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
+  reachedBranchFilter: async () => () => true,
+}));
 
 const mocks = vi.hoisted(() => ({
   resolveTenantActor: vi.fn(),
@@ -49,9 +55,19 @@ vi.mock('@/lib/pharmacy/accounts/ap-invoices', async () => ({
 vi.mock('@/server/trpc', async () => ({
   ...(await vi.importActual<typeof import('@/server/trpc')>('@/server/trpc')),
   createTRPCContext: vi.fn(async ({ session, organization }) => ({
-    db: {
-      pharmacyBranch: { findMany: mocks.branchFindMany, findFirst: mocks.branchFindFirst },
-    },
+    // OW4: a role ADMIN assigned to the branches these tests ask about.
+    db: withReach(
+      {
+        pharmacyBranch: { findMany: mocks.branchFindMany, findFirst: mocks.branchFindFirst },
+      } as never,
+      'admin',
+      {
+        branches: ['branch_1', 'branch_2', 'branch_of_another_org'],
+        // Assigned to the typed branch too, so this test still reaches the organisation's own
+        // branch lookup; reach itself is tested below and in the router tests.
+        assigned: ['branch_1', 'branch_of_another_org'],
+      }
+    ),
     entitlements: { organizationId: 'org_1', enabledModules: ['pharmacy-finance'], modules: [] },
     session,
     organization,
@@ -61,6 +77,7 @@ vi.mock('@/server/trpc', async () => ({
   })),
 }));
 
+import { withReach } from '../../../../../../tests/helpers/branch-reach-fakes';
 import ApAgingPage from './page';
 
 const actor = {
@@ -103,6 +120,13 @@ describe('ApAgingPage with the real AP router', () => {
     expect(output).not.toContain('AP-0001');
     expect(mocks.readApAging).not.toHaveBeenCalled();
     expect(mocks.readDrafts).not.toHaveBeenCalled();
+  });
+
+  it('refuses a branch the administrator is not assigned to before any branch or aging read', async () => {
+    const output = await html({ branch: 'branch_2', asOf: '2026-11-15' });
+    expect(mocks.branchFindFirst).not.toHaveBeenCalled();
+    expect(output).toContain('Aging unavailable');
+    expect(mocks.readApAging).not.toHaveBeenCalled();
   });
 
   it('reads aging for a branch the server accepts', async () => {

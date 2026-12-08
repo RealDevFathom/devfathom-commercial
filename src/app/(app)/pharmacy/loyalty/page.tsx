@@ -9,9 +9,11 @@ import { Button } from '@/components/ui/button';
 import { Stat } from '@/components/ui/stat';
 import { StatusPill } from '@/components/ui/status-pill';
 import { createTRPCContext } from '@/server/trpc';
+import { hasModule } from '@/lib/entitlements';
 import { pharmacyLoyaltyRouter } from './loyalty-router';
-import { formatWorkspaceDate, formatWorkspaceDateTime } from '@/lib/timezone';
+import { formatWorkspaceDate, formatWorkspaceDateTime, pharmacyShopTimezone } from '@/lib/timezone';
 import { LoyaltyCustomerSearch } from './customer-search';
+import { savedEarnChoice } from './earn-rate-choice';
 import { EarnRateForm } from './earn-rate-form';
 import { AdjustPointsForm } from './adjust-points-form';
 import { LoyaltyCardPanel } from './loyalty-card-panel';
@@ -52,9 +54,40 @@ async function loadLoyalty(text: (key: string) => string) {
   try {
     const ctx = await createTRPCContext();
     const caller = pharmacyLoyaltyRouter.createCaller(ctx);
-    // Times show on the organisation's clock (UTC when it has no zone).
-    const timeZone = ctx.organization?.timezone ?? null;
-    const branches = await caller.branches();
+    // Times show on the organisation's clock (Asia/Karachi when it has no zone).
+    const timeZone = pharmacyShopTimezone(ctx.organization?.timezone);
+    const user = ctx.session?.user;
+    const branches = await caller.branches().catch(async (error: unknown) => {
+      // Keep the router's refusal authoritative and do not load any ledger data.
+      if (
+        error instanceof TRPCError &&
+        error.code === 'FORBIDDEN' &&
+        user?.organizationId &&
+        user.role !== 'ADMIN' &&
+        user.organizationId === ctx.entitlements.organizationId &&
+        (!ctx.organization || ctx.organization.id === user.organizationId) &&
+        hasModule(ctx.entitlements, 'pharmacy-crm')
+      ) {
+        const organizationId = user.organizationId;
+        const managerAssignment = await ctx.db.pharmacyBranchAssignment.findFirst({
+          where: {
+            organizationId,
+            userId: user.id,
+            active: true,
+            branch: { organizationId, active: true },
+            user: {
+              organizationId,
+              status: { in: ['ACTIVE', 'ON_LEAVE'] },
+              organizationRole: { organizationId, isSystem: true, key: 'manager' },
+            },
+          },
+          select: { id: true },
+        });
+        return { state: 'settings-denied' as const, isBranchManager: !!managerAssignment };
+      }
+      throw error;
+    });
+    if ('state' in branches) return branches;
     if (!branches.length) return { state: 'empty' as const };
     const branchId = text('branchId') || branches[0]!.id;
     if (!branches.some((branch) => branch.id === branchId))
@@ -120,6 +153,25 @@ export default async function LoyaltyPage({
     />
   );
   const data = await loadLoyalty(text);
+  if (data.state === 'settings-denied') {
+    return (
+      <div className="min-w-0 space-y-6">
+        {header}
+        <SectionCard title="Loyalty access required" titleLevel={2}>
+          <p role="alert" className="text-sm text-text-muted">
+            {data.isBranchManager ? (
+              <>
+                <span>Only the owner or an administrator can change loyalty settings.</span> Ask an
+                owner to change points.
+              </>
+            ) : (
+              'You cannot change points.'
+            )}
+          </p>
+        </SectionCard>
+      </div>
+    );
+  }
   if (data.state === 'error') {
     const { denied } = data;
     return (
@@ -227,6 +279,8 @@ export default async function LoyaltyPage({
             khataEarns: current?.khataEarns ?? true,
             managerAdjustLimitPoints:
               current?.managerAdjustLimitPoints ?? DEFAULT_MANAGER_ADJUST_LIMIT_POINTS,
+            // P35: start from the rate in force, so saving another setting keeps it.
+            earn: savedEarnChoice(current, LOYALTY_EARN_PRESETS),
           }}
         />
         {earnRate.versions.length > 1 && (
@@ -347,7 +401,7 @@ export default async function LoyaltyPage({
               </caption>
               <thead className="font-mono text-xs uppercase">
                 <tr>
-                  {['Customer', 'Phone', 'Loyalty no.', 'Membership', 'Points'].map((t) => (
+                  {['Customer', 'Phone', 'Membership', 'Points'].map((t) => (
                     <th
                       key={t}
                       scope="col"
@@ -377,7 +431,6 @@ export default async function LoyaltyPage({
                     <td className="whitespace-nowrap p-3">
                       {c.phoneLast4 ? `ending ${c.phoneLast4}` : 'Not recorded'}
                     </td>
-                    <td className="break-all p-3 font-mono text-xs">{c.id}</td>
                     <td className="p-3">
                       <MembershipPill active={c.loyaltyActive !== false} />
                     </td>
@@ -390,14 +443,13 @@ export default async function LoyaltyPage({
         )}
         {hasMore && (
           <p role="status" className="mt-3 text-sm">
-            Showing the first 50 matches. Refine the name, phone or loyalty number to find another
-            account.
+            Showing the first 50 matches. Refine the name or phone number to find another account.
           </p>
         )}
         {!customers.length && (
           <p role="status" className="mt-3 text-sm">
-            No matching customers. Try another name, phone or loyalty number, or link a consenting
-            customer at the counter.
+            No matching customers. Try another name or phone number, or link a consenting customer
+            at the counter.
           </p>
         )}
       </SectionCard>
@@ -527,6 +579,7 @@ export default async function LoyaltyPage({
               branchId={branchId}
               customerId={customerId}
               activeCard={card ? { issuedAt: card.issuedAt.toISOString() } : null}
+              loyaltyActive={history.customer.loyaltyActive !== false}
               timeZone={timeZone}
             />
           </div>

@@ -78,7 +78,7 @@ describe('DEV-743 card-terminal attempt migration contract', () => {
       .map((line) => line.trim())
       .filter((line) => line && !line.startsWith('///'));
     const addition = readFileSync(
-      'prisma/migrations/20261204030100_pharmacy_terminal_late_review/migration.sql',
+      'prisma/migrations/20261207000700_pharmacy_terminal_late_review/migration.sql',
       'utf8'
     );
     for (const value of values) {

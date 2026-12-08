@@ -4,11 +4,17 @@ import { z } from 'zod';
 import { hasModule } from '@/lib/entitlements';
 import { can, subjectFromSession } from '@/lib/abac';
 import {
+  branchReach,
+  reachesAllBranches,
+  reachesBranch,
+  SWITCHED_PATH_REACH,
+} from '@/lib/pharmacy/branch-admission';
+import {
   adjustLoyaltyPoints,
   listLoyaltyCustomers,
   listLoyaltyRedemptions,
   readLoyaltyHistory,
-  readLoyaltyLiability,
+  readLoyaltyLiabilitySnapshot,
   LOYALTY_HISTORY_MAX_PAGE,
   LOYALTY_MAX_ADJUSTMENT_POINTS,
   PharmacyLoyaltyError,
@@ -116,14 +122,40 @@ export const membershipInput = branchInput
   .strict();
 
 /**
- * DEV-764: an owner (session administrator of this organization) or a manager actively
- * assigned to the branch, through the same manager gate as drawer cash movements. A cashier
- * is refused before any lock or write.
+ * DEV-764 / OW3: owner-level authority is held by whoever works at every branch (the owner, or a
+ * holder of the personal all-branches grant) and has `admin:access`. Role ADMIN with
+ * `admin:access` alone is no longer owner-level: such an administrator falls back to the drawer
+ * manager gate below, at the branches they reach. A cashier is refused before any lock or write.
  */
 async function isOwner(ctx: TRPCContext) {
   const user = ctx.session!.user;
+  if (!user.organizationId) return false;
   return (
-    user.role === 'ADMIN' &&
+    (await reachesAllBranches(
+      ctx.db,
+      { organizationId: user.organizationId, actorId: user.id },
+      SWITCHED_PATH_REACH
+    )) && (await can(subjectFromSession(user), 'admin:access', undefined, { db: ctx.db }))
+  );
+}
+
+/**
+ * OW3: the organisation-wide deactivation is the owner's alone, not an all-branches holder's and
+ * not an administrator's. The owner is decided by the one branch-reach rule with the switched-path
+ * options, so a person who holds the system Owner role but is not role ADMIN stays refused, as on
+ * develop.
+ */
+async function isOrganisationOwner(ctx: TRPCContext) {
+  const user = ctx.session!.user;
+  if (!user.organizationId) return false;
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId: user.organizationId, actorId: user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
+  return (
+    reach.reason === 'owner' &&
     (await can(subjectFromSession(user), 'admin:access', undefined, { db: ctx.db }))
   );
 }
@@ -143,7 +175,7 @@ async function requireAdjustAccess(ctx: TRPCContext, branchId: string) {
  */
 async function requireOwnerAccess(ctx: TRPCContext, branchId: string) {
   const scope = scopeFor(ctx, branchId);
-  if (!(await isOwner(ctx)))
+  if (!(await isOrganisationOwner(ctx)))
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Only the owner may deactivate a member for the whole organisation.',
@@ -158,15 +190,13 @@ async function requireOwnerAccess(ctx: TRPCContext, branchId: string) {
 async function requireHistoryAccess(ctx: TRPCContext, branchId: string) {
   const { scope, authority } = await requireAdjustAccess(ctx, branchId);
   if (authority === 'OWNER') return { scope, visibleBranchIds: undefined };
-  const assigned = await ctx.db.pharmacyBranchAssignment.findMany({
-    where: {
-      organizationId: scope.organizationId,
-      userId: scope.actorId,
-      active: true,
-      branch: { organizationId: scope.organizationId, active: true },
-    },
-    select: { branchId: true },
-  });
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId: scope.organizationId, actorId: scope.actorId },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
+  const assigned = reach.branchIds.map((id) => ({ branchId: id }));
   const visibleBranchIds = [...new Set([branchId, ...assigned.map((row) => row.branchId)])];
   return { scope, visibleBranchIds };
 }
@@ -363,7 +393,8 @@ export const pharmacyLoyaltyRouter = router({
   // DEV-764: value of unredeemed points, organization-wide and per branch.
   liability: adminProcedure.query(async ({ ctx }) => {
     const scope = scopeFor(ctx);
-    return readLoyaltyLiability(ctx.db, scope.organizationId);
+    // P35: one snapshot, so the totals and the per-branch rows agree.
+    return readLoyaltyLiabilitySnapshot(scope.organizationId, ctx.session?.user.id);
   }),
   // DEV-764: points redemptions at one branch, newest first.
   redemptions: adminProcedure
@@ -611,9 +642,20 @@ export const pharmacyLoyaltyRouter = router({
   }),
   customers: adminProcedure
     .input(branchInput.extend({ query: z.string().trim().max(100).default('') }).strict())
-    .query(({ ctx, input }) =>
-      historyRead(() => listLoyaltyCustomers(ctx.db, scopeFor(ctx, input.branchId), input.query))
-    ),
+    .query(async ({ ctx, input }) => {
+      const scope = scopeFor(ctx, input.branchId);
+      // OW3: an administrator reads the customers of the branches they reach, never of any branch.
+      if (
+        !(await reachesBranch(
+          ctx.db,
+          { organizationId: scope.organizationId, actorId: scope.actorId },
+          input.branchId,
+          SWITCHED_PATH_REACH
+        ))
+      )
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+      return historyRead(() => listLoyaltyCustomers(ctx.db, scope, input.query));
+    }),
   // DEV-909: the owner, or a manager of this branch (history scoped to their branches).
   history: auditedProtectedProcedure
     .input(

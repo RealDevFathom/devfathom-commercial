@@ -35,6 +35,7 @@ import { protectedProcedure, router, type TRPCContext } from '@/server/trpc';
  * who, for whom and when. All reads and writes are scoped to the session's organization.
  */
 
+const NOT_GRANTED = 'Only the owner or a manager who manages staff can reset a PIN.';
 const SUPPORT_REFUSED = 'A support session cannot set or reset a PIN.';
 
 function actor(ctx: TRPCContext): { organizationId: string; userId: string } {
@@ -167,7 +168,7 @@ export const pharmacyPinRouter = router({
         id: member.id,
         name: member.name,
         hasPin: withPin.has(member.id),
-        canReset: (await pinResetDenial(ctx.db, party, member)) === null,
+        canReset: (await pinResetDenial(ctx.db, party, member, organizationId)) === null,
       }))
     );
   }),
@@ -187,13 +188,14 @@ export const pharmacyPinRouter = router({
         password: input.currentPassword,
         purpose: 'pharmacy-pin',
       });
-      const [party, target] = await Promise.all([
-        liveParty(ctx.db, organizationId, userId),
-        liveParty(ctx.db, organizationId, input.userId),
-      ]);
-      if (!party || !target)
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Staff member not found.' });
-      const denial = await pinResetDenial(ctx.db, party, target);
+      // The caller's grant comes first, so a caller without it cannot tell an absent member
+      // from an existing one.
+      const party = await liveParty(ctx.db, organizationId, userId);
+      if (!party || !(await managesStaffPins(ctx.db, party)))
+        throw new TRPCError({ code: 'FORBIDDEN', message: NOT_GRANTED });
+      const target = await liveParty(ctx.db, organizationId, input.userId);
+      if (!target) throw new TRPCError({ code: 'NOT_FOUND', message: 'Staff member not found.' });
+      const denial = await pinResetDenial(ctx.db, party, target, organizationId);
       if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: denial });
       const revoked = await ctx.db.$transaction((tx) =>
         resetMemberPin(tx as unknown as ScopedDb, { organizationId, userId: target.id })

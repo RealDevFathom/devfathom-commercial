@@ -61,6 +61,8 @@ const template = (key: string): Rule[] =>
     effect: 'ALLOW' as const,
   }));
 const deny = (capability: string): Rule => ({ capability, effect: 'DENY' });
+const star: Rule = { capability: '*', effect: 'ALLOW' };
+const allBranches: Rule = { capability: 'pharmacy:all-branches', effect: 'ALLOW' };
 
 function fixture({
   roleRules = template('manager'),
@@ -77,6 +79,13 @@ function fixture({
     { id: ASSIGNED, name: 'Assigned', code: 'A', city: null },
     { id: OTHER, name: 'Other', code: 'O', city: null },
   ];
+  const member = {
+    role,
+    status: 'ACTIVE',
+    organizationId: ORG,
+    organizationRole: { key: 'manager', isSystem: true, permissions: roleRules },
+    permissionOverrides: overrides,
+  };
   const db = {
     $transaction: vi.fn(async (callback: (tx: unknown) => unknown): Promise<unknown> =>
       callback(db)
@@ -109,13 +118,9 @@ function fixture({
       ),
     },
     user: {
-      findUnique: vi.fn(async () => ({
-        role,
-        status: 'ACTIVE',
-        organizationId: ORG,
-        organizationRole: { key: 'manager', isSystem: true, permissions: roleRules },
-        permissionOverrides: overrides,
-      })),
+      findUnique: vi.fn(async () => member),
+      // OW3: `branchReach` reads the live row (status, role, role rules, overrides).
+      findFirst: vi.fn(async () => member),
     },
   };
   const ctx = {
@@ -186,10 +191,53 @@ describe('DEV-505 Manager template: day close', () => {
     await expect(caller.pharmacySales.dayCloseBranches()).rejects.toMatchObject(FORBIDDEN);
   });
 
-  it('keeps every branch for an administrator', async () => {
+  it('OW3: refuses a mere administrator with no assignment and no all-branches grant', async () => {
     const { caller } = fixture({ role: 'ADMIN', roleRules: [], assigned: [] });
+    await expect(caller.pharmacySales.dayCloseBranches()).rejects.toMatchObject(FORBIDDEN);
+  });
+
+  it.each([
+    ['an administrator holding the * allow', { role: 'ADMIN' as const, roleRules: [star] }],
+    // The grant says where, the day-close permission says whether: the holder also carries the
+    // Manager template (`pharmacy:manage`), so they close at every branch without an assignment.
+    [
+      'a non-owner holding the all-branches override',
+      { role: 'EMPLOYEE' as const, roleRules: template('manager'), overrides: [allBranches] },
+    ],
+    [
+      'a non-owner holding the all-branches override and pharmacy:close',
+      {
+        role: 'EMPLOYEE' as const,
+        roleRules: [{ capability: 'pharmacy:close', effect: 'ALLOW' as const }],
+        overrides: [allBranches],
+      },
+    ],
+  ])('keeps every branch for %s', async (_name, options) => {
+    const { caller } = fixture({ ...options, assigned: [] });
     const result = await caller.pharmacySales.dayCloseBranches();
     expect(result.branches.map((branch) => branch.id)).toEqual([ASSIGNED, OTHER]);
+  });
+
+  it('refuses a holder of the all-branches override who has no day-close permission', async () => {
+    const { ctx, caller } = fixture({
+      role: 'EMPLOYEE',
+      roleRules: [],
+      overrides: [allBranches],
+      assigned: [],
+    });
+    expect(await canClosePharmacyDay(ctx)).toBe(false);
+    await expect(caller.pharmacySales.dayCloseBranches()).rejects.toMatchObject(FORBIDDEN);
+  });
+
+  it('refuses a holder of the all-branches override whose pharmacy:close is denied', async () => {
+    const { ctx, caller } = fixture({
+      role: 'EMPLOYEE',
+      roleRules: template('manager'),
+      overrides: [allBranches, deny('pharmacy:close')],
+      assigned: [],
+    });
+    expect(await canClosePharmacyDay(ctx)).toBe(false);
+    await expect(caller.pharmacySales.dayCloseBranches()).rejects.toMatchObject(FORBIDDEN);
   });
 });
 
@@ -256,8 +304,33 @@ describe('DEV-505 Manager template: reports', () => {
     await expect(caller.pharmacyReports.catalog()).rejects.toMatchObject(FORBIDDEN);
   });
 
-  it('keeps organization-wide reports for an Auditor', async () => {
+  // OW5: operational reports follow branch reach. The Auditor's grant says what they may read,
+  // never where: they read the branches they are assigned to, and every branch only when the
+  // owner gave them the all-branches grant.
+  it('refuses an Auditor with no branch assignment and no all-branches grant', async () => {
     const { caller } = fixture({ roleRules: template('auditor'), assigned: [] });
+    await expect(
+      caller.pharmacyReports.commandCentre({ from: '2026-11-08', to: '2026-11-14' })
+    ).rejects.toMatchObject(FORBIDDEN);
+    expect(readPharmacyOwnerCommandCentre).not.toHaveBeenCalled();
+  });
+
+  it('reads only the assigned branch for an assigned Auditor', async () => {
+    const { caller } = fixture({ roleRules: template('auditor') });
+    expect((await caller.pharmacyReports.branches()).branches.map((b) => b.id)).toEqual([ASSIGNED]);
+    await caller.pharmacyReports.commandCentre({ from: '2026-11-08', to: '2026-11-14' });
+    expect(readPharmacyOwnerCommandCentre).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ branchIds: [ASSIGNED] })
+    );
+  });
+
+  it('keeps organization-wide reports for an Auditor holding the all-branches grant', async () => {
+    const { caller } = fixture({
+      roleRules: template('auditor'),
+      overrides: [allBranches],
+      assigned: [],
+    });
     const result = await caller.pharmacyReports.commandCentre({
       from: '2026-11-08',
       to: '2026-11-14',
@@ -296,7 +369,7 @@ describe('DEV-505 Manager template: purchasing and inventory', () => {
 });
 
 describe('DEV-505 Manager template: inventory mutations', () => {
-  const OUTSIDE_SCOPE = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
+  const OUTSIDE_SCOPE = { code: 'NOT_FOUND', message: 'NOT_FOUND' };
   const mutations = [
     [
       'approveCount',

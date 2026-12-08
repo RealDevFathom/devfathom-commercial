@@ -19,7 +19,10 @@ function mutation(name: string) {
 }
 
 vi.mock('next-auth/react', () => ({
-  useSession: () => ({ status: 'unauthenticated', data: null }),
+  useSession: () => ({
+    status: 'authenticated',
+    data: { user: { id: 'example-admin', role: 'ADMIN' } },
+  }),
 }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/app/(app)/team/team-content', () => ({ AddMemberModal: () => null }));

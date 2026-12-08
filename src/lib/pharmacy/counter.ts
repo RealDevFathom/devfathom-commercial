@@ -24,8 +24,11 @@ import {
   type StockDisposition,
 } from './inventory';
 import {
+  markUnsellableSaleUnits,
   previewSaleLine,
   resolveCounterSaleUnits,
+  saleLineLotFits,
+  saleLineServableUnits,
   type CounterPackMismatch,
   type SaleUnitKind,
   type SaleUnitOption,
@@ -174,6 +177,7 @@ type BalanceRow = {
   stockLocationId: string;
   disposition: StockDisposition;
   onHandUnits: number;
+  sealedPacks: number;
 };
 
 const DEFAULT_LIMIT = 20;
@@ -249,7 +253,10 @@ async function matchMedicineIds(
         where: {
           organizationId: scope.organizationId,
           normalizedCode: normalized,
-          presentation: { medicine: { saleable: true } },
+          presentation: {
+            organizationId: scope.organizationId,
+            medicine: { organizationId: scope.organizationId, saleable: true },
+          },
         },
         select: { presentation: { select: { medicineId: true } } },
       })
@@ -300,8 +307,11 @@ async function matchMedicineIds(
       db.medicineStrengthComponent.findMany({
         where: {
           organizationId: scope.organizationId,
-          medicine: { saleable: true },
-          OR: [{ ingredient: { name: text } }, { unit: text }],
+          medicine: { organizationId: scope.organizationId, saleable: true },
+          OR: [
+            { ingredient: { organizationId: scope.organizationId, name: text } },
+            { unit: text },
+          ],
         },
         select: { medicineId: true },
         orderBy: [{ medicineId: 'asc' }, { id: 'asc' }],
@@ -310,7 +320,7 @@ async function matchMedicineIds(
       db.presentation.findMany({
         where: {
           organizationId: scope.organizationId,
-          medicine: { saleable: true },
+          medicine: { organizationId: scope.organizationId, saleable: true },
           OR: [{ presentation: text }, { dosageForm: text }, { route: text }],
         },
         select: { medicineId: true },
@@ -342,7 +352,7 @@ async function matchMedicineIds(
           where: {
             organizationId: scope.organizationId,
             normalizedValue: { startsWith: normalized },
-            medicine: { saleable: true },
+            medicine: { organizationId: scope.organizationId, saleable: true },
           },
           select: { medicineId: true },
           orderBy: [{ normalizedValue: 'asc' }, { medicineId: 'asc' }],
@@ -701,15 +711,21 @@ async function hydrateCounterRows(
     db.medicine.findMany({
       where: { organizationId: scope.organizationId, id: { in: medicineIds }, saleable: true },
       include: {
-        strengths: { include: { ingredient: { select: { name: true } } } },
-        presentations: { orderBy: { createdAt: 'asc' } },
+        strengths: {
+          where: { organizationId: scope.organizationId },
+          include: { ingredient: { select: { name: true } } },
+        },
+        presentations: {
+          where: { organizationId: scope.organizationId },
+          orderBy: { createdAt: 'asc' },
+        },
       },
     }),
     db.pharmacyInventoryLot.findMany({
       where: {
         organizationId: scope.organizationId,
         branchId: scope.branchId,
-        batch: { medicineId: { in: medicineIds } },
+        batch: { organizationId: scope.organizationId, medicineId: { in: medicineIds } },
       },
       select: {
         id: true,
@@ -725,7 +741,7 @@ async function hydrateCounterRows(
     db.packLevel.findMany({
       where: {
         organizationId: scope.organizationId,
-        presentation: { medicineId: { in: medicineIds } },
+        presentation: { organizationId: scope.organizationId, medicineId: { in: medicineIds } },
       },
       select: {
         id: true,
@@ -741,7 +757,10 @@ async function hydrateCounterRows(
     db.medicinePackMrp.findMany({
       where: {
         organizationId: scope.organizationId,
-        packLevel: { presentation: { medicineId: { in: medicineIds } } },
+        packLevel: {
+          organizationId: scope.organizationId,
+          presentation: { organizationId: scope.organizationId, medicineId: { in: medicineIds } },
+        },
       },
       select: { packLevelId: true, batchReference: true, roundingIncrementMinor: true },
     }),
@@ -760,6 +779,7 @@ async function hydrateCounterRows(
           stockLocationId: true,
           disposition: true,
           onHandUnits: true,
+          sealedPacks: true,
         },
       })
     : [];
@@ -841,6 +861,8 @@ async function hydrateCounterRows(
     let labelLotRow: LotRow | null = null;
     let labelLotLocationId: string | null = null;
     const sellableLots = new Map<string, LotRow>();
+    /** Every sellable bucket, so each sale unit counts only the lots that may serve it. */
+    const sellableBuckets: { lot: LotRow; balance: BalanceRow }[] = [];
 
     for (const lot of medicineLots) {
       if (lot.id === labelLotId) {
@@ -870,6 +892,7 @@ async function hydrateCounterRows(
         }
         onHandUnits += balance.onHandUnits;
         sellableLots.set(lot.id, lot);
+        sellableBuckets.push({ lot, balance });
         const better = best === null || fefoBefore(lot, best.lot);
         if (better) best = { lot, locationId: balance.stockLocationId };
       }
@@ -926,25 +949,74 @@ async function hydrateCounterRows(
         })
       : 1;
 
+    // A unit whose price would be zero stays listed, marked, and is never quoted.
+    if (priced) {
+      saleUnits = markUnsellableSaleUnits(saleUnits, {
+        printedMrpMinor: priced.printedMrpMinor,
+        unitsPerPack: priced.unitsPerPack,
+        roundingIncrementMinor,
+      });
+    }
+
+    // T3e review 3: a sale unit's count comes only from the lots the sale allocator lets
+    // it take (`saleLineLotFits`): never a mis-sized lot's loose units, never a lot at
+    // another level for a pack accepted through its own lot, whole sealed packs only there.
+    const medicineLevels = packLevels.filter((level) =>
+      medicine.presentations.some((entry) => entry.id === level.presentationId)
+    );
+    const servingBuckets = labelLot
+      ? sellableBuckets.filter((bucket) => bucket.lot.id === labelLot!.inventoryLotId)
+      : sellableBuckets;
+    const servableUnits = (option: SaleUnitOption) => {
+      const fits = saleLineLotFits({
+        packLevels: medicineLevels,
+        presentations: new Map(
+          medicine.presentations.map((entry) => [
+            entry.id,
+            { presentation: entry.presentation, dosageForm: entry.dosageForm },
+          ])
+        ),
+        line: {
+          packLevelId: option.packLevelId,
+          canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
+          saleUnit: option.kind,
+        },
+        lots: servingBuckets.map((bucket) => bucket.lot),
+        at,
+      });
+      return servingBuckets.reduce(
+        (total, bucket, index) =>
+          total +
+          saleLineServableUnits(fits[index]!.fit, {
+            unitsPerPack: bucket.lot.unitsPerPack,
+            sealedPacks: bucket.balance.sealedPacks,
+            availableUnits: bucket.balance.onHandUnits,
+          }),
+        0
+      );
+    };
+
     const saleableUnits = priced
-      ? saleUnits.map((option) => {
-          const preview = previewSaleLine({
-            option,
-            quantity: 1,
-            printedMrpMinor: priced!.printedMrpMinor,
-            unitsPerPack: priced!.unitsPerPack,
-            roundingIncrementMinor,
-            availableUnits,
-          });
-          return {
-            kind: option.kind,
-            levelLabel: option.levelLabel,
-            canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
-            wholeUnits: Math.floor(availableUnits / option.canonicalUnitsPerSaleUnit),
-            unitPriceMinor: preview.unitPriceMinor,
-            proRataCeilingMinor: preview.proRataCeilingMinor,
-          };
-        })
+      ? saleUnits
+          .filter((option) => !option.notSellableReason)
+          .map((option) => {
+            const preview = previewSaleLine({
+              option,
+              quantity: 1,
+              printedMrpMinor: priced!.printedMrpMinor,
+              unitsPerPack: priced!.unitsPerPack,
+              roundingIncrementMinor,
+              availableUnits,
+            });
+            return {
+              kind: option.kind,
+              levelLabel: option.levelLabel,
+              canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
+              wholeUnits: Math.floor(servableUnits(option) / option.canonicalUnitsPerSaleUnit),
+              unitPriceMinor: preview.unitPriceMinor,
+              proRataCeilingMinor: preview.proRataCeilingMinor,
+            };
+          })
       : [];
 
     // A sellable scanned lot is shown as itself: its batch, expiry and shelf.

@@ -39,6 +39,8 @@ export const WHOLE_RECEIPT_REVERSAL_ONLY =
 export const receiptReversalRefusals = {
   REVERSAL_STOCK_MOVED: `Some of the stock this receipt brought in has since been sold, transferred, quarantined or written off. ${WHOLE_RECEIPT_REVERSAL_ONLY}`,
   REVERSAL_PACKS_OPENED: `Sealed packs from this receipt have since been opened into loose units. ${WHOLE_RECEIPT_REVERSAL_ONLY}`,
+  REVERSAL_RECALL_HOLD:
+    'A recall holds stock from this receipt. The receipt cannot be reversed while those units are held. Ask pharmacy safety to review the recall.',
 } as const;
 
 export class PharmacyReceivingError extends Error {
@@ -71,9 +73,18 @@ export class PharmacyReceivingError extends Error {
       | 'PACK_CONVERSION_MISMATCH'
       | 'EXPIRED_PACK'
       | 'SERIALIZED_PACK_QUANTITY'
+      /** UR1: an untracked line's pack level is top-level or at box level or above. */
+      | 'UNTRACKED_NOT_ELIGIBLE'
+      /** UR1: the disclaimer was not acknowledged for an untracked line. */
+      | 'UNTRACKED_ACKNOWLEDGEMENT_REQUIRED'
+      /** UR1: a serialized GS1 pack names ONE pack and a batch; it is always tracked. */
+      | 'UNTRACKED_SERIALIZED'
+      /** UR1: an untracked line must not also carry a batch or an expiry. */
+      | 'UNTRACKED_WITH_BATCH'
       | 'CARTON_PACK_COUNT'
       /** Reversal refused: received units have since been sold, moved or written off. */
       | 'REVERSAL_STOCK_MOVED'
+      | 'REVERSAL_RECALL_HOLD'
       /** Reversal refused: the units are still here, but sealed packs were opened. */
       | 'REVERSAL_PACKS_OPENED'
   ) {
@@ -105,10 +116,15 @@ function assertMoney(value: number): void {
 // ---------------------------------------------------------------------------
 
 export type SaleableEvidence = {
-  /** The manufacturer's batch number as printed on the pack. */
-  batchNumber: string;
+  /** The manufacturer's batch number as printed on the pack. Null only on an untracked line. */
+  batchNumber: string | null;
   /** Printed expiry; `null` when the receiver could not read one off the pack. */
   printedExpiry: Date | null;
+  /**
+   * UR1: an explicit, acknowledged untracked line (below box level) carries neither batch nor
+   * expiry. It never excuses a blank batch on a tracked line.
+   */
+  untracked?: boolean;
   /** The supplier's invoice this delivery arrived against. */
   supplierInvoiceRef: string;
   /** Warranty / source-invoice evidence reference (PUR-02, §6.3). */
@@ -141,11 +157,17 @@ export type SaleableEvidence = {
  * remains refused for the second.
  */
 export function assertSaleableOnReceipt(evidence: SaleableEvidence): void {
-  if (evidence.batchNumber.trim().length === 0) {
-    throw new PharmacyReceivingError('MISSING_BATCH');
-  }
-  if (evidence.printedExpiry === null || Number.isNaN(evidence.printedExpiry.getTime())) {
-    throw new PharmacyReceivingError('MISSING_EXPIRY');
+  if (evidence.untracked) {
+    if (evidence.batchNumber !== null || evidence.printedExpiry !== null) {
+      throw new PharmacyReceivingError('UNTRACKED_WITH_BATCH');
+    }
+  } else {
+    if (evidence.batchNumber === null || evidence.batchNumber.trim().length === 0) {
+      throw new PharmacyReceivingError('MISSING_BATCH');
+    }
+    if (evidence.printedExpiry === null || Number.isNaN(evidence.printedExpiry.getTime())) {
+      throw new PharmacyReceivingError('MISSING_EXPIRY');
+    }
   }
   if (evidence.supplierInvoiceRef.trim().length === 0) {
     throw new PharmacyReceivingError('MISSING_INVOICE_EVIDENCE');
@@ -507,6 +529,11 @@ export type ReceivedTerms = {
   timeZone?: string | null;
   /** DEV-691: paid packs that physically arrived on this line. */
   receivedPacks?: number;
+  /**
+   * UR1: an untracked line has no printed batch or expiry on record, so the bill's batch and
+   * expiry are not compared. The result says so instead of failing.
+   */
+  untracked?: boolean;
   /** DEV-691: the batch and expiry printed on the packs that arrived. */
   batchNumber?: string;
   printedExpiry?: Date;
@@ -553,7 +580,23 @@ export function matchReceiptLine(input: {
   ordered: OrderedTerms | null;
   received: ReceivedTerms;
 }): readonly MatchException[] {
-  const { ordered, received } = input;
+  return matchReceiptLineResult(input).exceptions;
+}
+
+/** UR1: whether the bill's batch and expiry were compared with the packs, or skipped. */
+export type BatchExpiryComparison = 'COMPARED' | 'SKIPPED_UNTRACKED';
+
+/** The match report plus how the batch and expiry leg was handled. */
+export function matchReceiptLineResult(input: {
+  ordered: OrderedTerms | null;
+  received: ReceivedTerms;
+}): { exceptions: readonly MatchException[]; batchExpiryComparison: BatchExpiryComparison } {
+  const { ordered } = input;
+  const untracked = input.received.untracked === true;
+  // An untracked line names no batch or expiry, so the comparison legs below see none.
+  const received: ReceivedTerms = untracked
+    ? { ...input.received, batchNumber: undefined, printedExpiry: undefined }
+    : input.received;
   assertUnits(received.arrivedCanonicalUnits);
   assertUnits(received.rejectedCanonicalUnits);
 
@@ -736,7 +779,10 @@ export function matchReceiptLine(input: {
     });
   }
 
-  return exceptions;
+  return {
+    exceptions,
+    batchExpiryComparison: untracked ? 'SKIPPED_UNTRACKED' : 'COMPARED',
+  };
 }
 
 // ---------------------------------------------------------------------------

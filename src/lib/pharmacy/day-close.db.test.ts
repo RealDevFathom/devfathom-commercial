@@ -122,6 +122,39 @@ const closesOf = (scope: Scope) =>
   );
 
 describeDatabase('pharmacy day close on migrated PostgreSQL', () => {
+  it('refuses to close a day that has not started and writes nothing', async () => {
+    const day = await openDay('future');
+    const future = new Date('2099-01-01T00:00:00.000Z');
+    const refused = { reason: 'BUSINESS_DAY_NOT_STARTED' };
+    await expect(
+      tenant(day.scope, (db) => dayClose.readPharmacyClose(db, day.scope, future))
+    ).rejects.toMatchObject(refused);
+    await expect(
+      tenant(day.scope, (db) =>
+        dayClose.closePharmacyDay(db, day.scope, {
+          businessDate: future,
+          sourceHash: 'a'.repeat(64),
+          counts: [{ drawerSessionId: day.drawerId, countedCashMinor: 10_000 }],
+          varianceNote: '',
+        })
+      )
+    ).rejects.toMatchObject(refused);
+    await expect(
+      tenant(day.scope, (db) =>
+        settlement.cutPharmacyDailyClose(db, day.scope, { businessDate: future })
+      )
+    ).rejects.toMatchObject(refused);
+
+    const rows = await tenant(day.scope, async (db) => ({
+      closes: await db.pharmacyDailyClose.count({
+        where: { organizationId: day.scope.organizationId },
+      }),
+      drawer: await db.pharmacyDrawerSession.findFirstOrThrow({ where: { id: day.drawerId } }),
+    }));
+    expect(rows.closes).toBe(0);
+    expect(rows.drawer).toMatchObject({ status: 'OPEN', countedCashMinor: null });
+  });
+
   it('records the variance note on the close row, which stays append-only', async () => {
     const day = await openDay('note');
     const { close } = await closeDay(

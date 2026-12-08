@@ -175,14 +175,14 @@ describe('DEV-683 add-medicine DRAP auto-fill', () => {
     expect(mocks.invalidate).toHaveBeenCalled();
   });
 
-  it('does not offer a DRAP row whose registration is already in the catalogue', () => {
+  it('does not offer a DRAP row whose registration is already in the catalog', () => {
     mocks.lookup.data = {
       hasReferenceData: true,
       matches: [{ ...synthamol, inCatalogue: true }],
     };
     render(<AddMedicineForm />);
     search();
-    expect(screen.getByText('Already in catalogue')).toBeVisible();
+    expect(screen.getByText('Already in catalog')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Use Synthamol' })).toBeNull();
   });
 
@@ -230,7 +230,7 @@ describe('DEV-683 add-medicine DRAP auto-fill', () => {
   it('hides reference data from a member without catalogue-edit rights', () => {
     mocks.access = { data: { canEdit: false }, isPending: false };
     render(<AddMedicineForm />);
-    expect(screen.getByText(/needs the catalogue edit permission/)).toBeVisible();
+    expect(screen.getByText(/needs the catalog edit permission/)).toBeVisible();
     expect(screen.queryByRole('form')).toBeNull();
     expect(mocks.searchOptions.at(-1)).toMatchObject({ enabled: false });
   });

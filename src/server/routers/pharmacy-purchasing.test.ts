@@ -1137,7 +1137,7 @@ describe('PUR-02 tenant boundaries', () => {
         quoteId: 'quote_from_supplier_b',
         lines: [ORDER_LINE],
       })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(db.pharmacyPurchaseOrder.create).not.toHaveBeenCalled();
   });
 
@@ -1345,7 +1345,7 @@ describe('PUR-02 receiving / PUR-05 — drafting a goods receipt', () => {
       supplierId: 'supplier_a',
       branchId: 'branch_b',
     });
-    await expect(caller().createGoodsReceipt(RECEIPT)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(caller().createGoodsReceipt(RECEIPT)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(db.pharmacyGoodsReceipt.create).not.toHaveBeenCalled();
   });
 
@@ -1372,8 +1372,8 @@ describe('PUR-02 receiving / PUR-05 — drafting a goods receipt', () => {
         ...placement,
       });
       await expect(caller().createGoodsReceipt(RECEIPT)).rejects.toMatchObject({
-        code: 'FORBIDDEN',
-        message: 'Branch is outside your scope.',
+        code: 'NOT_FOUND',
+        message: 'NOT_FOUND',
       });
       const locked = db.$queryRaw.mock.calls.some(([sql]) =>
         String((sql as TemplateStringsArray).join?.('?') ?? '').includes('pharmacy_purchase_orders')
@@ -1437,7 +1437,7 @@ describe('PUR-02 receiving / PUR-05 — drafting a goods receipt', () => {
         staffProfileId: 'staff_a',
         pin: '1234',
       })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     // Supplied PINs change nothing: the branch refusal comes before the witness
     // PIN transaction and the posting transaction.
     expect(db.$transaction).not.toHaveBeenCalled();
@@ -1521,6 +1521,99 @@ describe('PUR-02 receiving / PUR-05 — drafting a goods receipt', () => {
     // The tenant and branch are not repeated on the nested line: they travel in
     // the composite key of the header.
     expect(line).not.toHaveProperty('organizationId');
+  });
+
+  describe('UR1 receiving below box level without batch or expiry', () => {
+    const UNTRACKED_LINE = {
+      purchaseOrderLineId: 'poline_a',
+      medicineId: 'medicine_a',
+      packLevelId: 'pack_a',
+      expiryPrecision: 'DAY' as const,
+      printedMrpMinor: 25_000,
+      canonicalUnitsPerPack: 10,
+      receivedPacks: 3,
+      invoicedPricePerPackMinor: 10_000,
+      stockLocationId: 'loc_store',
+      untracked: { acknowledged: true },
+    };
+    const level = (id: string, name: string, parent: string | null, per: number) => ({
+      id,
+      level: name,
+      unitsPerParent: per,
+      parentPackLevelId: parent,
+      versionGroupId: `${id}_group`,
+      effectiveFrom: PAST,
+      effectiveTo: null,
+    });
+    /** BOX(1) > STRIP(10) > UNIT(10): pack_a is the strip, 10 units a pack. */
+    function boxStripUnit() {
+      db.packLevel.findMany.mockResolvedValue([
+        level('box_a', 'BOX', null, 1),
+        level('pack_a', 'STRIP', 'box_a', 10),
+        level('unit_a', 'UNIT', 'pack_a', 10),
+      ]);
+    }
+    const draftLine = () => db.pharmacyGoodsReceipt.create.mock.calls[0]![0].data.lines.create[0];
+
+    it('drafts an acknowledged untracked strip with no batch or expiry and stamps the acknowledgement', async () => {
+      boxStripUnit();
+      await caller().createGoodsReceipt({ ...RECEIPT, lines: [UNTRACKED_LINE] } as never);
+      expect(draftLine()).toMatchObject({
+        untracked: true,
+        batchNumber: null,
+        printedExpiry: null,
+        expiryPrecision: null,
+        untrackedAcknowledgedById: expect.any(String),
+        untrackedAcknowledgedAt: expect.any(Date),
+        acceptedCanonicalUnits: 30,
+      });
+    });
+
+    it('refuses an untracked line on a top-level pack or at box level', async () => {
+      // the default catalogue's pack_a is a top-level BOX
+      await expect(
+        caller().createGoodsReceipt({ ...RECEIPT, lines: [UNTRACKED_LINE] } as never)
+      ).rejects.toMatchObject({ message: 'UNTRACKED_NOT_ELIGIBLE' });
+      expect(db.pharmacyGoodsReceipt.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses an untracked line without the acknowledgement', async () => {
+      boxStripUnit();
+      await expect(
+        caller().createGoodsReceipt({
+          ...RECEIPT,
+          lines: [{ ...UNTRACKED_LINE, untracked: { acknowledged: false } }],
+        } as never)
+      ).rejects.toMatchObject({ message: 'UNTRACKED_ACKNOWLEDGEMENT_REQUIRED' });
+      expect(db.pharmacyGoodsReceipt.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses an untracked line that also carries a batch, an expiry or a serial', async () => {
+      boxStripUnit();
+      for (const [extra, reason] of [
+        [{ batchNumber: 'B-1' }, 'UNTRACKED_WITH_BATCH'],
+        [{ printedExpiry: EXPIRY }, 'UNTRACKED_WITH_BATCH'],
+        [{ gtin: '10614141000415', serialNumber: 'SER1' }, 'UNTRACKED_SERIALIZED'],
+      ] as const) {
+        await expect(
+          caller().createGoodsReceipt({
+            ...RECEIPT,
+            lines: [{ ...UNTRACKED_LINE, ...extra }],
+          } as never)
+        ).rejects.toMatchObject({ message: reason });
+      }
+      expect(db.pharmacyGoodsReceipt.create).not.toHaveBeenCalled();
+    });
+
+    it('never reads a blank batch on a tracked line as untracked', async () => {
+      boxStripUnit();
+      const { untracked, ...tracked } = UNTRACKED_LINE;
+      void untracked;
+      await expect(
+        caller().createGoodsReceipt({ ...RECEIPT, lines: [tracked] } as never)
+      ).rejects.toMatchObject({ message: 'MISSING_BATCH' });
+      expect(db.pharmacyGoodsReceipt.create).not.toHaveBeenCalled();
+    });
   });
 
   it('receives a non-drug retail line with no batch, expiry or MRP at the shop retail price (#718)', async () => {
@@ -2169,8 +2262,8 @@ describe('PUR-02 receiving / PUR-05 — drafting a goods receipt', () => {
     // #991: a buyer without reach at the order's branch is refused by the branch
     // boundary, before the order is locked or compared with the receipt.
     await expect(caller().createGoodsReceipt(RECEIPT)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: 'Branch is outside your scope.',
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(db.pharmacyGoodsReceipt.create).not.toHaveBeenCalled();
   });
@@ -3289,7 +3382,7 @@ describe('stored procurement branch boundaries', () => {
     'refuses %s on another branch order',
     async (name) => {
       await expect(caller()[name]({ purchaseOrderId: 'po' })).rejects.toMatchObject({
-        code: 'FORBIDDEN',
+        code: 'NOT_FOUND',
       });
       expect(db.pharmacyPurchaseOrder.update).not.toHaveBeenCalled();
     }
@@ -3297,13 +3390,13 @@ describe('stored procurement branch boundaries', () => {
   it('refuses approval before recording an approval event', async () => {
     await expect(
       caller().approvePurchaseOrder({ purchaseOrderId: 'po', decision: 'APPROVED' })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(db.pharmacyPurchaseOrderApproval.create).not.toHaveBeenCalled();
     expect(db.pharmacyPurchaseOrder.update).not.toHaveBeenCalled();
   });
   it('refuses submission of another branch requisition', async () => {
     await expect(caller().submitRequisition({ requisitionId: 'req' })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
+      code: 'NOT_FOUND',
     });
     expect(db.pharmacyRequisition.update).not.toHaveBeenCalled();
   });
@@ -3313,10 +3406,50 @@ describe('stored procurement branch boundaries', () => {
       requisition: { branchId: 'branch_b' },
     });
     await expect(caller().compareQuotes({ requisitionLineId: 'line' })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
+      code: 'NOT_FOUND',
     });
     expect(db.pharmacyQuoteLine.findMany).not.toHaveBeenCalled();
   });
+  it.each([
+    [
+      'submitPurchaseOrder',
+      () => caller().submitPurchaseOrder({ purchaseOrderId: 'po' }),
+      () => db.pharmacyPurchaseOrder.findFirst.mockResolvedValue(null),
+    ],
+    [
+      'submitRequisition',
+      () => caller().submitRequisition({ requisitionId: 'req' }),
+      () => db.pharmacyRequisition.findFirst.mockResolvedValue(null),
+    ],
+    [
+      'compareQuotes',
+      () => caller().compareQuotes({ requisitionLineId: 'line' }),
+      () => db.pharmacyRequisitionLine.findFirst.mockResolvedValue(null),
+    ],
+  ])(
+    'refuses an absent id for %s exactly as an id on another branch',
+    async (_name, call, absentIt) => {
+      db.pharmacyRequisitionLine.findFirst.mockResolvedValue({
+        id: 'line',
+        requisition: { branchId: 'branch_b' },
+      });
+      const refusal = () =>
+        call().then(
+          () => null,
+          (error: { code?: string; message?: string }) => ({
+            code: error.code,
+            message: error.message,
+          })
+        );
+
+      const outOfBranch = await refusal();
+      absentIt();
+      const absent = await refusal();
+
+      expect(absent).toEqual({ code: 'NOT_FOUND', message: 'NOT_FOUND' });
+      expect(outOfBranch).toEqual(absent);
+    }
+  );
   it('refuses a new order naming another branch', async () => {
     await expect(
       caller().createPurchaseOrder({
@@ -3402,7 +3535,10 @@ describe('organization-wide (branchless) procurement records', () => {
   it.each(Object.keys(actions) as (keyof typeof actions)[])(
     'refuses %s for a branch-scoped buyer',
     async (name) => {
-      await expect(actions[name]()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      // A create names no stored record, so it keeps the scope refusal; an action on a
+      // stored record is refused as an absent one is.
+      const code = name.startsWith('create') ? 'FORBIDDEN' : 'NOT_FOUND';
+      await expect(actions[name]()).rejects.toMatchObject({ code });
       expect(db.pharmacyPurchaseOrder.update).not.toHaveBeenCalled();
       expect(db.pharmacyPurchaseOrder.create).not.toHaveBeenCalled();
       expect(db.pharmacyPurchaseOrderApproval.create).not.toHaveBeenCalled();
@@ -3779,7 +3915,7 @@ describe('purchasing list branch boundaries', () => {
       db.pharmacyPurchaseOrder.findFirst.mockResolvedValue({ branchId });
       await expect(
         caller().receivedAgainstOrder({ purchaseOrderId: 'foreign' })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
       expect(db.pharmacyGoodsReceiptLine.findMany).not.toHaveBeenCalled();
     }
   );
@@ -4103,8 +4239,8 @@ describe('DEV-936 central purchasing honours the branch assignment', () => {
   it('refuses an allocation out of a receipt posted at a branch the buyer is not assigned to', async () => {
     db.pharmacyGoodsReceipt.findFirst.mockResolvedValue(receiptAt('branch_south'));
     await expect(allocateTo('branch_a', 'branch_a')).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: 'Branch is outside your scope.',
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expectNothingWritten();
     // The receipt's branch is read inside the allocation transaction, in this tenant.
@@ -4113,6 +4249,26 @@ describe('DEV-936 central purchasing honours the branch assignment', () => {
       select: { branchId: true },
     });
     expect(allocationEvidence.count).not.toHaveBeenCalled();
+  });
+
+  it('refuses an absent receipt id exactly as a receipt posted at an unassigned branch', async () => {
+    const refusal = async () =>
+      allocateTo('branch_a', 'branch_a').then(
+        () => null,
+        (error: { code?: string; message?: string }) => ({
+          code: error.code,
+          message: error.message,
+        })
+      );
+
+    db.pharmacyGoodsReceipt.findFirst.mockResolvedValue(receiptAt('branch_south'));
+    const outOfBranch = await refusal();
+    db.pharmacyGoodsReceipt.findFirst.mockResolvedValue(null);
+    const absent = await refusal();
+
+    expect(absent).toEqual({ code: 'NOT_FOUND', message: 'NOT_FOUND' });
+    expect(outOfBranch).toEqual(absent);
+    expectNothingWritten();
   });
 
   it.each(['buyer', 'owner'] as const)(

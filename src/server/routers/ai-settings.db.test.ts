@@ -28,6 +28,7 @@ import {
   candidateChain,
   karachiMonthBounds,
   readRoutingSettings,
+  routedGenerate,
 } from '@/lib/ai/router';
 import { withPlatformDb } from '@/lib/tenancy/scoped-db';
 
@@ -89,10 +90,10 @@ suite('AI settings router against PostgreSQL', () => {
     expect((await readRoutingSettings(env)).source).toBe('environment');
 
     await caller().setMode({ mode: 'ForceOpenAI' });
-    expect(await chainNow()).toEqual(['openai', 'anthropic', 'bedrock']);
+    expect(await chainNow()).toEqual(['openai']);
 
     await caller().setProviderOrder({ providerOrder: ['bedrock', 'anthropic'] });
-    expect(await chainNow()).toEqual(['openai', 'bedrock', 'anthropic']);
+    expect(await chainNow()).toEqual(['openai']);
 
     await caller().setFallbackEnabled({ fallbackEnabled: false });
     expect(await chainNow()).toEqual(['openai']);
@@ -213,6 +214,68 @@ suite('AI settings router against PostgreSQL', () => {
 
     await caller().reset({ scope: 'cap', provider: 'openai' });
   });
+
+  it('records a failed forced call as one audit row with no prompt, body or tokens', async () => {
+    // The audit log is append-only: the row is found by its unique workload name.
+    const feature = `ask-fathom-${suffix}`;
+    await caller().setMode({ mode: 'ForceAnthropic' });
+    try {
+      await recordsForcedFailure(feature);
+    } finally {
+      await caller().reset({ scope: 'mode' });
+    }
+  });
+
+  async function recordsForcedFailure(feature: string) {
+    __setRouterDependenciesForTests({
+      apiKey: async () => 'synthetic-key',
+      spend: async () => 0,
+      sleep: async () => undefined,
+      model: ({ provider, modelId }) =>
+        ({
+          specificationVersion: 'v3',
+          provider,
+          modelId,
+          supportedUrls: {},
+          doGenerate: async () => {
+            throw Object.assign(new Error('HTTP 503 secret-upstream-body'), { statusCode: 503 });
+          },
+          doStream: async () => {
+            throw new Error('unused');
+          },
+        }) as never,
+    });
+    const forcedEnv = { NODE_ENV: 'test', ANTHROPIC_API_KEY_SECRET_ID: 'synthetic' };
+    const since = new Date(Date.now() - 1_000);
+    await expect(
+      routedGenerate(
+        { tier: 'standard', feature, organizationId: null, env: forcedEnv },
+        { prompt: [{ role: 'user', content: [{ type: 'text', text: 'private prompt text' }] }] }
+      )
+    ).rejects.toMatchObject({ name: 'AIUnavailableError' });
+    const rows = await withPlatformDb((tx) =>
+      tx.platformAuditLog.findMany({
+        where: { action: 'ai.forced.attempt.failed', createdAt: { gte: since } },
+      })
+    );
+    const mine = rows.filter((row) => (row.metadata as { workload?: string }).workload === feature);
+    expect(mine).toHaveLength(1);
+    expect(mine[0]).toMatchObject({
+      success: false,
+      targetType: 'AIProvider',
+      targetId: 'anthropic',
+      error: 'UPSTREAM_ERROR',
+      metadata: expect.objectContaining({
+        provider: 'anthropic',
+        mode: 'ForceAnthropic',
+        workload: feature,
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0,
+      }),
+    });
+    expect(JSON.stringify(mine)).not.toMatch(/private prompt|secret-upstream/);
+  }
 
   it('refuses other platform roles before touching the database', async () => {
     mocks.requirePlatformSession.mockResolvedValue({ id: actorId, role: 'OPERATIONS' });

@@ -8,6 +8,7 @@
  * holds that, and each line to the sub-role's own description.
  */
 export const PHARMACY_WEIGHTY_SUB_ROLES: Readonly<Record<string, string>> = {
+  'all-branches': 'Works at every branch, like the owner, including branches added later.',
   'give-discounts':
     "Gives counter discounts without a manager's PIN, within your maximum discount and minimum margin.",
   'dispense-prescriptions':
@@ -15,11 +16,12 @@ export const PHARMACY_WEIGHTY_SUB_ROLES: Readonly<Record<string, string>> = {
   'record-prescriptions':
     'Opens patient records and prescription photos, and records prescriptions and consents.',
   'review-catalogue':
-    "Approves other people's medicine catalogue changes, including prices, which applies them.",
+    "Approves other people's medicine catalog changes, including prices, which applies them.",
   'controlled-medicines':
-    'Works the controlled medicines register and manages recalls for the whole pharmacy.',
+    'Works the controlled medicines register and manages recalls: acknowledges them and quarantines stock at their assigned branches, and acts on a whole recall only when they work at every branch it reaches (the owner, or someone with all-branches access, works at every branch).',
   'run-branches': 'Runs the cash drawers, refunds and approvals at their branches.',
-  'close-the-day': 'Closes the day for every branch, with or without a branch assignment.',
+  'close-the-day':
+    'Closes the day at the branches they are assigned to, or at every branch if the owner gave them all-branches access.',
   'approve-purchase-orders':
     'Approves purchase orders someone else raised and sends approved orders to suppliers.',
   'receive-stock':
@@ -37,3 +39,11 @@ export const PHARMACY_WEIGHTY_SUB_ROLES: Readonly<Record<string, string>> = {
 export function isWeightyPharmacySubRole(key: string): boolean {
   return Object.hasOwn(PHARMACY_WEIGHTY_SUB_ROLES, key);
 }
+
+/** OW1: the sub-role that gives work at every branch; given to a person, never to a role. */
+export const ALL_BRANCHES_SUB_ROLE_KEY = 'all-branches';
+
+/** OW2: the capability behind it, and the refusal when anyone tries to put it on a role. */
+export { ALL_BRANCHES_ACTION } from '@/lib/pharmacy/branch-reach';
+export const ALL_BRANCHES_ROLE_REFUSAL =
+  'Work at every branch is given to a person, never to a role.';

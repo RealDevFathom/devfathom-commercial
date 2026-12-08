@@ -8,6 +8,7 @@ import { StatusPill } from '@/components/ui/status-pill';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import {
   counterUnitNoun,
+  firstSellableSaleUnit,
   onHandInSaleUnitLabel,
   saleUnitLabel,
   type SaleLinePreview,
@@ -119,17 +120,30 @@ export function CounterUnitToggle({
                 // Only the selected unit is in the tab order; arrow keys move
                 // within the group. This is the standard radio-group pattern and
                 // keeps one Tab stop per control on a keyboard-only counter.
-                tabIndex={active || (selected === null && option === options[0]) ? 0 : -1}
-                disabled={disabled}
+                tabIndex={
+                  active || (selected === null && option === firstSellableSaleUnit(options))
+                    ? 0
+                    : -1
+                }
+                disabled={disabled || Boolean(option.notSellableReason)}
+                aria-describedby={
+                  option.notSellableReason ? `${quantityId}-${option.kind}-reason` : undefined
+                }
                 onClick={() => onSelect(option.kind)}
                 onKeyDown={(event) => {
                   if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
                   event.preventDefault();
                   const index = options.findIndex((entry) => entry.kind === option.kind);
-                  const nextIndex =
-                    event.key === 'ArrowRight'
-                      ? (index + 1) % options.length
-                      : (index - 1 + options.length) % options.length;
+                  const step = event.key === 'ArrowRight' ? 1 : options.length - 1;
+                  // Arrow keys skip a unit that cannot be sold.
+                  let nextIndex = (index + step) % options.length;
+                  for (
+                    let tried = 0;
+                    options[nextIndex]!.notSellableReason && tried < options.length;
+                    tried++
+                  )
+                    nextIndex = (nextIndex + step) % options.length;
+                  if (options[nextIndex]!.notSellableReason) return;
                   onSelect(options[nextIndex]!.kind);
                   event.currentTarget.parentElement
                     ?.querySelectorAll<HTMLButtonElement>('[role="radio"]')
@@ -160,6 +174,14 @@ export function CounterUnitToggle({
                     : `${option.canonicalUnitsPerSaleUnit} units`}
                   {chord ? ` · ${chord}` : ''}
                 </span>
+                {option.notSellableReason ? (
+                  <span
+                    id={`${quantityId}-${option.kind}-reason`}
+                    className="max-w-56 text-xs text-text-muted"
+                  >
+                    {option.notSellableReason}
+                  </span>
+                ) : null}
               </button>
             );
           })}

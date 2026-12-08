@@ -193,6 +193,7 @@ import { refreshCounterQueries } from '@/lib/pharmacy/counter-query-refresh';
 import {
   counterUnitNoun,
   plural,
+  firstSellableSaleUnit,
   looseSaleUnitOption,
   onHandInSaleUnitLabel,
   preferredSaleUnitOption,
@@ -517,11 +518,28 @@ function counterSelectionPreview(
       printedMrpMinor: row.printedMrpMinor,
       unitsPerPack: row.unitsPerPack,
       roundingIncrementMinor: row.roundingIncrementMinor,
-      availableUnits: row.onHandUnits,
+      availableUnits: saleUnitAvailableUnits(row, option),
     });
   } catch {
     return null;
   }
+}
+
+/**
+ * T3e review 3: the units the server will sell of this unit, counted from the lots it may
+ * take them from (`wholeUnits`, `saleLineLotFits`), so a mis-sized lot's stock is never
+ * shown as loose units. A unit the row does not count falls back to its on-hand units.
+ */
+export function saleUnitAvailableUnits(
+  row: Pick<CounterSearchRow, 'onHandUnits' | 'saleableUnits'>,
+  option: Pick<CounterSearchRow['saleUnits'][number], 'kind' | 'canonicalUnitsPerSaleUnit'>
+): number {
+  const counted = row.saleableUnits.find(
+    (unit) =>
+      unit.kind === option.kind &&
+      unit.canonicalUnitsPerSaleUnit === option.canonicalUnitsPerSaleUnit
+  );
+  return counted ? counted.wholeUnits * counted.canonicalUnitsPerSaleUnit : row.onHandUnits;
 }
 
 /**
@@ -1351,6 +1369,7 @@ function ScopedPharmacyCounterConsole({
   // ── Mutations ─────────────────────────────────────────────────────────────
 
   const createSale = trpc.pharmacySales.create.useMutation();
+  const openBillKey = useRef<string | null>(null);
   const addLine = trpc.pharmacySales.addLine.useMutation();
   const changeLine = trpc.pharmacySales.changeLine.useMutation();
   const removeLine = trpc.pharmacySales.removeLine.useMutation();
@@ -1436,7 +1455,10 @@ function ScopedPharmacyCounterConsole({
       : `${locationName ?? 'Location'} ${locationCode}`;
 
   const selectedOption = useMemo(
-    () => activeRow?.saleUnits.find((option) => option.kind === saleUnit) ?? null,
+    () =>
+      activeRow?.saleUnits.find(
+        (option) => option.kind === saleUnit && !option.notSellableReason
+      ) ?? null,
     [activeRow, saleUnit]
   );
   // Keep the editable draft separate from the integer used by previews and writes.
@@ -2220,9 +2242,22 @@ function ScopedPharmacyCounterConsole({
   const openSale = useCallback(async () => {
     if (dayClosedRef.current) throw new Error('DAY_CLOSED');
     if (drawerRequiredRef.current) throw new Error('DRAWER_NOT_OPEN');
+    // X11b: one key per opening attempt; a double submit or retry reuses it until it succeeds.
+    const clientRequestKey = (openBillKey.current ??= crypto.randomUUID());
     const created = await createSale
-      .mutateAsync({ branchId, quotation: false, deviceId: currentCounterDeviceId() })
+      .mutateAsync({
+        branchId,
+        quotation: false,
+        deviceId: currentCounterDeviceId(),
+        clientRequestKey,
+      })
+      .then((bill) => {
+        openBillKey.current = null;
+        return bill;
+      })
       .catch((error: unknown) => {
+        if (error instanceof Error && error.message === 'IDEMPOTENCY_CONFLICT')
+          openBillKey.current = null;
         if (error instanceof Error && error.message === 'DAY_CLOSED')
           void utils.pharmacySales.tradingDayStatus.invalidate();
         // The drawer was closed elsewhere: re-read it so the opening step returns.
@@ -2251,11 +2286,12 @@ function ScopedPharmacyCounterConsole({
       const row = scannedRow ?? activeRow;
       // One serialized pack is one sealed pack, whatever unit the counter last staged.
       const option = scannedPack
-        ? (scannedRow?.saleUnits.find((unit) => unit.kind === 'PACK') ?? null)
+        ? (scannedRow?.saleUnits.find((unit) => unit.kind === 'PACK' && !unit.notSellableReason) ??
+          null)
         : unitOption && scannedRow
           ? unitOption
           : scannedRow
-            ? (scannedRow.saleUnits[0] ?? null)
+            ? firstSellableSaleUnit(scannedRow.saleUnits)
             : selectedOption;
       const units = scannedRow ? 1 : quantity;
       if (units === null) {
@@ -2750,12 +2786,12 @@ function ScopedPharmacyCounterConsole({
         }
         // Use this lookup's restrictions/availability even when the medicine ID
         // matches the previous selection. A server refusal can refresh its rules.
-        const scanPreview = counterSelectionPreview(row, row.saleUnits[0] ?? null, 1);
+        const scanPreview = counterSelectionPreview(row, firstSellableSaleUnit(row.saleUnits), 1);
         // DEV-977B (Counter v2): a scan adds in one step. Only an exception (a non-FEFO shelf
         // sticker, or not enough stock) opens the line form, so the cashier can act on it.
         if (label.kind === 'OVERRIDE' || (!serialized && !scanPreview?.sufficient)) {
           stageRow(row, false);
-          setSaleUnit(row.saleUnits[0]?.kind ?? null);
+          setSaleUnit(firstSellableSaleUnit(row.saleUnits)?.kind ?? null);
           // Barcode entry keeps its one-item default; manual selection starts empty.
           setQuantityText('1');
         }
@@ -2792,7 +2828,9 @@ function ScopedPharmacyCounterConsole({
         addUnit === 'UNIT'
           ? looseSaleUnitOption(row.saleUnits)
           : addUnit
-            ? (row.saleUnits.find((option) => option.kind === addUnit) ?? null)
+            ? (row.saleUnits.find(
+                (option) => option.kind === addUnit && !option.notSellableReason
+              ) ?? null)
             : null;
       return preferred ?? preferredSaleUnitOption(row.saleUnits, row.dosageForm) ?? null;
     },
@@ -4012,7 +4050,7 @@ function ScopedPharmacyCounterConsole({
           const option =
             kind === 'UNIT'
               ? looseSaleUnitOption(options)
-              : (options.find((entry) => entry.kind === kind) ?? null);
+              : (options.find((entry) => entry.kind === kind && !entry.notSellableReason) ?? null);
           if (option) {
             setSaleUnit(option.kind);
             return;

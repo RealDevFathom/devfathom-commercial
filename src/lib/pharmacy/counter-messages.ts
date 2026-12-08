@@ -18,6 +18,7 @@ import {
   counterSetupReason,
   type CounterSetupReason,
 } from './counter-setup';
+import { MIS_SIZED_LOT_REASON } from './counter-pricing';
 
 /** The refusal the server sends when the actor may not sell a prescription-only line. */
 const RX_SALE_DENIED_SERVER_MESSAGE =
@@ -93,6 +94,8 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
   INVALID_ARRANGEMENT:
     'This quantity does not match how the batch sits on the shelf. Sell the open loose units first, or break a pack in Inventory before selling strips or loose units.',
   INSUFFICIENT_STOCK: 'There is not enough safe stock on hand for this quantity.',
+  // T3e: only a batch received at the wrong pack size could have served this line.
+  MIS_SIZED_LOT: MIS_SIZED_LOT_REASON,
   LABEL_LOT_MISMATCH:
     "This shelf label's batch can no longer cover this line. Rescan the label or choose another batch.",
   BLOCKED_STOCK:
@@ -195,6 +198,7 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
   // DEV-630: the server books money on today in the workspace zone only.
   BUSINESS_DATE_NOT_CURRENT:
     'Payments, refunds and drawers use today’s business date only. Refresh the counter and try again.',
+  BUSINESS_DAY_NOT_STARTED: 'You cannot close a day that has not started yet.',
   // #1338: only cash needs the drawer. Shared by cash payments, cash refunds
   // and drawer counts/close, so it names cash in or out, not one operation.
   DRAWER_NOT_OPEN:
@@ -293,6 +297,8 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
     'That payment is more than the khata balance still owed. Enter the amount owed or less.',
   ACCOUNT_NOT_FOUND: 'That khata account is not active on this branch. Search again.',
   REFERENCE_REQUIRED: 'Enter the transfer or wallet reference for a non-cash payment.',
+  REFERENCE_ALREADY_RECORDED:
+    'A khata payment with this transfer or wallet reference is already recorded. Check the reference; the balance was not reduced again.',
   PERIOD_CLOSED: 'The accounting period for today is closed. Ask the owner to reopen it.',
   // DEV-622: the server's Rx sale refusal (a default Cashier on a prescription line, at
   // add-line or at payment) names who can finish the bill.

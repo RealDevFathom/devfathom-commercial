@@ -136,6 +136,16 @@ export function OwnerImportWizard() {
               {receipt.totalUnits} single units posted · Opening valuation{' '}
               {money(receipt.totalValueMinor)}.
             </p>
+            {!!receipt.recallHolds?.length && (
+              <ul className="list-disc space-y-1 break-words pl-5">
+                {receipt.recallHolds.map((hold) => (
+                  <li key={hold.sourceRef}>
+                    {hold.sourceRef} · {hold.units} units quarantined at posting under recall{' '}
+                    {hold.reference}.
+                  </li>
+                ))}
+              </ul>
+            )}
             <p className="break-all font-mono text-xs">Session: {receipt.sessionId}</p>
             <p>
               The counted quantities are now in inventory. Variance explanations were recorded with
@@ -216,7 +226,7 @@ export function OwnerImportWizard() {
                 Download CSV template
               </a>
               <Link href="/pharmacy/medicines" className={buttonVariants({ variant: 'ghost' })}>
-                Medicine catalogue and packs
+                Medicine catalog and packs
               </Link>
             </div>
             <div className="grid min-w-0 gap-4 md:grid-cols-2">
@@ -410,7 +420,7 @@ export function OwnerImportWizard() {
                 <div className="mb-5 space-y-3 text-sm text-text-body">
                   <p>
                     Fix the listed errors in your source file or column mapping, then run the
-                    dry-run diff again. For an unmatched pack, check Medicine catalogue and packs
+                    dry-run diff again. For an unmatched pack, check Medicine catalog and packs
                     above. Nothing can be committed until every blocker is resolved.
                   </p>
                   <ImportCorrectionLinks hasMapping />

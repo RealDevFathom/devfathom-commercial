@@ -95,16 +95,26 @@ describe('pharmacy onboarding checklist', () => {
     });
   });
 
-  it('names the date as soon as the licence reaches its exclusive valid-to boundary', () => {
+  it.each([
+    ['04:59', '2026-10-21T23:59:00.000Z', PHARMACY_GATE_GUIDANCE.PREMISES_AND_LICENCES.todo],
+    [
+      '05:00',
+      '2026-10-22T00:00:00.000Z',
+      'The branch licence expired on 2026-10-21. Record a current licence on the branch regulatory profile.',
+    ],
+  ])('shows the appropriate blocked premises guidance at %s PKT', (_time, at, why) => {
     const readiness = evaluateReadiness('org_1', [], {});
     const checklist = pharmacyOnboardingChecklist(readiness, {
-      at: new Date('2026-10-21T00:00:00.000Z'),
+      at: new Date(at),
       licenceValidTo: new Date('2026-10-21T00:00:00.000Z'),
+      clock: { timeZone: 'Asia/Karachi', dayEnd: [{ from: '2026-10-01', hour: 5 }] },
     });
 
-    expect(checklist.items.find((item) => item.key === 'PREMISES_AND_LICENCES')?.why).toBe(
-      'The branch licence expired on 2026-10-21. Record a current licence on the branch regulatory profile.'
-    );
+    expect(checklist.items.find((item) => item.key === 'PREMISES_AND_LICENCES')).toMatchObject({
+      state: 'NEEDS_YOU',
+      blocksActivation: true,
+      why,
+    });
   });
 
   it('tells the operator their own claim did not stand, rather than repeating the to-do', () => {

@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { createHash } from 'node:crypto';
+
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
@@ -10,7 +12,13 @@ import { requirePharmacyTodayOpenForTrading, saleTotalMinor } from './settlement
 import { MAX_DELIVERY_DISTANCE_METERS } from './delivery-radius-profitability';
 import { addReservedSaleLine, createSale } from './sales';
 import { counterSetAsidesInForce } from './offline-cash-selling';
-import { DEVICE_QUOTA_HELD, type LedgerScope } from './stock-ledger';
+import {
+  DEVICE_QUOTA_HELD,
+  loadSaleLineLevels,
+  saleLineBuckets,
+  type LedgerScope,
+  type SaleLineLevel,
+} from './stock-ledger';
 import { lockStockRowsFrom } from './stock-lock-order';
 
 export type CustomerOrderFulfillment = 'COLLECT' | 'DELIVER';
@@ -40,6 +48,7 @@ export class PharmacyCustomerOrderError extends Error {
       | 'SALE_NOT_COMPLETED'
       | 'RESERVATION_UNAVAILABLE'
       | 'INVALID_DELIVERY_DISTANCE'
+      | 'REQUEST_KEY_CONFLICT'
   ) {
     super(reason);
   }
@@ -72,6 +81,7 @@ type ReservationCandidate = {
   availableUnits: number;
   unitsPerPack: number;
   printedMrpMinor: number;
+  sealedPacks: number;
 };
 
 const ACTIVE_ORDER_STATUSES: CustomerOrderStatus[] = ['PROPOSED', 'ACCEPTED', 'PACKING'];
@@ -177,47 +187,35 @@ export async function listStorefrontCatalog(
     ORDER BY "productName", "presentation", "packLabel"
     LIMIT 100
   `);
-  return rows.map((row) => ({
-    ...row,
-    availablePacks: Math.floor(Number(row.availableUnits) / Number(row.unitsPerPack)),
-    unitPriceMinor: Number(row.printedMrpMinor),
-  }));
+  // T3g: what an order could actually reserve, not the raw units on the shelf.
+  const reservable = await reservableOrderPacksBatch(db, scope, rows);
+  return rows.map((row) => {
+    const available = reservable.get(`${row.medicineId}:${row.packLevelId}`)!;
+    return {
+      ...row,
+      availableUnits: available.units,
+      availablePacks: available.packs,
+      unitPriceMinor: Number(row.printedMrpMinor),
+    };
+  });
 }
 
-export async function reservationCandidates(
+type BatchedCandidate = ReservationCandidate & { medicineId: string };
+
+/** One read of the candidate rows for any number of (medicine, pack level) pairs. */
+async function readCandidateRows(
   db: ScopedDb,
-  scope: LedgerScope,
-  medicineId: string,
-  packLevelId: string
+  scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
+  medicineIds: readonly string[],
+  packLevelIds: readonly string[]
 ) {
-  const candidates = Prisma.sql`
-    FROM "pharmacy_stock_balances" balance
-    JOIN "pharmacy_inventory_lots" lot
-      ON lot."organizationId" = balance."organizationId"
-     AND lot."branchId" = balance."branchId" AND lot."id" = balance."inventoryLotId"
-    JOIN "pharmacy_manufacturing_batches" batch
-      ON batch."organizationId" = lot."organizationId" AND batch."id" = lot."manufacturingBatchId"
-    WHERE balance."organizationId" = ${scope.organizationId}
-      AND balance."branchId" = ${scope.branchId}
-      AND batch."medicineId" = ${medicineId}
-      AND lot."packLevelId" = ${packLevelId}`;
-  // DEV-825: lock the balances in the global key order (stock-lock-order.ts),
-  // the order a counter sale locks the same rows in, then read them in FEFO
-  // order in a separate statement so the read sees what committed during a wait.
-  await lockStockRowsFrom(
-    db,
-    scope.organizationId,
-    Prisma.sql`
-    SELECT balance."branchId", balance."inventoryLotId", balance."stockLocationId",
-           balance."disposition"::text AS "disposition"
-    ${candidates}`,
-    { balance: true }
-  );
   const holds = await counterSetAsidesInForce(db, scope.organizationId);
-  return db.$queryRaw<ReservationCandidate[]>(Prisma.sql`
+  return db.$queryRaw<BatchedCandidate[]>(Prisma.sql`
     SELECT balance."inventoryLotId", balance."stockLocationId", balance."organizationId", balance."branchId",
+           batch."medicineId",
            batch."state"::text AS "batchState", balance."disposition"::text AS disposition,
            batch."expiresAt", lot."receivedAt", lot."packLevelId", lot."unitsPerPack", lot."printedMrpMinor",
+           balance."sealedPacks",
            (balance."onHandUnits" - ${holds ? DEVICE_QUOTA_HELD : Prisma.sql`0`}
              - COALESCE((SELECT SUM(claim."reservedUnits") FROM "pharmacy_supplier_claims" claim
                  WHERE claim."organizationId" = balance."organizationId"
@@ -230,10 +228,155 @@ export async function reservationCandidates(
                    AND reservation."inventoryLotId" = balance."inventoryLotId"
                    AND reservation."stockLocationId" = balance."stockLocationId"
                    AND reservation."status" = 'RESERVED'), 0))::integer AS "availableUnits"
-    ${candidates}
+    ${candidateSource(scope, medicineIds, packLevelIds)}
     ORDER BY batch."expiresAt" NULLS LAST, lot."receivedAt" NULLS FIRST,
              balance."inventoryLotId", balance."stockLocationId"
   `);
+}
+
+function candidateSource(
+  scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
+  medicineIds: readonly string[],
+  packLevelIds: readonly string[]
+) {
+  return Prisma.sql`
+    FROM "pharmacy_stock_balances" balance
+    JOIN "pharmacy_inventory_lots" lot
+      ON lot."organizationId" = balance."organizationId"
+     AND lot."branchId" = balance."branchId" AND lot."id" = balance."inventoryLotId"
+    JOIN "pharmacy_manufacturing_batches" batch
+      ON batch."organizationId" = lot."organizationId" AND batch."id" = lot."manufacturingBatchId"
+    WHERE balance."organizationId" = ${scope.organizationId}
+      AND balance."branchId" = ${scope.branchId}
+      AND batch."medicineId" IN (${Prisma.join(medicineIds)})
+      AND lot."packLevelId" IN (${Prisma.join(packLevelIds)})`;
+}
+
+export async function reservationCandidates(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
+  medicineId: string,
+  packLevelId: string,
+  options: { lock?: boolean } = {}
+): Promise<ReservationCandidate[]> {
+  // DEV-825: lock the balances in the global key order (stock-lock-order.ts),
+  // the order a counter sale locks the same rows in, then read them in FEFO
+  // order in a separate statement so the read sees what committed during a wait.
+  // T3g: a read-only listing (`reservableOrderPacks`) takes no locks; a reservation always does.
+  if (options.lock !== false)
+    await lockStockRowsFrom(
+      db,
+      scope.organizationId,
+      Prisma.sql`
+    SELECT balance."branchId", balance."inventoryLotId", balance."stockLocationId",
+           balance."disposition"::text AS "disposition"
+    ${candidateSource(scope, [medicineId], [packLevelId])}`,
+      { balance: true }
+    );
+  return readCandidateRows(db, scope, [medicineId], [packLevelId]);
+}
+
+/** The lot whose pack size and price an order line takes: the first with stock, in FEFO order. */
+function firstOrderableLot(candidates: readonly ReservationCandidate[], packLevelId: string) {
+  return candidates.find(
+    (candidate) => candidate.packLevelId === packLevelId && candidate.availableUnits > 0
+  );
+}
+
+/**
+ * T3g: the packs an order for this medicine and pack level could reserve right now, by the
+ * very rule `reserveOrderLine` applies: the line takes the first lot's size, and only the lots
+ * that size may be drawn from (`saleLineLotFits`) count, whole sealed packs only from a lot
+ * received at another pack size. Read only. The storefront shows this and nothing more.
+ */
+export async function reservableOrderPacks(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
+  medicineId: string,
+  packLevelId: string
+): Promise<{ units: number; packs: number }> {
+  const candidates = await reservationCandidates(db, scope, medicineId, packLevelId, {
+    lock: false,
+  });
+  return reservableFromCandidates(db, scope, packLevelId, candidates);
+}
+
+/** The rule itself, over candidates already read; `levels` spares its one query when preloaded. */
+async function reservableFromCandidates(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
+  packLevelId: string,
+  candidates: readonly ReservationCandidate[],
+  levels?: readonly SaleLineLevel[]
+): Promise<{ units: number; packs: number }> {
+  const firstLot = firstOrderableLot(candidates, packLevelId);
+  const size = Number(firstLot?.unitsPerPack);
+  if (!firstLot || !Number.isSafeInteger(size) || size <= 0) return { units: 0, packs: 0 };
+  const at = new Date();
+  const sized = await saleLineBuckets(
+    db,
+    scope,
+    { packLevelId, canonicalUnitsPerSaleUnit: size, saleUnit: 'PACK' },
+    candidates.map((candidate) => ({
+      ...candidate,
+      availableUnits: Number(candidate.availableUnits),
+    })),
+    at,
+    levels
+  );
+  const units = sized.rows.reduce(
+    (total, row) =>
+      blockReasonFor(row, {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        at,
+      }) === null
+        ? total + Number(row.availableUnits)
+        : total,
+    0
+  );
+  return { units, packs: Math.floor(units / size) };
+}
+
+/**
+ * The storefront page's availability in a bounded number of queries (candidates, then
+ * pack levels), by the same rule as `reservableOrderPacks`, which stays the single source.
+ * Keyed `${medicineId}:${packLevelId}`.
+ */
+export async function reservableOrderPacksBatch(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
+  pairs: readonly { medicineId: string; packLevelId: string }[]
+): Promise<Map<string, { units: number; packs: number }>> {
+  const result = new Map<string, { units: number; packs: number }>();
+  if (!pairs.length) return result;
+  const medicineIds = [...new Set(pairs.map((pair) => pair.medicineId))];
+  const packLevelIds = [...new Set(pairs.map((pair) => pair.packLevelId))];
+  const rows = await readCandidateRows(db, scope, medicineIds, packLevelIds);
+  const byPair = new Map<string, ReservationCandidate[]>();
+  for (const row of rows) {
+    const key = `${row.medicineId}:${row.packLevelId}`;
+    const group = byPair.get(key);
+    if (group) group.push(row);
+    else byPair.set(key, [row]);
+  }
+  // Every pack level a lot or a line names; one read serves all pairs.
+  const levelIds = [
+    ...new Set([
+      ...packLevelIds,
+      ...rows.map((row) => row.packLevelId).filter((id): id is string => Boolean(id)),
+    ]),
+  ];
+  const levels = await loadSaleLineLevels(db, scope, levelIds);
+  for (const pair of pairs) {
+    const key = `${pair.medicineId}:${pair.packLevelId}`;
+    if (result.has(key)) continue;
+    result.set(
+      key,
+      await reservableFromCandidates(db, scope, pair.packLevelId, byPair.get(key) ?? [], levels)
+    );
+  }
+  return result;
 }
 
 async function reserveOrderLine(
@@ -246,19 +389,34 @@ async function reserveOrderLine(
     packLevelId: string;
     productName: string;
     saleUnit: 'PACK' | 'STRIP' | 'UNIT';
+    canonicalUnitsPerSaleUnit: number;
     requiredUnits: number;
   }
 ) {
   const candidates = await reservationCandidates(db, scope, input.medicineId, input.packLevelId);
+  const at = new Date();
+  // T3e review 3: reserve only what the sale allocator will hand over for this line
+  // (`saleLineLotFits`), so an order is never left holding a lot its hand-off refuses.
+  const sized = await saleLineBuckets(
+    db,
+    scope,
+    {
+      packLevelId: input.packLevelId,
+      canonicalUnitsPerSaleUnit: input.canonicalUnitsPerSaleUnit,
+      saleUnit: input.saleUnit,
+    },
+    candidates.map((candidate) => ({
+      ...candidate,
+      availableUnits: Number(candidate.availableUnits),
+    })),
+    at
+  );
   let plan;
   try {
     plan = planAllocation({
-      candidates: candidates.map((candidate) => ({
-        ...candidate,
-        availableUnits: Number(candidate.availableUnits),
-      })),
+      candidates: sized.rows,
       requiredUnits: input.requiredUnits,
-      scope: { organizationId: scope.organizationId, branchId: scope.branchId, at: new Date() },
+      scope: { organizationId: scope.organizationId, branchId: scope.branchId, at },
     });
   } catch (error) {
     if (error instanceof PharmacyInventoryError) {
@@ -343,6 +501,8 @@ export async function placeCustomerOrder(
     city?: string;
     deliveryInstructions?: string;
     reservationMinutes?: number;
+    /** X11a: a retry with the same key and payload returns the first order. */
+    clientRequestKey?: string;
     lines: Array<{
       medicineId: string;
       presentationId: string;
@@ -373,8 +533,47 @@ export async function placeCustomerOrder(
   });
   if (!branch) throw new PharmacyCustomerOrderError('ORDER_NOT_FOUND');
 
+  const clientRequestKey = input.clientRequestKey?.trim() || undefined;
+  let requestFingerprint: string | undefined;
+  if (clientRequestKey) {
+    requestFingerprint = createHash('sha256')
+      .update(
+        JSON.stringify([
+          scope.branchId,
+          input.fulfillment,
+          input.intendedPaymentMethod,
+          addressLine ?? null,
+          city ?? null,
+          input.deliveryInstructions?.trim() || null,
+          input.reservationMinutes ?? null,
+          input.lines.map((line) => [
+            line.medicineId,
+            line.presentationId,
+            line.packLevelId,
+            line.saleUnit,
+            line.quantity,
+          ]),
+        ])
+      )
+      .digest('hex');
+    // Serialise identical keys: the second request waits, then finds the first order.
+    await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`order-request:${scope.organizationId}:${customer.id}:${clientRequestKey}`},0))`;
+    const existing = await db.pharmacyCustomerOrder.findFirst({
+      where: { organizationId: scope.organizationId, customerId: customer.id, clientRequestKey },
+      select: { id: true, branchId: true, requestFingerprint: true },
+    });
+    if (existing) {
+      if (existing.requestFingerprint !== requestFingerprint) {
+        throw new PharmacyCustomerOrderError('REQUEST_KEY_CONFLICT');
+      }
+      return readOrder(db, scope.organizationId, existing.id);
+    }
+  }
+
   const order = await db.pharmacyCustomerOrder.create({
     data: {
+      clientRequestKey,
+      requestFingerprint,
       organizationId: scope.organizationId,
       branchId: scope.branchId,
       customerId: customer.id,
@@ -424,9 +623,7 @@ export async function placeCustomerOrder(
       inputLine.medicineId,
       inputLine.packLevelId
     );
-    const firstLot = candidates.find(
-      (candidate) => candidate.packLevelId === inputLine.packLevelId && candidate.availableUnits > 0
-    );
+    const firstLot = firstOrderableLot(candidates, inputLine.packLevelId);
     if (!firstLot) throw new PharmacyCustomerOrderError('INSUFFICIENT_STOCK');
     const canonicalUnitsPerSaleUnit = Number(firstLot.unitsPerPack);
     if (!Number.isSafeInteger(canonicalUnitsPerSaleUnit) || canonicalUnitsPerSaleUnit <= 0) {
@@ -460,6 +657,7 @@ export async function placeCustomerOrder(
       packLevelId: line.packLevelId,
       productName: medicine.productName,
       saleUnit: line.saleUnit,
+      canonicalUnitsPerSaleUnit,
       requiredUnits,
     });
   }

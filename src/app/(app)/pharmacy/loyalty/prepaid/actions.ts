@@ -9,6 +9,8 @@ export type PrepaidFormState = {
   message: string;
   receipt?: {
     id: string;
+    /** The entry's number on the customer's prepaid ledger: the reference people read. */
+    sequence?: number;
     amountMinor: number;
     balanceMinor: number;
     refundable: boolean | null;
@@ -69,6 +71,7 @@ export async function recordPrepaid(
       message: 'Payment recorded. Print the receipt for the customer.',
       receipt: {
         id: entry.id,
+        sequence: entry.sequence,
         amountMinor: entry.amountMinor,
         balanceMinor: entry.balanceAfterMinor,
         refundable: entry.refundable,
@@ -83,7 +86,7 @@ export async function recordPrepaid(
       message:
         error instanceof TRPCError && error.code === 'BAD_REQUEST'
           ? error.message
-          : 'Payment was not confirmed. Check owner access, the open drawer and PIN for refunds. Retry with the same reference; do not collect money again.',
+          : 'Payment was not confirmed. Check owner access, the open drawer and approval credential for refunds. Retry with the same reference; do not collect money again.',
     };
   }
 }

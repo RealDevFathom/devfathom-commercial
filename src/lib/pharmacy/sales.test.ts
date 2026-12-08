@@ -626,6 +626,9 @@ describe('DEV-27 voucher scoping at the POS', () => {
       issuer?: Record<string, unknown> | null;
       taken?: number;
       branchActive?: boolean;
+      assigned?: boolean;
+      reachRole?: { key: string; isSystem: boolean; permissions: never[] };
+      reachOverrides?: { capability: string; effect: string }[];
     } = {}
   ) {
     const state = {
@@ -646,6 +649,11 @@ describe('DEV-27 voucher scoping at the POS', () => {
       medicine: { findFirst: async () => ({ id: 'medicine-a', saleable: true, ...medicine }) },
       pharmacyBranch: {
         findFirst: async () => (options.branchActive === false ? null : { id: 'branch-a' }),
+        findMany: async () => [{ id: 'branch-a' }],
+      },
+      // OW3: the issuer reaches the branch by an assignment unless the test says otherwise.
+      pharmacyBranchAssignment: {
+        findMany: async () => (options.assigned === false ? [] : [{ branchId: 'branch-a' }]),
       },
       // DEV-830: the stored pack setup the server derives the line multiplier from.
       packLevel: {
@@ -654,7 +662,16 @@ describe('DEV-27 voucher scoping at the POS', () => {
         ],
       },
       user: {
-        findFirst: async () => issuerRow,
+        // `branchReach` selects the role and overrides; the member check selects neither.
+        findFirst: async (args?: { select?: { permissionOverrides?: unknown } }) =>
+          issuerRow && args?.select?.permissionOverrides
+            ? {
+                status: issuerRow.status,
+                role: issuerRow.role,
+                organizationRole: options.reachRole ?? null,
+                permissionOverrides: options.reachOverrides ?? [],
+              }
+            : issuerRow,
         findUnique: async () =>
           issuerRow ? { organizationRole: null, permissionOverrides: [] } : null,
       },
@@ -800,6 +817,28 @@ describe('DEV-27 voucher scoping at the POS', () => {
       expect(db.state.useWhere).toBeUndefined();
       expect(db.state.allocations).toBe(0);
     }
+  });
+
+  // OW3: the issuer must reach the branch; role ADMIN alone does not cross branches.
+  it('refuses a voucher whose mere administrator issuer is not assigned to the branch', async () => {
+    const db = voucherDb(frontShop, storedVoucher, { assigned: false });
+    await expect(addSaleLine(db as never, scope, line)).rejects.toThrow(
+      new PharmacySaleError('VOUCHER_INVALID')
+    );
+    expect(db.state.useWhere).toBeUndefined();
+    expect(db.state.allocations).toBe(0);
+  });
+
+  it.each([
+    ['owner', { reachRole: { key: 'owner', isSystem: true, permissions: [] } }],
+    [
+      'non-owner holder of the all-branches grant',
+      { reachOverrides: [{ capability: 'pharmacy:all-branches', effect: 'ALLOW' }] },
+    ],
+  ])('passes the issuer check for the %s without an assignment', async (_who, reach) => {
+    const db = voucherDb(frontShop, storedVoucher, { assigned: false, ...reach });
+    await addSaleLine(db as never, scope, line).catch(() => undefined);
+    expect(db.state.useWhere).toBeDefined();
   });
 
   it('DEV-819: refuses a voucher above the value cap that the issuer approved alone', async () => {

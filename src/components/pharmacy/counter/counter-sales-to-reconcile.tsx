@@ -2,6 +2,7 @@
 
 import { useId, useState } from 'react';
 
+import { ScreenErrorCard } from '@/components/screen-error-card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -25,19 +26,22 @@ function money(amountMinor: number): string {
   return `Rs ${formatMinor(amountMinor)}`;
 }
 
-function download(sales: readonly ReconcileSale[]) {
-  const blob = new Blob([reconcileSalesCsv(sales)], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
+function download(csv: string, sales: readonly ReconcileSale[]) {
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
   const link = document.createElement('a');
-  link.href = url;
   // Named by the receipt numbers it holds; the export carries no day of its own.
   const numbers = sales.map((sale) => sale.receiptNumber).filter((n): n is number => n !== null);
   const range = numbers.length ? `-receipts-${Math.min(...numbers)}-${Math.max(...numbers)}` : '';
   link.download = `offline-sales-to-reconcile${range}.csv`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+  const url = URL.createObjectURL(blob);
+  try {
+    link.href = url;
+    document.body.appendChild(link);
+    link.click();
+  } finally {
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
 }
 
 function recordError(error: unknown): string {
@@ -191,6 +195,17 @@ export function CounterSalesToReconcileList({
   className?: string;
 }) {
   const [notice, setNotice] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<{ cause: unknown } | null>(null);
+
+  function exportSales() {
+    try {
+      download(reconcileSalesCsv(view.sales), view.sales);
+      setExportError(null);
+    } catch (cause) {
+      setExportError({ cause });
+    }
+  }
+
   if (!view.sales.length && !notice) return null;
   return (
     <section
@@ -204,23 +219,23 @@ export function CounterSalesToReconcileList({
             Sales to reconcile ({view.sales.length})
           </h2>
           <p className="max-w-prose text-text-body">
-            Offline sales taken on a counter that was later revoked or removed from this
-            computer, and never sent to the server. The cash was taken, but these sales are not
-            booked. They are kept here read-only: they cannot be sold again, changed or sent. A
-            manager exports them and records what was done with each one.
+            Offline sales taken on a counter that was later revoked or removed from this computer,
+            and never sent to the server. The cash was taken, but these sales are not booked. They
+            are kept here read-only: they cannot be sold again, changed or sent. A manager exports
+            them and records what was done with each one.
           </p>
         </div>
         {view.sales.length ? (
-          <Button
-            type="button"
-            variant="outline"
-            className="min-h-11"
-            onClick={() => download(view.sales)}
-          >
+          <Button type="button" variant="outline" className="min-h-11" onClick={exportSales}>
             Export (CSV)
           </Button>
         ) : null}
       </div>
+      {exportError && view.sales.length ? (
+        <div role="alert">
+          <ScreenErrorCard error={exportError.cause} reset={exportSales} />
+        </div>
+      ) : null}
       {!online && view.sales.length ? (
         <p className="text-text-muted">Recording what was done needs the connection.</p>
       ) : null}

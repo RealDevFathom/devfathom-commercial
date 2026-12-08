@@ -39,6 +39,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
     mutations: [
       'organizationAdmin.applyMemberRoleTemplate',
       'organizationAdmin.setMemberSubRole',
+      'organizationAdmin.keepConvertedBranchAccess',
       'organizationAdmin.setRoleSubRole',
       'organizationAdmin.upsertRole',
       'organizationAdmin.removeRole',

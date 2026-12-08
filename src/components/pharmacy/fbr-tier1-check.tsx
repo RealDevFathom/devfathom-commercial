@@ -29,8 +29,7 @@ import type { AppRouter } from '@/server/routers/_app';
 
 type Status = inferRouterOutputs<AppRouter>['pharmacyOnboarding']['fbrTier1Status'];
 
-const labelClass =
-  'block font-mono text-xs font-semibold uppercase tracking-wide text-text-muted';
+const labelClass = 'block font-mono text-xs font-semibold uppercase tracking-wide text-text-muted';
 
 const dayFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium' });
 const day = (value: Date | string) => dayFormat.format(new Date(value));
@@ -143,9 +142,7 @@ export function FbrTier1Check({ initial }: { initial: Status }) {
     if (Object.keys(next).length > 0) {
       setErrors(next);
       setSaved(false);
-      event.currentTarget
-        .querySelector<HTMLElement>(`[name="${Object.keys(next)[0]}"]`)
-        ?.focus();
+      event.currentTarget.querySelector<HTMLElement>(`[name="${Object.keys(next)[0]}"]`)?.focus();
       return;
     }
     record.mutate(answers as FbrTier1Answers);
@@ -258,8 +255,8 @@ export function FbrTier1Check({ initial }: { initial: Status }) {
         <form className="space-y-6" noValidate onSubmit={submit}>
           <p className="text-sm text-text-muted">
             Any confirmed criterion makes a retailer Tier-1. The turnover claim alone returns
-            “Unsure” until FBR confirms it. Choose “Not sure” or leave an amount blank rather
-            than guess.
+            “Unsure” until FBR confirms it. Choose “Not sure” or leave an amount blank rather than
+            guess.
           </p>
           {status.criteria.map((criterion) => {
             const field = FIELD_FOR[criterion.key];

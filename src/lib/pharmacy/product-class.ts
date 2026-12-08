@@ -211,7 +211,13 @@ export function receivingLotArrived(input: {
   batchNumber: string;
   printedExpiry: string;
   receivedPacks: string;
+  /** UR1: an explicit untracked line has no batch; it arrived when its packs did. */
+  untracked?: boolean;
 }): boolean {
+  if (input.untracked) {
+    const packs = Number(input.receivedPacks.trim() || '0');
+    return input.primaryLot && Number.isFinite(packs) && packs > 0;
+  }
   if (input.batchNumber.trim()) return true;
   if (!isNonDrugRetail(input.productFamily)) return false;
   if (input.printedExpiry.trim()) return true;

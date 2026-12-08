@@ -29,6 +29,20 @@ import {
   REPEAT_DEFINITION,
   REPEAT_LIMITS,
 } from '@/lib/pharmacy/repeat-purchasing';
+import { reachedBranchIds } from '@/lib/pharmacy/finance-branch-reach';
+import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+
+/**
+ * OW4: the assistant answers about one exact branch, and only one the person reaches (assigned to
+ * it, the owner, or an all-branches holder). A branch they do not reach reads as not found.
+ */
+async function reachedBranchWhere(h: AssistantHelpers) {
+  const ids = await reachedBranchIds(h.db as unknown as ScopedDb, {
+    organizationId: h.ctx.organizationId,
+    actorId: h.ctx.userId,
+  });
+  return { organizationId: h.ctx.organizationId, active: true, id: { in: ids } };
+}
 
 const insightInput = z
   .object({
@@ -56,6 +70,67 @@ const REFUSAL = 'I cannot answer that from the pharmacy reports you are authoriz
 const UNSUPPORTED =
   'I cannot answer that from authorized reports because no supporting metric exists.';
 const UNAVAILABLE = 'Pharmacy report data is currently unavailable. No stale figures were used.';
+
+/** Branch names compare without case, surrounding space or Unicode-form differences. */
+function normalizeBranchName(value: string): string {
+  return value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+}
+
+function branchMatches(row: { id: string; name: string }, wanted: string): boolean {
+  return row.id === wanted.trim() || normalizeBranchName(row.name) === normalizeBranchName(wanted);
+}
+
+/**
+ * An unmatched branch is not an authorisation failure: say so, and list only the active
+ * branches of this organisation the tool could already read (never another tenant's).
+ */
+function branchNotFound(wanted: string, branches: readonly { name: string }[]) {
+  const names = branches.map((row) => row.name);
+  return {
+    kind: 'refusal' as const,
+    reason: 'branch_not_found' as const,
+    message: `I could not find a branch called "${wanted.trim()}". ${
+      names.length
+        ? `Branches you can ask about: ${names.join(', ')}.`
+        : 'No active branches are available.'
+    }`,
+    availableBranches: names,
+  };
+}
+
+/** Integer paisa to a display amount such as "Rs 5,580" or "Rs 5,580.50", on integers only. */
+export function formatAssistantMoney(minor: number, currency: string): string {
+  if (!Number.isSafeInteger(minor)) throw new RangeError('Money must be integer minor units.');
+  const magnitude = Math.abs(minor);
+  const whole = Math.floor(magnitude / 100)
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const fraction = magnitude % 100;
+  const amount = fraction ? `${whole}.${String(fraction).padStart(2, '0')}` : whole;
+  const symbol = currency === 'PKR' ? 'Rs' : currency;
+  return `${minor < 0 ? '-' : ''}${symbol} ${amount}`;
+}
+
+/** Currency and a display-ready amount for `*Minor` values; integer minor units stay the value. */
+function moneyFields(key: string, value: number | null | undefined, currency?: string | null) {
+  if (!/Minor$/.test(key) || !currency) return {};
+  return {
+    currency,
+    ...(typeof value === 'number' && Number.isSafeInteger(value)
+      ? { display: formatAssistantMoney(value, currency) }
+      : {}),
+  };
+}
+
+/** "Today's sales" is true only for the current business day; other periods name their dates. */
+function periodLabel(label: string, filters: { from: string; to: string }, today: string) {
+  const match = /^Today's (.+)$/.exec(label);
+  if (!match || (filters.from === today && filters.to === today)) return label;
+  const noun = `${match[1].charAt(0).toUpperCase()}${match[1].slice(1)}`;
+  return filters.from === filters.to
+    ? `${noun} on ${filters.from}`
+    : `${noun}, ${filters.from} to ${filters.to}`;
+}
 
 const financeBranch = z.string().trim().min(1).max(128);
 export const financeInsightInput = z
@@ -127,7 +202,12 @@ export function buildPharmacyReportTools(h: AssistantHelpers): ToolSet {
         })
         .strict(),
       execute: async ({ topic, branch, from, to }) => {
-        if (h.ctx.role !== 'ADMIN') return { kind: 'refusal', message: REFUSAL };
+        if (
+          h.ctx.role !== 'ADMIN' ||
+          !(await h.can('reports:operational')) ||
+          !(await h.can('reports:financial'))
+        )
+          return { kind: 'refusal', message: REFUSAL };
         const metricKeys = {
           sales: ['salesMinor'],
           stock: ['openStockSignals'],
@@ -184,15 +264,15 @@ export function buildPharmacyReportTools(h: AssistantHelpers): ToolSet {
             };
           }
           const branches = await h.db.pharmacyBranch.findMany({
-            where: { organizationId: h.ctx.organizationId, active: true },
+            where: await reachedBranchWhere(h),
             orderBy: { name: 'asc' },
             select: { id: true, name: true },
           });
-          const selected = branches.filter(
-            (row) =>
-              row.id === filters.branch || row.name.toLowerCase() === filters.branch.toLowerCase()
-          );
-          if (selected.length !== 1) return { kind: 'refusal', message: REFUSAL };
+          const selected = branches.filter((row) => branchMatches(row, filters.branch));
+          if (selected.length !== 1)
+            return selected.length === 0
+              ? branchNotFound(filters.branch, branches)
+              : { kind: 'refusal', message: REFUSAL };
           const branchId = selected[0].id;
           const scope = { organizationId: h.ctx.organizationId, branchId };
           const citation = {
@@ -369,13 +449,16 @@ export function buildPharmacyReportTools(h: AssistantHelpers): ToolSet {
           // Same owner, capabilities and active-tenant branch path as the report routers.
           // Do not infer staff branch rights or accept scope instructions from source text.
           const branches = await h.db.pharmacyBranch.findMany({
-            where: { organizationId: h.ctx.organizationId, active: true },
+            where: await reachedBranchWhere(h),
             orderBy: { name: 'asc' },
             select: { id: true, name: true },
           });
-          const selected = branches.filter(
-            (row) => row.id === branch || row.name.toLowerCase() === branch.toLowerCase()
-          );
+          const selected = branches.filter((row) => branchMatches(row, branch));
+          if (selected.length === 0)
+            return {
+              ...branchNotFound(branch, branches),
+              scopeGap: 'A unique active tenant branch is required.',
+            };
           if (selected.length !== 1)
             return {
               kind: 'refusal',
@@ -537,16 +620,14 @@ export function buildPharmacyReportTools(h: AssistantHelpers): ToolSet {
 
         try {
           const branches = await h.db.pharmacyBranch.findMany({
-            where: { organizationId: h.ctx.organizationId, active: true },
+            where: await reachedBranchWhere(h),
             orderBy: { name: 'asc' },
             select: { id: true, name: true, businessDayEndsAtHistory: true },
           });
           const selected = branch
-            ? branches.filter(
-                (candidate) =>
-                  candidate.id === branch || candidate.name.toLowerCase() === branch.toLowerCase()
-              )
+            ? branches.filter((candidate) => branchMatches(candidate, branch))
             : branches;
+          if (branch && selected.length === 0) return branchNotFound(branch, branches);
           if (!selected.length || (branch && selected.length !== 1)) {
             return { kind: 'refusal', message: REFUSAL };
           }
@@ -555,7 +636,7 @@ export function buildPharmacyReportTools(h: AssistantHelpers): ToolSet {
           // their day-end hours, and the organisation's calendar day when they do not.
           const organization = await h.db.organization.findUnique({
             where: { id: h.ctx.organizationId },
-            select: { timezone: true },
+            select: { timezone: true, currency: true },
           });
           const clock = {
             timeZone: organization?.timezone,
@@ -579,10 +660,12 @@ export function buildPharmacyReportTools(h: AssistantHelpers): ToolSet {
             kind: 'answer',
             branches: selected.map(({ id, name }) => ({ id, name })),
             period: { from: filters.from, to: filters.to },
+            currency: organization?.currency ?? null,
             claims: contracts.map((metric) => ({
               metricKey: metric!.key,
-              label: metric!.label,
+              label: periodLabel(metric!.label, filters, pharmacyBusinessDay(clock)),
               value: values[metric!.key],
+              ...moneyFields(metric!.key, values[metric!.key], organization?.currency),
               definition: metric!.definition,
               source: metric!.source,
               scope: {
@@ -595,7 +678,7 @@ export function buildPharmacyReportTools(h: AssistantHelpers): ToolSet {
               drillThrough: drillThrough(metric!.drillThrough!, filters),
             })),
             instruction:
-              'Use only these claims. Every numeric statement must retain its metric definition, scope, freshness, and drill-through link.',
+              'Use only these claims. Every numeric statement must retain its metric definition, scope, freshness, and drill-through link. State money using the claim display amount and currency, never raw minor units.',
           };
         } catch {
           return { kind: 'unavailable', message: UNAVAILABLE };
@@ -660,6 +743,7 @@ function cashCloseCheckTool(h: AssistantHelpers) {
         if (
           !h.ctx.enabledModules?.includes('pharmacy-reports') ||
           h.ctx.role !== 'ADMIN' ||
+          !(await h.can('reports:operational')) ||
           !(await h.can('reports:financial'))
         )
           return { kind: 'refusal', message: REFUSAL };
@@ -678,15 +762,12 @@ function cashCloseCheckTool(h: AssistantHelpers) {
         // A day after today's calendar date is future on any clock.
         if (parsed.data.businessDate > pharmacyCalendarDay(organization?.timezone)) return invalid;
         const branches = await h.db.pharmacyBranch.findMany({
-          where: { organizationId: h.ctx.organizationId, active: true },
+          where: await reachedBranchWhere(h),
           orderBy: { name: 'asc' },
           select: { id: true, name: true, businessDayEndsAtHistory: true },
         });
-        const selected = branches.filter(
-          (row) =>
-            row.id === parsed.data.branch ||
-            row.name.toLowerCase() === parsed.data.branch.toLowerCase()
-        );
+        const selected = branches.filter((row) => branchMatches(row, parsed.data.branch));
+        if (selected.length === 0) return branchNotFound(parsed.data.branch, branches);
         if (selected.length !== 1) return { kind: 'refusal', message: REFUSAL };
         // DEV-958A: and on the branch's clock, whose day ends at its "day ends at" hour.
         if (
@@ -713,6 +794,11 @@ function cashCloseCheckTool(h: AssistantHelpers) {
           moneyUnit: 'integer_minor' as const,
           currency: check.currency,
           totals: check.totals,
+          totalsDisplay: Object.fromEntries(
+            Object.entries(check.totals)
+              .filter(([key, value]) => /Minor$/.test(key) && Number.isSafeInteger(value))
+              .map(([key, value]) => [key, formatAssistantMoney(value as number, check.currency)])
+          ),
           findings: check.findings.map((finding) => ({
             kind: finding.kind,
             severity: finding.severity,
@@ -788,13 +874,12 @@ function pharmacyWorkPackTool(h: AssistantHelpers) {
           };
         }
         const branches = await h.db.pharmacyBranch.findMany({
-          where: { organizationId: h.ctx.organizationId, active: true },
+          where: await reachedBranchWhere(h),
           orderBy: { name: 'asc' },
           select: { id: true, name: true },
         });
-        const selected = branches.filter(
-          (row) => row.id === branch || row.name.toLowerCase() === branch.toLowerCase()
-        );
+        const selected = branches.filter((row) => branchMatches(row, branch));
+        if (selected.length === 0) return branchNotFound(branch, branches);
         if (selected.length !== 1) return { kind: 'refusal', message: REFUSAL };
         const branchId = selected[0].id;
         const scope = { organizationId: h.ctx.organizationId, branchId };

@@ -11,12 +11,16 @@ import { UrlFilterForm } from '@/components/ui/url-filter-form';
 import { buttonVariants } from '@/components/ui/button';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
+import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule } from '@/lib/entitlements';
+import { PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE } from '@/lib/pharmacy/action-error-message';
 import { BATCH_NOT_RECORDED, readPrintedExpiry } from '@/lib/pharmacy/unrecorded-batch';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import {
+  EXPIRY_QUARANTINE_ACTIONS,
   admittedInventoryBranchIds,
   EXPIRY_BOARD_WINDOWS,
+  expiryQuarantineAllowed,
   pharmacyInventoryRouter,
 } from '@/server/routers/pharmacy-inventory';
 import { createTRPCContext } from '@/server/trpc';
@@ -104,6 +108,29 @@ export default async function PharmacyExpiryBoardPage({
     );
   }
 
+  // The board shows lots, batches, costs and supplier returns: it needs inventory or safety
+  // permission, the same capabilities the inventory router's expiry reads enforce.
+  const viewer = subjectFromSession(ctx.session!.user);
+  let permitted = false;
+  for (const action of EXPIRY_QUARANTINE_ACTIONS) {
+    permitted = await can(viewer, action, undefined, {
+      db: ctx.db,
+      source: 'TRPC',
+      ip: ctx.requestMeta.ip,
+    }).catch(() => false);
+    if (permitted) break;
+  }
+  if (!permitted) {
+    return (
+      <div className="min-w-0 space-y-6">
+        {header}
+        <SectionCard title="Permission required">
+          <p className="text-sm text-text-muted">{PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE}</p>
+        </SectionCard>
+      </div>
+    );
+  }
+
   const organizationId = ctx.organization!.id;
   const branches = await ctx.db.pharmacyBranch.findMany({
     where: { organizationId, active: true },
@@ -141,6 +168,9 @@ export default async function PharmacyExpiryBoardPage({
   const board = await pharmacyInventoryRouter
     .createCaller(ctx)
     .expiryBoardLots({ branchId: branch.id, withinDays });
+  // P09: the same either-of check as the quarantine gate (Manage stock or pharmacy safety);
+  // the branch was admitted above. A failed check offers nothing.
+  const canQuarantine = await expiryQuarantineAllowed(ctx).catch(() => false);
   // DEV-627: value at risk arrives null unless the read released it under
   // `reports:financial`; the landed unit cost never leaves the server.
   const rows: ExpiryBoardRow[] = board.rows.map((row) => ({
@@ -312,6 +342,7 @@ export default async function PharmacyExpiryBoardPage({
         printHref={url({ branch: branch.id, within: withinDays, view: 'print' })}
         riskBuckets={board.riskBuckets}
         returnsHref={`/pharmacy/purchasing/returns?branch=${encodeURIComponent(branch.id)}`}
+        canQuarantine={canQuarantine}
         rows={rows}
         suppliers={board.suppliers}
         view={view}

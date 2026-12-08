@@ -35,6 +35,7 @@ vi.mock('@/lib/pharmacy/loyalty-card', () => ({
 }));
 // DEV-747: the wallet test passes have their own tests (loyalty-router.dev747.test.ts).
 vi.mock('@/lib/pharmacy/loyalty-wallet-pass', () => ({ issuePharmacyWalletTestPasses: vi.fn() }));
+import { reachFakes } from '../../../../../tests/helpers/branch-reach-fakes';
 import type { TRPCContext } from '@/server/trpc';
 import { PharmacyLoyaltyError } from '@/lib/pharmacy/customer-loyalty';
 import { pharmacyLoyaltyRouter } from './loyalty-router';
@@ -42,7 +43,13 @@ import { pharmacyLoyaltyRouter } from './loyalty-router';
 const CODE = 'DFLCABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
 function caller(role = 'ADMIN') {
-  const db = { $transaction: (run: (tx: unknown) => unknown) => run(db) };
+  const db = {
+    ...reachFakes(role === 'ADMIN' ? 'owner' : 'staff', {
+      branches: ['branch-a'],
+      assigned: ['branch-a'],
+    }),
+    $transaction: (run: (tx: unknown) => unknown) => run(db),
+  };
   return pharmacyLoyaltyRouter.createCaller({
     db,
     session: {

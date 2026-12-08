@@ -1,5 +1,10 @@
 import type { Prisma } from '@/generated/prisma/client';
+import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import {
+  ALL_BRANCHES_ACTION,
+  ALL_BRANCHES_ROLE_REFUSAL,
+} from '@/lib/abac/pharmacy-sub-role-weight';
 
 export const organizationRolePermissionsSchema = z
   .array(
@@ -32,6 +37,17 @@ export async function replaceRolePermissions(
   current: readonly { capability: string; effect: 'ALLOW' | 'DENY' }[],
   requested: z.infer<typeof organizationRolePermissionsSchema>
 ) {
+  // OW2: the all-branches ability is given to a person, never to a role. A role that already
+  // carries it keeps the row (the resolver ignores it) but nothing new may be added.
+  if (
+    requested.some(
+      (row) =>
+        row.capability === ALL_BRANCHES_ACTION &&
+        row.effect === 'ALLOW' &&
+        !current.some((held) => held.capability === row.capability && held.effect === 'ALLOW')
+    )
+  )
+    throw new TRPCError({ code: 'FORBIDDEN', message: ALL_BRANCHES_ROLE_REFUSAL });
   const scope = { organizationId, organizationRoleId };
   const existing = new Map(current.map((row) => [row.capability, row.effect]));
   const desired = new Set(requested.map((row) => row.capability));

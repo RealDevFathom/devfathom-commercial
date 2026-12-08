@@ -33,6 +33,14 @@ export function workspaceTimezone(value: string | null | undefined): string {
 }
 
 /**
+ * The zone a pharmacy screen shows times in: the organisation's stored zone, or
+ * Asia/Karachi when none is stored (null, undefined or an empty string).
+ */
+export function pharmacyShopTimezone(value: string | null | undefined): string {
+  return value || 'Asia/Karachi';
+}
+
+/**
  * Today in the workspace's zone ({@link workspaceTimezone}), as a date input's
  * `YYYY-MM-DD` value: the business day the counter stamps and the day close
  * opens on.

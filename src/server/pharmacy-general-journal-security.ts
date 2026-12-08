@@ -8,7 +8,8 @@
  * otherwise skip, all BEFORE any voucher row is read:
  *   - the Pharmacy Finance licence for the authenticated organization,
  *   - the canonical `finance:read` ABAC decision,
- *   - an active branch inside that organization.
+ *   - an active branch inside that organization that the person reaches (OW4: assigned, owner or
+ *     all-branches holder).
  *
  * A successful post/reverse also writes an EXECUTE audit row through the
  * business transaction itself, so the ledger change and its audit evidence
@@ -16,6 +17,7 @@
  */
 import { TRPCError } from '@trpc/server';
 import { requirePharmacyFinance } from '@/lib/pharmacy/finance-access';
+import { requireFinanceBranchReach } from '@/lib/pharmacy/finance-branch-reach';
 import { hasModule } from '@/lib/entitlements';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { recordAudit } from './audit';
@@ -57,6 +59,12 @@ export async function authorizeGeneralJournal(
     forbidden('Pharmacy Finance access is required.');
   }
   await requirePharmacyFinance(ctx);
+  // OW4: the owner, an all-branches holder, or someone assigned to this branch. A role ADMIN or
+  // an `admin:access` grant alone never reaches a branch. Checked before the branch is read.
+  await requireFinanceBranchReach(ctx.db, { organizationId, actorId: user.id }, branchId, {
+    code: 'FORBIDDEN',
+    message: 'Branch is outside your finance scope.',
+  });
   const branch = await ctx.db.pharmacyBranch.findFirst({
     where: { organizationId, id: branchId, active: true },
     select: { id: true },

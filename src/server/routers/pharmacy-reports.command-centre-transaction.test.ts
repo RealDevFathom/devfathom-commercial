@@ -31,17 +31,25 @@ vi.mock('@/lib/pharmacy/reports', async () => ({
 
 import type { TRPCContext } from '../trpc';
 import { pharmacyReportsRouter } from './pharmacy-reports';
+import { withReach } from '../../../tests/helpers/branch-reach-fakes';
 
 const input = { branchId: 'branch_1', from: '2026-09-01', to: '2026-09-10' };
 
 function caller(role = 'ADMIN') {
   return pharmacyReportsRouter.createCaller({
-    db: {
-      $transaction: mocks.transaction,
-      user: { findFirst: vi.fn().mockResolvedValue(null) },
-      pharmacyBranchAssignment: { findMany: vi.fn().mockResolvedValue([{ branchId: 'branch_1' }]) },
-      pharmacyBranch: { findMany: mocks.branches },
-    },
+    // OW4: a role ADMIN assigned to branch_1 only; the dashboard shows the branches they reach.
+    db: withReach(
+      {
+        $transaction: mocks.transaction,
+        user: { findFirst: vi.fn().mockResolvedValue(null) },
+        pharmacyBranchAssignment: {
+          findMany: vi.fn().mockResolvedValue([{ branchId: 'branch_1' }]),
+        },
+        pharmacyBranch: { findMany: mocks.branches },
+      } as never,
+      'admin',
+      { branches: ['branch_1'], assigned: ['branch_1'] }
+    ),
     entitlements: {
       organizationId: 'org_1',
       enabledModules: ['pharmacy-reports'],
