@@ -1378,6 +1378,7 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
   },
   'pharmacy:orders': {
     'src/server/routers/pharmacy-purchasing.ts': { count: 1, reason: 'comment' },
+    'src/server/routers/pharmacy-access.ts': { count: 2, reason: 'comment and the menu list' },
     'src/lib/pharmacy/procurement-access.ts': { count: 1, reason: 'comment' },
   },
   'sop:complete': {

@@ -145,6 +145,19 @@ describe('#979 pharmacy rail capability read', () => {
     expect((await caller().navigation()).capabilities).toContain('pharmacy:counter');
   });
 
+  it('advertises Customer orders to a holder of pharmacy:orders by ABAC, and not to anyone else', async () => {
+    mocks.can.mockImplementation(
+      async (_subject: unknown, action: string) => action === 'pharmacy:orders'
+    );
+    expect((await caller({ id: 'orders', role: 'EMPLOYEE' }).navigation()).capabilities).toEqual([
+      'pharmacy:orders',
+    ]);
+    mocks.can.mockResolvedValue(false);
+    expect(
+      (await caller({ id: 'nobody', role: 'EMPLOYEE' }).navigation()).capabilities
+    ).not.toContain('pharmacy:orders');
+  });
+
   it('advertises Day close exactly when the day-close server guard authorizes it (DEV-127)', async () => {
     // A Pharmacist holding `pharmacy:close` must be offered the close; nobody else.
     mocks.can.mockResolvedValue(true);

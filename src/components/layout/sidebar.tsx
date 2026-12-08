@@ -381,6 +381,15 @@ export const navigation: NavItem[] = [
     // The customer order desk is opened from the counter.
     activePrefixes: ['/pharmacy/orders'],
   },
+  // A member granted `pharmacy:orders` alone (no counter) still reaches the customer order desk.
+  {
+    label: 'Customer orders',
+    href: '/pharmacy/orders',
+    icon: ReceiptText,
+    group: 'Pharmacy',
+    module: 'pharmacy-counter',
+    pharmacyCapabilities: ['pharmacy:orders'],
+  },
   // DEV-240: stock control belongs to inventory staff and managers; a cashier or
   // pharmacist without either grant is not offered it. The page itself also admits Pharmacy
   // Safety (that is where safety quarantine is released and safety recalls are acknowledged),
@@ -706,6 +715,7 @@ const PHARMACY_MENUS: readonly PharmacyMenu[] = [
     icon: Monitor,
     hrefs: [
       '/pharmacy/counter',
+      '/pharmacy/orders',
       '/pharmacy/counter/close',
       '/pharmacy/khata',
       '/pharmacy/loyalty',
