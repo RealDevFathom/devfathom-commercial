@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { assertRlsEnforcingRole } from '@/lib/testing/rls-role-guard';
-import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { assertDisposableRlsDatabase } from '../../../tests/disposable-rls-database';
 import type { PharmacyPaymentAdapter } from './settlement';
 import type { ProviderRefundRunner } from './provider-refund';
@@ -216,25 +215,6 @@ async function seedAttempt(
 /** Closes a business day the normal way (no refund may be open on it). */
 const closeDay = (scope: Scope, businessDate: Date) =>
   tenant(org, (db) => settlement.cutPharmacyDailyClose(db, scope, { businessDate }));
-
-function failingBooking(tenderId: string, failures = { left: 1 }): ProviderRefundRunner {
-  return (work) =>
-    tenant(
-      org,
-      async (db) => {
-        const value = await work(db);
-        if (
-          failures.left > 0 &&
-          (await db.pharmacyRefund.count({ where: { originalTenderId: tenderId } })) > 0
-        ) {
-          failures.left -= 1;
-          throw new Error('connection lost before commit');
-        }
-        return value;
-      },
-      { userId: cashier }
-    );
-}
 
 describe.skipIf(!runtimeUrl || !superuserUrl)('provider refund gates and manager decisions', () => {
   const cleanup: Array<() => Promise<void>> = [];
