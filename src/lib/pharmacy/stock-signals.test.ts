@@ -16,6 +16,7 @@ import {
   isStale,
   PharmacyStockSignalError,
 } from './stock-signals';
+import { counterAlertsFor } from './counter-alerts';
 import type { LotFact, SignalFacts, SignalPolicy } from './stock-signals';
 
 const AT = new Date('2026-09-02T09:00:00.000Z');
@@ -385,5 +386,72 @@ describe('PUR-07 — freshness and snooze predicates', () => {
     expect(isSnoozeExpired(snoozed, new Date(AT.getTime() - 1))).toBe(false);
     expect(isSnoozeExpired(snoozed, AT)).toBe(true);
     expect(isSnoozeExpired({ status: 'OPEN', snoozedUntil: AT }, AT)).toBe(false);
+  });
+});
+
+describe('near-expiry signal counts calendar days, like the counter', () => {
+  const expiring = (expiresAt: Date, timeZone?: string, at = AT) =>
+    evaluateStockSignals(facts({ at, timeZone, lots: [lot({ expiresAt })] })).filter(
+      (signal) => signal.kind === 'NEAR_EXPIRY'
+    );
+
+  it('raises the signal for a batch that expires today (0 days), at any time of day', () => {
+    const expiry = new Date('2026-09-02T00:00:00.000Z');
+    for (const now of ['2026-09-02T00:30:00.000Z', '2026-09-02T23:30:00.000Z']) {
+      const [signal] = expiring(expiry, 'UTC', new Date(now));
+      expect(signal?.explanation).toContain('expire in 0 days');
+    }
+  });
+
+  it('does not raise it for a batch that expired on an earlier date', () => {
+    expect(
+      expiring(new Date('2026-09-01T23:00:00.000Z'), 'UTC', new Date('2026-09-02T09:00:00.000Z'))
+    ).toEqual([]);
+  });
+
+  it('uses the organisation zone', () => {
+    const expiry = new Date('2026-09-02T00:00:00.000Z');
+    const now = new Date('2026-09-02T20:00:00.000Z');
+    expect(expiring(expiry, 'UTC', now)).toHaveLength(1);
+    expect(expiring(expiry, 'Asia/Karachi', now)).toHaveLength(0);
+  });
+
+  it('agrees with the counter notice for the same lot and instant', () => {
+    const now = new Date('2026-09-02T22:00:00.000Z');
+    for (const iso of [
+      '2026-09-01T23:59:00.000Z',
+      '2026-09-02T00:00:00.000Z',
+      '2026-12-01T00:00:00.000Z',
+      '2026-12-02T00:00:00.000Z',
+    ]) {
+      for (const zone of ['UTC', 'Asia/Karachi']) {
+        const expiry = new Date(iso);
+        const signal = expiring(expiry, zone, now).length > 0;
+        const notice = counterAlertsFor(
+          [
+            {
+              ref: 'line-1',
+              medicine: {
+                medicineId: MEDICINE,
+                displayName: 'Panadol',
+                rx: false,
+                controlled: false,
+                restricted: false,
+                highAlert: false,
+                lasa: false,
+                coldChain: false,
+              },
+              blocked: [],
+              prescription: null,
+              requestedCanonicalUnits: 10,
+              nearestSafeExpiry: expiry,
+              discountMinor: 0,
+            },
+          ],
+          { at: now, timeZone: zone }
+        ).some((alert) => alert.code === 'NEAR_EXPIRY_BATCH');
+        expect(signal, `${iso} ${zone}`).toBe(notice);
+      }
+    }
   });
 });

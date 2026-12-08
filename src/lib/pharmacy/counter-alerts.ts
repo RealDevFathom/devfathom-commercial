@@ -21,6 +21,7 @@
 
 import { duplicateSaltGroups, type DuplicateSaltGroup } from './duplicate-salt';
 import type { BlockReason } from './inventory';
+import { daysUntilExpiry, isNearExpiry } from './near-expiry-alerts';
 import { prescriptionIsCurrent } from './prescription-calendar';
 import { PHARMACIST_CHECK_OFF_NOTE } from './pharmacist-check';
 
@@ -125,8 +126,6 @@ export type CounterAlertContext = {
    */
   pharmacistCheckOff?: boolean;
 };
-
-const DAY_MS = 86_400_000;
 
 function push(alerts: CounterAlert[], alert: CounterAlert): void {
   alerts.push(alert);
@@ -273,10 +272,8 @@ function alertsForLine(line: CounterAlertLine, context: CounterAlertContext): Co
 
   const nearExpiryDays = context.nearExpiryDays ?? 90;
   if (line.nearestSafeExpiry) {
-    const remainingDays = Math.floor(
-      (line.nearestSafeExpiry.getTime() - context.at.getTime()) / DAY_MS
-    );
-    if (remainingDays >= 0 && remainingDays <= nearExpiryDays) {
+    const remainingDays = daysUntilExpiry(line.nearestSafeExpiry, context.at, context.timeZone);
+    if (isNearExpiry(line.nearestSafeExpiry, context.at, context.timeZone, nearExpiryDays)) {
       push(alerts, {
         key: `near-expiry:${medicine.medicineId}`,
         severity: 'COMMERCIAL',

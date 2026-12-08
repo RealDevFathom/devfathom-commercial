@@ -309,7 +309,8 @@ describe('counterAlertsFor duplicate active salt (#724)', () => {
         key: 'duplicate-salt:paracetamol',
         severity: 'CLINICAL_ADVICE',
         code: 'DUPLICATE_ACTIVE_INGREDIENT',
-        message: 'Panadol, Calpol both contain Paracetamol. Check the patient is not double-dosing.',
+        message:
+          'Panadol, Calpol both contain Paracetamol. Check the patient is not double-dosing.',
         saleLineRef: 'line-1',
         remedy: 'Confirm each is intended, then acknowledge. The sale is not blocked.',
         acknowledgement: {
@@ -365,5 +366,32 @@ describe('counterAlertsFor duplicate active salt (#724)', () => {
         { at: AT }
       )
     ).toEqual([]);
+  });
+});
+
+describe('near-expiry notice counts calendar days', () => {
+  const near = (nearestSafeExpiry: Date, at: Date, timeZone?: string) =>
+    counterAlertsFor([line({ nearestSafeExpiry })], { at, timeZone }).find(
+      (alert) => alert.code === 'NEAR_EXPIRY_BATCH'
+    );
+
+  it('flags a batch that expires today as 0 days, at any time of day', () => {
+    const expiry = new Date('2026-09-02T00:00:00.000Z');
+    for (const now of ['2026-09-02T00:30:00.000Z', '2026-09-02T23:30:00.000Z']) {
+      expect(near(expiry, new Date(now), 'UTC')?.message).toContain('expiring in 0 day(s)');
+    }
+  });
+
+  it('does not flag a batch that expired on an earlier date', () => {
+    expect(
+      near(new Date('2026-09-01T23:00:00.000Z'), new Date('2026-09-02T09:00:00.000Z'), 'UTC')
+    ).toBeUndefined();
+  });
+
+  it('uses the organisation zone', () => {
+    const expiry = new Date('2026-09-02T00:00:00.000Z');
+    const now = new Date('2026-09-02T20:00:00.000Z');
+    expect(near(expiry, now, 'UTC')).toBeDefined();
+    expect(near(expiry, now, 'Asia/Karachi')).toBeUndefined();
   });
 });
