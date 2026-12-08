@@ -261,9 +261,12 @@ export async function setupRole(role: RoleKey) {
     };
   });
   const rulesId = pharmacyRegulatoryFixture(branchId).rules.id;
+  const closeRulesId = pharmacyRegulatoryFixture(closeBranchId).rules.id;
   let setupComplete = false;
   try {
     await seedPharmacyRegulatoryProfile(withPlatformDb, tenant, branchId);
+    // A branch that cannot sell cannot open a drawer, so the closing branch is licensed too.
+    await seedPharmacyRegulatoryProfile(withPlatformDb, tenant, closeBranchId);
     function context(person: Person) {
       const userId = id('user_' + person);
       return {
@@ -334,6 +337,7 @@ export async function setupRole(role: RoleKey) {
       role,
       ...stock,
       rulesId,
+      closeRulesId,
       businessDate,
       names,
       holds,
@@ -341,7 +345,8 @@ export async function setupRole(role: RoleKey) {
     setupComplete = true;
     return fixture;
   } finally {
-    if (!setupComplete) await retirePharmacyRegulatoryRules(withPlatformDb, [rulesId]);
+    if (!setupComplete)
+      await retirePharmacyRegulatoryRules(withPlatformDb, [rulesId, closeRulesId]);
   }
 }
 export type PharmacyFixture = Awaited<ReturnType<typeof setupRole>>;

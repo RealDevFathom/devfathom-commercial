@@ -1,12 +1,13 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   error: null as null | { message: string; data: { code: string } | null },
+  refetch: vi.fn(),
 }));
 
 function failedQuery() {
-  return { isLoading: false, error: h.error, data: undefined };
+  return { isLoading: false, error: h.error, data: undefined, refetch: h.refetch };
 }
 
 vi.mock('@/lib/trpc', () => ({
@@ -62,20 +63,37 @@ describe('#979 a refusal reads as no access, not as a failed load', () => {
     render(<Console />);
 
     expect(screen.getByRole('heading', { name: heading })).toBeInTheDocument();
-    expect(screen.getByText(/Ask a workspace administrator/)).toBeInTheDocument();
+    expect(screen.getByText('This is not open to your role. Ask the owner.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to Counter' })).toHaveAttribute(
+      'href',
+      '/pharmacy/counter'
+    );
+    expect(screen.queryByRole('button', { name: /retry|try again/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /retry|try again/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByText(/could not be loaded/)).not.toBeInTheDocument();
     expect(screen.queryByText('No branch')).not.toBeInTheDocument();
   });
 
-  it('keeps the failed-load state for a genuine failure', () => {
-    h.error = { message: 'Network down.', data: { code: 'INTERNAL_SERVER_ERROR' } };
+  it.each([
+    ['pharmacist queue', PharmacistQueueConsole, 'Review queue could not be loaded'],
+    ['substitution', SubstitutionConsole, 'Substitution workspace could not be loaded'],
+    ['controlled register', ControlledRegisterConsole, 'Branches could not be loaded'],
+  ] as const)(
+    'shows a fixed sentence and a Retry button for a genuine %s failure',
+    (_surface, Console, heading) => {
+      h.error = { message: 'Failed to fetch', data: { code: 'INTERNAL_SERVER_ERROR' } };
+      h.refetch.mockClear();
 
-    render(<SubstitutionConsole />);
+      render(<Console />);
 
-    expect(
-      screen.getByRole('heading', { name: 'Substitution workspace could not be loaded' })
-    ).toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent('Network down.');
-  });
+      expect(screen.getByRole('heading', { name: heading })).toBeInTheDocument();
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'This could not be loaded. Check your connection, then try again.'
+      );
+      expect(screen.queryByText(/Failed to fetch/)).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(h.refetch).toHaveBeenCalledTimes(1);
+    }
+  );
 });

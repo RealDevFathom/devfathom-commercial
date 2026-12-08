@@ -55,25 +55,34 @@ describe.skipIf(!databaseUrl)('D27 pharmacy sales retries', () => {
   });
 
   it('opens, hands over and closes one drawer across repeated submissions', async () => {
-    await request(staff, async (db, api) => {
-      const { drawer, input } = await openTill(db, api);
-      await expect(api.openDrawer(input)).rejects.toThrow('OPEN_DRAWER');
-      expect(await db.pharmacyDrawerSession.count({ where: { branchId: home } })).toBe(1);
-      const handover = { ...inputs.handoverDrawer, drawerSessionId: drawer.id, toCashierId: owner };
-      await api.handoverDrawer(handover);
-      await expect(api.handoverDrawer(handover)).resolves.toMatchObject({ handover: null });
-      expect(await db.pharmacyDrawerHandover.count({ where: { drawerSessionId: drawer.id } })).toBe(
-        1
-      );
-      const close = { ...inputs.closeDrawer, drawerSessionId: drawer.id, countedCashMinor: 100 };
-      await api.closeDrawer(close);
-      await expect(api.closeDrawer(close)).rejects.toThrow('DRAWER_NOT_OPEN');
-      expect(
-        await db.pharmacyDrawerMovement.count({
-          where: { drawerSessionId: drawer.id, kind: 'CLOSING_COUNT' },
-        })
-      ).toBe(1);
-    });
+    await request(
+      staff,
+      async (db, api) => {
+        const { drawer, input } = await openTill(db, api);
+        await expect(api.openDrawer(input)).rejects.toThrow('OPEN_DRAWER');
+        expect(await db.pharmacyDrawerSession.count({ where: { branchId: home } })).toBe(1);
+        const handover = {
+          ...inputs.handoverDrawer,
+          drawerSessionId: drawer.id,
+          toCashierId: owner,
+        };
+        await api.handoverDrawer(handover);
+        await expect(api.handoverDrawer(handover)).resolves.toMatchObject({ handover: null });
+        expect(
+          await db.pharmacyDrawerHandover.count({ where: { drawerSessionId: drawer.id } })
+        ).toBe(1);
+        const close = { ...inputs.closeDrawer, drawerSessionId: drawer.id, countedCashMinor: 100 };
+        await api.closeDrawer(close);
+        await expect(api.closeDrawer(close)).rejects.toThrow('DRAWER_NOT_OPEN');
+        expect(
+          await db.pharmacyDrawerMovement.count({
+            where: { drawerSessionId: drawer.id, kind: 'CLOSING_COUNT' },
+          })
+        ).toBe(1);
+      },
+      false,
+      true
+    ); // a branch that cannot sell cannot open a drawer, so it is licensed
   });
 
   it('posts one khata payment, settlement and receipt for a repeated key', async () => {
@@ -388,88 +397,98 @@ describe.skipIf(!databaseUrl)('D27 pharmacy sales retries', () => {
   });
 
   it('opens and closes each shift once, then closes and reopens the day once', async () => {
-    await request(staff, async (db, api) => {
-      await db.pharmacyBranch.update({ where: { id: home }, data: { cashShiftsEnabled: true } });
-      const { drawer, businessDate } = await openTill(db, api);
-      const original = await db.pharmacyCashShift.findFirstOrThrow({
-        where: { drawerSessionId: drawer.id },
-      });
-      const close = { ...inputs.closeShift, shiftId: original.id, countedCashMinor: 100 };
-      const first = await api.closeShift(close);
-      expect(first).toMatchObject({ countedMinor: 100 });
-      expect(await api.closeShift(close)).toEqual(first);
-      expect(
-        await db.auditLog.count({
-          where: { targetId: original.id, action: 'pharmacy.cashShift.close' },
-        })
-      ).toBe(1);
-      const open = { ...inputs.openShift, drawerSessionId: drawer.id, openingFloatMinor: 100 };
-      const next = await api.openShift(open);
-      expect(next.replayed).toBe(false);
-      expect(await api.openShift(open)).toMatchObject({
-        replayed: true,
-        shift: { id: next.shift.id },
-      });
-      expect(await db.pharmacyCashShift.count({ where: { drawerSessionId: drawer.id } })).toBe(2);
-      await api.closeShift({ ...close, shiftId: next.shift.id });
-      const preview = await api.closePreview({ branchId: home, businessDate });
-      const day = {
-        ...inputs.closeDay,
-        businessDate,
-        sourceHash: preview.totals.sourceHash,
-        counts: [{ drawerSessionId: drawer.id, countedCashMinor: 100 }],
-      };
-      const closed = await api.closeDay(day);
-      expect(await api.closeDay(day)).toEqual(closed);
-      expect(await db.pharmacyDailyClose.count({ where: { branchId: home, businessDate } })).toBe(
-        1
-      );
-      await credential(db);
-      const sameTransaction = vi
-        .spyOn(tenant, 'withTenantDb')
-        .mockImplementation(async (id, work) => {
-          expect(id).toBe(org);
-          return work(db);
+    await request(
+      staff,
+      async (db, api) => {
+        await db.pharmacyBranch.update({ where: { id: home }, data: { cashShiftsEnabled: true } });
+        const { drawer, businessDate } = await openTill(db, api);
+        const original = await db.pharmacyCashShift.findFirstOrThrow({
+          where: { drawerSessionId: drawer.id },
         });
-      try {
-        const reopen = { ...inputs.reopenDay, businessDate, closeId: closed.id };
-        const reopened = await api.reopenDay(reopen);
-        expect(await api.reopenDay(reopen)).toEqual(reopened);
-        expect(await db.pharmacyDayReopen.count({ where: { closeId: closed.id } })).toBe(1);
-      } finally {
-        sameTransaction.mockRestore();
-      }
-    });
+        const close = { ...inputs.closeShift, shiftId: original.id, countedCashMinor: 100 };
+        const first = await api.closeShift(close);
+        expect(first).toMatchObject({ countedMinor: 100 });
+        expect(await api.closeShift(close)).toEqual(first);
+        expect(
+          await db.auditLog.count({
+            where: { targetId: original.id, action: 'pharmacy.cashShift.close' },
+          })
+        ).toBe(1);
+        const open = { ...inputs.openShift, drawerSessionId: drawer.id, openingFloatMinor: 100 };
+        const next = await api.openShift(open);
+        expect(next.replayed).toBe(false);
+        expect(await api.openShift(open)).toMatchObject({
+          replayed: true,
+          shift: { id: next.shift.id },
+        });
+        expect(await db.pharmacyCashShift.count({ where: { drawerSessionId: drawer.id } })).toBe(2);
+        await api.closeShift({ ...close, shiftId: next.shift.id });
+        const preview = await api.closePreview({ branchId: home, businessDate });
+        const day = {
+          ...inputs.closeDay,
+          businessDate,
+          sourceHash: preview.totals.sourceHash,
+          counts: [{ drawerSessionId: drawer.id, countedCashMinor: 100 }],
+        };
+        const closed = await api.closeDay(day);
+        expect(await api.closeDay(day)).toEqual(closed);
+        expect(await db.pharmacyDailyClose.count({ where: { branchId: home, businessDate } })).toBe(
+          1
+        );
+        await credential(db);
+        const sameTransaction = vi
+          .spyOn(tenant, 'withTenantDb')
+          .mockImplementation(async (id, work) => {
+            expect(id).toBe(org);
+            return work(db);
+          });
+        try {
+          const reopen = { ...inputs.reopenDay, businessDate, closeId: closed.id };
+          const reopened = await api.reopenDay(reopen);
+          expect(await api.reopenDay(reopen)).toEqual(reopened);
+          expect(await db.pharmacyDayReopen.count({ where: { closeId: closed.id } })).toBe(1);
+        } finally {
+          sameTransaction.mockRestore();
+        }
+      },
+      false,
+      true
+    ); // a branch that cannot sell cannot open a drawer, so it is licensed
   });
 
   it('discards one tender key after authenticating its independent manager', async () => {
-    await request(staff, async (db, api) => {
-      const profile = await credential(db, owner);
-      const { businessDate } = await openTill(db, api);
-      const discard = {
-        ...inputs.discardTenderAttempt,
-        attempt: { ...inputs.tender, businessDate },
-        approval: { ...inputs.discardTenderAttempt.approval, staffProfileId: profile.id },
-      };
-      const sameTransaction = vi
-        .spyOn(tenant, 'withTenantDb')
-        .mockImplementation(async (id, work) => {
-          expect(id).toBe(org);
-          return work(db);
-        });
-      try {
-        expect(await api.discardTenderAttempt(discard)).toEqual({ status: 'DISCARDED' });
-        expect(await api.discardTenderAttempt(discard)).toEqual({ status: 'DISCARDED' });
-        expect(
-          await db.pharmacyMoneyIdempotencyKey.count({
-            where: { key: discard.attempt.idempotencyKey, deviceId },
-          })
-        ).toBe(1);
-        expect(await db.pharmacyTender.count({ where: { saleId } })).toBe(0);
-      } finally {
-        sameTransaction.mockRestore();
-      }
-    });
+    await request(
+      staff,
+      async (db, api) => {
+        const profile = await credential(db, owner);
+        const { businessDate } = await openTill(db, api);
+        const discard = {
+          ...inputs.discardTenderAttempt,
+          attempt: { ...inputs.tender, businessDate },
+          approval: { ...inputs.discardTenderAttempt.approval, staffProfileId: profile.id },
+        };
+        const sameTransaction = vi
+          .spyOn(tenant, 'withTenantDb')
+          .mockImplementation(async (id, work) => {
+            expect(id).toBe(org);
+            return work(db);
+          });
+        try {
+          expect(await api.discardTenderAttempt(discard)).toEqual({ status: 'DISCARDED' });
+          expect(await api.discardTenderAttempt(discard)).toEqual({ status: 'DISCARDED' });
+          expect(
+            await db.pharmacyMoneyIdempotencyKey.count({
+              where: { key: discard.attempt.idempotencyKey, deviceId },
+            })
+          ).toBe(1);
+          expect(await db.pharmacyTender.count({ where: { saleId } })).toBe(0);
+        } finally {
+          sameTransaction.mockRestore();
+        }
+      },
+      false,
+      true
+    ); // a branch that cannot sell cannot open a drawer, so it is licensed
   });
 
   it('claims one receipt message and one hosted link across a repeated till request', async () => {

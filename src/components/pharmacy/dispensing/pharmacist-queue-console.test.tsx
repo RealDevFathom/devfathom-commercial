@@ -22,6 +22,12 @@ import { PharmacistQueueConsole } from './pharmacist-queue-console';
 afterEach(cleanup);
 
 describe('pharmacist queue empty state', () => {
+  it('describes the page in shop words', () => {
+    render(<PharmacistQueueConsole />);
+    expect(screen.getByText(/in the order they came in/)).toBeInTheDocument();
+    expect(screen.queryByText(/triage/i)).toBeNull();
+  });
+
   it('explains what appears in the queue and links to the Counter', () => {
     render(<PharmacistQueueConsole />);
 

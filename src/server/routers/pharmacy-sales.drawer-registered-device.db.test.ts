@@ -16,7 +16,7 @@
  */
 import { randomBytes, randomUUID } from 'node:crypto';
 
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { workspaceToday } from '@/lib/timezone';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
@@ -112,6 +112,17 @@ async function drawersOf(deviceId: string) {
 }
 
 describeIfDatabase('DEV-1056 openDrawer and a registered counter computer', () => {
+  // Rule sets are global and append-only, so the suite closes the ones it seeded.
+  afterAll(async () => {
+    const { pharmacyRegulatoryFixture, retirePharmacyRegulatoryRules } =
+      await import('@/lib/test-support/pharmacy-regulatory');
+    const { withPlatformDb } = await import('@/lib/tenancy/scoped-db');
+    await retirePharmacyRegulatoryRules(
+      (run) => withPlatformDb(run),
+      [HERE, ELSEWHERE].map((id) => pharmacyRegulatoryFixture(id).rules.id)
+    );
+  });
+
   beforeAll(async () => {
     const scoped = await import('@/lib/tenancy/scoped-db');
     withTenantDb = scoped.withTenantDb;
@@ -167,6 +178,15 @@ describeIfDatabase('DEV-1056 openDrawer and a registered counter computer', () =
         ],
       });
     });
+    // A branch that cannot sell cannot open a drawer, so both branches carry a licence.
+    const { seedPharmacyRegulatoryProfile } =
+      await import('@/lib/test-support/pharmacy-regulatory');
+    for (const branchId of [HERE, ELSEWHERE])
+      await seedPharmacyRegulatoryProfile(
+        (run) => scoped.withPlatformDb(run),
+        (run) => withTenantDb(ORG, run),
+        branchId
+      );
   }, 120_000);
 
   it('opens a drawer for a counter computer registered and active at this branch', async () => {

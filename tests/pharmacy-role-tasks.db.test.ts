@@ -167,7 +167,7 @@ describe.skipIf(!databaseUrl)('built-in pharmacy roles', () => {
       const { retirePharmacyRegulatoryRules } =
         await import('@/lib/test-support/pharmacy-regulatory');
       const { withPlatformDb } = await import('@/lib/tenancy/scoped-db');
-      await retirePharmacyRegulatoryRules(withPlatformDb, [fixture.rulesId]);
+      await retirePharmacyRegulatoryRules(withPlatformDb, [fixture.rulesId, fixture.closeRulesId]);
     });
     it.each(jobs)(
       '%s',

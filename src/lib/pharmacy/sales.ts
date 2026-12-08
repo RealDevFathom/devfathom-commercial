@@ -2894,10 +2894,10 @@ export async function demandAggregate(
   const names = new Map(medicines.map((medicine) => [medicine.id, medicine.productName]));
   return {
     label: 'Estimate',
-    method: 'Explicit POS-10 events grouped by requested item and cause',
+    method: 'Requests staff recorded at the counter, grouped by item and reason',
     window: { from, to },
     exclusions: ['searches without an explicit event', 'abandoned carts'],
-    confidence: 'observed-events-only',
+    confidence: 'Only requests staff wrote down are counted, so the real figure may be higher',
     rows: rows.map((row) => ({
       ...row,
       medicineName: row.requestedMedicineId ? (names.get(row.requestedMedicineId) ?? null) : null,

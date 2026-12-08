@@ -179,7 +179,8 @@ describe('DEV-714 tender buttons', () => {
 
   it('flags only the Cash button when the drawer is closed and keeps other tenders usable', async () => {
     const { props } = setup({ drawerOpen: false });
-    const message = 'Open the cash drawer to take cash. Other tenders do not need the drawer.';
+    const message =
+      'Open the cash drawer to take cash. Other payment methods do not need the drawer.';
     expect(tenderButton('CASH')).toHaveAccessibleDescription(message);
     for (const type of ['CARD', 'BANK_TRANSFER', 'KHATA'])
       expect(tenderButton(type)).not.toHaveAccessibleDescription();

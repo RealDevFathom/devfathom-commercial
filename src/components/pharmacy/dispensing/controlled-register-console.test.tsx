@@ -233,3 +233,14 @@ it.each([
   );
   expect(container).toHaveTextContent(date);
 });
+
+describe('QA pack 05: controlled register control sizes', () => {
+  it('uses the shared 44 px control size, never h-9', async () => {
+    const { readFileSync } = await import('node:fs');
+    const source = readFileSync(
+      'src/components/pharmacy/dispensing/controlled-register-console.tsx',
+      'utf8'
+    );
+    expect(source).not.toMatch(/\bh-9\b/);
+  });
+});

@@ -5,6 +5,7 @@ import {
   addRestockInterest,
   captureSafeRestockArrival,
   changeSaleStatus,
+  demandAggregate,
   linkRestockRecoveries,
   PharmacySaleError,
   priceFromLot,
@@ -1648,5 +1649,24 @@ describe('POS-10 recovered alternate', () => {
     };
     await recoverDemandWithAlternate(db as never, scope, 'demand-a', 'line-a');
     expect(update).toMatchObject({ data: { status: 'RECOVERED', recoveredSaleLineId: 'line-a' } });
+  });
+});
+
+describe('QA pack 05: lost-demand report wording', () => {
+  it('describes the method and confidence in plain sentences, with no requirement codes', async () => {
+    const db = {
+      unfulfilledDemandEvent: { groupBy: vi.fn(async () => []) },
+      medicine: { findMany: vi.fn(async () => []) },
+    };
+    const report = await demandAggregate(
+      db as never,
+      { organizationId: 'org-1', branchId: 'branch-1' },
+      new Date('2026-11-01T00:00:00Z'),
+      new Date('2026-12-01T00:00:00Z')
+    );
+    for (const text of [report.method, report.confidence]) {
+      expect(text).not.toMatch(/POS-\d+|observed-events-only/);
+      expect(text).toMatch(/\s/);
+    }
   });
 });

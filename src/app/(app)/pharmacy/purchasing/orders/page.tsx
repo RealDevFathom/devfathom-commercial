@@ -17,6 +17,7 @@ import { hasModule } from '@/lib/entitlements';
 import { readBrandMixAccess } from '@/lib/pharmacy/brand-mix-access';
 import { actorCanProcure } from '@/lib/pharmacy/procurement-access';
 import { isSoloPharmacyOwner } from '@/lib/pharmacy/solo-owner';
+import { approvalPolicyLabel } from '@/lib/pharmacy/purchase-approval';
 import type { QuoteComparisonRow } from '@/lib/pharmacy/purchasing';
 import type {
   MedicineOption,
@@ -1312,7 +1313,8 @@ function OrderDetailPanel({
             {order.approvals.map((approval) => (
               <li className="text-xs text-text-muted" key={approval.id}>
                 {dateTime(approval.createdAt, timeZone)} · {approval.decision} (
-                {approval.fromStatus} → {approval.toStatus}) under {approval.policy}
+                {approval.fromStatus} → {approval.toStatus}) under{' '}
+                {approvalPolicyLabel(approval.policy)}
                 {approval.reason ? ` · ${approval.reason}` : ''}
               </li>
             ))}

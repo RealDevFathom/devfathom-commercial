@@ -82,6 +82,11 @@ import {
 import { paymentSandboxAdmitted } from '@/lib/pharmacy/payment-sandbox-admission';
 import { readCounterEvidence, readDailyCloseEvidence } from '@/lib/pharmacy/counter-evidence';
 import { can, subjectFromSession } from '@/lib/abac';
+import {
+  COUNTER_CONTROLLED_REFUSALS,
+  type CounterControlledRefusal,
+} from '@/lib/pharmacy/counter-messages';
+import { counterOperatorDenial } from '@/lib/pharmacy/counter-capability';
 import { BRANCH_NOT_ASSIGNED, NO_INDEPENDENT_PHARMACIST } from '@/lib/pharmacy/counter-setup';
 import { readPharmacyApprovalStatus } from '@/lib/pharmacy/onboarding';
 import { RefusalReason } from '@/server/refusal-reason';
@@ -2385,6 +2390,10 @@ export const pharmacySalesRouter = router({
             : await requireCounterReceiptAccess(ctx, input.branchId, true);
         // DEV-630: a drawer opens on the branch's current business day only.
         return await ctx.db.$transaction(async (tx) => {
+          // A branch that cannot sell yet (licence, organisation state) cannot open a till either.
+          await assertStoredPharmacyMayOperate(txDb(tx), scope.organizationId, scope.branchId, {
+            name: 'pharmacy.drawer.open',
+          });
           await refuseUnusableRegisteredCounter(txDb(tx), scope, input.deviceId);
           return openPharmacyDrawer(txDb(tx), scope, input, { requireCurrentBusinessDate: true });
         });
@@ -2633,7 +2642,7 @@ export const pharmacySalesRouter = router({
     }),
   /**
    * DEV-821: the cashiers a manager or owner may name to run a till on this branch:
-   * active members with an active assignment to it.
+   * active members with an active assignment to it who also hold the counter grant.
    */
   drawerCashiers: protectedProcedure
     .input(z.object({ branchId }).strict())
@@ -2647,9 +2656,24 @@ export const pharmacySalesRouter = router({
             active: true,
             user: { organizationId: scope.organizationId, status: 'ACTIVE' },
           },
-          select: { user: { select: { id: true, name: true } } },
+          select: {
+            user: { select: { id: true, name: true, role: true, department: true, status: true } },
+          },
         });
-        return rows
+        // Only people who can take payments run a till: the same gate `openDrawer` applies
+        // to a named cashier, so the list never offers someone the server would refuse.
+        const cashiers = [];
+        for (const row of rows) {
+          const denial = await counterOperatorDenial(
+            ctx.db,
+            row.user,
+            scope.organizationId,
+            scope.branchId,
+            { source: 'TRPC' }
+          );
+          if (!denial) cashiers.push(row);
+        }
+        return cashiers
           .map((row) => ({ id: row.user.id, name: row.user.name ?? 'Unnamed member' }))
           .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
       } catch (error) {
@@ -3635,6 +3659,13 @@ export const pharmacySalesRouter = router({
               message: 'You do not have permission to dispense a controlled medicine.',
             });
           }
+          // Once the pharmacist's PIN has passed, each refusal names its own reason in shop
+          // words (counter-messages). Before that, one sentence covers every case, so a wrong
+          // PIN is never told apart from a missing prescription.
+          const refused = (reason: CounterControlledRefusal) => ({
+            blocked: COUNTER_CONTROLLED_REFUSALS[reason],
+            reason,
+          });
           const blocked = async () => ({
             blocked:
               (await approvalSecretKindFor(db, scope.organizationId)) === 'PIN'
@@ -3729,10 +3760,7 @@ export const pharmacySalesRouter = router({
             const address = controlledAddress.safeParse(patient?.address);
             return address.success ? address.data : null;
           };
-          const addressRequired = {
-            blocked:
-              'Enter the patient address for this supply. The address on file is missing or incomplete.',
-          };
+          const addressRequired = refused('NO_ADDRESS');
           // DEV-874: a retry replays only after the independent pharmacist PIN passes again,
           // so a missing or wrong PIN never returns the saved controlled line.
           const replay = await replaySaleLine(db, scope, lineInput);
@@ -3790,7 +3818,8 @@ export const pharmacySalesRouter = router({
               where: { id: authorization.patientId, organizationId: scope.organizationId },
               select: { cnic: true },
             });
-            if (!patient?.cnic?.trim() || !authorization.prescriberName) return blocked();
+            if (!patient?.cnic?.trim()) return refused('NO_CNIC');
+            if (!authorization.prescriberName) return refused('NO_PRESCRIBER');
             const units = input.quantity * input.canonicalUnitsPerSaleUnit;
             const regulatoryProfile = await db.branchRegulatoryProfile.findFirst({
               where: {
@@ -3902,7 +3931,7 @@ export const pharmacySalesRouter = router({
             });
             return result;
           }
-          if (!authorization.prescriptionLineId) return blocked();
+          if (!authorization.prescriptionLineId) return refused('NO_PRESCRIPTION');
           // Lock prescription and branch before stock allocation, fill numbering and register numbering.
           await db.$queryRaw`SELECT id FROM pharmacy_prescription_lines WHERE "organizationId"=${scope.organizationId} AND id=${authorization.prescriptionLineId} FOR UPDATE`;
           await lockSaleForControlledLine(db, scope, input.saleId);
@@ -3923,11 +3952,13 @@ export const pharmacySalesRouter = router({
             where: { id: scope.organizationId },
             select: { timezone: true },
           });
+          if (!rx) return refused('RX_OTHER_MEDICINE');
+          if (rx.prescription.patientId !== authorization.patientId)
+            return refused('RX_OTHER_PATIENT');
+          if (!rx.prescription.patient.cnic?.trim()) return refused('NO_CNIC');
+          if (!rx.prescription.prescriber.registrationNumber.trim())
+            return refused('NO_PRESCRIBER_REG');
           if (
-            !rx ||
-            rx.prescription.patientId !== authorization.patientId ||
-            !rx.prescription.patient.cnic?.trim() ||
-            !rx.prescription.prescriber.registrationNumber.trim() ||
             !prescriptionIsCurrent(
               rx.prescription.validFrom,
               rx.prescription.validUntil,
@@ -3935,7 +3966,7 @@ export const pharmacySalesRouter = router({
               workspaceTimezone(organization?.timezone)
             )
           )
-            return blocked();
+            return refused('RX_EXPIRED');
           const units = input.quantity * input.canonicalUnitsPerSaleUnit;
           const usage = activeFillUsage(rx.fills);
           if (

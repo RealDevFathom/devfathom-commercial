@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   BACK_IN_STOCK_DEFAULTS,
   BackInStockTemplateError,
+  LOST_SALES_RECOVERY_DEFINITIONS,
   backInStockQueue,
   backInStockReference,
   backInStockTemplateParameters,
@@ -326,5 +327,12 @@ describe('DEV-79 goods receipt arrivals', () => {
     expect(capture.mock.calls.map(([lot]) => lot)).toEqual(['lot-a', 'lot-b', 'lot-c']);
     expect(failed).toEqual(['lot-b']);
     expect(onError).toHaveBeenCalledWith('lot-b', expect.any(Error));
+  });
+});
+
+describe('QA pack 05: owner-facing definitions', () => {
+  it('never print internal requirement codes', () => {
+    for (const text of Object.values(LOST_SALES_RECOVERY_DEFINITIONS))
+      expect(text).not.toMatch(/POS-\d+|PUR-\d+/);
   });
 });

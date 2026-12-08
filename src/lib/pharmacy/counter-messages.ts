@@ -56,6 +56,25 @@ export const COUNTER_PAYMENT_NEEDS_COUNTER_ACCESS_MESSAGE = `Your role does not 
 /** The server's generic capability refusal (no `pharmacy:counter` for payment and drawer). */
 const NO_PERMISSION_SERVER_MESSAGE = 'You do not have permission for this action.';
 
+/**
+ * Why a controlled-medicine line was refused once the pharmacist's PIN passed, in shop words.
+ * The router returns the code with the sentence, so a cashier knows what to fix.
+ */
+export const COUNTER_CONTROLLED_REFUSALS = {
+  NO_CNIC: "This patient has no CNIC on file. Add the patient's CNIC, then add the medicine again.",
+  NO_ADDRESS:
+    'Enter the patient address for this supply. The address on file is missing or incomplete.',
+  NO_PRESCRIBER: "Enter the prescriber's name for this emergency supply.",
+  NO_PRESCRIBER_REG: "That prescription has no registration number for the prescriber's name.",
+  NO_PRESCRIPTION:
+    'Choose a prescription line for this medicine, or tick emergency supply and give the prescriber.',
+  RX_OTHER_MEDICINE:
+    'That prescription is for a different medicine or pack. Choose the line for this medicine.',
+  RX_OTHER_PATIENT: 'That prescription belongs to a different patient.',
+  RX_EXPIRED: 'That prescription is out of date. Ask for a new one.',
+} as const;
+export type CounterControlledRefusal = keyof typeof COUNTER_CONTROLLED_REFUSALS;
+
 /** DEV-712: the refusal a payment gets when a supervisor discarded its attempt. */
 export const TENDER_ATTEMPT_DISCARDED = 'TENDER_ATTEMPT_DISCARDED';
 
@@ -110,7 +129,7 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
   SALE_BATCH_BLOCKED:
     'A batch on this bill can no longer be sold. Void the bill and sell from a safe batch.',
   OVERRIDE_EVIDENCE_MISSING: 'Dispensing this batch needs a recorded override reason.',
-  COAUTH_REQUIRED: 'This action needs a second authorised pharmacist to countersign.',
+  COAUTH_REQUIRED: 'This action needs a second pharmacist to approve it with their PIN.',
   INVALID_UNITS: 'That quantity is not a whole number of units.',
   INVALID_QUANTITY: 'Enter a whole quantity of at least one.',
   // DEV-830: the chosen pack, strip or loose unit does not match the stored pack setup.
@@ -282,14 +301,13 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
   // DEV-712: a supervisor discarded this payment attempt; the next one gets a new key.
   [TENDER_ATTEMPT_DISCARDED]:
     'A supervisor discarded that payment attempt, so it was not recorded. Take the payment again.',
-  UNCERTIFIED_PROVIDER: 'This tender needs a connected provider. Take another tender.',
+  UNCERTIFIED_PROVIDER: 'This payment method is not connected yet. Take payment another way.',
   INVALID_MANUAL_CAPTURE:
-    'Check the payment reference and approval code, or confirm this tender is enabled at this branch.',
+    'Check the payment reference and approval code, or confirm this payment method is enabled at this branch.',
   // DEV-863: prepaid money goes back to the customer's prepaid balance, never as cash.
   PREPAID_REFUND_RESTORES_BALANCE:
     'This payment came from the customer’s prepaid balance. The refund goes back to that balance; do not give cash.',
-  MOCK_PROVIDER_IN_RELEASE:
-    'Card payments are not configured on this deployment. Take another tender.',
+  MOCK_PROVIDER_IN_RELEASE: 'Card payments are not set up here. Take payment another way.',
   REOPEN_REASON_REQUIRED: 'Reopening a closed day needs a recorded reason.',
   INVALID_RECEIPT_LEASE:
     "This counter's offline receipt numbers are out of date. Reconnect the counter so it can renew them, then try again.",
@@ -389,7 +407,7 @@ const RAW_REASON_CODE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/;
  * Payment-specific, so it may say the other tenders still work.
  */
 export const COUNTER_CASH_DRAWER_CLOSED_MESSAGE =
-  'Open the cash drawer to take cash. Other tenders do not need the drawer.';
+  'Open the cash drawer to take cash. Other payment methods do not need the drawer.';
 
 export const COUNTER_UNKNOWN_ERROR_MESSAGE =
   'That action could not be completed at the counter. Refresh and try again, or ask a supervisor.';
