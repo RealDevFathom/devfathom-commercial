@@ -160,7 +160,10 @@ function makeContext() {
     requestMeta: { ip: '203.0.113.7' },
     db: {
       organization: {
-        findFirst: vi.fn().mockResolvedValue({ requireApprovalAuthenticator: false }),
+        findFirst: vi.fn().mockResolvedValue({
+          requireApprovalAuthenticator: false,
+          pharmacyBranchTransfersEnabled: true,
+        }),
       },
       pharmacyBranch: { findMany: vi.fn().mockResolvedValue([branch]) },
       pharmacyStockLocation: { findMany: vi.fn().mockResolvedValue([location]) },
@@ -254,14 +257,19 @@ beforeEach(() => {
           total + row.balances.filter((b) => keep(row, b)).reduce((n, b) => n + b.onHandUnits, 0),
         0
       );
+    const active = (row: TestLot) => row.batch.state === 'ACTIVE';
     return {
       sellableUnits: sum(
-        (row, b) => b.disposition === 'AVAILABLE' && b.onHandUnits > 0 && !passed(row)
+        (row, b) =>
+          b.disposition === 'AVAILABLE' && b.onHandUnits > 0 && active(row) && !passed(row)
       ),
       expiredUnits: sum(
-        (row, b) => b.disposition === 'AVAILABLE' && b.onHandUnits > 0 && passed(row)
+        (row, b) => b.disposition === 'AVAILABLE' && b.onHandUnits > 0 && active(row) && passed(row)
       ),
-      heldUnits: sum((_row, b) => b.disposition !== 'AVAILABLE'),
+      heldUnits: sum(
+        (row, b) => b.disposition !== 'AVAILABLE' || (b.onHandUnits > 0 && !active(row))
+      ),
+      recalledUnits: sum((row, b) => row.batch.state === 'RECALLED' && b.onHandUnits > 0),
     };
   });
   mocks.drafts.mockImplementation(async () => {
@@ -388,6 +396,21 @@ describe('DEV-862 salt and strength under the product name', () => {
     expect(screen.getByText(/Batch B-100/)).toBeInTheDocument();
   });
 });
+
+/** A frozen count line as the page reads it, with the medicine, batch and shelf it names. */
+function countLine(over: Record<string, unknown> = {}) {
+  return {
+    id: 'line-1',
+    stockLocationId: location.id,
+    expectedUnits: 34,
+    countedUnits: 32,
+    varianceUnits: -2,
+    lot: {
+      batch: { batchNumber: 'B-100', medicine: { productName: 'Medicine A', brandName: null } },
+    },
+    ...over,
+  };
+}
 
 describe('physical count prerequisites', () => {
   function countCard() {
@@ -531,7 +554,7 @@ describe('DEV-682 daily cycle count', () => {
         status: 'OPEN',
         createdAt: new Date('2026-11-15'),
         varianceReason: null,
-        lines: [{ varianceUnits: -2 }],
+        lines: [countLine()],
       },
     ]);
     await show();
@@ -558,7 +581,7 @@ describe('DEV-682 daily cycle count', () => {
         createdById: 'user',
         createdAt: new Date('2026-11-15'),
         varianceReason: null,
-        lines: [{ varianceUnits: -9 }],
+        lines: [countLine({ varianceUnits: -9 })],
       },
       {
         id: 'count-other',
@@ -566,7 +589,7 @@ describe('DEV-682 daily cycle count', () => {
         createdById: 'someone-else',
         createdAt: new Date('2026-11-15'),
         varianceReason: null,
-        lines: [{ varianceUnits: -9 }],
+        lines: [countLine({ varianceUnits: -9 })],
       },
     ]);
     await show();
@@ -597,7 +620,7 @@ describe('DEV-682 daily cycle count', () => {
         status: 'APPROVED',
         createdAt: new Date('2026-11-15'),
         varianceReason: 'Expired strip removed',
-        lines: [{ varianceUnits: -1 }],
+        lines: [countLine({ varianceUnits: -1 })],
       },
     ]);
     await show();
@@ -1726,5 +1749,249 @@ describe('P2c lot search and pickers', () => {
     expect(
       screen.queryByRole('option', { hidden: true, name: /B-ZERO · Rack/ })
     ).not.toBeInTheDocument();
+  });
+});
+
+describe('QA pack 08 inventory screen', () => {
+  const stockCard = (title: string) =>
+    within(
+      screen
+        .getByRole('heading', { name: title })
+        .closest('[data-slot="section-card"]')! as HTMLElement
+    );
+  const stat = (name: string) =>
+    within(screen.getByText(name).closest('[data-slot="stat"]')! as HTMLElement);
+  const refusalOf = () =>
+    new URL(String(mocks.redirect.mock.calls[0]?.[0]), 'http://localhost').searchParams.get(
+      'notice'
+    );
+
+  it('08.01 counts units on a recalled batch as held, in red, and not as available', async () => {
+    lots.mockResolvedValue([{ ...lot, batch: { ...lot.batch, state: 'RECALLED' } }]);
+    await show();
+    expect(stat('Available units').getByText('0')).toBeVisible();
+    expect(stat('Held units').getByText('34')).toBeVisible();
+    const pill = stat('Held units').getByText('34 units recalled');
+    expect(pill.className).toMatch(/text-destructive/);
+  });
+
+  it('08.01 leaves the held line plain when nothing is recalled', async () => {
+    await show();
+    expect(stat('Available units').getByText('34')).toBeVisible();
+    expect(stat('Held units').getByText('Quarantine, damage, transit')).toBeVisible();
+  });
+
+  describe('08.03 and 08.04 forms the role can never use', () => {
+    beforeEach(() => {
+      // Safety only: can reach the page, cannot manage stock.
+      mocks.can.mockImplementation(
+        async (_s: unknown, action: string) => action === 'pharmacy:safety'
+      );
+    });
+
+    it('shows one plain line instead of the write-off, count and transfer forms', async () => {
+      await show();
+      const line = 'You don’t have inventory access — ask an owner.';
+      expect(stockCard('Adjustments and write-off custody').getByText(line)).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Record write-off' })).not.toBeInTheDocument();
+      expect(stockCard('Physical count').getByText(line)).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Freeze count scope' })).not.toBeInTheDocument();
+      expect(stockCard('Inter-branch transfers').getByText(line)).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Allocate transfer' })).not.toBeInTheDocument();
+    });
+
+    it('keeps the recall form for safety staff', async () => {
+      await show();
+      expect(screen.getByRole('button', { name: 'Issue recall and block stock' })).toBeVisible();
+    });
+  });
+
+  it('08.04 hides the recall form from someone without safety permission', async () => {
+    mocks.can.mockImplementation(
+      async (_s: unknown, action: string) => action === 'pharmacy:inventory'
+    );
+    await show();
+    expect(
+      screen.getByText('Only someone with safety permission can issue a recall. Ask an owner.')
+    ).toBeVisible();
+    expect(
+      screen.queryByRole('button', { name: 'Issue recall and block stock' })
+    ).not.toBeInTheDocument();
+  });
+
+  describe('08.04 refusals have their own sentence', () => {
+    it('says a second person must approve a count the same person started', async () => {
+      const { TRPCError } = await import('@trpc/server');
+      const { PharmacyInventoryError } = await import('@/lib/pharmacy/inventory');
+      ctx.db.pharmacyInventoryCount.findMany.mockResolvedValue([
+        {
+          id: 'count-own',
+          status: 'AWAITING_COAUTH',
+          createdById: 'user',
+          createdAt: new Date('2026-11-15'),
+          varianceReason: null,
+          lines: [countLine({ varianceUnits: -9 })],
+        },
+      ]);
+      mocks.approveCount.mockRejectedValue(
+        new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'COAUTH_REQUIRED',
+          cause: new PharmacyInventoryError('COAUTH_REQUIRED'),
+        })
+      );
+      await show();
+      const form = screen.getByRole('button', { name: 'Co-authorize variance' }).closest('form')!;
+      fireEvent.change(within(form).getByLabelText('Variance reason'), {
+        target: { value: 'Breakage' },
+      });
+      fireEvent.submit(form);
+      await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+      expect(refusalOf()).toBe(
+        'A second person has to approve this count because you started it. Ask a colleague to approve it.'
+      );
+    });
+
+    it('says transfers are switched off', async () => {
+      const { TRPCError } = await import('@trpc/server');
+      const allocate = vi
+        .fn()
+        .mockRejectedValue(
+          new TRPCError({ code: 'FORBIDDEN', message: 'BRANCH_TRANSFERS_DISABLED' })
+        );
+      mocks.caller.mockReturnValue({
+        ...mocks.caller(),
+        allocateTransfer: allocate,
+      });
+      ctx.db.pharmacyStockLocation.findMany.mockResolvedValue([
+        location,
+        { ...location, id: 'far', branchId: 'branch-far', name: 'Far shelf' },
+      ]);
+      ctx.db.pharmacyBranch.findMany.mockResolvedValue([
+        branch,
+        { id: 'branch-far', name: 'Far', city: 'Lahore' },
+      ]);
+      await show();
+      const form = screen.getByRole('button', { name: 'Allocate transfer' }).closest('form')!;
+      fireEvent.change(within(form).getByLabelText('Units'), { target: { value: '2' } });
+      fireEvent.submit(form);
+      await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+      expect(refusalOf()).toBe(
+        'Branch transfers are switched off. Ask an owner to switch them on.'
+      );
+    });
+
+    it('says only safety staff can issue a recall', async () => {
+      const { TRPCError } = await import('@trpc/server');
+      mocks.caller.mockReturnValue({
+        ...mocks.caller(),
+        createRecall: vi.fn().mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' })),
+      });
+      await show();
+      fireEvent.submit(
+        screen.getByRole('button', { name: 'Issue recall and block stock' }).closest('form')!
+      );
+      await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+      expect(refusalOf()).toBe(
+        'Only someone with safety permission can issue a recall. Ask an owner.'
+      );
+    });
+  });
+
+  it('08.05 shows medicine, batch, shelf, who counted, expected, counted and a signed variance', async () => {
+    ctx.db.user.findMany.mockResolvedValue([{ id: 'counter-1', name: 'Ayesha Karim' }]);
+    ctx.db.pharmacyInventoryCount.findMany.mockResolvedValue([
+      {
+        id: 'count-9',
+        status: 'OPEN',
+        createdById: 'counter-1',
+        createdAt: new Date('2026-11-15'),
+        varianceReason: null,
+        lines: [
+          countLine({ id: 'l1', expectedUnits: 34, countedUnits: 32, varianceUnits: -2 }),
+          countLine({ id: 'l2', expectedUnits: 10, countedUnits: 13, varianceUnits: 3 }),
+          countLine({ id: 'l3', expectedUnits: 5, countedUnits: 5, varianceUnits: 0 }),
+        ],
+      },
+    ]);
+    await show();
+    const card = stockCard('Physical count');
+    expect(card.getByText(/counted by Ayesha Karim/)).toBeVisible();
+    const rows = card.getAllByRole('listitem').map((row) => row.textContent);
+    expect(rows[0]).toBe(
+      'Medicine A · batch B-100 · Rack · expected 34 · counted 32 · variance −2'
+    );
+    expect(rows[1]).toContain('expected 10 · counted 13 · variance +3');
+    expect(rows[2]).toContain('expected 5 · counted 5 · variance 0');
+  });
+
+  describe('08.06 branch transfers switch', () => {
+    const twoBranches = () => {
+      ctx.db.pharmacyStockLocation.findMany.mockResolvedValue([
+        location,
+        { ...location, id: 'far', branchId: 'branch-far', name: 'Far shelf' },
+      ]);
+    };
+
+    it('shows the switched-off notice instead of the form when transfers are off', async () => {
+      twoBranches();
+      ctx.db.organization.findFirst.mockResolvedValue({
+        requireApprovalAuthenticator: false,
+        pharmacyBranchTransfersEnabled: false,
+      });
+      await show();
+      const card = stockCard('Inter-branch transfers');
+      expect(
+        card.getByText(
+          'Branch transfers are switched off. Stock already in transit can still be received.'
+        )
+      ).toBeVisible();
+      expect(card.queryByRole('button', { name: 'Allocate transfer' })).not.toBeInTheDocument();
+    });
+
+    it('shows the form when the owner has switched transfers on', async () => {
+      twoBranches();
+      await show();
+      expect(screen.getByRole('button', { name: 'Allocate transfer' })).toBeVisible();
+    });
+  });
+
+  it('08.07 lets the near-expiry grid shrink on a phone', async () => {
+    await show();
+    const grid = stockCard('Near-expiry and return windows')
+      .getByText('Act on expiring stock')
+      .closest('[data-slot="section-card"]')!
+      .querySelector('.sm\\:grid-cols-2');
+    expect(grid).toHaveClass('min-w-0');
+  });
+
+  it('08.08 gives the count, write-off and transfer inputs a 44 px height', async () => {
+    mocks.witnessOptions.mockResolvedValueOnce({ soloSelfWitness: true, witnesses: [] });
+    await show();
+    const count = stockCard('Physical count');
+    for (const name of ['Variance threshold', 'Counted sealed packs', 'Counted loose units'])
+      expect(count.getByLabelText(name)).toHaveClass('min-h-11');
+    const writeOff = stockCard('Adjustments and write-off custody');
+    for (const name of ['Units', 'Evidence reference', 'Reason'])
+      expect(writeOff.getByLabelText(name)).toHaveClass('min-h-11');
+    expect(stockCard('Locations').getByLabelText('Name')).toHaveClass('min-h-11');
+  });
+
+  it('08.09 prints a date in the workspace zone, so work at 02:00 PKT shows today', async () => {
+    ctx.organization = { ...ctx.organization, timezone: 'Asia/Karachi' } as typeof ctx.organization;
+    // 2026-12-08 02:00 in Karachi is 21:00 UTC on the 7th.
+    ctx.db.pharmacyInventoryCount.findMany.mockResolvedValue([
+      {
+        id: 'count-late',
+        status: 'OPEN',
+        createdById: 'user',
+        createdAt: new Date('2026-12-07T21:00:00.000Z'),
+        varianceReason: null,
+        lines: [countLine()],
+      },
+    ]);
+    await show();
+    expect(stockCard('Physical count').getByText(/08-Dec-2026/)).toBeVisible();
+    expect(stockCard('Physical count').queryByText(/07-Dec-2026/)).not.toBeInTheDocument();
   });
 });

@@ -43,7 +43,9 @@ const priorCatalogDigests = {
   // DEV-969: exact finance:read and finance:manage grants on Finance and Owner / Operator.
   // DEV-958: pharmacy:shift-close in the capability catalog and on the Manager, Cashier,
   // Owner / Operator and Pharmacist and cashier templates; the hashed data differs only by those.
-  PHARMACY: '60466cc02fb457349229aecf30d378e28c96c2044859c5db1ef530d5a39a1c40',
+  // QA pack 08: sop:complete and sop:verify on the Pharmacist and cashier template; the hashed
+  // data differs only by those two grants.
+  PHARMACY: '2206630ab05458a2b6d0101d3281ab662b363211d88eed484bea5b7efe7c3f82',
 };
 
 const property = {

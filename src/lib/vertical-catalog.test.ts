@@ -602,8 +602,16 @@ describe('optional pharmacy Owner / Operator', () => {
       expect(new Set(base('pharmacist-cashier'))).toEqual(
         new Set([...base('pharmacist'), ...base('cashier')])
       );
-      // DEV-751's approved SOP grant list is unchanged; the owner can add SOP actions.
-      expect(combined.capabilities).toEqual(base('pharmacist-cashier'));
+      // The one-pharmacist shop does its own daily procedures: the two Pharmacist SOP grants.
+      expect(PHARMACY_SOP_TEMPLATE_GRANTS['pharmacist-cashier']).toEqual([
+        'sop:complete',
+        'sop:verify',
+      ]);
+      expect(combined.capabilities).toEqual([
+        ...base('pharmacist-cashier'),
+        'sop:complete',
+        'sop:verify',
+      ]);
     });
 
     it('grants no management, refund, safety or purchasing power', () => {
@@ -795,6 +803,7 @@ describe('pharmacy SOP grants (DEV-751)', () => {
     ['owner-operator', ['sop:manage', 'sop:complete', 'sop:verify']],
     ['manager', ['sop:manage', 'sop:complete', 'sop:verify']],
     ['pharmacist', ['sop:complete', 'sop:verify']],
+    ['pharmacist-cashier', ['sop:complete', 'sop:verify']],
     ['cashier', ['sop:complete']],
     ['inventory', ['sop:complete']],
     ['procurement', ['sop:complete']],

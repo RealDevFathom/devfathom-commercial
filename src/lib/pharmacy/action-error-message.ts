@@ -1,5 +1,7 @@
 import { TRPCError } from '@trpc/server';
 
+import { PharmacyInventoryError } from './inventory';
+
 const ACTION_FAILURE_MESSAGES = {
   inventory: 'The inventory action could not be completed. Review the fields and try again.',
   finance: 'The finance action could not be completed. Review the fields and try again.',
@@ -26,4 +28,41 @@ export function pharmacyActionErrorMessage(surface: keyof typeof ACTION_FAILURE_
  */
 export function isPharmacyActionForbidden(error: unknown): boolean {
   return error instanceof TRPCError && error.code === 'FORBIDDEN';
+}
+
+/** Shown in place of the recall form to someone without pharmacy safety permission. */
+export const PHARMACY_RECALL_SAFETY_DENIED_MESSAGE =
+  'Only someone with safety permission can issue a recall. Ask an owner.';
+
+const COUNT_NEEDS_SECOND_PERSON_MESSAGE =
+  'A second person has to approve this count because you started it. Ask a colleague to approve it.';
+const COUNT_SOLO_ONLY_MESSAGE =
+  'Only an owner who works alone can approve their own count, with their own PIN.';
+const TRANSFERS_SWITCHED_OFF_MESSAGE =
+  'Branch transfers are switched off. Ask an owner to switch them on.';
+
+/**
+ * Plain sentences for inventory refusals that would otherwise fall to the generic copy: a count
+ * the same person started, a transfer while transfers are off, and a recall raised without
+ * pharmacy safety permission. Reads only the error class, its code and the server's fixed
+ * refusal code, never a free-text message, so nothing else can leak through it.
+ */
+export function inventoryActionRefusal(action: string, error: unknown): string | null {
+  if (!(error instanceof TRPCError)) return null;
+  if (action === 'approve-count') {
+    if (error.cause instanceof PharmacyInventoryError && error.cause.reason === 'COAUTH_REQUIRED')
+      return COUNT_NEEDS_SECOND_PERSON_MESSAGE;
+    if (error.code === 'FORBIDDEN') return COUNT_SOLO_ONLY_MESSAGE;
+  }
+  if (
+    (action === 'allocate-transfer' ||
+      action === 'approve-transfer' ||
+      action === 'dispatch-transfer') &&
+    error.code === 'FORBIDDEN' &&
+    error.message === 'BRANCH_TRANSFERS_DISABLED'
+  )
+    return TRANSFERS_SWITCHED_OFF_MESSAGE;
+  if (action === 'create-recall' && error.code === 'FORBIDDEN')
+    return PHARMACY_RECALL_SAFETY_DENIED_MESSAGE;
+  return null;
 }
