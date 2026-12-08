@@ -182,7 +182,7 @@ it('renders every Urdu receipt amount in Urdu digits', () => {
   const item = within(region).getByRole('listitem');
   // Line total (its own span) and the unit price (inside the quantity line).
   expect(within(item).getByText('۱۲۳۴٫۵۶')).toBeTruthy();
-  expect(within(item).getByText(/×\s*۱۲۳۴٫۵۶/)).toBeTruthy();
+  expect(within(item).getByText(/×\s*۱٬۲۳۴٫۵۶/)).toBeTruthy();
   // Gross, net and tendered are 100; discount and change are 0; the tender is 123456.
   expect(within(region).getAllByText('۱٫۰۰')).toHaveLength(3);
   expect(within(region).getAllByText('۰٫۰۰')).toHaveLength(2);

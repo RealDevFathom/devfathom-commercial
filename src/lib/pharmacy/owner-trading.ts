@@ -161,7 +161,9 @@ export async function readTradeWindows(
       SELECT w.day_offset,SUM(r."amountMinor") AS amount FROM windows w JOIN pharmacy_refunds r
       ON r."organizationId"=${organizationId} AND r."branchId"=w.id AND r."businessDate"=w.day GROUP BY 1
     ), closes AS (
-      SELECT DISTINCT ON (w.day_offset,w.id) w.day_offset,w.id,c."isFinal",c."cashVarianceMinor" AS variance
+      SELECT DISTINCT ON (w.day_offset,w.id) w.day_offset,w.id,
+        (c."isFinal" AND NOT EXISTS (SELECT 1 FROM pharmacy_day_reopens ro WHERE ro."organizationId"=c."organizationId" AND ro."closeId"=c.id)) AS "isFinal",
+        c."cashVarianceMinor" AS variance
       FROM windows w JOIN pharmacy_daily_closes c ON c."organizationId"=${organizationId} AND c."branchId"=w.id AND c."businessDate"=w.day
       ORDER BY w.day_offset,w.id,c.sequence DESC
     ), cash AS (

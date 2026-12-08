@@ -27,8 +27,21 @@ vi.mock('@/server/routers/pharmacy-finance', () => ({
   pharmacyFinanceRouter: { createCaller: mocks.createCaller },
 }));
 vi.mock('./balance-sheet-report', () => ({
-  BalanceSheetReport: ({ branchId, cutoff }: { branchId: string; cutoff: string }) => (
-    <div data-testid="balance-sheet" data-branch={branchId} data-cutoff={cutoff} />
+  BalanceSheetReport: ({
+    branchId,
+    cutoff,
+    branches,
+  }: {
+    branchId: string;
+    cutoff: string;
+    branches: { id: string; name: string }[];
+  }) => (
+    <div
+      data-testid="balance-sheet"
+      data-branch={branchId}
+      data-cutoff={cutoff}
+      data-branches={branches.map((branch) => branch.name).join('|')}
+    />
   ),
 }));
 
@@ -41,7 +54,10 @@ beforeEach(() => {
     session: { user: { role: 'ADMIN' } },
     organization: { id: 'organization_1' },
   });
-  mocks.branches.mockResolvedValue([{ id: 'branch_1' }, { id: 'branch_2' }]);
+  mocks.branches.mockResolvedValue([
+    { id: 'branch_1', name: 'Main Branch' },
+    { id: 'branch_2', name: 'Gulshan Branch' },
+  ]);
 });
 
 afterEach(() => vi.useRealTimers());
@@ -57,7 +73,7 @@ describe('PharmacyBalanceSheetPage', () => {
     expect(mocks.branches).toHaveBeenCalledWith({
       where: { organizationId: 'organization_1', active: true },
       orderBy: { name: 'asc' },
-      select: { id: true },
+      select: { id: true, name: true },
     });
     expect(html).toContain('data-branch="branch_2"');
     expect(html).toContain('data-cutoff="2026-10-28"');
@@ -113,8 +129,18 @@ describe('PharmacyBalanceSheetPage', () => {
     );
 
     expect(html).toContain('data-branch="branch_2"');
-    expect(html).toContain('data-cutoff="2026-10-29"');
+    expect(html).toContain('data-cutoff="2026-10-30"');
     expect(mocks.createCaller).toHaveBeenCalledOnce();
+  });
+
+  it('names the branch in the header and offers only the branches the person reaches', async () => {
+    reachMock.reaches = (id) => id === 'branch_2';
+    const html = renderToStaticMarkup(
+      await PharmacyBalanceSheetPage({ searchParams: Promise.resolve({ branch: 'branch_2' }) })
+    );
+    expect(html).toContain('Gulshan Branch. Classified posted balances');
+    expect(html).toContain('data-branches="Gulshan Branch"');
+    expect(html).not.toContain('Main Branch');
   });
 
   it('does not read a report when the tenant has no active branches', async () => {

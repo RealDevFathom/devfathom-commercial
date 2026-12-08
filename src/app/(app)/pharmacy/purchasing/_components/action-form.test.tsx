@@ -364,3 +364,66 @@ describe('required-field validation (DEV-520)', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Trading name is required.');
   });
 });
+
+describe('a saved create form and a refused approver code', () => {
+  function CreateForm({ action }: { action: (form: FormData) => Promise<string> }) {
+    return (
+      <PurchasingActionForm action={action} operation={{ resource: 'direct', action: 'create' }}>
+        <div>
+          <label htmlFor="bill">Supplier bill</label>
+          <input id="bill" name="bill" defaultValue="" />
+        </div>
+        <div>
+          <label htmlFor="code">Approver code</label>
+          <input id="code" name="code" type="password" defaultValue="" />
+        </div>
+        <button type="submit">File</button>
+      </PurchasingActionForm>
+    );
+  }
+
+  it('resets a create form, approver code included, once it is saved', async () => {
+    vi.stubGlobal('window', {
+      document,
+      location: { origin: 'https://workspace.test', replace: vi.fn() },
+    });
+    const action = vi
+      .fn()
+      .mockResolvedValue(
+        '/pharmacy/purchasing/receiving?kind=success&outcome=committed&notice=Saved'
+      );
+    render(<CreateForm action={action} />);
+    fireEvent.change(screen.getByLabelText('Supplier bill'), { target: { value: 'INV-9' } });
+    fireEvent.change(screen.getByLabelText('Approver code'), { target: { value: '123456' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'File' }));
+    });
+    expect(action.mock.calls[0][0].get('code')).toBe('123456');
+    expect(screen.getByLabelText('Supplier bill')).toHaveValue('');
+    expect(screen.getByLabelText('Approver code')).toHaveValue('');
+  });
+
+  it('clears a refused code and shows the message beside its field', async () => {
+    vi.stubGlobal('window', {
+      document,
+      location: { origin: 'https://workspace.test', replace: vi.fn() },
+    });
+    const action = vi
+      .fn()
+      .mockResolvedValue(
+        '/pharmacy/purchasing/receiving?kind=error&outcome=rejected&field=code&notice=That+code+has+expired.+Ask+the+approver+for+the+current+one.'
+      );
+    render(<CreateForm action={action} />);
+    fireEvent.change(screen.getByLabelText('Supplier bill'), { target: { value: 'INV-9' } });
+    fireEvent.change(screen.getByLabelText('Approver code'), { target: { value: '123456' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'File' }));
+    });
+    const code = screen.getByLabelText('Approver code');
+    expect(code).toHaveValue('');
+    expect(screen.getByLabelText('Supplier bill')).toHaveValue('INV-9');
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('That code has expired. Ask the approver for the current one.');
+    expect(alert.parentElement).toBe(code.parentElement);
+  });
+});

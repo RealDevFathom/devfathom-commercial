@@ -117,6 +117,7 @@ function ControlForm({
           Read control
         </Button>
       </form>
+      <p className="mt-3 text-sm text-text-muted">Up to 92 days.</p>
       <p id="branch-help" className="mt-3 text-sm text-text-muted">
         The branch selection narrows the request; it does not grant access to that branch.
       </p>

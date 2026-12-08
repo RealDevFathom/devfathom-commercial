@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { ChevronRight } from 'lucide-react';
 import { useBreadcrumbStore } from '@/lib/breadcrumb-store';
+import { pharmacyPageTitles } from '@/lib/pharmacy/plain-language';
 import { cn } from '@/lib/utils';
 import { navigation } from './sidebar';
 
@@ -32,24 +33,8 @@ export const routeLabels: Record<string, string> = {
   '/hotel/settings/spaces': 'Function spaces',
   '/hotel/settings/extras': 'Extras',
   '/hotel/settings/journey': 'Guest messages',
-  // Pharmacy accounts pages use their page headings in the breadcrumb.
-  '/pharmacy/accounts/account-activity-bridge': 'Account activity bridge',
-  '/pharmacy/accounts/account-code-reference': 'Account code reference',
-  '/pharmacy/accounts/ap-aging': 'Supplier expense invoice aging',
-  '/pharmacy/accounts/balance-sheet': 'Balance sheet',
-  '/pharmacy/accounts/cash-flow': 'Classified cash-flow projection',
-  '/pharmacy/accounts/cheque-maturity': 'Recorded cheque maturity',
-  '/pharmacy/accounts/fiscal-exceptions': 'Fiscal exception evidence',
-  '/pharmacy/accounts/general-journal': 'General journal vouchers',
-  '/pharmacy/accounts/journal-entry-lookup': 'Journal entry lookup',
-  '/pharmacy/accounts/journal-evidence-export': 'Journal evidence export',
-  '/pharmacy/accounts/liquidity-kpi': 'Posted cash coverage',
-  '/pharmacy/accounts/profit-loss': 'Profit and loss',
-  '/pharmacy/accounts/refund-reviews': 'Refunds waiting for a person',
-  '/pharmacy/accounts/tax-profile-review': 'Tax profile review',
-  '/pharmacy/accounts/trial-balance-control': 'Trial-balance control',
-  '/pharmacy/settings/one-pharmacist-per-shift': 'One pharmacist per shift',
-  '/pharmacy/settings/receipts': 'Receipt design',
+  // Pharmacy screens use the one shared name each screen is called by.
+  ...pharmacyPageTitles,
 };
 
 const idSegment =
@@ -93,14 +78,14 @@ export function TopbarBreadcrumbs() {
   if (!mounted) return null;
 
   const segments = pathname.split('/').filter(Boolean);
-  const pharmacyMenuLabels =
-    segments[0] === 'pharmacy'
-      ? new Map(
-          navigation
-            .filter(({ group }) => group === 'Pharmacy')
-            .map(({ href, label }) => [href, label])
-        )
-      : undefined;
+  const inPharmacy = segments[0] === 'pharmacy';
+  const pharmacyMenuLabels = inPharmacy
+    ? new Map(
+        navigation
+          .filter(({ group }) => group === 'Pharmacy')
+          .map(({ href, label }) => [href, label])
+      )
+    : undefined;
 
   const breadcrumbs = segments.map((segment, index) => {
     const href = `/${segments.slice(0, index + 1).join('/')}`;
@@ -141,7 +126,12 @@ export function TopbarBreadcrumbs() {
       ) : (
         <Link
           href={crumb.href}
-          className="truncate text-muted-foreground transition-colors hover:text-foreground"
+          className={cn(
+            'truncate text-muted-foreground transition-colors hover:text-foreground',
+            // Pharmacy screens are used on touch devices: a link is at least 44px tall.
+            inPharmacy &&
+              'inline-flex min-h-11 items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+          )}
         >
           {crumb.label}
         </Link>

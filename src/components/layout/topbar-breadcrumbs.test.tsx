@@ -20,6 +20,7 @@ vi.mock('@/lib/breadcrumb-store', () => ({
     selector({ labels: {} }),
 }));
 
+import { pharmacyPageTitles } from '@/lib/pharmacy/plain-language';
 import { navigation as menu } from './sidebar';
 import { TopbarBreadcrumbs } from './topbar-breadcrumbs';
 
@@ -109,19 +110,11 @@ describe('TopbarBreadcrumbs hydration', () => {
   });
 
   it('names pharmacy accounts sub-pages by their page headings', async () => {
-    const pages = [
-      ['account-activity-bridge', 'Account activity bridge'],
-      ['account-code-reference', 'Account code reference'],
-      ['balance-sheet', 'Balance sheet'],
-      ['cash-flow', 'Classified cash-flow projection'],
-      ['cheque-maturity', 'Recorded cheque maturity'],
-      ['fiscal-exceptions', 'Fiscal exception evidence'],
-      ['journal-entry-lookup', 'Journal entry lookup'],
-      ['journal-evidence-export', 'Journal evidence export'],
-      ['profit-loss', 'Profit and loss'],
-      ['tax-profile-review', 'Tax profile review'],
-      ['trial-balance-control', 'Trial-balance control'],
-    ];
+    // One shared name per screen: the trail, the index and the page heading all read it.
+    const pages = Object.entries(pharmacyPageTitles)
+      .filter(([href]) => href.startsWith('/pharmacy/accounts/'))
+      .map(([href, label]) => [href.replace('/pharmacy/accounts/', ''), label as string]);
+    expect(pages.map(([slug]) => slug)).toContain('provider-refunds');
     const container = document.createElement('nav');
     container.innerHTML = renderToString(<TopbarBreadcrumbs />);
     document.body.appendChild(container);
@@ -136,6 +129,27 @@ describe('TopbarBreadcrumbs hydration', () => {
       expect(container).toHaveTextContent('PharmacyAccounts');
       expect(container.querySelector('a[href="/pharmacy/accounts"]')).toBeNull();
     }
+    await act(async () => root.unmount());
+  });
+
+  it.each([
+    ['/pharmacy/inventory/expiry', true],
+    ['/restaurant/inventory', false],
+  ])('sizes breadcrumb links for touch only in the pharmacy: %s', async (pathname, big) => {
+    navigation.pathname = pathname;
+    const container = document.createElement('nav');
+    container.innerHTML = renderToString(<TopbarBreadcrumbs />);
+    document.body.appendChild(container);
+    let root: ReturnType<typeof hydrateRoot>;
+    await act(async () => {
+      root = hydrateRoot(container, <TopbarBreadcrumbs />);
+    });
+    const links = Array.from(container.querySelectorAll('a'));
+    for (const link of links) {
+      if (big) expect(link).toHaveClass('min-h-11');
+      else expect(link).not.toHaveClass('min-h-11');
+    }
+    if (big) expect(links.length).toBeGreaterThan(0);
     await act(async () => root.unmount());
   });
 

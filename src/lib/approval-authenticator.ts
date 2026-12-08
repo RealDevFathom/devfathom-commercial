@@ -219,7 +219,11 @@ export function matchingApprovalStep(
 }
 
 /** Advance the replay guard without attributing a successful approval. */
-export async function retireApprovalStep(db: ScopedDb, authenticatorId: string, step: number) {
+export async function retireApprovalStep(
+  db: Pick<ScopedDb, 'approvalAuthenticator'>,
+  authenticatorId: string,
+  step: number
+) {
   const consumed = await db.approvalAuthenticator.updateMany({
     where: {
       id: authenticatorId,

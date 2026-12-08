@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EntitlementsProvider } from '@/components/entitlements-provider';
 import type { EntitlementView } from '@/lib/module-catalog';
 import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
+import { pharmacyReportsMenuName } from '@/lib/pharmacy/plain-language';
 import { Sidebar, TopNavigation } from './sidebar';
 
 const useSessionMock = vi.hoisted(() =>
@@ -675,6 +676,32 @@ describe.each(['mobile', 'desktop'] as const)('%s Pharmacy navigation', (surface
     expect(currentLinks()[0]).toHaveAttribute('href', '/pharmacy/reports');
   });
 
+  it('names the workspace for the pharmacy and keeps every shell word at 12px or more (QA pack 12)', () => {
+    renderNavigation({ granted: everyModule, capabilities: everyCapability });
+    if (surface === 'mobile') {
+      expect(screen.getByText('Pharmacy workspace')).toBeInTheDocument();
+      expect(screen.queryByText('Company workspace')).not.toBeInTheDocument();
+      const root = screen.getByRole('navigation', { name: 'Main navigation' });
+      expect(root.innerHTML).not.toMatch(/text-\[(?:9|10|11)px\]/);
+    }
+    // The entry that opens reports is named as the reports page names itself.
+    expect(
+      screen.getByRole('link', { name: (name) => name.endsWith(pharmacyReportsMenuName) })
+    ).toHaveAttribute('href', '/pharmacy/reports');
+  });
+
+  it('keeps the company wording and the 9px caption in other workspaces (QA pack 12)', () => {
+    renderNavigation({
+      vertical: 'AGENCY',
+      granted: ['dashboard', 'projects'],
+      capabilities: [],
+    });
+    if (surface === 'mobile') {
+      expect(screen.getByText('Company workspace')).toBeInTheDocument();
+      expect(screen.queryByText('Pharmacy workspace')).not.toBeInTheDocument();
+    }
+  });
+
   it('labels destinations with icons and names, never numeric prefixes (DEV-497)', () => {
     renderNavigation({ granted: everyModule, capabilities: everyCapability });
     const nav = screen.getByRole('navigation', {
@@ -766,6 +793,16 @@ describe('Pharmacy grouped top navigation (DEV-497)', () => {
   const menu = (label: string) => screen.getByRole('button', { name: label });
   const panel = (label: string) =>
     document.getElementById(menu(label).getAttribute('aria-controls')!)!;
+
+  it('gives every menu-bar entry a 44px touch target (QA pack 12)', () => {
+    const nav = renderBar();
+    const entries = [...within(nav).getAllByRole('button'), ...within(nav).getAllByRole('link')];
+    expect(entries.length).toBeGreaterThan(5);
+    for (const entry of entries) {
+      expect(entry).toHaveClass('min-h-11');
+      expect(entry).not.toHaveClass('h-9');
+    }
+  });
 
   it('groups an owner’s destinations into a handful of task menus that wrap, not scroll', () => {
     const nav = renderBar();
@@ -1051,7 +1088,9 @@ describe('menu drawer user chip with the browser offline', () => {
     const { container } = renderDrawer(collapsed);
     const chip = container.querySelector('[data-sidebar-identity="offline"]');
     expect(chip).not.toBeNull();
-    expect(chip).toHaveTextContent(collapsed ? 'Offline. Sign-in not checked.' : 'OfflineSign-in not checked');
+    expect(chip).toHaveTextContent(
+      collapsed ? 'Offline. Sign-in not checked.' : 'OfflineSign-in not checked'
+    );
     expect(container).not.toHaveTextContent('Ayesha Khan');
     expect(container).not.toHaveTextContent('Branch manager');
     expect(container).not.toHaveTextContent(/\bAK\b/);

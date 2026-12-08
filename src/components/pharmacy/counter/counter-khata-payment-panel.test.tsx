@@ -8,12 +8,14 @@ const mocks = vi.hoisted(() => ({
   refetch: vi.fn(),
   accounts: {} as Record<string, unknown>,
   drawer: {} as Record<string, unknown>,
+  manual: {} as Record<string, unknown>,
 }));
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     pharmacySales: {
       khataPaymentAccounts: { useQuery: () => mocks.accounts },
       drawerStatus: { useQuery: () => mocks.drawer },
+      manualPaymentSettings: { useQuery: () => mocks.manual },
       recordKhataPayment: { useMutation: () => ({ mutateAsync: mocks.record }) },
     },
   },
@@ -52,6 +54,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.refetch.mockResolvedValue({});
   mocks.record.mockResolvedValue(slip);
+  mocks.manual = { data: { settings: { RAAST: { allowReferenceSkip: false } } } };
   mocks.accounts = {
     isSuccess: true,
     refetch: mocks.refetch,
@@ -95,6 +98,21 @@ describe('counter khata payment (DEV-731)', () => {
     expect(screen.getByText(/Balance still owed: PKR 5\.00/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Print slip' })).toBeTruthy();
     expect(mocks.refetch).toHaveBeenCalled();
+  });
+
+  it('offers only the wallets this branch has set up', () => {
+    render(<KhataPaymentForm {...props} />);
+    const names = screen.getAllByRole('option').map((option) => option.textContent);
+    expect(names.some((name) => /Raast/.test(name ?? ''))).toBe(true);
+    expect(names.some((name) => /JazzCash|Easypaisa/.test(name ?? ''))).toBe(false);
+    expect(names.some((name) => /Cash/.test(name ?? ''))).toBe(true);
+  });
+
+  it('offers no wallet when the branch has set none up', () => {
+    mocks.manual = { data: { settings: {} } };
+    render(<KhataPaymentForm {...props} />);
+    const names = screen.getAllByRole('option').map((option) => option.textContent);
+    expect(names.some((name) => /Raast|JazzCash|Easypaisa/.test(name ?? ''))).toBe(false);
   });
 
   it('blocks cash when this counter has no open drawer', () => {

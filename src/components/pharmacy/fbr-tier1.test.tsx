@@ -80,6 +80,23 @@ describe('FBR Tier-1 self-check UI regressions', () => {
     expect(screen.getByRole('link').getAttribute('href')).toBe('/pharmacy/regulatory/fbr-tier-1');
   });
 
+  it('prints the answered and recheck days on the workspace calendar', () => {
+    const initial = status(answers);
+    const late = {
+      ...initial,
+      latest: {
+        ...initial.latest!,
+        // 02:00 on 1 November in Karachi is still 31 October in UTC.
+        assessedAt: new Date('2026-10-31T21:00:00Z'),
+        recheckDueAt: new Date('2027-10-31T21:00:00Z'),
+      },
+    };
+    render(<FbrTier1Summary status={late} timeZone="Asia/Karachi" />);
+    expect(screen.getByText(/Last answered 1 Nov 2026/)).toHaveTextContent(
+      'Ask again by 1 Nov 2027.'
+    );
+  });
+
   it('renders verdict and criterion pill labels and links to official setup instructions', () => {
     const { container } = render(<FbrTier1Check initial={status(answers)} />);
     const pills = [...container.querySelectorAll('[data-slot="status-pill"]')];

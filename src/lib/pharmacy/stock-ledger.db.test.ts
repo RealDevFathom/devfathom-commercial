@@ -1203,6 +1203,105 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
     ).rejects.toMatchObject({ reason: 'CROSS_BRANCH_REFERENCE' });
   });
 
+  it('dispatches and receives from a shelf holding more loose units than one pack', async () => {
+    const fixture = await scenario(ORG_A, BRANCH_A, 'transfer-loose-shelf');
+    const destinationBranch = `branch_loose_destination_${suffix}`;
+    const setup = await inOrg(ORG_A, async (db) => {
+      await ensureBranch(db, ORG_A, destinationBranch);
+      const destination = await db.pharmacyStockLocation.create({
+        data: {
+          organizationId: ORG_A,
+          branchId: destinationBranch,
+          code: `LOOSE-${tag('destination')}`,
+          name: 'Loose destination',
+          kind: 'STORE',
+        },
+      });
+      const { lot } = await stockLot(db, fixture, {
+        expiresAt: LATER,
+        units: 40,
+        label: 'transfer-loose-shelf',
+      });
+      // 4 sealed packs of 10; opening three leaves 1 sealed pack and 30 loose units.
+      await deps.ledger.breakPack(db, scopeOf(fixture), {
+        inventoryLotId: lot.id,
+        stockLocationId: fixture.locationId,
+        requiredLooseUnits: 30,
+        idempotencyKey: tag('loose-break'),
+        at: new Date(),
+      });
+      const transfer = await deps.operations.allocateTransfer(db, scopeOf(fixture), {
+        toBranchId: destinationBranch,
+        lines: [
+          {
+            sourceLotId: lot.id,
+            sourceStockLocationId: fixture.locationId,
+            destinationStockLocationId: destination.id,
+            quantityUnits: 30,
+          },
+        ],
+      });
+      await deps.operations.approveTransfer(
+        db,
+        { ...scopeOf(fixture), actorId: 'transfer_approver' },
+        transfer.id
+      );
+      // 30 units is three whole packs by arithmetic, but the shelf has one: the loose units go.
+      await deps.operations.dispatchTransfer(db, scopeOf(fixture), transfer.id, tag('dispatch'));
+      return { transferId: transfer.id, lineId: transfer.lines[0]!.id, lotId: lot.id };
+    });
+    const afterDispatch = await inOrg(ORG_A, (db) =>
+      db.pharmacyStockBalance.findMany({ where: { inventoryLotId: setup.lotId } })
+    );
+    expect(afterDispatch).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          disposition: 'AVAILABLE',
+          onHandUnits: 10,
+          sealedPacks: 1,
+          looseUnits: 0,
+        }),
+        expect.objectContaining({
+          disposition: 'IN_TRANSIT',
+          onHandUnits: 30,
+          sealedPacks: 0,
+          looseUnits: 30,
+        }),
+      ])
+    );
+    const movements = await inOrg(ORG_A, (db) =>
+      db.pharmacyStockMovement.findMany({
+        where: { inventoryLotId: setup.lotId, kind: { in: ['TRANSFER_OUT', 'TRANSFER_IN'] } },
+      })
+    );
+    expect(movements.length).toBeGreaterThan(0);
+    // Each leg reconciles to its own unit total, so no sealed or loose delta is invented.
+    for (const movement of movements) {
+      expect(movement.sealedPackDelta * 10 + movement.looseUnitDelta).toBe(movement.quantityUnits);
+    }
+    // A part receipt takes its units from the loose units the transit bucket really holds.
+    await inOrg(ORG_A, (db) =>
+      deps.operations.receiveTransferLine(
+        db,
+        { organizationId: ORG_A, branchId: destinationBranch, actorId: 'receiver' },
+        {
+          transferId: setup.transferId,
+          lineId: setup.lineId,
+          receivedUnits: 12,
+          idempotencyKeyPrefix: tag('loose-receive'),
+        }
+      )
+    );
+    const afterReceipt = await inOrg(ORG_A, (db) =>
+      db.pharmacyStockBalance.findMany({
+        where: { inventoryLotId: setup.lotId, disposition: 'IN_TRANSIT' },
+      })
+    );
+    expect(afterReceipt).toEqual([
+      expect.objectContaining({ onHandUnits: 18, sealedPacks: 0, looseUnits: 18 }),
+    ]);
+  });
+
   it('serializes competing dispatches so the same units cannot leave twice', async () => {
     const fixture = await scenario(ORG_A, BRANCH_A, 'transfer-race');
     const ids = await inOrg(ORG_A, async (db) => {
