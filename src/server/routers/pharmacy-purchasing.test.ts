@@ -1463,7 +1463,11 @@ describe('PUR-02 receiving / PUR-05 — drafting a goods receipt', () => {
     });
     await expect(
       caller().createGoodsReceipt({ ...RECEIPT, supplierInvoiceRef: 'inv-8841' })
-    ).rejects.toMatchObject({ code: 'CONFLICT', message: 'DUPLICATE_SUPPLIER_INVOICE' });
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message:
+        'Supplier invoice inv-8841 is already filed as receipt GRN-0. A bill is received once.',
+    });
     expect(db.pharmacyGoodsReceipt.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
@@ -1487,9 +1491,46 @@ describe('PUR-02 receiving / PUR-05 — drafting a goods receipt', () => {
         ...withoutOrder(),
         directPurchase: { reason: 'Cash and carry', approvedByUserId: 'approver_a', pin: '1234' },
       })
-    ).rejects.toMatchObject({ code: 'CONFLICT', message: 'DUPLICATE_SUPPLIER_INVOICE' });
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringMatching(
+        / is already filed as receipt GRN-0\. A bill is received once\.$/
+      ),
+    });
     expect(db.pharmacyGoodsReceipt.create).not.toHaveBeenCalled();
     expect(db.restaurantOperatorCredential.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('turns the case-insensitive key refusing a bill filed past the check into the same refusal (P31a)', async () => {
+    db.pharmacyGoodsReceipt.create.mockRejectedValue(
+      Object.assign(new Error('Unique constraint failed'), {
+        code: 'P2002',
+        meta: { target: 'pharmacy_goods_receipts_supplier_invoice_ci_key' },
+      })
+    );
+    await expect(
+      caller().createGoodsReceipt({ ...RECEIPT, supplierInvoiceRef: ' inv-8841 ' })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message:
+        'Supplier invoice inv-8841 is already filed as a receipt from this supplier. A bill is received once.',
+    });
+  });
+
+  it('leaves an unrelated unique failure alone (P31a)', async () => {
+    const unrelated = Object.assign(new Error('Unique constraint failed'), {
+      code: 'P2002',
+      meta: { target: 'pharmacy_goods_receipts_org_reference_key' },
+    });
+    db.pharmacyGoodsReceipt.create.mockRejectedValue(unrelated);
+    const refusal = await caller()
+      .createGoodsReceipt(RECEIPT)
+      .then(
+        () => null,
+        (error: unknown) => error
+      );
+    expect(refusal).toMatchObject({ cause: unrelated });
+    expect((refusal as Error).message).not.toMatch(/supplier invoice/i);
   });
 
   it.each(['pharmacy:procurement', 'pharmacy:*', '*'])(
@@ -1937,13 +1978,19 @@ describe('PUR-02 receiving / PUR-05 — drafting a goods receipt', () => {
     await caller().createGoodsReceipt(RECEIPT);
 
     expect(db.$transaction).toHaveBeenCalledTimes(1);
-    // The order lock first; then DEV-753's owner policy read, share-locked in the same
-    // transaction. The mocked row is not a policy row, so the checks stay enforced.
-    expect(db.$queryRaw).toHaveBeenCalledTimes(2);
-    const lockSql = (db.$queryRaw.mock.calls[0]![0] as TemplateStringsArray).join('?');
+    // P31a: the supplier bill's lock first; then the order lock; then DEV-753's owner policy
+    // read, share-locked in the same transaction. The mocked row is not a policy row, so the
+    // checks stay enforced.
+    expect(db.$queryRaw).toHaveBeenCalledTimes(3);
+    const invoiceLock = db.$queryRaw.mock.calls[0]![0] as { sql: string; values: unknown[] };
+    expect(invoiceLock.sql).toContain('pg_advisory_xact_lock');
+    expect(invoiceLock.values).toEqual(
+      expect.arrayContaining(['org_a', 'supplier_a', RECEIPT.supplierInvoiceRef])
+    );
+    const lockSql = (db.$queryRaw.mock.calls[1]![0] as TemplateStringsArray).join('?');
     expect(lockSql).toContain('pharmacy_purchase_orders');
     expect(lockSql).toContain('FOR UPDATE');
-    const policySql = (db.$queryRaw.mock.calls[1]![0] as { sql: string }).sql;
+    const policySql = (db.$queryRaw.mock.calls[2]![0] as { sql: string }).sql;
     expect(policySql).toContain('pharmacy_owner_policies');
     expect(policySql).toContain('FOR SHARE');
     // #991: the only read before the lock is the order's immutable branch
@@ -1953,10 +2000,14 @@ describe('PUR-02 receiving / PUR-05 — drafting a goods receipt', () => {
       select: { branchId: true, requisitionId: true },
     });
     expect(db.pharmacyPurchaseOrder.findFirst.mock.invocationCallOrder[0]).toBeLessThan(
-      db.$queryRaw.mock.invocationCallOrder[0]!
+      db.$queryRaw.mock.invocationCallOrder[1]!
     );
-    expect(db.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(db.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(
       db.pharmacyPurchaseOrder.findFirst.mock.invocationCallOrder[1]!
+    );
+    // The bill is locked before the order and before any check reads its data.
+    expect(db.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      db.pharmacyPurchaseOrder.findFirst.mock.invocationCallOrder[0]!
     );
     expect(db.pharmacyPurchaseOrder.findFirst.mock.calls[1]![0]).toEqual({
       where: { id: 'po_a', organizationId: 'org_a', supplierId: 'supplier_a' },
