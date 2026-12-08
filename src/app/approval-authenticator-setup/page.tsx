@@ -21,7 +21,19 @@ export default async function ApprovalAuthenticatorSetupPage() {
   const account = await withTenantDb(actor.organization.id, (db) =>
     db.user.findFirst({
       where: { id: actor.session.user.id, organizationId: actor.organization.id },
-      select: { password: true, ...approvalAuthenticatorPartySelect() },
+      select: { password: true, name: true, ...approvalAuthenticatorPartySelect() },
+    })
+  );
+  // An administrator may have just reset this member's authenticator (a notice is sent then).
+  const wasReset = await withTenantDb(actor.organization.id, (db) =>
+    db.notification.findFirst({
+      where: {
+        organizationId: actor.organization.id,
+        userId: actor.session.user.id,
+        type: 'approval_authenticator_reset',
+        isRead: false,
+      },
+      select: { id: true },
     })
   );
   // The owner may instead switch approvals to permanent PINs (checked again on the server).
@@ -38,10 +50,22 @@ export default async function ApprovalAuthenticatorSetupPage() {
       <h1 className="mt-2 text-3xl font-semibold tracking-tight text-text-strong">
         Set up your authenticator app
       </h1>
+      <p className="mt-2 text-sm font-medium text-text-strong">
+        Signed in as {account?.name ?? actor.session.user.name ?? 'you'} at{' '}
+        {actor.organization.displayName}
+      </p>
+      {wasReset ? (
+        <p role="status" className="mt-2 text-sm text-text-body">
+          An administrator reset your authenticator. Set it up again on your phone to carry on.
+        </p>
+      ) : null}
       <p className="mt-2 text-sm text-text-body">
         You approve refunds, discounts or other actions for your team. Your organization uses a code
         from an authenticator app for approvals instead of a fixed PIN. Your account opens once the
         app is set up.
+      </p>
+      <p className="mt-2 text-sm text-text-body">
+        No smartphone? Ask your owner, who can switch the pharmacy to PINs.
       </p>
       <ApprovalAuthenticatorSetupForm
         passwordless={Boolean(account && !account.password)}

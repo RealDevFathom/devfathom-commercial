@@ -19,7 +19,10 @@ vi.mock('@/server/audit', () => ({
   annotateAudit: audit.annotateAudit,
   diffChanges: vi.fn(() => ({})),
 }));
-vi.mock('@/lib/rate-limit', () => ({ rateLimit: vi.fn(async () => ({ ok: true })) }));
+vi.mock('@/lib/rate-limit', () => ({
+  rateLimit: vi.fn(async () => ({ ok: true })),
+  refundRateLimit: vi.fn(async () => undefined),
+}));
 // DEV-961: who can approve, decided by the real classifier unless a case names the holders.
 const gateMocks = vi.hoisted(() => ({ holders: null as string[] | null }));
 vi.mock('@/lib/approval-authenticator-gate', async (importOriginal) => {
@@ -38,7 +41,8 @@ import { hashSync } from 'bcryptjs';
 import { router, type TRPCContext } from '../trpc';
 import { approvalAuthenticatorRouter, pinNeededMessage } from './approval-authenticator';
 import { decryptSecret } from '@/lib/secret-crypto';
-import { rateLimit } from '@/lib/rate-limit';
+import { hashRecoveryCode } from '@/lib/totp';
+import { rateLimit, refundRateLimit } from '@/lib/rate-limit';
 
 const app = router({ approvalAuthenticator: approvalAuthenticatorRouter });
 const PASSWORD = 'member current password';
@@ -87,6 +91,7 @@ type AuthRow = {
   encryptedSecret: string;
   enabledAt: Date | null;
   lastUsedStep: number | null;
+  updatedAt?: Date;
 };
 
 type RecoveryRow = { userId: string; codeHash: string; usedAt: Date | null };
@@ -113,11 +118,14 @@ function setup(userId: keyof typeof MEMBERS, sessionExtra: Record<string, unknow
             }
           : null
       ),
-      findMany: vi.fn(async () =>
-        Object.values(MEMBERS).map((member) => ({ id: member.id, name: member.id }))
+      findMany: vi.fn(async (args?: { select?: { role?: boolean } }) =>
+        Object.values(MEMBERS).map((member) =>
+          // Only the member list asks for the full party (role, status) to judge a reset.
+          args?.select?.role ? { ...member, name: member.id } : { id: member.id, name: member.id }
+        )
       ),
     },
-    notification: { createMany: vi.fn() },
+    notification: { createMany: vi.fn(), updateMany: vi.fn() },
     organization: {
       findFirst: vi.fn(async () => ({ ...organization })),
       update: vi.fn(async ({ data }: { data: { requireApprovalAuthenticator: boolean } }) => {
@@ -143,6 +151,7 @@ function setup(userId: keyof typeof MEMBERS, sessionExtra: Record<string, unknow
             ...args.create,
             enabledAt: null,
             lastUsedStep: null,
+            updatedAt: new Date(),
           });
         }
       ),
@@ -279,6 +288,8 @@ describe('approvalAuthenticator enrolment (DEV-879)', () => {
     const read = db.approvalAuthenticator.findFirst.getMockImplementation()!;
     db.approvalAuthenticator.findFirst.mockImplementationOnce(async (args) => {
       const pending = await read(args);
+      // The first key is old enough that a restart makes a new one.
+      rows.get('manager')!.updatedAt = new Date(Date.now() - 60 * 60_000);
       await caller.beginEnrollment({ currentPassword: PASSWORD });
       return pending;
     });
@@ -375,16 +386,17 @@ describe('approvalAuthenticator recovery and the owner setting (DEV-879)', () =>
 
   it('lets only the owner require an authenticator for every approval', async () => {
     const admin = setup('admin');
-    await expect(admin.caller.setRequired({ required: true })).rejects.toMatchObject({
+    await expect(
+      admin.caller.setRequired({ required: true, confirmed: true })
+    ).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
     expect(admin.db.organization.update).not.toHaveBeenCalled();
 
     const owner = setup('owner');
-    await expect(owner.caller.setRequired({ required: true })).resolves.toEqual({
-      required: true,
-      withoutPin: [],
-    });
+    await expect(
+      owner.caller.setRequired({ required: true, confirmed: true })
+    ).resolves.toMatchObject({ required: true, withoutPin: [] });
     expect(owner.organization.requireApprovalAuthenticator).toBe(true);
     expect(audit.annotateAudit).toHaveBeenCalledWith(
       expect.anything(),
@@ -532,7 +544,7 @@ describe('DEV-961 turning the authenticator off', () => {
     const next = Math.floor(Date.now() / 30_000) + 1;
     await expect(
       caller.setRequired({ required: false, code: codeAt(secret, next) })
-    ).resolves.toEqual({ required: false, withoutPin: [] });
+    ).resolves.toEqual({ required: false, withoutPin: [], mustSetUp: [] });
     expect(organization.requireApprovalAuthenticator).toBe(false);
     expect(audit.annotateAudit).toHaveBeenCalledWith(
       expect.anything(),
@@ -568,7 +580,7 @@ describe('DEV-961 turning the authenticator off', () => {
     expect(organization.requireApprovalAuthenticator).toBe(true);
     await expect(
       caller.setRequired({ required: false, currentPassword: PASSWORD, acknowledged: true })
-    ).resolves.toEqual({ required: false, withoutPin: [] });
+    ).resolves.toEqual({ required: false, withoutPin: [], mustSetUp: [] });
     expect(audit.annotateAudit).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -589,7 +601,11 @@ describe('DEV-961 turning the authenticator off', () => {
     try {
       await expect(
         caller.setRequired({ required: false, currentPassword: PASSWORD, acknowledged: true })
-      ).resolves.toEqual({ required: false, withoutPin: [{ id: 'manager', name: 'manager' }] });
+      ).resolves.toEqual({
+        required: false,
+        withoutPin: [{ id: 'manager', name: 'manager' }],
+        mustSetUp: [],
+      });
     } finally {
       gateMocks.holders = null;
     }
@@ -627,7 +643,7 @@ describe('DEV-961 turning the authenticator off', () => {
     const { caller, db } = setup('owner');
     gateMocks.holders = ['manager'];
     try {
-      await expect(caller.setRequired({ required: true })).resolves.toEqual({
+      await expect(caller.setRequired({ required: true, confirmed: true })).resolves.toMatchObject({
         required: true,
         withoutPin: [],
       });
@@ -858,5 +874,155 @@ describe('DEV-961 how a member without a PIN is told to get one', () => {
     expect(pinNeededMessage(view([]))).toMatch(
       /Ask the owner or someone who manages staff to issue one on the staff screen\./
     );
+  });
+});
+
+describe('QA pack 04: approval authenticator set-up and sign-in messages', () => {
+  it('04.01: gives a correct password back to the limit and tells a locked-out member how long', async () => {
+    const { caller } = setup('manager');
+    await caller.beginEnrollment({ currentPassword: PASSWORD });
+    expect(refundRateLimit).toHaveBeenCalledWith(
+      'approval-authenticator-reauth:manager',
+      900_000,
+      expect.anything()
+    );
+    vi.mocked(rateLimit).mockResolvedValueOnce({ ok: false, retryAfter: 600 } as never);
+    await expect(caller.beginEnrollment({ currentPassword: PASSWORD })).rejects.toMatchObject({
+      message: 'Too many attempts. Try again in 10 minutes.',
+    });
+  });
+
+  it('04.01: a wrong password is never given back', async () => {
+    const { caller } = setup('manager');
+    vi.mocked(refundRateLimit).mockClear();
+    await expect(caller.beginEnrollment({ currentPassword: 'wrong' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(refundRateLimit).not.toHaveBeenCalled();
+  });
+
+  it('04.05: a recovery code typed with a space or no dash still works', async () => {
+    for (const typed of ['a1b2c 3d4e5', 'a1b2c3d4e5', 'A1B2C-3D4E5']) {
+      const { caller, recovery, rows } = setup('manager');
+      rows.set('manager', {
+        id: 'auth_manager',
+        organizationId: 'org',
+        userId: 'manager',
+        encryptedSecret: 'v1.x.y.z',
+        enabledAt: new Date(),
+        lastUsedStep: 1,
+      });
+      recovery.push({ userId: 'manager', codeHash: hashRecoveryCode('a1b2c-3d4e5'), usedAt: null });
+      await expect(
+        caller.useRecoveryCode({ code: typed, currentPassword: PASSWORD })
+      ).resolves.toEqual({ reset: true });
+    }
+  });
+
+  it('04.06: a second begin within the window returns the same pending key', async () => {
+    const { caller, db } = setup('manager');
+    const first = await caller.beginEnrollment({ currentPassword: PASSWORD });
+    const second = await caller.beginEnrollment({ currentPassword: PASSWORD });
+    expect(second.secret).toBe(first.secret);
+    expect(db.approvalAuthenticator.upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it('04.06: an old unconfirmed key is replaced', async () => {
+    const { caller, rows } = setup('manager');
+    const first = await caller.beginEnrollment({ currentPassword: PASSWORD });
+    rows.get('manager')!.updatedAt = new Date(Date.now() - 60 * 60_000);
+    const second = await caller.beginEnrollment({ currentPassword: PASSWORD });
+    expect(second.secret).not.toBe(first.secret);
+  });
+
+  it('04.09: a refused set-up code says why codes fail', async () => {
+    const { caller } = setup('manager');
+    await caller.beginEnrollment({ currentPassword: PASSWORD });
+    await expect(caller.confirmEnrollment({ token: '000000' })).rejects.toMatchObject({
+      message: expect.stringContaining(
+        'codes change every 30 seconds, each works once, set your phone clock to automatic'
+      ),
+    });
+  });
+
+  it('04.04: regenerateRecoveryCodes needs the password or a current code and replaces the old set', async () => {
+    const { caller, recovery } = setup('manager');
+    const { secret, recoveryCodes } = await enrol(caller);
+    const oldHashes = recovery.map((row) => row.codeHash);
+    await expect(caller.regenerateRecoveryCodes({})).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller.regenerateRecoveryCodes({ currentPassword: 'wrong' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(recovery.map((row) => row.codeHash)).toEqual(oldHashes);
+
+    const byPassword = await caller.regenerateRecoveryCodes({ currentPassword: PASSWORD });
+    expect(byPassword.recoveryCodes).toHaveLength(10);
+    expect(byPassword.recoveryCodes).not.toContain(recoveryCodes[0]);
+    expect(recovery.map((row) => row.codeHash)).not.toContain(oldHashes[0]);
+    expect(recovery).toHaveLength(10);
+
+    // The set-up code was already spent this step; a later step works as a current code.
+    const later = codeAt(secret, Math.floor(Date.now() / 30_000) + 1);
+    await expect(caller.regenerateRecoveryCodes({ code: later })).resolves.toMatchObject({
+      recoveryCodes: expect.any(Array),
+    });
+  });
+
+  it('04.04: nobody without an authenticator can make recovery codes', async () => {
+    const { caller } = setup('manager');
+    await expect(
+      caller.regenerateRecoveryCodes({ currentPassword: PASSWORD })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('04.07: members says who the actor cannot reset', async () => {
+    const { caller } = setup('admin');
+    const list = await caller.members();
+    const byId = Object.fromEntries(list.map((member) => [member.id, member]));
+    expect(byId.admin).toMatchObject({ canReset: false, isSelf: true });
+    expect(byId.owner.canReset).toBe(false);
+    expect(byId.manager.canReset).toBe(true);
+    const owner = await setup('owner').caller.members();
+    expect(owner.find((member) => member.id === 'owner')!.canReset).toBe(true);
+  });
+
+  it('04.08: a reset tells the member', async () => {
+    const { caller, rows, db } = setup('owner');
+    rows.set('manager', {
+      id: 'auth_manager',
+      organizationId: 'org',
+      userId: 'manager',
+      encryptedSecret: 'v1.x.y.z',
+      enabledAt: new Date(),
+      lastUsedStep: 1,
+    });
+    await caller.resetForMember({ userId: 'manager', currentPassword: PASSWORD });
+    expect(db.notification.createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({
+          userId: 'manager',
+          type: 'approval_authenticator_reset',
+          message: expect.stringContaining('An administrator reset your authenticator'),
+        }),
+      ],
+    });
+  });
+
+  it('04.03: whoWillBeAsked is owner only, and turning on needs the confirmation flag', async () => {
+    gateMocks.holders = ['manager', 'sso'];
+    try {
+      await expect(setup('admin').caller.whoWillBeAsked()).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      const owner = setup('owner');
+      const listed = await owner.caller.whoWillBeAsked();
+      expect(listed.members.map((member) => member.id)).toEqual(['manager', 'sso']);
+      await expect(owner.caller.setRequired({ required: true } as never)).rejects.toBeTruthy();
+      expect(owner.db.organization.update).not.toHaveBeenCalled();
+      const done = await owner.caller.setRequired({ required: true, confirmed: true });
+      expect(done.mustSetUp.map((member) => member.id)).toEqual(['manager', 'sso']);
+    } finally {
+      gateMocks.holders = null;
+    }
   });
 });

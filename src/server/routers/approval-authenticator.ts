@@ -13,6 +13,7 @@ import {
 import {
   currentPasswordInput,
   requirePasswordReauthentication as requireAccountPassword,
+  tooManyAttemptsMessage,
 } from '@/lib/password-reauthentication';
 import {
   approvalAuthenticatorGate,
@@ -84,9 +85,22 @@ const reauthentication = currentPasswordInput;
 /** DEV-961: recovery codes issued at each confirmed set-up. */
 export const APPROVAL_RECOVERY_CODE_COUNT = 10;
 
-function tooManyAttempts(): TRPCError {
-  return new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'Too many attempts. Try later.' });
+function tooManyAttempts(retryAfter?: number): TRPCError {
+  return new TRPCError({
+    code: 'TOO_MANY_REQUESTS',
+    message: tooManyAttemptsMessage(retryAfter),
+  });
 }
+
+/** How long a half-finished set-up keeps its key, so a refresh shows the same QR code. */
+export const PENDING_SETUP_KEY_REUSE_MS = 10 * 60_000;
+
+/** Shown with every refused app code: the usual reasons a right-looking code fails. */
+export const APPROVAL_CODE_REFUSED_MESSAGE =
+  'That code is incorrect. Try again: codes change every 30 seconds, each works once, set your phone clock to automatic.';
+
+/** Notice type sent to a member whose authenticator an administrator reset. */
+export const AUTHENTICATOR_RESET_NOTICE = 'approval_authenticator_reset';
 
 const approvalCode = z
   .string()
@@ -105,6 +119,8 @@ async function requirePasswordReauthentication(ctx: Ctx, organizationId: string,
     userId: ctx.session.user.id,
     password,
     purpose: 'approval-authenticator',
+    // Only wrong passwords count toward the limit; a right one is given back.
+    refundOnSuccess: true,
   });
 }
 
@@ -178,6 +194,30 @@ async function approversWithoutPin(
 }
 
 /**
+ * Who will be asked to set up the app when the requirement is on: ACTIVE members who can approve
+ * and have no confirmed authenticator. Staff with no login keep their PIN and are not listed.
+ */
+async function approversWithoutAuthenticator(
+  db: ScopedDb,
+  organizationId: string
+): Promise<{ id: string; name: string }[]> {
+  const members = await db.user.findMany({
+    where: {
+      organizationId,
+      status: 'ACTIVE',
+      approvalAuthenticators: { none: { enabledAt: { not: null } } },
+    },
+    select: { id: true, name: true },
+    orderBy: [{ name: 'asc' }, { id: 'asc' }],
+  });
+  const approvers: { id: string; name: string }[] = [];
+  for (const member of members)
+    if (await holdsAnyApprovalRight(db, { organizationId, userId: member.id }))
+      approvers.push(member);
+  return approvers;
+}
+
+/**
  * DEV-961: how a member gets a permanent PIN, which follows the PIN rules of the workspace.
  * Where the "Your PIN" page exists (`OWN_PIN_PATH`, module `pharmacy-core`), a person sets their
  * own PIN there, signed in and confirming with their password; nobody else can set it for them.
@@ -239,7 +279,7 @@ export const approvalAuthenticatorRouter = router({
   }),
 
   // Phase 1: mint a secret and return it (+ otpauth URI for the QR code) once. Inactive
-  // until confirmEnrollment succeeds. Restarting replaces any unconfirmed secret.
+  // until confirmEnrollment succeeds. A restart within a few minutes shows the same key; later it replaces the unconfirmed secret.
   beginEnrollment: protectedProcedure
     .meta(refuseSupportSession)
     .input(z.strictObject({ currentPassword: reauthentication.optional() }))
@@ -248,14 +288,16 @@ export const approvalAuthenticatorRouter = router({
       const userId = ctx.session.user.id;
       if (!encryptionConfigured())
         throw new TRPCError({ code: 'PRECONDITION_FAILED', message: ENROLMENT_UNAVAILABLE });
-      if (!(await rateLimit(`approval-authenticator-begin:${userId}`, 10, 15 * 60_000)).ok)
-        throw tooManyAttempts();
+      {
+        const limit = await rateLimit(`approval-authenticator-begin:${userId}`, 10, 15 * 60_000);
+        if (!limit.ok) throw tooManyAttempts(limit.retryAfter);
+      }
       await requireSetupReauthentication(ctx, organizationId, input.currentPassword);
       const [user, existing] = await Promise.all([
         ctx.db.user.findFirst({ where: { id: userId, organizationId }, select: { email: true } }),
         ctx.db.approvalAuthenticator.findFirst({
           where: { organizationId, userId },
-          select: { enabledAt: true },
+          select: { enabledAt: true, encryptedSecret: true, updatedAt: true },
         }),
       ]);
       if (!user) throw new TRPCError({ code: 'NOT_FOUND' });
@@ -265,6 +307,22 @@ export const approvalAuthenticatorRouter = router({
           message:
             'Your approval authenticator is already set up. Ask the owner or an administrator to reset it.',
         });
+      // A refresh or a second tap shortly after starting shows the same key, so the entry the
+      // person already added to their phone keeps working.
+      if (existing && !existing.enabledAt && existing.updatedAt) {
+        const age = Date.now() - new Date(existing.updatedAt).getTime();
+        if (age >= 0 && age < PENDING_SETUP_KEY_REUSE_MS) {
+          try {
+            const pendingSecret = decryptSecret(existing.encryptedSecret);
+            return {
+              secret: pendingSecret,
+              otpauthUri: totpAuthUri(user.email, pendingSecret, 'DevFathom Approvals'),
+            };
+          } catch {
+            // An unreadable pending secret is replaced below.
+          }
+        }
+      }
       const secret = generateTotpSecret();
       const encryptedSecret = encryptSecret(secret);
       await ctx.db.approvalAuthenticator.upsert({
@@ -296,8 +354,10 @@ export const approvalAuthenticatorRouter = router({
     .mutation(async ({ ctx, input }) => {
       const organizationId = organizationOf(ctx);
       const userId = ctx.session.user.id;
-      if (!(await rateLimit(`approval-authenticator-confirm:${userId}`, 10, 15 * 60_000)).ok)
-        throw tooManyAttempts();
+      {
+        const limit = await rateLimit(`approval-authenticator-confirm:${userId}`, 10, 15 * 60_000);
+        if (!limit.ok) throw tooManyAttempts(limit.retryAfter);
+      }
       const pending = await ctx.db.approvalAuthenticator.findFirst({
         where: { organizationId, userId },
         select: { id: true, encryptedSecret: true, enabledAt: true },
@@ -320,7 +380,7 @@ export const approvalAuthenticatorRouter = router({
         step = null;
       }
       if (step === null)
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'That code is incorrect. Try again.' });
+        throw new TRPCError({ code: 'BAD_REQUEST', message: APPROVAL_CODE_REFUSED_MESSAGE });
       const activated = await ctx.db.approvalAuthenticator.updateMany({
         // Bound to the secret this code was checked against: if set-up was restarted
         // meanwhile (another tab), the replaced secret is not activated.
@@ -338,6 +398,10 @@ export const approvalAuthenticatorRouter = router({
       await ctx.db.approvalAuthenticatorRecoveryCode.createMany({
         data: hashes.map((codeHash) => ({ organizationId, userId, codeHash })),
       });
+      await ctx.db.notification.updateMany({
+        where: { organizationId, userId, type: AUTHENTICATOR_RESET_NOTICE, isRead: false },
+        data: { isRead: true },
+      });
       annotateAudit(ctx, {
         targetType: 'User',
         targetId: userId,
@@ -345,6 +409,70 @@ export const approvalAuthenticatorRouter = router({
         metadata: { approvalAuthenticator: 'enrolled', recoveryCodesIssued: hashes.length },
       });
       return { enrolled: true, recoveryCodes: codes };
+    }),
+
+  // A member whose recovery codes are lost or used up makes a new set. Needs their password (or
+  // a fresh single sign-on) or a current code from their app; the old set stops working.
+  regenerateRecoveryCodes: protectedProcedure
+    .meta(refuseSupportSession)
+    .input(
+      z.strictObject({
+        currentPassword: reauthentication.optional(),
+        code: approvalCode.optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const organizationId = organizationOf(ctx);
+      const userId = ctx.session.user.id;
+      annotateAudit(ctx, { skipInput: true });
+      const limit = await rateLimit(`approval-authenticator-regenerate:${userId}`, 5, 15 * 60_000);
+      if (!limit.ok) throw tooManyAttempts(limit.retryAfter);
+      const own = await ctx.db.approvalAuthenticator.findFirst({
+        where: { organizationId, userId, enabledAt: { not: null } },
+        select: { id: true },
+      });
+      if (!own)
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Set up the authenticator first. Recovery codes belong to the app.',
+        });
+      let confirmedWith: 'AUTHENTICATOR' | 'PASSWORD' | 'FRESH_SIGN_IN';
+      if (input.code) {
+        if (
+          !(await consumeMemberApprovalCode(ctx.db, {
+            organizationId,
+            userId,
+            code: input.code,
+            action: 'approvalAuthenticator.regenerateRecoveryCodes',
+          }))
+        )
+          throw new TRPCError({ code: 'FORBIDDEN', message: APPROVAL_CODE_REFUSED_MESSAGE });
+        confirmedWith = 'AUTHENTICATOR';
+      } else {
+        confirmedWith = await requireSetupReauthentication(
+          ctx,
+          organizationId,
+          input.currentPassword
+        );
+      }
+      const { codes, hashes } = generateRecoveryCodes(APPROVAL_RECOVERY_CODE_COUNT);
+      await ctx.db.approvalAuthenticatorRecoveryCode.deleteMany({
+        where: { organizationId, userId },
+      });
+      await ctx.db.approvalAuthenticatorRecoveryCode.createMany({
+        data: hashes.map((codeHash) => ({ organizationId, userId, codeHash })),
+      });
+      annotateAudit(ctx, {
+        targetType: 'User',
+        targetId: userId,
+        description: 'Made new approval authenticator recovery codes',
+        metadata: {
+          approvalAuthenticator: 'recovery-codes-regenerated',
+          recoveryCodesIssued: hashes.length,
+          confirmedWith,
+        },
+      });
+      return { recoveryCodes: codes };
     }),
 
   // DEV-961: a member who lost their phone uses one of their recovery codes, with their
@@ -363,8 +491,10 @@ export const approvalAuthenticatorRouter = router({
       const organizationId = organizationOf(ctx);
       const userId = ctx.session.user.id;
       annotateAudit(ctx, { skipInput: true });
-      if (!(await rateLimit(`approval-authenticator-recovery:${userId}`, 5, 15 * 60_000)).ok)
-        throw tooManyAttempts();
+      {
+        const limit = await rateLimit(`approval-authenticator-recovery:${userId}`, 5, 15 * 60_000);
+        if (!limit.ok) throw tooManyAttempts(limit.retryAfter);
+      }
       await requireSetupReauthentication(ctx, organizationId, input.currentPassword);
       const spent = await ctx.db.approvalAuthenticatorRecoveryCode.updateMany({
         where: { organizationId, userId, codeHash: hashRecoveryCode(input.code), usedAt: null },
@@ -394,11 +524,11 @@ export const approvalAuthenticatorRouter = router({
   // Owner and administrators: who has an approval authenticator, for recovery.
   members: protectedProcedure.query(async ({ ctx }) => {
     const organizationId = organizationOf(ctx);
-    await requireManager(ctx, organizationId);
+    const actor = await requireManager(ctx, organizationId);
     const [members, authenticators] = await Promise.all([
       ctx.db.user.findMany({
         where: { organizationId, status: 'ACTIVE' },
-        select: { id: true, name: true },
+        select: { name: true, ...approvalAuthenticatorPartySelect() },
         orderBy: [{ name: 'asc' }, { id: 'asc' }],
       }),
       ctx.db.approvalAuthenticator.findMany({
@@ -411,6 +541,9 @@ export const approvalAuthenticatorRouter = router({
       id: member.id,
       name: member.name,
       enrolled: enrolled.has(member.id),
+      /** False when the reset rules would refuse this member (for example the actor themselves). */
+      canReset: approvalAuthenticatorResetDenial(actor, member) === null,
+      isSelf: member.id === actor.id,
     }));
   }),
 
@@ -424,6 +557,19 @@ export const approvalAuthenticatorRouter = router({
       select: { requireApprovalAuthenticator: true },
     });
     return { required: organization?.requireApprovalAuthenticator ?? true };
+  }),
+
+  // Owner only: who will be asked to set up the app, and cannot work until they do, if the
+  // requirement is turned on. Shown before the owner confirms.
+  whoWillBeAsked: protectedProcedure.query(async ({ ctx }) => {
+    const organizationId = organizationOf(ctx);
+    const actor = await liveParty(ctx, organizationId, ctx.session.user.id);
+    if (!actor || !hasAllCapabilityAccess(actor))
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Only the owner can change this setting.',
+      });
+    return { members: await approversWithoutAuthenticator(ctx.db, organizationId) };
   }),
 
   terminalOnlyApprovers: protectedProcedure.query(async ({ ctx }) => {
@@ -472,6 +618,21 @@ export const approvalAuthenticatorRouter = router({
           where: { organizationId, userId: target.id },
         }),
       ]);
+      if (removed.count > 0)
+        await ctx.db.notification.createMany({
+          data: [
+            {
+              organizationId,
+              userId: target.id,
+              type: AUTHENTICATOR_RESET_NOTICE,
+              title: 'Your authenticator was reset',
+              message:
+                'An administrator reset your authenticator for approvals. Set it up again on your phone before you approve anything.',
+              entityType: 'User',
+              entityId: target.id,
+            },
+          ],
+        });
       annotateAudit(ctx, {
         operation: 'DELETE',
         targetType: 'User',
@@ -494,7 +655,8 @@ export const approvalAuthenticatorRouter = router({
     .meta(refuseSupportSession)
     .input(
       z.union([
-        z.strictObject({ required: z.literal(true) }),
+        // Turning it on needs `confirmed`: the screen lists who will be asked first.
+        z.strictObject({ required: z.literal(true), confirmed: z.literal(true) }),
         z.strictObject({ required: z.literal(false), code: approvalCode }),
         z.strictObject({
           required: z.literal(false),
@@ -516,8 +678,10 @@ export const approvalAuthenticatorRouter = router({
         });
       let confirmedWith: 'AUTHENTICATOR' | 'PASSWORD' | 'FRESH_SIGN_IN' | null = null;
       if (!input.required) {
-        if (!(await rateLimit(`approval-authenticator-off:${userId}`, 5, 15 * 60_000)).ok)
-          throw tooManyAttempts();
+        {
+          const limit = await rateLimit(`approval-authenticator-off:${userId}`, 5, 15 * 60_000);
+          if (!limit.ok) throw tooManyAttempts(limit.retryAfter);
+        }
         const ownAuthenticator = await ctx.db.approvalAuthenticator.findFirst({
           where: { organizationId, userId, enabledAt: { not: null } },
           select: { id: true },
@@ -550,6 +714,10 @@ export const approvalAuthenticatorRouter = router({
           );
         }
       }
+      // The same list the confirmation step showed: who must now set up the app.
+      const mustSetUp = input.required
+        ? await approversWithoutAuthenticator(ctx.db, organizationId)
+        : [];
       const saved = await ctx.db.organization.update({
         where: { id: organizationId },
         data: { requireApprovalAuthenticator: input.required },
@@ -587,6 +755,6 @@ export const approvalAuthenticatorRouter = router({
             : { askedToSetPin: withoutPin.map((member) => member.id) }),
         },
       });
-      return { required: saved.requireApprovalAuthenticator, withoutPin };
+      return { required: saved.requireApprovalAuthenticator, withoutPin, mustSetUp };
     }),
 });
