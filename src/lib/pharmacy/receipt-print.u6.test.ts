@@ -74,8 +74,8 @@ describe.each(builders)('$label refusals', ({ build }) => {
 
 describe('buildPharmacyReceiptPrintDocument', () => {
   it.each([
-    { paisa: Number.MAX_SAFE_INTEGER - 1, printed: '90071992547409.90' },
-    { paisa: Number.MAX_SAFE_INTEGER, printed: '90071992547409.91' },
+    { paisa: Number.MAX_SAFE_INTEGER - 1, printed: '90,071,992,547,409.90' },
+    { paisa: Number.MAX_SAFE_INTEGER, printed: '90,071,992,547,409.91' },
   ])('preserves $paisa paisa across the validated document', ({ paisa, printed }) => {
     const receipt = {
       ...structuredClone(receiptDesignSample),
