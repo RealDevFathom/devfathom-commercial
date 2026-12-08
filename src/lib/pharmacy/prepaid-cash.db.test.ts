@@ -349,4 +349,112 @@ suite('P26 prepaid cash through a drawer on PostgreSQL', () => {
     expect(await balance()).toEqual(balanceBefore);
     expect(await movements(t.bigDrawerId)).toEqual(movementsBefore);
   });
+
+  describe('at the same moment, through the drawer lock the router takes', () => {
+    const raceDrawerId = id('drawer_race');
+    const otherCustomerId = id('customer_b');
+    beforeAll(async () => {
+      await owner.query(
+        `INSERT INTO pharmacy_drawer_sessions
+          (id, "organizationId", "branchId", "deviceId", "businessDate", "openingFloatMinor", "openedByActorId")
+         VALUES ($1, $2, $3, $4, CURRENT_DATE, 1000, $5)`,
+        [raceDrawerId, t.organizationId, t.branchId, 'counter-race', t.actorId]
+      );
+      await owner.query(
+        `INSERT INTO pharmacy_drawer_movements
+          (id, "organizationId", "drawerSessionId", kind, "amountMinor", "actorId")
+         VALUES ($1, $2, $3, 'OPENING_FLOAT', 1000, $4)`,
+        [`${raceDrawerId}_float`, t.organizationId, raceDrawerId, t.actorId]
+      );
+      // A second customer: the customer lock does not serialize two customers, only the day lock does.
+      await owner.query(
+        `INSERT INTO pharmacy_patients (id, "organizationId", "displayName", "updatedAt")
+         VALUES ($1, $2, 'Second prepaid customer', now())`,
+        [`${otherCustomerId}_patient`, t.organizationId]
+      );
+      await owner.query(
+        `INSERT INTO pharmacy_customers (id, "organizationId", "patientId", "displayName", "updatedAt")
+         VALUES ($1, $2, $3, 'Second prepaid customer', now())`,
+        [otherCustomerId, t.organizationId, `${otherCustomerId}_patient`]
+      );
+      await tenant((tx) =>
+        recordPrepaidCash(
+          tx,
+          scope,
+          { id: t.bigDrawerId },
+          {
+            customerId: otherCustomerId,
+            kind: 'PAYMENT',
+            amountMinor: 2000,
+            idempotencyKey: `fund-${randomUUID()}`,
+            customerPin: '2468',
+            expectedPinVersion: 0,
+          }
+        )
+      );
+    });
+    /**
+     * The router's order: take the drawer day's advisory lock (the key lockPharmacyDay uses),
+     * then record, in one transaction. The lock is taken with $executeRaw because this
+     * suite's plain client cannot read lockPharmacyDay's void result.
+     */
+    const locked = (
+      kind: 'PAYMENT' | 'REFUND',
+      amountMinor: number,
+      idempotencyKey: string,
+      customerId = t.customerId
+    ) =>
+      tenant(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${t.organizationId}:${t.branchId}:${new Date().toISOString().slice(0, 10)}`}))`;
+        return recordPrepaidCash(
+          tx,
+          scope,
+          { id: raceDrawerId },
+          { customerId, kind, amountMinor, idempotencyKey }
+        );
+      });
+
+    it('lets only one of two customers’ refunds that together exceed the drawer’s cash through (R3.3)', async () => {
+      const total = async () => {
+        const { rows } = await owner.query(
+          `SELECT sum("balanceMinor")::int AS balance FROM pharmacy_prepaid_accounts
+           WHERE "organizationId" = $1 AND "customerId" = ANY($2)`,
+          [t.organizationId, [t.customerId, otherCustomerId]]
+        );
+        return rows[0].balance as number;
+      };
+      const before = await total();
+      const results = await Promise.allSettled([
+        locked('REFUND', 700, `race-a-${randomUUID()}`),
+        locked('REFUND', 700, `race-b-${randomUUID()}`, otherCustomerId),
+      ]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const refused = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
+      expect(refused).toHaveLength(1);
+      expect(String(refused[0]!.reason)).toContain(PREPAID_REFUND_EXCEEDS_DRAWER);
+      expect(await movements(raceDrawerId)).toEqual([
+        { kind: 'OPENING_FLOAT', amountMinor: 1000 },
+        { kind: 'PAID_OUT', amountMinor: 700 },
+      ]);
+      // The refunded 700 left the balance once, so it cannot be spent or refunded again.
+      expect(await total()).toBe(before - 700);
+    });
+
+    it('records two payments sent with the same reference once (R3.4)', async () => {
+      const before = await balance();
+      const key = `race-pay-${randomUUID()}`;
+      const results = await Promise.all([
+        locked('PAYMENT', 2500, key),
+        locked('PAYMENT', 2500, key),
+      ]);
+      expect(results.filter((r) => r.replayed)).toHaveLength(1);
+      expect(results[0]!.id).toBe(results[1]!.id);
+      expect(await balance()).toEqual({
+        balanceMinor: before!.balanceMinor + 2500,
+        refundableMinor: before!.refundableMinor + 2500,
+      });
+      const paidIn = (await movements(raceDrawerId)).filter((m) => m.kind === 'PAID_IN');
+      expect(paidIn).toEqual([{ kind: 'PAID_IN', amountMinor: 2500 }]);
+    });
+  });
 });
