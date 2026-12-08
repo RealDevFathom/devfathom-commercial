@@ -364,6 +364,59 @@ describe('Ask Fathom request and result states', () => {
     expect(log.mock.calls).toEqual([['ASSISTANT_REQUEST_FAILED']]);
     log.mockRestore();
   });
+  it.each([
+    [
+      'company switched off',
+      403,
+      'Ask Fathom chat is disabled for your company.',
+      'Ask Fathom chat is off for this organization.',
+      false,
+    ],
+    [
+      'demo workspace',
+      403,
+      'Not available in demo.',
+      'Ask Fathom is not available in demo workspaces.',
+      false,
+    ],
+    [
+      'not set up',
+      503,
+      "Ask Fathom isn't set up yet, contact support.",
+      "Ask Fathom isn't set up yet, contact support.",
+      false,
+    ],
+    [
+      'busy or unavailable',
+      503,
+      'Ask Fathom is currently unavailable. No cached answer was used.',
+      "Ask Fathom can't answer right now.",
+      true,
+    ],
+    [
+      'too many requests',
+      429,
+      'Too many assistant requests.',
+      'Too many questions in a short time.',
+      true,
+    ],
+    ['permission denied', 403, 'Forbidden', 'Permission denied.', false],
+  ])('says why in plain words: %s', async (_name, status, error, sentence, retryable) => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ error, detail: 'PROVIDER_SECRET' }, { status })
+    );
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    render(panel());
+    enter();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(sentence);
+    expect(alert).not.toHaveTextContent('PROVIDER_SECRET');
+    expect(screen.queryByRole('button', { name: 'Try again' }) !== null).toBe(retryable);
+    expect(screen.getByLabelText('Your question')).toHaveValue('Find my notes');
+    expect(log.mock.calls).toEqual([['ASSISTANT_REQUEST_FAILED']]);
+    log.mockRestore();
+  });
+
   it('has no failure alert before a request fails', () => {
     render(panel());
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();

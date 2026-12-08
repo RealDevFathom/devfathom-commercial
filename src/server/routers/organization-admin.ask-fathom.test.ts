@@ -103,7 +103,7 @@ describe('organizationAdmin AskFathom contract (mock database, real authorizatio
       );
       expect(mocks.findUnique).toHaveBeenCalledWith({
         where: { id: 'org_b' },
-        select: { id: true, askFathomEnabled: true },
+        select: { id: true, askFathomEnabled: true, isDemo: true },
       });
     }
   );

@@ -62,9 +62,15 @@ function recentUserText(messages: UIMessage[], count = 2): string {
   }
   return texts.reverse().join(' \n ');
 }
+import {
+  ASK_FATHOM_DEMO_ERROR,
+  ASK_FATHOM_DISABLED_ERROR,
+  ASK_FATHOM_NOT_CONFIGURED_ERROR,
+  ASK_FATHOM_RATE_LIMITED_ERROR,
+} from '@/lib/ai/ask-fathom-refusals';
 
 const UNAVAILABLE = UNAVAILABLE_MESSAGE;
-const NOT_CONFIGURED = "Ask Fathom isn't set up yet, contact support.";
+const NOT_CONFIGURED = ASK_FATHOM_NOT_CONFIGURED_ERROR;
 
 export async function POST(req: Request) {
   try {
@@ -92,7 +98,7 @@ async function respond(req: Request) {
   if (!userGate.ok || !orgGate.ok) {
     const retryAfter = Math.max(userGate.retryAfter, orgGate.retryAfter, 1);
     return Response.json(
-      { error: 'Too many assistant requests.' },
+      { error: ASK_FATHOM_RATE_LIMITED_ERROR },
       { status: 429, headers: { 'Retry-After': String(retryAfter) } }
     );
   }
@@ -117,10 +123,7 @@ async function respond(req: Request) {
     return Response.json({ error: UNAVAILABLE }, { status: 503 });
   }
   if (!check.availability.askFathomEnabled) {
-    return Response.json(
-      { error: 'Ask Fathom chat is disabled for your company.' },
-      { status: 403 }
-    );
+    return Response.json({ error: ASK_FATHOM_DISABLED_ERROR }, { status: 403 });
   }
 
   let messages: UIMessage[];
@@ -148,8 +151,10 @@ async function respond(req: Request) {
   if (messagesTooLarge(messages)) {
     return Response.json({ error: 'Assistant request is too large.' }, { status: 413 });
   }
-  if (organization.isDemo) {
-    return Response.json({ error: 'Not available in demo.' }, { status: 403 });
+  // Demo is a reason in the shared availability check; the launcher hides on the same value.
+  // The session's own organization flag stays as a second guard: the refusal never loosens.
+  if (check.availability.unavailableReason === 'DEMO_WORKSPACE' || organization.isDemo) {
+    return Response.json({ error: ASK_FATHOM_DEMO_ERROR }, { status: 403 });
   }
   // Rechecked for every request, including approved tool continuations. An unset,
   // disabled or incomplete provider (AI_PROVIDER, AI_MODEL, provider credentials) ends here.
