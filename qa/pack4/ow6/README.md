@@ -12,7 +12,12 @@ File names: `<screen>-<width>-<theme>.png`. 56 captures (7 screens x 2 sizes x 2
 overflow, and console / page / network errors.
 
 **Measured result on all 56: status 200, one H1, zero document horizontal overflow, zero console, page or network errors.**
-Images are palette-compressed (256 colours) to keep the folder small.
+Format: PNG only (the only image format used under `qa/`). Captured at device scale factor 2, then re-encoded
+(palette, maximum compression) and the 1440-wide captures reduced to 1x (1440 px wide) to keep the folder small; the
+375-wide captures stay at 2x (750 px wide) so text stays readable. `report.json` lists each capture's `file`, `format`,
+`pixelWidth`, `pixelHeight` and `bytes`. **Final folder size: 11,247,477 bytes (was 18,725,340).** This is above the
+5 MB target: the two very tall pages (Reports 375px is 750x32,530 and Inventory) are already near the PNG floor
+and further reduction needs a lossy format or 1x at 375, neither of which sibling folders use.
 
 | Screen (route)                                                          | State shown                                      | Owner                                                                                                                                                                       | One-branch person                                                                                                                                                                                                     | Defects seen                                                                                                                                                                    |
 | ----------------------------------------------------------------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -30,6 +35,8 @@ Images are palette-compressed (256 colours) to keep the folder small.
   A fix is a column or layout change on a shared table, not a token change.
 - The seeded role label in the "Member" picker on Branch assignments shows the raw role key for the fixture's custom role
   (`ow6_role_one_branch`). That comes from the fixture's role name, not from product text.
+- Member picker shows a raw role key. Seen on Branch assignments (`/pharmacy/settings/branches`), one-branch person's
+  fixture role, at 375 and 1440 wide, light and dark. Listed, not fixed.
 
 ## Reproduce
 

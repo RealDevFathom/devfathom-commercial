@@ -82,6 +82,7 @@ async function capture(page: Page, path: string) {
 }
 
 test.afterAll(async () => {
+  if (report.length === 0) return;
   await mkdir(resolve(output), { recursive: true });
   await writeFile(resolve(output, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
 });
