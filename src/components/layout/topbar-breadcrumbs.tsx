@@ -45,6 +45,7 @@ export const routeLabels: Record<string, string> = {
   '/pharmacy/accounts/journal-evidence-export': 'Journal evidence export',
   '/pharmacy/accounts/liquidity-kpi': 'Posted cash coverage',
   '/pharmacy/accounts/profit-loss': 'Profit and loss',
+  '/pharmacy/accounts/refund-reviews': 'Refunds waiting for a person',
   '/pharmacy/accounts/tax-profile-review': 'Tax profile review',
   '/pharmacy/accounts/trial-balance-control': 'Trial-balance control',
   '/pharmacy/settings/one-pharmacist-per-shift': 'One pharmacist per shift',

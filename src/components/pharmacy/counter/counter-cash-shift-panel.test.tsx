@@ -40,6 +40,8 @@ const report: CashShiftReport = {
 
 const mocks = vi.hoisted(() => ({
   closeMutate: vi.fn(),
+  closeError: null as Error | null,
+  refundReviewAccess: { isPending: false, error: null } as unknown,
   invalidateReport: vi.fn(),
   reportStatus: 'OPEN' as 'OPEN' | 'CLOSED',
   openMutate: vi.fn(),
@@ -49,6 +51,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    pharmacyProviderRefunds: { open: { useQuery: () => mocks.refundReviewAccess } },
     approvalAuthenticator: {
       mode: { useQuery: () => ({ data: { required: mocks.requireCode } }) },
     },
@@ -75,7 +78,11 @@ vi.mock('@/lib/trpc', () => ({
         useQuery: () => ({ data: mocks.approvers, isLoading: false }),
       },
       closeShift: {
-        useMutation: () => ({ mutate: mocks.closeMutate, isPending: false, error: null }),
+        useMutation: () => ({
+          mutate: mocks.closeMutate,
+          isPending: false,
+          error: mocks.closeError,
+        }),
       },
       openShift: {
         useMutation: () => ({ mutate: mocks.openMutate, isPending: false, error: null }),
@@ -115,6 +122,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.reportStatus = 'OPEN';
   mocks.requireCode = false;
+  mocks.closeError = null;
+  mocks.refundReviewAccess = { isPending: false, error: null };
 });
 afterEach(cleanup);
 
@@ -131,6 +140,26 @@ describe('DEV-958B counter cash shift panel', () => {
       { branchId: 'branch-a', shiftId: 'shift-1', countedCashMinor: 11_500 },
       expect.anything()
     );
+  });
+
+  it('DEV-1073: a shift close refused for an unsettled refund links a manager to the refunds screen', () => {
+    mocks.closeError = new Error('PROVIDER_REFUND_OPEN');
+    panel({ openShift, lastClosedShift: null, currency: 'PKR' });
+    fireEvent.click(screen.getByRole('button', { name: 'Close shift' }));
+    expect(screen.getByText(/A card or wallet refund is not settled yet/)).toBeVisible();
+    expect(screen.queryByText(/PROVIDER_REFUND_OPEN/)).toBeNull();
+    expect(
+      screen.getByRole('link', { name: 'Review refunds waiting for a person' })
+    ).toHaveAttribute('href', '/pharmacy/accounts/refund-reviews?branch=branch-a');
+  });
+
+  it('DEV-1073: the same refusal tells a person without access to ask a manager, with no link', () => {
+    mocks.closeError = new Error('PROVIDER_REFUND_OPEN');
+    mocks.refundReviewAccess = { isPending: false, error: { data: { code: 'FORBIDDEN' } } };
+    panel({ openShift, lastClosedShift: null, currency: 'PKR' });
+    fireEvent.click(screen.getByRole('button', { name: 'Close shift' }));
+    expect(screen.getByText('Ask a manager or owner to review it, then try again.')).toBeVisible();
+    expect(screen.queryByRole('link', { name: /Review refunds/ })).toBeNull();
   });
 
   it('drops the cached open report of the shift once it closes, short or not', async () => {

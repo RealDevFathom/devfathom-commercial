@@ -24,6 +24,7 @@ import { tenderTypeLabel } from '@/lib/pharmacy/finance-labels';
 import { formatMinor, type CounterReceiptLocale } from '@/lib/pharmacy/counter-receipt';
 import { printCounterBrowserZReport } from '@/lib/pharmacy/counter-browser-print';
 import { counterErrorMessage } from '@/lib/pharmacy/counter-messages';
+import { CloseRefusalMessage } from './provider-refund-open-notice';
 import { amountInputError, amountInputToMinor } from '@/lib/money-input';
 import {
   pharmacyBusinessDay,
@@ -784,7 +785,7 @@ function DayCloseForm({
               />
               I have counted every drawer and understand that locking this day stops trading on it.
             </label>
-            {close.error && <p role="alert">{counterErrorMessage(close.error)}</p>}
+            {close.error && <CloseRefusalMessage error={close.error} branchId={branchId} />}
             {draftWarning && (
               <p role="alert" className="text-sm text-destructive">
                 {draftWarning}

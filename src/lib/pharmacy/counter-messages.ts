@@ -354,6 +354,11 @@ function counterReason(error: unknown): string {
   return counterSetupReason(error) ?? (error instanceof Error ? error.message : '');
 }
 
+/** DEV-1073: a close was refused because a card or wallet refund is not settled yet. */
+export function isProviderRefundOpenError(error: unknown): boolean {
+  return counterReason(error) === 'PROVIDER_REFUND_OPEN';
+}
+
 export function counterErrorTone(error: unknown): CounterNoticeTone {
   const reason = counterReason(error);
   if (COUNTER_INFO_REASONS.has(reason)) return 'info';
