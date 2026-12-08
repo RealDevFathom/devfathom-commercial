@@ -25,7 +25,6 @@ const ids = {
 };
 
 let scoped: typeof import('@/lib/tenancy/scoped-db');
-let trpcModule: typeof import('@/server/trpc');
 let assignments: typeof import('./pharmacy-branch-assignments').pharmacyBranchAssignmentsRouter;
 let sales: typeof import('./pharmacy-sales').pharmacySalesRouter;
 let disconnect: (() => Promise<void>) | null = null;
@@ -76,19 +75,17 @@ function context(db: import('@/lib/tenancy/scoped-db').ScopedDb, userId: string)
   } as unknown as import('@/server/trpc').TRPCContext;
 }
 
-function act<T>(
-  userId: string,
-  run: (api: {
-    cash: ReturnType<ReturnType<typeof trpcModule.router>['createCaller']>['cash'];
-    day: ReturnType<ReturnType<typeof trpcModule.router>['createCaller']>['day'];
-  }) => Promise<T>
-) {
+type Api = {
+  cash: ReturnType<typeof assignments.createCaller>;
+  day: ReturnType<typeof sales.createCaller>;
+};
+
+function act<T>(userId: string, run: (api: Api) => Promise<T>) {
   return scoped.withTenantDb(
     ids.org,
     (db) => {
-      const app = trpcModule.router({ cash: assignments, day: sales });
-      const caller = app.createCaller(context(db, userId));
-      return run({ cash: caller.cash, day: caller.day });
+      const ctx = context(db, userId);
+      return run({ cash: assignments.createCaller(ctx), day: sales.createCaller(ctx) });
     },
     { timeout: 60_000, userId }
   );
@@ -105,7 +102,6 @@ const readBranch = () =>
 describeIfDatabase('DEV-958 onboarding cash closing choice', () => {
   beforeAll(async () => {
     scoped = await import('@/lib/tenancy/scoped-db');
-    trpcModule = await import('@/server/trpc');
     ({ pharmacyBranchAssignmentsRouter: assignments } =
       await import('./pharmacy-branch-assignments'));
     ({ pharmacySalesRouter: sales } = await import('./pharmacy-sales'));
