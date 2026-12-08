@@ -1797,7 +1797,7 @@ describe('receipt line expiry (QA-3)', () => {
     expect(retail).toHaveTextContent('No expiry');
     expect(retail.textContent).not.toContain('9998');
     expect(screen.getByText(/Batch AB-12/)).toHaveTextContent(
-      'expires 31-Dec-2027 (month precision)'
+      'expires at the end of December 2027 (month printed)'
     );
     view.unmount();
   });
