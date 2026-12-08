@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { dashboardPeriods, readDailyTrade } from './owner-trading';
-import { readPharmacyOwnerCommandCentre } from './reports';
+import { readExpiryBalances, readPharmacyOwnerCommandCentre } from './reports';
 
 const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
@@ -50,6 +50,27 @@ describe.skipIf(!url)('QA pack 09: report totals and reopened days on real rows'
         await db.$executeRaw`INSERT INTO pharmacy_sale_lines(id,"organizationId","branchId","saleId","medicineId","presentationId","packLevelId","saleUnit",quantity,"canonicalUnitsPerSaleUnit","canonicalUnits","unitPriceMinor","grossMinor","proRataCeilingMinor","unitCostMinor","discountMinor","discountKind","approvalPolicy","approvedByUserId","idempotencyKey") VALUES (${saleId},${org},${branch},${saleId},${org},${org},${org},'PACK',2,1,2,500,1500000000,750000000,100,0,'DISCOUNT','synthetic','synthetic',${saleId})`;
       }
       await db.$executeRaw`INSERT INTO pharmacy_daily_closes(id,"organizationId","branchId","businessDate",sequence,"grossSalesMinor","refundTotalMinor","netSalesMinor","cashExpectedMinor","cashCountedMinor","cashVarianceMinor","sourceHash","actorId","isFinal","createdAt") VALUES (${`${org}_close`},${org},${branch},${day}::date,1,0,0,0,1000,500,-500,'hash','fixture',true,${at})`;
+      // Expiring stock worth 3,000 units x 1,000,000 paisa = 3,000,000,000 paisa. Both columns are
+      // 32-bit, and so is their product, so a 32-bit multiply or sum overflows.
+      const location = await db.pharmacyStockLocation.create({
+        data: { branchId: branch, code: 'P09', name: 'Synthetic store', kind: 'STORE' },
+      });
+      await db.$executeRaw`INSERT INTO pharmacy_manufacturing_batches(id,"organizationId","medicineId","batchNumber","expiresAt","updatedAt") VALUES (${org},${org},${org},'P09-EXPIRY',now() + interval '10 days',now())`;
+      await db.$executeRaw`INSERT INTO pharmacy_inventory_lots(id,"organizationId","branchId","manufacturingBatchId","packLevelId","unitsPerPack","supplierName","supplierInvoiceRef","unitCostMinor","printedMrpMinor","receivedAt","updatedAt") VALUES (${org},${org},${branch},${org},${org},1,'Synthetic supplier','P09-INV',1000000,1200000,now(),now())`;
+      await db.pharmacyStockMovement.create({
+        data: {
+          branchId: branch,
+          inventoryLotId: org,
+          stockLocationId: location.id,
+          kind: 'RECEIPT',
+          disposition: 'AVAILABLE',
+          quantityUnits: 3000,
+          sealedPackDelta: 3000,
+          looseUnitDelta: 0,
+          actorId: 'synthetic',
+          idempotencyKey: `${org}-expiry-receipt`,
+        },
+      });
     });
   });
 
@@ -76,6 +97,14 @@ describe.skipIf(!url)('QA pack 09: report totals and reopened days on real rows'
   it('adds a total above 21,474,836.47 PKR without a 32-bit overflow', async () => {
     const { metrics } = await report();
     expect(metrics.salesMinor).toBe(3_000_000_000);
+  });
+
+  it('adds expiring stock worth more than 2,147,483,647 paisa without a 32-bit overflow', async () => {
+    const [row] = await scoped.withTenantDb(org, (db) => readExpiryBalances(db, [branch]));
+    expect(row).toMatchObject({ d30: 3_000_000_000, d60: 3_000_000_000, d90: 3_000_000_000 });
+    expect(row?.d180).toBe(3_000_000_000);
+    const { metrics } = await report();
+    expect(metrics.expiryValueMinor30).toBe(3_000_000_000);
   });
 
   it('shows the final close shortage, then "not final yet" once the day is reopened', async () => {

@@ -450,11 +450,11 @@ describe('PH-RPT aggregate corrections', () => {
         sql.includes('FROM "pharmacy_stock_balances" bal')
       )!;
       expect(sql).toContain(
-        `CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '${days} days' THEN bal."onHandUnits"*lot."unitCostMinor" ELSE 0 END),0)::int AS "d${days}"`
+        `CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '${days} days' THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d${days}"`
       );
       // Eligibility belongs inside each valuation CASE so quarantine remains counted.
       expect(sql).toContain(
-        `CASE WHEN bal."disposition"='QUARANTINE' OR b."state"='QUARANTINED' THEN bal."onHandUnits" ELSE 0 END`
+        `CASE WHEN bal."disposition"='QUARANTINE' OR b."state"='QUARANTINED' THEN bal."onHandUnits"::bigint ELSE 0 END`
       );
       expect(sql).toContain('bal."branchId" IN (?,?) AND bal."onHandUnits">0');
       expect(sql).toContain(

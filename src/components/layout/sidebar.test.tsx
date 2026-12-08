@@ -429,6 +429,20 @@ describe.each(['mobile', 'desktop'] as const)('%s Pharmacy navigation', (surface
     );
   });
 
+  it('offers a holder of pharmacy:orders the Customer orders destination, and a non-holder not', () => {
+    renderNavigation({ role: 'MEMBER', capabilities: ['pharmacy:orders'] });
+    expect(screen.getByRole('link', { name: /Customer orders$/ })).toHaveAttribute(
+      'href',
+      '/pharmacy/orders'
+    );
+    cleanup();
+    renderNavigation({
+      role: 'MEMBER',
+      capabilities: ['pharmacy:counter', 'pharmacy:inventory', 'pharmacy:procurement'],
+    });
+    expect(screen.queryByRole('link', { name: /Customer orders$/ })).not.toBeInTheDocument();
+  });
+
   it('offers a catalogue reviewer the Medicine catalog destination, and a cashier not (DEV-19)', () => {
     renderNavigation({
       role: 'MEMBER',
@@ -862,17 +876,24 @@ describe('Pharmacy grouped top navigation (DEV-497)', () => {
       granted: ['pharmacy-core', 'pharmacy-counter', 'pharmacy-procurement', 'pharmacy-finance'],
     });
     // DEV-931: a cashier confirms vouchers with their own PIN, so "Your PIN" is theirs too;
-    // it joins Settings in the one menu a cashier has.
+    // it joins Settings. A cashier holds `pharmacy:orders`, so Customer orders joins the
+    // counter in the Sell menu.
     expect(
       within(nav)
         .getAllByRole('button')
         .map((button) => button.textContent)
-    ).toEqual(['Settings']);
+    ).toEqual(['Sell', 'Settings']);
     expect(
       within(nav)
         .getAllByRole('link')
         .map((link) => link.getAttribute('href'))
-    ).toEqual(['/dashboard', '/pharmacy/counter', '/pharmacy/settings/pin', '/settings']);
+    ).toEqual([
+      '/dashboard',
+      '/pharmacy/counter',
+      '/pharmacy/orders',
+      '/pharmacy/settings/pin',
+      '/settings',
+    ]);
     expect(within(panel('Settings')).getByRole('link', { name: 'Your PIN' })).toHaveAttribute(
       'href',
       '/pharmacy/settings/pin'
