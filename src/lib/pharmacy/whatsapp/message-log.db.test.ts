@@ -45,13 +45,14 @@ async function beginTenant(client: pg.Client, organizationId: string) {
   await client.query(`SELECT set_config('app.is_platform_admin', 'false', true)`);
 }
 
-async function claim(client: pg.Client, id: string, customerId: string) {
+async function claim(client: pg.Client, id: string, customerId: string | null = null) {
   await beginTenant(client, orgA);
+  // A real reservation carries the reserved marker; only it may be sent.
   await client.query(
     `INSERT INTO pharmacy_message_logs
-       (id, "organizationId", "customerId", direction, kind, status, "dedupeKey", "updatedAt")
-     VALUES ($1, $2, $3, 'OUTBOUND', 'REFILL_REMINDER', 'PENDING', $1, now())`,
-    [id, orgA, customerId]
+       (id, "organizationId", "customerId", direction, kind, status, error, "dedupeKey", "updatedAt")
+     VALUES ($1, $2, $3, 'OUTBOUND', $4, 'PENDING', 'SEND_RESERVED', $1, now())`,
+    [id, orgA, customerId, customerId ? 'REFILL_REMINDER' : 'ORDER_CONFIRMATION']
   );
   await client.query('COMMIT');
 }
@@ -118,9 +119,7 @@ describeIfDatabase('WhatsApp consent send race (restricted PostgreSQL)', () => {
         `SELECT rolcanlogin, rolsuper, rolbypassrls
          FROM pg_roles WHERE rolname = current_user`
       );
-      expect(posture.rows).toEqual([
-        { rolcanlogin: true, rolsuper: false, rolbypassrls: false },
-      ]);
+      expect(posture.rows).toEqual([{ rolcanlogin: true, rolsuper: false, rolbypassrls: false }]);
     }
   }, 60_000);
 
@@ -156,8 +155,11 @@ describeIfDatabase('WhatsApp consent send race (restricted PostgreSQL)', () => {
     expect(send).not.toHaveBeenCalled();
     await beginTenant(sender!, orgA);
     expect(
-      (await sender!.query(`SELECT status, error FROM pharmacy_message_logs WHERE id = $1`, [logId]))
-        .rows
+      (
+        await sender!.query(`SELECT status, error FROM pharmacy_message_logs WHERE id = $1`, [
+          logId,
+        ])
+      ).rows
     ).toEqual([{ status: 'IGNORED', error: 'OPTED_OUT_BEFORE_SEND' }]);
     expect(
       (await sender!.query(`SELECT id FROM pharmacy_customers WHERE id = $1`, [customerB])).rows
@@ -193,9 +195,99 @@ describeIfDatabase('WhatsApp consent send race (restricted PostgreSQL)', () => {
     expect(send).not.toHaveBeenCalled();
     await beginTenant(sender!, orgA);
     expect(
-      (await sender!.query(`SELECT status, error FROM pharmacy_message_logs WHERE id = $1`, [logId]))
-        .rows
+      (
+        await sender!.query(`SELECT status, error FROM pharmacy_message_logs WHERE id = $1`, [
+          logId,
+        ])
+      ).rows
     ).toEqual([{ status: 'IGNORED', error: 'OPTED_OUT_BEFORE_SEND' }]);
     await sender!.query('COMMIT');
+  });
+
+  const accepted = { providerMessageId: 'real-1', acceptedByProvider: true };
+  const slowSend = (calls: { count: number }) => async () => {
+    calls.count += 1;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return accepted;
+  };
+  const statusOf = async (logId: string) => {
+    await beginTenant(sender!, orgA);
+    const rows = (
+      await sender!.query(`SELECT status, error FROM pharmacy_message_logs WHERE id = $1`, [logId])
+    ).rows;
+    await sender!.query('COMMIT');
+    return rows;
+  };
+
+  it('lets only one of several concurrent sends for one log row reach the provider', async () => {
+    const logId = `concurrent_plain_${suffix}`;
+    await claim(sender!, logId);
+    const calls = { count: 0 };
+    const entry = { organizationId: orgA, kind: 'ORDER_CONFIRMATION' as const, dedupeKey: logId };
+    const outcomes = await Promise.all(
+      Array.from({ length: 5 }, () => sendClaimedMessage(entry, logId, slowSend(calls)))
+    );
+    expect(calls.count).toBe(1);
+    expect(outcomes.filter((outcome) => outcome === 'SENT')).toHaveLength(1);
+    expect(outcomes.filter((outcome) => outcome === 'DUPLICATE')).toHaveLength(4);
+    expect(await statusOf(logId)).toEqual([{ status: 'SENT', error: null }]);
+  });
+
+  it('lets only one of two concurrent consent-checked sends reach the provider', async () => {
+    const logId = `concurrent_consent_${suffix}`;
+    await beginTenant(stop!, orgA);
+    await stop!.query(
+      `UPDATE pharmacy_customers SET "whatsappOptIn" = true, "updatedAt" = now() WHERE id = $1`,
+      [customerA]
+    );
+    await stop!.query('COMMIT');
+    await claim(sender!, logId, customerA);
+    const calls = { count: 0 };
+    const entry = {
+      organizationId: orgA,
+      customerId: customerA,
+      kind: 'REFILL_REMINDER' as const,
+      dedupeKey: logId,
+    };
+    const outcomes = await Promise.all([
+      sendClaimedMessage(entry, logId, slowSend(calls)),
+      sendClaimedMessage(entry, logId, slowSend(calls)),
+    ]);
+    expect(calls.count).toBe(1);
+    expect([...outcomes].sort()).toEqual(['DUPLICATE', 'SENT']);
+  });
+
+  it('never sends again after an unknown outcome, and may retry after a definitive rejection', async () => {
+    const unknownId = `retry_unknown_${suffix}`;
+    await claim(sender!, unknownId);
+    const entryFor = (id: string) => ({
+      organizationId: orgA,
+      kind: 'ORDER_CONFIRMATION' as const,
+      dedupeKey: id,
+    });
+    await expect(
+      sendClaimedMessage(entryFor(unknownId), unknownId, async () => {
+        throw new Error('connection dropped');
+      })
+    ).resolves.toBe('UNKNOWN');
+    const again = vi.fn(async () => accepted);
+    await expect(sendClaimedMessage(entryFor(unknownId), unknownId, again)).resolves.toBe(
+      'DUPLICATE'
+    );
+    expect(again).not.toHaveBeenCalled();
+
+    const { WhatsAppProviderError } = await import('./provider');
+    const rejectedId = `retry_rejected_${suffix}`;
+    await claim(sender!, rejectedId);
+    await expect(
+      sendClaimedMessage(entryFor(rejectedId), rejectedId, async () => {
+        throw new WhatsAppProviderError('NOT_CONFIGURED');
+      })
+    ).resolves.toBe('FAILED');
+    const second = vi.fn(async () => accepted);
+    await expect(sendClaimedMessage(entryFor(rejectedId), rejectedId, second)).resolves.toBe(
+      'SENT'
+    );
+    expect(second).toHaveBeenCalledOnce();
   });
 });

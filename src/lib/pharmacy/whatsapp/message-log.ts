@@ -6,6 +6,17 @@ import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import { SmsProviderError } from '../sms/provider';
 import { WhatsAppProviderError, type WhatsAppSendResult } from './provider';
 
+// PENDING alone is ambiguous (a crashed sender, an old row, an unknown outcome). Only a fresh,
+// unattempted reservation carries this marker. It is consumed by a committed compare-and-set
+// immediately BEFORE the provider is called, and is never expired or reset.
+const SEND_RESERVED = 'SEND_RESERVED';
+const UNKNOWN_PROVIDER_OUTCOME = 'UNKNOWN_PROVIDER_OUTCOME';
+// A definitive rejection means the provider took nothing, so one more attempt is safe.
+const DEFINITIVE_FAILURE_REASONS = ['NOT_CONFIGURED', 'TEMPLATE_NOT_CONFIGURED', 'SEND_FAILED'];
+
+/** DUPLICATE: this message was already sent, is being sent, or may have been sent. Not an error. */
+export type SendOutcome = 'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED' | 'DUPLICATE';
+
 export type MessageLogKind =
   | 'REFILL_REMINDER'
   | 'KHATA_REMINDER'
@@ -49,7 +60,7 @@ type MessageLogClaim = MessageLogEntry & {
 /** Reuse the caller's transaction when a claim must commit with its effect. */
 export async function claimMessageLogInTransaction(db: ScopedDb, entry: MessageLogClaim) {
   const created = await db.pharmacyMessageLog.createManyAndReturn({
-    data: [entry],
+    data: [entry.direction === 'OUTBOUND' ? { ...entry, error: SEND_RESERVED } : entry],
     skipDuplicates: true,
     select: { id: true },
   });
@@ -129,7 +140,7 @@ export async function updateMessageLog(
   data: {
     status?: 'PENDING' | 'SENT' | 'FAILED' | 'IGNORED';
     providerMessageId?: string;
-    error?: string;
+    error?: string | null;
     customerId?: string;
     orderId?: string;
     branchId?: string;
@@ -145,10 +156,36 @@ export async function updateMessageLog(
 export async function sendAndLog(
   entry: MessageLogEntry,
   send: () => Promise<WhatsAppSendResult>
-): Promise<'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED' | 'DUPLICATE'> {
+): Promise<SendOutcome> {
   const logId = await claimMessageLog({ ...entry, direction: 'OUTBOUND', status: 'PENDING' });
   if (!logId) return 'DUPLICATE';
   return sendClaimedMessage(entry, logId, send);
+}
+
+/**
+ * Takes the one-time right to call the provider for this log row. A single conditional update
+ * that matches only an unattempted reservation, or a recorded definitive rejection, and flips it
+ * to "outcome unknown". It commits before the provider is called, so of any number of concurrent
+ * or repeated attempts exactly one gets a count of 1. A count of anything else means someone
+ * else sent, is sending, or may have sent this message: the caller must not send.
+ */
+async function takeSendAuthority(entry: MessageLogEntry, logId: string): Promise<boolean> {
+  const taken = await withTenantDb(entry.organizationId, (db) =>
+    db.pharmacyMessageLog.updateMany({
+      where: {
+        id: logId,
+        organizationId: entry.organizationId,
+        direction: 'OUTBOUND',
+        dedupeKey: entry.dedupeKey,
+        OR: [
+          { status: 'PENDING', error: SEND_RESERVED },
+          { status: 'FAILED', error: { in: DEFINITIVE_FAILURE_REASONS } },
+        ],
+      },
+      data: { status: 'PENDING', error: UNKNOWN_PROVIDER_OUTCOME },
+    })
+  );
+  return taken.count === 1;
 }
 
 /** Reservation has already committed with its eligibility checks. */
@@ -156,7 +193,7 @@ export async function sendClaimedMessage(
   entry: MessageLogEntry,
   logId: string,
   send: () => Promise<WhatsAppSendResult>
-): Promise<'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED'> {
+): Promise<SendOutcome> {
   // SMS utility sends recheck the customer's SMS reminder consent under the
   // same patient-then-customer lock STOP takes, so a STOP that commits after
   // the claim still wins. STOP acknowledgements must still send.
@@ -190,7 +227,7 @@ export async function sendClaimedMessage(
         });
         return 'PREPARED';
       }
-      return sendAndRecord(db, logId, send);
+      return sendAndRecord(db, entry, logId, send);
     });
   }
 
@@ -217,23 +254,25 @@ export async function sendClaimedMessage(
         });
         return 'PREPARED';
       }
-      return sendAndRecord(db, logId, send);
+      return sendAndRecord(db, entry, logId, send);
     });
   }
 
-  return sendAndRecord(null, logId, send, entry.organizationId);
+  return sendAndRecord(null, entry, logId, send);
 }
 
 async function sendAndRecord(
   db: ScopedDb | null,
+  entry: MessageLogEntry,
   logId: string,
-  send: () => Promise<WhatsAppSendResult>,
-  organizationId?: string
-): Promise<'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED'> {
+  send: () => Promise<WhatsAppSendResult>
+): Promise<SendOutcome> {
   const update = (data: Parameters<typeof updateMessageLog>[2]) =>
     db
       ? db.pharmacyMessageLog.update({ where: { id: logId }, data }).then(() => undefined)
-      : updateMessageLog(organizationId!, logId, data);
+      : updateMessageLog(entry.organizationId, logId, data);
+  // Immediately before the provider call, and committed on its own: no second attempt can pass.
+  if (!(await takeSendAuthority(entry, logId))) return 'DUPLICATE';
   let result: WhatsAppSendResult;
   try {
     result = await send();
@@ -244,7 +283,7 @@ async function sendAndRecord(
     await update({
       status: definitive ? 'FAILED' : 'PENDING',
       // Never persist arbitrary transport errors: they can contain message/recipient data.
-      error: definitive ? error.reason : 'UNKNOWN_PROVIDER_OUTCOME',
+      error: definitive ? error.reason : UNKNOWN_PROVIDER_OUTCOME,
     });
     return definitive ? 'FAILED' : 'UNKNOWN';
   }
@@ -262,8 +301,8 @@ async function sendAndRecord(
     ...(outcome === 'PREPARED'
       ? { error: 'MOCK_PREPARED' }
       : outcome === 'UNKNOWN'
-        ? { error: 'UNKNOWN_PROVIDER_OUTCOME' }
-        : {}),
+        ? { error: UNKNOWN_PROVIDER_OUTCOME }
+        : { error: null }),
   });
   return outcome;
 }
