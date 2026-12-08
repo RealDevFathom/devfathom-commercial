@@ -21,7 +21,6 @@ import {
   profile,
   withFixtureCredentials,
   id,
-  item,
   north,
   order,
   orderId,
@@ -203,9 +202,11 @@ async function readOwnDirectory(db: ScopedDb, actor: Actor, name: string) {
   if (name === 'branches') {
     const result = await call(db, actor, (api) => api.branches());
     expect(result.customer?.id).toBe(customer(actor));
-    expect(result.branches.map((entry) => entry.id).sort()).toEqual(
-      (actor.org === tenant ? [north, south] : [west]).sort()
-    );
+    // A staff member (pharmacy:orders) is offered only their assigned branch; a portal
+    // customer sees every active branch of their pharmacy.
+    const staff = (actor.grants as readonly string[]).includes('pharmacy:orders');
+    const visible = actor.org !== tenant ? [west] : staff ? [actor.branch] : [north, south];
+    expect(result.branches.map((entry) => entry.id).sort()).toEqual(visible.sort());
   }
   if (name === 'mine') {
     const result = await call(db, actor, (api) => api.mine());
@@ -274,13 +275,6 @@ describe.skipIf(!databaseUrl)('D16 pharmacyOrdering with PostgreSQL runtime RLS'
       it(`${name}: unassigned member is scoped by the published gate`, () =>
         fixtures(async (db) => {
           if (noBranchInput.has(name)) return readOwnDirectory(db, actors.south, name);
-          if (name === 'catalog') {
-            // Storefront customers need no staff assignment, and the active branch was already
-            // advertised by branches. A marked item makes this a positive permission assertion.
-            const result = await call(db, actors.south, (api) => api.catalog(branch));
-            expect(JSON.stringify(result)).toContain(item.medicineId);
-            return;
-          }
           const before = entry.kind === 'mutation' ? await snapshot(db, actors.north) : null;
           const refused = await signature(call(db, actors.south, (api) => entry.run(api, north)));
           if (name === 'cancelMine') {
@@ -299,7 +293,7 @@ describe.skipIf(!databaseUrl)('D16 pharmacyOrdering with PostgreSQL runtime RLS'
             });
           }
           if (before) expect(await snapshot(db, actors.north)).toEqual(before);
-        }, name === 'catalog'));
+        }));
     }
 
     if (entry.gate !== 'member') {

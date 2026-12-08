@@ -349,7 +349,15 @@ export const pharmacyOrderingRouter = router({
     .input(z.object({ branchId, search: z.string().trim().max(120).optional() }).strict())
     .query(async ({ ctx, input }) =>
       ctx.db.$transaction(async (tx) =>
-        listStorefrontCatalog(txDb(tx), await scopeFor(ctx, input.branchId), input.search)
+        listStorefrontCatalog(
+          txDb(tx),
+          // A staff caller reads only a branch they are assigned to (or all branches for the
+          // owner / all-branches holder); a portal customer keeps the customer scope.
+          (await isStaff(ctx))
+            ? await staffScopeFor(ctx, input.branchId)
+            : await scopeFor(ctx, input.branchId),
+          input.search
+        )
       )
     ),
 
@@ -376,15 +384,12 @@ export const pharmacyOrderingRouter = router({
     .mutation(async ({ ctx, input }) => {
       try {
         const staff = await isStaff(ctx);
-        // DEV-845: ordering for another customer is staff-only, so it takes the
-        // staff branch boundary; a customer ordering for themselves does not.
-        const onBehalf = staff && input.customerId !== undefined;
+        // DEV-845: any staff caller is bound to their branch scope, whether or not they order
+        // on behalf of a customer; a portal customer ordering for themselves is not.
         return await ctx.db.$transaction(async (tx) =>
           placeCustomerOrder(
             txDb(tx),
-            onBehalf
-              ? await staffScopeFor(ctx, input.branchId)
-              : await scopeFor(ctx, input.branchId),
+            staff ? await staffScopeFor(ctx, input.branchId) : await scopeFor(ctx, input.branchId),
             { ...input, staff }
           )
         );
