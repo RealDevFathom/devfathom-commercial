@@ -148,15 +148,22 @@ function harness(previous = owed, row = attempt) {
     findFirst: vi.fn().mockResolvedValue(null),
     create: vi.fn().mockResolvedValue({}),
   };
+  // P29: the slip claim is its own database function; it is answered apart from the projections
+  // so those tests' raw-query expectations are unchanged.
+  const claim = vi.fn().mockResolvedValue([{ claimed: true }]);
   const db = {
-    $queryRaw: raw,
+    $executeRaw: vi.fn().mockResolvedValue(1),
+    $queryRaw: (strings: TemplateStringsArray, ...values: unknown[]) =>
+      strings.join('?').includes('pharmacy_claim_terminal_slip')
+        ? claim(strings, ...values)
+        : raw(strings, ...values),
     pharmacyTerminalRefundEvent: events,
     pharmacyCardTerminalAttempt: attempts,
     user: { findFirstOrThrow: user },
     organization: { findUniqueOrThrow: organization },
     auditLog: audit,
   } as unknown as ScopedDb;
-  return { db, raw, events, attempts, organization, user, audit };
+  return { db, raw, claim, events, attempts, organization, user, audit };
 }
 
 beforeEach(() => {
@@ -664,18 +671,30 @@ describe('changeProviderRefund', () => {
       commandKey: 'action:' + settlement.commandKey,
     };
     const input = { ...settlement, settlementAmountMinor: 1 };
-    events.findFirst.mockResolvedValueOnce(owed).mockResolvedValueOnce(replay);
+    // P29: the second lookup is the recorded-settlement check, which finds nothing here.
+    events.findFirst
+      .mockResolvedValueOnce(owed)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(replay);
     // A retry without an explicit date keeps its original date even after midnight.
     await expect(changeProviderRefund(db, scope, input, pin)).resolves.toStrictEqual(replay);
     const conflict = {
       code: 'CONFLICT',
       message: 'This command or decision already has a result.',
     };
-    events.findFirst.mockResolvedValueOnce(owed).mockResolvedValueOnce(replay);
+    // P29: the second lookup is the recorded-settlement check, which finds nothing here.
+    events.findFirst
+      .mockResolvedValueOnce(owed)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(replay);
     await expect(
       changeProviderRefund(db, scope, { ...input, settledOn: '2026-11-19' }, pin)
     ).rejects.toMatchObject(conflict);
-    events.findFirst.mockResolvedValueOnce(owed).mockResolvedValueOnce(replay);
+    // P29: the second lookup is the recorded-settlement check, which finds nothing here.
+    events.findFirst
+      .mockResolvedValueOnce(owed)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(replay);
     await expect(
       changeProviderRefund(db, scope, { ...input, reason: 'Different statement' }, pin)
     ).rejects.toMatchObject(conflict);
@@ -752,26 +771,20 @@ describe('changeProviderRefund', () => {
     });
   });
 
-  it.each(['attempt', 'decision'])(
-    'refuses a slip already attributed to a different %s',
-    async (source) => {
-      const { db, events, attempts } = harness({ ...owed, kind: 'DECLINED', journalId: null });
-      if (source === 'attempt') attempts.findFirst.mockResolvedValue({ id: 'other-attempt' });
-      else
-        events.findFirst
-          .mockResolvedValueOnce({ ...owed, kind: 'DECLINED', journalId: null })
-          .mockResolvedValueOnce(null)
-          .mockResolvedValueOnce({ id: 'other-event' });
-      await expect(
-        changeProviderRefund(db, scope, { ...settlement, kind: 'OWED' }, pin)
-      ).rejects.toMatchObject({
-        code: 'CONFLICT',
-        message: 'Another terminal charge already uses this slip reference.',
-      });
-      expect(events.create).not.toHaveBeenCalled();
-      expect(dependencies.post).not.toHaveBeenCalled();
-    }
-  );
+  it('refuses a slip the claim reports as held by another terminal charge', async () => {
+    // P29: the slip claim replaced the separate attempt and refund-event lookups.
+    const { db, events, claim } = harness({ ...owed, kind: 'DECLINED', journalId: null });
+    claim.mockResolvedValue([{ claimed: false }]);
+    await expect(
+      changeProviderRefund(db, scope, { ...settlement, kind: 'OWED' }, pin)
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'Another terminal charge already uses this slip reference.',
+    });
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(events.create).not.toHaveBeenCalled();
+    expect(dependencies.post).not.toHaveBeenCalled();
+  });
 });
 
 describe('historical reviews and refund projections', () => {

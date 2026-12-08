@@ -7,7 +7,14 @@ import {
 } from './open-attempts';
 
 const scope = { organizationId: 'synthetic-business', branchId: 'synthetic-branch' };
-const statuses = ['CREATED', 'SENT', 'UNKNOWN', 'APPROVED', 'MANUAL_REVIEW'];
+const statuses = [
+  'CREATED',
+  'SENT',
+  'UNKNOWN',
+  'APPROVED',
+  'MANUAL_REVIEW',
+  'LATE_APPROVAL_REVIEW',
+];
 
 function mockCount(value: number) {
   const count = vi.fn().mockResolvedValue(value);
