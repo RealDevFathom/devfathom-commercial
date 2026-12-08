@@ -6,6 +6,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { actorManagesBranchDrawers } from './counter-capability';
 import { countOpenCardTerminalAttempts } from './card-terminal/open-attempts';
+import { countOpenProviderRefundAttempts } from './provider-refund-open';
 import {
   cashShiftNeedsApproval,
   computeCashShiftFigures,
@@ -721,6 +722,20 @@ export async function closePharmacyCashShift(
   // A terminal payment still open may already have charged the customer; the shift would miss it.
   if ((await countOpenCardTerminalAttempts(db, scope, shift.businessDate)) > 0)
     throw new PharmacySettlementError('CARD_TERMINAL_PAYMENT_OPEN');
+  // DEV-1073: a refund to the payment company not yet settled is booked into this counter's open
+  // shift, so the shift cannot close until it is settled.
+  const drawer = await db.pharmacyDrawerSession.findFirst({
+    where: { id: shift.drawerSessionId, organizationId: scope.organizationId },
+    select: { deviceId: true },
+  });
+  if (
+    drawer &&
+    (await countOpenProviderRefundAttempts(db, scope, {
+      businessDate: shift.businessDate,
+      deviceId: drawer.deviceId,
+    })) > 0
+  )
+    throw new PharmacySettlementError('PROVIDER_REFUND_OPEN');
   const policy = await readPharmacyCashShiftPolicy(db, scope);
   const figures = await readShiftFigures(db, scope, shift);
   const varianceMinor = input.countedCashMinor - figures.cash.expectedMinor;
