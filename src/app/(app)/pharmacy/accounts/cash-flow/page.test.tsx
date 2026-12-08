@@ -186,8 +186,8 @@ describe('cash-flow page', () => {
         .getAllByRole('listitem')
         .map((li) => li.textContent)
     ).toEqual([
-      'CASH · DEBIT · PKR 9007199254740993.12',
-      'SALES_CLEARING · CREDIT · PKR 9007199254740993.12',
+      'Cash · DEBIT · PKR 9007199254740993.12',
+      'Sales clearing · CREDIT · PKR 9007199254740993.12',
     ]);
   });
 
@@ -257,5 +257,12 @@ describe('cash-flow page', () => {
     expect(screen.getByText('Scope and period (PKT)')).toBeVisible();
     expect(screen.getByLabelText('From (PKT)')).toBeVisible();
     expect(screen.getByLabelText('To (included)')).toBeVisible();
+  });
+
+  it('states the 92-day limit beside the date fields and makes both date boxes 44 px tall', async () => {
+    await show();
+    expect(screen.getByText('Up to 92 days.')).toBeVisible();
+    expect(screen.getByLabelText(/^From/)).toHaveClass('min-h-11');
+    expect(screen.getByLabelText(/^To/)).toHaveClass('min-h-11');
   });
 });

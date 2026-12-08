@@ -434,3 +434,8 @@ it('offers and defaults to only the branches the person reaches', async () => {
     expect.objectContaining({ where: expect.objectContaining({ id: 'branch_1' }) })
   );
 });
+
+it('states the 92-day limit beside the date fields', async () => {
+  const html = await renderPage();
+  expect(html).toContain('Up to 92 days.');
+});

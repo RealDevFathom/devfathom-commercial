@@ -132,6 +132,7 @@ export default async function ProfitAndLossPage({
             Read profit and loss
           </Button>
         </form>
+        <p className="mt-3 text-sm text-text-muted">Up to 92 days.</p>
       </SectionCard>
       {error && (
         <SectionCard title="Report unavailable">

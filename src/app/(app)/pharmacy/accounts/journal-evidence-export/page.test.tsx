@@ -104,7 +104,11 @@ describe('journal evidence export page', () => {
       to: '2026-10-26T00:00:00.000Z',
       page: 1,
     });
-    expect(html).toContain('Some entries are missing');
+    expect(html).toContain('Showing 1 to 25 of 26. Go to page 2 for the rest.');
+    expect(html).not.toContain('Some entries are missing');
+    expect(html).toContain('>Next</a>');
+    expect(html).not.toContain('>Previous</a>');
+    expect(html).toContain('page=2');
     expect(html).toContain('25 entries returned · page cap 25 · 26 entries counted');
     expect(html).toContain('Other activity may not be included');
     expect(html).toContain('Export this page (CSV)');
