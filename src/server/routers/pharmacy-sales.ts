@@ -927,6 +927,27 @@ async function cashShiftScope(
 }
 
 /**
+ * DEV-958: closing a shift needs its own permission, on top of the cash-shift gate above (which
+ * still decides the branch and whose shift). It is checked through `can()`, so an explicit DENY
+ * wins and the owner's pharmacy-wide grant covers it. Day close keeps its own separate permission.
+ */
+async function requireShiftClosePermission(ctx: TRPCContext): Promise<void> {
+  const allowed = await can(
+    subjectFromSession(ctx.session!.user),
+    'pharmacy:shift-close',
+    undefined,
+    {
+      db: ctx.db,
+    }
+  );
+  if (!allowed)
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'You do not have permission to close a shift.',
+    });
+}
+
+/**
  * DEV-977B: the cash-shift gate of a line change, on the branch's current business day: the same
  * rule a payment meets (settlement.ts), plus a bill whose shift has closed.
  */
@@ -2467,6 +2488,7 @@ export const pharmacySalesRouter = router({
     .mutation(async ({ ctx, input }) => {
       try {
         const { scope, actorIsManager } = await cashShiftScope(ctx, input.branchId);
+        await requireShiftClosePermission(ctx);
         const approval = input.approval
           ? await authorizeCashShiftVariance(
               ctx.db,

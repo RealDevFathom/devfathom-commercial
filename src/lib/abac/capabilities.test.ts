@@ -22,6 +22,8 @@ export const intendedPharmacyGrants = {
     'pharmacy:inventory',
     'pharmacy:counter',
     'pharmacy:close',
+    // DEV-958: closing a cash shift has its own permission.
+    'pharmacy:shift-close',
     'pharmacy:manage',
     'pharmacy:procurement-approve',
     // DEV-19: the proprietor submits catalogue edits for review.
@@ -30,19 +32,21 @@ export const intendedPharmacyGrants = {
   pharmacist: ['pharmacy:dispense', 'pharmacy:catalogue-review', 'pharmacy:close'],
   manager: [
     'pharmacy:manage',
+    'pharmacy:shift-close',
     'pharmacy:orders',
     'pharmacy:procurement',
     'pharmacy:procurement-approve',
     // DEV-505: branch-scoped stock work for the branches a Manager runs.
     'pharmacy:inventory',
   ],
-  cashier: ['pharmacy:counter', 'pharmacy:orders'],
+  cashier: ['pharmacy:counter', 'pharmacy:shift-close', 'pharmacy:orders'],
   // DEV-622: opt-in role for one person who dispenses and takes payment.
   'pharmacist-cashier': [
     'pharmacy:dispense',
     'pharmacy:catalogue-review',
     'pharmacy:close',
     'pharmacy:counter',
+    'pharmacy:shift-close',
     'pharmacy:orders',
   ],
   procurement: ['pharmacy:procurement'],
@@ -125,7 +129,7 @@ describe('canonical capability contract (#130)', () => {
 
   it.each([
     ['pharmacist', ['pharmacy:dispense', 'pharmacy:catalogue-review', 'pharmacy:close']],
-    ['cashier', ['pharmacy:counter', 'pharmacy:orders']],
+    ['cashier', ['pharmacy:counter', 'pharmacy:shift-close', 'pharmacy:orders']],
     [
       'pharmacist-cashier',
       [
@@ -133,6 +137,7 @@ describe('canonical capability contract (#130)', () => {
         'pharmacy:catalogue-review',
         'pharmacy:close',
         'pharmacy:counter',
+        'pharmacy:shift-close',
         'pharmacy:orders',
       ],
     ],

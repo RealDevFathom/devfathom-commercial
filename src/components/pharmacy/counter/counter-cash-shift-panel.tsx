@@ -60,6 +60,7 @@ export function CounterCashShiftPanel({
   currency,
   timeZone,
   actorIsManager,
+  canCloseShift = true,
   cashiers,
   currentUserId,
   onChanged,
@@ -70,6 +71,8 @@ export function CounterCashShiftPanel({
   currency: string;
   timeZone: string;
   actorIsManager: boolean;
+  /** DEV-958: false when this person lacks the Close a cash shift permission. */
+  canCloseShift?: boolean;
   cashiers?: readonly CounterCashier[];
   currentUserId?: string;
   onChanged: () => void;
@@ -86,6 +89,7 @@ export function CounterCashShiftPanel({
           currency={currency}
           timeZone={timeZone}
           mayClose={open.isYours || actorIsManager}
+          hasClosePermission={canCloseShift}
           onClosed={onChanged}
         />
       ) : (
@@ -178,6 +182,7 @@ function CloseShift({
   currency,
   timeZone,
   mayClose,
+  hasClosePermission,
   onClosed,
 }: {
   branchId: string;
@@ -185,6 +190,7 @@ function CloseShift({
   currency: string;
   timeZone: string;
   mayClose: boolean;
+  hasClosePermission: boolean;
   onClosed: () => void;
 }) {
   const mode = useApprovalSecretKind();
@@ -243,12 +249,20 @@ function CloseShift({
             type="button"
             variant="outline"
             className="min-h-11 rounded-control"
+            disabled={!hasClosePermission}
+            aria-describedby={hasClosePermission ? undefined : `counter-shift-${shift.id}-denied`}
             onClick={() => setExpanded(true)}
           >
             Close shift
           </Button>
         ) : null}
       </div>
+      {mayClose && !hasClosePermission ? (
+        <p id={`counter-shift-${shift.id}-denied`} className="text-sm text-text-muted">
+          You do not have permission to close a shift. Ask the owner to give your role &ldquo;Close
+          a cash shift&rdquo;.
+        </p>
+      ) : null}
       {!mayClose ? (
         <p className="text-sm text-text-muted">
           Only {shift.cashierName ?? 'the cashier running it'} or a manager or owner can close this
