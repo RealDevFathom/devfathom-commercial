@@ -40,6 +40,8 @@ type SetupGuidance = {
   fixerNote?: string;
   /** The operator clears it on the counter itself (the drawer), so nobody else is asked. */
   selfService?: true;
+  /** Cleared on the regulatory screen, which only the owner can open. */
+  regulatory?: true;
 };
 
 const regulatoryFix = (label: string) => (branchId: string) => ({
@@ -56,6 +58,7 @@ export const COUNTER_SETUP_GUIDANCE: Record<CounterSetupReason, SetupGuidance> =
   PROFILE_MISSING: {
     message: 'This branch has no regulatory profile in force, so it cannot sell yet.',
     fix: regulatoryFix('Add the branch regulatory profile'),
+    regulatory: true,
   },
   BRANCH_INACTIVE: {
     message: 'This branch is not active, so it cannot sell.',
@@ -65,31 +68,37 @@ export const COUNTER_SETUP_GUIDANCE: Record<CounterSetupReason, SetupGuidance> =
     message:
       'The branch regulatory profile names a different province or address from this branch.',
     fix: regulatoryFix('Correct the branch regulatory profile'),
+    regulatory: true,
   },
   RULE_SET_UNCONFIRMED: {
     message:
       'The province rules for this branch are still provisional, so sales stay blocked until they are confirmed.',
     fix: null,
+    regulatory: true,
     fixerNote: 'Contact DevFathom support to confirm the province rules.',
   },
   LICENCE_INVALID: {
     message:
       'This branch has no valid licence on file: the licence category, its evidence document or its dates are missing or out of date.',
     fix: regulatoryFix('Update the branch licence'),
+    regulatory: true,
   },
   QUALIFIED_PERSON_COVERAGE_MISSING: {
     message:
       'This branch has no qualified pharmacist cover in date: the registration, the duty roster or the cover dates are missing.',
     fix: regulatoryFix('Update the qualified pharmacist cover'),
+    regulatory: true,
   },
   SCHEDULE_NOT_PERMITTED: {
     message: 'The branch licence does not permit selling medicines of this schedule.',
     fix: regulatoryFix('Review the permitted schedules'),
+    regulatory: true,
   },
   PHARMACIST_NOT_PRESENT: {
     message:
       'No pharmacist is on duty under this branch’s presence hours, so prescription, restricted and controlled medicines cannot be sold now.',
     fix: regulatoryFix('Review the pharmacist presence hours'),
+    regulatory: true,
   },
   BRANCH_NOT_ASSIGNED: {
     message: 'You are not assigned to this branch, so you cannot sell here.',
@@ -110,6 +119,16 @@ export const COUNTER_SETUP_GUIDANCE: Record<CounterSetupReason, SetupGuidance> =
 
 /** Shown to an operator who cannot clear a setup gap themselves. */
 export const ASK_OWNER_OR_MANAGER = 'Ask your owner or manager to set this up.';
+
+/**
+ * Shown to an operator who cannot clear a licence or rules gap. The regulatory
+ * screen is the owner's alone, so a manager is not sent to someone who cannot open it.
+ */
+export const ASK_THE_OWNER = 'Ask the owner to set this up.';
+
+/** The branch's province rules are provisional, so no licence record can bring it into force yet. */
+export const PROFILE_WAITS_FOR_DEVFATHOM =
+  'DevFathom must confirm this province’s rules first. The owner can record the licence once they are confirmed.';
 
 /**
  * Shown before any branch loads, when the server says the caller is assigned to no
@@ -156,6 +175,8 @@ export function counterSetupAdvice(
     branchId: string;
     /** DEV-905: the server's approval answer, read when the workspace is not active. */
     approval?: PharmacyApprovalStatus | null;
+    /** The province's rule set for this branch is still provisional (read it before choosing the link). */
+    ruleSetProvisional?: boolean;
   }
 ): CounterSetupAdvice {
   if (reason === 'ORGANIZATION_NOT_ACTIVE' && options.approval) {
@@ -166,8 +187,18 @@ export function counterSetupAdvice(
   if (guidance.selfService) {
     return { reason, message: guidance.message, nextStep: null, link: null };
   }
+  // A missing profile on a province whose rules are provisional cannot be fixed
+  // by recording one: DevFathom confirms the rules first, so no link is offered.
+  if (reason === 'PROFILE_MISSING' && options.ruleSetProvisional) {
+    return { reason, message: guidance.message, nextStep: PROFILE_WAITS_FOR_DEVFATHOM, link: null };
+  }
   if (!options.canFixSetup) {
-    return { reason, message: guidance.message, nextStep: ASK_OWNER_OR_MANAGER, link: null };
+    return {
+      reason,
+      message: guidance.message,
+      nextStep: guidance.regulatory ? ASK_THE_OWNER : ASK_OWNER_OR_MANAGER,
+      link: null,
+    };
   }
   const link = guidance.fix?.(options.branchId) ?? null;
   return { reason, message: guidance.message, nextStep: guidance.fixerNote ?? null, link };

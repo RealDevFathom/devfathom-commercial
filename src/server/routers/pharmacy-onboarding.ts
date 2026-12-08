@@ -190,7 +190,7 @@ async function readOverview(ctx: TRPCContext) {
     select: { displayName: true, status: true, vertical: true, packageId: true, timezone: true },
   });
   const [evaluated, currentProfile] = await Promise.all([
-    evaluatePharmacyReadiness(ctx.db, organizationId, now),
+    evaluatePharmacyReadiness(ctx.db, organizationId, now, { everyBranch: true }),
     ctx.db.branchRegulatoryProfile.findFirst({
       where: {
         organizationId,

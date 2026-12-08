@@ -70,6 +70,153 @@ const initial: Parameters<typeof PharmacyRegulatoryProfileForm>[0]['initial'] = 
 beforeEach(() => vi.clearAllMocks());
 afterEach(cleanup);
 
+it('uses the touch size for the save button (QA 11.05)', () => {
+  render(<PharmacyRegulatoryProfileForm initial={initial} />);
+  expect(screen.getByRole('button', { name: 'Save this version' })).toHaveClass('h-11');
+});
+
+it('focuses and scrolls to the licence evidence picker when evidence is missing (QA 11.01)', () => {
+  const scrollIntoView = vi.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
+  render(<PharmacyRegulatoryProfileForm initial={initial} />);
+  act(() =>
+    mocks.onError!({
+      data: { validation: { licenceEvidenceFileRef: ['Upload a scan of the licence.'] } },
+      message: 'Invalid profile',
+    })
+  );
+  const picker = document.getElementById('licenceEvidence')!;
+  expect(picker).toHaveFocus();
+  expect(scrollIntoView).toHaveBeenCalled();
+  expect(screen.getByText('Upload a scan of the licence.')).toBeVisible();
+});
+
+it('clears the stale evidence message on choosing a file and shows the upload failure (QA 11.02)', async () => {
+  render(<PharmacyRegulatoryProfileForm initial={initial} />);
+  act(() =>
+    mocks.onError!({
+      data: { validation: { licenceEvidenceFileRef: ['Upload a scan of the licence.'] } },
+      message: 'Invalid profile',
+    })
+  );
+  expect(screen.getByText('Upload a scan of the licence.')).toBeInTheDocument();
+  const fetchMock = vi.fn().mockResolvedValue({
+    ok: false,
+    json: async () => ({ error: 'Uploads are unavailable right now.' }),
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  const picker = document.getElementById('licenceEvidence')!;
+  await act(async () => {
+    fireEvent.change(picker, {
+      target: { files: [new File(['x'], 'licence.pdf', { type: 'application/pdf' })] },
+    });
+  });
+  expect(screen.queryByText('Upload a scan of the licence.')).not.toBeInTheDocument();
+  expect(screen.getByText('Uploads are unavailable right now.')).toBeInTheDocument();
+  vi.unstubAllGlobals();
+});
+
+it('shows one province line, labels the registration dates and roster plainly, and hides the provisional category (QA 11.03)', () => {
+  const { container } = render(<PharmacyRegulatoryProfileForm initial={initial} />);
+  expect(screen.queryByText('Province', { selector: 'label' })).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Pharmacist registration valid from')).toBeInTheDocument();
+  expect(screen.getByLabelText('Pharmacist registration valid to')).toBeInTheDocument();
+  expect(screen.getByText(/Nothing is uploaded here/)).toBeInTheDocument();
+  const text = container.textContent ?? '';
+  expect(text).not.toContain('Provisional — awaiting DevFathom rule review');
+  expect(text).toContain('DevFathom must confirm the licence categories for this province');
+  expect(text).not.toContain('never edited');
+});
+
+it('opens with one sentence saying whether the branch can sell today and what to do (QA 11.04)', () => {
+  render(
+    <PharmacyRegulatoryProfileForm
+      initial={{
+        ...initial,
+        jurisdictions: [{ ...punjabRules, provisional: false, licenceCategories: ['RETAIL'] }],
+      }}
+    />
+  );
+  const line = screen.getByTestId('selling-status-line');
+  expect(line).toHaveTextContent('Main pharmacy cannot sell today, because no licence record');
+  expect(line).toHaveTextContent('The owner records the first version below.');
+});
+
+function licenceVersion(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'profile-1',
+    branchId: 'branch-1',
+    version: 3,
+    effectiveFrom: new Date('2026-01-01T00:00:00Z'),
+    effectiveTo: null,
+    provinceCode: 'PK-PB',
+    licenceCategory: 'RETAIL',
+    licenceNumber: 'LIC-1',
+    licenceValidFrom: new Date('2026-01-01T00:00:00Z'),
+    licenceValidTo: new Date('2027-12-31T00:00:00Z'),
+    licenceEvidenceFileRef: 'evidence-1',
+    permittedSchedules: ['OTC'],
+    qualifiedPersonRegistration: 'REG-1',
+    qualifiedPersonValidFrom: new Date('2026-01-01T00:00:00Z'),
+    qualifiedPersonValidTo: new Date('2027-12-31T00:00:00Z'),
+    qualifiedPersonCoverageRosterRef: null,
+    ntn: null,
+    strn: null,
+    fiscalStatus: 'REGISTERED',
+    retentionPolicy: null,
+    premises: null,
+    createdAt: new Date('2026-01-01T00:00:00Z'),
+    isPlaceholder: false,
+    jurisdictionRuleSetId: 'rules-1',
+    effective: true,
+    inForce: true,
+    licenceExpired: false,
+    qualifiedPersonCoverageExpired: false,
+    ...overrides,
+  } as unknown as (typeof initial)['versions'][number];
+}
+
+it('does not promise a sale when a licence record is in force: approval and a pharmacist are also needed (QA 11.04)', () => {
+  render(
+    <PharmacyRegulatoryProfileForm
+      initial={{
+        ...initial,
+        jurisdictions: [{ ...punjabRules, provisional: false, licenceCategories: ['RETAIL'] }],
+        versions: [licenceVersion()],
+      }}
+    />
+  );
+  const line = screen.getByTestId('selling-status-line');
+  expect(line).toHaveTextContent('Main pharmacy has a licence record in force (version 3)');
+  expect(line).toHaveTextContent('DevFathom approval');
+  expect(line).toHaveTextContent('a pharmacist on duty');
+  expect(line).not.toHaveTextContent('can sell today');
+});
+
+it('says the branch cannot sell when the licence record is not in force (QA 11.04)', () => {
+  render(
+    <PharmacyRegulatoryProfileForm
+      initial={{
+        ...initial,
+        jurisdictions: [{ ...punjabRules, provisional: false, licenceCategories: ['RETAIL'] }],
+        versions: [licenceVersion({ inForce: false, licenceExpired: true })],
+      }}
+    />
+  );
+  const line = screen.getByTestId('selling-status-line');
+  expect(line).toHaveTextContent(
+    'Main pharmacy cannot sell today, because its licence has expired'
+  );
+  expect(line).not.toHaveTextContent('in force');
+});
+
+it('says the branch cannot sell while the province rules are provisional (QA 11.04)', () => {
+  render(<PharmacyRegulatoryProfileForm initial={{ ...initial, jurisdictions: [punjabRules] }} />);
+  const line = screen.getByTestId('selling-status-line');
+  expect(line).toHaveTextContent('cannot sell today, because DevFathom has not yet confirmed');
+  expect(line).toHaveTextContent('Nothing for you to do until DevFathom confirms them');
+});
+
 it('sends the configured pharmacy phone to the supported profile save procedure', () => {
   render(<PharmacyRegulatoryProfileForm initial={initial} />);
   const phone = screen.getByLabelText('Pharmacy phone (optional)');
@@ -152,17 +299,11 @@ const sindhBranch: Initial = {
 
 it("locks the province to a Sindh branch and says Sindh's rules are not published, never offering Punjab (#977)", () => {
   render(<PharmacyRegulatoryProfileForm initial={sindhBranch} />);
-  const province = screen.getByLabelText('Province', {
-    selector: ':not([data-select-field-native][aria-hidden="true"])',
-  });
-  const options = Array.from(selectFieldControl(province).querySelectorAll('option')).map(
-    (option) => ({
-      value: option.value,
-      text: option.textContent,
-    })
-  );
-  expect(options).toEqual([{ value: 'PK-SD', text: 'Sindh (rules not published yet)' }]);
-  expect(province.textContent).not.toContain('Punjab');
+  const line = document.getElementById('provinceCode-line')!;
+  expect(line).toHaveTextContent('Sindh (rules not published yet)');
+  expect(line).not.toHaveTextContent('Punjab');
+  expect(screen.getAllByText('Province')).toHaveLength(1);
+  expect(document.querySelector('input[name="provinceCode"]')).toHaveValue('PK-SD');
   expect(
     screen
       .getAllByRole('status')
@@ -197,12 +338,8 @@ it("submits the branch's own province, matched to its published rules (#977)", (
       }}
     />
   );
-  const province = screen.getByLabelText('Province', {
-    selector: ':not([data-select-field-native][aria-hidden="true"])',
-  });
-  expect(
-    Array.from(selectFieldControl(province).querySelectorAll('option')).map((o) => o.value)
-  ).toEqual(['PK-PB']);
+  const province = document.querySelector<HTMLInputElement>('input[name="provinceCode"]')!;
+  expect(province).toHaveValue('PK-PB');
   expect(screen.getByRole('button', { name: 'Save this version' })).toBeEnabled();
   fireEvent.submit(province.closest('form')!);
   expect(mocks.mutate).toHaveBeenCalledExactlyOnceWith(

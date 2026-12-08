@@ -56,6 +56,16 @@ afterEach(cleanup);
 beforeEach(() => vi.clearAllMocks());
 
 describe('FBR Tier-1 self-check UI regressions', () => {
+  it('renders the not-tax-advice card without compact padding (QA 11.07)', () => {
+    render(<FbrTier1Check initial={status(null)} />);
+    const card = screen
+      .getByRole('heading', { name: 'Not tax advice' })
+      .closest('[data-slot="section-card"]');
+    expect(card).not.toBeNull();
+    expect(card).not.toHaveClass('p-2');
+    expect(card).toHaveClass('p-5');
+  });
+
   it.each([
     null,
     answers,

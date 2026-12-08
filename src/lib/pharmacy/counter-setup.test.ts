@@ -8,6 +8,8 @@ import {
 } from './counter-messages';
 import {
   ASK_OWNER_OR_MANAGER,
+  ASK_THE_OWNER,
+  PROFILE_WAITS_FOR_DEVFATHOM,
   COUNTER_SETUP_GUIDANCE,
   counterSetupAdvice,
   counterSetupReason,
@@ -36,6 +38,16 @@ const REGULATORY_REASONS = [
 ] as const satisfies readonly BranchOperationDenialReason[];
 
 const ALL_REASONS = Object.keys(COUNTER_SETUP_GUIDANCE) as CounterSetupReason[];
+
+const OWNER_ONLY_REASONS = [
+  'PROFILE_MISSING',
+  'PROFILE_PREMISES_MISMATCH',
+  'RULE_SET_UNCONFIRMED',
+  'LICENCE_INVALID',
+  'QUALIFIED_PERSON_COVERAGE_MISSING',
+  'SCHEDULE_NOT_PERMITTED',
+  'PHARMACIST_NOT_PRESENT',
+] as const;
 
 describe('counter setup reasons (DEV-860)', () => {
   it.each(REGULATORY_REASONS)(
@@ -114,11 +126,37 @@ describe('counter setup reasons (DEV-860)', () => {
       expect(advice).toEqual({
         reason,
         message: COUNTER_SETUP_GUIDANCE[reason].message,
-        nextStep: ASK_OWNER_OR_MANAGER,
+        nextStep: (OWNER_ONLY_REASONS as readonly string[]).includes(reason)
+          ? ASK_THE_OWNER
+          : ASK_OWNER_OR_MANAGER,
         link: null,
       });
     }
   );
+
+  it.each(OWNER_ONLY_REASONS)(
+    'names "the owner" for the regulatory reason %s (QA 11.08)',
+    (reason) => {
+      const advice = counterSetupAdvice(reason, { canFixSetup: false, branchId: 'branch-1' });
+      expect(advice.nextStep).toBe(ASK_THE_OWNER);
+      expect(advice.nextStep).not.toMatch(/manager/);
+    }
+  );
+
+  it('says DevFathom must confirm first for a missing profile on a provisional province (QA 11.08)', () => {
+    for (const canFixSetup of [true, false]) {
+      expect(
+        counterSetupAdvice('PROFILE_MISSING', {
+          canFixSetup,
+          branchId: 'branch-1',
+          ruleSetProvisional: true,
+        })
+      ).toMatchObject({ nextStep: PROFILE_WAITS_FOR_DEVFATHOM, link: null });
+    }
+    expect(
+      counterSetupAdvice('PROFILE_MISSING', { canFixSetup: true, branchId: 'branch-1' }).link
+    ).not.toBeNull();
+  });
 
   it.each(ALL_REASONS.filter((reason) => reason !== 'DRAWER_NOT_OPEN'))(
     'gives an owner or administrator the next step for %s',

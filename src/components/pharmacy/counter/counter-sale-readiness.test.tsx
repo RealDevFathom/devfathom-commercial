@@ -1,7 +1,11 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ASK_OWNER_OR_MANAGER, COUNTER_SETUP_GUIDANCE } from '@/lib/pharmacy/counter-setup';
+import {
+  ASK_OWNER_OR_MANAGER,
+  ASK_THE_OWNER,
+  COUNTER_SETUP_GUIDANCE,
+} from '@/lib/pharmacy/counter-setup';
 import { PHARMACY_AWAITING_APPROVAL_MESSAGE } from '@/lib/pharmacy/approval-status';
 import { clearCounterReadinessOkay } from '@/lib/pharmacy/counter-readiness-okay';
 import { CounterSaleReadiness, CounterSetupNextStep } from './counter-sale-readiness';
@@ -57,7 +61,7 @@ describe('CounterSaleReadiness', () => {
     expect(screen.queryByText(COUNTER_SETUP_GUIDANCE.DRAWER_NOT_OPEN.message)).toBeNull();
   });
 
-  it('tells anyone who cannot fix setup to ask their owner or manager, with no link', () => {
+  it('tells anyone who cannot fix setup who to ask, with no link: the owner for a licence gap', () => {
     render(
       <CounterSaleReadiness
         readiness={{ ...readiness, canFixSetup: false }}
@@ -66,7 +70,9 @@ describe('CounterSaleReadiness', () => {
         rememberFor={who}
       />
     );
-    expect(screen.getAllByText(ASK_OWNER_OR_MANAGER)).toHaveLength(2);
+    // PROFILE_MISSING is a licence gap only the owner can clear; the PIN gap keeps the general line.
+    expect(screen.getAllByText(ASK_THE_OWNER)).toHaveLength(1);
+    expect(screen.getAllByText(ASK_OWNER_OR_MANAGER)).toHaveLength(1);
     expect(screen.queryByRole('link')).toBeNull();
   });
 

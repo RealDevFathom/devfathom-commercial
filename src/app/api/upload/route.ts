@@ -107,7 +107,13 @@ export const POST = uploadPost(async (request, readUploadForm) => {
     const passwordChange = responseForPasswordChange(error);
     if (passwordChange) return passwordChange;
     if (error instanceof StorageUnavailableError) {
-      return NextResponse.json({ error: 'Uploads are unavailable.' }, { status: 503 });
+      return NextResponse.json(
+        {
+          error:
+            'Uploads are unavailable right now. Try again in a few minutes, or ask your DevFathom account manager.',
+        },
+        { status: 503 }
+      );
     }
     console.error('[upload] failed');
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
