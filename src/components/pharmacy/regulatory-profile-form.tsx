@@ -207,7 +207,10 @@ function SellingStatusLine({
   pendingProvince: string | null;
   rulesMissing: boolean;
 }) {
-  let canSell = false;
+  // This screen only knows the licence record and the province rules. Whether the
+  // counter will sell today also depends on DevFathom's approval of the pharmacy,
+  // a pharmacist on duty and the schedule, so it never promises a sale.
+  let licenceInForce = false;
   let because: string;
   let next: string;
   if (pendingProvince) {
@@ -218,9 +221,10 @@ function SellingStatusLine({
     because = 'DevFathom has not published the rules for this province yet';
     next = 'Ask your DevFathom account manager when they will be ready.';
   } else if (inForce) {
-    canSell = true;
-    because = `version ${inForce.version} of its licence record is in force`;
-    next = 'Record a new version here before the licence or the pharmacist registration runs out.';
+    licenceInForce = true;
+    because = `version ${inForce.version}`;
+    next =
+      'Selling also needs DevFathom approval of the pharmacy and a pharmacist on duty. Record a new version here before the licence or the pharmacist registration runs out.';
   } else if (current) {
     because = current.licenceExpired
       ? 'its licence has expired'
@@ -236,15 +240,17 @@ function SellingStatusLine({
     <p
       className={cn(
         'mb-4 rounded-md border px-3 py-2 text-sm text-text-body',
-        canSell ? 'border-success/30 bg-success/5' : 'border-warning/30 bg-warning/10'
+        licenceInForce ? 'border-success/30 bg-success/5' : 'border-warning/30 bg-warning/10'
       )}
       aria-live="polite"
       data-testid="selling-status-line"
     >
       <strong className="font-semibold text-text-strong">
-        {canSell ? `${branchName} can sell today` : `${branchName} cannot sell today`}
+        {licenceInForce
+          ? `${branchName} has a licence record in force (${because})`
+          : `${branchName} cannot sell today`}
       </strong>
-      , because {because}. {next}
+      {licenceInForce ? '' : `, because ${because}`}. {next}
     </p>
   );
 }

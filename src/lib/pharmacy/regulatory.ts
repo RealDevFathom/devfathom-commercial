@@ -357,6 +357,25 @@ export async function assertStoredBranchMayOperate(
   await checkStoredBranch(db, organizationId, branchId, action, auditDenied);
 }
 
+/**
+ * Read-only twin of `assertStoredBranchMayOperate` for display: the same checks,
+ * but a refusal answers `false` and writes no audit row.
+ */
+export async function storedBranchMayOperateQuietly(
+  db: PrismaClient,
+  organizationId: string,
+  branchId: string,
+  action: BranchOperationAction
+): Promise<boolean> {
+  try {
+    await checkStoredBranch(db, organizationId, branchId, action, () => undefined);
+    return true;
+  } catch (error) {
+    if (error instanceof BranchOperationDeniedError) return false;
+    throw error;
+  }
+}
+
 /** The stored-profile checks of `assertStoredBranchMayOperate`, with the denial hook supplied. */
 async function checkStoredBranch(
   db: PrismaClient,

@@ -272,7 +272,7 @@ export default async function PharmacyMarketingPage({
               {review.rules.all
                 .map(
                   (rule) =>
-                    `${rule.field === 'receiptCount' ? 'Completed receipts' : rule.field === 'churnScore' ? 'Chance the customer stops coming (0–100)' : 'Days since last receipt'} ${rule.operator === 'gte' ? 'at least' : rule.operator === 'lte' ? 'at most' : 'equal to'} ${rule.value}`
+                    `${rule.field === 'receiptCount' ? 'Completed receipts' : rule.field === 'churnScore' ? 'Stop-coming score (0–100, higher means more likely to stop)' : 'Days since last receipt'} ${rule.operator === 'gte' ? 'at least' : rule.operator === 'lte' ? 'at most' : 'equal to'} ${rule.value}`
                 )
                 .join('; ')}
               .
@@ -569,7 +569,7 @@ export default async function PharmacyMarketingPage({
                   <option value="receiptCount">Completed receipt count</option>
                   <option value="daysSinceLastReceipt">Days since last receipt</option>
                   <option value="churnScore">
-                    Chance the customer stops coming, 0–100 (updated nightly)
+                    Stop-coming score, 0–100, higher means more likely to stop (updated nightly)
                   </option>
                 </StudioSelect>
               </label>

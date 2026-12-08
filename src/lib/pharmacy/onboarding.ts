@@ -25,7 +25,11 @@ import {
 } from '@/lib/vertical-catalog';
 
 import { pharmacyApprovalStatus, type PharmacyApprovalStatus } from './approval-status';
-import { assertStoredBranchMayOperate, BranchOperationDeniedError } from './regulatory';
+import {
+  assertStoredBranchMayOperate,
+  BranchOperationDeniedError,
+  storedBranchMayOperateQuietly,
+} from './regulatory';
 import { regulatoryProfileInForceWhere } from './regulatory-start';
 import { readSupplierCompliancePolicy } from './supplier-compliance-policy';
 
@@ -259,7 +263,8 @@ export function evaluateReadiness(
 export async function evaluatePharmacyReadiness(
   db: PrismaClient,
   organizationId: string,
-  at: Date = new Date()
+  at: Date = new Date(),
+  options: { everyBranch?: boolean } = {}
 ): Promise<PharmacyReadiness> {
   // Owner / Operator and Pharmacist and cashier are opt-in, never activation prerequisites.
   const requiredRoleKeys = roleTemplatesForVertical('PHARMACY')
@@ -275,65 +280,54 @@ export async function evaluatePharmacyReadiness(
   // DEV-298: a profile dated today is in force from the workspace's local midnight.
   const timeZone = organization?.timezone;
 
-  const [
-    claims,
-    activeBranches,
-    branchesWithProfile,
-    seededRoleKeys,
-    catalogReady,
-    receivedLotCount,
-    supplierCount,
-  ] = await Promise.all([
-    db.pharmacyOnboardingGateState.findMany({
-      where: { organizationId },
-      select: { gate: true, status: true, evidenceRef: true, actorId: true, recordedAt: true },
-    }),
-    // The licences gate is answered per branch, and every active branch must
-    // pass: a licence recorded for one branch never stands in for the others.
-    db.pharmacyBranch.findMany({
-      where: { organizationId, active: true },
-      select: { id: true },
-    }),
-    db.branchRegulatoryProfile.findMany({
-      where: {
-        organizationId,
-        branch: { active: true },
-        ...regulatoryProfileInForceWhere(at, timeZone),
-      },
-      select: { branchId: true },
-      distinct: ['branchId'],
-    }),
-    // "Roles seeded" means the vertical's own role templates are present, not
-    // merely that the organization has some roles from another vertical.
-    db.organizationRole.count({
-      where: { organizationId, key: { in: requiredRoleKeys } },
-    }),
-    medicineCatalogReady(db, organizationId, at),
-    // INV-01 receipt: a lot exists but is only opening stock once received.
-    db.pharmacyInventoryLot.count({ where: { organizationId, receivedAt: { not: null } } }),
-    // With supplier checks off, an active supplier counts whether or not it is authorized.
-    supplierPolicy.then(({ checksEnabled }) =>
-      db.pharmacySupplier.count({
-        where: checksEnabled
-          ? { organizationId, authorized: true, active: true }
-          : { organizationId, active: true },
-      })
-    ),
-  ]);
+  const [claims, branch, seededRoleKeys, catalogReady, receivedLotCount, supplierCount] =
+    await Promise.all([
+      db.pharmacyOnboardingGateState.findMany({
+        where: { organizationId },
+        select: { gate: true, status: true, evidenceRef: true, actorId: true, recordedAt: true },
+      }),
+      // Activation and approval answer the licences gate per branch: the organization
+      // is ready when at least one branch has an effective profile that PLAT-02 allows
+      // to operate. Pick the branch that owns the most recent effective profile.
+      db.branchRegulatoryProfile.findFirst({
+        where: {
+          organizationId,
+          branch: { active: true },
+          ...regulatoryProfileInForceWhere(at, timeZone),
+        },
+        select: { branchId: true },
+        orderBy: { effectiveFrom: 'desc' },
+      }),
+      // "Roles seeded" means the vertical's own role templates are present, not
+      // merely that the organization has some roles from another vertical.
+      db.organizationRole.count({
+        where: { organizationId, key: { in: requiredRoleKeys } },
+      }),
+      medicineCatalogReady(db, organizationId, at),
+      // INV-01 receipt: a lot exists but is only opening stock once received.
+      db.pharmacyInventoryLot.count({ where: { organizationId, receivedAt: { not: null } } }),
+      // With supplier checks off, an active supplier counts whether or not it is authorized.
+      supplierPolicy.then(({ checksEnabled }) =>
+        db.pharmacySupplier.count({
+          where: checksEnabled
+            ? { organizationId, authorized: true, active: true }
+            : { organizationId, active: true },
+        })
+      ),
+    ]);
 
-  // Only a branch with a profile in force can pass, so only those are put through
-  // the audited operating check; the rest count as not licensed without a denial row.
-  const withProfile = new Set(branchesWithProfile.map((profile) => profile.branchId));
-  let operating = 0;
-  for (const { id } of activeBranches) {
-    if (withProfile.has(id) && (await branchMayOperate(db, organizationId, id, at, timeZone))) {
-      operating += 1;
-    }
-  }
-  const branchLicence: BranchLicenceCount = { operating, total: activeBranches.length };
+  // The owner's readiness screen asks for every active branch; activation, the
+  // approval queue and the setup evaluator keep the one-branch answer above.
+  const branchLicence = options.everyBranch
+    ? await countOperatingBranches(db, organizationId, at, timeZone)
+    : undefined;
 
   const evidence: PharmacyReadinessEvidence = {
-    PREMISES_AND_LICENCES: branchLicence.total > 0 && operating === branchLicence.total,
+    PREMISES_AND_LICENCES: branchLicence
+      ? branchLicence.total > 0 && branchLicence.operating === branchLicence.total
+      : branch
+        ? await branchMayOperate(db, organizationId, branch.branchId, at, timeZone)
+        : false,
     COMMERCIAL_PACKAGE: Boolean(
       organization?.packageId &&
       isPackageCompatibleWithVertical(organization.package?.vertical ?? 'AGENCY', 'PHARMACY')
@@ -348,8 +342,48 @@ export async function evaluatePharmacyReadiness(
   return {
     ...evaluateReadiness(organizationId, claims as PharmacyGateClaim[], evidence),
     supplierChecksEnabled: (await supplierPolicy).checksEnabled,
-    branchLicence,
+    ...(branchLicence ? { branchLicence } : {}),
   };
+}
+
+/**
+ * For display only: how many active branches may operate today. Uses the quiet
+ * check, so opening the readiness screen never writes a denial audit row.
+ */
+async function countOperatingBranches(
+  db: PrismaClient,
+  organizationId: string,
+  at: Date,
+  timeZone: string | null | undefined
+): Promise<BranchLicenceCount> {
+  const [activeBranches, branchesWithProfile] = await Promise.all([
+    db.pharmacyBranch.findMany({ where: { organizationId, active: true }, select: { id: true } }),
+    db.branchRegulatoryProfile.findMany({
+      where: {
+        organizationId,
+        branch: { active: true },
+        ...regulatoryProfileInForceWhere(at, timeZone),
+      },
+      select: { branchId: true },
+      distinct: ['branchId'],
+    }),
+  ]);
+  const withProfile = new Set(branchesWithProfile.map((profile) => profile.branchId));
+  let operating = 0;
+  for (const { id } of activeBranches) {
+    if (
+      withProfile.has(id) &&
+      (await storedBranchMayOperateQuietly(db, organizationId, id, {
+        name: 'ONBOARDING_READINESS',
+        at,
+        timeZone,
+        requiresQualifiedPerson: true,
+      }))
+    ) {
+      operating += 1;
+    }
+  }
+  return { operating, total: activeBranches.length };
 }
 
 async function medicineCatalogReady(

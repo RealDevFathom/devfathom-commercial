@@ -149,15 +149,7 @@ const platformDb = {
   platformAuditLog: { create: mocks.auditCreate },
   auditLog: { create: mocks.tenantAuditCreate },
   notification: { createMany: vi.fn() },
-  // Readiness judges every active branch: the branch the profile mock names is the
-  // only active branch, and its profile (when the mock returns one) is in force.
-  branchRegulatoryProfile: {
-    findFirst: mocks.regulatoryProfileFindFirst,
-    findMany: async () => {
-      const profile = (await mocks.regulatoryProfileFindFirst()) as { branchId?: string } | null;
-      return profile ? [{ branchId: profile.branchId ?? 'branch-p' }] : [];
-    },
-  },
+  branchRegulatoryProfile: { findFirst: mocks.regulatoryProfileFindFirst },
   restaurantBranch: {
     create: mocks.branchCreate,
     findMany: mocks.branchFindMany,
@@ -165,13 +157,7 @@ const platformDb = {
     findUnique: mocks.branchFindUnique,
     count: mocks.branchCount,
   },
-  pharmacyBranch: {
-    create: mocks.pharmacyBranchCreate,
-    findMany: async () => {
-      const profile = (await mocks.regulatoryProfileFindFirst()) as { branchId?: string } | null;
-      return profile ? [{ id: profile.branchId ?? 'branch-p' }] : [];
-    },
-  },
+  pharmacyBranch: { create: mocks.pharmacyBranchCreate },
   pharmacyBranchAssignment: { create: mocks.pharmacyAssignmentCreate },
   restaurantBranchAssignment: { create: mocks.assignmentCreate },
   restaurantStaffProfile: {

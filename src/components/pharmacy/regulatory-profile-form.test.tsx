@@ -142,6 +142,74 @@ it('opens with one sentence saying whether the branch can sell today and what to
   expect(line).toHaveTextContent('The owner records the first version below.');
 });
 
+function licenceVersion(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'profile-1',
+    branchId: 'branch-1',
+    version: 3,
+    effectiveFrom: new Date('2026-01-01T00:00:00Z'),
+    effectiveTo: null,
+    provinceCode: 'PK-PB',
+    licenceCategory: 'RETAIL',
+    licenceNumber: 'LIC-1',
+    licenceValidFrom: new Date('2026-01-01T00:00:00Z'),
+    licenceValidTo: new Date('2027-12-31T00:00:00Z'),
+    licenceEvidenceFileRef: 'evidence-1',
+    permittedSchedules: ['OTC'],
+    qualifiedPersonRegistration: 'REG-1',
+    qualifiedPersonValidFrom: new Date('2026-01-01T00:00:00Z'),
+    qualifiedPersonValidTo: new Date('2027-12-31T00:00:00Z'),
+    qualifiedPersonCoverageRosterRef: null,
+    ntn: null,
+    strn: null,
+    fiscalStatus: 'REGISTERED',
+    retentionPolicy: null,
+    premises: null,
+    createdAt: new Date('2026-01-01T00:00:00Z'),
+    isPlaceholder: false,
+    jurisdictionRuleSetId: 'rules-1',
+    effective: true,
+    inForce: true,
+    licenceExpired: false,
+    qualifiedPersonCoverageExpired: false,
+    ...overrides,
+  } as unknown as (typeof initial)['versions'][number];
+}
+
+it('does not promise a sale when a licence record is in force: approval and a pharmacist are also needed (QA 11.04)', () => {
+  render(
+    <PharmacyRegulatoryProfileForm
+      initial={{
+        ...initial,
+        jurisdictions: [{ ...punjabRules, provisional: false, licenceCategories: ['RETAIL'] }],
+        versions: [licenceVersion()],
+      }}
+    />
+  );
+  const line = screen.getByTestId('selling-status-line');
+  expect(line).toHaveTextContent('Main pharmacy has a licence record in force (version 3)');
+  expect(line).toHaveTextContent('DevFathom approval');
+  expect(line).toHaveTextContent('a pharmacist on duty');
+  expect(line).not.toHaveTextContent('can sell today');
+});
+
+it('says the branch cannot sell when the licence record is not in force (QA 11.04)', () => {
+  render(
+    <PharmacyRegulatoryProfileForm
+      initial={{
+        ...initial,
+        jurisdictions: [{ ...punjabRules, provisional: false, licenceCategories: ['RETAIL'] }],
+        versions: [licenceVersion({ inForce: false, licenceExpired: true })],
+      }}
+    />
+  );
+  const line = screen.getByTestId('selling-status-line');
+  expect(line).toHaveTextContent(
+    'Main pharmacy cannot sell today, because its licence has expired'
+  );
+  expect(line).not.toHaveTextContent('in force');
+});
+
 it('says the branch cannot sell while the province rules are provisional (QA 11.04)', () => {
   render(<PharmacyRegulatoryProfileForm initial={{ ...initial, jurisdictions: [punjabRules] }} />);
   const line = screen.getByTestId('selling-status-line');
