@@ -195,7 +195,11 @@ export const organizationAdminRouter = router({
       });
       const provider = await readProviderReadiness();
       return askFathomAvailability(
-        { organizationId: saved.id, askFathomEnabled: saved.askFathomEnabled },
+        {
+          organizationId: saved.id,
+          askFathomEnabled: saved.askFathomEnabled,
+          isDemo: settings.isDemo,
+        },
         provider,
         await readRoutedAvailabilityFor(provider)
       );
