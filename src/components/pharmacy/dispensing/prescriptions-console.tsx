@@ -15,7 +15,14 @@ import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
-import { AccessDeniedState, Field, WorkspaceState, fieldClass, isAccessDenied } from './field';
+import {
+  AccessDeniedState,
+  Field,
+  LoadFailedState,
+  WorkspaceState,
+  fieldClass,
+  isAccessDenied,
+} from './field';
 import { MedicationCard } from './medication-card';
 import { PrescriptionDirectoryCard } from './prescription-directory';
 
@@ -293,14 +300,12 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
       ) : null}
       {workspace.error ? (
         isAccessDenied(workspace.error) ? (
-          <AccessDeniedState title="You do not have prescription access">
-            Prescription records are restricted to pharmacists and administrators holding the
-            prescription permission.
-          </AccessDeniedState>
+          <AccessDeniedState title="You do not have prescription access" />
         ) : (
-          <WorkspaceState title="Prescriptions could not be loaded" tone="danger">
-            {workspace.error.message} Try again when the connection is restored.
-          </WorkspaceState>
+          <LoadFailedState
+            title="Prescriptions could not be loaded"
+            onRetry={() => void workspace.refetch()}
+          />
         )
       ) : null}
       {workspace.data ? (
@@ -800,9 +805,7 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
             </div>
 
             {!workspace.data.canDispense ? (
-              <WorkspaceState title="Dispensing permission required">
-                Refill reminders are captured by staff with the pharmacy dispensing permission.
-              </WorkspaceState>
+              <AccessDeniedState title="Dispensing permission required" />
             ) : workspace.data.branches.length === 0 ? (
               <WorkspaceState title="No active pharmacy branch">
                 Refill reminders are captured at a branch you are assigned to. Ask the owner to

@@ -65,7 +65,8 @@ export function QueueActions({
         role="note"
         className="rounded-sm border border-warning/30 bg-warning/10 p-3 text-sm text-text-strong"
       >
-        Segregation of duties: the cashier who requested this review cannot approve or sign it.
+        The cashier who asked for this check cannot approve or sign it. Another pharmacist must do
+        it.
       </p>
     );
   }

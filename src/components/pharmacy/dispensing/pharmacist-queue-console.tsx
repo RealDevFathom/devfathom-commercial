@@ -16,7 +16,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { QueueActions, type ReviewKind } from './queue-actions';
-import { AccessDeniedState, WorkspaceState, isAccessDenied } from './field';
+import { AccessDeniedState, LoadFailedState, WorkspaceState, isAccessDenied } from './field';
 
 export function PharmacistQueueConsole() {
   const utils = trpc.useUtils();
@@ -72,7 +72,7 @@ export function PharmacistQueueConsole() {
       <PageHeader
         eyebrow="Pharmacy · Pharmacist review"
         heading="Pharmacist queue"
-        description="Triage in request order, leave an explicit clinical decision, then sign to release."
+        description="Take the requests in the order they came in, write down your decision, then sign to release the medicine."
       />
       {queue.isLoading ? (
         <WorkspaceState title="Loading review queue">
@@ -81,13 +81,12 @@ export function PharmacistQueueConsole() {
       ) : null}
       {queue.error ? (
         isAccessDenied(queue.error) ? (
-          <AccessDeniedState title="You do not have pharmacist review access">
-            The pharmacist queue is restricted to users holding the dispensing permission.
-          </AccessDeniedState>
+          <AccessDeniedState title="You do not have pharmacist review access" />
         ) : (
-          <WorkspaceState title="Review queue could not be loaded" tone="danger">
-            {queue.error.message}
-          </WorkspaceState>
+          <LoadFailedState
+            title="Review queue could not be loaded"
+            onRetry={() => void queue.refetch()}
+          />
         )
       ) : null}
       {queue.data?.items.length === 0 ? (

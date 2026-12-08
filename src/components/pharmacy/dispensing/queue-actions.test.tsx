@@ -6,6 +6,7 @@ describe('QueueActions', () => {
   it('prevents the requesting cashier from approving their own line', () => {
     render(<QueueActions canApprove={false} onAction={vi.fn()} />);
     expect(screen.getByRole('note').textContent).toMatch(/cannot approve or sign/i);
+    expect(screen.getByRole('note').textContent).not.toMatch(/segregation of duties/i);
     expect(screen.queryByRole('button', { name: 'Verify' })).toBeNull();
   });
 

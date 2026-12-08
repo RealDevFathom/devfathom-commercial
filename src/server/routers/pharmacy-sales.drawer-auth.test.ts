@@ -8,6 +8,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // user override, beats every ALLOW. A user ALLOW must never beat a role DENY.
 // `can()` is not mocked here; it reads the same member rows the router reads.
 vi.mock('server-only', () => ({}));
+// The branch's licence gate has its own suites (regulatory.test.ts); here it admits the branch.
+vi.mock('@/lib/pharmacy/regulatory', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/regulatory')>()),
+  assertStoredPharmacyMayOperate: vi.fn(async () => undefined),
+}));
 vi.mock('@/lib/tenancy/scoped-db', () => ({ createTenantDb: vi.fn() }));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: vi.fn() }));
 vi.mock('@/lib/entitlements', () => ({
@@ -43,6 +48,10 @@ vi.mock('@/lib/pharmacy/settlement', async (original) => ({
   })),
   applyPharmacyTender: vi.fn(async () => ({ tenderId: 'tender-1' })),
 }));
+vi.mock('@/lib/pharmacy/counter-capability', async (original) => {
+  const actual = await original<typeof import('@/lib/pharmacy/counter-capability')>();
+  return { ...actual, counterOperatorDenial: vi.fn(actual.counterOperatorDenial) };
+});
 vi.mock('@/lib/pharmacy/counter', async (original) => ({
   ...(await original<typeof import('@/lib/pharmacy/counter')>()),
   readCounterCart: vi.fn(async () => ({ saleId: 'sale-a', lines: [] })),
@@ -53,6 +62,7 @@ vi.mock('@/lib/pharmacy/receipt-print', async (original) => ({
 }));
 
 import { hasModule } from '@/lib/entitlements';
+import { counterOperatorDenial } from '@/lib/pharmacy/counter-capability';
 import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
 import { readCounterCart } from '@/lib/pharmacy/counter';
 import { readPharmacyReceiptFormat } from '@/lib/pharmacy/receipt-print';
@@ -821,5 +831,36 @@ describe('settlementAccess decides who sees the counter payment controls (DEV-97
         openingFloatMinor: 0,
       })
     ).rejects.toMatchObject(NO_PERMISSION);
+  });
+});
+
+describe('drawerCashiers lists only people who can take payments (QA pack 05)', () => {
+  const MANAGE: Rule = { capability: 'pharmacy:manage', effect: 'ALLOW' };
+
+  it('drops assigned members the counter gate refuses', async () => {
+    const f = fixture([MANAGE], { assigned: ['branch-a'] });
+    const row = (id: string, name: string) => ({
+      branchId: 'branch-a',
+      user: { id, name, role: 'EMPLOYEE', department: 'COUNTER', status: 'ACTIVE' },
+    });
+    f.db.pharmacyBranchAssignment.findMany = vi.fn(async () => [
+      row('cashier-1', 'Zara'),
+      row('stockist-1', 'Adil'),
+      row('cashier-2', 'Bilal'),
+    ]) as never;
+    vi.mocked(counterOperatorDenial).mockImplementation(async (_db, user) =>
+      user.id === 'stockist-1' ? 'forbidden' : null
+    );
+    try {
+      await expect(f.caller().drawerCashiers({ branchId: 'branch-a' })).resolves.toEqual([
+        { id: 'cashier-2', name: 'Bilal' },
+        { id: 'cashier-1', name: 'Zara' },
+      ]);
+    } finally {
+      const actual = await vi.importActual<typeof import('@/lib/pharmacy/counter-capability')>(
+        '@/lib/pharmacy/counter-capability'
+      );
+      vi.mocked(counterOperatorDenial).mockImplementation(actual.counterOperatorDenial);
+    }
   });
 });

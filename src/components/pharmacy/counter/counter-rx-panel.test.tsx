@@ -7,6 +7,8 @@ import type { CounterPatientPanel } from '@/lib/pharmacy/counter-prescriptions';
 
 const mocks = vi.hoisted(() => ({
   acknowledge: vi.fn(),
+  recordConsent: vi.fn(),
+  invalidatePanel: vi.fn(),
   workspace: undefined as
     undefined | { timezone: string; prescribers: never[]; medicines: never[] },
 }));
@@ -20,8 +22,13 @@ vi.mock('@/components/pharmacy/dispensing/prescriptions-console', () => ({
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
-    useUtils: () => ({}),
+    useUtils: () => ({
+      pharmacyPrescriptions: { counterPatientPanel: { invalidate: mocks.invalidatePanel } },
+    }),
     pharmacyPrescriptions: {
+      recordConsent: {
+        useMutation: () => ({ mutate: mocks.recordConsent, isPending: false, error: null }),
+      },
       workspace: { useQuery: () => ({ data: mocks.workspace, isLoading: false, error: null }) },
       uploadSource: { useMutation: () => ({ isPending: false }) },
       extractSource: { useMutation: () => ({ isPending: false }) },
@@ -376,7 +383,7 @@ describe('CounterRxPanel checks', () => {
     }
     fireEvent.click(screen.getByLabelText('Emergency supply, no prescription'));
     expect(controlled.onChange).toHaveBeenCalledWith('emergency', false);
-    fireEvent.click(screen.getByLabelText('Register serial written on the prescription'));
+    fireEvent.click(screen.getByLabelText('I wrote the register number on the prescription'));
     expect(controlled.onChange).toHaveBeenCalledWith('rxSerialWritten', true);
 
     rerender(
@@ -434,7 +441,7 @@ describe('DEV-977 phase 2B: controlled medicine authorisation in the Counter v2 
     expect(within(rxStep).getByLabelText('Prescription line')).toBeInTheDocument();
     expect(within(rxStep).getByLabelText('Emergency supply, no prescription')).toBeInTheDocument();
     expect(
-      within(rxStep).getByLabelText('Register serial written on the prescription')
+      within(rxStep).getByLabelText('I wrote the register number on the prescription')
     ).toBeInTheDocument();
     expect(within(rxStep).getByLabelText('Earlier register serial')).toBeInTheDocument();
     expect(within(pharmacistStep).getByLabelText('Approving pharmacist')).toBeInTheDocument();
@@ -539,4 +546,65 @@ describe('DEV-977 phase 3: the authorization inside the "Authorise" sheet', () =
       expect(within(region).getByLabelText(label)).toBeInTheDocument();
     }
   );
+});
+
+describe('QA pack 05: consent, headings and the prescription list', () => {
+  const noConsent = { ...patient, dispensingConsent: false };
+
+  it('records dispensing consent in person and flips the pill', () => {
+    mocks.recordConsent.mockImplementation((_input, options) => options.onSuccess());
+    render(<CounterRxPanel {...props({ patient: noConsent })} />);
+    expect(screen.getByText('No consent on file')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Record dispensing consent' }));
+    expect(mocks.recordConsent).toHaveBeenCalledWith(
+      { patientId: 'patient-1', purpose: 'DISPENSING', channel: 'IN_PERSON', granted: true },
+      expect.any(Object)
+    );
+    expect(mocks.invalidatePanel).toHaveBeenCalled();
+    expect(screen.getByText('Dispensing consent')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Record dispensing consent' })).toBeNull();
+  });
+
+  it('offers no consent button when consent is already on file', () => {
+    render(<CounterRxPanel {...props({ patient })} />);
+    expect(screen.queryByRole('button', { name: 'Record dispensing consent' })).toBeNull();
+  });
+
+  it('uses h3 under the counter panel title and h4 for the controlled steps', () => {
+    render(<CounterRxPanel {...props({ patient, controlled: authorization() })} />);
+    expect(screen.queryAllByRole('heading', { level: 5 })).toHaveLength(0);
+    const sections = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent);
+    expect(sections).toEqual(
+      expect.arrayContaining(['Safety blocks', 'Patient', 'Controlled medicine authorization'])
+    );
+    expect(screen.getAllByRole('heading', { level: 4 })).toHaveLength(3);
+  });
+
+  it('lists only prescription lines for the medicine being sold', () => {
+    const other = {
+      ...patient,
+      prescriptions: [
+        {
+          ...patient.prescriptions[0]!,
+          lines: [
+            ...patient.prescriptions[0]!.lines,
+            {
+              ...patient.prescriptions[0]!.lines[0]!,
+              prescriptionLineId: 'rx-line-2',
+              medicineId: 'medicine-2',
+              medicineName: 'Diazepam 5 mg',
+            },
+          ],
+        },
+      ],
+    };
+    render(
+      <CounterRxPanel
+        {...props({ patient: other, controlled: authorization({ medicineId: 'medicine-2' }) })}
+      />
+    );
+    const select = screen.getByLabelText('Prescription line');
+    expect(within(select).queryByText(/Amoxicillin/)).toBeNull();
+    expect(within(select).getByText(/Diazepam 5 mg/)).toBeInTheDocument();
+  });
 });

@@ -26,7 +26,7 @@
  */
 import { randomBytes } from 'node:crypto';
 
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { workspaceToday } from '@/lib/timezone';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
@@ -145,6 +145,15 @@ async function rowsFor(branchId: string, organizationId = ORG) {
 }
 
 describeIfDatabase('pharmacy drawer and close procedures, against PostgreSQL', () => {
+  // Rule sets are global and append-only, so the suite closes the ones it seeded.
+  afterAll(async () => {
+    const { pharmacyRegulatoryFixture, retirePharmacyRegulatoryRules } =
+      await import('@/lib/test-support/pharmacy-regulatory');
+    await retirePharmacyRegulatoryRules(
+      (run) => withPlatformDb(run),
+      [ACTIVE, RETIRED].map((id) => pharmacyRegulatoryFixture(id).rules.id)
+    );
+  });
   beforeAll(async () => {
     const scoped = await import('@/lib/tenancy/scoped-db');
     withTenantDb = scoped.withTenantDb;
@@ -169,6 +178,15 @@ describeIfDatabase('pharmacy drawer and close procedures, against PostgreSQL', (
     await createBranch(ORG, ACTIVE);
     await createBranch(ORG, RETIRED);
     await createBranch(OTHER_ORG, FOREIGN);
+    // A branch that cannot sell cannot open a drawer, so the active branch carries a licence.
+    const { seedPharmacyRegulatoryProfile } =
+      await import('@/lib/test-support/pharmacy-regulatory');
+    for (const branchId of [ACTIVE, RETIRED])
+      await seedPharmacyRegulatoryProfile(
+        (run) => withPlatformDb(run),
+        (run) => withTenantDb(ORG, run),
+        branchId
+      );
     await withTenantDb(ORG, async (db) => {
       await seedDepartments(db, [ORG], ['LEADERSHIP']);
       // The drawers need a counter grant and an assignment (DEV-279). The administrator

@@ -17,7 +17,13 @@ vi.mock('@/lib/approval-authenticator', async () => {
   };
 });
 vi.mock('@/lib/tenancy/scoped-db', () => ({ withTenantDb: mocks.withTenantDb }));
-import { soloOwnerApprovalAllowed, verifyPurchaseApprover } from './purchase-approval';
+import {
+  approvalPolicyLabel,
+  SOLO_OWNER_POLICY,
+  soloOwnerApprovalAllowed,
+  verifyPurchaseApprover,
+} from './purchase-approval';
+import { SEGREGATION_OF_DUTIES_POLICY } from './purchasing';
 
 const hash = hashSync('1234', 4);
 let state: { failedAttempts: number; lockedUntil: Date | null };
@@ -139,5 +145,18 @@ describe('solo-owner self-approval eligibility', () => {
     await expect(
       soloOwnerApprovalAllowed(soloDb('EMPLOYEE', 'owner'), 'org', 'user', 'branch')
     ).resolves.toBe(true);
+  });
+});
+
+describe('QA pack 05: approval history wording', () => {
+  it('maps both stored approval rules to plain words, never the stored code', () => {
+    for (const policy of [SEGREGATION_OF_DUTIES_POLICY, SOLO_OWNER_POLICY, 'SOMETHING_NEW']) {
+      const label = approvalPolicyLabel(policy);
+      expect(label).not.toContain(policy);
+      expect(label).not.toMatch(/PUR-\d+|_/);
+    }
+    expect(approvalPolicyLabel(SEGREGATION_OF_DUTIES_POLICY)).not.toBe(
+      approvalPolicyLabel(SOLO_OWNER_POLICY)
+    );
   });
 });

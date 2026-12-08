@@ -12,6 +12,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // need the counter capability and a branch assignment (DEV-279); that matrix is in
 // `pharmacy-sales.drawer-auth.test.ts`.
 vi.mock('server-only', () => ({}));
+// The branch's licence gate has its own suites (regulatory.test.ts); here it admits the branch.
+vi.mock('@/lib/pharmacy/regulatory', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/regulatory')>()),
+  assertStoredPharmacyMayOperate: vi.fn(async () => undefined),
+}));
 // DEV-647: the manager/owner refund gate has its own suite (pharmacy-sales.refund-pin.test.ts).
 vi.mock('@/lib/pharmacy/refund-authorization', async (original) => ({
   ...(await original<typeof import('@/lib/pharmacy/refund-authorization')>()),

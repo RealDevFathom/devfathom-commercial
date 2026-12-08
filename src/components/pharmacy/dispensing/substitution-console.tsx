@@ -8,7 +8,14 @@ import type { AppRouter } from '@/server/routers/_app';
 import { trpc } from '@/lib/trpc';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
-import { AccessDeniedState, Field, WorkspaceState, fieldClass, isAccessDenied } from './field';
+import {
+  AccessDeniedState,
+  Field,
+  LoadFailedState,
+  WorkspaceState,
+  fieldClass,
+  isAccessDenied,
+} from './field';
 import { SubstitutionForm, type SubstitutionValue } from './substitution-form';
 
 type WorkspaceLine =
@@ -51,14 +58,12 @@ export function SubstitutionConsole() {
       ) : null}
       {workspace.error ? (
         isAccessDenied(workspace.error) ? (
-          <AccessDeniedState title="You do not have substitution access">
-            Substitution evidence is restricted to users holding the dispensing or Pharmacy Safety
-            permission.
-          </AccessDeniedState>
+          <AccessDeniedState title="You do not have substitution access" />
         ) : (
-          <WorkspaceState title="Substitution workspace could not be loaded" tone="danger">
-            {workspace.error.message}
-          </WorkspaceState>
+          <LoadFailedState
+            title="Substitution workspace could not be loaded"
+            onRetry={() => void workspace.refetch()}
+          />
         )
       ) : null}
       {workspace.data ? (
