@@ -1,0 +1,90 @@
+import { cleanup, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  counters: vi.fn(),
+  gaps: vi.fn(),
+  branches: vi.fn(),
+}));
+
+vi.mock('@/lib/trpc', () => ({
+  trpc: {
+    useUtils: () => ({ pharmacyOffline: { counters: { invalidate: vi.fn() } } }),
+    pharmacySales: { counterBranches: { useQuery: mocks.branches } },
+    pharmacyOffline: {
+      counters: { useQuery: mocks.counters },
+      receiptNumberGaps: { useQuery: mocks.gaps },
+      offlineCashSelling: { useQuery: () => ({ data: { enabled: false } }) },
+      rotate: { useMutation: () => ({ isPending: false, reset: vi.fn() }) },
+      revoke: { useMutation: () => ({ isPending: false }) },
+      enroll: { useMutation: () => ({ isPending: false, reset: vi.fn() }) },
+      preparationPlan: { useQuery: () => ({ isLoading: false, isError: false, data: undefined }) },
+    },
+  },
+}));
+vi.mock('./counter/use-counter-offline', () => ({
+  browserCounterOfflineDeps: {},
+  useCounterEnrolment: () => null,
+}));
+
+import { PharmacyCounterComputersConsole } from './counter-computers';
+
+afterEach(cleanup);
+
+function show(timezone: string) {
+  mocks.branches.mockReturnValue({
+    isLoading: false,
+    isError: false,
+    data: { branches: [{ id: 'b1', name: 'Main', city: 'Karachi' }], timezone },
+  });
+  mocks.counters.mockReturnValue({
+    isLoading: false,
+    isError: false,
+    data: [
+      {
+        id: 'c1',
+        name: 'Front till',
+        status: 'REVOKED',
+        // 02:05 on 8 December in Karachi is 21:05 UTC on the 7th.
+        enrolledAt: '2026-12-07T21:05:00.000Z',
+        revokedAt: '2026-12-07T21:05:00.000Z',
+        lastSeenAt: null,
+        credentialExpiresAt: null,
+        credentialExpired: false,
+        failedOfflineSales: 0,
+        receiptNumbersLeft: 0,
+        offlineUnitsLeft: 0,
+      },
+    ],
+  });
+  mocks.gaps.mockReturnValue({ isLoading: false, isError: false, data: [] });
+  return render(<PharmacyCounterComputersConsole canManage organizationId="org" />);
+}
+
+describe('counter computers screen', () => {
+  it('writes dates on the pharmacy clock, not the browser clock, without seconds', () => {
+    show('Asia/Karachi');
+    expect(screen.getByText(/Enrolled 08-Dec-2026, 2:05 am/i)).toBeVisible();
+    expect(screen.getByText(/revoked 08-Dec-2026, 2:05 am/i)).toBeVisible();
+    expect(screen.queryByText(/07-Dec-2026/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the technical revoke paragraph behind More detail', () => {
+    const { container } = show('Asia/Karachi');
+    const rule = container.querySelector('[data-counter-revoke-rule]') as HTMLElement;
+    expect(rule).toHaveTextContent('Sales to reconcile');
+    const details = rule.querySelector('details')!;
+    expect(details).not.toHaveAttribute('open');
+    expect(within(details).getByText('More detail')).toBeVisible();
+    expect(details).toHaveTextContent(/deletes its price lists/);
+    // The short statement sits outside the disclosure.
+    expect(rule.firstElementChild!.tagName).toBe('P');
+    expect(rule.firstElementChild).not.toHaveTextContent(/price lists/);
+  });
+
+  it('no longer uses the engineer wording', () => {
+    const { container } = show('Asia/Karachi');
+    expect(container).not.toHaveTextContent('rotated from the computer that holds it');
+    expect(container).not.toHaveTextContent('Revoking from another computer');
+  });
+});

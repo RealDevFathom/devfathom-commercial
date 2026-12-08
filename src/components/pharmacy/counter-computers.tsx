@@ -33,6 +33,7 @@ import {
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { clearCounterShell } from '@/lib/pharmacy/counter-shell';
 import { ed25519Supported } from '@/lib/pharmacy/counter-snapshot-verifier';
+import { workspaceTimezone } from '@/lib/timezone';
 import { trpc } from '@/lib/trpc';
 import { Switch } from '@/components/ui/switch';
 
@@ -53,10 +54,16 @@ function errorText(error: unknown, fallback: string): string {
   return fallback;
 }
 
-function when(value: string | null, empty: string): string {
+/** A date and time on the pharmacy's own clock, never the browser's: "8 Dec 2026, 2:05 AM". */
+function when(value: string | null, empty: string, timeZone: string | null | undefined): string {
   if (!value) return empty;
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? empty : date.toLocaleString();
+  if (Number.isNaN(date.getTime())) return empty;
+  return new Intl.DateTimeFormat('en-PK', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+    timeZone: workspaceTimezone(timeZone),
+  }).format(date);
 }
 
 function NoticeLine({ notice }: { notice: Notice | null }) {
@@ -503,10 +510,12 @@ function BranchCounters({
   organizationId,
   branchId,
   branchName,
+  timeZone,
 }: {
   organizationId: string;
   branchId: string;
   branchName: string;
+  timeZone: string | null | undefined;
 }) {
   const utils = trpc.useUtils();
   const counters = trpc.pharmacyOffline.counters.useQuery({ branchId }, { retry: false });
@@ -660,17 +669,17 @@ function BranchCounters({
                     ) : null}
                   </div>
                   <p className="text-xs text-text-muted">
-                    Enrolled {when(row.enrolledAt, 'unknown')} ·{' '}
+                    Enrolled {when(row.enrolledAt, 'unknown', timeZone)} ·{' '}
                     {row.status === 'REVOKED'
-                      ? `revoked ${when(row.revokedAt, 'unknown')}`
+                      ? `revoked ${when(row.revokedAt, 'unknown', timeZone)}`
                       : counterHoldsLine(row, sellingOn)}{' '}
-                    · last seen {when(row.lastSeenAt, 'not recorded yet')}
+                    · last seen {when(row.lastSeenAt, 'not recorded yet', timeZone)}
                   </p>
                   {row.status === 'ACTIVE' ? (
                     <p className="text-xs text-text-muted">
                       {!row.credentialExpired
-                        ? `Credential valid until ${when(row.credentialExpiresAt, 'unknown')}; the counter renews it by itself when it opens online in its last 7 days.`
-                        : `Credential expired ${when(row.credentialExpiresAt, 'unknown')}: it gets no new price list, receipt numbers or stock for offline selling. Rotate it from that computer to renew it.`}
+                        ? `Credential valid until ${when(row.credentialExpiresAt, 'unknown', timeZone)}; the counter renews it by itself when it opens online in its last 7 days.`
+                        : `Credential expired ${when(row.credentialExpiresAt, 'unknown', timeZone)}: it gets no new price list, receipt numbers or stock for offline selling. Renew it on that computer.`}
                     </p>
                   ) : null}
                 </div>
@@ -760,22 +769,32 @@ function BranchCounters({
         </ul>
       )}
       <p className="text-xs text-text-muted">
-        A counter&apos;s credential is rotated from the computer that holds it. Another computer is
-        revoked here and enrolled again from that computer.
+        Renew a counter&apos;s sign-in on that same computer. To stop a lost or replaced computer,
+        revoke it here and enrol it again later.
       </p>
-      <p className="max-w-prose text-xs text-text-muted" data-counter-revoke-rule="">
-        Revoking from another computer: from that moment the server refuses everything the revoked
-        counter sends and its earmarked units go back to the branch. The next time it reaches the
-        server it deletes its price lists, receipt numbers, unfinished bills and stored page, and it
-        can never take another sale; once its signed price list ends (at most 8 hours) it cannot
-        sell offline even if it never reconnects. Offline sales it never sent are not deleted: that
-        computer keeps them, read-only, under Sales to reconcile on the counter page, for a manager
-        to export and record what was done with each one. Sales it sent before the revoke stay
-        booked.
-      </p>
+      <div className="max-w-prose space-y-1 text-xs text-text-muted" data-counter-revoke-rule="">
+        <p>
+          A revoked counter can never sell again. Sales it never sent stay on that computer under
+          Sales to reconcile, for a manager to review.
+        </p>
+        <details>
+          <summary className="min-h-11 cursor-pointer py-2 font-medium text-text-body">
+            More detail
+          </summary>
+          <p>
+            From the moment you revoke, the server refuses everything that counter sends and the
+            units set aside for it go back to the branch. The next time it reaches the server it
+            deletes its price lists, receipt numbers, unfinished bills and stored page. Once its
+            signed price list ends (at most 8 hours) it cannot sell offline, even if it never
+            reconnects. Offline sales it never sent are not deleted: that computer keeps them,
+            read-only, under Sales to reconcile on the counter page, for a manager to export and
+            record what was done with each one. Sales it sent before the revoke stay booked.
+          </p>
+        </details>
+      </div>
       <NoticeLine notice={notice} />
       <OfflineCashSellingSwitch branchId={branchId} />
-      <ReceiptNumberGaps branchId={branchId} />
+      <ReceiptNumberGaps branchId={branchId} timeZone={timeZone} />
     </div>
   );
 }
@@ -841,7 +860,13 @@ function OfflineCashSellingSwitch({ branchId }: { branchId: string }) {
  * DEV-957 phase 2: receipt numbers a revoked counter, or one whose credential expired,
  * reserved and never printed. They are never reused; this explains each gap.
  */
-function ReceiptNumberGaps({ branchId }: { branchId: string }) {
+function ReceiptNumberGaps({
+  branchId,
+  timeZone,
+}: {
+  branchId: string;
+  timeZone: string | null | undefined;
+}) {
   const gaps = trpc.pharmacyOffline.receiptNumberGaps.useQuery({ branchId }, { retry: false });
   return (
     <div className="space-y-2 border-t border-border-subtle pt-4" data-counter-receipt-gaps="">
@@ -874,8 +899,8 @@ function ReceiptNumberGaps({ branchId }: { branchId: string }) {
                 </span>{' '}
                 ({gap.unused} unused, block {gap.blockStart} to {gap.blockEnd}) · {gap.deviceName} ·{' '}
                 {gap.cause === 'REVOKED'
-                  ? `counter revoked ${when(gap.since, 'unknown')}`
-                  : `credential expired ${when(gap.since, 'unknown')}; unused unless a manager renews it`}
+                  ? `counter revoked ${when(gap.since, 'unknown', timeZone)}`
+                  : `credential expired ${when(gap.since, 'unknown', timeZone)}; unused unless a manager renews it`}
               </li>
             ))}
           </ul>
@@ -1023,6 +1048,7 @@ export function PharmacyCounterComputersConsole({
           organizationId={organizationId}
           branchId={branchId}
           branchName={branch.name}
+          timeZone={branchesQuery.data?.timezone}
         />
       </SectionCard>
     </>
