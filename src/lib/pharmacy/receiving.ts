@@ -612,7 +612,7 @@ export function matchReceiptLineResult(input: {
     if (observed < expected) {
       exceptions.push({
         kind: 'SHORTAGE',
-        detail: `Ordered ${expected} canonical units; ${observed} received so far, short by ${expected - observed}.`,
+        detail: `Ordered ${expected} units; ${observed} received so far, short by ${expected - observed}.`,
         expectedUnits: expected,
         observedUnits: observed,
         expectedMinor: null,
@@ -621,7 +621,7 @@ export function matchReceiptLineResult(input: {
     } else if (observed > expected) {
       exceptions.push({
         kind: 'OVERAGE',
-        detail: `Ordered ${expected} canonical units; ${observed} received so far, over by ${observed - expected}.`,
+        detail: `Ordered ${expected} units; ${observed} received so far, over by ${observed - expected}.`,
         expectedUnits: expected,
         observedUnits: observed,
         expectedMinor: null,
@@ -643,7 +643,7 @@ export function matchReceiptLineResult(input: {
         exceptions.push({
           kind: 'BONUS_SHORTAGE',
           detail:
-            `Scheme promised ${ordered.bonusCanonicalUnits} free canonical units; ` +
+            `Scheme promised ${ordered.bonusCanonicalUnits} free units; ` +
             `${bonusObserved} received so far, short by ${ordered.bonusCanonicalUnits - bonusObserved}.`,
           expectedUnits: ordered.bonusCanonicalUnits,
           observedUnits: bonusObserved,
@@ -662,7 +662,7 @@ export function matchReceiptLineResult(input: {
       exceptions.push({
         kind: 'SCHEME_EXPIRED',
         detail:
-          `Scheme of ${ordered.bonusCanonicalUnits} free canonical units was valid until ` +
+          `Scheme of ${ordered.bonusCanonicalUnits} free units was valid until ` +
           `${validUntilDay}; goods arrived ` +
           `${arrivalDay}. Confirm the distributor still honours it.`,
         expectedUnits: null,
@@ -677,7 +677,7 @@ export function matchReceiptLineResult(input: {
     exceptions.push({
       kind: 'DAMAGE',
       detail:
-        `${received.rejectedCanonicalUnits} of ${received.arrivedCanonicalUnits} canonical units rejected at receipt` +
+        `${received.rejectedCanonicalUnits} of ${received.arrivedCanonicalUnits} units rejected at receipt` +
         `${received.rejectionReason ? `: ${received.rejectionReason}` : '.'}`,
       expectedUnits: received.arrivedCanonicalUnits,
       observedUnits: received.rejectedCanonicalUnits,
@@ -771,7 +771,7 @@ export function matchReceiptLineResult(input: {
   if (ordered && received.canonicalUnitsPerPack !== ordered.canonicalUnitsPerPack) {
     exceptions.push({
       kind: 'PACK_CONFLICT',
-      detail: `Ordered in packs of ${ordered.canonicalUnitsPerPack} canonical units; delivered in packs of ${received.canonicalUnitsPerPack}.`,
+      detail: `Ordered in packs of ${ordered.canonicalUnitsPerPack} units; delivered in packs of ${received.canonicalUnitsPerPack}.`,
       expectedUnits: ordered.canonicalUnitsPerPack,
       observedUnits: received.canonicalUnitsPerPack,
       expectedMinor: null,
