@@ -230,6 +230,8 @@ describe.skipIf(!runtimeUrl)('provider refund accounts under database scope', ()
             ...input,
             previousId: part.id,
             commandKey: prefix + '-too-large',
+            // P29: each settlement carries its own provider reference.
+            slipRef: 'TOO-LARGE-SLIP',
             settlementAmountMinor: 835,
           },
           pin
@@ -244,6 +246,8 @@ describe.skipIf(!runtimeUrl)('provider refund accounts under database scope', ()
           ...input,
           previousId: part.id,
           commandKey: prefix + '-balance',
+          // P29: each settlement carries its own provider reference.
+          slipRef: 'BALANCE-SLIP',
           settlementAmountMinor: undefined,
         },
         pin
