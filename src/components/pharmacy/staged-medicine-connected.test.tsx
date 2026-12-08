@@ -1,4 +1,5 @@
 import { selectFieldControl } from '@/lib/testing/select-field';
+import { reachUserRow } from '../../../tests/helpers/branch-reach-fakes';
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -48,7 +49,11 @@ function makeDb() {
     $transaction: async (run: (tx: unknown) => unknown) => run(db),
     // The staging advisory lock; one in-memory tenant has nothing to serialize.
     $executeRaw: async () => 0,
-    user: { findUnique: async () => ({ organizationRole: null, permissionOverrides: [] }) },
+    user: {
+      findUnique: async () => ({ organizationRole: null, permissionOverrides: [] }),
+      // The owner by the one rule (system Owner role AND role ADMIN) reaches every branch.
+      findFirst: async () => reachUserRow('owner'),
+    },
     pharmacyBranch: {
       findFirst: async () => ({ id: 'branch_a' }),
       findMany: async () => [{ id: 'branch_a', name: 'Branch A' }],

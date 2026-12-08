@@ -98,10 +98,13 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
   );
   const capture = trpc.pharmacyPrescriptions.capture.useMutation();
   const uploadSource = trpc.pharmacyPrescriptions.uploadSource.useMutation();
+  const [refillNotice, setRefillNotice] = useState<{ branchId: string; fillId: string } | null>(
+    null
+  );
   const captureReminder = trpc.pharmacyPrescriptions.captureRefillReminder.useMutation({
-    onSuccess: async () => {
+    onSuccess: async (_, { branchId, fillId }) => {
       await utils.pharmacyPrescriptions.workspace.invalidate();
-      setNotice('Refill reminder captured. Nothing has been sent.');
+      setRefillNotice({ branchId, fillId });
     },
   });
   const [notice, setNotice] = useState('');
@@ -167,7 +170,7 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
 
   async function submitReminder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setNotice('');
+    setRefillNotice(null);
     const data = new FormData(event.currentTarget);
     const fillId = String(data.get('fillId'));
     await captureReminder.mutateAsync({
@@ -779,7 +782,10 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                   className={`${fieldClass} min-w-56`}
                   value={effectiveBranchId}
                   disabled={workspace.data.branches.length === 0 || captureReminder.isPending}
-                  onChange={(event) => setSelectedBranchId(event.target.value)}
+                  onChange={(event) => {
+                    setRefillNotice(null);
+                    setSelectedBranchId(event.target.value);
+                  }}
                 >
                   {workspace.data.branches.length === 0 ? (
                     <option value="">No active branch</option>
@@ -822,18 +828,8 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                     const reminder = workspace.data.reminderCaptures.find(
                       (capture) => capture.prescriptionFillId === fill.id
                     );
-                    return reminder ? (
-                      <MedicationCard
-                        key={fill.id}
-                        card={{
-                          ...reminder,
-                          reminderAt: new Date(reminder.reminderAt),
-                          expectedExhaustionAt: new Date(reminder.expectedExhaustionAt),
-                        }}
-                      />
-                    ) : (
+                    const reminderForm = !reminder ? (
                       <form
-                        key={fill.id}
                         className="rounded-lg border border-border-subtle bg-surface-sunken p-5"
                         onSubmit={submitReminder}
                       >
@@ -906,6 +902,30 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                           </Button>
                         </div>
                       </form>
+                    ) : null;
+
+                    return (
+                      <div key={fill.id}>
+                        {reminderForm}
+                        {/* Keep the live region mounted as the form becomes a card. */}
+                        <div role="status">
+                          {refillNotice?.branchId === effectiveBranchId &&
+                          refillNotice.fillId === fill.id ? (
+                            <p className="my-2 text-sm text-success">
+                              Refill reminder captured. Nothing has been sent.
+                            </p>
+                          ) : null}
+                        </div>
+                        {reminder ? (
+                          <MedicationCard
+                            card={{
+                              ...reminder,
+                              reminderAt: new Date(reminder.reminderAt),
+                              expectedExhaustionAt: new Date(reminder.expectedExhaustionAt),
+                            }}
+                          />
+                        ) : null}
+                      </div>
                     );
                   }
                 )}

@@ -23,6 +23,10 @@ import {
 } from './owner-trade-charts';
 import { Balances, BranchComparison, Expiry, Reorder, Safety } from './owner-position-cards';
 import styles from './owner-charts.module.css';
+import { DashboardSalesFilter, useDashboardSalesPeriod } from './dashboard-sales-filter';
+import { FilterChips } from '@/components/ui/filter-chips';
+import { formatDashboardDay, formatDashboardPeriod } from '@/lib/pharmacy/dashboard-period';
+import type { DashboardTradeSources } from '@/lib/pharmacy/dashboard-trade';
 
 export const dashboardRefresh = {
   retry: false,
@@ -97,13 +101,43 @@ export function OwnerCharts({
   const financial = catalog.permissions.financial && command.data?.permissions.financial !== false;
   const hasComparison = branches.length > 1 && catalog.permissions.owner;
   const scope = branchId ? { branchId } : {};
-  const days = trpc.pharmacyReports.dailyTrade.useQuery(
-    { ...scope, days: 30 },
-    { ...dashboardRefresh, enabled: financial && visible('trade') }
+  const periodControl = useDashboardSalesPeriod(today);
+  const trade = trpc.pharmacyReports.dashboardTrade.useQuery(
+    { ...periodControl.input, ...scope },
+    { ...dashboardRefresh, enabled: financial && (visible('trade') || visible('branches')) }
   );
-  const comparison = trpc.pharmacyReports.branchComparison.useQuery(
-    { from: today, to: today, dashboard: true },
-    { ...dashboardRefresh, enabled: financial && hasComparison && visible('branches') }
+  const days = { ...trade, data: trade.data?.points };
+  const comparison = trpc.pharmacyReports.dashboardTrade.useQuery(periodControl.input, {
+    ...dashboardRefresh,
+    enabled: financial && hasComparison && visible('branches') && Boolean(branchId),
+  });
+  const compared = branchId ? comparison : trade;
+  const importError = [trade.error, compared.error].find(
+    (error) => error?.data?.code === 'PRECONDITION_FAILED'
+  );
+  const currentPosition =
+    trade.data?.currentPositionAvailable ??
+    (periodControl.period.from <= today && today <= periodControl.period.to);
+  const period = trade.data?.period ?? periodControl.period;
+  const periodDays = (Date.parse(period.to) - Date.parse(period.from)) / 86400000 + 1;
+  const boundedComparison = periodDays <= 90;
+  const comparisonPosition = trpc.pharmacyReports.branchComparison.useQuery(
+    {
+      from: boundedComparison ? period.from : today,
+      to: boundedComparison ? period.to : today,
+      dashboard: true,
+      ...(period.view === 'live' && boundedComparison
+        ? { dashboardDemandPeriod: true as const }
+        : {}),
+    },
+    {
+      ...dashboardRefresh,
+      enabled:
+        financial &&
+        hasComparison &&
+        visible('branches') &&
+        (currentPosition || (period.view === 'live' && boundedComparison)),
+    }
   );
   const allStock = trpc.pharmacyReports.commandCentre.useQuery(
     { from: today, to: today, dashboard: true },
@@ -120,7 +154,8 @@ export function OwnerCharts({
     const amount = Math.abs(n) / 100;
     return (
       (n < 0 ? '−' : '') +
-      (prefix ? prefix + ' ' : '') +
+      // A no-break space keeps the currency with its amount when a narrow cell wraps.
+      (prefix ? prefix + '\u00a0' : '') +
       (compact && amount >= 1000
         ? new Intl.NumberFormat('en-GB', { notation: 'compact', maximumFractionDigits: 1 })
             .format(amount)
@@ -138,7 +173,7 @@ export function OwnerCharts({
     command,
     approvals,
     ...(financial && visible('trade') ? [days] : []),
-    ...(financial && hasComparison && visible('branches') ? [comparison] : []),
+    ...(financial && hasComparison && visible('branches') && branchId ? [comparison] : []),
     ...(branchId && visible('stock') ? [allStock] : []),
   ];
   const asOf = command.data?.freshness.asOf;
@@ -175,6 +210,7 @@ export function OwnerCharts({
     year: 'numeric',
     timeZone: 'UTC',
   }).format(new Date(today + 'T12:00:00Z'));
+  // Stock, reorder and money owed are positions, not period totals: they always show today.
   const m = command.data?.metrics ?? {};
   const safetyKeys = (['safety', 'coverage', 'exceptions'] as const).filter(visible);
   const registryOrder = layout.widgets.every((w, i) => w.key === PHARMACY_WIDGET_REGISTRY[i]?.key);
@@ -203,7 +239,18 @@ export function OwnerCharts({
     };
   };
   const ready = (label: string, children: ReactNode) =>
-    command.data ? children : <Pending query={command} label={label} />;
+    command.data ? (
+      <div className="flex h-full flex-col">
+        {!currentPosition && (
+          <p className="mb-2 text-sm text-text-muted">As of today · not part of the period</p>
+        )}
+        {children}
+      </div>
+    ) : (
+      <Pending query={command} label={label} />
+    );
+  const sources = trade.data?.sources ?? null;
+  const periodText = formatDashboardPeriod(period);
   const cards = [
     financial &&
       slot(
@@ -213,12 +260,21 @@ export function OwnerCharts({
         days.data ? (
           <TradeTiles
             points={days.data}
+            total={trade.data?.total}
+            periodLabel={
+              period.view === 'live' && period.preset === 'today' ? undefined : periodText
+            }
+            closedDays={trade.data?.closedDays}
+            periodDays={periodDays}
+            todayOnly={period.from === today && period.to === today}
+            unavailable={sources?.imported ? 'Not in imported sales history' : undefined}
+            unit={trade.data?.chartUnit}
             money={money}
             branches={selected ? [selected] : branches}
             href={href}
           />
         ) : days.error ? (
-          <Pending query={days} label="Today’s trading figures" />
+          <Pending query={days} label="Sales figures" />
         ) : (
           <TradeTilesLoading />
         )
@@ -229,7 +285,14 @@ export function OwnerCharts({
         1,
         hasComparison ? styles.half : styles.full,
         days.data ? (
-          <DailyChart key={branchId} points={days.data} money={money} />
+          <DailyChart
+            key={branchId}
+            points={days.data}
+            money={money}
+            today={today}
+            unit={trade.data?.chartUnit}
+            fullPeriod
+          />
         ) : (
           <Pending query={days} label="Sales and margin by day" />
         )
@@ -240,15 +303,29 @@ export function OwnerCharts({
         'branches',
         2,
         styles.half,
-        comparison.data ? (
+        compared.data ? (
           <BranchComparison
-            rows={comparison.data.rows}
+            rows={compared.data.rows.map((row) => {
+              const position = comparisonPosition.data?.rows.find(
+                (p) => p.branchId === row.branchId
+              );
+              return {
+                ...row,
+                lostDemandEstimateMinor:
+                  period.view === 'live' && boundedComparison
+                    ? (position?.lostDemandEstimateMinor ?? null)
+                    : null,
+                expiryAtRiskMinor: currentPosition ? (position?.expiryAtRiskMinor ?? null) : null,
+                khataAgingMinor: currentPosition ? (position?.khataAgingMinor ?? null) : null,
+              };
+            })}
+            periodLabel={period.from === today && period.to === today ? 'Today' : periodText}
             selected={branchId}
             pick={pick}
             money={money}
           />
         ) : (
-          <Pending query={comparison} label="Branches today" />
+          <Pending query={compared} label="Branches" />
         )
       ),
     financial &&
@@ -315,23 +392,22 @@ export function OwnerCharts({
         variant="compact"
         showMarker={false}
         className={styles.header}
-        heading={'Today at ' + (selected?.name ?? organizationName)}
+        heading={'Sales at ' + (selected?.name ?? organizationName)}
         description={fullDate + (stamp ? ' · figures up to ' + stamp : '')}
         actions={
           <>
             {branches.length > 1 && (
-              <div className={styles.segment} role="group" aria-label="Dashboard branch">
-                {[{ id: '', name: 'All branches' }, ...branches].map((b) => (
-                  <Button
-                    key={b.id}
-                    variant="ghost"
-                    onClick={() => pick(b.id)}
-                    aria-pressed={branchId === b.id}
-                  >
-                    {b.name}
-                  </Button>
-                ))}
-              </div>
+              <FilterChips
+                variant="segmented"
+                role="group"
+                aria-label="Dashboard branch"
+                value={branchId}
+                onChange={pick}
+                items={[{ id: '', name: 'All branches' }, ...branches].map((b) => ({
+                  value: b.id,
+                  label: b.name,
+                }))}
+              />
             )}
             {waiting > 0 && (
               <Link
@@ -360,6 +436,22 @@ export function OwnerCharts({
           </>
         }
       />
+      {financial && (
+        <div className="flex flex-col gap-2">
+          <DashboardSalesFilter
+            key={JSON.stringify(trade.data?.period ?? periodControl.period)}
+            control={periodControl}
+            resolved={trade.data?.period}
+          />
+          {period.view === 'all-time' && importError && <p role="alert">{importError.message}</p>}
+          {period.view === 'all-time' && trade.data?.lastImportedDay && (
+            <p className="text-sm text-text-muted">
+              Includes sales imported from your previous system up to{' '}
+              {formatDashboardDay(trade.data.lastImportedDay)}.
+            </p>
+          )}
+        </div>
+      )}
       {editor}
       {!financial && (
         <p role="status" className={styles.restricted}>
@@ -370,6 +462,76 @@ export function OwnerCharts({
       <div className={styles.grid} aria-label="Business dashboard" role="region">
         {cards.map((card) => card.node)}
       </div>
+      {financial && sources?.imported && <SalesSources sources={sources} money={money} />}
     </div>
+  );
+}
+
+/** All-time only: the two halves of the total, either side of the Abuzar cut-over. */
+function SalesSources({ sources, money }: { sources: DashboardTradeSources; money: Money }) {
+  const rows = [
+    sources.imported && {
+      key: 'imported',
+      name: 'Imported sales history',
+      ...sources.imported,
+    },
+    sources.devFathom && {
+      key: 'devfathom',
+      name: 'Recorded in DevFathom',
+      ...sources.devFathom,
+    },
+  ].filter((row) => Boolean(row)) as {
+    key: string;
+    name: string;
+    from: string;
+    to: string;
+    salesMinor: number;
+    refundsMinor: number;
+  }[];
+  return (
+    <SectionCard
+      role="region"
+      className={styles.panel + ' mt-4'}
+      aria-labelledby="sales-sources-heading"
+    >
+      <h2 id="sales-sources-heading">Where these sales come from</h2>
+      <p>
+        For the branch with imported sales history, DevFathom sales count from the day after its
+        last imported day.
+      </p>
+      <div className="mt-3 overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-border-subtle text-left font-mono text-[11px] tracking-wide text-text-muted uppercase">
+              <th scope="col" className="py-2 pr-3 font-medium">
+                Source and days
+              </th>
+              <th scope="col" className="py-2 pr-3 text-right font-medium">
+                Sales
+              </th>
+              <th scope="col" className="py-2 text-right font-medium">
+                Refunds
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.key} className="border-b border-border-subtle last:border-0">
+                <th scope="row" className="py-2 pr-3 text-left align-top font-normal">
+                  <span className="block font-medium text-text-strong">{row.name}</span>
+                  <span className="block text-text-muted">{formatDashboardPeriod(row)}</span>
+                </th>
+                <td className="py-2 pr-3 text-right align-top whitespace-nowrap tabular-nums">
+                  {money(row.salesMinor)}
+                </td>
+                <td className="py-2 text-right align-top whitespace-nowrap tabular-nums">
+                  {money(row.refundsMinor)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </SectionCard>
   );
 }

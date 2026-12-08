@@ -15,6 +15,7 @@
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
+import { hasEffectiveConsent } from './consent-writer';
 import { maskedPatient } from './patient-prescriptions';
 import { prescriptionIsCurrent } from './prescription-calendar';
 
@@ -115,12 +116,6 @@ export async function readCounterPatientPanel(
       cnic: true,
       phone: true,
       dateOfBirth: true,
-      consents: {
-        where: { purpose: 'DISPENSING' },
-        orderBy: { version: 'desc' },
-        select: { granted: true, revokedAt: true },
-        take: 1,
-      },
       prescriptions: {
         orderBy: { capturedAt: 'desc' },
         take: 10,
@@ -143,7 +138,8 @@ export async function readCounterPatientPanel(
               authorizedCanonicalUnits: true,
               medicine: { select: { productName: true } },
               presentation: { select: { presentation: true } },
-              fills: { select: { quantityCanonicalUnits: true } },
+              // A fill reversed by a voided sale no longer uses up the line.
+              fills: { where: { reversedAt: null }, select: { quantityCanonicalUnits: true } },
               pharmacistReviewItems: {
                 select: {
                   decisions: {
@@ -165,14 +161,16 @@ export async function readCounterPatientPanel(
   });
 
   const masked = maskedPatient(patient);
-  const consent = patient.consents[0];
+  // Same channel-agnostic rule as the server dispensing gate, so the panel never
+  // shows consent the sale would then refuse.
+  const dispensingConsent = await hasEffectiveConsent(db, organizationId, patient.id, 'DISPENSING');
 
   return {
     patientId: masked.id,
     displayName: masked.displayName,
     cnic: masked.cnic,
     phone: masked.phone,
-    dispensingConsent: Boolean(consent?.granted) && consent?.revokedAt === null,
+    dispensingConsent,
     prescriptions: patient.prescriptions.map((prescription) => ({
       prescriptionId: prescription.id,
       prescriberName: prescription.prescriber.name,

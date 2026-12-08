@@ -13,6 +13,14 @@ import {
 } from '@/lib/restaurant/credential-lifecycle';
 import { isLockedOut } from '@/lib/restaurant/operator-credentials';
 import { requirePasswordReauthentication } from '@/lib/password-reauthentication';
+import {
+  admittedBranchIds,
+  CONVERTED_ACCESS_AWAITING_OWNER_REFUSAL,
+  hasUnkeptConvertedAccess,
+  isBranchOwner,
+  GROUP_B_REACH,
+  reachesAllBranches,
+} from '@/lib/pharmacy/branch-admission';
 import { ownPinProblem } from '@/lib/pharmacy/own-pin-policy';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
@@ -224,19 +232,48 @@ export async function managesStaffPins(db: ScopedDb, actor: PinResetParty): Prom
  *   - the owner (the live all-capability identity) may reset anyone else;
  *   - an administrator, or a member granted `staff:manage`, may reset only a member below
  *     them: never another administrator or the owner;
- *   - nobody else may reset anyone.
+ *   - nobody else may reset anyone;
+ *   - unless the actor is the tenant owner, they must share at least one active branch
+ *     with the member (checked when `organizationId` is given: the pharmacy callers).
  * Returns a refusal, or null when the reset may proceed.
  */
 export async function pinResetDenial(
   db: ScopedDb,
   actor: PinResetParty,
-  target: PinResetParty
+  target: PinResetParty,
+  organizationId?: string
 ): Promise<string | null> {
   if (actor.id === target.id) return 'Change your own PIN under Your PIN.';
   if (!(await managesStaffPins(db, actor)))
     return 'Only the owner or a manager who manages staff can reset a PIN.';
-  if (hasAllCapabilityAccess(actor)) return null;
-  if (hasAllCapabilityAccess(target) || target.role === 'ADMIN')
+  const allCapability = hasAllCapabilityAccess(actor);
+  // The restaurant caller has no pharmacy branches and passes no organisation.
+  if (allCapability && !organizationId) return null;
+  // In pharmacy the owner is all-capability access AND role ADMIN (the one owner rule): a
+  // non-administrator on the Owner template is not the owner and may not reset an administrator.
+  const isOwner = allCapability && (!organizationId || actor.role === 'ADMIN');
+  if (!isOwner && (hasAllCapabilityAccess(target) || target.role === 'ADMIN'))
     return "Only the owner can reset this person's PIN.";
-  return null;
+  if (!organizationId) return null;
+  const scope = { organizationId };
+  // The owner (all-capability access AND role ADMIN) or a holder of the all-branches grant resets
+  // across branches; everyone else only for a member who shares one of their reached branches.
+  if (await isBranchOwner(db, { ...scope, actorId: actor.id })) return null;
+  if (await reachesAllBranches(db, { ...scope, actorId: actor.id }, GROUP_B_REACH)) return null;
+  const actorBranches = await admittedBranchIds(db, { ...scope, actorId: actor.id });
+  const shared =
+    actorBranches.size > 0 &&
+    (await db.pharmacyBranchAssignment.findFirst({
+      where: {
+        organizationId,
+        userId: target.id,
+        active: true,
+        branchId: { in: [...actorBranches] },
+      },
+      select: { id: true },
+    }));
+  if (shared) return null;
+  if (await hasUnkeptConvertedAccess(db, { ...scope, actorId: actor.id }))
+    return CONVERTED_ACCESS_AWAITING_OWNER_REFUSAL;
+  return 'You can only reset the PIN of someone who works at one of your branches.';
 }

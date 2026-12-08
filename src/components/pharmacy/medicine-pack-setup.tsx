@@ -43,7 +43,7 @@ export function MedicinePackSetup() {
     onSuccess: async (result) => {
       setMessage(
         'status' in result
-          ? 'Pack submitted for catalogue approval.'
+          ? 'Pack submitted for catalog approval.'
           : 'Pack created. Return to Pharmacy setup to continue with opening stock.'
       );
       setLevel('');
@@ -363,7 +363,7 @@ function PackBarcodeEditor({
   const [message, setMessage] = useState('');
   const save = trpc.pharmacyMedicine.setPackBarcode.useMutation({
     onSuccess: async (row) => {
-      if ('status' in row) setMessage('Barcode submitted for catalogue approval.');
+      if ('status' in row) setMessage('Barcode submitted for catalog approval.');
       else {
         setCode(row.code);
         setMessage(`Barcode ${row.code} saved on this pack.`);

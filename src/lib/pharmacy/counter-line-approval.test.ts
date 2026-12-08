@@ -9,6 +9,7 @@ import {
   mayApproveCounterLine,
 } from './counter-line-approval';
 import { can } from '@/lib/abac';
+import { clearRateLimit } from '@/lib/rate-limit';
 import { isLockedOut, verifyOperatorCredential } from '@/lib/restaurant/operator-credentials';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 
@@ -17,6 +18,7 @@ import { withTenantDb } from '@/lib/tenancy/scoped-db';
 vi.mock('@/lib/approval-authenticator', async () => {
   const { verifyOperatorCredential } = await import('@/lib/restaurant/operator-credentials');
   return {
+    approvalSecretKindFor: vi.fn(async () => 'PIN'),
     verifyApprovalSecret: async (
       _db: unknown,
       input: { secret: string; credentialHash: string }
@@ -28,6 +30,8 @@ vi.mock('@/lib/tenancy/scoped-db', () => ({ withTenantDb: vi.fn() }));
 vi.mock('@/lib/abac', () => ({ can: vi.fn() }));
 vi.mock('bcryptjs', () => ({ hash: vi.fn(async () => 'dummy-hash') }));
 vi.mock('@/lib/restaurant/operator-credentials', () => ({
+  LOCKOUT_DURATION_MS: 900_000,
+  MAX_FAILED_ATTEMPTS: 5,
   OPERATOR_CREDENTIAL_BCRYPT_COST: 12,
   verifyOperatorCredential: vi.fn(),
   isLockedOut: vi.fn(() => false),
@@ -37,8 +41,33 @@ vi.mock('@/lib/restaurant/operator-credentials', () => ({
 
 const scope = { organizationId: 'org', branchId: 'branch', actorId: 'cashier' };
 const pin = { staffProfileId: 'staff-manager', pin: '1234' };
-const actor = { id: 'cashier', organizationId: 'org', status: 'ACTIVE', role: 'EMPLOYEE' };
-const manager = { id: 'manager', organizationId: 'org', status: 'ACTIVE', role: 'EMPLOYEE' };
+// OW3: branch reach reads the live row's `organizationRole` and `permissionOverrides`, so every
+// person carries both (an ordinary employee: no role, no overrides).
+const plain = { organizationRole: null, permissionOverrides: [] as unknown[] };
+const actor = {
+  id: 'cashier',
+  organizationId: 'org',
+  status: 'ACTIVE',
+  role: 'EMPLOYEE',
+  ...plain,
+};
+const manager = {
+  id: 'manager',
+  organizationId: 'org',
+  status: 'ACTIVE',
+  role: 'EMPLOYEE',
+  ...plain,
+};
+/** What `branchReach` reads besides the user row: the active branches and this person's assignments. */
+function reachRows(assigned: string[] = [scope.branchId]) {
+  return {
+    pharmacyBranch: { findMany: vi.fn().mockResolvedValue([{ id: scope.branchId }]) },
+    pharmacyBranchAssignment: {
+      findFirst: vi.fn().mockResolvedValue(assigned.length ? { branchId: scope.branchId } : null),
+      findMany: vi.fn().mockResolvedValue(assigned.map((branchId) => ({ branchId }))),
+    },
+  };
+}
 
 /** `holders` hold the checked capability; `others` are the other members with a live PIN. */
 function fixture(approver = manager, holders: string[] = ['manager'], others = [manager]) {
@@ -47,6 +76,7 @@ function fixture(approver = manager, holders: string[] = ['manager'], others = [
     async (_type, _pin, credentialHash) => credentialHash === 'hash'
   );
   const db = {
+    ...reachRows(),
     $queryRaw: vi.fn(),
     user: {
       findFirst: vi.fn().mockResolvedValue(actor),
@@ -55,7 +85,7 @@ function fixture(approver = manager, holders: string[] = ['manager'], others = [
       findFirst: vi.fn().mockResolvedValue({
         id: 'cred',
         credentialHash: 'hash',
-        staffProfile: { status: 'ACTIVE', user: approver },
+        staffProfile: { status: 'ACTIVE', displayName: 'Sana', user: approver },
       }),
       findMany: vi.fn().mockResolvedValue(
         others.map((user, index) => ({
@@ -77,12 +107,73 @@ function expectDummyCompareOnly(db: ReturnType<typeof fixture>) {
   expect(db.restaurantOperatorCredential.update).not.toHaveBeenCalled();
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  await Promise.all(
+    ['cashier', 'manager', 'owner'].map((id) =>
+      clearRateLimit(JSON.stringify(['pharmacy-approval-requester', scope.organizationId, id]))
+    )
+  );
   vi.clearAllMocks();
   vi.mocked(isLockedOut).mockReturnValue(false);
 });
 
 describe('counter discount approval (#520)', () => {
+  it('requires branch admission before a named approval and rechecks it in the sale', async () => {
+    const db = fixture();
+    const approval = await authorizeCounterApproval(db as never, scope, 'DISCOUNT', pin);
+    db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+    db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+    const unassigned = {
+      ...manager,
+      name: 'Sana',
+      permissionOverrides: [],
+      organizationRole: null,
+    };
+    db.user.findFirst.mockResolvedValue(unassigned);
+    await expect(confirmCounterApproval(db as never, scope, 'DISCOUNT', approval)).rejects.toThrow(
+      'Sana is not assigned to this branch.'
+    );
+    await expect(authorizeCounterApproval(db as never, scope, 'DISCOUNT', pin)).rejects.toThrow(
+      'Sana is not assigned to this branch.'
+    );
+    db.user.findFirst.mockResolvedValue({
+      ...unassigned,
+      organizationRole: { key: 'owner', isSystem: true, permissions: [] },
+    });
+    await expect(
+      authorizeCounterApproval(db as never, scope, 'DISCOUNT', pin)
+    ).resolves.toMatchObject({ approvedByUserId: manager.id });
+  });
+
+  it.each([
+    [
+      'an ADMIN holding the * allow',
+      { role: 'ADMIN', permissions: [{ capability: '*', effect: 'ALLOW' }] },
+    ],
+    [
+      'a non-owner holding the all-branches override',
+      { role: 'EMPLOYEE', overrides: [{ capability: 'pharmacy:all-branches', effect: 'ALLOW' }] },
+    ],
+  ])('admits %s at a branch they hold no assignment to', async (_name, grant) => {
+    const db = fixture();
+    db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+    db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+    const organizationRole =
+      'permissions' in grant
+        ? { key: 'admin', isSystem: false, permissions: grant.permissions }
+        : null;
+    db.user.findFirst.mockResolvedValue({
+      ...manager,
+      name: 'Sana',
+      role: grant.role,
+      organizationRole,
+      permissionOverrides: 'overrides' in grant ? grant.overrides : [],
+    });
+    await expect(
+      authorizeCounterApproval(db as never, scope, 'DISCOUNT', pin)
+    ).resolves.toMatchObject({ approvedByUserId: manager.id });
+  });
+
   it('refuses a discount with no PIN approval before reading any credential', async () => {
     const db = fixture();
     await expect(authorizeCounterApproval(db as never, scope, 'DISCOUNT')).rejects.toBeInstanceOf(
@@ -98,6 +189,7 @@ describe('counter discount approval (#520)', () => {
       approvalPolicy: 'MANAGER_PIN',
       selfApproved: false,
       credentialId: 'cred',
+      approvalBranchId: scope.branchId,
     });
     expect(can).toHaveBeenCalledWith(manager, 'pharmacy:manage', undefined, expect.anything());
     expect(db.restaurantOperatorCredential.update).toHaveBeenCalledWith({
@@ -178,6 +270,7 @@ describe('counter discount approval (#520)', () => {
       approvalPolicy: 'SOLE_APPROVER_PIN_REAUTH',
       selfApproved: true,
       credentialId: 'cred',
+      approvalBranchId: scope.branchId,
     });
     expect(verifyOperatorCredential).toHaveBeenCalledWith('PIN', '1234', 'hash');
   });
@@ -239,6 +332,7 @@ describe('counter scanned-pack FEFO approval (DEV-843)', () => {
       approvalPolicy: 'MANAGER_PIN',
       selfApproved: false,
       credentialId: 'cred',
+      approvalBranchId: scope.branchId,
     });
     expect(can).toHaveBeenCalledWith(manager, 'pharmacy:manage', undefined, expect.anything());
     expect(can).not.toHaveBeenCalledWith(
@@ -296,6 +390,7 @@ describe('counter scanned-pack FEFO approval (DEV-843)', () => {
       approvalPolicy: 'SOLE_APPROVER_PIN_REAUTH',
       selfApproved: true,
       credentialId: 'cred',
+      approvalBranchId: scope.branchId,
     });
   });
 });
@@ -311,6 +406,17 @@ describe('counter FEFO-override approval (#520)', () => {
     });
     expect(can).toHaveBeenCalledWith(actor, 'pharmacy:dispense', undefined, expect.anything());
     expect(db.restaurantOperatorCredential.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('verifies the explicitly named pharmacist even when the operator may approve on duty', async () => {
+    const db = fixture(manager, ['cashier', 'manager']);
+    await expect(
+      authorizeCounterApproval(db as never, scope, 'FEFO_OVERRIDE', pin)
+    ).resolves.toMatchObject({
+      approvedByUserId: 'manager',
+      credentialId: 'cred',
+      approvalBranchId: scope.branchId,
+    });
   });
 
   it('refuses a non-pharmacist override without a pharmacist PIN', async () => {
@@ -330,6 +436,7 @@ describe('counter FEFO-override approval (#520)', () => {
       approvalPolicy: 'PHARMACIST_PIN',
       selfApproved: false,
       credentialId: 'cred',
+      approvalBranchId: scope.branchId,
     });
   });
 
@@ -423,6 +530,7 @@ describe('DEV-290: Khata over-limit approval at the till', () => {
       approvalPolicy: 'MANAGER_PIN',
       selfApproved: false,
       credentialId: 'cred',
+      approvalBranchId: scope.branchId,
     });
     expect(can).toHaveBeenCalledWith(manager, 'pharmacy:manage', undefined, expect.anything());
   });
@@ -459,9 +567,19 @@ describe('DEV-290: Khata over-limit approval at the till', () => {
 });
 
 describe('DEV-290: listCounterApprovers', () => {
-  const owner = { id: 'owner', organizationId: 'org', status: 'ACTIVE', role: 'EMPLOYEE' };
+  const owner = {
+    id: 'owner',
+    organizationId: 'org',
+    status: 'ACTIVE',
+    role: 'EMPLOYEE',
+    ...plain,
+  };
   function listDb(profiles: Array<{ id: string; displayName: string; user: unknown }>) {
-    return { restaurantStaffProfile: { findMany: vi.fn().mockResolvedValue(profiles) } };
+    return {
+      user: { findFirst: vi.fn().mockResolvedValue(actor) },
+      ...reachRows(),
+      restaurantStaffProfile: { findMany: vi.fn().mockResolvedValue(profiles) },
+    };
   }
 
   it('offers other active managers and owners with a live PIN, never the actor', async () => {
@@ -545,7 +663,13 @@ describe('DEV-290: isSoleActiveApprover', () => {
 });
 
 describe('DEV-806: one shared approver check for the PIN and password routes', () => {
-  const tenantAdmin = { id: 'admin', organizationId: 'org', status: 'ACTIVE', role: 'ADMIN' };
+  const tenantAdmin = {
+    id: 'admin',
+    organizationId: 'org',
+    status: 'ACTIVE',
+    role: 'ADMIN',
+    ...plain,
+  };
   /**
    * `can` decides per action. A tenant ADMIN always holds `admin:access`; `pharmacy:manage`
    * goes to `manager` unless a test says otherwise (an explicit DENY is modelled as false).
@@ -617,8 +741,11 @@ describe('DEV-806: one shared approver check for the PIN and password routes', (
       approvalPolicy: 'MANAGER_PIN',
       selfApproved: false,
       credentialId: 'cred',
+      approvalBranchId: scope.branchId,
     });
     const saleDb = {
+      pharmacyBranch: db.pharmacyBranch,
+      pharmacyBranchAssignment: db.pharmacyBranchAssignment,
       user: { findFirst: vi.fn().mockResolvedValue(manager) },
       restaurantOperatorCredential: { findFirst: vi.fn().mockResolvedValue({ id: 'cred' }) },
     };
@@ -645,6 +772,7 @@ describe('DEV-806: one shared approver check for the PIN and password routes', (
       approvalPolicy: 'SOLE_APPROVER_PIN_REAUTH',
       selfApproved: true,
       credentialId: 'cred',
+      approvalBranchId: scope.branchId,
     });
   });
 
@@ -664,6 +792,8 @@ describe('DEV-806: one shared approver check for the PIN and password routes', (
   it('never offers a tenant ADMIN without pharmacy:manage as an approver at the till', async () => {
     grants();
     const db = {
+      user: { findFirst: vi.fn().mockResolvedValue(actor) },
+      ...reachRows(),
       restaurantStaffProfile: {
         findMany: vi.fn().mockResolvedValue([
           { id: 'staff-admin', displayName: 'Owner Ayesha', user: tenantAdmin },
@@ -687,6 +817,7 @@ describe('DEV-712: discarding an unknown payment attempt', () => {
       approvalPolicy: 'MANAGER_PIN',
       selfApproved: false,
       credentialId: 'cred',
+      approvalBranchId: scope.branchId,
     });
     expect(can).toHaveBeenCalledWith(manager, 'pharmacy:manage', undefined, expect.anything());
   });
@@ -767,6 +898,7 @@ describe('DEV-66 discount right granted by the owner', () => {
       approvedByUserId: 'manager',
       approvalPolicy: 'MANAGER_PIN',
       credentialId: 'cred',
+      approvalBranchId: scope.branchId,
     });
   });
 

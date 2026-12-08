@@ -10,10 +10,23 @@
 import { randomUUID } from 'node:crypto';
 
 import { TRPCError } from '@trpc/server';
+import { absentWhenOutOfScope, RECORD_NOT_FOUND, recordNotFound } from '@/server/record-refusal';
 import { z } from 'zod';
 
 import { Prisma } from '@/generated/prisma/client';
+import {
+  reachesAllBranches,
+  reachesBranch,
+  SWITCHED_PATH_REACH,
+} from '@/lib/pharmacy/branch-admission';
 import { arrangementFor, PharmacyInventoryError } from '@/lib/pharmacy/inventory';
+import {
+  INVENTORY_LOT_MAX_PAGE,
+  INVENTORY_LOT_PAGE_MAX,
+  INVENTORY_LOT_SORTS,
+  INVENTORY_LOT_STATUSES,
+  readInventoryLotPage,
+} from '@/lib/pharmacy/inventory-lot-page';
 import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import {
   assertBranchTransferAllowed,
@@ -33,6 +46,15 @@ import {
   type DrapNotice,
 } from '@/lib/pharmacy/drap-monitoring';
 import {
+  assertCanAcknowledgeRecallAt,
+  assertReachesRecallBranches,
+  batchBranchIds,
+  drapDraftBranchIds,
+  recallNoticeBranchIdsById,
+  recallTargetBranchIds,
+} from '@/lib/pharmacy/recall-branch-reach';
+import { recallUntrackedStockForNotices } from '@/lib/pharmacy/untracked-stock';
+import {
   acknowledgeRecall,
   allocateRequestedTransfer,
   allocateTransfer,
@@ -47,6 +69,7 @@ import {
   createRecall,
   dispatchTransfer,
   nearExpiryBoard,
+  BatchAlreadyReleasedError,
   OpenRecallConflictError,
   quarantinePart,
   releaseQuarantinedPart,
@@ -137,7 +160,13 @@ import { maskPhone } from '@/lib/pharmacy/patient-prescriptions';
 import { afterTenantTransaction } from '@/lib/side-effects/scope';
 
 import { annotateAudit } from '../audit';
-import { auditedProtectedProcedure, capabilityProcedure, router } from '../trpc';
+import { RELEASE_REASON_MAX, RELEASE_REASON_MIN } from '@/lib/pharmacy/batch-release';
+import {
+  anyCapabilityProcedure,
+  auditedProtectedProcedure,
+  capabilityProcedure,
+  router,
+} from '../trpc';
 import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { assertInOrganization } from '../org-refs';
 import type { TRPCContext } from '../trpc';
@@ -148,6 +177,10 @@ const regulatory = capabilityProcedure('pharmacy:safety');
 // Storage zones and their cold-chain readings belong to whoever runs the stock
 // (the Inventory role, or `pharmacy:*`). Checked through `can()` before any read.
 const inventoryControl = capabilityProcedure('pharmacy:inventory');
+// P09: pulling near-expiry or expired stock from sale is open to whoever runs the stock or to
+// pharmacy safety, still only at a branch the actor is admitted to. Releasing is not widened.
+export const EXPIRY_QUARANTINE_ACTIONS = ['pharmacy:inventory', 'pharmacy:safety'] as const;
+const expiryQuarantine = anyCapabilityProcedure(EXPIRY_QUARANTINE_ACTIONS);
 const SOLO_COUNT_APPROVAL_REFUSED =
   'Only the pharmacy owner who works alone can approve their own count, with their current PIN.';
 const BRANCH_TRANSFER_SWITCH_REFUSED = 'Only the owner can switch branch transfers on or off.';
@@ -261,32 +294,27 @@ function activeAssignmentOf(organizationId: string, userId: string) {
 }
 
 /**
- * DEV-660 (Saad: "ADMIN = Owner", for inventory branch access only): an ADMIN of
- * the session tenant reaches every active branch of that tenant without an
- * individual assignment. The session's role is only a pre-filter; the user
- * record decides, and it must belong to this tenant, be ADMIN and be ACTIVE. An
- * Owner role template, a `*` grant or any other label does not qualify, and a
- * demoted, deactivated or other-tenant user is refused. This grants branch scope
- * only — capability checks (and an explicit DENY) still run first.
+ * DEV-660 / OW3: whoever reaches every active branch of the session tenant works at any of
+ * them without an individual assignment: the tenant owner (all-capability access AND role ADMIN)
+ * and a holder of the personal all-branches grant (`branchReach`). Role ADMIN, a custom
+ * administrator role, the system Owner template on a non-ADMIN, or `admin:access` alone never
+ * qualify, and a demoted, deactivated or
+ * other-tenant user is refused (the live user record decides, not the session role). This
+ * grants branch scope only; capability checks (and an explicit DENY) still run first.
  */
 async function isActiveTenantAdmin(
   ctx: TRPCContext,
   organizationId: string,
   userId: string
 ): Promise<boolean> {
-  if (ctx.session?.user?.role !== 'ADMIN') return false;
-  const admin = await ctx.db.user.findFirst({
-    where: { id: userId, organizationId, role: 'ADMIN', status: 'ACTIVE' },
-    select: { id: true },
-  });
-  return admin !== null;
+  return reachesAllBranches(ctx.db, { organizationId, actorId: userId }, SWITCHED_PATH_REACH);
 }
 
 /**
  * The exception is an inventory privilege, so it also needs the canonical
  * `pharmacy:inventory` capability through `can()` (deny-wins). An explicit DENY
  * — on the user or the role, `pharmacy:*` or `*` included — or no inventory
- * grant at all leaves an ADMIN with only the branches they are assigned to,
+ * grant at all leaves the person with only the branches they are assigned to,
  * including on the reads that carry no capability of their own.
  */
 async function tenantAdminException(
@@ -300,6 +328,27 @@ async function tenantAdminException(
     source: 'TRPC',
     ip: ctx.requestMeta?.ip ?? null,
   });
+}
+
+/**
+ * The branches a safety user's recall reads may show: `undefined` (every branch) for whoever
+ * reaches every branch (the owner or an all-branches holder, through `tenantAdminException`) with
+ * the inventory permission, otherwise only the caller's active branch assignments. A role ADMIN
+ * alone is not enough. The one rule shared by the recall trace, the recall review queue and the recall
+ * untracked-stock list.
+ */
+async function recallBranchIds(
+  ctx: TRPCContext,
+  organizationId: string,
+  actorId: string
+): Promise<string[] | undefined> {
+  if (await tenantAdminException(ctx, organizationId, actorId)) return undefined;
+  return (
+    await ctx.db.pharmacyBranchAssignment.findMany({
+      where: activeAssignmentOf(organizationId, actorId),
+      select: { branchId: true },
+    })
+  ).map((row) => row.branchId);
 }
 
 export const ADMIN_BRANCH_EXCEPTION_ACTION = 'pharmacy.inventory.admin_branch_exception';
@@ -389,7 +438,7 @@ async function recordAdminBranchException(
 /**
  * DEV-211 / DEV-660: besides being an active branch of the session tenant, the
  * requested branch must carry an active assignment for the session actor, or the
- * actor must be a verified active ADMIN of the tenant who holds the canonical
+ * actor must reach every branch (the owner or an all-branches holder) and hold the canonical
  * `pharmacy:inventory` capability — that exception writes its own audit row
  * first. It guards the stock-creating and
  * stock-removing mutations (createLocation, receiveLot, createCount, writeOff),
@@ -399,8 +448,9 @@ async function recordAdminBranchException(
  * procedure (counts, pack breaks, quarantine release, temperature logs, stock
  * signals, safety stock, supplier claims and the expiry markdown, return and
  * quarantine drafts), so a Manager holding `pharmacy:inventory` is refused every
- * branch they are not assigned to. Only the `pharmacy:safety` procedures
- * (quarantinePart, acknowledgeRecall) keep the tenant-only scopeFor.
+ * branch they are not assigned to. `quarantinePart` is a `pharmacy:safety` procedure and uses
+ * `reachedScopeFor` (branch reach, no inventory permission); `acknowledgeRecall` takes the
+ * tenant-only scopeFor and then `assertCanAcknowledgeRecallAt` (RC3).
  */
 /** DEV-908: the live identity the owner check reads, never the session role. */
 function ownerParty(db: ScopedDb, organizationId: string, userId: string) {
@@ -450,7 +500,11 @@ async function assertTransferRowAllowed(
 }
 
 async function admittedScopeFor(ctx: TRPCContext, branch: string): Promise<LedgerScope> {
-  const scope = await scopeFor(ctx, branch);
+  // A branch the workspace does not have and one the caller is not admitted to are
+  // refused alike, so the refusal cannot be used to probe which branch ids exist.
+  const scope = await absentWhenOutOfScope(() => scopeFor(ctx, branch), RECORD_NOT_FOUND, [
+    'BAD_REQUEST',
+  ]);
   const assignment = await ctx.db.pharmacyBranchAssignment.findFirst({
     where: { ...activeAssignmentOf(scope.organizationId, scope.actorId), branchId: branch },
     select: { id: true },
@@ -460,7 +514,33 @@ async function admittedScopeFor(ctx: TRPCContext, branch: string): Promise<Ledge
     await recordAdminBranchException(ctx, scope, branch);
     return scope;
   }
-  throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+  throw recordNotFound();
+}
+
+/**
+ * A safety holder acts at a branch only when they reach it (an active assignment, the owner, or a
+ * holder of the all-branches grant), whatever other permission they hold. A branch they do not
+ * reach reads as not found, as for the stock reads. The workspace check stays `scopeFor`'s.
+ */
+async function reachedScopeFor(ctx: TRPCContext, branch: string): Promise<LedgerScope> {
+  const scope = await scopeFor(ctx, branch);
+  const assignment = await ctx.db.pharmacyBranchAssignment.findFirst({
+    where: { ...activeAssignmentOf(scope.organizationId, scope.actorId), branchId: branch },
+    select: { id: true },
+  });
+  if (assignment) return scope;
+  if (
+    await reachesBranch(
+      ctx.db,
+      { organizationId: scope.organizationId, actorId: scope.actorId },
+      branch,
+      SWITCHED_PATH_REACH
+    )
+  ) {
+    await recordAdminBranchException(ctx, scope, branch);
+    return scope;
+  }
+  throw recordNotFound();
 }
 
 const quarantineReleaseInput = z
@@ -514,7 +594,7 @@ async function releaseHeldStock(ctx: TRPCContext, input: z.infer<typeof quaranti
 /**
  * The active branches of the session tenant the session actor is admitted to —
  * the same rule as admittedScopeFor, as a set: every active branch for a
- * verified active tenant ADMIN holding `pharmacy:inventory`, otherwise the
+ * owner or all-branches holder holding `pharmacy:inventory`, otherwise the
  * assigned ones. The inventory pages
  * offer only these, so the default branch and a `?branch=` value are both ones
  * the gated reads admit.
@@ -533,6 +613,22 @@ export async function admittedInventoryBranchIds(ctx: TRPCContext): Promise<Set<
     select: { branchId: true },
   });
   return new Set(rows.map((row) => row.branchId));
+}
+
+/**
+ * P09: whether the session actor may quarantine expiring stock — the same either-of check as
+ * the `quarantineExpiring` gate, so the pages offer the action to exactly whom it admits.
+ * Branch admission is still checked by the procedure.
+ */
+export async function expiryQuarantineAllowed(ctx: TRPCContext): Promise<boolean> {
+  const user = ctx.session?.user;
+  if (!user) return false;
+  const subject = subjectFromSession(user);
+  const options = { db: ctx.db, source: 'TRPC' as const, ip: ctx.requestMeta?.ip ?? null };
+  for (const action of EXPIRY_QUARANTINE_ACTIONS) {
+    if (await can(subject, action, undefined, options)) return true;
+  }
+  return false;
 }
 
 // ── PH-A5 — expiry board actions ────────────────────────────────────────────
@@ -660,6 +756,14 @@ async function lockExpiringLot(db: ScopedDb, scope: LedgerScope, inventoryLotId:
   // DEV-853: a lot whose expiry was never recorded is not on the near-expiry
   // board, so no expiry action applies until staff record its real expiry.
   const expiresAt = lot.batch.expiresAt;
+  if (lot.untracked) {
+    // UR1: untracked stock has no expiry by design; there is nothing to record later.
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message:
+        'This stock was received without batch and expiry, so no expiry action applies to it. Check it by hand and adjust the count if packs are out of date.',
+    });
+  }
   if (expiresAt === null) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
@@ -1044,9 +1148,14 @@ export const pharmacyInventoryRouter = router({
     ),
 
   /** DEV-692: parsed DRAP recall alerts waiting for a person, plus recent decisions. */
-  drapRecallQueue: regulatory.query(async ({ ctx }) =>
-    drapRecallReviewQueue(ctx.db, actorFor(ctx))
-  ),
+  drapRecallQueue: regulatory.query(async ({ ctx }) => {
+    const scope = actorFor(ctx);
+    return drapRecallReviewQueue(
+      ctx.db,
+      scope,
+      await recallBranchIds(ctx, scope.organizationId, scope.actorId)
+    );
+  }),
 
   /** DEV-692: the only path from a recall draft to a recall notice and quarantine. */
   confirmDrapRecall: regulatory
@@ -1057,9 +1166,16 @@ export const pharmacyInventoryRouter = router({
     )
     .mutation(async ({ ctx, input }) =>
       ctx.db
-        .$transaction(async (tx) =>
-          confirmDrapRecall(txDb(tx), actorFor(ctx), input.ingestId, input.note)
-        )
+        .$transaction(async (tx) => {
+          // RC3: confirming quarantines stock at every branch holding the medicine, so the person
+          // must reach all of them.
+          await assertReachesRecallBranches(
+            txDb(tx),
+            actorFor(ctx),
+            await drapDraftBranchIds(txDb(tx), actorFor(ctx).organizationId, input.ingestId)
+          );
+          return confirmDrapRecall(txDb(tx), actorFor(ctx), input.ingestId, input.note);
+        })
         .catch(domainError)
     ),
 
@@ -1069,9 +1185,15 @@ export const pharmacyInventoryRouter = router({
     )
     .mutation(async ({ ctx, input }) =>
       ctx.db
-        .$transaction(async (tx) =>
-          dismissDrapRecall(txDb(tx), actorFor(ctx), input.ingestId, input.reason)
-        )
+        .$transaction(async (tx) => {
+          // RC3: dismissing hides the alert for every branch it would reach.
+          await assertReachesRecallBranches(
+            txDb(tx),
+            actorFor(ctx),
+            await drapDraftBranchIds(txDb(tx), actorFor(ctx).organizationId, input.ingestId)
+          );
+          return dismissDrapRecall(txDb(tx), actorFor(ctx), input.ingestId, input.reason);
+        })
         .catch(domainError)
     ),
 
@@ -1080,7 +1202,13 @@ export const pharmacyInventoryRouter = router({
   drapRecallActions: regulatory
     .input(z.object({ recallNoticeId: z.string().min(1) }).strict())
     .query(async ({ ctx, input }) => {
-      const rows = await recallActionList(ctx.db, actorFor(ctx), input.recallNoticeId);
+      const { organizationId, actorId } = actorFor(ctx);
+      const rows = await recallActionList(
+        ctx.db,
+        actorFor(ctx),
+        input.recallNoticeId,
+        await recallBranchIds(ctx, organizationId, actorId)
+      );
       const patientRecords = await can(
         subjectFromSession(ctx.session!.user),
         'pharmacy:prescriptions',
@@ -1092,6 +1220,28 @@ export const pharmacyInventoryRouter = router({
         : rows.map((row) => ({ ...row, patientPhone: maskPhone(row.patientPhone) }));
     }),
 
+  /**
+   * UR1: untracked stock (no batch or expiry) of the medicines the given recalls concern, per branch and
+   * shelf (rows carry their recall id), for the recall action screen. Limited to the caller's branches exactly like
+   * `recallTrace`. Information for a hand check only: nothing is quarantined or recalled.
+   */
+  drapRecallUntrackedStock: regulatory
+    .input(z.object({ recallNoticeIds: z.array(z.string().min(1)).min(1).max(50) }).strict())
+    .query(async ({ ctx, input }) => {
+      try {
+        const { organizationId, actorId } = actorFor(ctx);
+        // One branch-reach lookup and three reads for every recall shown on the page.
+        return await recallUntrackedStockForNotices(
+          ctx.db,
+          organizationId,
+          input.recallNoticeIds,
+          await recallBranchIds(ctx, organizationId, actorId)
+        );
+      } catch (error) {
+        domainError(error);
+      }
+    }),
+
   reverseDrapRecall: regulatory
     .input(
       z
@@ -1099,9 +1249,26 @@ export const pharmacyInventoryRouter = router({
         .strict()
     )
     .mutation(async ({ ctx, input }) =>
-      ctx.db.$transaction(async (tx) =>
-        reverseRecallQuarantine(txDb(tx), actorFor(ctx), input.recallNoticeId, input.reason)
-      )
+      ctx.db
+        .$transaction(async (tx) => {
+          // RC3: reversing puts stock back at every branch the recall quarantined, and closes it.
+          await assertReachesRecallBranches(
+            txDb(tx),
+            actorFor(ctx),
+            await recallNoticeBranchIdsById(
+              txDb(tx),
+              actorFor(ctx).organizationId,
+              input.recallNoticeId
+            )
+          );
+          return reverseRecallQuarantine(
+            txDb(tx),
+            actorFor(ctx),
+            input.recallNoticeId,
+            input.reason
+          );
+        })
+        .catch(domainError)
     ),
 
   createLocation: inventoryControl
@@ -1253,7 +1420,7 @@ export const pharmacyInventoryRouter = router({
       }
     }),
 
-  temperatureZoneStatuses: auditedProtectedProcedure
+  temperatureZoneStatuses: expiryQuarantine
     .input(z.object({ branchId }).strict())
     .query(async ({ ctx, input }) => {
       const scope = await admittedScopeFor(ctx, input.branchId);
@@ -1343,7 +1510,7 @@ export const pharmacyInventoryRouter = router({
         .object({
           manufacturingBatchId: z.string().min(1),
           state: z.enum(['ACTIVE', 'RECALLED', 'QUARANTINED']),
-          reason: z.string().trim().max(500).optional(),
+          reason: z.string().trim().max(RELEASE_REASON_MAX).optional(),
         })
         .strict()
     )
@@ -1354,17 +1521,34 @@ export const pharmacyInventoryRouter = router({
           message: 'Blocking a batch requires a reason.',
         });
       }
+      // A release is the one way out of RECALLED, so it carries a written reason (see RELEASE_REASON_MIN / MAX).
+      if (input.state === 'ACTIVE' && (input.reason?.length ?? 0) < RELEASE_REASON_MIN) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `Say why this batch is safe to release, in at least ${RELEASE_REASON_MIN} characters.`,
+        });
+      }
       return ctx.db.$transaction(async (tx) => {
         try {
           const actor = actorFor(ctx);
-          return await setManufacturingBatchState(
+          // RC3: a batch state change (recalling a batch, releasing it) is organisation wide.
+          await assertReachesRecallBranches(
+            txDb(tx),
+            actor,
+            await batchBranchIds(txDb(tx), actor.organizationId, input.manufacturingBatchId)
+          );
+          const updated = await setManufacturingBatchState(
             txDb(tx),
             actor.organizationId,
             input,
             actor.actorId
           );
+          return updated;
         } catch (error) {
-          if (error instanceof OpenRecallConflictError) {
+          if (
+            error instanceof OpenRecallConflictError ||
+            error instanceof BatchAlreadyReleasedError
+          ) {
             throw new TRPCError({ code: 'CONFLICT', message: error.message });
           }
           domainError(error);
@@ -1757,7 +1941,7 @@ export const pharmacyInventoryRouter = router({
     .mutation(async ({ ctx, input }) => {
       try {
         return await ctx.db.$transaction(async (tx) =>
-          quarantinePart(txDb(tx), await scopeFor(ctx, input.branchId), input)
+          quarantinePart(txDb(tx), await reachedScopeFor(ctx, input.branchId), input)
         );
       } catch (error) {
         domainError(error);
@@ -2023,9 +2207,15 @@ export const pharmacyInventoryRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       try {
-        return await ctx.db.$transaction(async (tx) =>
-          createRecall(txDb(tx), actorFor(ctx), input)
-        );
+        return await ctx.db.$transaction(async (tx) => {
+          // RC3: raising a recall marks the batch or medicine recalled at every branch.
+          await assertReachesRecallBranches(
+            txDb(tx),
+            actorFor(ctx),
+            await recallTargetBranchIds(txDb(tx), actorFor(ctx).organizationId, input)
+          );
+          return createRecall(txDb(tx), actorFor(ctx), input);
+        });
       } catch (error) {
         domainError(error);
       }
@@ -2034,7 +2224,7 @@ export const pharmacyInventoryRouter = router({
   /**
    * DEV-965: a recall trace names stock and units sold per branch, so it needs the
    * safety permission (like the other recall procedures) and shows only the caller's
-   * active branch assignments. A verified tenant ADMIN with the inventory permission
+   * active branch assignments. The owner or an all-branches holder with the inventory permission
    * (the inventory branch exception, `admittedInventoryBranchIds`) sees every branch.
    */
   recallTrace: regulatory
@@ -2042,14 +2232,7 @@ export const pharmacyInventoryRouter = router({
     .query(async ({ ctx, input }) => {
       try {
         const { organizationId, actorId } = actorFor(ctx);
-        const branchIds = (await tenantAdminException(ctx, organizationId, actorId))
-          ? undefined
-          : (
-              await ctx.db.pharmacyBranchAssignment.findMany({
-                where: activeAssignmentOf(organizationId, actorId),
-                select: { branchId: true },
-              })
-            ).map((row) => row.branchId);
+        const branchIds = await recallBranchIds(ctx, organizationId, actorId);
         return await recallTrace(ctx.db, organizationId, input.recallNoticeId, branchIds);
       } catch (error) {
         domainError(error);
@@ -2061,9 +2244,12 @@ export const pharmacyInventoryRouter = router({
     .mutation(async ({ ctx, input }) => {
       try {
         const scope = await scopeFor(ctx, input.branchId);
-        return await ctx.db.$transaction(async (tx) =>
-          acknowledgeRecall(txDb(tx), scope, input.recallNoticeId)
-        );
+        return await ctx.db.$transaction(async (tx) => {
+          // RC3: acknowledging is for a branch you work at. The owner, and a holder of the
+          // all-branches grant, work at every branch.
+          await assertCanAcknowledgeRecallAt(txDb(tx), scope, scope.branchId);
+          return acknowledgeRecall(txDb(tx), scope, input.recallNoticeId);
+        });
       } catch (error) {
         domainError(error);
       }
@@ -2073,9 +2259,19 @@ export const pharmacyInventoryRouter = router({
     .input(z.object({ recallNoticeId: z.string().min(1) }).strict())
     .mutation(async ({ ctx, input }) => {
       try {
-        return await ctx.db.$transaction(async (tx) =>
-          closeRecall(txDb(tx), actorFor(ctx), input.recallNoticeId)
-        );
+        return await ctx.db.$transaction(async (tx) => {
+          // RC3: closing ends the recall for every branch, so the person must reach all of them.
+          await assertReachesRecallBranches(
+            txDb(tx),
+            actorFor(ctx),
+            await recallNoticeBranchIdsById(
+              txDb(tx),
+              actorFor(ctx).organizationId,
+              input.recallNoticeId
+            )
+          );
+          return closeRecall(txDb(tx), actorFor(ctx), input.recallNoticeId);
+        });
       } catch (error) {
         domainError(error);
       }
@@ -2160,7 +2356,7 @@ export const pharmacyInventoryRouter = router({
    * so, as on the expiry board (DEV-627), it is released only to a caller holding
    * financial reports and is null for everyone else.
    */
-  nearExpiryBoard: auditedProtectedProcedure
+  nearExpiryBoard: expiryQuarantine
     .input(z.object({ branchId }).strict())
     .query(async ({ ctx, input }) => {
       const scope = await admittedScopeFor(ctx, input.branchId);
@@ -2170,11 +2366,43 @@ export const pharmacyInventoryRouter = router({
         undefined,
         { db: ctx.db, source: 'TRPC', ip: ctx.requestMeta?.ip ?? null }
       );
-      const buckets = await nearExpiryBoard(ctx.db, scope, new Date());
+      const buckets = await nearExpiryBoard(ctx.db, scope, new Date(), ctx.organization?.timezone);
       return buckets.map((bucket) => ({
         ...bucket,
         valueAtRiskMinor: costVisible ? bucket.valueAtRiskMinor : null,
       }));
+    }),
+
+  /**
+   * One page of the branch's lots, filtered and ordered in the database. The branch rule is the
+   * one `onHand` and `nearExpiryBoard` apply; organisation and branch come from the session scope,
+   * never the payload, and a branch the caller cannot work in is refused as not found.
+   */
+  inventoryLotPage: expiryQuarantine
+    .input(
+      z
+        .object({
+          branchId,
+          page: z.number().int().min(1).max(INVENTORY_LOT_MAX_PAGE).default(1),
+          pageSize: z.number().int().min(1).max(INVENTORY_LOT_PAGE_MAX).optional(),
+          search: z.string().trim().max(100).optional(),
+          status: z.enum(INVENTORY_LOT_STATUSES).default('all'),
+          sort: z.enum(INVENTORY_LOT_SORTS).default('expiry'),
+          locationId: z.string().trim().min(1).max(128).optional(),
+          medicineId: z.string().trim().min(1).max(128).optional(),
+        })
+        .strict()
+    )
+    .query(async ({ ctx, input }) => {
+      const scope = await admittedScopeFor(ctx, input.branchId);
+      const { branchId: _branch, ...rest } = input;
+      void _branch;
+      return readInventoryLotPage(
+        ctx.db,
+        { organizationId: scope.organizationId, branchId: scope.branchId },
+        rest,
+        new Date()
+      );
     }),
 
   onHand: auditedProtectedProcedure
@@ -2396,8 +2624,8 @@ export const pharmacyInventoryRouter = router({
 
   /**
    * PUR-07 role dashboards: live signals per kind and accountable owner.
-   * DEV-660: audited like the other branch stock reads, so a tenant ADMIN's
-   * branch-assignment exception is recorded. Same session and module checks.
+   * DEV-660: audited like the other branch stock reads, so the owner's or an all-branches
+   * holder's branch-assignment exception is recorded. Same session and module checks.
    */
   stockSignalDashboard: auditedProtectedProcedure
     .input(z.object({ branchId }).strict())
@@ -2453,7 +2681,7 @@ export const pharmacyInventoryRouter = router({
    * expiry, MRP, drafts — with `costVisible: false`, a null value at risk and no
    * PKR risk buckets.
    */
-  expiryBoardLots: auditedProtectedProcedure
+  expiryBoardLots: expiryQuarantine
     .input(
       z
         .object({
@@ -2694,7 +2922,7 @@ export const pharmacyInventoryRouter = router({
             ...tenant,
             disposition: 'AVAILABLE',
             onHandUnits: { gt: 0 },
-            lot: { batch: { OR: [{ expiresAt: null }, { batchNumber: null }] } },
+            lot: { untracked: false, batch: { OR: [{ expiresAt: null }, { batchNumber: null }] } },
           },
           orderBy: [{ inventoryLotId: 'asc' }, { stockLocationId: 'asc' }],
           take: 500,
@@ -3173,8 +3401,13 @@ export const pharmacyInventoryRouter = router({
    * Quarantine near-expiry or expired units: the existing INV-08 movement pair
    * (AVAILABLE out, QUARANTINE in). `requestKey` is minted when the board is
    * rendered, so a double-submitted form replays instead of moving stock twice.
+   *
+   * P09: open to the inventory or the safety permission. The hold belongs to the
+   * permission that placed it: with inventory it is the stock workflow's EXPIRY hold, as
+   * before; a safety officer without inventory places a SAFETY hold, which only the safety
+   * permission releases.
    */
-  quarantineExpiring: inventoryControl
+  quarantineExpiring: expiryQuarantine
     .input(
       z
         .object({
@@ -3214,6 +3447,8 @@ export const pharmacyInventoryRouter = router({
             return { replayed: true, held: replay };
           }
           assertOnBoard(lot.batch.expiresAt, at);
+          // Live permissions, read with the transaction that moves the stock.
+          const rights = await quarantineReleaseRights(ctx, tx);
           const moved = await quarantinePart(tx, scope, {
             inventoryLotId: input.inventoryLotId,
             stockLocationId: input.stockLocationId,
@@ -3221,7 +3456,8 @@ export const pharmacyInventoryRouter = router({
             reason: input.reason,
             idempotencyKeyPrefix,
             cause: 'EXPIRY',
-            hold: 'EXPIRY',
+            // Omitted: a SAFETY hold placed by hand (DEV-1052).
+            ...(rights.inventory ? { hold: 'EXPIRY' as const } : {}),
           });
           return { replayed: false, held: moved.held };
         });

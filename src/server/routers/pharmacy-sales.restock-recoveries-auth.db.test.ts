@@ -29,6 +29,9 @@ const ids = {
   denied: `user_lrr_d_${suffix}`,
   otherBranch: `user_lrr_o_${suffix}`,
   soloOwner: `user_lrr_s_${suffix}`,
+  roleOwner: `role_lrr_o_${suffix}`,
+  mereAdmin: `user_lrr_m_${suffix}`,
+  holder: `user_lrr_h_${suffix}`,
 };
 
 type Actor = { id: string; role: 'ADMIN' | 'EMPLOYEE'; organizationId: string };
@@ -125,6 +128,17 @@ beforeAll(async () => {
         ],
       },
     ] as const;
+    // OW3: the solo owner holds the system owner role; reach across branches no longer follows
+    // role ADMIN, so the mere ADMIN and the holder of the all-branches grant are separate people.
+    await tx.organizationRole.create({
+      data: {
+        id: ids.roleOwner,
+        key: 'owner',
+        name: 'Owner',
+        isSystem: true,
+        permissions: { create: [{ capability: '*', effect: 'ALLOW' }] },
+      },
+    });
     for (const r of roles) {
       await tx.organizationRole.create({
         data: {
@@ -142,7 +156,9 @@ beforeAll(async () => {
       { id: ids.noCapability, roleId: ids.roleNone, role: 'EMPLOYEE' as const },
       { id: ids.denied, roleId: ids.roleDeny, role: 'EMPLOYEE' as const },
       { id: ids.otherBranch, roleId: ids.roleCounter, role: 'EMPLOYEE' as const },
-      { id: ids.soloOwner, roleId: ids.roleCounter, role: 'ADMIN' as const },
+      { id: ids.soloOwner, roleId: ids.roleOwner, role: 'ADMIN' as const },
+      { id: ids.mereAdmin, roleId: ids.roleCounter, role: 'ADMIN' as const },
+      { id: ids.holder, roleId: ids.roleCounter, role: 'EMPLOYEE' as const },
     ];
     for (const p of people) {
       await tx.user.create({
@@ -157,6 +173,14 @@ beforeAll(async () => {
         },
       });
     }
+    await tx.userPermissionOverride.create({
+      data: {
+        userId: ids.holder,
+        capability: 'pharmacy:all-branches',
+        effect: 'ALLOW',
+        reason: 'OW3 personal all-branches grant',
+      },
+    });
     await tx.pharmacyBranchAssignment.createMany({
       data: [
         { userId: ids.counter, branchId: ids.branchA },
@@ -197,11 +221,20 @@ describeIfDatabase('linkRestockRecoveries authorization against Postgres', () =>
     ).resolves.toEqual([]);
   });
 
-  it('lets a solo owner without a branch assignment run it', async () => {
+  it.each([
+    ['a solo owner', ids.soloOwner, 'ADMIN'],
+    ['a holder of the all-branches grant', ids.holder, 'EMPLOYEE'],
+  ] as const)('lets %s without a branch assignment run it', async (_label, id, role) => {
     await expect(
-      act(actor(ids.soloOwner, 'ADMIN'), (api) =>
+      act(actor(id, role), (api) => api.linkRestockRecoveries({ branchId: ids.branchA }))
+    ).resolves.toEqual([]);
+  });
+
+  it('refuses a mere ADMIN without a branch assignment', async () => {
+    await expect(
+      act(actor(ids.mereAdmin, 'ADMIN'), (api) =>
         api.linkRestockRecoveries({ branchId: ids.branchA })
       )
-    ).resolves.toEqual([]);
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
   });
 });

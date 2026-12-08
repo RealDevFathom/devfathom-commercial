@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule } from '@/lib/entitlements';
 import { requirePharmacyFinance } from '@/lib/pharmacy/finance-access';
+import { requireFinanceBranchReach } from '@/lib/pharmacy/finance-branch-reach';
 import { adminProcedure, router } from '@/server/trpc';
 
 const opaqueId = z.string().trim().min(1).max(128);
@@ -82,6 +83,12 @@ export const journalEntryLookupRouter = router({
       });
     }
     await requirePharmacyFinance(ctx);
+    await requireFinanceBranchReach(
+      ctx.db,
+      { organizationId, actorId: ctx.session.user.id },
+      input.branchId,
+      { code: 'FORBIDDEN', message: 'Branch is outside your report scope.' }
+    );
     const branch = await ctx.db.pharmacyBranch.findFirst({
       where: { id: input.branchId, organizationId, active: true },
       select: { id: true },

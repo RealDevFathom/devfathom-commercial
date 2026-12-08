@@ -3,7 +3,7 @@ import 'server-only';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
-import { writePatientConsent } from './consent-writer';
+import { hasEffectiveConsent, writePatientConsent } from './consent-writer';
 import { linkCustomerToSale } from './customer-loyalty';
 import { auditPatientRead } from './patient-prescriptions';
 import { normalizeWhatsAppNumber } from './whatsapp/messages';
@@ -27,6 +27,7 @@ export class FamilyKhataError extends Error {
       | 'PATIENT_AMBIGUOUS'
       | 'SALE_REDEEMED_BY_OTHER_CUSTOMER'
       | 'REFERENCE_REQUIRED'
+      | 'REFERENCE_ALREADY_RECORDED'
   ) {
     super(reason);
   }
@@ -164,9 +165,10 @@ export async function readFamilyMemberDispensing(
     actorId: scope.actorId,
     patientId: input.patientId,
   });
+  // A fill reversed by a voided sale was never dispensed, so it is not listed.
   return db.prescription.findMany({
     where: { organizationId: scope.organizationId, patientId: input.patientId },
-    include: { lines: { include: { fills: true } } },
+    include: { lines: { include: { fills: { where: { reversedAt: null } } } } },
     orderBy: { capturedAt: 'desc' },
   });
 }
@@ -562,12 +564,7 @@ export async function signUpSaleKhata(
         select: { id: true, displayName: true, phone: true },
       }));
   }
-  const consent = await db.patientConsent.findFirst({
-    where: { organizationId: scope.organizationId, patientId: patient.id, purpose: 'LOYALTY' },
-    orderBy: [{ version: 'desc' }, { recordedAt: 'desc' }],
-    select: { granted: true, revokedAt: true },
-  });
-  if (!consent?.granted || consent.revokedAt)
+  if (!(await hasEffectiveConsent(db, scope.organizationId, patient.id, 'LOYALTY')))
     await writePatientConsent(db, scope.organizationId, scope.actorId, {
       patientId: patient.id,
       purpose: 'LOYALTY',
@@ -648,6 +645,73 @@ export type KhataLedgerRow = {
   lastPaymentAt: Date | null;
   oldestOverdueAt: Date | null;
 };
+
+export type KhataBranchTotals = { owedMinor: number; owingCount: number; overdueCount: number };
+
+/**
+ * P34 (R1.2): the owner's branch totals over every active account on the branch, in one
+ * aggregate, never summed from the first page of {@link listKhataLedger}. It applies the
+ * list's own rules: balance is charges and dishonoured cheques less payments; an account
+ * is overdue when a charge due by `now` is not fully settled, or a dishonoured cheque is
+ * linked to no charge. The explicit branch predicate and forced RLS both scope it.
+ */
+export async function readKhataBranchTotals(
+  db: ScopedDb,
+  scope: FamilyKhataScope,
+  now: Date = new Date()
+): Promise<KhataBranchTotals> {
+  const [row] = await db.$queryRaw<
+    Array<{ owedMinor: bigint | number; owingCount: number; overdueCount: number }>
+  >(Prisma.sql`
+    WITH events AS (
+      SELECT e."id", e."familyAccountId", e."kind", e."amountMinor"::bigint AS amount,
+             e."dueAt", e."settlesChargeId"
+      FROM "pharmacy_khata_events" e
+      WHERE e."organizationId" = ${scope.organizationId} AND e."branchId" = ${scope.branchId}
+    ),
+    settlements AS (
+      -- A dishonoured cheque linked to a payment re-opens that payment's charge.
+      SELECT s."id", s."kind", s.amount,
+             COALESCE(bounced."settlesChargeId", s."settlesChargeId") AS "chargeId"
+      FROM events s
+      LEFT JOIN events bounced
+        ON s."kind" = 'DISHONOURED_CHEQUE' AND bounced."kind" = 'PAYMENT'
+       AND bounced."id" = s."settlesChargeId"
+      WHERE s."kind" IN ('PAYMENT', 'DISHONOURED_CHEQUE')
+    ),
+    paid AS (
+      SELECT "chargeId", SUM(CASE WHEN "kind" = 'PAYMENT' THEN amount ELSE -amount END) AS paid
+      FROM settlements WHERE "chargeId" IS NOT NULL GROUP BY "chargeId"
+    ),
+    accounts AS (
+      SELECT acct."id",
+             COALESCE(SUM(CASE WHEN ev."kind" = 'PAYMENT' THEN -ev.amount ELSE ev.amount END), 0)
+               AS balance,
+             COALESCE(BOOL_OR(
+               (ev."kind" = 'CHARGE' AND ev."dueAt" <= ${now}
+                 AND ev.amount > COALESCE(paid.paid, 0))
+               OR (ev."kind" = 'DISHONOURED_CHEQUE' AND NOT EXISTS (
+                 SELECT 1 FROM events c WHERE c."id" = s."chargeId" AND c."kind" = 'CHARGE'))
+             ), false) AS overdue
+      FROM "pharmacy_family_accounts" acct
+      LEFT JOIN events ev ON ev."familyAccountId" = acct."id"
+      LEFT JOIN paid ON paid."chargeId" = ev."id"
+      LEFT JOIN settlements s ON s."id" = ev."id"
+      WHERE acct."organizationId" = ${scope.organizationId}
+        AND acct."branchId" = ${scope.branchId} AND acct."active" = true
+      GROUP BY acct."id"
+    )
+    SELECT COALESCE(SUM(balance) FILTER (WHERE balance > 0), 0)::bigint AS "owedMinor",
+           (COUNT(*) FILTER (WHERE balance > 0))::int AS "owingCount",
+           (COUNT(*) FILTER (WHERE balance > 0 AND overdue))::int AS "overdueCount"
+    FROM accounts
+  `);
+  return {
+    owedMinor: Number(row?.owedMinor ?? 0),
+    owingCount: Number(row?.owingCount ?? 0),
+    overdueCount: Number(row?.overdueCount ?? 0),
+  };
+}
 
 /**
  * DEV-730 owner list: every active family account on one branch with its full-ledger

@@ -116,7 +116,7 @@ function SetupGuide({ vertical }: { vertical: LoginVertical }) {
       ? [
           ['Branches and locations', 'Each branch with its fridge, safe and quarantine shelves.'],
           [
-            'Medicine catalogue and opening stock',
+            'Medicine catalog and opening stock',
             'What you sell, and the batches and expiry dates already on the shelf.',
           ],
           ['Devices and documents', 'Counter devices, receipts and fiscal invoices.'],

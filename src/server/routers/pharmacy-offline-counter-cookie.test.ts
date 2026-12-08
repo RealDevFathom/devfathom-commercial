@@ -11,6 +11,8 @@ import { randomBytes } from 'node:crypto';
 
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
+
 process.env.PLATFORM_ENCRYPTION_KEY ??= randomBytes(32).toString('base64');
 
 const ORG = 'org_dev957';
@@ -24,6 +26,9 @@ const state = vi.hoisted(() => ({
   role: 'ADMIN' as string,
   grants: new Set<string>(),
   support: null as unknown,
+  // OW3: what the live user row says about the actor (branch reach reads it).
+  reachKind: 'owner' as ReachKind,
+  assigned: [] as string[],
 }));
 const mocks = vi.hoisted(() => ({
   can: vi.fn(),
@@ -47,8 +52,8 @@ vi.mock('@/lib/abac', () => ({
   can: mocks.can,
   subjectFromSession: (user: { id: string; role?: string }) => user,
 }));
-vi.mock('@/lib/rate-limit', () => ({
-  rateLimit: () => ({ ok: true }),
+vi.mock('@/lib/rate-limit', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/rate-limit')>()),
   clientIp: () => '127.0.0.1',
 }));
 vi.mock('@/lib/pharmacy/offline-devices', async (importOriginal) => ({
@@ -65,8 +70,12 @@ vi.mock('@/lib/pharmacy/manual-payment-settings', () => ({
 
 const fakeDb = {
   $queryRaw: vi.fn(async () => []),
-  pharmacyBranch: { findFirst: vi.fn(async () => ({ id: BRANCH })) },
+  pharmacyBranch: {
+    findFirst: vi.fn(async () => ({ id: BRANCH })),
+    findMany: vi.fn(async () => [{ id: BRANCH }]),
+  },
   user: {
+    findFirst: vi.fn(async () => reachUserRow(state.reachKind)),
     findUnique: vi.fn(async () => ({
       status: 'ACTIVE',
       organizationId: ORG,
@@ -74,7 +83,9 @@ const fakeDb = {
       permissionOverrides: [],
     })),
   },
-  pharmacyBranchAssignment: { findFirst: vi.fn(async () => ({ branchId: BRANCH })) },
+  pharmacyBranchAssignment: {
+    findMany: vi.fn(async () => state.assigned.map((branchId) => ({ branchId }))),
+  },
   pharmacyInventoryLot: { findMany: vi.fn(async () => []) },
   medicine: { findMany: vi.fn(async () => []) },
   pharmacyDeviceLotQuota: { findMany: vi.fn(async () => []) },
@@ -97,6 +108,8 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   state.role = 'ADMIN';
+  state.reachKind = 'owner';
+  state.assigned = [BRANCH];
   state.support = null;
   state.grants = new Set(['admin:access', 'pharmacy:orders', 'pharmacy:counter']);
   mocks.can.mockImplementation(async (_subject: unknown, action: string) =>
@@ -120,7 +133,7 @@ beforeEach(() => {
 const cookie = `df_pharmacy_counter_device=${encodeURIComponent(SECRET)}`;
 
 function counter(
-  operation: 'establish' | 'snapshot',
+  operation: 'establish' | 'snapshot' | 'approval-proof',
   headers: Record<string, string>,
   method = 'POST'
 ) {
@@ -146,6 +159,88 @@ describe('DEV-957 counter route: cookie credential', () => {
       'x-terminal-session': sessionToken,
     });
     expect(snapshot.status).toBe(200);
+  });
+
+  it('issues a short-lived approval proof only with the device credential and its session', async () => {
+    const { validApprovalDeviceProof } = await import('@/lib/pharmacy/counter-terminal-session');
+    const { sessionToken } = await (await counter('establish', { cookie, origin: ORIGIN })).json();
+    const headers = { origin: ORIGIN, 'x-terminal-session': sessionToken };
+    expect((await counter('approval-proof', headers)).status).toBe(401);
+    const result = await counter('approval-proof', { ...headers, cookie });
+    expect(result.status).toBe(200);
+    const { proof } = await result.json();
+    expect(validApprovalDeviceProof(sessionToken, proof)).toBe(true);
+    expect(validApprovalDeviceProof('other-session', proof)).toBe(false);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 61_000);
+      expect(validApprovalDeviceProof(sessionToken, proof)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(mocks.auditCreate).toHaveBeenCalledTimes(2);
+    const issuance = mocks.auditCreate.mock.lastCall;
+    expect(issuance).toMatchObject([
+      {
+        data: {
+          action: 'pharmacyOffline.issueCounterApprovalProof',
+          targetId: DEVICE,
+          actorId: ACTOR,
+        },
+      },
+    ]);
+    for (const sensitive of [SECRET, sessionToken, proof])
+      expect(JSON.stringify(issuance).includes(sensitive)).toBe(false);
+  });
+
+  it('limits proof issuance across sign-ins on each device and within each verified session', async () => {
+    const secondSecret = `pcd_${'c'.repeat(43)}`;
+    const secondCookie = `df_pharmacy_counter_device=${secondSecret}`;
+    const device = await mocks.resolveBySecret(fakeDb, SECRET);
+    mocks.resolveBySecret.mockImplementation(async (_db, secret) => {
+      if (secret === SECRET) return { ...device, id: 'proof-limit-first' };
+      if (secret === secondSecret) return { ...device, id: 'proof-limit-second' };
+      return null;
+    });
+    const establish = async (deviceCookie = cookie) =>
+      (await (await counter('establish', { cookie: deviceCookie, origin: ORIGIN })).json())
+        .sessionToken as string;
+    const issue = (sessionToken: string, deviceCookie = cookie) =>
+      counter('approval-proof', {
+        cookie: deviceCookie,
+        origin: ORIGIN,
+        'x-terminal-session': sessionToken,
+      });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = Date.now();
+      const first = await establish();
+      expect((await issue(first)).status).toBe(200);
+
+      // Stagger the windows so each limit is exercised independently.
+      vi.setSystemTime(start + 30_000);
+      const session = await establish();
+      for (let issuance = 0; issuance < 29; issuance++) {
+        expect((await issue(session)).status).toBe(200);
+      }
+      const newSignIn = await establish();
+      const auditCount = mocks.auditCreate.mock.calls.length;
+      const refused = await issue(newSignIn);
+      expect(refused.status).toBe(429);
+      expect(await refused.json()).toEqual({ error: 'rate_limited' });
+      expect((await issue(session)).status).toBe(429);
+      expect(mocks.auditCreate).toHaveBeenCalledTimes(auditCount);
+      expect((await issue(await establish(secondCookie), secondCookie)).status).toBe(200);
+
+      vi.setSystemTime(start + 60_000);
+      expect((await issue(session)).status).toBe(200);
+      expect((await issue(session)).status).toBe(429);
+      expect((await issue(newSignIn)).status).toBe(200);
+      vi.setSystemTime(start + 90_000);
+      expect((await issue(session)).status).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refuses the cookie from another origin', async () => {
@@ -183,7 +278,12 @@ describe('DEV-957 counter route: cookie credential', () => {
       route.pharmacyCounterRoute('establish')(
         new Request('http://localhost:4331/api/pharmacy/counter/establish', {
           method: 'POST',
-          headers: { cookie, origin, 'x-forwarded-host': 'tenant.example', 'x-forwarded-proto': 'https' },
+          headers: {
+            cookie,
+            origin,
+            'x-forwarded-host': 'tenant.example',
+            'x-forwarded-proto': 'https',
+          },
           body: '{}',
         })
       );
@@ -215,15 +315,23 @@ describe('DEV-957 counter route: cookie credential', () => {
 
   it('refuses a malformed cookie or bearer value', async () => {
     expect(
-      (await counter('establish', { cookie: 'df_pharmacy_counter_device=pcd_short', origin: ORIGIN }))
-        .status
+      (
+        await counter('establish', {
+          cookie: 'df_pharmacy_counter_device=pcd_short',
+          origin: ORIGIN,
+        })
+      ).status
     ).toBe(401);
     expect((await counter('establish', { authorization: 'Basic abc' })).status).toBe(401);
     expect((await counter('establish', {})).status).toBe(401);
   });
 });
 
-function bindRequest(headers: Record<string, string>, body: unknown = { secret: SECRET }, method = 'POST') {
+function bindRequest(
+  headers: Record<string, string>,
+  body: unknown = { secret: SECRET },
+  method = 'POST'
+) {
   return new Request(`${ORIGIN}/api/pharmacy/counter/bind`, {
     method,
     headers: { 'content-type': 'application/json', ...headers },
@@ -246,7 +354,11 @@ describe('DEV-957 bind route: setting the device cookie', () => {
     expect(setCookie).toMatch(/Path=\/api\/pharmacy\/counter/);
     expect(setCookie).not.toMatch(/Domain=/i);
     // The response body never echoes the secret.
-    expect(JSON.stringify(await bind.bindPharmacyCounterBrowser(bindRequest({ origin: ORIGIN })).then((r) => r.json()))).not.toContain(SECRET);
+    expect(
+      JSON.stringify(
+        await bind.bindPharmacyCounterBrowser(bindRequest({ origin: ORIGIN })).then((r) => r.json())
+      )
+    ).not.toContain(SECRET);
     expect(mocks.auditCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
@@ -286,16 +398,41 @@ describe('DEV-957 bind route: setting the device cookie', () => {
 
     state.support = null;
     state.role = 'EMPLOYEE';
-    fakeDb.pharmacyBranchAssignment.findFirst.mockResolvedValueOnce(null as never);
+    state.reachKind = 'staff';
+    state.assigned = [];
     response = await bind.bindPharmacyCounterBrowser(bindRequest({ origin: ORIGIN }));
-    expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: 'branch_forbidden' });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'unauthorized_device' });
     expect(mocks.auditCreate).not.toHaveBeenCalled();
+  });
+
+  it('refuses a mere administrator who is not assigned to the branch (OW3)', async () => {
+    state.grants = new Set(['admin:access']);
+    state.reachKind = 'admin';
+    state.assigned = [];
+    const response = await bind.bindPharmacyCounterBrowser(bindRequest({ origin: ORIGIN }));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'unauthorized_device' });
+    expect(mocks.auditCreate).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, ReachKind, string]>([
+    ['the owner', 'owner', 'ADMIN'],
+    ['a non-owner holding the personal all-branches grant', 'holder', 'EMPLOYEE'],
+  ])('binds for %s without a branch assignment', async (_label, kind, role) => {
+    state.grants = new Set(['admin:access']);
+    state.role = role;
+    state.reachKind = kind;
+    state.assigned = [];
+    const response = await bind.bindPharmacyCounterBrowser(bindRequest({ origin: ORIGIN }));
+    expect(response.status).toBe(200);
   });
 
   it("refuses another tenant's, a revoked and a malformed secret", async () => {
     mocks.resolveBySecret.mockResolvedValueOnce(null); // RLS hides other tenants' rows
-    expect((await bind.bindPharmacyCounterBrowser(bindRequest({ origin: ORIGIN }))).status).toBe(401);
+    expect((await bind.bindPharmacyCounterBrowser(bindRequest({ origin: ORIGIN }))).status).toBe(
+      401
+    );
     mocks.resolveBySecret.mockResolvedValueOnce({
       id: DEVICE,
       name: 'x',
@@ -306,7 +443,9 @@ describe('DEV-957 bind route: setting the device cookie', () => {
       // DEV-957 phase 2: the device row now carries its credential expiry.
       secretExpiresAt: new Date(Date.now() + 30 * 86_400_000),
     });
-    expect((await bind.bindPharmacyCounterBrowser(bindRequest({ origin: ORIGIN }))).status).toBe(401);
+    expect((await bind.bindPharmacyCounterBrowser(bindRequest({ origin: ORIGIN }))).status).toBe(
+      401
+    );
     mocks.resolveBySecret.mockResolvedValueOnce({
       id: DEVICE,
       name: 'x',
@@ -315,7 +454,9 @@ describe('DEV-957 bind route: setting the device cookie', () => {
       status: 'REVOKED',
       revokedAt: new Date(),
     });
-    expect((await bind.bindPharmacyCounterBrowser(bindRequest({ origin: ORIGIN }))).status).toBe(401);
+    expect((await bind.bindPharmacyCounterBrowser(bindRequest({ origin: ORIGIN }))).status).toBe(
+      401
+    );
     const malformed = await bind.bindPharmacyCounterBrowser(
       bindRequest({ origin: ORIGIN }, { secret: 'pcd_short' })
     );
@@ -324,7 +465,9 @@ describe('DEV-957 bind route: setting the device cookie', () => {
   });
 
   it('clears the cookie only for this exact origin', async () => {
-    const cleared = await bind.unbindPharmacyCounterBrowser(bindRequest({ origin: ORIGIN }, null, 'DELETE'));
+    const cleared = await bind.unbindPharmacyCounterBrowser(
+      bindRequest({ origin: ORIGIN }, null, 'DELETE')
+    );
     expect(cleared.status).toBe(200);
     expect(cleared.headers.get('set-cookie')).toMatch(/df_pharmacy_counter_device=;/);
     expect(cleared.headers.get('set-cookie')).toMatch(/Max-Age=0/i);

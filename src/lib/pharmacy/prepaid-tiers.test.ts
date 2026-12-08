@@ -111,7 +111,9 @@ function fixture(balance = 0, refundable = 0) {
           const entry = entries.find(
             (e) => e.idempotencyKey === where.organizationId_idempotencyKey.idempotencyKey
           );
-          return entry ? { ...entry, account } : null;
+          return entry
+            ? { ...entry, account: { ...account, spendPinHash: 'synthetic-pin-hash' } }
+            : null;
         }
       ),
       create: vi.fn(async ({ data }: { data: EntryData }) => {
@@ -261,6 +263,14 @@ describe('prepaid customer money', () => {
         idempotencyKey: 'other-key',
       })
     ).rejects.toThrow('unavailable');
+  });
+  it('a replayed payment never returns the account or its spend PIN hash', async () => {
+    const f = fixture();
+    await movePrepaid(f.db as never, scope, payment);
+    const replay = await movePrepaid(f.db as never, scope, payment);
+    expect(replay).toMatchObject({ replayed: true, idempotencyKey: payment.idempotencyKey });
+    expect(replay).not.toHaveProperty('account');
+    expect(JSON.stringify(replay)).not.toContain('spendPinHash');
   });
   it('two concurrent sales cannot both spend the same balance even if both read it before either writes', async () => {
     const f = fixture(10000, 10000);

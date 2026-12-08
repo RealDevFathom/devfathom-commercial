@@ -84,6 +84,7 @@ describeIfDatabase('pharmacy card-terminal attempts PostgreSQL RLS and guards (D
     await client.query(
       `GRANT SELECT,INSERT,UPDATE,DELETE ON pharmacy_card_terminal_attempts,pharmacy_tenders,pharmacy_sales,pharmacy_branches TO "${role}"`
     );
+    await client.query(`GRANT SELECT,INSERT ON pharmacy_terminal_slip_claims TO "${role}"`);
     await client.query(`SELECT set_config('app.is_platform_admin','true',true)`);
     for (const [org, branch, sales] of [
       [orgA, branchA, [saleA, saleA2]],

@@ -7,7 +7,10 @@ import type {
 } from '@/lib/pharmacy/card-terminal/counter-view';
 
 /** The `attempt` query's answer: the counter view plus, under review, who may resolve it. */
-type LatestAttempt = CardTerminalCounterView & { reviewAccess?: CardTerminalReviewAccess | null };
+type LatestAttempt = CardTerminalCounterView & {
+  reviewAccess?: CardTerminalReviewAccess | null;
+  lateReviews?: LatestAttempt[];
+};
 
 const mocks = vi.hoisted(() => ({
   approvalCodeRequired: false,
@@ -170,6 +173,28 @@ describe('DEV-743 counter card-terminal panel', () => {
     });
     expect(mocks.charge).not.toHaveBeenCalled();
     expect(onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists the earlier late approval alongside a replacement payment', () => {
+    mocks.latest = view({
+      phase: 'UNKNOWN',
+      open: true,
+      canCheckStatus: true,
+      lateReviews: [
+        view({
+          attemptKey: 'earlier',
+          phase: 'MANUAL_REVIEW',
+          chargeReported: true,
+          reviewReason: 'Late approval: customer may have been charged twice',
+        }),
+      ],
+    });
+    renderPanel();
+    expect(
+      screen.getByText(/Late approval: customer may have been charged twice/)
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Check status' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Record review' })).toBeInTheDocument();
   });
 
   it('leaves manual review to a manager or owner: no charge or status check at the counter', () => {

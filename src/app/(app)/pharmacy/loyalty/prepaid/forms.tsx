@@ -1,10 +1,11 @@
 'use client';
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
-import { formatUtcInstant } from '@/lib/utc-instant';
+import { formatWorkspaceDateTime } from '@/lib/timezone';
 import { useActionState, useEffect, useState, useSyncExternalStore } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useOwnApprovalInput } from '@/components/pharmacy/own-approval-copy';
 import { SectionCard } from '@/components/ui/section-card';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { amountInputError, amountInputToMinor } from '@/lib/money-input';
@@ -203,13 +204,18 @@ export function PrepaidPaymentForm({
   drawers,
   customerId,
   paymentReference,
+  timeZone,
 }: {
   paymentReference: string;
+  /** Organisation IANA zone: the receipt time shows on the shop's clock. */
+  timeZone?: string | null;
   drawers: { branchId: string; deviceId: string; label: string }[];
   customers: { id: string; displayName: string; pinSet: boolean; pinVersion: number }[];
   branches: { id: string; name: string }[];
   customerId?: string;
 }) {
+  const approval = useOwnApprovalInput();
+  const secret = approval.secret === 'staff PIN' ? 'PIN' : approval.secret;
   const [state, action, pending] = useActionState(recordPrepaid, initial);
   // The server render has no draft; the browser reads this tab's open draft, if any.
   const draft = useSyncExternalStore(subscribeDraft, readDraftReference, () => null);
@@ -349,13 +355,15 @@ export function PrepaidPaymentForm({
           )}
           {kind === 'REFUND' && (
             <label className="grid gap-2 text-sm">
-              Your owner PIN
+              Your owner {secret}
               <Input
                 className="min-h-11"
                 name="pin"
                 type="password"
                 inputMode="numeric"
-                pattern="[0-9]{4,8}"
+                pattern={approval.pattern}
+                maxLength={approval.maxLength}
+                title={approval.description}
                 required
                 autoComplete="off"
                 disabled={pending}
@@ -370,8 +378,8 @@ export function PrepaidPaymentForm({
         )}
         <p className="text-sm text-text-muted">
           Confirm cash received before recording an upfront payment. The customer enters their own
-          prepaid PIN at the counter to spend this balance. Refunds use the signed-in owner’s fresh
-          PIN, including for a solo owner.
+          prepaid PIN at the counter to spend this balance. Refunds use the signed-in owner’s{' '}
+          {secret}, including for a solo owner.
         </p>
         <Button
           className="min-h-11"
@@ -412,8 +420,8 @@ export function PrepaidPaymentForm({
         <SectionCard className="prepaid-receipt" title="Prepaid receipt" titleLevel={3}>
           <style>{`@media print { body * { visibility: hidden; } .prepaid-receipt, .prepaid-receipt * { visibility: visible; } .prepaid-receipt { position: absolute; left: 0; top: 0; width: 100%; } }`}</style>
           <div className="space-y-2 break-words text-sm">
-            <p>Reference: {receipt.id}</p>
-            <p>{formatUtcInstant(new Date(receipt.createdAt))}</p>
+            {receipt.sequence != null && <p>Entry no. {receipt.sequence}</p>}
+            <p>{formatWorkspaceDateTime(new Date(receipt.createdAt), timeZone)}</p>
             <p>
               {receipt.amountMinor > 0 ? 'Upfront payment' : 'Refund'}: PKR{' '}
               {formatMinor(Math.abs(receipt.amountMinor))}

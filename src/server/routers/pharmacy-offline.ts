@@ -1,4 +1,9 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import {
+  CounterTransportError,
+  establishToken,
+  issueApprovalDeviceProof,
+  verifyToken,
+} from '@/lib/pharmacy/counter-terminal-session';
 import { isAccountingPeriodClosedError } from '@/server/trpc-period-errors';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -7,7 +12,7 @@ import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
-import { clientIp, rateLimit } from '@/lib/rate-limit';
+import { clientIp, rateLimit, refundRateLimit, reserveRateLimit } from '@/lib/rate-limit';
 import { hashDeviceSecret } from '@/lib/retail-terminal/device-secret';
 import {
   enrollPharmacyCounter,
@@ -66,7 +71,11 @@ import {
   counterBranchAssignmentDenial,
   counterOperatorDenial,
 } from '@/lib/pharmacy/counter-capability';
-import { lockSaleCandidates, type LedgerScope } from '@/lib/pharmacy/stock-ledger';
+import {
+  assertLotServesSaleLine,
+  lockSaleCandidates,
+  type LedgerScope,
+} from '@/lib/pharmacy/stock-ledger';
 import { lockStockRowsFrom } from '@/lib/pharmacy/stock-lock-order';
 import { pharmacyBusinessDate } from '@/lib/pharmacy/business-day';
 import { isPharmacistCheckPolicyOwner } from '@/lib/pharmacy/pharmacist-check-policy';
@@ -104,12 +113,14 @@ import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 
 const id = z.string().min(1).max(160);
 const branchInput = z.object({ branchId: id }).strict();
+/** One message for a branch that is absent and one the administrator is not assigned to. */
+const BRANCH_REFUSED = 'branch_unavailable';
 async function activeBranch(db: ScopedDb, organizationId: string, branchId: string) {
   const branch = await db.pharmacyBranch.findFirst({
     where: { id: branchId, organizationId, active: true },
     select: { id: true },
   });
-  if (!branch) throw new TRPCError({ code: 'FORBIDDEN', message: 'branch_unavailable' });
+  if (!branch) throw new TRPCError({ code: 'FORBIDDEN', message: BRANCH_REFUSED });
 }
 /**
  * DEV-957: enrolment acts on one branch's counters, so the administrator must
@@ -124,7 +135,7 @@ async function managedBranch(
 ) {
   await activeBranch(db, organizationId, branchId);
   const denial = await counterBranchAssignmentDenial(db, user, organizationId, branchId);
-  if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: denial });
+  if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: BRANCH_REFUSED });
 }
 
 /** The device service's refusals as tRPC answers, never a 500. */
@@ -627,14 +638,6 @@ export async function receiptNumberGaps(
     });
 }
 
-class CounterTransportError extends Error {
-  constructor(
-    readonly code: string,
-    readonly status = 400
-  ) {
-    super(code);
-  }
-}
 const safety = z
   .object({
     issuedAt: z.iso.datetime(),
@@ -1071,6 +1074,10 @@ export async function replayCounterCommand(
       if (error instanceof PharmacySaleError) throw new CounterTransportError('invalid_pack', 403);
       throw error;
     }
+    // T3e review 3: a sale sealed before the mis-sized lot check (loose units from a lot
+    // received at the wrong pack size) is refused as MIS_SIZED_LOT before any quota or
+    // stock is consumed; the counter sets it aside for a manager (counter-replay-transport).
+    await assertLotServesSaleLine(db, scope, line, new Date());
     const units = line.quantity * line.canonicalUnitsPerSaleUnit;
     const quota = await openDeviceLotQuota(db, scope, { ...line, deviceId });
     if (!quota || quota.quotaUnits - quota.consumedUnits < units)
@@ -1152,69 +1159,13 @@ export async function replayCounterCommand(
   };
 }
 
-const sessionSchema = z
-  .object({
-    actorId: id,
-    organizationId: id,
-    branchId: id,
-    deviceId: id,
-    credentialHash: z.string(),
-    expiresAt: z.number(),
-    nonce: z.string(),
-  })
-  .strict();
-function sessionMac(payload: string) {
-  const key = process.env.PLATFORM_ENCRYPTION_KEY;
-  if (!key) throw new CounterTransportError('session_unavailable', 503);
-  return createHmac('sha256', key)
-    .update('pharmacy-counter-session:v1\n')
-    .update(payload)
-    .digest('hex');
-}
-function establishToken(ctx: PharmacyCounterContext) {
-  const payload = Buffer.from(
-    JSON.stringify({
-      ...ctx.scope,
-      actorId: ctx.scope.actorId,
-      deviceId: ctx.deviceId,
-      credentialHash: hashDeviceSecret(ctx.deviceSecret),
-      expiresAt: Date.now() + 8 * 60 * 60 * 1000,
-      nonce: randomUUID(),
-    })
-  ).toString('base64url');
-  return payload + '.' + sessionMac(payload);
-}
-function verifyToken(
-  token: string,
-  ctx: Pick<PharmacyCounterContext, 'scope' | 'deviceId'> & { credentialHash: string }
-) {
-  const [payload, signature, ...extra] = token.split('.');
-  if (
-    !payload ||
-    !signature ||
-    extra.length ||
-    !/^[a-f0-9]{64}$/.test(signature) ||
-    !timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(sessionMac(payload), 'hex'))
-  )
-    throw new CounterTransportError('invalid_terminal_session', 401);
-  const parsed = sessionSchema.safeParse(JSON.parse(Buffer.from(payload, 'base64url').toString()));
-  if (
-    !parsed.success ||
-    parsed.data.expiresAt <= Date.now() ||
-    parsed.data.actorId !== ctx.scope.actorId ||
-    parsed.data.organizationId !== ctx.scope.organizationId ||
-    parsed.data.branchId !== ctx.scope.branchId ||
-    parsed.data.deviceId !== ctx.deviceId ||
-    parsed.data.credentialHash !== ctx.credentialHash
-  )
-    throw new CounterTransportError('invalid_terminal_session', 401);
-}
 export type CounterOperation =
-  'establish' | 'snapshot' | 'replay' | 'lease' | 'quota' | 'reject' | 'renew';
+  'establish' | 'approval-proof' | 'snapshot' | 'replay' | 'lease' | 'quota' | 'reject' | 'renew';
 
 /** DEV-957 phase 2: what an expired device secret may no longer be used for. */
 const EXTENDS_OFFLINE_SELLING: ReadonlySet<CounterOperation> = new Set([
   'snapshot',
+  'approval-proof',
   'lease',
   'quota',
 ]);
@@ -1277,6 +1228,14 @@ export function counterAuditEntry(
   outcome: unknown
 ): CounterAuditEntry | null {
   switch (operation) {
+    case 'approval-proof':
+      return {
+        action: 'issueCounterApprovalProof',
+        operation: 'EXECUTE',
+        targetType: 'PharmacyRegisteredDevice',
+        targetId: text(field(outcome, 'deviceId')),
+        metadata: {},
+      };
     case 'establish':
       return {
         action: 'openCounterSession',
@@ -1427,6 +1386,46 @@ async function reportChainBreak(operation: CounterOperation, error: CounterChain
   }
 }
 
+const PROOFS_PER_MINUTE = 30;
+const PROOF_WINDOW_MS = 60_000;
+
+/** Rows read per query when the counter's price list is built. */
+const SNAPSHOT_PAGE_SIZE = 500;
+/**
+ * Hard ceiling on the medicines and on the lots signed into one snapshot. A branch past it is
+ * told so (`catalogComplete: false`), never silently cut short.
+ */
+const SNAPSHOT_MAX_ROWS = 50_000;
+
+/**
+ * Reads rows in bounded batches inside the caller's one transaction: first the rows named in
+ * `firstIds` (the stocked ones), then the rest paged by id. `complete` is false only when the
+ * ceiling stopped the read.
+ */
+async function readSnapshotRows<T extends { id: string }>(
+  firstIds: readonly string[],
+  readByIds: (ids: string[]) => Promise<T[]>,
+  readPage: (afterId: string | null, take: number) => Promise<T[]>
+): Promise<{ rows: T[]; complete: boolean }> {
+  const rows: T[] = [];
+  const cut = () => ({ rows: rows.slice(0, SNAPSHOT_MAX_ROWS), complete: false });
+  const sorted = [...firstIds].sort();
+  for (let at = 0; at < sorted.length; at += SNAPSHOT_PAGE_SIZE) {
+    rows.push(...(await readByIds(sorted.slice(at, at + SNAPSHOT_PAGE_SIZE))));
+    if (rows.length > SNAPSHOT_MAX_ROWS) return cut();
+  }
+  const done = new Set(firstIds);
+  let afterId: string | null = null;
+  for (;;) {
+    const page = await readPage(afterId, SNAPSHOT_PAGE_SIZE);
+    rows.push(...page.filter((row) => !done.has(row.id)));
+    if (rows.length > SNAPSHOT_MAX_ROWS) return cut();
+    if (page.length < SNAPSHOT_PAGE_SIZE) break;
+    afterId = page[page.length - 1]!.id;
+  }
+  return { rows, complete: true };
+}
+
 export function pharmacyCounterRoute(operation: CounterOperation) {
   return async (request: Request): Promise<Response> => {
     try {
@@ -1538,10 +1537,31 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
             },
           };
         }
-        verifyToken(request.headers.get('x-terminal-session') ?? '', {
+        const sessionToken = request.headers.get('x-terminal-session') ?? '';
+        const sessionNonce = verifyToken(sessionToken, {
           ...ctx,
           credentialHash: hashDeviceSecret(ctx.deviceSecret),
         });
+        if (operation === 'approval-proof') {
+          z.object({}).strict().parse(body);
+          const sessionKey = `pharmacy-approval-proof:${sessionNonce}`;
+          const sessionSlot = await reserveRateLimit(
+            sessionKey,
+            PROOFS_PER_MINUTE,
+            PROOF_WINDOW_MS
+          );
+          if (!sessionSlot.ok) throw new CounterTransportError('rate_limited', 429);
+          const deviceKey = JSON.stringify([
+            'pharmacy-approval-proof-device',
+            ctx.scope.organizationId,
+            device.id,
+          ]);
+          if (!(await reserveRateLimit(deviceKey, PROOFS_PER_MINUTE, PROOF_WINDOW_MS)).ok) {
+            await refundRateLimit(sessionKey, PROOF_WINDOW_MS, sessionSlot);
+            throw new CounterTransportError('rate_limited', 429);
+          }
+          return { deviceId: device.id, proof: issueApprovalDeviceProof(sessionToken) };
+        }
         if (operation === 'renew') {
           // DEV-957 phase 2: the counter rotates its own secret while it is still valid.
           // The new secret goes back once, for this browser's non-extractable signing key
@@ -1604,20 +1624,53 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
           await db.$queryRaw(
             Prisma.sql`SELECT id FROM pharmacy_registered_devices WHERE id=${device.id} AND "organizationId"=${ctx.scope.organizationId} FOR UPDATE`
           );
-          const lots = await db.pharmacyInventoryLot.findMany({
-            where: { organizationId: ctx.scope.organizationId, branchId: device.branchId },
-            select: {
-              id: true,
-              manufacturingBatchId: true,
-              packLevelId: true,
-              unitsPerPack: true,
-              printedMrpMinor: true,
-              receivedExpiresAt: true,
-              batch: { select: { batchNumber: true } },
-            },
-            take: 1000,
-            orderBy: { id: 'asc' },
-          });
+          // Lots and medicines with stock on hand here come first, then the rest, so a ceiling
+          // (if ever reached) never drops anything that can be sold. All reads are bounded
+          // batches inside this one transaction.
+          const stocked = await db.$queryRaw<{ lotId: string; medicineId: string }[]>(
+            Prisma.sql`SELECT DISTINCT sb."inventoryLotId" AS "lotId", b."medicineId" AS "medicineId"
+              FROM pharmacy_stock_balances sb
+              JOIN pharmacy_inventory_lots l
+                ON l."organizationId" = sb."organizationId" AND l.id = sb."inventoryLotId"
+              JOIN pharmacy_manufacturing_batches b
+                ON b."organizationId" = l."organizationId" AND b.id = l."manufacturingBatchId"
+              WHERE sb."organizationId" = ${ctx.scope.organizationId}
+                AND sb."branchId" = ${device.branchId}
+                AND sb.disposition = 'AVAILABLE'::"PharmacyStockDisposition"
+                AND sb."onHandUnits" > 0`
+          );
+          const stockedLotIds = [...new Set(stocked.map((row) => row.lotId))];
+          const stockedMedicineIds = [...new Set(stocked.map((row) => row.medicineId))];
+          const lotWhere = {
+            organizationId: ctx.scope.organizationId,
+            branchId: device.branchId,
+          };
+          const lotSelect = {
+            id: true,
+            manufacturingBatchId: true,
+            packLevelId: true,
+            unitsPerPack: true,
+            printedMrpMinor: true,
+            receivedExpiresAt: true,
+            batch: { select: { batchNumber: true } },
+          } as const;
+          const lotRead = await readSnapshotRows(
+            stockedLotIds,
+            (ids) =>
+              db.pharmacyInventoryLot.findMany({
+                where: { ...lotWhere, id: { in: ids } },
+                select: lotSelect,
+                orderBy: { id: 'asc' },
+              }),
+            (afterId, take) =>
+              db.pharmacyInventoryLot.findMany({
+                where: { ...lotWhere, ...(afterId ? { id: { gt: afterId } } : {}) },
+                select: lotSelect,
+                take,
+                orderBy: { id: 'asc' },
+              })
+          );
+          const lots = lotRead.rows;
           // DEV-957 phase 2: the counter prices an offline line exactly as addSaleLine does
           // (priceFromLot with the lot's own MED-08 rounding increment), so each signed lot
           // carries that increment.
@@ -1654,29 +1707,50 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
             select: { id: true },
             orderBy: { id: 'asc' },
           });
-          const catalog = await db.medicine.findMany({
-            where: {
-              organizationId: ctx.scope.organizationId,
-              saleable: true,
-              rx: false,
-              controlled: false,
-              restricted: false,
-              // DEV-957: as the online barcode cache (counter-catalogue-cache.ts),
-              // high-alert and look-alike sound-alike medicines need the online
-              // counter's checks, so they are never signed for offline selling.
-              highAlert: false,
-              lasa: false,
-            },
-            select: {
-              id: true,
-              productName: true,
-              presentations: {
-                select: { id: true, presentation: true, dosageForm: true, packLevels: true },
+          const signable = {
+            organizationId: ctx.scope.organizationId,
+            saleable: true,
+            rx: false,
+            controlled: false,
+            restricted: false,
+            // DEV-957: as the online barcode cache (counter-catalogue-cache.ts),
+            // high-alert and look-alike sound-alike medicines need the online
+            // counter's checks, so they are never signed for offline selling.
+            highAlert: false,
+            lasa: false,
+          };
+          const medicineSelect = {
+            id: true,
+            productName: true,
+            presentations: {
+              where: { organizationId: ctx.scope.organizationId },
+              select: {
+                id: true,
+                presentation: true,
+                dosageForm: true,
+                packLevels: { where: { organizationId: ctx.scope.organizationId } },
               },
             },
-            take: 1000,
-            orderBy: { id: 'asc' },
-          });
+          } as const;
+          const catalogRead = await readSnapshotRows(
+            stockedMedicineIds,
+            (ids) =>
+              db.medicine.findMany({
+                where: { ...signable, id: { in: ids } },
+                select: medicineSelect,
+                orderBy: { id: 'asc' },
+              }),
+            (afterId, take) =>
+              db.medicine.findMany({
+                where: { ...signable, ...(afterId ? { id: { gt: afterId } } : {}) },
+                select: medicineSelect,
+                take,
+                orderBy: { id: 'asc' },
+              })
+          );
+          const catalog = catalogRead.rows;
+          // False when a ceiling cut either list: the counter says so in plain words.
+          const catalogComplete = catalogRead.complete && lotRead.complete;
           const quotas = await db.pharmacyDeviceLotQuota.findMany({
             where: {
               organizationId: ctx.scope.organizationId,
@@ -1736,6 +1810,8 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
               // (Never a key named like a credential: the counter's local store refuses those.)
               deviceAccessUntil: device.secretExpiresAt.toISOString(),
               offlineCashSelling: cashSelling.enabled,
+              // False when the medicine or lot list was cut at the server's ceiling.
+              catalogComplete,
             },
             LOT_BALANCES: quotas,
           };
@@ -1751,7 +1827,12 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
                 safetyLease,
               })
             );
-          return { snapshots, publicKey: snapshotPublicKey(), catalogLimit: 1000 };
+          return {
+            snapshots,
+            publicKey: snapshotPublicKey(),
+            catalogComplete,
+            catalogLimit: SNAPSHOT_MAX_ROWS,
+          };
         }
         const rejection = operation === 'reject' ? counterRejectSchema.parse(body) : null;
         const command = rejection?.command ?? counterReplaySchema.parse(body);

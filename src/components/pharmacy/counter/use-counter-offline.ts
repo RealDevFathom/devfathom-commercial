@@ -25,6 +25,8 @@ import {
 import {
   composeOfflineCashSale,
   offlineCashSellingOn,
+  offlineCatalogueComplete,
+  OFFLINE_CATALOGUE_INCOMPLETE_MESSAGE,
   offlineSaleReceipt,
   offlineSaleRefusal,
   priceOfflineBill,
@@ -55,6 +57,9 @@ import {
   CounterRequestError,
   counterSetupMessage,
   establishCounterSession,
+  activateCounterApprovalSession,
+  clearCounterApprovalSession,
+  counterApprovalSessionActive,
   fetchCounterSnapshots,
   grantCounterQuota,
   renewCounterCredential,
@@ -96,6 +101,7 @@ export type CounterOfflineActions = {
 };
 
 export type CounterOfflineView = {
+  hasSession: boolean;
   status: CounterOfflineStatus;
   enrolment: CounterEnrolment | null;
   /** A plain sentence when the server or the browser could not be used. */
@@ -325,6 +331,7 @@ export function useCounterOffline(input: {
       runtimeRef.current?.close();
       runtimeRef.current = counter.runtime;
       sessionTokenRef.current = counter.sessionToken;
+      activateCounterApprovalSession(enrolled, counter.sessionToken);
       let unreachable =
         isOnline && counter.error instanceof CounterRequestError && counter.error.status === 0;
       let message = isOnline && counter.error ? counterSetupMessage(counter.error) : null;
@@ -401,11 +408,18 @@ export function useCounterOffline(input: {
   );
 
   useEffect(() => {
+    clearCounterApprovalSession();
     if (!enrolledHere || !enrolment) return;
     let cancelled = false;
+    const close = () => {
+      cancelled = true;
+      clearCounterApprovalSession();
+    };
+    window.addEventListener('pagehide', close);
     void open(enrolment, online, openKey, () => cancelled);
     return () => {
-      cancelled = true;
+      close();
+      window.removeEventListener('pagehide', close);
     };
   }, [enrolledHere, enrolment, online, openKey, open]);
 
@@ -414,6 +428,7 @@ export function useCounterOffline(input: {
       runtimeRef.current?.close();
       runtimeRef.current = null;
       sessionTokenRef.current = null;
+      clearCounterApprovalSession();
     },
     []
   );
@@ -429,6 +444,8 @@ export function useCounterOffline(input: {
   useEffect(() => {
     if (leaseRenewal?.status === 'RENEWED') refresh();
   }, [leaseRenewal, refresh]);
+  const catalogueWarning =
+    state && !offlineCatalogueComplete(state) ? OFFLINE_CATALOGUE_INCOMPLETE_MESSAGE : null;
   const leaseWarning =
     leaseRenewal?.status === 'FAILED' ? 'Receipt numbers could not be reserved.' : null;
   const serverUnreachable = online && current?.unreachable === true;
@@ -574,6 +591,7 @@ export function useCounterOffline(input: {
     };
   }, [ready, refresh, enrolmentName, canResolveConflict]);
   const idle = {
+    hasSession: false,
     message: null,
     readiness: null,
     rows: [],
@@ -592,8 +610,9 @@ export function useCounterOffline(input: {
   if (!enrolledHere) return { status: 'other-branch', enrolment, ...idle };
   return {
     status: current?.status ?? 'opening',
+    hasSession: online && current?.hasSession === true && counterApprovalSessionActive(),
     enrolment,
-    message: current?.message ?? leaseWarning,
+    message: current?.message ?? leaseWarning ?? catalogueWarning,
     readiness,
     rows,
     nowMs,

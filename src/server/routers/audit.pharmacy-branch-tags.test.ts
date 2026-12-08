@@ -73,7 +73,10 @@ const SALE_LINES: Record<string, string> = {
   line_north: 'branch_north',
   line_south: 'branch_south',
 };
-const REVIEW_ITEMS: Record<string, string> = { review_south: 'line_south' };
+const REVIEW_ITEMS: Record<string, string> = {
+  review_south: 'line_south',
+  review_north: 'line_north',
+};
 const INCIDENTS: Record<string, string> = { incident_north: 'branch_north' };
 
 type Row = Record<string, unknown> & { id: string; createdAt: Date };
@@ -153,7 +156,13 @@ function makeDb() {
     },
     pharmacySaleLine: {
       findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
-        SALE_LINES[where.id] ? { branchId: SALE_LINES[where.id] } : null
+        SALE_LINES[where.id]
+          ? {
+              branchId: SALE_LINES[where.id],
+              saleId: `bill_${where.id}`,
+              prescriptionLineId: `rx_${where.id}`,
+            }
+          : null
       ),
     },
     pharmacyPharmacistReviewItem: {
@@ -162,7 +171,12 @@ function makeDb() {
       ),
       create: vi.fn(async () => ({ id: 'review_new' })),
     },
-    pharmacyPharmacistReviewDecision: { create: vi.fn(async () => ({ id: 'decision_1' })) },
+    // decideReview takes a transaction-scoped advisory lock before its lookup.
+    $executeRaw: vi.fn(async () => 1),
+    pharmacyPharmacistReviewDecision: {
+      findFirst: vi.fn(async () => null),
+      create: vi.fn(async () => ({ id: 'decision_1' })),
+    },
     pharmacySubstitutionRecord: { create: vi.fn(async () => ({ id: 'substitution_1' })) },
     pharmacyRegisterIncident: {
       findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
@@ -220,6 +234,7 @@ function caller(userId: string) {
 }
 
 const substitution = {
+  acknowledged: true as const,
   prescribedPresentationId: 'prescribed',
   suppliedPresentationId: 'supplied',
   equivalenceBasis: 'Same ingredient, strength, form and route',
@@ -232,6 +247,8 @@ async function recordActions() {
   await pharmacist.pharmacyDispensing.recordSubstitution({
     prescriptionLineId: 'rx_line_north',
     saleLineId: 'line_north',
+    evidenceReviewItemId: 'review_north',
+    saleId: 'bill_line_north',
     ...substitution,
   });
   await pharmacist.pharmacyDispensing.enqueueReview({
@@ -295,13 +312,16 @@ describe('DEV-913 newly branch-tagged pharmacy entries', () => {
     ]);
   });
 
-  it('leaves the entry workspace-wide when the record has no branch', async () => {
-    await caller('pharmacist').pharmacyDispensing.enqueueReview({
-      prescriptionLineId: 'rx_line_x',
-      saleLineId: 'line_unknown',
-    });
-    expect(rows).toHaveLength(1);
-    expect((rows[0]!.metadata as Record<string, unknown>).branchId).toBeUndefined();
+  it('refuses to queue a review for a line that does not resolve, leaving no branch on the entry', async () => {
+    await expect(
+      caller('pharmacist').pharmacyDispensing.enqueueReview({
+        prescriptionLineId: 'rx_line_x',
+        saleLineId: 'line_unknown',
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(db.pharmacyPharmacistReviewItem.create).not.toHaveBeenCalled();
+    for (const row of rows)
+      expect((row.metadata as Record<string, unknown>).branchId).toBeUndefined();
     expect((await caller('northAdmin').audit.list({})).items).toEqual([]);
   });
 });
@@ -329,6 +349,8 @@ describe('DEV-955 a prescription check is decided only at the decider’s branch
       north.recordSubstitution({
         prescriptionLineId: 'rx_line_south',
         saleLineId: 'line_south',
+        evidenceReviewItemId: 'review_south',
+        saleId: 'bill_line_south',
         ...substitution,
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
@@ -341,6 +363,8 @@ describe('DEV-955 a prescription check is decided only at the decider’s branch
     await caller('northPharmacist').pharmacyDispensing.recordSubstitution({
       prescriptionLineId: 'rx_line_north',
       saleLineId: 'line_north',
+      evidenceReviewItemId: 'review_north',
+      saleId: 'bill_line_north',
       ...substitution,
     });
     await caller('pharmacist').pharmacyDispensing.decideReview({

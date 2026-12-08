@@ -18,6 +18,7 @@ export const PHARMACY_E2E = {
   cashierEmail: 'cashier.counter@pharmacy-counter-e2e.devfathom.invalid',
   cashierCounterPermissionId: 'perm_pharmacy_counter_e2e_cashier_counter',
   cashierOrdersPermissionId: 'perm_pharmacy_counter_e2e_cashier_orders',
+  cashierShiftClosePermissionId: 'perm_pharmacy_counter_e2e_cashier_shift_close',
   cashierAssignmentId: 'pba_pharmacy_counter_e2e_cashier',
   /** DEV-497: the Pharmacist whose landing the spec proves (dispense + catalogue review). */
   pharmacistRoleId: 'role_pharmacy_counter_e2e_pharmacist',

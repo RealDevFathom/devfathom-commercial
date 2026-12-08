@@ -30,6 +30,7 @@ import { z } from 'zod';
 import { parseGs1DataMatrix, type Gs1Warning } from './gs1-datamatrix';
 import { normalizeMedicineText } from './medicine';
 import { packConversions, type PackLevelNode } from './pack-conversion';
+import { untrackedEligibility } from './untracked-receipt';
 import { packConversionLabel } from './pack-conversion-label';
 import {
   assertSupplierEligible,
@@ -40,7 +41,7 @@ import {
   type SupplierLicenceStatus,
 } from './purchasing';
 import { readSupplierCompliancePolicy, supersededLicenceIds } from './supplier-compliance-policy';
-import { creditPosition } from './supplier-returns';
+import { creditPosition, returnWindowDaysLeft } from './supplier-returns';
 import { goodsReceiptMovementKeys } from './goods-receipt-keys';
 export { receivedAgainstOrder } from './received-against-order';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -187,7 +188,8 @@ function summarizeSupplier(
   },
   at: Date,
   policy: SupplierCompliancePolicy,
-  supersededIds: ReadonlySet<string>
+  supersededIds: ReadonlySet<string>,
+  timeZone: string | null = null
 ): SupplierSummary {
   // DEV-466: supersession is read across the whole register, as the write gates read it,
   // so a filing superseded from anywhere is marked here too.
@@ -197,6 +199,8 @@ function summarizeSupplier(
   // The same evidence and the same policy `assertSupplierEligible` decides on at every
   // write, so the badge and the refusal stay one decision.
   const evidence = licences.map((licence) => ({
+    issuedAt: licence.issuedAt,
+    timeZone,
     expiresAt: licence.expiresAt,
     verified: licence.verified,
     superseded: licence.superseded,
@@ -243,15 +247,18 @@ export async function listSuppliers(
     include: { licences: true },
     orderBy: [{ name: 'asc' }, { id: 'asc' }],
   });
-  const [policy, supersededIds] = await Promise.all([
+  const [policy, organization, supersededIds] = await Promise.all([
     readSupplierCompliancePolicy(db, scope.organizationId),
+    db.organization.findUnique({ where: { id: scope.organizationId }, select: { timezone: true } }),
     supersededLicenceIds(
       db,
       scope.organizationId,
       suppliers.flatMap((supplier) => supplier.licences.map((licence) => licence.id))
     ),
   ]);
-  return suppliers.map((supplier) => summarizeSupplier(supplier, at, policy, supersededIds));
+  return suppliers.map((supplier) =>
+    summarizeSupplier(supplier, at, policy, supersededIds, organization?.timezone ?? null)
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -282,6 +289,8 @@ export type PackOption = {
   canonicalUnitsPerPack: number;
   /** "1 CARTON = 5 STRIPs = 50 units", ready to print beside the quantity field. */
   conversionLabel: string;
+  /** UR1: this pack is below box level inside a larger pack, so it may be received untracked. */
+  untrackedEligible: boolean;
 };
 
 export type MedicineOption = {
@@ -361,6 +370,7 @@ export async function purchasingWorkspace(
                 parentPackLevelId: true,
                 effectiveFrom: true,
                 effectiveTo: true,
+                versionGroupId: true,
               },
             },
           },
@@ -479,6 +489,11 @@ export async function purchasingWorkspace(
             conversion.chain,
             conversion.canonicalUnitsPerPack
           ),
+          untrackedEligible: untrackedEligibility(
+            presentation.packLevels as PackLevelNode[],
+            conversion.packLevelId,
+            at
+          ).eligible,
         }))
       ),
     })),
@@ -714,8 +729,15 @@ export type ReturnWindowState = 'OPEN' | 'CLOSING' | 'CLOSED';
  * hand the operator a submission that cannot be completed; CLOSING is the
  * seven-day warning that makes the deadline actionable while it still is.
  */
-export function returnWindowState(returnWindowEndsAt: Date, at: Date): ReturnWindowState {
-  const days = daysBetween(at, returnWindowEndsAt);
+export function returnWindowState(
+  returnWindowEndsAt: Date,
+  at: Date,
+  timeZone?: string | null
+): ReturnWindowState {
+  return windowStateFromDays(returnWindowDaysLeft(returnWindowEndsAt, at, timeZone));
+}
+
+function windowStateFromDays(days: number): ReturnWindowState {
   if (days < 0) return 'CLOSED';
   return days <= 7 ? 'CLOSING' : 'OPEN';
 }
@@ -831,13 +853,23 @@ async function purchaseReturnRows(db: ScopedDb, scope: BranchScope, options: Rea
     },
   });
 
+  if (returns.length === 0) return [];
+  const organization = await db.organization.findUnique({
+    where: { id: scope.organizationId },
+    select: { timezone: true },
+  });
+  const returnWindowTimeZone = organization?.timezone ?? 'UTC';
   return returns.map((row) => ({
     ...row,
-    lines: row.lines.map((line) => ({
-      ...line,
-      windowState: returnWindowState(line.returnWindowEndsAt, at),
-      daysToWindowEnd: daysBetween(at, line.returnWindowEndsAt),
-    })),
+    returnWindowTimeZone,
+    lines: row.lines.map((line) => {
+      const daysToWindowEnd = returnWindowDaysLeft(
+        line.returnWindowEndsAt,
+        at,
+        returnWindowTimeZone
+      );
+      return { ...line, windowState: windowStateFromDays(daysToWindowEnd), daysToWindowEnd };
+    }),
     debitNotes: row.debitNotes.map((note) => ({
       ...note,
       position: creditPosition({

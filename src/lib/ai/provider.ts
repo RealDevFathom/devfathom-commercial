@@ -5,6 +5,7 @@ import { createVertex } from '@ai-sdk/google-vertex';
 import { createGroq } from '@ai-sdk/groq';
 import { createOpenAI } from '@ai-sdk/openai';
 import { fromNodeProviderChain } from '@aws-sdk/credential-providers';
+import type { LanguageModelV3 } from '@ai-sdk/provider';
 import type { LanguageModel } from 'ai';
 
 import { API_KEY_SECRET_ID_ENV, apiKeySource } from './ai-credentials';
@@ -72,7 +73,12 @@ export function isRoutedProviderConfigured(provider: TieredAIProviderName, env: 
 }
 
 /** The configured routed providers, preferred first, then AI_PROVIDER_ORDER. */
-export function configuredRoutedProviders(env: Env = process.env): TieredAIProviderName[] {
+export function configuredRoutedProviders(
+  env: Env = process.env,
+  forced: TieredAIProviderName | null = null
+): TieredAIProviderName[] {
+  // A platform-forced provider is the only candidate, whatever AI_PROVIDER_ORDER says.
+  if (forced) return isRoutedProviderConfigured(forced, env) ? [forced] : [];
   const selector = readAISelector(env);
   const order = envProviderOrder(env);
   const preferred = selector.kind === 'routed' ? selector.preferred : null;
@@ -85,7 +91,10 @@ export type AIAvailability =
   | { available: false; reason: 'DISABLED' | 'INVALID_PROVIDER' | 'NOT_CONFIGURED' };
 
 /** Configuration gate. `available` does not assert provider health, spend or SuperAdmin state. */
-export function readAIAvailability(env: Env = process.env): AIAvailability {
+export function readAIAvailability(
+  env: Env = process.env,
+  forced: TieredAIProviderName | null = null
+): AIAvailability {
   const selector = readAISelector(env);
   switch (selector.kind) {
     case 'disabled':
@@ -95,7 +104,9 @@ export function readAIAvailability(env: Env = process.env): AIAvailability {
     case 'legacy':
       return { available: true, provider: selector.provider };
     case 'routed':
-      if (configuredRoutedProviders(env).length) return { available: true, provider: 'auto' };
+      if (configuredRoutedProviders(env, forced).length) {
+        return { available: true, provider: 'auto' };
+      }
       return { available: false, reason: 'NOT_CONFIGURED' };
   }
 }
@@ -111,7 +122,9 @@ export type AIUnavailableReason =
   /** The turn has no model calls or time left. A partial answer may already have streamed. */
   | 'TURN_LIMIT'
   /** Every remaining candidate's circuit breaker is open after repeated failures. */
-  | 'CIRCUIT_OPEN';
+  | 'CIRCUIT_OPEN'
+  /** The platform routing policy cannot be read and none is known, so no call is allowed. */
+  | 'SETTINGS_UNAVAILABLE';
 
 export class AIUnavailableError extends Error {
   constructor(
@@ -188,12 +201,19 @@ function routedProviderSettingNames(provider: TieredAIProviderName): string[] {
  * Configuration only: it makes no network call and does not prove the provider
  * is healthy, under its spend cap, or enabled by the SuperAdmin switch.
  */
-export function readAIProviderReadiness(env: Env = process.env): AIProviderReadiness {
+export function readAIProviderReadiness(
+  env: Env = process.env,
+  forced: TieredAIProviderName | null = null
+): AIProviderReadiness {
   const selector = readAISelector(env);
   if (selector.kind === 'routed') {
-    if (configuredRoutedProviders(env).length)
+    if (configuredRoutedProviders(env, forced).length)
       return { ready: true, provider: 'auto', modelId: 'auto' };
-    const wanted = selector.preferred ? [selector.preferred] : envProviderOrder(env);
+    const wanted = forced
+      ? [forced]
+      : selector.preferred
+        ? [selector.preferred]
+        : envProviderOrder(env);
     return {
       ready: false,
       reason: 'MISSING_CONFIG',
@@ -282,6 +302,8 @@ export type CreateAIModelOptions = {
   feature?: string;
   /** Attribution only; never a tenancy boundary for the platform ledger. */
   organizationId?: string | null;
+  /** Branch attribution where known; carried on the routed call context. */
+  branchId?: string | null;
   /** The owner turn's shared limits (Ask Fathom); routed calls only. */
   turn?: TurnBudget;
 };
@@ -301,6 +323,7 @@ export function createAIModel(
           tier,
           feature: options.feature ?? 'unattributed',
           organizationId: options.organizationId ?? null,
+          ...(options.branchId ? { branchId: options.branchId } : {}),
           ...(options.turn ? { turn: options.turn } : {}),
           env: env === process.env ? undefined : env,
         }),
@@ -310,14 +333,18 @@ export function createAIModel(
     }
     case 'groq':
       return {
-        model: createGroq({ apiKey: config.apiKey })(config.model),
+        model: yieldToForce(createGroq({ apiKey: config.apiKey })(config.model), env, options),
         provider: config.provider,
         modelId: config.model,
         providerOptions: { groq: { parallelToolCalls: false } },
       };
     case 'google':
       return {
-        model: createGoogleGenerativeAI({ apiKey: config.apiKey })(config.model),
+        model: yieldToForce(
+          createGoogleGenerativeAI({ apiKey: config.apiKey })(config.model),
+          env,
+          options
+        ),
         provider: config.provider,
         modelId: config.model,
       };
@@ -327,9 +354,47 @@ export function createAIModel(
           ? { apiKey: config.apiKey }
           : { project: config.project, location: config.location }
       );
-      return { model: vertex(config.model), provider: config.provider, modelId: config.model };
+      return {
+        model: yieldToForce(vertex(config.model), env, options),
+        provider: config.provider,
+        modelId: config.model,
+      };
     }
   }
+}
+
+/**
+ * A platform Force is an exclusive lock, so it also wins over the legacy AI_PROVIDER
+ * selector: when a Force is set at call time the call goes through the routed chain
+ * (forced provider only). With no Force set the legacy model is called exactly as before.
+ */
+function yieldToForce(
+  legacy: LanguageModelV3,
+  env: Env,
+  options: CreateAIModelOptions
+): LanguageModelV3 {
+  const forcedModel = async () => {
+    const { readForcedProvider } = await import('./router');
+    if (!(await readForcedProvider(env))) return null;
+    const tier =
+      options.tier ?? (options.feature ? getTierForFeature(options.feature) : 'standard');
+    return createRoutedLanguageModel({
+      tier,
+      feature: options.feature ?? 'unattributed',
+      organizationId: options.organizationId ?? null,
+      ...(options.branchId ? { branchId: options.branchId } : {}),
+      ...(options.turn ? { turn: options.turn } : {}),
+      env: env === process.env ? undefined : env,
+    });
+  };
+  return {
+    specificationVersion: 'v3',
+    provider: legacy.provider,
+    modelId: legacy.modelId,
+    supportedUrls: legacy.supportedUrls,
+    doGenerate: async (callOptions) => ((await forcedModel()) ?? legacy).doGenerate(callOptions),
+    doStream: async (callOptions) => ((await forcedModel()) ?? legacy).doStream(callOptions),
+  };
 }
 
 /**

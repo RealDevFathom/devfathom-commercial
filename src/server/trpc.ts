@@ -1,3 +1,4 @@
+import { CounterApprovalChoice } from '@/lib/pharmacy/counter-approval-choice';
 import { initTRPC, TRPCError } from '@trpc/server';
 import type { Session } from 'next-auth';
 import type { Prisma } from '@/generated/prisma/client';
@@ -34,6 +35,7 @@ import { isPrismaError, mapPrismaError } from '@/server/trpc-database-errors';
 import { mapAccountingPeriodError } from '@/server/trpc-period-errors';
 import { refusalReasonOf } from '@/server/refusal-reason';
 import { tagProcedureGate, type ProcedureGateTag } from '@/server/procedure-gate-tag';
+import { runInBranchReachScope } from '@/lib/pharmacy/branch-reach-scope';
 
 /**
  * The fetch adapter passes `{ req }` to createContext; the RSC SSR helper calls
@@ -64,6 +66,9 @@ export const createTRPCContext = async (opts?: {
   const session = explicitSession !== undefined ? explicitSession : (actor?.session ?? null);
   const organization = opts?.organization ?? actor?.organization ?? null;
   const headers = opts?.req?.headers ?? null;
+  const deviceId = headers?.get('x-pharmacy-approval-device');
+  const sessionToken = headers?.get('x-terminal-session');
+  const deviceProof = headers?.get('x-pharmacy-approval-proof');
   const organizationId = organization?.id ?? session?.user?.organizationId;
   if (!organizationId) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace not found.' });
@@ -84,6 +89,9 @@ export const createTRPCContext = async (opts?: {
       ip: ipFromHeaders(headers),
       userAgent: headers?.get('user-agent') ?? null,
     },
+    ...(deviceId && sessionToken && deviceProof
+      ? { approvalCounter: { deviceId, sessionToken, deviceProof } }
+      : {}),
     // Mutable per-request holder. A mutation can enrich its own audit entry via
     // `annotateAudit(ctx, {...})`; the audit middleware reads this after the
     // resolver runs. Stays a stable reference across middleware `ctx` spreads.
@@ -168,6 +176,12 @@ const t = initTRPC
         ...shape.data,
         validation: validation?.fields ?? null,
         ...(reason ? { reason } : {}),
+        ...(error.code === 'FORBIDDEN' && error.cause instanceof CounterApprovalChoice
+          ? {
+              matchingStaffProfileIds: error.cause.staffProfileIds,
+              choiceProofs: error.cause.choiceProofs,
+            }
+          : {}),
       };
       delete data.stack;
       return {
@@ -198,7 +212,8 @@ function gated<M extends { _middlewares: readonly object[] }>(
  * BAD_REQUEST `PERIOD_CLOSED` on every router that can post a journal entry.
  */
 const mapDatabaseErrors = t.middleware(async ({ next }) => {
-  const result = await next();
+  // OW3: one request scope per procedure call for the branch-reach memo.
+  const result = await runInBranchReachScope(() => next());
   if (result.ok) return result;
   const mapped = mapAccountingPeriodError(result.error) ?? mapPrismaError(result.error);
   if (mapped) throw mapped;
@@ -464,14 +479,17 @@ function capabilityRefusal(action: Action, refusalMessage?: string) {
 
 /**
  * Session, temporary-password and demo checks, then every action in `actions`
- * through the ABAC engine. All must allow; the first refusal wins.
+ * through the ABAC engine. With `mode: 'all'` (the default) all must allow and the first
+ * refusal wins; with `mode: 'any'` one allowing action is enough, and the caller is refused
+ * only when every action refuses.
  */
 async function assertCapabilities(
   ctx: TRPCContext,
   path: string,
   type: 'query' | 'mutation' | 'subscription',
   actions: readonly Action[],
-  refusalMessage?: string
+  refusalMessage?: string,
+  mode: 'all' | 'any' = 'all'
 ): Promise<Session> {
   const session = ctx.session;
   if (!session?.user) {
@@ -498,8 +516,11 @@ async function assertCapabilities(
       source: 'TRPC',
       ip: ctx.requestMeta.ip,
     });
-    if (!allowed) throw capabilityRefusal(action, refusalMessage);
+    if (mode === 'any' && allowed) return session;
+    if (mode === 'all' && !allowed) throw capabilityRefusal(action, refusalMessage);
   }
+  // Either-of: no action allowed (an empty list allows nothing).
+  if (mode === 'any') throw capabilityRefusal(actions[0] ?? 'admin:access', refusalMessage);
   return session;
 }
 
@@ -515,6 +536,23 @@ function requireCapability(action: Action, refusalMessage?: string) {
       return next({ ctx: { ...ctx, session } });
     }),
     { kind: 'capability', action }
+  );
+}
+
+/**
+ * Either-of guard: the caller must hold at least one of `actions`. Refused when none allows.
+ * Tagged with every action so the procedure gate map names the alternatives.
+ */
+function requireAnyCapability(
+  actions: readonly [Action, Action, ...Action[]],
+  refusalMessage?: string
+) {
+  return gated(
+    t.middleware(async ({ ctx, next, path, type }) => {
+      const session = await assertCapabilities(ctx, path, type, actions, refusalMessage, 'any');
+      return next({ ctx: { ...ctx, session } });
+    }),
+    { kind: 'any-capability', actions }
   );
 }
 
@@ -601,6 +639,22 @@ export function capabilityProcedure(action: Action, refusalMessage?: string) {
   return baseProcedure
     .use(auditAll)
     .use(requireCapability(action, refusalMessage))
+    .use(requireLicensedModule);
+}
+
+/**
+ * Like `capabilityProcedure`, but the caller needs only one of two or more actions. Use it
+ * where two roles legitimately share one step (P09: the expiry-board quarantine is open to
+ * `pharmacy:inventory` or `pharmacy:safety`); a resolver that must behave differently per
+ * permission re-checks with `can()` inside its transaction.
+ */
+export function anyCapabilityProcedure(
+  actions: readonly [Action, Action, ...Action[]],
+  refusalMessage?: string
+) {
+  return baseProcedure
+    .use(auditAll)
+    .use(requireAnyCapability(actions, refusalMessage))
     .use(requireLicensedModule);
 }
 

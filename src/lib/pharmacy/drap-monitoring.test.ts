@@ -351,6 +351,19 @@ describe('DRAP monitoring', () => {
     it('lists pending drafts with matched batches and available units from SQL', async () => {
       const db = {
         $queryRaw: vi.fn(async () => [{ batchId: 'batch-a', units: 12 }]),
+        // UR1: untracked stock of the alert's medicine, reported beside the batch match.
+        pharmacyStockBalance: {
+          findMany: vi.fn(async () => [
+            {
+              branchId: 'branch-1',
+              stockLocationId: 'shelf-1',
+              inventoryLotId: 'lot-loose',
+              onHandUnits: 20,
+              location: { name: 'Counter shelf' },
+              lot: { branch: { name: 'Gulberg' }, batch: { medicineId: 'med-a' } },
+            },
+          ]),
+        },
         pharmacyDrapIngest: {
           findMany: vi.fn(async ({ where }) =>
             where.reviewStatus === 'PENDING_REVIEW'
@@ -388,7 +401,27 @@ describe('DRAP monitoring', () => {
         medicine: { id: 'med-a' },
         batches: [{ id: 'batch-a', batchNumber: '26A059', availableUnits: 12 }],
         alert: { registrationNumber: '060235', batchNumbers: ['26A059'] },
+        untrackedStock: [
+          {
+            medicineId: 'med-a',
+            branchId: 'branch-1',
+            branchName: 'Gulberg',
+            locationName: 'Counter shelf',
+            onHandUnits: 20,
+            lotCount: 1,
+          },
+        ],
       });
+      // the untracked stock never joins the named-batch match or its unit count
+      expect(queue.pending[0]!.batches.map((batch) => batch.id)).toEqual(['batch-a']);
+      expect(db.pharmacyStockBalance.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            organizationId: scope.organizationId,
+            lot: expect.objectContaining({ untracked: true }),
+          }),
+        })
+      );
       expect(queue.decided).toEqual([]);
     });
   });

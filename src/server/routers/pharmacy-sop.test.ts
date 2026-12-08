@@ -735,7 +735,8 @@ describe('createAssignment', () => {
         branchId: SITE.sopBranchId,
         templateId: 'tpl_open',
         assigneeTarget: { type: 'person', staffProfileId: 'staff_2' },
-      })
+      }),
+      { idempotent: true }
     );
   });
 
@@ -773,7 +774,8 @@ describe('createAssignment', () => {
     expect(mocks.adapter.pharmacySopRolesAt).not.toHaveBeenCalled();
     expect(mocks.engine.createAssignment).toHaveBeenCalledWith(
       db,
-      expect.objectContaining({ assigneeTarget: { type: 'person', staffProfileId: 'staff_2' } })
+      expect.objectContaining({ assigneeTarget: { type: 'person', staffProfileId: 'staff_2' } }),
+      { idempotent: true }
     );
   });
 
@@ -784,7 +786,8 @@ describe('createAssignment', () => {
     });
     expect(mocks.engine.createAssignment).toHaveBeenCalledWith(
       db,
-      expect.objectContaining({ assigneeTarget: { type: 'role', jobRoleId: 'role_qp' } })
+      expect.objectContaining({ assigneeTarget: { type: 'role', jobRoleId: 'role_qp' } }),
+      { idempotent: true }
     );
   });
 

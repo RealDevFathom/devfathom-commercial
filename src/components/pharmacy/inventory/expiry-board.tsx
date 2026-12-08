@@ -82,6 +82,12 @@ export type ExpiryBoardProps = {
   printHref: string;
   /** Purchasing → Returns for this branch; the board appends `&return=<id>`. */
   returnsHref: string;
+  /**
+   * P09: whether the server's quarantine gate admits this viewer (Manage stock or
+   * Controlled medicines and safety). Without it the board explains instead of offering a
+   * form the server would refuse.
+   */
+  canQuarantine: boolean;
   action: (data: FormData) => Promise<void>;
 };
 
@@ -262,7 +268,16 @@ function PrintableList(props: ExpiryBoardProps) {
         {props.rows.length === 0 ? (
           <p className="text-sm text-text-muted">Nothing expires in this window.</p>
         ) : (
-          <Table aria-label="Near-expiry list">
+          <Table
+            aria-label="Near-expiry list"
+            containerProps={{
+              role: 'region',
+              'aria-label': 'Near-expiry medicines',
+              tabIndex: 0,
+              className:
+                'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+            }}
+          >
             <TableHeader>
               <TableRow>
                 <TableHead>Medicine / batch</TableHead>
@@ -509,37 +524,44 @@ function LotCard({ row, props }: { row: ExpiryBoardRow; props: ExpiryBoardProps 
 
         <div className="rounded-[var(--radius-sm)] bg-surface-sunken p-3">
           <h4 className="text-sm font-medium text-text-strong">Quarantine</h4>
-          <form action={props.action} className="mt-2 space-y-2">
-            <Hidden kind="quarantine" props={props} row={row} />
-            <input name="requestKey" type="hidden" value={row.requestKey} />
-            <label className="block text-xs">
-              Quarantine units
-              <Input
-                className="mt-1"
-                defaultValue={row.onHandUnits}
-                max={row.onHandUnits}
-                min={1}
-                name="units"
-                required
-                type="number"
-              />
-            </label>
-            <label className="block text-xs">
-              Quarantine reason
-              <Input
-                className="mt-1"
-                defaultValue={
-                  row.expired ? 'Expired: pulled from sale' : 'Near expiry: pulled from sale'
-                }
-                maxLength={500}
-                name="reason"
-                required
-              />
-            </label>
-            <Button size="sm" type="submit" variant="destructive">
-              Quarantine units
-            </Button>
-          </form>
+          {props.canQuarantine ? (
+            <form action={props.action} className="mt-2 space-y-2">
+              <Hidden kind="quarantine" props={props} row={row} />
+              <input name="requestKey" type="hidden" value={row.requestKey} />
+              <label className="block text-xs">
+                Quarantine units
+                <Input
+                  className="mt-1"
+                  defaultValue={row.onHandUnits}
+                  max={row.onHandUnits}
+                  min={1}
+                  name="units"
+                  required
+                  type="number"
+                />
+              </label>
+              <label className="block text-xs">
+                Quarantine reason
+                <Input
+                  className="mt-1"
+                  defaultValue={
+                    row.expired ? 'Expired: pulled from sale' : 'Near expiry: pulled from sale'
+                  }
+                  maxLength={500}
+                  name="reason"
+                  required
+                />
+              </label>
+              <Button size="sm" type="submit" variant="destructive">
+                Quarantine units
+              </Button>
+            </form>
+          ) : (
+            <p className="mt-1 text-xs text-text-muted">
+              Quarantining stock needs Manage stock or Controlled medicines and safety — ask an
+              owner.
+            </p>
+          )}
         </div>
       </div>
     </article>

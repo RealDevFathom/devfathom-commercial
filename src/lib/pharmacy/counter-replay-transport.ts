@@ -21,6 +21,8 @@ function counterConflictMessage(code?: string): string {
       return 'This medicine cannot be sold offline. Ask a manager to review the receipt and cash.';
     case 'invalid_pack':
       return 'The server could not verify the pack sold on this receipt.';
+    case 'MIS_SIZED_LOT':
+      return 'This sale took stock from a batch received at the wrong pack size, so the server cannot book it. Ask a manager to review the receipt and cash.';
     case 'INVALID_COMMAND_SIGNATURE':
     case 'invalid_snapshot':
     case 'offline_chain_broken':
@@ -39,6 +41,8 @@ export function classifyCounterReplay(response: CounterReplayResponse): Terminal
       (serverMessage === 'invalid_snapshot' ||
         serverMessage === 'medicine_not_offline_otc' ||
         serverMessage === 'invalid_pack')) ||
+    // T3e review 3: the batch's pack size, not the session, refused it; it never retries.
+    (status === 409 && serverMessage === 'MIS_SIZED_LOT') ||
     (status === 401 && serverMessage === 'INVALID_COMMAND_SIGNATURE')
   ) {
     return {

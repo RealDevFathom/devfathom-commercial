@@ -41,6 +41,28 @@ describe('CRM-L02 family privacy and khata settlement', () => {
     expect(findMany).not.toHaveBeenCalled();
   });
 
+  it('does not list a fill reversed by a voided sale as a dispensing', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const db = {
+      pharmacyFamilyMember: {
+        findFirst: vi.fn().mockResolvedValue({ customer: { patientId: 'patient_a' } }),
+      },
+      prescription: { findMany },
+    };
+
+    await readFamilyMemberDispensing(db as never, scope, {
+      familyAccountId: 'family_1',
+      memberId: 'member_a',
+      patientId: 'patient_a',
+    });
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: { lines: { include: { fills: { where: { reversedAt: null } } } } },
+      })
+    );
+  });
+
   it('settles one family payment oldest-first across charges from multiple members', async () => {
     const create = vi.fn(async ({ data }) => ({
       id: `payment_${create.mock.calls.length}`,

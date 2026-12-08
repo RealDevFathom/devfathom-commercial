@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withReach } from './helpers/branch-reach-fakes';
+import { __setRouterDependenciesForTests } from '@/lib/ai/router';
 
 const boundaries = vi.hoisted(() => ({
   actor: vi.fn(),
@@ -183,6 +185,16 @@ function fixture(
         : []
     ),
   };
+  // OW4: a role ADMIN assigned to this branch: owner-level reports reach only assigned branches.
+  const reach = withReach(db as unknown as Parameters<typeof withReach>[0], 'admin', {
+    branches: [branchId],
+    assigned: [branchId],
+  });
+  Object.assign(db, {
+    user: reach.user,
+    pharmacyBranch: reach.pharmacyBranch,
+    pharmacyBranchAssignment: reach.pharmacyBranchAssignment,
+  });
   Object.assign(db, { $transaction: vi.fn(async (work: (tx: unknown) => unknown) => work(db)) });
   const context: TRPCContext = {
     db: db as unknown as ScopedDb,
@@ -223,12 +235,14 @@ async function confirmCompanySettings(f: ReturnType<typeof fixture>) {
   useAssistant.getState().confirmSettings(settings, useAssistant.getState().settingsUpdatedAt + 1);
   expect(f.db.organization.findUnique).toHaveBeenCalledWith({
     where: { id: f.entitlements.organizationId },
-    select: { id: true, askFathomEnabled: true },
+    select: { id: true, askFathomEnabled: true, isDemo: true },
   });
   return settings;
 }
 
 beforeEach(() => {
+  // No platform Force: the legacy provider's availability reads the shared policy.
+  __setRouterDependenciesForTests({ storedSettings: async () => null });
   vi.clearAllMocks();
   boundaries.actor.mockReset();
   boundaries.tenantDb.mockReset().mockImplementation(() => {
@@ -251,6 +265,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  __setRouterDependenciesForTests(null);
   expect(boundaries.provider).not.toHaveBeenCalled();
   expect(boundaries.network).not.toHaveBeenCalled();
   useAssistant.getState().setOrganization(null);

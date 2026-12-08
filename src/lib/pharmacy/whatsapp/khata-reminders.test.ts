@@ -66,6 +66,12 @@ vi.mock('@/lib/tenancy/scoped-db', () => {
         store.consents.find((consent) => consent.patientId === where.patientId) ?? null,
     },
     pharmacyMessageLog: {
+      updateMany: async (args: never) =>
+        (store as { denyAuthority?: boolean }).denyAuthority
+          ? { count: 0 }
+          : (
+              await import('../../../../tests/support/whatsapp-message-log-store')
+            ).applySendAuthorityUpdate(store.logs, args),
       findFirst: async ({
         where,
       }: {
@@ -133,6 +139,7 @@ import { MockWhatsAppProvider, readWhatsAppConfig } from './provider';
 import {
   formatKhataDueDate,
   planKhataReminder,
+  khataReminderAmountMinor,
   processDueWhatsAppKhataReminders,
   readDueKhataAccounts,
   sanitizeReminderDisplayName,
@@ -423,6 +430,20 @@ describe('processDueWhatsAppKhataReminders', () => {
     const result = await processDueWhatsAppKhataReminders({ now: NOW, config, provider });
     expect(result).toMatchObject({ duplicate: 0, prepared: 1 });
     expect(provider.calls).toHaveLength(1);
+  });
+  it('counts a reminder another attempt already holds as a duplicate: no send, no failure', async () => {
+    store.accounts = [account()];
+    store.customers = [customer(true)];
+    store.consents = [{ patientId: 'patient-1', granted: true, revokedAt: null }];
+    const provider = new MockWhatsAppProvider(config);
+    (store as { denyAuthority?: boolean }).denyAuthority = true;
+    try {
+      const result = await processDueWhatsAppKhataReminders({ now: NOW, config, provider });
+      expect(result).toMatchObject({ duplicate: 1, sent: 0, prepared: 0, unknown: 0, failed: 0 });
+      expect(provider.calls).toEqual([]);
+    } finally {
+      (store as { denyAuthority?: boolean }).denyAuthority = false;
+    }
   });
   it('sends once per family account per week across repeated runs', async () => {
     store.accounts = [account()];
@@ -852,6 +873,35 @@ describe('DEV-76 khata collection reminders', () => {
       ],
     });
     expect(store.logs[0]).toMatchObject({ kind: 'KHATA_REMINDER', dueDate: '2026-10-10' });
+  });
+
+  it('P34: names only the overdue amount as due, never a future-dated charge', async () => {
+    consented();
+    // PKR 500 owed, of which PKR 200 was due on 10 Oct; PKR 300 falls due later.
+    store.accounts = [{ ...account(), overdueMinor: 20_000 }];
+    store.branch = {
+      id: 'branch-1',
+      khataReminderEnabled: true,
+      manualPaymentSettings: {
+        RAAST: { destination: 'PK36 SCBL 0000 0011 2345 6702', allowReferenceSkip: false },
+      },
+    };
+    const provider = new MockWhatsAppProvider(fullConfig);
+    await processDueWhatsAppKhataReminders({ now: NOW, config: fullConfig, provider });
+    expect(provider.calls[0]).toMatchObject({
+      parameters: [
+        'Khan household',
+        '200.00',
+        '10 Oct 2026',
+        'Raast PK36 SCBL 0000 0011 2345 6702',
+      ],
+    });
+    expect(khataReminderAmountMinor({ balanceMinor: 50_000, overdueMinor: 20_000 })).toBe(20_000);
+    // Unallocated payments can leave the balance below the overdue charges.
+    expect(khataReminderAmountMinor({ balanceMinor: 15_000, overdueMinor: 20_000 })).toBe(15_000);
+    expect(
+      khataReminderAmountMinor({ balanceMinor: BigInt(50_000), overdueMinor: BigInt(0) })
+    ).toBe(0);
   });
 
   it('falls back to a wallet destination when Raast has none', async () => {

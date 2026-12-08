@@ -11,6 +11,7 @@ import { readOwnPinState } from '@/lib/pharmacy/own-pin';
 import { NO_PIN_SET_MESSAGE } from '@/lib/pharmacy/own-pin-policy';
 import { actorIsPharmacyOwner } from '@/lib/pharmacy/procurement-access';
 import { counterBranchAssignmentDenial } from '@/lib/pharmacy/counter-capability';
+import { billReceiptLabel } from '@/lib/pharmacy/bill-receipt-label';
 import {
   assertRxSelfSignAllowed,
   declaredSoloMetadata,
@@ -36,13 +37,22 @@ const dispense = capabilityProcedure('pharmacy:dispense');
  * to act there (the counter's branch rule: an active assignment, or an organization
  * ADMIN). A pharmacist of another branch of this organization is refused.
  */
-async function assertSaleLineBranch(ctx: TRPCContext, saleLineId: string) {
+async function assertSaleLineBranch(
+  ctx: TRPCContext,
+  saleLineId: string,
+  options: { mustExist?: boolean } = {}
+) {
   const line = await ctx.db.pharmacySaleLine.findFirst({
-    where: { id: saleLineId },
-    select: { branchId: true },
+    where: { id: saleLineId, organizationId: ctx.entitlements?.organizationId },
+    select: { branchId: true, saleId: true, prescriptionLineId: true },
   });
   annotateAuditBranch(ctx, line?.branchId);
-  if (!line) return;
+  if (!line) {
+    // X7: queueing a review needs the line; a missing or foreign line is never queued.
+    if (options.mustExist)
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'This sale line was not found.' });
+    return;
+  }
   const organizationId = ctx.entitlements?.organizationId;
   if (!organizationId) throw new TRPCError({ code: 'UNAUTHORIZED' });
   if (
@@ -54,6 +64,7 @@ async function assertSaleLineBranch(ctx: TRPCContext, saleLineId: string) {
     )
   )
     throw new TRPCError({ code: 'FORBIDDEN', message: RX_REVIEW_SIGNER_MESSAGES.BRANCH });
+  return line;
 }
 
 // DEV-832: dispensing queues show who the prescription is for, nothing more.
@@ -130,8 +141,8 @@ export const RX_SELF_SIGN_PIN_LOCKED =
 export const pharmacyDispensingRouter = router({
   // Separate, repeatable OTC-capable work queue. These holdings remain quarantined;
   // a verification task never grants permission to credit AVAILABLE inventory.
-  // DEV-897: the queue stays inside the caller's active branch assignment; only a
-  // session ADMIN of this organization may open any of its branches. A branch the
+  // DEV-897: the queue stays inside the caller's active branch reach (OW3: assigned, or the
+  // owner / an all-branches holder). A branch the
   // caller may not open gets the same refusal as one that does not exist.
   returnVerificationQueue: dispense
     .input(z.object({ branchId: z.string().min(1) }).strict())
@@ -143,19 +154,16 @@ export const pharmacyDispensingRouter = router({
       });
       if (!branch) throw new TRPCError({ code: 'NOT_FOUND' });
       const user = ctx.session!.user;
-      if (!(user.role === 'ADMIN' && user.organizationId === organizationId)) {
-        const assignment = await ctx.db.pharmacyBranchAssignment.findFirst({
-          where: {
-            organizationId,
-            userId: user.id,
-            branchId: input.branchId,
-            active: true,
-            branch: { organizationId, active: true },
-          },
-          select: { branchId: true },
-        });
-        if (assignment?.branchId !== input.branchId) throw new TRPCError({ code: 'NOT_FOUND' });
-      }
+      if (
+        user.organizationId !== organizationId ||
+        (await counterBranchAssignmentDenial(
+          ctx.db as unknown as ScopedDb,
+          user,
+          organizationId,
+          input.branchId
+        ))
+      )
+        throw new TRPCError({ code: 'NOT_FOUND' });
       return ctx.db.pharmacyReturnVerificationTask.findMany({
         where: { organizationId, branchId: input.branchId },
         orderBy: { requestedAt: 'asc' },
@@ -243,8 +251,46 @@ export const pharmacyDispensingRouter = router({
         },
       },
     });
+    // Review items reference a sale line by ID, without a Prisma relation.
+    const sales = await ctx.db.pharmacySale.findMany({
+      where: { lines: { some: { id: { in: items.map((item) => item.saleLineId) } } } },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        receiptNumber: true,
+        createdAt: true,
+        visibilityAnchor: { select: { code: true } },
+        // Include non-prescription lines when numbering the rows of the bill.
+        lines: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true } },
+      },
+    });
+    const references = new Map<
+      string,
+      { saleId: string; billReference: string; saleLineNumber: number }
+    >();
+    const occurrences = new Map<string, number>();
+    for (const sale of sales) {
+      const receipt = billReceiptLabel(sale, ctx.organization?.timezone);
+      const label = `${sale.visibilityAnchor.code} · ${receipt}`;
+      // Older receipts may repeat within a branch. Keep identical visible references distinct.
+      const occurrence = (occurrences.get(label) ?? 0) + 1;
+      occurrences.set(label, occurrence);
+      const billReference = occurrence === 1 ? label : `${label} (${occurrence})`;
+      sale.lines.forEach((line, index) =>
+        references.set(line.id, {
+          saleId: sale.id,
+          billReference,
+          saleLineNumber: index + 1,
+        })
+      );
+    }
     const lines = items.map((item) => ({
       ...item,
+      ...(references.get(item.saleLineId) ?? {
+        saleId: null,
+        billReference: null,
+        saleLineNumber: null,
+      }),
       line: {
         ...item.line,
         prescription: {
@@ -260,7 +306,7 @@ export const pharmacyDispensingRouter = router({
       z.object({ prescriptionLineId: z.string().min(1), saleLineId: z.string().min(1) }).strict()
     )
     .mutation(async ({ ctx, input }) => {
-      await assertSaleLineBranch(ctx, input.saleLineId);
+      await assertSaleLineBranch(ctx, input.saleLineId, { mustExist: true });
       return ctx.db.pharmacyPharmacistReviewItem.create({
         data: { ...input, requestedByUserId: ctx.session!.user.id },
       });
@@ -304,6 +350,23 @@ export const pharmacyDispensingRouter = router({
       });
       if (denial)
         throw new TRPCError({ code: 'FORBIDDEN', message: RX_REVIEW_SIGNER_MESSAGES[denial] });
+      // X7: a retried request (same actor, same decision, same review) returns the decision
+      // already recorded instead of appending a second one.
+      // The lock serializes truly concurrent identical requests (organisation, review, actor,
+      // decision kind) so the lookup below sees the first one's committed row.
+      await ctx.db
+        .$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`rx-review-decision:${organizationId}:${input.reviewItemId}:${ctx.session!.user.id}:${input.kind}`}, 0))`;
+      const existing = await ctx.db.pharmacyPharmacistReviewDecision.findFirst({
+        where: {
+          organizationId,
+          reviewItemId: input.reviewItemId,
+          actorUserId: ctx.session!.user.id,
+          kind: input.kind,
+          reason: input.reason ?? null,
+        },
+        orderBy: { createdAt: 'asc' },
+      });
+      if (existing) return existing;
       return ctx.db.pharmacyPharmacistReviewDecision.create({
         data: {
           ...input,
@@ -477,6 +540,9 @@ export const pharmacyDispensingRouter = router({
     .input(
       z
         .object({
+          evidenceReviewItemId: z.string().min(1),
+          saleId: z.string().min(1),
+          acknowledged: z.literal(true),
           prescriptionLineId: z.string().min(1),
           saleLineId: z.string().min(1),
           prescribedPresentationId: z.string().min(1),
@@ -488,9 +554,41 @@ export const pharmacyDispensingRouter = router({
         .strict()
     )
     .mutation(async ({ ctx, input }) => {
-      await assertSaleLineBranch(ctx, input.saleLineId);
+      const saleLine = await assertSaleLineBranch(ctx, input.saleLineId);
+      const { evidenceReviewItemId, saleId, acknowledged, ...record } = input;
+      // The immutable review identifies the line on which the form captured evidence.
+      // Each fill of the same prescription has its own review and sale line.
+      const review = await ctx.db.pharmacyPharmacistReviewItem.findFirst({
+        where: {
+          id: evidenceReviewItemId,
+          saleLineId: record.saleLineId,
+          prescriptionLineId: record.prescriptionLineId,
+          line: { presentationId: record.prescribedPresentationId },
+        },
+        select: { id: true },
+      });
+      // Controlled sales record their prescription on the fill created for this exact sale line.
+      const controlledFill =
+        saleLine?.prescriptionLineId === null
+          ? await ctx.db.prescriptionFill.findFirst({
+              where: { idempotencyKey: `controlled:${record.saleLineId}` },
+              select: { prescriptionLineId: true },
+            })
+          : null;
+      if (
+        !saleLine ||
+        saleLine.saleId !== saleId ||
+        (saleLine.prescriptionLineId ?? controlledFill?.prescriptionLineId) !==
+          record.prescriptionLineId ||
+        !review
+      )
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Choose the bill line again and enter its substitution evidence.',
+        });
+      annotateAudit(ctx, { metadata: { evidenceReviewItemId, saleId, acknowledged } });
       return ctx.db.pharmacySubstitutionRecord.create({
-        data: { ...input, actorUserId: ctx.session!.user.id },
+        data: { ...record, actorUserId: ctx.session!.user.id },
       });
     }),
 });

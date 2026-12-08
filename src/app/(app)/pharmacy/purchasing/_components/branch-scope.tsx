@@ -122,32 +122,38 @@ export function ChooseBranchState({
   branches,
   route,
   surface,
+  title = 'Choose a branch',
+  detail,
 }: {
   branches: BranchOption[];
   route: string;
   surface: string;
+  title?: string;
+  detail?: string;
 }) {
   return (
-    <SectionCard title="Choose a branch" titleLevel={2}>
+    <SectionCard title={title} titleLevel={2}>
       <p className="text-sm text-text-muted">
-        {surface} posts into one branch&rsquo;s ledger, and this workspace has {branches.length}.
-        Pick the branch you are standing in — nothing is loaded or changed until you do.
+        {detail ??
+          `${surface} posts into one branch’s ledger, and this workspace has ${branches.length}. Pick the branch you are standing in — nothing is loaded or changed until you do.`}
       </p>
-      <ul className="mt-4 grid gap-2 sm:grid-cols-2">
-        {branches.map((branch) => (
-          <li key={branch.id}>
-            <a
-              className="flex min-h-11 flex-col justify-center rounded-[var(--radius-sm)] border border-border-default px-4 py-2 hover:bg-muted focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2"
-              href={`${route}?branch=${encodeURIComponent(branch.id)}`}
-            >
-              <span className="font-medium text-text-strong">{branch.name}</span>
-              <span className="text-xs text-text-muted">
-                {branch.code} · {branch.city}
-              </span>
-            </a>
-          </li>
-        ))}
-      </ul>
+      {branches.length ? (
+        <ul className="mt-4 grid gap-2 sm:grid-cols-2">
+          {branches.map((branch) => (
+            <li key={branch.id}>
+              <a
+                className="flex min-h-11 flex-col justify-center rounded-[var(--radius-sm)] border border-border-default px-4 py-2 hover:bg-muted focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2"
+                href={`${route}?branch=${encodeURIComponent(branch.id)}`}
+              >
+                <span className="font-medium text-text-strong">{branch.name}</span>
+                <span className="text-xs text-text-muted">
+                  {branch.code} · {branch.city}
+                </span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </SectionCard>
   );
 }

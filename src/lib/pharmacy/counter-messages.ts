@@ -18,6 +18,7 @@ import {
   counterSetupReason,
   type CounterSetupReason,
 } from './counter-setup';
+import { MIS_SIZED_LOT_REASON } from './counter-pricing';
 
 /** The refusal the server sends when the actor may not sell a prescription-only line. */
 const RX_SALE_DENIED_SERVER_MESSAGE =
@@ -66,8 +67,18 @@ export const TENDER_ATTEMPT_DISCARDED = 'TENDER_ATTEMPT_DISCARDED';
  * DEV-929: the refusal a manual discount gets when the operator does not hold the discount
  * right and no manager's PIN came with it. The counter asks for the PIN when it sees it.
  */
+export const COUNTER_FEFO_APPROVAL_REQUIRED =
+  'A non-FEFO batch needs a pharmacist to approve it with their PIN.';
 export const COUNTER_DISCOUNT_APPROVAL_REQUIRED =
   'A discount needs a manager to approve it with their PIN.';
+
+export function counterApprovalMessage(pinMessage: string, mode: 'CODE' | 'PIN') {
+  return mode === 'CODE' ? pinMessage.replace('their PIN', 'their authenticator code') : pinMessage;
+}
+
+export function isCounterApprovalMessage(message: string, pinMessage: string) {
+  return message === pinMessage || message === counterApprovalMessage(pinMessage, 'CODE');
+}
 
 export const COUNTER_DISCOUNT_NOTICES = {
   PROMOTION_ABOVE_MAXIMUM:
@@ -83,6 +94,8 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
   INVALID_ARRANGEMENT:
     'This quantity does not match how the batch sits on the shelf. Sell the open loose units first, or break a pack in Inventory before selling strips or loose units.',
   INSUFFICIENT_STOCK: 'There is not enough safe stock on hand for this quantity.',
+  // T3e: only a batch received at the wrong pack size could have served this line.
+  MIS_SIZED_LOT: MIS_SIZED_LOT_REASON,
   LABEL_LOT_MISMATCH:
     "This shelf label's batch can no longer cover this line. Rescan the label or choose another batch.",
   BLOCKED_STOCK:
@@ -185,6 +198,7 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
   // DEV-630: the server books money on today in the workspace zone only.
   BUSINESS_DATE_NOT_CURRENT:
     'Payments, refunds and drawers use today’s business date only. Refresh the counter and try again.',
+  BUSINESS_DAY_NOT_STARTED: 'You cannot close a day that has not started yet.',
   // #1338: only cash needs the drawer. Shared by cash payments, cash refunds
   // and drawer counts/close, so it names cash in or out, not one operation.
   DRAWER_NOT_OPEN:
@@ -196,6 +210,9 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
   // DEV-743: the day cannot close while a terminal payment on it may have charged the customer.
   CARD_TERMINAL_PAYMENT_OPEN:
     'A card terminal payment on this day is still open. Check its status on the counter, or have a manager review it, before closing the day.',
+  // DEV-1073: a refund sent to the payment company is not settled, so nothing can close over it.
+  PROVIDER_REFUND_OPEN:
+    'A card or wallet refund is not settled yet. A manager must check it and settle it before the shift, day or period closes.',
   // DEV-743: a terminal charge goes back through the card provider, never as cash.
   CARD_TERMINAL_REFUND_VIA_PROVIDER:
     'Do not give cash. Record the amount owed without a cash fallback, refund it through the card provider’s own refund process, and keep the refund slip with this bill.',
@@ -283,6 +300,8 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
     'That payment is more than the khata balance still owed. Enter the amount owed or less.',
   ACCOUNT_NOT_FOUND: 'That khata account is not active on this branch. Search again.',
   REFERENCE_REQUIRED: 'Enter the transfer or wallet reference for a non-cash payment.',
+  REFERENCE_ALREADY_RECORDED:
+    'A khata payment with this transfer or wallet reference is already recorded. Check the reference; the balance was not reduced again.',
   PERIOD_CLOSED: 'The accounting period for today is closed. Ask the owner to reopen it.',
   // DEV-622: the server's Rx sale refusal (a default Cashier on a prescription line, at
   // add-line or at payment) names who can finish the bill.
@@ -381,10 +400,10 @@ export const COUNTER_GENERIC_ERROR_MESSAGE = 'Request failed.';
  * onto the counter during the POS browser run. The shape is therefore checked
  * rather than trusted, and only prose is ever passed through.
  */
-export function counterErrorMessage(error: unknown): string {
+export function counterErrorMessage(error: unknown, mode: 'PIN' | 'CODE' = 'PIN'): string {
   if (!(error instanceof Error) || !error.message) return COUNTER_GENERIC_ERROR_MESSAGE;
   const mapped = COUNTER_ERROR_MESSAGES[counterReason(error)];
-  if (mapped) return mapped;
+  if (mapped) return counterApprovalMessage(mapped, mode);
   if (RAW_REASON_CODE.test(error.message)) return COUNTER_UNKNOWN_ERROR_MESSAGE;
   return error.message;
 }
@@ -420,9 +439,10 @@ function trpcErrorCode(error: unknown): string | null {
  * failure, a network or client fault, serialized validation output, an unmapped code)
  * shows the generic counter sentence, so unexpected text never reaches the screen.
  */
-export function counterSaleErrorMessage(error: unknown): string {
+export function counterSaleErrorMessage(error: unknown, mode: 'PIN' | 'CODE' = 'PIN'): string {
   const reason = counterReason(error);
-  if (Object.hasOwn(COUNTER_ERROR_MESSAGES, reason)) return COUNTER_ERROR_MESSAGES[reason]!;
+  if (Object.hasOwn(COUNTER_ERROR_MESSAGES, reason))
+    return counterApprovalMessage(COUNTER_ERROR_MESSAGES[reason]!, mode);
   if (!(error instanceof Error) || !error.message) return COUNTER_UNKNOWN_ERROR_MESSAGE;
   const code = trpcErrorCode(error);
   const message = error.message.trim();

@@ -104,7 +104,7 @@ const MAX_NAMED_REVIEWERS = 5;
 /** "Ask Ayesha Khan or Bilal Ahmed to approve this." — names only, from the server. */
 export function askReviewers(names: readonly string[]): string {
   if (!names.length)
-    return 'Nobody else can approve it yet. Give another member the catalogue review permission, then ask them to approve this.';
+    return 'Nobody else can approve it yet. Give another member the catalog review permission, then ask them to approve this.';
   const shown = names.slice(0, MAX_NAMED_REVIEWERS);
   const rest = names.length - shown.length;
   const list = new Intl.ListFormat('en', { type: 'disjunction' }).format(
@@ -183,13 +183,13 @@ export function CatalogueApprovalQueue({ reviewerView = false }: { reviewerView?
     },
   });
   return (
-    <SectionCard title="Catalogue edits awaiting approval" titleLevel={2}>
+    <SectionCard title="Catalog edits awaiting approval" titleLevel={2}>
       <p className="mb-4 text-sm text-text-muted">{ownApproval.catalogueIntro}</p>
       {canEdit && !canDecide ? (
         <p role="note" className="mb-4 text-sm">
           {access.data?.isOwner
-            ? 'Another member holds the catalogue review permission, so they approve or reject these edits. To decide them yourself, give your own role that permission.'
-            : 'You can submit edits, but approving or rejecting them needs the catalogue review permission. Ask the owner to give you the Pharmacist role or that permission.'}
+            ? 'Another member holds the catalog review permission, so they approve or reject these edits. To decide them yourself, give your own role that permission.'
+            : 'You can submit edits, but approving or rejecting them needs the catalog review permission. Ask the owner to give you the Pharmacist role or that permission.'}
         </p>
       ) : null}
       {canEdit ? (
@@ -201,7 +201,7 @@ export function CatalogueApprovalQueue({ reviewerView = false }: { reviewerView?
           }}
         >
           <label className="block max-w-sm space-y-2 text-sm">
-            <span>Find catalogue item to edit</span>
+            <span>Find catalog item to edit</span>
             <Input
               className="min-h-11"
               value={query}
@@ -218,10 +218,10 @@ export function CatalogueApprovalQueue({ reviewerView = false }: { reviewerView?
               {search.error.message}
             </p>
           ) : null}
-          {search.data?.length === 0 ? <p>No matching catalogue items.</p> : null}
+          {search.data?.length === 0 ? <p>No matching catalog items.</p> : null}
           {search.data?.length ? (
             <label className="block max-w-sm space-y-2 text-sm">
-              <span>Catalogue item</span>
+              <span>Catalog item</span>
               <StudioSelect
                 className="min-h-11 w-full rounded-sm border border-border bg-surface-card px-3 focus-visible:outline-ring"
                 required
@@ -286,7 +286,7 @@ export function CatalogueApprovalQueue({ reviewerView = false }: { reviewerView?
           </p>
         </div>
       ) : null}
-      {queue.isPending ? <p role="status">Loading catalogue edits…</p> : null}
+      {queue.isPending ? <p role="status">Loading catalog edits…</p> : null}
       {queue.error ? (
         <p role="alert" className="text-destructive">
           {queue.error.message}
@@ -303,7 +303,7 @@ export function CatalogueApprovalQueue({ reviewerView = false }: { reviewerView?
         </p>
       ) : null}
       {!queue.isPending && !queue.error && queue.data?.length === 0 ? (
-        <p className="text-sm text-text-muted">No catalogue edits are awaiting review.</p>
+        <p className="text-sm text-text-muted">No catalog edits are awaiting review.</p>
       ) : null}
       {reviewerView && <ReviewerApprovedImport />}
       <div className="space-y-4">
@@ -313,7 +313,7 @@ export function CatalogueApprovalQueue({ reviewerView = false }: { reviewerView?
             <article key={edit.id} className="min-w-0 rounded-md border border-border p-4">
               <h3 className="mb-2 break-words font-semibold">{edit.medicine.productName}</h3>
               <p className="mb-2 text-sm text-text-muted">
-                {operationLabels[edit.operation] ?? 'Catalogue edit'}
+                {operationLabels[edit.operation] ?? 'Catalog edit'}
               </p>
               {edit.stale ? (
                 <>

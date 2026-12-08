@@ -1,3 +1,5 @@
+import { approvalSecretKindFor } from '@/lib/approval-authenticator';
+import { OWN_APPROVAL_INPUT, type OwnApprovalKind } from '@/lib/approval-secret-input';
 import { WHOLE_RECEIPT_REVERSAL_ONLY } from '@/lib/pharmacy/receiving';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { ProgressiveLines } from '../_components/progressive-lines';
@@ -18,6 +20,7 @@ import { SectionCard } from '@/components/ui/section-card';
 import { Stat } from '@/components/ui/stat';
 import { StatusPill } from '@/components/ui/status-pill';
 import { hasModule } from '@/lib/entitlements';
+import { readBrandMixAccess } from '@/lib/pharmacy/brand-mix-access';
 import {
   GS1_WARNING_CODES,
   receivedPacksForScan,
@@ -30,6 +33,11 @@ import {
   isNonDrugRetail,
   receivingLotArrived,
 } from '@/lib/pharmacy/product-class';
+import {
+  UNTRACKED_RECEIPT_DISCLAIMER,
+  UNTRACKED_STOCK_LABEL,
+} from '@/lib/pharmacy/untracked-receipt';
+import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
 import { reconcileInputTaxBills } from '@/lib/pharmacy/input-tax-reconciliation';
 import type {
   GoodsReceiptDetail,
@@ -139,6 +147,7 @@ export default async function PharmacyReceivingPage({
   const query = await searchParams;
   const notice = noticeFrom(query);
   const ctx = await tenantContext();
+  const brandMix = await readBrandMixAccess(ctx);
   if (!ctx)
     return <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled={false} />;
   const moduleEnabled = hasModule(ctx.entitlements, 'pharmacy-procurement');
@@ -163,7 +172,7 @@ export default async function PharmacyReceivingPage({
     [workspace, orders] = await Promise.all([caller.workspace(), caller.purchaseOrders()]);
   } catch {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <LoadFailure detail="The receiving bench could not load its pickers." retryHref={ROUTE} />
       </Frame>
     );
@@ -178,20 +187,27 @@ export default async function PharmacyReceivingPage({
   const scope = resolveBranch(workspace.branches, param(query, 'branch'));
   if (scope.kind === 'none') {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <NoBranchState surface="Goods in" />
       </Frame>
     );
   }
   if (scope.kind === 'unchosen') {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <ChooseBranchState branches={scope.branches} route={ROUTE} surface="Goods in" />
       </Frame>
     );
   }
 
   const branchId = scope.branch.id;
+  const approvalKind = await approvalSecretKindFor(ctx.db, ctx.entitlements.organizationId);
+  const approval = OWN_APPROVAL_INPUT[approvalKind];
+  const secret = approvalKind === 'CODE' ? approval.secret : 'PIN';
+  const approvalRefusal =
+    approvalKind === 'CODE'
+      ? 'An authorized approver must enter a valid authenticator code.'
+      : APPROVAL_BLOCKED;
   const procurementApprovers = workspace.procurementApprovers.filter(
     (person) =>
       person.branchIds.includes(branchId) &&
@@ -210,7 +226,7 @@ export default async function PharmacyReceivingPage({
     ]);
   } catch {
     return (
-      <Frame branch={scope} notice={notice}>
+      <Frame brandMix={brandMix} branch={scope} notice={notice}>
         <LoadFailure
           detail="Receipts for this branch could not be read. This read failure does not confirm or undo earlier changes. Check their outcomes before retrying."
           retryHref={`${ROUTE}?branch=${encodeURIComponent(branchId)}`}
@@ -321,6 +337,7 @@ export default async function PharmacyReceivingPage({
               batchNumber: field(form, `batchNumber:${key}`),
               printedExpiry: field(form, `printedExpiry:${key}`),
               receivedPacks: field(form, `receivedPacks:${key}`),
+              untracked: field(form, `untracked:${key}`) === 'yes',
             })
           )
             return [];
@@ -452,9 +469,14 @@ export default async function PharmacyReceivingPage({
         { branch, receipt: receipt.id }
       );
     } catch (error) {
+      const failure = outcome.failure(error, 'Could not draft the direct purchase.');
       next = destination(
         ROUTE,
-        { ...outcome.failure(error, 'Could not draft the direct purchase.'), kind: 'error' },
+        {
+          ...failure,
+          message: failure.message === APPROVAL_BLOCKED ? approvalRefusal : failure.message,
+          kind: 'error',
+        },
         { branch }
       );
     }
@@ -481,7 +503,14 @@ export default async function PharmacyReceivingPage({
         next = destination(
           ROUTE,
           {
-            message: result.blocked,
+            message:
+              result.blocked === APPROVAL_BLOCKED
+                ? approvalRefusal
+                : approvalKind === 'CODE'
+                  ? result.blocked
+                      .replace('enter their PIN.', 'enter their authenticator code.')
+                      .replace('Incorrect witness PIN.', 'Incorrect witness authenticator code.')
+                  : result.blocked,
             kind: 'error',
             outcome: 'rejected',
             field: result.blocked === APPROVAL_BLOCKED ? 'receiptApprovalPin' : 'witnessPin',
@@ -491,6 +520,11 @@ export default async function PharmacyReceivingPage({
         return next;
       }
       revalidatePath(ROUTE);
+      const recalls = [
+        ...new Set(
+          result.lines?.flatMap((line) => (line.recallReference ? [line.recallReference] : []))
+        ),
+      ];
       const raised = result.exceptions?.length ?? 0;
       const draftNote = result.debitNoteDraft
         ? ` A draft debit note for ${money(result.debitNoteDraft.totalMinor)} is waiting for confirmation.`
@@ -500,8 +534,13 @@ export default async function PharmacyReceivingPage({
         {
           message:
             (raised === 0
-              ? 'Receipt posted. The accepted units are in stock and saleable.'
+              ? recalls.length
+                ? 'Receipt posted.'
+                : 'Receipt posted. The accepted units are in stock and saleable.'
               : `Receipt posted with ${raised} match exception${raised === 1 ? '' : 's'}. They stay open until somebody resolves them.`) +
+            (recalls.length
+              ? ` Stock covered by an open DRAP recall was quarantined (${recalls.join(', ')}).`
+              : '') +
             draftNote,
           kind: 'success',
         },
@@ -650,7 +689,7 @@ export default async function PharmacyReceivingPage({
   const inputTaxReport = reconcileInputTaxBills(receipts);
 
   return (
-    <Frame branch={scope} notice={notice}>
+    <Frame brandMix={brandMix} branch={scope} notice={notice}>
       <form action={ROUTE} className="flex flex-wrap items-end gap-3" method="get">
         <input name="branch" type="hidden" value={branchId} />
         {selectedOrder ? <input name="order" type="hidden" value={selectedOrder.id} /> : null}
@@ -721,8 +760,8 @@ export default async function PharmacyReceivingPage({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-medium text-text-strong">
-                    {exception.goodsReceiptLine.medicine.productName} · batch{' '}
-                    {exception.goodsReceiptLine.batchNumber}
+                    {exception.goodsReceiptLine.medicine.productName} ·{' '}
+                    {batchPhrase(exception.goodsReceiptLine.batchNumber, 'batch')}
                   </span>
                   <StatusPill
                     status={exception.kind}
@@ -808,7 +847,12 @@ export default async function PharmacyReceivingPage({
                   Raised {dateTime(draft.raisedAt, ctx.organization?.timezone)} from the match.
                   Amounts come from the recorded bill and order figures and cannot be edited.
                 </p>
-                <div className="mt-3 overflow-x-auto">
+                <div
+                  role="region"
+                  aria-label="Draft return lines"
+                  tabIndex={0}
+                  className="mt-3 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
                   <table className="w-full min-w-[32rem] text-sm">
                     <thead>
                       <tr className="border-b border-border-subtle text-left font-mono text-xs uppercase tracking-wide text-text-muted">
@@ -822,8 +866,11 @@ export default async function PharmacyReceivingPage({
                       {draft.lines.map((line) => (
                         <tr className="border-b border-border-subtle last:border-0" key={line.id}>
                           <td className="py-2 pr-3 text-text-body">
-                            {line.receivingException.goodsReceiptLine.medicine.productName} · batch{' '}
-                            {line.receivingException.goodsReceiptLine.batchNumber}
+                            {line.receivingException.goodsReceiptLine.medicine.productName} ·{' '}
+                            {batchPhrase(
+                              line.receivingException.goodsReceiptLine.batchNumber,
+                              'batch'
+                            )}
                             <span className="block text-xs text-text-muted">{line.detail}</span>
                           </td>
                           <td className="py-2 pr-3 text-text-body">
@@ -1098,6 +1145,14 @@ export default async function PharmacyReceivingPage({
                           title={line.medicine.productName}
                           unitsPerPack={line.canonicalUnitsPerPack}
                           nonDrugRetail={isNonDrugRetail(line.medicine.productFamily)}
+                          untrackedChoice={
+                            workspace.medicines
+                              .find((medicine) => medicine.id === line.medicineId)
+                              ?.packs.find((pack) => pack.packLevelId === line.packLevelId)
+                              ?.untrackedEligible
+                              ? 'eligible'
+                              : undefined
+                          }
                         />
                         <details className="rounded-[var(--radius-sm)] border border-border-subtle px-4 py-2">
                           <summary className="flex min-h-11 cursor-pointer items-center text-sm font-medium text-text-body focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2">
@@ -1133,7 +1188,7 @@ export default async function PharmacyReceivingPage({
 
                 <SelectField
                   emptyHint="No other active user can sign a controlled-medicine purchase."
-                  hint="Required only when a line is a controlled medicine. They must be allowed to dispense, and they cannot be you. Their PIN is entered when the receipt is posted."
+                  hint="Required only when a line is a controlled medicine. They must be allowed to dispense, and they cannot be you. The witness confirms when the receipt is posted."
                   label="Qualified person"
                   name="qualifiedPersonUserId"
                   notice={notice}
@@ -1170,7 +1225,7 @@ export default async function PharmacyReceivingPage({
           <div className="mt-4">
             <EmptyState
               title="No authorized approver is available"
-              detail="A direct purchase needs a procurement approver with an active PIN. A sole active owner may reauthenticate with their own PIN; other teams need a second approver. Configure staff access and a PIN before continuing."
+              detail={`A direct purchase needs a procurement approver. A sole active owner may reauthenticate with their own ${secret}. Other teams need a second approver. Configure staff access before continuing.`}
               steps={[
                 { label: 'Invite a colleague', href: '/team' },
                 { label: 'Raise a purchase order', href: `${PURCHASING_ROUTE}/orders` },
@@ -1273,7 +1328,7 @@ export default async function PharmacyReceivingPage({
               />
               <SelectField
                 emptyHint="No authorized procurement approver is available."
-                hint="A second approver is required unless you are the sole active owner at this branch. The approver must enter their PIN."
+                hint={`A second approver is required unless you are the sole active owner at this branch. The approver must enter their ${secret}.`}
                 label="Approved by"
                 name="bypassApprovedByUserId"
                 notice={notice}
@@ -1284,7 +1339,14 @@ export default async function PharmacyReceivingPage({
                 required
               />
               <TextField
-                label="Approver PIN"
+                label={`Approver ${secret}`}
+                hint={
+                  approvalKind === 'CODE'
+                    ? 'Enter the approver’s current 6-digit code from their authenticator app.'
+                    : approval.description
+                }
+                maxLength={approval.maxLength}
+                pattern={approval.pattern}
                 name="bypassApprovalPin"
                 notice={notice}
                 type="password"
@@ -1323,13 +1385,14 @@ export default async function PharmacyReceivingPage({
                     subtitle="Fill this only if you chose a medicine above. A pack with no 2D code is entered by hand."
                     title={`Line ${slot + 1} capture`}
                     unitsPerPack={null}
+                    untrackedChoice="direct"
                   />
                 ),
               }))}
             />
             <SelectField
               emptyHint="No other active user can sign a controlled-medicine purchase."
-              hint="Required only when a line is a controlled medicine. They must be allowed to dispense, and they cannot be you. Their PIN is entered when the receipt is posted."
+              hint="Required only when a line is a controlled medicine. They must be allowed to dispense, and they cannot be you. The witness confirms when the receipt is posted."
               label="Qualified person"
               name="directQualifiedPersonUserId"
               notice={notice}
@@ -1390,6 +1453,7 @@ export default async function PharmacyReceivingPage({
 
         {selectedReceipt ? (
           <ReceiptDetail
+            approvalKind={approvalKind}
             branchId={branchId}
             lots={lots}
             notice={notice}
@@ -1416,10 +1480,12 @@ export default async function PharmacyReceivingPage({
 // ---------------------------------------------------------------------------
 
 function Frame({
+  brandMix = false,
   branch,
   notice,
   children,
 }: {
+  brandMix?: boolean;
   branch?: ReturnType<typeof resolveBranch>;
   notice: Notice | null;
   children: React.ReactNode;
@@ -1427,7 +1493,7 @@ function Frame({
   return (
     <PurchasingOutcomeScope>
       <PurchasingHeader heading={HEADING} description={DESCRIPTION} />
-      <PurchasingTabs active={ROUTE} />
+      <PurchasingTabs active={ROUTE} brandMix={brandMix} />
       {branch?.kind === 'resolved' ? (
         <div className="flex flex-wrap items-end justify-between gap-3">
           <p className="text-sm text-text-muted">
@@ -1466,6 +1532,7 @@ function CaptureFieldset({
   photoReader,
   defaultLocationId,
   nonDrugRetail,
+  untrackedChoice,
 }: {
   keyPrefix: string;
   title: string;
@@ -1482,6 +1549,11 @@ function CaptureFieldset({
   defaultLocationId?: string;
   /** #718: batch, expiry and MRP are optional for a non-drug retail item. */
   nonDrugRetail?: boolean;
+  /**
+   * UR1: 'eligible' when the line's pack is below box level inside a larger pack. 'direct' on the
+   * direct-purchase path, where the pack is chosen on the same form; the server checks it.
+   */
+  untrackedChoice?: 'eligible' | 'direct';
 }) {
   const stock = locations.filter((location) => location.kind !== 'QUARANTINE');
   const quarantine = locations.filter((location) => location.kind === 'QUARANTINE');
@@ -1533,6 +1605,25 @@ function CaptureFieldset({
           notice={notice}
           hint="From the 2D code. Leave blank on an older pack with no serial."
         />
+        {untrackedChoice ? (
+          <div className="rounded-[var(--radius-sm)] border border-border-default bg-surface-sunken p-3 text-sm sm:col-span-2 lg:col-span-4">
+            <label className="flex min-h-11 items-center gap-2 font-medium text-text-strong">
+              <input name={`untracked:${keyPrefix}`} type="checkbox" value="yes" />
+              Receive without batch and expiry
+            </label>
+            <p className="mt-1 text-text-body">
+              {untrackedChoice === 'direct'
+                ? 'Only for a strip or unit below box level; the server checks the pack you chose. '
+                : 'Below box level, so this stock can be received loose. '}
+              {UNTRACKED_RECEIPT_DISCLAIMER} Leave the batch, expiry and serial above blank; only
+              the shelf below is recorded.
+            </p>
+            <label className="flex min-h-11 items-center gap-2 text-text-body">
+              <input name={`untrackedAck:${keyPrefix}`} type="checkbox" value="yes" />I understand
+              batch and expiry will not be recorded for this stock
+            </label>
+          </div>
+        ) : null}
         {prefill?.gtin ? (
           <input name={`gtin:${keyPrefix}`} type="hidden" value={prefill.gtin} />
         ) : null}
@@ -1700,6 +1791,7 @@ function CaptureFieldset({
 }
 
 function ReceiptDetail({
+  approvalKind,
   receipt,
   lots,
   branchId,
@@ -1710,10 +1802,11 @@ function ReceiptDetail({
   witnesses,
   witnessLoadFailed,
 }: {
+  approvalKind: OwnApprovalKind;
   receipt: GoodsReceiptDetail;
   lots: {
     lineNumber: number;
-    batchNumber: string;
+    batchNumber: string | null;
     medicine: { productName: string };
     inventoryLot: unknown;
   }[];
@@ -1725,6 +1818,12 @@ function ReceiptDetail({
   witnesses: ReadonlyArray<{ id: string; name: string; self?: boolean }>;
   witnessLoadFailed: boolean;
 }) {
+  const approval = OWN_APPROVAL_INPUT[approvalKind];
+  const secret = approvalKind === 'CODE' ? approval.secret : 'PIN';
+  const witnessHint =
+    approvalKind === 'CODE'
+      ? 'Enter the witness’s current 6-digit code from their authenticator app.'
+      : 'Four to eight digits. A wrong PIN is refused and stock stays unposted.';
   return (
     <SectionCard
       eyebrow="Goods receipt"
@@ -1764,14 +1863,16 @@ function ReceiptDetail({
               </span>
             </div>
             <p className="mt-1 text-xs text-text-muted">
-              Batch {line.batchNumber}
+              {line.untracked ? UNTRACKED_STOCK_LABEL : batchPhrase(line.batchNumber)}
               {line.serialNumber ? ` · serial ${line.serialNumber}` : ''}
               {line.gtin ? ` · GTIN ${line.gtin}` : ''} ·{' '}
-              {formatLotExpiry(
-                line.printedExpiry,
-                (value) =>
-                  `expires ${dateOnly(value)} (${line.expiryPrecision.toLowerCase()} precision)`
-              )}{' '}
+              {line.untracked
+                ? 'no expiry recorded'
+                : formatLotExpiry(
+                    line.printedExpiry,
+                    (value) =>
+                      `expires ${dateOnly(value)} (${(line.expiryPrecision ?? 'DAY').toLowerCase()} precision)`
+                  )}{' '}
               · MRP {money(line.printedMrpMinor)} · {line.receivedPacks} {line.packLevel.level}
               {line.bonusPacks > 0 ? ` + ${line.bonusPacks} free` : ''} ×{' '}
               {line.canonicalUnitsPerPack} ={' '}
@@ -1819,7 +1920,8 @@ function ReceiptDetail({
                   className="text-xs text-text-muted"
                   key={`${lot.lineNumber}-${lot.batchNumber}`}
                 >
-                  {lot.medicine.productName} · batch {lot.batchNumber} · in the batch ledger
+                  {lot.medicine.productName} · {batchPhrase(lot.batchNumber, 'batch')} · in the
+                  batch ledger
                 </li>
               ))}
             </ul>
@@ -1849,7 +1951,7 @@ function ReceiptDetail({
                 <SelectField
                   emptyHint="No other active user with a dispensing PIN can witness this receipt."
                   hint="Must be the qualified person named when the receipt was drafted, and cannot be you."
-                  label="Qualified person PIN"
+                  label={approvalKind === 'CODE' ? 'Qualified person' : 'Qualified person PIN'}
                   name="witnessStaffProfileId"
                   notice={notice}
                   options={witnesses.map((witness) => ({
@@ -1861,9 +1963,11 @@ function ReceiptDetail({
                 />
                 <TextField
                   autoComplete="off"
-                  hint="Four to eight digits. A wrong PIN is refused and stock stays unposted."
+                  hint={witnessHint}
                   inputMode="numeric"
-                  label="PIN"
+                  label={approvalKind === 'CODE' ? 'Witness authenticator code' : 'PIN'}
+                  maxLength={approval.maxLength}
+                  pattern={approval.pattern}
                   name="witnessPin"
                   notice={notice}
                   required
@@ -1873,13 +1977,15 @@ function ReceiptDetail({
             ) : null}
             {receipt.directPurchase ? (
               <TextField
-                label="Direct purchase approver PIN (existing drafts)"
+                label={`Direct purchase approver ${secret} (existing drafts)`}
+                maxLength={approval.maxLength}
+                pattern={approval.pattern}
                 name="receiptApprovalPin"
                 notice={notice}
                 type="password"
                 inputMode="numeric"
                 autoComplete="off"
-                hint="Required if this draft predates verified approval. The recorded approver must enter their PIN."
+                hint={`Required if this draft predates verified approval. The recorded approver must enter their ${secret}.`}
               />
             ) : null}
             <SubmitButton>Post into stock</SubmitButton>
@@ -1913,7 +2019,7 @@ function ReceiptDetail({
                   }
                   hint={
                     witnesses.some((witness) => witness.self)
-                      ? 'You are the only pharmacist, so you witness this reversal with your own PIN. It is recorded in the audit log.'
+                      ? `You are the only pharmacist, so you witness this reversal with your own ${secret}. It is recorded in the audit log.`
                       : 'A different pharmacist must approve this controlled stock reversal.'
                   }
                   label="Reversal witness"
@@ -1926,7 +2032,10 @@ function ReceiptDetail({
                 <TextField
                   autoComplete="off"
                   inputMode="numeric"
-                  label="PIN"
+                  hint={approvalKind === 'CODE' ? witnessHint : undefined}
+                  label={approvalKind === 'CODE' ? 'Witness authenticator code' : 'PIN'}
+                  maxLength={approval.maxLength}
+                  pattern={approval.pattern}
                   name="witnessPin"
                   notice={notice}
                   required
@@ -2005,10 +2114,18 @@ function readCaptureFields(form: FormData, key: string) {
     'Rejected units',
     0
   );
+  const [scannedMinor, currentMinor, confirmedMinor] = field(form, `confirmedPackMrp:${key}`)
+    .split(',')
+    .map(Number);
   return {
     // #718: blank batch, expiry and MRP pass through as omitted; the server still refuses a
     // medicine lot without them and fills a non-drug lot from the shop retail price.
     batchNumber: optionalField(form, `batchNumber:${key}`),
+    // UR1: an explicit choice with its own acknowledgement; a blank batch never implies it.
+    untracked:
+      field(form, `untracked:${key}`) === 'yes'
+        ? { acknowledged: field(form, `untrackedAck:${key}`) === 'yes' }
+        : undefined,
     printedExpiry: field(form, `printedExpiry:${key}`)
       ? dateField(form, `printedExpiry:${key}`, 'Printed expiry')
       : undefined,
@@ -2022,6 +2139,10 @@ function readCaptureFields(form: FormData, key: string) {
     printedMrpMinor: field(form, `printedMrp:${key}`)
       ? moneyFieldMinor(form, `printedMrp:${key}`, 'Printed MRP')
       : undefined,
+    confirmedPackMrp:
+      scannedMinor && currentMinor !== undefined && confirmedMinor
+        ? { scannedMinor, currentMinor: currentMinor || null, confirmedMinor }
+        : undefined,
     receivedPacks: integerField(form, `receivedPacks:${key}`, 'Packs received'),
     bonusPacks: optionalIntegerField(form, `bonusPacks:${key}`, 'Free packs', 0),
     rejectedCanonicalUnits,

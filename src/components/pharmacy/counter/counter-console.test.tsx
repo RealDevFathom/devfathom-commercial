@@ -2260,7 +2260,7 @@ it('DEV-961: asks for an approval code while the authenticator setting is on (th
   await screen.findByText(/Ledger balance/);
   fireEvent.click(screen.getByLabelText('Owner or manager: authorize limit increase'));
   await screen.findByRole('option', { name: 'Manager Sana' });
-  const field = screen.getByLabelText('Approval code');
+  const field = screen.getByLabelText('Authenticator code');
   expect(field).toHaveAccessibleDescription(/6-digit code from their authenticator app/);
   expect(screen.queryByLabelText('Approver PIN')).not.toBeInTheDocument();
 });
@@ -2605,6 +2605,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       branchId: 'branch-a',
       quotation: false,
       deviceId,
+      clientRequestKey: expect.any(String),
     });
   });
 
@@ -5082,6 +5083,7 @@ describe('DEV-712 the counter advances to a new bill after payment', () => {
       branchId: 'branch-a',
       quotation: false,
       deviceId: expect.any(String),
+      clientRequestKey: expect.any(String),
     });
     expect(mocks.mutations.addLine).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ saleId: 'sale-b', medicineId: 'med-barcode' })
@@ -5730,7 +5732,7 @@ describe('PharmacyCounterConsole search latency (DEV-575)', () => {
 
   afterEach(() => vi.useRealTimers());
 
-  it('adds 50 consecutive digit bursts as distinct operations with one warm catalogue lookup', async () => {
+  it('adds 50 consecutive digit bursts as distinct operations with one warm catalog lookup', async () => {
     const row = barcodeRow({ onHandUnits: 100 });
     mocks.searchQuery.mockResolvedValue({ rows: [row], truncated: false });
     const keys = new Set<string>();
@@ -5789,7 +5791,7 @@ describe('PharmacyCounterConsole search latency (DEV-575)', () => {
     expect(keys[2]).not.toBe(keys[1]);
   });
 
-  it('drops warm catalogue hints after a refused write and reads current restrictions on retry', async () => {
+  it('drops warm catalog hints after a refused write and reads current restrictions on retry', async () => {
     mocks.searchQuery.mockResolvedValue({ rows: [barcodeRow()], truncated: false });
     mocks.mutations
       .addLine!.mockResolvedValueOnce({})

@@ -57,13 +57,17 @@ import { readMaxDiscountSettings } from '@/lib/pharmacy/smart-discount-service';
 import { recordTrpcAudit } from '@/server/audit';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 
 function fixture(options: { support?: boolean } = {}) {
   const transaction = vi.fn(async (callback: (tx: unknown) => unknown) => callback(db));
   const db = {
-    organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'UTC' }) },
+    organization: {
+      findFirst: vi.fn().mockResolvedValue({ requireApprovalAuthenticator: false }),
+      findUnique: vi.fn().mockResolvedValue({ timezone: 'UTC' }),
+    },
     $transaction: transaction,
     $queryRaw: vi.fn(async () => []),
     pharmacyBranch: {
@@ -72,7 +76,7 @@ function fixture(options: { support?: boolean } = {}) {
       ),
       findFirst: vi.fn(async () => ({ id: 'branch-1' })),
     },
-    user: {
+    user: withReachUser({
       findUnique: vi.fn(async () => ({
         status: 'ACTIVE',
         organizationId: 'org-1',
@@ -85,9 +89,12 @@ function fixture(options: { support?: boolean } = {}) {
         status: 'ACTIVE',
         role: 'EMPLOYEE',
       })),
-    },
+    }),
     restaurantOperatorCredential: { findFirst: vi.fn(async () => ({ id: 'credential-1' })) },
-    pharmacyBranchAssignment: { findMany: vi.fn(async () => [{ branchId: 'branch-1' }]) },
+    pharmacyBranchAssignment: {
+      findMany: vi.fn(async () => [{ branchId: 'branch-1' }]),
+      findFirst: vi.fn(async () => ({ branchId: 'branch-1' })),
+    },
   };
   const context = {
     db,

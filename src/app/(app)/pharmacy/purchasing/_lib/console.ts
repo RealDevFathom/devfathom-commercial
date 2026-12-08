@@ -2,6 +2,7 @@ import { PharmacySupplierReturnError } from '@/lib/pharmacy/supplier-returns';
 import { ControlledRestorationDenied } from '@/lib/pharmacy/controlled-restoration-authorization';
 import { PharmacyReceivingError, receiptReversalRefusals } from '@/lib/pharmacy/receiving';
 import { APPROVAL_BLOCKED } from '@/lib/pharmacy/purchase-approval';
+import { DuplicateSupplierInvoiceError } from '@/lib/pharmacy/supplier-invoice-duplicate';
 import { ZodError } from 'zod';
 
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
@@ -22,7 +23,11 @@ import { createTRPCContext } from '@/server/trpc';
 
 export const PURCHASING_ROUTE = '/pharmacy/purchasing';
 
-export const PURCHASING_TABS = [
+/**
+ * `onlyWith` marks a tab that is not for everyone who can open Purchasing. The Brand mix tab
+ * follows `pharmacySales.higherMarginBrandMix`, which accepts procurement, dispense or manage.
+ */
+export const PURCHASING_TABS: readonly { href: string; label: string; onlyWith?: 'brandMix' }[] = [
   { href: PURCHASING_ROUTE, label: 'Overview' },
   { href: `${PURCHASING_ROUTE}/suppliers`, label: 'Suppliers' },
   { href: `${PURCHASING_ROUTE}/orders`, label: 'Requisitions & orders' },
@@ -30,7 +35,8 @@ export const PURCHASING_TABS = [
   { href: `${PURCHASING_ROUTE}/receiving`, label: 'Goods in' },
   { href: `${PURCHASING_ROUTE}/returns`, label: 'Returns & claims' },
   { href: `${PURCHASING_ROUTE}/price-lists`, label: 'Price lists' },
-] as const;
+  { href: `${PURCHASING_ROUTE}/brand-mix`, label: 'Brand mix', onlyWith: 'brandMix' },
+];
 
 /**
  * Resolve the tenant actor first, then hand the resolved session and
@@ -128,6 +134,7 @@ const DOMAIN_MESSAGES: Record<string, { message: string; field?: string }> = {
     field: 'amountMinor',
   },
   BLOCKED_STOCK: { message: 'That stock is quarantined or recalled and cannot be moved.' },
+  REVERSAL_RECALL_HOLD: { message: receiptReversalRefusals.REVERSAL_RECALL_HOLD },
   REVERSAL_STOCK_MOVED: { message: receiptReversalRefusals.REVERSAL_STOCK_MOVED },
   REVERSAL_PACKS_OPENED: { message: receiptReversalRefusals.REVERSAL_PACKS_OPENED },
   COLD_CHAIN_STORAGE_REQUIRED: {
@@ -165,6 +172,26 @@ const DOMAIN_MESSAGES: Record<string, { message: string; field?: string }> = {
       "A serialized pack is received one pack per line. Scan each pack's 2D code; its serial is never copied to other packs.",
     field: 'receivedPacks',
   },
+  UNTRACKED_NOT_ELIGIBLE: {
+    message:
+      'Only a strip or unit below box level, inside a larger pack, can be received without batch and expiry. Receive this pack with its batch and expiry.',
+    field: 'packLevelId',
+  },
+  UNTRACKED_ACKNOWLEDGEMENT_REQUIRED: {
+    message:
+      'Tick that you understand batch and expiry will not be recorded before receiving this line without them.',
+    field: 'batchNumber',
+  },
+  UNTRACKED_SERIALIZED: {
+    message:
+      'A serialized or scanned 2D pack always carries its batch and expiry. Untick "Receive without batch and expiry", or clear the scan.',
+    field: 'serialNumber',
+  },
+  UNTRACKED_WITH_BATCH: {
+    message:
+      'A line received without batch and expiry must leave the batch and expiry blank. Clear them, or untick "Receive without batch and expiry".',
+    field: 'batchNumber',
+  },
   CARTON_PACK_COUNT: {
     message:
       'This GS1-128 carton label states a different pack count. Receive the count printed on the carton, or enter the packs by hand.',
@@ -188,7 +215,12 @@ const KNOWN_REJECTIONS = new Set([
   'PACK_CONVERSION_MISMATCH',
   'SERIALIZED_PACK_QUANTITY',
   'CARTON_PACK_COUNT',
+  'UNTRACKED_NOT_ELIGIBLE',
+  'UNTRACKED_ACKNOWLEDGEMENT_REQUIRED',
+  'UNTRACKED_SERIALIZED',
+  'UNTRACKED_WITH_BATCH',
   'REVERSAL_STOCK_MOVED',
+  'REVERSAL_RECALL_HOLD',
   'REVERSAL_PACKS_OPENED',
 ]);
 
@@ -212,7 +244,9 @@ export function purchasingOutcome() {
     },
     failure(error: unknown, fallback: string): ActionFailure & { outcome: 'rejected' | 'unknown' } {
       const raw =
-        error instanceof Error && error.cause instanceof PharmacyReceivingError
+        error instanceof Error &&
+        (error.cause instanceof PharmacyReceivingError ||
+          error.cause instanceof DuplicateSupplierInvoiceError)
           ? error.cause.reason
           : error instanceof Error
             ? error.message
@@ -272,6 +306,10 @@ export function actionFailure(error: unknown, fallback: string): ActionFailure {
   }
   const zod = zodFailure(error);
   if (zod) return zod;
+  // P31a: the refusal names the bill and the receipt that already holds it.
+  if (error instanceof Error && error.cause instanceof DuplicateSupplierInvoiceError) {
+    return { message: error.cause.message, field: 'supplierInvoiceRef' };
+  }
   const raw = error instanceof Error ? error.message : '';
   const domain = DOMAIN_MESSAGES[raw];
   if (domain) return domain;

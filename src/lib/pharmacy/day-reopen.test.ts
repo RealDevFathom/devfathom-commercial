@@ -54,6 +54,7 @@ function fixture(close: Close | null) {
     },
     // DEV-743: no card-terminal payment is open on the day.
     pharmacyCardTerminalAttempt: { count: vi.fn().mockResolvedValue(0) },
+    pharmacyProviderRefundAttempt: { count: vi.fn().mockResolvedValue(0) },
     pharmacyDrawerSession: {
       count: vi.fn().mockResolvedValue(0),
       findMany: vi.fn().mockResolvedValue([]),

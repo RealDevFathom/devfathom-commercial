@@ -1,3 +1,4 @@
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { SHOP_SCREEN_COPY as screenCopy } from '@/lib/pharmacy/plain-language';
 import { ReportDetails } from '@/components/pharmacy/report-details';
@@ -70,11 +71,17 @@ export default async function AccountActivityBridgePage({
     );
 
   const organizationId = ctx.entitlements.organizationId;
-  const branches = await ctx.db.pharmacyBranch.findMany({
-    where: { organizationId, active: true },
-    orderBy: { name: 'asc' },
-    select: { id: true, name: true },
+  const reaches = await reachedBranchFilter(ctx.db, {
+    organizationId,
+    actorId: ctx.session!.user.id,
   });
+  const branches = (
+    await ctx.db.pharmacyBranch.findMany({
+      where: { organizationId, active: true },
+      orderBy: { name: 'asc' },
+      select: { id: true, name: true },
+    })
+  ).filter((branch) => reaches(branch.id));
   const branch =
     query.branch === undefined
       ? branches[0]
@@ -221,7 +228,12 @@ export default async function AccountActivityBridgePage({
                 {screenCopy.accountActivity.postedCoverageIsUnknownThisEvidenceIsNot}
               </p>
             </ReportDetails>
-            <div className="mt-4 overflow-x-auto">
+            <div
+              role="region"
+              aria-label="Account totals"
+              tabIndex={0}
+              className="mt-4 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            >
               <table className="w-full text-sm tabular-nums">
                 <thead className="font-mono text-xs uppercase">
                   <tr>

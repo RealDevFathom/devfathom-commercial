@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   line: vi.fn(),
   branch: vi.fn(),
   extract: vi.fn(),
+  admit: vi.fn(),
 }));
 vi.mock('@/lib/tenancy/scoped-db', () => ({ createTenantDb: vi.fn(() => ({})) }));
 vi.mock('@/lib/entitlements', () => ({
@@ -17,6 +18,8 @@ vi.mock('@/lib/entitlements', () => ({
   resolveOrganizationEntitlements: vi.fn(),
 }));
 vi.mock('@/lib/pharmacy/procurement-access', () => ({ actorCanProcure: mocks.canProcure }));
+// Branch admission is covered against PostgreSQL in pharmacy-branch-admission-x10.db.test.ts.
+vi.mock('../pharmacy-access', () => ({ requireAdmittedBranch: mocks.admit }));
 vi.mock('@/lib/rate-limit', () => ({ rateLimit: mocks.rateLimit }));
 vi.mock('@/lib/storage', () => ({ putUpload: vi.fn(), getUpload: vi.fn() }));
 vi.mock('@/server/audit', async () => ({
@@ -31,6 +34,7 @@ import { PackLabelOcrError, normalizePackLabelExtraction } from '@/lib/pharmacy/
 import { packLabelAdapterSeam, pharmacyPackLabelRouter } from './pharmacy-pack-label';
 
 // Production path, so the module-licence guard maps `pharmacyPackLabel` to procurement.
+const productionResolve = packLabelAdapterSeam.resolve;
 const testRouter = router({ pharmacyPackLabel: pharmacyPackLabelRouter });
 
 function context(userId = 'user-a', organizationId = 'org-a') {
@@ -86,6 +90,7 @@ beforeEach(async () => {
     purchaseOrder: { branchId: 'branch-a', status: 'SENT' },
   });
   mocks.branch.mockResolvedValue({ id: 'branch-a' });
+  mocks.admit.mockResolvedValue(undefined);
   mocks.extract.mockResolvedValue(readable());
   packLabelAdapterSeam.resolve = () => ({
     name: 'FIXTURE',
@@ -166,11 +171,18 @@ describe('pharmacyPackLabel.read', () => {
   });
 
   it('explains manual entry when no reader is configured', async () => {
-    packLabelAdapterSeam.resolve = () => null;
-    await expect(caller().read(input())).rejects.toMatchObject({
-      code: 'PRECONDITION_FAILED',
-      message: expect.stringMatching(/by hand/),
-    });
+    vi.stubEnv('PHARMACY_PACK_OCR_ADAPTER', undefined);
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://staging.devfathom.com');
+    packLabelAdapterSeam.resolve = productionResolve;
+    try {
+      await expect(caller().read(input())).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: expect.stringMatching(/by hand/),
+      });
+      expect(mocks.rateLimit).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('rate-limits per tenant and actor before calling the reader', async () => {

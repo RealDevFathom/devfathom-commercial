@@ -270,10 +270,10 @@ function CatalogueMatch({ medicine }: { medicine: CatalogueMatchMedicine }) {
   ];
   return (
     <section
-      aria-label="Catalogue medicine this updates"
+      aria-label="Catalog medicine this updates"
       className="min-w-0 space-y-2 rounded-sm border border-border-subtle p-3"
     >
-      <h4 className="text-sm font-semibold text-text-strong">Catalogue medicine this updates</h4>
+      <h4 className="text-sm font-semibold text-text-strong">Catalog medicine this updates</h4>
       <dl className="grid min-w-0 gap-2 sm:grid-cols-3">
         {rows.map(([label, value]) => (
           <div key={label} className="min-w-0">
@@ -292,7 +292,7 @@ function CatalogueMatch({ medicine }: { medicine: CatalogueMatchMedicine }) {
 }
 
 const CATALOGUE_REVIEW_DENIED =
-  'Confirming connector proposals needs the pharmacy:catalogue-review permission granted to your role by name. Wildcard grants such as * or pharmacy:* do not include it.';
+  'Confirming connector proposals needs the “Approve medicine catalog changes” permission granted to your role by name. Wildcard grants such as * or pharmacy:* do not include it.';
 
 export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth[] }) {
   const [source, setSource] = useState<ReferenceSource>('manual-file');
@@ -572,7 +572,7 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
             <p className="mt-2 text-xs text-text-muted">
               Upload the DRAP registered-products export. Columns are matched automatically and rows
               pre-fill names, strength, form and Rx or controlled flags as official regulator data.
-              Rows matching a registration number already in the catalogue become update proposals.
+              Rows matching a registration number already in the catalog become update proposals.
               Nothing is saved until a pharmacist confirms it, and prices are never changed.
             </p>
           ) : null}
@@ -963,7 +963,12 @@ const ReferencePreview = memo(function ReferencePreview({
   preview: NormalizedMedicineReferenceRow[];
 }) {
   return preview.length ? (
-    <div className="mt-5 overflow-x-auto rounded-md border border-border-subtle">
+    <div
+      role="region"
+      aria-label="Medicine reference preview"
+      tabIndex={0}
+      className="mt-5 overflow-x-auto rounded-md border border-border-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+    >
       <table className="w-full min-w-[780px] text-left text-sm">
         <thead className="bg-surface-sunken font-mono text-xs uppercase tracking-wide text-text-muted">
           <tr>

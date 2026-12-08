@@ -60,6 +60,7 @@ export function CounterCashShiftPanel({
   currency,
   timeZone,
   actorIsManager,
+  canCloseShift = true,
   cashiers,
   currentUserId,
   onChanged,
@@ -70,6 +71,8 @@ export function CounterCashShiftPanel({
   currency: string;
   timeZone: string;
   actorIsManager: boolean;
+  /** DEV-958: false when this person lacks the Close a cash shift permission. */
+  canCloseShift?: boolean;
   cashiers?: readonly CounterCashier[];
   currentUserId?: string;
   onChanged: () => void;
@@ -86,6 +89,7 @@ export function CounterCashShiftPanel({
           currency={currency}
           timeZone={timeZone}
           mayClose={open.isYours || actorIsManager}
+          hasClosePermission={canCloseShift}
           onClosed={onChanged}
         />
       ) : (
@@ -178,6 +182,7 @@ function CloseShift({
   currency,
   timeZone,
   mayClose,
+  hasClosePermission,
   onClosed,
 }: {
   branchId: string;
@@ -185,9 +190,11 @@ function CloseShift({
   currency: string;
   timeZone: string;
   mayClose: boolean;
+  hasClosePermission: boolean;
   onClosed: () => void;
 }) {
-  const secret = useApprovalSecretKind() === 'CODE' ? 'authenticator code' : 'PIN';
+  const mode = useApprovalSecretKind();
+  const secret = mode === 'CODE' ? 'authenticator code' : 'PIN';
   const [expanded, setExpanded] = useState(false);
   const [counted, setCounted] = useState('');
   const [note, setNote] = useState('');
@@ -203,6 +210,7 @@ function CloseShift({
     { enabled: expanded, staleTime: 60_000 }
   );
   const close = trpc.pharmacySales.closeShift.useMutation();
+  const utils = trpc.useUtils();
   const countedMinor = typedMinor(counted);
   const expected = report.data?.report.cash.expectedMinor ?? null;
   const tolerance = report.data?.toleranceMinor ?? 0;
@@ -241,12 +249,20 @@ function CloseShift({
             type="button"
             variant="outline"
             className="min-h-11 rounded-control"
+            disabled={!hasClosePermission}
+            aria-describedby={hasClosePermission ? undefined : `counter-shift-${shift.id}-denied`}
             onClick={() => setExpanded(true)}
           >
             Close shift
           </Button>
         ) : null}
       </div>
+      {mayClose && !hasClosePermission ? (
+        <p id={`counter-shift-${shift.id}-denied`} className="text-sm text-text-muted">
+          You do not have permission to close a shift. Ask the owner to give your role &ldquo;Close
+          a cash shift&rdquo;.
+        </p>
+      ) : null}
       {!mayClose ? (
         <p className="text-sm text-text-muted">
           Only {shift.cashierName ?? 'the cashier running it'} or a manager or owner can close this
@@ -272,7 +288,20 @@ function CloseShift({
               {
                 // The PIN is never kept after an attempt, accepted or refused.
                 onSettled: () => setApproverPin(''),
-                onSuccess: () => onClosed(),
+                // The OPEN report cached for this shift would otherwise be shown as the closed
+                // shift's report; read the closed one back from the server.
+                // Wait for the refetch so the closed report, not the cached OPEN one, is what
+                // renders once the close is announced.
+                onSuccess: async () => {
+                  try {
+                    await utils.pharmacySales.shiftReport.invalidate({
+                      branchId,
+                      shiftId: shift.id,
+                    });
+                  } finally {
+                    onClosed();
+                  }
+                },
                 onError: () => void report.refetch(),
               }
             );
@@ -401,7 +430,7 @@ function CloseShift({
           ) : null}
           {close.error ? (
             <p role="alert" className="text-sm text-destructive">
-              {counterErrorMessage(close.error)}
+              {counterErrorMessage(close.error, mode)}
             </p>
           ) : null}
           <div className="flex flex-wrap gap-2">

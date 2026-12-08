@@ -32,7 +32,9 @@ const answers: FbrTier1Answers = {
   annualTurnoverRupees: 20_000_000,
 };
 
-function status(savedAnswers: FbrTier1Answers | null): ComponentProps<typeof FbrTier1Check>['initial'] {
+function status(
+  savedAnswers: FbrTier1Answers | null
+): ComponentProps<typeof FbrTier1Check>['initial'] {
   return {
     criteria: FBR_TIER1_CRITERIA,
     disclaimer: FBR_TIER1_DISCLAIMER,
@@ -91,9 +93,8 @@ describe('FBR Tier-1 self-check UI regressions', () => {
   it('submits all answers to the server without a client-computed result', () => {
     const { container } = render(<FbrTier1Check initial={status(null)} />);
     for (const group of screen.getAllByRole('group')) {
-      const choice = group.querySelector('input')?.getAttribute('name') === 'bankCardPos'
-        ? 'Yes'
-        : 'No';
+      const choice =
+        group.querySelector('input')?.getAttribute('name') === 'bankCardPos' ? 'Yes' : 'No';
       fireEvent.click(within(group).getByRole('radio', { name: choice }));
     }
     fireEvent.change(screen.getByLabelText(/total electricity bill/), {

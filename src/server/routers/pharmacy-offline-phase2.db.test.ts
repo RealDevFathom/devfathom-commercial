@@ -117,7 +117,14 @@ const scopeOf = (fixture: Pick<Fixture, 'branchId'>) => ({
 /** A private branch with one enrolled counter and one stocked lot. */
 async function fixture(
   label: string,
-  options: { units: number; pack?: Pack; rx?: boolean; looseUnits?: number }
+  options: {
+    units: number;
+    pack?: Pack;
+    rx?: boolean;
+    looseUnits?: number;
+    /** T3e: freeze the strip lot at another size, as a lot received at the wrong size. */
+    frozenUnitsPerPack?: number;
+  }
 ): Promise<Fixture> {
   const branchId = `branch_${tag(label)}`;
   const pack = options.pack ?? 'strip10';
@@ -175,7 +182,7 @@ async function fixture(
     } else {
       const strip = await level({ level: 'STRIP', unitsPerParent: 10 });
       levels = { pack: strip.id };
-      unitsPerPack = 10;
+      unitsPerPack = options.frozenUnitsPerPack ?? 10;
     }
     const location = await db.pharmacyStockLocation.create({
       data: { organizationId: ORG, branchId, code: `MAIN-${tag(label)}`, name: 'Main', kind: 'STORE' },
@@ -470,6 +477,16 @@ beforeAll(async () => {
     await db.userPermissionOverride.create({
       data: { userId: ACTOR, capability: 'pharmacy:counter', effect: 'ALLOW', reason: 'Offline counter test' },
     });
+    // OW3: this operator works at every fixture branch through the personal all-branches grant
+    // (role ADMIN alone reaches only assigned branches).
+    await db.userPermissionOverride.create({
+      data: {
+        userId: ACTOR,
+        capability: 'pharmacy:all-branches',
+        effect: 'ALLOW',
+        reason: 'Offline counter test operator reaches every branch',
+      },
+    });
   });
 }, 180_000);
 
@@ -514,6 +531,40 @@ describeIfDatabase('DEV-957 phase 2: units set aside for a counter are not sold 
     });
     await onlineSale(made, 12);
     expect(await onHand(made)).toBe(0);
+  });
+
+  it('T3e: a loose tablet sealed before the mis-sized check is refused MIS_SIZED_LOT and set aside, nothing booked', async () => {
+    // A standalone strip of 10 whose lot was frozen at 15: mis-sized. A counter that signed
+    // its price list before the check could still sell one loose tablet of it.
+    const made = await fixture('missized', { units: 15, frozenUnitsPerPack: 15 });
+    await readyForReplay(made);
+    const { client, lease, snapshots } = await prepared(made, { leaseSize: 1, quotaUnits: 15 });
+    const response = await client.replay(
+      unitCommand(made, { lease, receiptNumber: lease.blockStart, sequence: 1, snapshots })
+    );
+    expect(response.status).toBe(409);
+    const body = await response.json();
+    expect(body).toEqual({ error: 'MIS_SIZED_LOT' });
+    // The counter sets it aside for a manager's review with the reason; it never retries.
+    const { classifyCounterReplay } = await import('@/lib/pharmacy/counter-replay-transport');
+    expect(classifyCounterReplay({ status: response.status, serverMessage: body.error })).toEqual({
+      action: 'QUARANTINE',
+      reason: 'REJECTED',
+      message:
+        'This sale took stock from a batch received at the wrong pack size, so the server cannot book it. Ask a manager to review the receipt and cash.',
+    });
+    expect(await onHand(made)).toBe(15);
+    await inOrg(async (db) => {
+      expect(
+        await db.pharmacyDeviceLotQuota.findMany({
+          where: { deviceId: made.deviceId },
+          select: { quotaUnits: true, consumedUnits: true },
+        })
+      ).toEqual([{ quotaUnits: 15, consumedUnits: 0 }]);
+      expect(
+        await db.pharmacySaleLine.count({ where: { medicineId: made.medicineId } })
+      ).toBe(0);
+    });
   });
 
   it('the counter search offers only the units not set aside for an offline counter', async () => {
@@ -803,7 +854,7 @@ describeIfDatabase('DEV-957 phase 2: the counter code signs exactly what the ser
     const { lease, snapshots, client } = await prepared(made, { leaseSize: 3, quotaUnits: 40 });
 
     // The browser runtime, verifier and composer, fed what the server just issued.
-    const [{ PharmacyCounterRuntime, createMemoryDriver }, verifier, catalogue, sale, queue] =
+    const [{ PharmacyCounterRuntime, createMemoryDriver }, verifier, catalog, sale, queue] =
       await Promise.all([
         import('@/lib/pharmacy/counter-offline-runtime'),
         import('@/lib/pharmacy/counter-snapshot-verifier'),
@@ -831,7 +882,7 @@ describeIfDatabase('DEV-957 phase 2: the counter code signs exactly what the ser
     await runtime.adoptLeases([
       { leaseId: lease.id, blockStart: lease.blockStart, blockEnd: lease.blockEnd, nextNumber: lease.nextNumber },
     ]);
-    const rows = catalogue.offlineSaleRows(runtime.snapshot(), Date.now());
+    const rows = catalog.offlineSaleRows(runtime.snapshot(), Date.now());
     const row = rows.find((candidate) => candidate.inventoryLotId === made.lotId)!;
     expect(row.roundingIncrementMinor).toBe(5);
     expect(row.saleUnits.map((unit) => [unit.kind, unit.canonicalUnitsPerSaleUnit])).toEqual([

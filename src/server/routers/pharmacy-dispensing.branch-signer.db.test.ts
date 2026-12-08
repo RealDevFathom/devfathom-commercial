@@ -1,7 +1,8 @@
 /**
  * DEV-955 — a prescription check (the RX-03 review of a counter sale line) is decided (signed,
  * overridden, verified or any other decision) only by a person who may act at that sale's branch:
- * an active assignment to the branch, or an organisation admin, the counter's branch rule. A
+ * an active assignment to the branch, or reaching every branch (the owner, or the personal
+ * all-branches grant; role ADMIN alone does not), the counter's branch rule. A
  * person on leave is not available: they may not decide a check and the solo rule does not count
  * them. The solo rule's "who else could sign here" (`otherRxReviewSigners`) is exactly the set
  * `decideReview` accepts, apart from the requester.
@@ -9,6 +10,7 @@
  * Skipped unless TEST_DATABASE_URL is set.
  */
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { workspaceToday } from '@/lib/timezone';
@@ -41,8 +43,12 @@ const ids = {
   here: `user_d955_here_${suffix}`,
   /** A pharmacist assigned only to another branch of the same organisation. */
   elsewhere: `user_d955_elsewhere_${suffix}`,
-  /** An organisation admin holding the dispensing right, assigned to no branch. */
+  /** A mere role ADMIN holding the dispensing right, assigned to no branch (reaches nothing). */
   admin: `user_d955_admin_${suffix}`,
+  /** The owner (ADMIN with `*`), holding the dispensing right, assigned to no branch. */
+  owner: `user_d955_owner_${suffix}`,
+  /** A non-owner with the dispensing right and the personal all-branches grant, no assignment. */
+  holder: `user_d955_holder_${suffix}`,
   /** A pharmacist assigned here, marked on leave. */
   onLeave: `user_d955_leave_${suffix}`,
   /** A pharmacist assigned here, made inactive. */
@@ -89,6 +95,15 @@ const PEOPLE: Person[] = [
   person(ids.here),
   person(ids.elsewhere, { branchId: ids.otherBranch }),
   person(ids.admin, { role: 'ADMIN', grants: [['pharmacy:dispense', 'ALLOW']], branchId: null }),
+  person(ids.owner, {
+    role: 'ADMIN',
+    grants: [
+      ['pharmacy:dispense', 'ALLOW'],
+      ['*', 'ALLOW'],
+    ],
+    branchId: null,
+  }),
+  person(ids.holder, { grants: [['pharmacy:dispense', 'ALLOW']], branchId: null }),
   person(ids.onLeave, { status: 'ON_LEAVE' }),
   person(ids.inactive, { status: 'INACTIVE' }),
   person(ids.customAllow, { grants: [['pharmacy:dispense', 'ALLOW']] }),
@@ -107,7 +122,7 @@ const byId = (id: string) => PEOPLE.find((entry) => entry.id === id)!;
 /** Everyone the decision rule and the solo rule are compared over: all but the requester. */
 const CANDIDATES = PEOPLE.filter((entry) => entry.id !== ids.seller);
 /** Who may decide this branch's checks (and so who the solo rule counts). */
-const ACCEPTED = [ids.here, ids.admin, ids.customAllow, ids.suspendedProfile].sort();
+const ACCEPTED = [ids.here, ids.owner, ids.holder, ids.customAllow, ids.suspendedProfile].sort();
 
 const rulesId = pharmacyRegulatoryFixture(ids.branch).rules.id;
 const businessDate = new Date(`${workspaceToday('UTC')}T00:00:00.000Z`);
@@ -136,7 +151,7 @@ type DispensingCaller = {
 
 type DispensingWrites = {
   enqueueReview: (input: { prescriptionLineId: string; saleLineId: string }) => Promise<unknown>;
-  recordSubstitution: (input: Record<string, string>) => Promise<unknown>;
+  recordSubstitution: (input: Record<string, string | boolean>) => Promise<unknown>;
 };
 
 let withTenantDb: typeof import('@/lib/tenancy/scoped-db').withTenantDb;
@@ -322,6 +337,14 @@ beforeAll(async () => {
     });
     await tx.userPermissionOverride.create({
       data: {
+        userId: ids.holder,
+        capability: 'pharmacy:all-branches',
+        effect: 'ALLOW',
+        reason: 'OW3 personal all-branches grant',
+      },
+    });
+    await tx.userPermissionOverride.create({
+      data: {
         userId: ids.overrideDeny,
         capability: 'pharmacy:dispense',
         effect: 'DENY',
@@ -453,6 +476,121 @@ describeIfDatabase('prescription checks are decided only at the signer’s branc
     expect(await decisions(sale.reviewItemId)).toEqual([]);
   });
 
+  it('requires evidence captured for the exact bill and sale line even for the same prescription', async () => {
+    const first = await ringUp();
+    const second = await ringUp();
+    const alternate = await tenant((db) =>
+      db.presentation.create({
+        data: { medicineId: rx.medicineId, presentation: 'Synthetic alternate capsule' },
+      })
+    );
+    const legacy = {
+      prescriptionLineId,
+      saleLineId: second.saleLineId,
+      prescribedPresentationId: rx.presentationId,
+      suppliedPresentationId: alternate.id,
+      equivalenceBasis: 'Synthetic basis',
+      patientCommunication: 'Synthetic conversation',
+      jurisdictionRuleRef: 'Synthetic rule',
+    };
+    const record = (input: Record<string, string | boolean>) =>
+      dispensing(ids.here, (api) => (api as unknown as DispensingWrites).recordSubstitution(input));
+    const current = {
+      ...legacy,
+      saleId: second.saleId,
+      acknowledged: true,
+      evidenceReviewItemId: second.reviewItemId,
+    };
+    for (const invalid of [
+      legacy,
+      { ...current, evidenceReviewItemId: first.reviewItemId },
+      { ...current, saleId: first.saleId },
+      { ...current, acknowledged: false },
+    ]) {
+      await expect(record(invalid)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+    expect(
+      await tenant((db) =>
+        db.pharmacySubstitutionRecord.count({
+          where: { saleLineId: { in: [first.saleLineId, second.saleLineId] } },
+        })
+      )
+    ).toBe(0);
+    await expect(record(current)).resolves.toMatchObject({
+      saleLineId: second.saleLineId,
+      actorUserId: ids.here,
+    });
+  });
+
+  it('the operator query flags a synthetic carryover while withholding notes and other branches', async () => {
+    const a = await ringUp();
+    const b = await ringUp();
+    const c = await ringUp();
+    const d = await ringUp();
+    const evidence = {
+      prescriptionLineId,
+      prescribedPresentationId: rx.presentationId,
+      suppliedPresentationId: 'synthetic-alternate',
+      equivalenceBasis: 'Synthetic equivalence',
+      patientCommunication: 'Synthetic conversation',
+      jurisdictionRuleRef: 'Synthetic rule',
+      actorUserId: ids.here,
+    };
+    await tenant((db) =>
+      db.pharmacySubstitutionRecord.createMany({
+        data: [
+          {
+            ...evidence,
+            id: `original_${suffix}`,
+            saleLineId: a.saleLineId,
+            createdAt: new Date('2026-11-01T09:58:00Z'),
+          },
+          {
+            ...evidence,
+            id: `candidate_${suffix}`,
+            saleLineId: b.saleLineId,
+            createdAt: new Date('2026-11-01T10:01:00Z'),
+          },
+          {
+            ...evidence,
+            saleLineId: c.saleLineId,
+            patientCommunication: 'Separate synthetic discussion',
+            createdAt: new Date('2026-11-01T10:02:00Z'),
+          },
+          {
+            ...evidence,
+            id: `mismatch_${suffix}`,
+            saleLineId: d.saleLineId,
+            prescribedPresentationId: 'synthetic-mismatch',
+            createdAt: new Date('2026-11-01T10:25:00Z'),
+          },
+        ],
+      })
+    );
+    const query = readFileSync('docs/pharmacy/substitution-evidence-review.sql', 'utf8');
+    const readCandidates = (branch: string) =>
+      tenant((db) =>
+        db.$queryRawUnsafe(query, branch, '2026-11-01 10:00:00', '2026-11-01 11:00:00')
+      );
+    await expect(readCandidates(ids.branch)).resolves.toEqual([
+      {
+        id: `candidate_${suffix}`,
+        saleId: b.saleId,
+        saleLineId: b.saleLineId,
+        lineMismatch: false,
+        repeatedEvidence: true,
+      },
+      {
+        id: `mismatch_${suffix}`,
+        saleId: d.saleId,
+        saleLineId: d.saleLineId,
+        lineMismatch: true,
+        repeatedEvidence: false,
+      },
+    ]);
+    await expect(readCandidates(ids.otherBranch)).resolves.toEqual([]);
+  });
+
   it('refuses a pharmacist of another branch to queue a review or record a substitution here', async () => {
     const sale = await ringUp();
     const api = (run: (dispense: DispensingWrites) => Promise<unknown>) =>
@@ -463,6 +601,9 @@ describeIfDatabase('prescription checks are decided only at the signer’s branc
     await expect(
       api((dispense) =>
         dispense.recordSubstitution({
+          acknowledged: true,
+          evidenceReviewItemId: sale.reviewItemId,
+          saleId: sale.saleId,
           prescriptionLineId,
           saleLineId: sale.saleLineId,
           prescribedPresentationId: rx.presentationId,
@@ -496,13 +637,27 @@ describeIfDatabase('prescription checks are decided only at the signer’s branc
     ]);
   });
 
-  it('accepts an organisation admin with the dispensing right at any of its branches', async () => {
+  it('refuses a mere organisation admin with the dispensing right at a branch they are not assigned to', async () => {
     const sale = await ringUp();
-    await decide(ids.admin, { reviewItemId: sale.reviewItemId, kind: 'SIGN' });
-    expect(await decisions(sale.reviewItemId)).toEqual([
-      { actorUserId: ids.admin, kind: 'SIGN', signedAt: expect.any(Date) },
-    ]);
+    await expect(
+      decide(ids.admin, { reviewItemId: sale.reviewItemId, kind: 'SIGN' })
+    ).rejects.toMatchObject(BRANCH_REFUSAL);
+    expect(await decisions(sale.reviewItemId)).toEqual([]);
   });
+
+  it.each([
+    ['the owner', 'owner'],
+    ['a holder of the all-branches grant', 'holder'],
+  ] as const)(
+    'accepts %s with the dispensing right at any of its branches',
+    async (_label, key) => {
+      const sale = await ringUp();
+      await decide(ids[key], { reviewItemId: sale.reviewItemId, kind: 'SIGN' });
+      expect(await decisions(sale.reviewItemId)).toEqual([
+        { actorUserId: ids[key], kind: 'SIGN', signedAt: expect.any(Date) },
+      ]);
+    }
+  );
 
   it('refuses a pharmacist on leave, although assigned here', async () => {
     const sale = await ringUp();
@@ -572,8 +727,8 @@ describeIfDatabase('prescription checks are decided only at the signer’s branc
     }
     accepted.sort();
     expect(counted).toEqual(accepted);
-    // Own branch, admin, a custom role granting the right and a suspended staff profile (which
-    // governs only the PIN) are in; another branch, on leave, inactive, a custom role or a personal
+    // Own branch, the owner, an all-branches holder, a custom role granting the right and a suspended staff profile (which
+    // governs only the PIN) are in; another branch, a mere admin, on leave, inactive, a custom role or a personal
     // override denying the right, a cashier and another organisation are out.
     expect(accepted).toEqual(ACCEPTED);
     expect((await decisions(sale.reviewItemId)).map((row) => row.actorUserId).sort()).toEqual(
@@ -588,25 +743,35 @@ describeIfDatabase('branch-scoped clinical reads (DEV-1010)', () => {
     await tenant(async (db) => {
       // The same prescription at a second branch must not make both sales visible.
       const otherSale = await db.pharmacySale.create({
-        data: { branchId: ids.otherBranch, createdByUserId: ids.elsewhere },
+        data: { branchId: ids.otherBranch, createdByUserId: ids.elsewhere, receiptNumber: 417 },
+      });
+      const lineData = {
+        branchId: ids.otherBranch,
+        saleId: otherSale.id,
+        ...rx,
+        saleUnit: 'STRIP',
+        quantity: 1,
+        canonicalUnitsPerSaleUnit: 10,
+        canonicalUnits: 10,
+        unitPriceMinor: 100,
+        grossMinor: 100,
+        proRataCeilingMinor: 100,
+        unitCostMinor: 50,
+        idempotencyKey: key(),
+        prescriptionLineId,
+        prescriptionPatientId: patientId,
+      } as const;
+      // An earlier bill line without a review still occupies a line on the receipt.
+      await db.pharmacySaleLine.create({
+        data: {
+          ...lineData,
+          prescriptionLineId: null,
+          prescriptionPatientId: null,
+          createdAt: new Date('2026-01-01'),
+        },
       });
       const otherLine = await db.pharmacySaleLine.create({
-        data: {
-          branchId: ids.otherBranch,
-          saleId: otherSale.id,
-          ...rx,
-          saleUnit: 'STRIP',
-          quantity: 1,
-          canonicalUnitsPerSaleUnit: 10,
-          canonicalUnits: 10,
-          unitPriceMinor: 100,
-          grossMinor: 100,
-          proRataCeilingMinor: 100,
-          unitCostMinor: 50,
-          idempotencyKey: key(),
-          prescriptionLineId,
-          prescriptionPatientId: patientId,
-        },
+        data: { ...lineData, idempotencyKey: key() },
       });
       const other = await db.pharmacyPharmacistReviewItem.create({
         data: { prescriptionLineId, saleLineId: otherLine.id, requestedByUserId: ids.elsewhere },
@@ -620,6 +785,17 @@ describeIfDatabase('branch-scoped clinical reads (DEV-1010)', () => {
         const api = read(userId);
         const queue = await api.reviewQueue();
         const workspace = await api.substitutionWorkspace();
+        expect(workspace.lines.find((row) => row.id === expected)?.saleId).toBe(
+          userId === ids.here ? first.saleId : otherSale.id
+        );
+        expect(workspace.lines.find((row) => row.id === expected)).toMatchObject(
+          userId === ids.here
+            ? {
+                saleLineNumber: 1,
+                billReference: expect.stringMatching(/^HERE · Receipt unissued · Opened /),
+              }
+            : { saleLineNumber: 2, billReference: 'OTHER · Receipt 417' }
+        );
         for (const rows of [queue.items, workspace.lines]) {
           expect(rows.map((row) => row.id)).toContain(expected);
           expect(rows.map((row) => row.id)).not.toContain(hidden);

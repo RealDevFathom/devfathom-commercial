@@ -22,6 +22,7 @@ import { pharmacyRegulatoryFixture } from '@/lib/test-support/pharmacy-regulator
 import { recordTrpcAudit } from '@/server/audit';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 // Frozen tender schema from base 483a2685, independent of the extracted production schema.
 const originalTenderSchema = z
@@ -107,14 +108,16 @@ function fixture(raw: unknown = input) {
       findFirst: vi.fn(async () => ({ id: 'branch-1' })),
     }),
     // Tender requires canonical counter access plus a branch assignment.
-    user: only({
-      findUnique: vi.fn(async () => ({
-        status: 'ACTIVE',
-        organizationId: 'org-1',
-        organizationRole: { permissions: [{ capability: 'pharmacy:counter', effect: 'ALLOW' }] },
-        permissionOverrides: [],
-      })),
-    }),
+    user: only(
+      withReachUser({
+        findUnique: vi.fn(async () => ({
+          status: 'ACTIVE',
+          organizationId: 'org-1',
+          organizationRole: { permissions: [{ capability: 'pharmacy:counter', effect: 'ALLOW' }] },
+          permissionOverrides: [],
+        })),
+      })
+    ),
     pharmacyBranchAssignment: only({
       findMany: vi.fn(async () => assigned.map((branchId) => ({ branchId }))),
     }),

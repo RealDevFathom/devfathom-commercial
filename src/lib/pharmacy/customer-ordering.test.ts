@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   cancelMyCustomerOrder,
   isCustomerOrderableMedicine,
+  isCustomerOrderReleaseEligible,
+  isCustomerOrderReservationDeadlineEnforced,
   startCustomerOrderCheckout,
   transitionCustomerOrder,
 } from './customer-ordering';
@@ -191,5 +193,44 @@ describe('DEV-631 customer-order checkout on a closed business day', () => {
       })
     );
     expect(writes).toEqual([]);
+  });
+});
+
+describe('ready customer order release and deadline rules', () => {
+  it('lets an order be cancelled or expired up to and including ready, never after dispatch', () => {
+    for (const status of ['PROPOSED', 'ACCEPTED', 'PACKING', 'READY_FOR_COLLECTION'] as const) {
+      expect(isCustomerOrderReleaseEligible(status)).toBe(true);
+    }
+    for (const status of ['OUT_FOR_DELIVERY', 'COMPLETED', 'CANCELLED', 'EXPIRED', 'RETURNED']) {
+      expect(isCustomerOrderReleaseEligible(status as never)).toBe(false);
+    }
+  });
+
+  it('stops enforcing the original deadline once an order is ready or out for delivery', () => {
+    for (const status of ['PROPOSED', 'ACCEPTED', 'PACKING']) {
+      expect(isCustomerOrderReservationDeadlineEnforced(status as never)).toBe(true);
+    }
+    for (const status of ['READY_FOR_COLLECTION', 'OUT_FOR_DELIVERY']) {
+      expect(isCustomerOrderReservationDeadlineEnforced(status as never)).toBe(false);
+    }
+  });
+
+  it('still refuses to mark ready or dispatch past the deadline', async () => {
+    const db = {
+      $queryRaw: async () => [],
+      pharmacyCustomerOrder: {
+        findFirst: async () => ({
+          id: 'order-1',
+          status: 'PACKING',
+          fulfillment: 'COLLECT',
+          counterSaleId: null,
+          reservationExpiresAt: new Date(Date.now() - 60_000),
+        }),
+      },
+    };
+    const scope = { organizationId: 'org-1', branchId: 'branch-1', actorId: 'staff-1' };
+    await expect(
+      transitionCustomerOrder(db as never, scope, { orderId: 'order-1', action: 'ready' })
+    ).rejects.toMatchObject({ reason: 'RESERVATION_UNAVAILABLE' });
   });
 });
