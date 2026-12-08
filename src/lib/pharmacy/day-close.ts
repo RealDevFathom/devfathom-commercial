@@ -76,6 +76,8 @@ export async function readPharmacyClose(
         organizationId: scope.organizationId,
         branchId: scope.branchId,
         status: { in: ['OPEN', 'HELD'] },
+        // A bill with no lines holds no stock (a refused first line leaves one behind).
+        lines: { some: {} },
       },
       select: { status: true },
     }),
