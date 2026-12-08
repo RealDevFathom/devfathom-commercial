@@ -7,6 +7,7 @@ import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
 import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule } from '@/lib/entitlements';
+import { readBrandMixAccess } from '@/lib/pharmacy/brand-mix-access';
 import { actorCanProcure } from '@/lib/pharmacy/procurement-access';
 import { isSoloPharmacyOwner } from '@/lib/pharmacy/solo-owner';
 import type { SupplierSummary } from '@/lib/pharmacy/purchasing-console';
@@ -85,6 +86,7 @@ export default async function PharmacySuppliersPage({
   const query = await searchParams;
   const notice = noticeFrom(query);
   const ctx = await tenantContext();
+  const brandMix = await readBrandMixAccess(ctx);
   if (!ctx)
     return <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled={false} />;
   const moduleEnabled = hasModule(ctx.entitlements, 'pharmacy-procurement');
@@ -355,7 +357,7 @@ export default async function PharmacySuppliersPage({
   return (
     <PurchasingOutcomeScope>
       <PurchasingHeader heading={HEADING} description={description} />
-      <PurchasingTabs active={ROUTE} />
+      <PurchasingTabs active={ROUTE} brandMix={brandMix} />
       <NoticeBanner notice={notice} />
       <PurchasingOutcomes />
       <SupplierCompliancePanel

@@ -20,6 +20,7 @@ import { SectionCard } from '@/components/ui/section-card';
 import { Stat } from '@/components/ui/stat';
 import { StatusPill } from '@/components/ui/status-pill';
 import { hasModule } from '@/lib/entitlements';
+import { readBrandMixAccess } from '@/lib/pharmacy/brand-mix-access';
 import {
   GS1_WARNING_CODES,
   receivedPacksForScan,
@@ -146,6 +147,7 @@ export default async function PharmacyReceivingPage({
   const query = await searchParams;
   const notice = noticeFrom(query);
   const ctx = await tenantContext();
+  const brandMix = await readBrandMixAccess(ctx);
   if (!ctx)
     return <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled={false} />;
   const moduleEnabled = hasModule(ctx.entitlements, 'pharmacy-procurement');
@@ -170,7 +172,7 @@ export default async function PharmacyReceivingPage({
     [workspace, orders] = await Promise.all([caller.workspace(), caller.purchaseOrders()]);
   } catch {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <LoadFailure detail="The receiving bench could not load its pickers." retryHref={ROUTE} />
       </Frame>
     );
@@ -185,14 +187,14 @@ export default async function PharmacyReceivingPage({
   const scope = resolveBranch(workspace.branches, param(query, 'branch'));
   if (scope.kind === 'none') {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <NoBranchState surface="Goods in" />
       </Frame>
     );
   }
   if (scope.kind === 'unchosen') {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <ChooseBranchState branches={scope.branches} route={ROUTE} surface="Goods in" />
       </Frame>
     );
@@ -224,7 +226,7 @@ export default async function PharmacyReceivingPage({
     ]);
   } catch {
     return (
-      <Frame branch={scope} notice={notice}>
+      <Frame brandMix={brandMix} branch={scope} notice={notice}>
         <LoadFailure
           detail="Receipts for this branch could not be read. This read failure does not confirm or undo earlier changes. Check their outcomes before retrying."
           retryHref={`${ROUTE}?branch=${encodeURIComponent(branchId)}`}
@@ -687,7 +689,7 @@ export default async function PharmacyReceivingPage({
   const inputTaxReport = reconcileInputTaxBills(receipts);
 
   return (
-    <Frame branch={scope} notice={notice}>
+    <Frame brandMix={brandMix} branch={scope} notice={notice}>
       <form action={ROUTE} className="flex flex-wrap items-end gap-3" method="get">
         <input name="branch" type="hidden" value={branchId} />
         {selectedOrder ? <input name="order" type="hidden" value={selectedOrder.id} /> : null}
@@ -1473,10 +1475,12 @@ export default async function PharmacyReceivingPage({
 // ---------------------------------------------------------------------------
 
 function Frame({
+  brandMix = false,
   branch,
   notice,
   children,
 }: {
+  brandMix?: boolean;
   branch?: ReturnType<typeof resolveBranch>;
   notice: Notice | null;
   children: React.ReactNode;
@@ -1484,7 +1488,7 @@ function Frame({
   return (
     <PurchasingOutcomeScope>
       <PurchasingHeader heading={HEADING} description={DESCRIPTION} />
-      <PurchasingTabs active={ROUTE} />
+      <PurchasingTabs active={ROUTE} brandMix={brandMix} />
       {branch?.kind === 'resolved' ? (
         <div className="flex flex-wrap items-end justify-between gap-3">
           <p className="text-sm text-text-muted">
