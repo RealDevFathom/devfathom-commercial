@@ -229,3 +229,21 @@ describe('ready-made roles are reproduced exactly by their sub-roles', () => {
     expect(typed.length).toBe(new Set(typed).size);
   });
 });
+
+describe('role access panel wording (QA pack 12)', () => {
+  const lines = PHARMACY_SUB_ROLES.flatMap((role) => role.allows.map((line) => line.text));
+
+  it('says a cashier uses khata inside a bill only', () => {
+    const khata = PHARMACY_SUB_ROLES.find((role) => role.key === 'take-payment')?.allows.find(
+      (line) => line.id === 'view-khata-accounts-statements'
+    );
+    expect(khata?.text).toMatch(/inside a bill only/);
+    expect(khata?.text).toMatch(/Khata screen itself is for the owner/);
+  });
+
+  it('has one line that says what an administrator adds', () => {
+    expect(
+      lines.filter((text) => /administrator.*also work at every branch/.test(text))
+    ).toHaveLength(1);
+  });
+});

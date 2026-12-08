@@ -1,5 +1,6 @@
 import { formatWorkspaceDateTime, pharmacyShopTimezone } from '@/lib/timezone';
 import { randomUUID } from 'node:crypto';
+import type { Metadata } from 'next';
 import Link from 'next/link';
 import { unstable_rethrow } from 'next/navigation';
 import { PageHeader } from '@/components/ui/page-header';
@@ -10,6 +11,8 @@ import { pharmacyPrepaidRouter } from '../prepaid-router';
 import { prepaidTierSettings } from '@/lib/pharmacy/prepaid-tiers';
 import { TierSettingsForm, PrepaidPaymentForm, PrepaidPinForm } from './forms';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
+export const metadata: Metadata = { title: 'Prepaid tiers · Pharmacy' };
+
 // Plain names for the prepaid ledger's entry kinds.
 const ENTRY_KIND_LABELS: Record<string, string> = {
   PAYMENT: 'Upfront payment',
