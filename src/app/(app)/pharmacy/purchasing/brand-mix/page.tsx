@@ -104,6 +104,7 @@ function Group({ group }: { group: BrandMixSuggestion }) {
   const leader = group.brands[0]!;
   const lower = new Set(group.lowerMarginMedicineIds);
   const title = [group.strength, group.dosageForm, group.route].filter(Boolean).join(' · ');
+  const regionLabel = `Brands of ${title}, by what they earn`;
   return (
     <SectionCard title={title} titleLevel={2}>
       <ul className="mb-4 space-y-1 text-sm text-text-body">
@@ -116,7 +117,15 @@ function Group({ group }: { group: BrandMixSuggestion }) {
             </li>
           ))}
       </ul>
-      <Table>
+      <Table
+        containerProps={{
+          role: 'region',
+          'aria-label': regionLabel,
+          tabIndex: 0,
+          className:
+            'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+        }}
+      >
         <caption className="sr-only">Brands of {title}, the one that earns most first</caption>
         <TableHeader>
           <TableRow>

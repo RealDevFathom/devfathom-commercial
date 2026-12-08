@@ -88,7 +88,12 @@ it('shows which brand earns more, in plain words and PKR', async () => {
   expect(screen.getByRole('heading', { level: 1, name: 'Brand mix' })).toBeTruthy();
   expect(screen.getByRole('heading', { level: 2, name: '500 mg · Tablet · Oral' })).toBeTruthy();
   expect(mocks.mix).toHaveBeenCalledWith({ branchId: 'branch-a' });
-  const table = screen.getByRole('table');
+  // The table scrolls inside a named region the keyboard can reach.
+  const region = screen.getByRole('region', {
+    name: 'Brands of 500 mg · Tablet · Oral, by what they earn',
+  });
+  expect(region.getAttribute('tabindex')).toBe('0');
+  const table = within(region).getByRole('table');
   const rows = within(table).getAllByRole('row');
   expect(within(rows[1]!).getByText('Brand B')).toBeTruthy();
   expect(within(rows[1]!).getByText('PKR 150.00')).toBeTruthy();
