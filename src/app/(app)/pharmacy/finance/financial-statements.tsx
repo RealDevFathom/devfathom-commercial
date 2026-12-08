@@ -6,20 +6,18 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { financeAccountLabel } from '@/lib/finance/account-labels';
 import { financeEntryDescription, financeSourceLabel } from '@/lib/finance/source-labels';
+import { formatLedgerMinor } from './ledger-money';
 import { SHOP_SCREEN_COPY as screenCopy } from '@/lib/pharmacy/plain-language';
 import {
   pharmacyBusinessDayOffset,
   pharmacyBusinessDayRange,
+  pharmacyDayEndHourOn,
   type PharmacyDayEnd,
 } from '@/lib/pharmacy/business-day';
 import { formatWorkspaceDateTime, workspaceZoneLabel } from '@/lib/timezone';
 import type { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 
-const money = (value: string | number) => {
-  const n = BigInt(value),
-    absolute = n < BigInt(0) ? -n : n;
-  return `${n < BigInt(0) ? '-' : ''}${absolute / BigInt(100)}.${String(absolute % BigInt(100)).padStart(2, '0')}`;
-};
+const money = formatLedgerMinor;
 /**
  * The instant a picked day starts on the organisation's clock, in the reader's existing
  * `YYYY-MM-DDTHH:MM:SSZ` form: for a UTC organisation, `${day}T00:00:00Z` exactly as before. A
@@ -41,6 +39,11 @@ export function statementDayStart(
   return pharmacyBusinessDayRange(day, day, { timeZone, dayEnd })
     .from.toISOString()
     .replace('.000Z', 'Z');
+}
+
+/** The branch's day-end hour on `day`, as the lookup's HH:00 time (the same instant the list starts at). */
+function dayStartTime(day: string, clock: { dayEnd?: PharmacyDayEnd }): string {
+  return `${String(pharmacyDayEndHourOn(clock, day)).padStart(2, '0')}:00`;
 }
 
 export async function FinancialStatements({
@@ -251,8 +254,9 @@ export async function FinancialStatements({
             {result.journalLabels?.paymentMethods[e.id]
               ? ` · ${result.journalLabels.paymentMethods[e.id]}`
               : ''}{' '}
-            · {e.billNumber == null ? 'Bill unavailable' : `Bill ${e.billNumber}`} · User:{' '}
-            {e.userName ?? 'Unavailable'}
+            ·{' '}
+            {e.billNumber == null ? financeEntryDescription(e.description) : `Bill ${e.billNumber}`}{' '}
+            · User: {e.userName ?? 'Unavailable'}
             {e.reversesEntryId ? ' · reversal' : ''}
             <span className="mt-1 block font-mono text-sm tabular-nums">
               Debits {e.currency}{' '}
@@ -282,6 +286,19 @@ export async function FinancialStatements({
             {' · '}
             {financeEntryDescription(e.description)}
           </p>
+          <Link
+            className="inline-flex min-h-11 items-center underline focus-visible:outline-2 focus-visible:outline-ring"
+            href={`/pharmacy/accounts/journal-entry-lookup?${new URLSearchParams({
+              branchId,
+              entryId: e.id,
+              fromDate: start,
+              fromTime: dayStartTime(start, clock),
+              toDate: end,
+              toTime: dayStartTime(end, clock),
+            })}`}
+          >
+            Look up this entry
+          </Link>
           <ul>
             {e.lines.map((l) => (
               <li

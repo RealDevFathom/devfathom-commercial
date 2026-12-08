@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SectionCard } from '@/components/ui/section-card';
 import { trpc } from '@/lib/trpc';
+import { tenderTypeLabel } from '@/lib/pharmacy/finance-labels';
 import {
   MANUAL_TENDER_TYPES,
   manualPaymentSettingsSchema,
@@ -63,7 +64,7 @@ export function ManualPaymentSettingsPanel({ branchId }: { branchId: string }) {
             disabled={disabled}
             className="min-w-0 space-y-3 rounded-md border border-border-default p-4"
           >
-            <legend className="px-1 text-sm font-medium">{type}</legend>
+            <legend className="px-1 text-sm font-medium">{tenderTypeLabel(type)}</legend>
             <Label className="flex min-h-11 items-center gap-2">
               <input
                 type="checkbox"
@@ -78,7 +79,7 @@ export function ManualPaymentSettingsPanel({ branchId }: { branchId: string }) {
                   }
                 }}
               />{' '}
-              Enable {type}
+              Enable {tenderTypeLabel(type)}
             </Label>
             {settings[type] ? (
               <>

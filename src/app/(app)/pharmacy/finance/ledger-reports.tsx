@@ -443,7 +443,7 @@ export function LedgerReportsLoading() {
       <p role="status" className="text-sm text-text-muted">
         Loading valuation, margin and recorded leakage… No financial data is being changed.
       </p>
-      <Button variant="secondary" disabled className="mt-4">
+      <Button variant="secondary" size="touch" disabled className="mt-4">
         Loading ledger reports
       </Button>
     </SectionCard>
@@ -660,7 +660,7 @@ function profitKey(row: TrueProfit['rows'][number], by: ProfitGroup) {
   if (row.key === null) return unknown;
   if (by === 'category')
     return row.key.charAt(0) + row.key.slice(1).toLowerCase().replace(/_/g, ' ');
-  return row.label ? `${row.label} (${row.key})` : row.key;
+  return row.label ?? row.key;
 }
 
 export function TrueProfitLedger({

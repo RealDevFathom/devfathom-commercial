@@ -11,18 +11,14 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { formatLedgerMinor } from './ledger-money';
 import type { grossMarginComparison } from '@/lib/pharmacy/finance-reports';
 import type { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
-import {
-  pharmacyBusinessDay,
-  pharmacyBusinessDayOffset,
-  pharmacyBusinessDayRange,
-} from '@/lib/pharmacy/business-day';
+import { pharmacyBusinessDayOffset, pharmacyBusinessDayRange } from '@/lib/pharmacy/business-day';
 import { formatWorkspaceDateTime, workspaceZoneLabel } from '@/lib/timezone';
 
 type Comparison = Awaited<ReturnType<typeof grossMarginComparison>>;
-const money = (minor: number) =>
-  `${(minor / 100).toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (currency not confirmed)`;
+const money = (minor: number) => `PKR ${formatLedgerMinor(Math.round(minor))}`;
 
 export function MarginComparisonLedger({
   report,
@@ -42,7 +38,7 @@ export function MarginComparisonLedger({
       'Discounts (subtracted)',
       report.previous.discountMinor,
       report.current.discountMinor,
-      -report.discountDeltaMinor,
+      0 - report.discountDeltaMinor,
     ],
     [
       'Cost of goods (subtracted)',
@@ -57,6 +53,7 @@ export function MarginComparisonLedger({
       report.differenceMinor,
     ],
   ] as const;
+  const noSales = !report.previous.hasEntries && !report.current.hasEntries;
   return (
     <div className="min-w-0 space-y-3">
       <ReportDetails>
@@ -72,63 +69,86 @@ export function MarginComparisonLedger({
           {screenCopy.marginComparison.periodsAreStartInclusiveEndExclusiveSameBranch}
         </p>
       </ReportDetails>
-      {!report.previous.hasEntries || !report.current.hasEntries ? (
+      {noSales ? (
         <p role="status" className="text-sm text-text-muted">
-          {screenCopy.marginComparison.noMatchingPostedJournalGroupsIn}{' '}
-          {!report.previous.hasEntries && !report.current.hasEntries
-            ? 'either period'
-            : !report.previous.hasEntries
-              ? 'the previous period'
-              : 'the current period'}
-          {screenCopy.marginComparison.ledgerTotalsAreZeroForThatPeriodThis}
+          No sales in either period
         </p>
-      ) : null}
-      <Table
-        containerProps={{
-          role: 'region',
-          'aria-label': 'Margin comparison',
-          tabIndex: 0,
-          className:
-            'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
-        }}
-      >
-        <caption className="text-left text-sm text-text-muted">
-          {
-            screenCopy.marginComparison
-              .accountingDecompositionCurrencyNotConfirmedPostedRevenueDiscounts
-          }
-        </caption>
-        <TableHeader>
-          <TableRow>
-            <TableHead>{screenCopy.marginComparison.account}</TableHead>
-            <TableHead className="text-right">{screenCopy.marginComparison.previous2}</TableHead>
-            <TableHead className="text-right">{screenCopy.marginComparison.current2}</TableHead>
-            <TableHead className="text-right">
-              {screenCopy.marginComparison.effectOnGrossMargin}
-            </TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {rows.map(([label, previous, current, effect]) => (
-            <TableRow key={label}>
-              <TableCell>{label}</TableCell>
-              {[previous, current, effect].map((value, index) => (
-                <TableCell key={index} className="text-right whitespace-nowrap tabular-nums">
-                  {money(value)}
-                </TableCell>
+      ) : (
+        <>
+          {!report.previous.hasEntries || !report.current.hasEntries ? (
+            <p role="status" className="text-sm text-text-muted">
+              {screenCopy.marginComparison.noMatchingPostedJournalGroupsIn}{' '}
+              {!report.previous.hasEntries ? 'the previous period' : 'the current period'}
+              {screenCopy.marginComparison.ledgerTotalsAreZeroForThatPeriodThis}
+            </p>
+          ) : null}
+          <ul className="divide-y divide-border-subtle sm:hidden" aria-label="Margin comparison">
+            {rows.map(([label, previous, current, effect]) => (
+              <li key={label} className="space-y-1 py-3 text-sm">
+                <p className="font-medium text-text-strong">{label}</p>
+                <dl className="grid grid-cols-[auto_1fr] gap-x-3 tabular-nums">
+                  {[
+                    [screenCopy.marginComparison.previous2, previous],
+                    [screenCopy.marginComparison.current2, current],
+                    [screenCopy.marginComparison.effectOnGrossMargin, effect],
+                  ].map(([term, value]) => (
+                    <div key={term as string} className="col-span-2 flex justify-between gap-3">
+                      <dt className="text-text-muted">{term}</dt>
+                      <dd className="text-right">{money(value as number)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </li>
+            ))}
+          </ul>
+          <Table
+            containerProps={{
+              role: 'region',
+              'aria-label': 'Margin comparison',
+              tabIndex: 0,
+              className:
+                'hidden sm:block overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+            }}
+          >
+            <caption className="text-left text-sm text-text-muted">
+              Posted revenue, discounts and cost of goods, including reversals and returns. Amounts
+              in PKR.
+            </caption>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{screenCopy.marginComparison.account}</TableHead>
+                <TableHead className="text-right">
+                  {screenCopy.marginComparison.previous2}
+                </TableHead>
+                <TableHead className="text-right">{screenCopy.marginComparison.current2}</TableHead>
+                <TableHead className="text-right">
+                  {screenCopy.marginComparison.effectOnGrossMargin}
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map(([label, previous, current, effect]) => (
+                <TableRow key={label}>
+                  <TableCell>{label}</TableCell>
+                  {[previous, current, effect].map((value, index) => (
+                    <TableCell key={index} className="text-right whitespace-nowrap tabular-nums">
+                      {money(value)}
+                    </TableCell>
+                  ))}
+                </TableRow>
               ))}
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-      <p className="text-sm text-text-body">
-        {screenCopy.marginComparison.revenueDelta}
-        {money(report.revenueDeltaMinor)}
-        {screenCopy.marginComparison.minusDiscountDelta} {money(report.discountDeltaMinor)}
-        {screenCopy.marginComparison.minusCogsDelta}
-        {money(report.cogsDeltaMinor)} = {money(report.reconciledMinor)}
-        {screenCopy.marginComparison.grossMarginChange}
-      </p>
+            </TableBody>
+          </Table>
+          <p className="text-sm text-text-body">
+            {screenCopy.marginComparison.revenueDelta}
+            {money(report.revenueDeltaMinor)}
+            {screenCopy.marginComparison.minusDiscountDelta} {money(report.discountDeltaMinor)}
+            {screenCopy.marginComparison.minusCogsDelta}
+            {money(report.cogsDeltaMinor)} = {money(report.reconciledMinor)}
+            {screenCopy.marginComparison.grossMarginChange}
+          </p>
+        </>
+      )}
       <ReportDetails>
         <p className="text-sm text-text-muted">
           {screenCopy.marginComparison.accountingDecompositionNotACausalPriceVolumeMix}
@@ -165,7 +185,7 @@ export async function MarginComparisonSection({
   // DEV-958A: picked dates are the branch's business days, ending at its "day ends at" hour.
   const clock = { timeZone, dayEnd: branch.businessDayEndsAtHistory };
   const fromDate = from ?? pharmacyBusinessDayOffset(clock, -30);
-  const toDate = to ?? pharmacyBusinessDay(clock);
+  const toDate = to ?? pharmacyBusinessDayOffset(clock, 1);
   const zone = workspaceZoneLabel(timeZone);
   // A picked date starts when the branch's business day does (the workspace's midnight by
   // default), as the Reports page bounds its days.
