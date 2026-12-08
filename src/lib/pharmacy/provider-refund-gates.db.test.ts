@@ -200,7 +200,7 @@ async function seedAttempt(
         options.providerRef === undefined ? null : options.providerRef,
         options.bookAttempts ?? 0,
         options.status === 'NEEDS_REVIEW'
-          ? 'Check with the payment company before refunding again.'
+          ? 'Check with the payment provider before refunding again.'
           : null,
         options.createdAt ?? new Date(),
       ]

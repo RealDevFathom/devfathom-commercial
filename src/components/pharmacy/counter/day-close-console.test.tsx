@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   fetching: false,
   mutationClose: null as Record<string, unknown> | null,
   mutationError: null as Error | null,
+  refundReviewAccess: { isPending: false, error: null } as unknown,
   drawerId: 'd',
   branches: [{ id: 'b', name: 'Main' }],
   /** The server's day-close refusal, if any (DEV-505). */
@@ -79,6 +80,7 @@ vi.mock('@/components/entitlements-provider', () => ({
 }));
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    pharmacyProviderRefunds: { open: { useQuery: () => mocks.refundReviewAccess } },
     useUtils: () => ({
       pharmacySales: { tradingDayStatus: { invalidate: mocks.invalidateTradingDay } },
     }),
@@ -218,6 +220,7 @@ beforeEach(() => {
   mocks.fetching = false;
   mocks.mutationClose = null;
   mocks.mutationError = null;
+  mocks.refundReviewAccess = { isPending: false, error: null };
   mocks.drawerId = 'd';
   mocks.zone = WORKSPACE_ZONE;
   mocks.role = 'ADMIN';
@@ -254,6 +257,29 @@ beforeEach(() => {
   mocks.printZReport.mockReset();
 });
 describe('day-close console', () => {
+  it('DEV-1073: a close refused for an unsettled refund links a manager to the refunds screen', () => {
+    mocks.mutationError = new Error('PROVIDER_REFUND_OPEN');
+    render(<PharmacyDayCloseConsole />);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'A card or wallet refund is not settled yet'
+    );
+    expect(screen.getByRole('alert')).not.toHaveTextContent('PROVIDER_REFUND_OPEN');
+    expect(
+      screen.getByRole('link', { name: 'Review refunds waiting for a person' })
+    ).toHaveAttribute(
+      'href',
+      expect.stringMatching(/^\/pharmacy\/accounts\/refund-reviews\?branch=/)
+    );
+  });
+
+  it('DEV-1073: the same refusal names no link to a person who may not open the screen', () => {
+    mocks.mutationError = new Error('PROVIDER_REFUND_OPEN');
+    mocks.refundReviewAccess = { isPending: false, error: { data: { code: 'FORBIDDEN' } } };
+    render(<PharmacyDayCloseConsole />);
+    expect(screen.getByText('Ask a manager or owner to review it, then try again.')).toBeVisible();
+    expect(screen.queryByRole('link', { name: /Review refunds/ })).toBeNull();
+  });
+
   it('does not read browser drafts during server rendering', () => {
     const read = vi.spyOn(Storage.prototype, 'getItem');
     expect(renderToString(<PharmacyDayCloseConsole />)).toContain('Day close');

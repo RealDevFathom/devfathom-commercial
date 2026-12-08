@@ -103,9 +103,9 @@ export function recoveryAction(
 
 export const PROVIDER_REFUND_REVIEW_REASONS = {
   NO_STATUS_CHECK:
-    'The payment company cannot tell us if this refund went through. Check with them before refunding again.',
+    'The payment provider cannot tell us if this refund went through. Check with them before refunding again.',
   BOOKING_FAILED:
-    'The payment company refunded this, but we could not record it. A manager must record it or check it.',
+    'The payment provider refunded this, but we could not record it. A manager must record it or check it.',
   STILL_UNKNOWN:
-    'The payment company has not said if this refund went through. Check with them before refunding again.',
+    'The payment provider has not said if this refund went through. Check with them before refunding again.',
 } as const;
