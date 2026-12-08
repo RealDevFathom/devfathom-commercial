@@ -42,7 +42,10 @@ describe('DEV-877 provider preflight', () => {
         $queryRaw: vi.fn().mockResolvedValue([]),
         pharmacyAccountingPeriod: { findFirst: vi.fn().mockResolvedValue({ id: 'closed' }) },
         pharmacyDailyClose: { findFirst: vi.fn().mockResolvedValue(null) },
-        pharmacyProviderRefundAttempt: { findMany: vi.fn().mockResolvedValue([]) },
+        pharmacyProviderRefundAttempt: {
+          findMany: vi.fn().mockResolvedValue([]),
+          findFirst: vi.fn().mockResolvedValue(null),
+        },
         pharmacyMoneyIdempotencyKey: {
           findUnique: vi.fn().mockResolvedValue({
             id: 'idem',
