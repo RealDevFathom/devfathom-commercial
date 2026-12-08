@@ -1,6 +1,7 @@
 BEGIN;
+SET LOCAL lock_timeout = '10s';
 
-CREATE FUNCTION revoke_closed_pharmacy_branch_portal_access()
+CREATE OR REPLACE FUNCTION revoke_closed_pharmacy_branch_portal_access()
 RETURNS trigger
 LANGUAGE plpgsql
 AS $$
@@ -25,12 +26,13 @@ BEGIN
 END;
 $$;
 
+DROP TRIGGER IF EXISTS revoke_closed_pharmacy_branch_portal_access ON pharmacy_branches;
 CREATE TRIGGER revoke_closed_pharmacy_branch_portal_access
 AFTER UPDATE OF active ON pharmacy_branches
 FOR EACH ROW WHEN (OLD.active AND NOT NEW.active)
 EXECUTE FUNCTION revoke_closed_pharmacy_branch_portal_access();
 
-CREATE FUNCTION guard_pharmacy_portal_link_issuance()
+CREATE OR REPLACE FUNCTION guard_pharmacy_portal_link_issuance()
 RETURNS trigger
 LANGUAGE plpgsql
 AS $$
@@ -49,6 +51,7 @@ BEGIN
 END;
 $$;
 
+DROP TRIGGER IF EXISTS guard_pharmacy_portal_link_issuance ON pharmacy_customer_portal_links;
 CREATE TRIGGER guard_pharmacy_portal_link_issuance
 BEFORE INSERT ON pharmacy_customer_portal_links
 FOR EACH ROW EXECUTE FUNCTION guard_pharmacy_portal_link_issuance();

@@ -191,10 +191,7 @@ describe('DEV-15 customer PWA sign-in', () => {
         findUnique: async ({ where }: { where: { tokenHash: string } }) =>
           rows.find((row) => row.tokenHash === where.tokenHash) ?? null,
         update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) =>
-          apply(
-            rows.find((row) => row.id === where.id)!,
-            data
-          ),
+          apply(rows.find((row) => row.id === where.id)!, data),
         updateMany: async ({
           where,
           data,
