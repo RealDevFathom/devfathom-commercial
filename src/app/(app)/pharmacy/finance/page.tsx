@@ -723,84 +723,90 @@ export default async function PharmacyFinancePage({
         </SectionCard>
       </div>
       <SectionCard title="Recent transactions" eyebrow="Balanced shared journal">
-        <div className="overflow-x-auto">
-          {workspace.transactions.length ? (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Reference</TableHead>
-                  <TableHead>Workflow</TableHead>
-                  <TableHead>Counterparty</TableHead>
-                  <TableHead className="text-right">Amount</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Action</TableHead>
+        {workspace.transactions.length ? (
+          <Table
+            containerProps={{
+              role: 'region',
+              'aria-label': 'Recent transactions',
+              tabIndex: 0,
+              className:
+                'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+            }}
+          >
+            <TableHeader>
+              <TableRow>
+                <TableHead>Reference</TableHead>
+                <TableHead>Workflow</TableHead>
+                <TableHead>Counterparty</TableHead>
+                <TableHead className="text-right">Amount</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Action</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {workspace.transactions.map((item) => (
+                <TableRow key={item.id}>
+                  <TableCell>{item.reference}</TableCell>
+                  <TableCell>{label(item.kind)}</TableCell>
+                  <TableCell>{item.counterpartyName ?? '—'}</TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {money(item.amountMinor)}
+                  </TableCell>
+                  <TableCell>
+                    <StatusPill
+                      status={label(item.status)}
+                      tone={
+                        item.status === 'POSTED'
+                          ? 'success'
+                          : item.status === 'REVERSED'
+                            ? 'danger'
+                            : 'warning'
+                      }
+                    />
+                  </TableCell>
+                  <TableCell>
+                    {item.status === 'POSTED' && isCounterKhataRepayment(item) ? (
+                      <span className="text-sm text-text-muted">
+                        Counter khata receipt: also settled the khata and drawer, so it is not
+                        reversed here.
+                      </span>
+                    ) : item.status === 'POSTED' && isNativeApSettlementTransaction(item) ? (
+                      <span className="text-sm text-text-muted">
+                        Supplier expense invoice payment: reverse it through the invoice settlement
+                        so the invoice balance stays correct.
+                      </span>
+                    ) : item.status === 'POSTED' ? (
+                      <form action={perform} className="flex min-w-72 gap-2">
+                        <input type="hidden" name="action" value="reverse" />
+                        <input type="hidden" name="branchId" value={branch.id} />
+                        <input type="hidden" name="transactionId" value={item.id} />
+                        <Input
+                          className="min-h-11"
+                          name="reason"
+                          required
+                          placeholder="Reversal reason"
+                        />
+                        <Button
+                          disabled={!workspace.mayManageAccounts}
+                          type="submit"
+                          variant="destructive"
+                        >
+                          Reverse
+                        </Button>
+                      </form>
+                    ) : (
+                      'Audit retained'
+                    )}
+                  </TableCell>
                 </TableRow>
-              </TableHeader>
-              <TableBody>
-                {workspace.transactions.map((item) => (
-                  <TableRow key={item.id}>
-                    <TableCell>{item.reference}</TableCell>
-                    <TableCell>{label(item.kind)}</TableCell>
-                    <TableCell>{item.counterpartyName ?? '—'}</TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {money(item.amountMinor)}
-                    </TableCell>
-                    <TableCell>
-                      <StatusPill
-                        status={label(item.status)}
-                        tone={
-                          item.status === 'POSTED'
-                            ? 'success'
-                            : item.status === 'REVERSED'
-                              ? 'danger'
-                              : 'warning'
-                        }
-                      />
-                    </TableCell>
-                    <TableCell>
-                      {item.status === 'POSTED' && isCounterKhataRepayment(item) ? (
-                        <span className="text-sm text-text-muted">
-                          Counter khata receipt: also settled the khata and drawer, so it is not
-                          reversed here.
-                        </span>
-                      ) : item.status === 'POSTED' && isNativeApSettlementTransaction(item) ? (
-                        <span className="text-sm text-text-muted">
-                          Supplier expense invoice payment: reverse it through the invoice
-                          settlement so the invoice balance stays correct.
-                        </span>
-                      ) : item.status === 'POSTED' ? (
-                        <form action={perform} className="flex min-w-72 gap-2">
-                          <input type="hidden" name="action" value="reverse" />
-                          <input type="hidden" name="branchId" value={branch.id} />
-                          <input type="hidden" name="transactionId" value={item.id} />
-                          <Input
-                            className="min-h-11"
-                            name="reason"
-                            required
-                            placeholder="Reversal reason"
-                          />
-                          <Button
-                            disabled={!workspace.mayManageAccounts}
-                            type="submit"
-                            variant="destructive"
-                          >
-                            Reverse
-                          </Button>
-                        </form>
-                      ) : (
-                        'Audit retained'
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          ) : (
-            <p className="p-5 text-sm text-text-muted">
-              No transactions yet. Use “Record money movement” to post the first balanced entry.
-            </p>
-          )}
-        </div>
+              ))}
+            </TableBody>
+          </Table>
+        ) : (
+          <p className="p-5 text-sm text-text-muted">
+            No transactions yet. Use “Record money movement” to post the first balanced entry.
+          </p>
+        )}
       </SectionCard>
       <div className="grid gap-6 xl:grid-cols-2">
         <SectionCard title="Bank reconciliation" eyebrow="Statement matching">

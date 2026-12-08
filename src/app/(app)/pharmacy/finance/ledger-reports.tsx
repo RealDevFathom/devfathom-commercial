@@ -198,7 +198,15 @@ function LedgerTable({
       </p>
     );
   return (
-    <Table>
+    <Table
+      containerProps={{
+        role: 'region',
+        'aria-label': 'Posted ledger rows',
+        tabIndex: 0,
+        className:
+          'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+      }}
+    >
       <caption className="py-2 text-left text-sm text-text-muted">
         {caption} · all returned groups shown
       </caption>

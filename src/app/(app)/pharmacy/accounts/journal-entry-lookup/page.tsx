@@ -297,7 +297,12 @@ function EntryDetail({
           <dd>{entry.currency}</dd>
         </div>
       </dl>
-      <div className="overflow-x-auto">
+      <div
+        role="region"
+        aria-label="Journal entry lines"
+        tabIndex={0}
+        className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      >
         <table className="w-full min-w-2xl text-sm">
           <thead>
             <tr className="border-b border-border-default font-mono text-xs uppercase text-text-muted">

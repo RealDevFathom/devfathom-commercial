@@ -104,65 +104,67 @@ export function SeasonalCalendarPanel({ branchId, today }: { branchId: string; t
               : 'Ask the owner to add windows for this branch.'}
           </p>
         ) : (
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Season</TableHead>
-                  <TableHead>Label</TableHead>
-                  <TableHead>Starts</TableHead>
-                  <TableHead>Ends before</TableHead>
-                  {canEdit && <TableHead className="text-right">Actions</TableHead>}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {calendar.data!.windows.map((window) => (
-                  <TableRow key={window.id}>
-                    <TableCell>
-                      <StatusPill
-                        status={window.kind}
-                        tone="info"
-                        label={KIND_LABELS[window.kind]}
-                      />
+          <Table
+            containerProps={{
+              role: 'region',
+              'aria-label': 'Seasonal windows',
+              tabIndex: 0,
+              className:
+                'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+            }}
+          >
+            <TableHeader>
+              <TableRow>
+                <TableHead>Season</TableHead>
+                <TableHead>Label</TableHead>
+                <TableHead>Starts</TableHead>
+                <TableHead>Ends before</TableHead>
+                {canEdit && <TableHead className="text-right">Actions</TableHead>}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {calendar.data!.windows.map((window) => (
+                <TableRow key={window.id}>
+                  <TableCell>
+                    <StatusPill status={window.kind} tone="info" label={KIND_LABELS[window.kind]} />
+                  </TableCell>
+                  <TableCell>{window.label}</TableCell>
+                  <TableCell className="tabular-nums">{window.startDate}</TableCell>
+                  <TableCell className="tabular-nums">{window.endDateExclusive}</TableCell>
+                  {canEdit && (
+                    <TableCell className="space-x-2 text-right">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="touch"
+                        disabled={busy}
+                        onClick={() =>
+                          setDraft({
+                            id: window.id,
+                            kind: window.kind,
+                            label: window.label,
+                            startDate: window.startDate,
+                            endDateExclusive: window.endDateExclusive,
+                          })
+                        }
+                      >
+                        Edit
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="touch"
+                        disabled={busy}
+                        onClick={() => remove.mutate({ branchId, id: window.id })}
+                      >
+                        Remove
+                      </Button>
                     </TableCell>
-                    <TableCell>{window.label}</TableCell>
-                    <TableCell className="tabular-nums">{window.startDate}</TableCell>
-                    <TableCell className="tabular-nums">{window.endDateExclusive}</TableCell>
-                    {canEdit && (
-                      <TableCell className="space-x-2 text-right">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="touch"
-                          disabled={busy}
-                          onClick={() =>
-                            setDraft({
-                              id: window.id,
-                              kind: window.kind,
-                              label: window.label,
-                              startDate: window.startDate,
-                              endDateExclusive: window.endDateExclusive,
-                            })
-                          }
-                        >
-                          Edit
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="destructive"
-                          size="touch"
-                          disabled={busy}
-                          onClick={() => remove.mutate({ branchId, id: window.id })}
-                        >
-                          Remove
-                        </Button>
-                      </TableCell>
-                    )}
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
+                  )}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         )}
         {canEdit && (
           <form onSubmit={submit} noValidate className="mt-6 grid gap-4 md:grid-cols-4">
@@ -275,38 +277,44 @@ export function SeasonalCalendarPanel({ branchId, today }: { branchId: string; t
             No spikes against each salt&apos;s own recent baseline in this period.
           </p>
         ) : (
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Salt</TableHead>
-                  <TableHead>Date</TableHead>
-                  <TableHead className="text-right">Units</TableHead>
-                  <TableHead className="text-right">Baseline / day</TableHead>
-                  <TableHead className="text-right">Multiple</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {spikes.data!.salts.flatMap((salt) =>
-                  salt.spikes.map((spike) => (
-                    <TableRow key={`${salt.ingredientId}-${spike.date}`}>
-                      <TableCell>{salt.name}</TableCell>
-                      <TableCell className="tabular-nums">{spike.date}</TableCell>
-                      <TableCell className="text-right tabular-nums">{spike.units}</TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {spike.baselineMeanUnits}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {spike.upliftBps === null
-                          ? 'New demand'
-                          : `${(spike.upliftBps / 10_000).toFixed(1)}×`}
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </div>
+          <Table
+            containerProps={{
+              role: 'region',
+              'aria-label': 'Demand spikes',
+              tabIndex: 0,
+              className:
+                'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+            }}
+          >
+            <TableHeader>
+              <TableRow>
+                <TableHead>Salt</TableHead>
+                <TableHead>Date</TableHead>
+                <TableHead className="text-right">Units</TableHead>
+                <TableHead className="text-right">Baseline / day</TableHead>
+                <TableHead className="text-right">Multiple</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {spikes.data!.salts.flatMap((salt) =>
+                salt.spikes.map((spike) => (
+                  <TableRow key={`${salt.ingredientId}-${spike.date}`}>
+                    <TableCell>{salt.name}</TableCell>
+                    <TableCell className="tabular-nums">{spike.date}</TableCell>
+                    <TableCell className="text-right tabular-nums">{spike.units}</TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {spike.baselineMeanUnits}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {spike.upliftBps === null
+                        ? 'New demand'
+                        : `${(spike.upliftBps / 10_000).toFixed(1)}×`}
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
         )}
       </SectionCard>
     </div>

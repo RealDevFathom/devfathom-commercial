@@ -374,7 +374,12 @@ function PrepareThisComputer({
           Receive stock first, or check that medicines are marked saleable.
         </p>
       ) : (
-        <div className="max-h-[28rem] overflow-auto rounded-[var(--radius-sm)] border border-border-subtle">
+        <div
+          role="region"
+          aria-label="Stock to set aside for offline selling"
+          tabIndex={0}
+          className="max-h-[28rem] overflow-auto rounded-[var(--radius-sm)] border border-border-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
           <table className="w-full min-w-[40rem] text-sm">
             <caption className="sr-only">Stock to set aside for offline selling</caption>
             <thead className="sticky top-0 bg-surface-sunken">

@@ -963,7 +963,12 @@ const ReferencePreview = memo(function ReferencePreview({
   preview: NormalizedMedicineReferenceRow[];
 }) {
   return preview.length ? (
-    <div className="mt-5 overflow-x-auto rounded-md border border-border-subtle">
+    <div
+      role="region"
+      aria-label="Medicine reference preview"
+      tabIndex={0}
+      className="mt-5 overflow-x-auto rounded-md border border-border-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+    >
       <table className="w-full min-w-[780px] text-left text-sm">
         <thead className="bg-surface-sunken font-mono text-xs uppercase tracking-wide text-text-muted">
           <tr>

@@ -228,7 +228,12 @@ export default async function AccountActivityBridgePage({
                 {screenCopy.accountActivity.postedCoverageIsUnknownThisEvidenceIsNot}
               </p>
             </ReportDetails>
-            <div className="mt-4 overflow-x-auto">
+            <div
+              role="region"
+              aria-label="Account totals"
+              tabIndex={0}
+              className="mt-4 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            >
               <table className="w-full text-sm tabular-nums">
                 <thead className="font-mono text-xs uppercase">
                   <tr>
