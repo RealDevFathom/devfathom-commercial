@@ -235,7 +235,7 @@ async function confirmCompanySettings(f: ReturnType<typeof fixture>) {
   useAssistant.getState().confirmSettings(settings, useAssistant.getState().settingsUpdatedAt + 1);
   expect(f.db.organization.findUnique).toHaveBeenCalledWith({
     where: { id: f.entitlements.organizationId },
-    select: { id: true, askFathomEnabled: true },
+    select: { id: true, askFathomEnabled: true, isDemo: true },
   });
   return settings;
 }
