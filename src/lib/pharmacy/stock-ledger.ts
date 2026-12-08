@@ -950,7 +950,8 @@ function saleLineOf(input: AllocateForSaleInput): SaleLineSize {
 /** Internal, already locked customer-order reservation plan; never public counter input. */
 export type ReservedSaleAllocation = {
   allocations: readonly Allocation[];
-  expiresAt: Date;
+  /** Null once an order has reached handoff and no longer has a reservation deadline. */
+  expiresAt: Date | null;
   /**
    * DEV-73: a refill-subscription cycle a pharmacist approved with a fresh PIN may hand
    * over its reserved prescription-only stock. Restricted and controlled stock never.
@@ -1026,7 +1027,7 @@ export async function allocateReservedForSale(
     rows.map((row) => [`${row.inventoryLotId}:${row.stockLocationId}`, row])
   );
   const at = new Date();
-  if (reservation.expiresAt.getTime() <= at.getTime()) {
+  if (reservation.expiresAt && reservation.expiresAt.getTime() <= at.getTime()) {
     throw new PharmacyInventoryError('BLOCKED_STOCK');
   }
   for (const part of allocations) {
