@@ -25,6 +25,7 @@ const phases = {
   DECLINED: ['DECLINED', false, false],
   ABANDONED: ['NOT_SENT', false, false],
   MANUAL_REVIEW: ['MANUAL_REVIEW', true, false],
+  LATE_APPROVAL_REVIEW: ['MANUAL_REVIEW', true, false],
   REVERSED: ['REVERSED', false, false],
 } satisfies Record<Attempt['status'], [CardTerminalCounterView['phase'], boolean, boolean]>;
 
@@ -37,7 +38,10 @@ describe('cardTerminalCounterView', () => {
         phase,
         open,
         canCheckStatus,
-        reviewReason: status === 'MANUAL_REVIEW' ? attempt.reviewReason : null,
+        reviewReason:
+          status === 'MANUAL_REVIEW' || status === 'LATE_APPROVAL_REVIEW'
+            ? attempt.reviewReason
+            : null,
       });
     }
   );

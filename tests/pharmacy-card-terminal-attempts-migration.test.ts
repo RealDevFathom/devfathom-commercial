@@ -77,7 +77,15 @@ describe('DEV-743 card-terminal attempt migration contract', () => {
       .split('\n')
       .map((line) => line.trim())
       .filter((line) => line && !line.startsWith('///'));
-    for (const value of values) expect(sql).toContain(`'${value}'`);
+    const addition = readFileSync(
+      'prisma/migrations/20261208001100_pharmacy_terminal_late_review/migration.sql',
+      'utf8'
+    );
+    for (const value of values) {
+      if (value === 'LATE_APPROVAL_REVIEW')
+        expect(addition).toContain(`ADD VALUE IF NOT EXISTS '${value}'`);
+      else expect(sql).toContain(`'${value}'`);
+    }
     expect(values).toEqual([
       'CREATED',
       'SENT',
@@ -87,6 +95,7 @@ describe('DEV-743 card-terminal attempt migration contract', () => {
       'DECLINED',
       'ABANDONED',
       'MANUAL_REVIEW',
+      'LATE_APPROVAL_REVIEW',
       'REVERSED',
     ]);
   });

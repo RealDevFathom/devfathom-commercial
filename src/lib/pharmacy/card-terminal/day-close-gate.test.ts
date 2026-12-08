@@ -44,7 +44,7 @@ describe('DEV-743 day close and open card-terminal payments', () => {
 
   it('counts every state that may hold money, including approved and manual review', () => {
     expect([...OPEN_ATTEMPT_STATUSES].sort()).toEqual(
-      ['APPROVED', 'CREATED', 'MANUAL_REVIEW', 'SENT', 'UNKNOWN'].sort()
+      ['APPROVED', 'CREATED', 'LATE_APPROVAL_REVIEW', 'MANUAL_REVIEW', 'SENT', 'UNKNOWN'].sort()
     );
   });
 });

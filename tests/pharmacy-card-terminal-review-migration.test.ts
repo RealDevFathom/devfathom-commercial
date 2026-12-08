@@ -6,6 +6,15 @@ const NAME = '20261118124100_pharmacy_card_terminal_review_resolution';
 const ATTEMPTS = '20261118120100_pharmacy_card_terminal_attempts';
 const COUNTER = '20261118123600_pharmacy_card_terminal_counter';
 const sql = readFileSync(`prisma/migrations/${NAME}/migration.sql`, 'utf8');
+/** P29 reopens a status check's "not charged" for a late terminal approval; nothing else. */
+const P29 = '20261208001000_pharmacy_card_terminal_refund_integrity';
+const P29_ANCHOR = `(OLD."status" = 'MANUAL_REVIEW' AND NEW."status" IN ('DECLINED', 'REVERSED'))`;
+const P29_CLAUSE = ` OR
+    -- P29: a terminal approval that arrives after a status check recorded "not charged" sends
+    -- the attempt to a person. Only a system decision with no charge evidence and no resolver
+    -- reopens, and only with the approval's reference.
+    (OLD."status" = 'DECLINED' AND NEW."status" = 'MANUAL_REVIEW' AND OLD."providerRef" IS NULL
+      AND NEW."providerRef" IS NOT NULL AND OLD."resolvedById" IS NULL)`;
 const original = readFileSync(`prisma/migrations/${ATTEMPTS}/migration.sql`, 'utf8');
 
 const guardBody = (text: string) => {
@@ -41,11 +50,39 @@ describe('DEV-743 card-terminal review resolution migration contract', () => {
     expect(migrations.indexOf(COUNTER)).toBeGreaterThan(migrations.indexOf(ATTEMPTS));
     for (const later of migrations.slice(migrations.indexOf(NAME) + 1))
       expect(later.slice(0, 14) > NAME.slice(0, 14)).toBe(true);
-    // Its attempt guard is still the live one: no later migration replaces that function.
-    for (const later of migrations.slice(migrations.indexOf(NAME) + 1))
-      expect(readFileSync(`prisma/migrations/${later}/migration.sql`, 'utf8'), later).not.toContain(
-        'pharmacy_card_terminal_attempt_guard'
-      );
+    // Its attempt guard is the live one, except for the single P29 transition: no other later
+    // migration replaces that function, and P29's copy is this guard plus exactly that clause.
+    for (const later of migrations.slice(migrations.indexOf(NAME) + 1)) {
+      const text = readFileSync(`prisma/migrations/${later}/migration.sql`, 'utf8');
+      if (later === P29) {
+        expect(guardBody(text)).toBe(guardBody(sql).replace(P29_ANCHOR, P29_ANCHOR + P29_CLAUSE));
+        continue;
+      }
+      if (later === '20261208001100_pharmacy_terminal_late_review') {
+        const originalGuard = guardBody(
+          readFileSync(`prisma/migrations/${P29}/migration.sql`, 'utf8')
+        );
+        const lateTransitions = `    (OLD.status = 'LATE_APPROVAL_REVIEW' AND NEW.status = 'REVERSED') OR
+    (OLD.status IN ('DECLINED','MANUAL_REVIEW') AND NEW.status = 'LATE_APPROVAL_REVIEW'
+      AND OLD."providerRef" IS NULL AND OLD."resolvedById" IS NULL AND NEW."providerRef" IS NOT NULL
+      AND NEW."reviewReason" = 'Late approval: customer may have been charged twice') OR
+`;
+        expect(guardBody(text)).toContain(lateTransitions);
+        // Removing only the defined review transition and extending the same resolution
+        // guards back to their original state list must yield the entire predecessor.
+        expect(
+          guardBody(text)
+            .replace(lateTransitions, '')
+            .replaceAll(
+              `OLD."status" IN ('MANUAL_REVIEW','LATE_APPROVAL_REVIEW')`,
+              `OLD."status" = 'MANUAL_REVIEW'`
+            )
+            .replace(" AND NEW.status <> 'LATE_APPROVAL_REVIEW'", '')
+        ).toBe(originalGuard);
+        continue;
+      }
+      expect(text, later).not.toContain('pharmacy_card_terminal_attempt_guard');
+    }
     const ledger = readFileSync('tests/fixtures/new-migration-order.txt', 'utf8')
       .trim()
       .split('\n');
