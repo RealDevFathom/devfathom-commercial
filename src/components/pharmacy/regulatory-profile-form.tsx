@@ -189,6 +189,66 @@ function BranchProvinceControl({
   );
 }
 
+/**
+ * One plain sentence at the top: can this branch sell today, why, and what the
+ * owner does next. It reads the same facts the pills and notes below show, and
+ * says "cannot" whenever any of them blocks — it never loosens the gate.
+ */
+function SellingStatusLine({
+  branchName,
+  current,
+  inForce,
+  pendingProvince,
+  rulesMissing,
+}: {
+  branchName: string;
+  current: Version | undefined;
+  inForce: Version | undefined;
+  pendingProvince: string | null;
+  rulesMissing: boolean;
+}) {
+  let canSell = false;
+  let because: string;
+  let next: string;
+  if (pendingProvince) {
+    because = `DevFathom has not yet confirmed the ${pendingProvince} rules`;
+    next =
+      'Nothing for you to do until DevFathom confirms them. Ask DevFathom support for the date.';
+  } else if (rulesMissing) {
+    because = 'DevFathom has not published the rules for this province yet';
+    next = 'Ask your DevFathom account manager when they will be ready.';
+  } else if (inForce) {
+    canSell = true;
+    because = `version ${inForce.version} of its licence record is in force`;
+    next = 'Record a new version here before the licence or the pharmacist registration runs out.';
+  } else if (current) {
+    because = current.licenceExpired
+      ? 'its licence has expired'
+      : current.qualifiedPersonCoverageExpired
+        ? 'its pharmacist registration has expired'
+        : `version ${current.version} of its licence record is not in force`;
+    next = 'The owner records a new version below with a valid licence and registration.';
+  } else {
+    because = 'no licence record has been saved for it';
+    next = 'The owner records the first version below.';
+  }
+  return (
+    <p
+      className={cn(
+        'mb-4 rounded-md border px-3 py-2 text-sm text-text-body',
+        canSell ? 'border-success/30 bg-success/5' : 'border-warning/30 bg-warning/10'
+      )}
+      aria-live="polite"
+      data-testid="selling-status-line"
+    >
+      <strong className="font-semibold text-text-strong">
+        {canSell ? `${branchName} can sell today` : `${branchName} cannot sell today`}
+      </strong>
+      , because {because}. {next}
+    </p>
+  );
+}
+
 export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory }) {
   const timeZone = useWorkspaceTimeZone();
   const [data, setData] = useState<Regulatory>(initial);
@@ -238,7 +298,14 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
       // not have to hunt for it on a long form.
       const first = Object.keys(next)[0];
       if (first && first !== 'form') {
-        formRef.current?.querySelector<HTMLElement>(`[name="${first}"]`)?.focus();
+        // The evidence value lives in a hidden input; the visible control the
+        // operator can act on is the file picker, so focus and show that one.
+        const target =
+          first === 'licenceEvidenceFileRef'
+            ? formRef.current?.querySelector<HTMLElement>('#licenceEvidence')
+            : formRef.current?.querySelector<HTMLElement>(`[name="${first}"]`);
+        target?.focus();
+        if (first === 'licenceEvidenceFileRef') target?.scrollIntoView?.({ block: 'center' });
       }
     },
   });
@@ -276,6 +343,14 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
 
   async function uploadEvidence(file: File) {
     setUploadError(null);
+    // A new file makes the older "upload a scan" message stale, so clear it now
+    // rather than only after a success.
+    setErrors((previous) => {
+      if (!previous.licenceEvidenceFileRef) return previous;
+      const next = { ...previous };
+      delete next.licenceEvidenceFileRef;
+      return next;
+    });
     setUploading(true);
     try {
       const body = new FormData();
@@ -367,6 +442,15 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
           )
         }
       >
+        {branch ? (
+          <SellingStatusLine
+            branchName={branch.name}
+            current={data.selectedBranchId === branchId ? current : undefined}
+            inForce={data.selectedBranchId === branchId ? inForce : undefined}
+            pendingProvince={pendingProvince}
+            rulesMissing={rulesMissing}
+          />
+        ) : null}
         <Field
           htmlFor="branch-select"
           hint="Only branches in this workspace appear here."
@@ -464,9 +548,8 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
         titleLevel={2}
       >
         <p className="mb-4 text-sm text-text-muted">
-          A regulatory profile is never edited. Saving records a new version from the date you
-          choose and closes the one before it, so the record of what was true on any past day
-          survives.
+          You do not change an old version. Saving adds a new version from the date you choose and
+          closes the one before it, so the record of what was true on any past day is kept.
         </p>
         {errors.form ? (
           <p
@@ -515,35 +598,30 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
                 type="date"
               />
             </Field>
-            <Field
-              error={errors.provinceCode}
-              htmlFor="provinceCode"
-              hint={
-                rulesMissing
+            <div className="min-w-0">
+              <p className={labelClass}>Province</p>
+              <p className="mt-1 text-sm text-text-body" id="provinceCode-line">
+                {provinceName(provinceCode)}
+                {rulesMissing
+                  ? ' (rules not published yet)'
+                  : jurisdiction?.provisional
+                    ? ' (rules provisional)'
+                    : ''}
+              </p>
+              <p className="mt-1 text-xs text-text-muted">
+                {rulesMissing
                   ? rulesNotPublishedMessage(provinceCode)
                   : jurisdiction?.provisional
-                    ? 'These rules are still provisional, so this branch cannot operate on them yet.'
-                    : 'Set by the branch — a profile always names the province its branch operates in.'
-              }
-              label="Province"
-            >
-              <StudioSelect
-                aria-describedby={errors.provinceCode ? 'provinceCode-error' : undefined}
-                aria-invalid={errors.provinceCode ? true : undefined}
-                className={controlClass}
-                id="provinceCode"
-                name="provinceCode"
-              >
-                <option value={provinceCode}>
-                  {provinceName(provinceCode)}
-                  {rulesMissing
-                    ? ' (rules not published yet)'
-                    : jurisdiction?.provisional
-                      ? ' (rules provisional)'
-                      : ''}
-                </option>
-              </StudioSelect>
-            </Field>
+                    ? 'These rules are still provisional, so this branch cannot operate on them yet. Change the province in the Branch section above.'
+                    : 'Taken from the branch. Change it in the Branch section above.'}
+              </p>
+              {errors.provinceCode ? (
+                <p className="mt-1 text-sm text-destructive" id="provinceCode-error" role="alert">
+                  {errors.provinceCode}
+                </p>
+              ) : null}
+              <input name="provinceCode" type="hidden" value={provinceCode} />
+            </div>
             <Field
               error={errors.registeredName}
               htmlFor="registeredName"
@@ -644,36 +722,50 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
             <legend className="mb-2 font-display text-base font-semibold text-text-strong">
               Licence
             </legend>
-            <Field
-              error={errors.licenceCategory}
-              htmlFor="licenceCategory"
-              hint={
-                categories.length === 0
-                  ? "DevFathom's licence category list for this province is unreviewed or unavailable, so the profile records a provisional one. Ask DevFathom support to review the province rule set; the operating gate stays in place until then."
-                  : undefined
-              }
-              label="Licence category"
-            >
-              <StudioSelect
-                aria-describedby={errors.licenceCategory ? 'licenceCategory-error' : undefined}
-                aria-invalid={errors.licenceCategory ? true : undefined}
-                className={controlClass}
-                id="licenceCategory"
-                name="licenceCategory"
+            {categories.length === 0 ? (
+              <div className="min-w-0">
+                <p className={labelClass}>Licence category</p>
+                <p className="mt-1 text-sm text-text-body">
+                  DevFathom must confirm the licence categories for this province before you can
+                  pick one.
+                </p>
+                <p className="mt-1 text-xs text-text-muted">
+                  DevFathom&apos;s licence category list for this province is unreviewed or
+                  unavailable. Ask DevFathom support to review the province rule set; the operating
+                  gate stays in place until then.
+                </p>
+                <input name="licenceCategory" type="hidden" value={PROVISIONAL_LICENCE_CATEGORY} />
+                {errors.licenceCategory ? (
+                  <p
+                    className="mt-1 text-sm text-destructive"
+                    id="licenceCategory-error"
+                    role="alert"
+                  >
+                    {errors.licenceCategory}
+                  </p>
+                ) : null}
+              </div>
+            ) : (
+              <Field
+                error={errors.licenceCategory}
+                htmlFor="licenceCategory"
+                label="Licence category"
               >
-                {categories.length === 0 ? (
-                  <option value={PROVISIONAL_LICENCE_CATEGORY}>
-                    Provisional — awaiting DevFathom rule review
-                  </option>
-                ) : (
-                  categories.map((category) => (
+                <StudioSelect
+                  aria-describedby={errors.licenceCategory ? 'licenceCategory-error' : undefined}
+                  aria-invalid={errors.licenceCategory ? true : undefined}
+                  className={controlClass}
+                  id="licenceCategory"
+                  name="licenceCategory"
+                >
+                  {categories.map((category) => (
                     <option key={category} value={category}>
                       {category}
                     </option>
-                  ))
-                )}
-              </StudioSelect>
-            </Field>
+                  ))}
+                </StudioSelect>
+              </Field>
+            )}
             <Field error={errors.licenceNumber} htmlFor="licenceNumber" label="Licence number">
               <Input
                 aria-describedby={errors.licenceNumber ? 'licenceNumber-error' : undefined}
@@ -712,7 +804,7 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
             </Field>
             <div className="sm:col-span-2">
               <Field
-                error={errors.licenceEvidenceFileRef ?? uploadError ?? undefined}
+                error={uploadError ?? errors.licenceEvidenceFileRef ?? undefined}
                 htmlFor="licenceEvidence"
                 hint="A PDF or photograph of the licence. Stored against this workspace only."
                 label="Licence evidence"
@@ -795,8 +887,8 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
             <Field
               error={errors.qualifiedPersonCoverageRosterRef}
               htmlFor="qualifiedPersonCoverageRosterRef"
-              hint="Where the roster showing their hours at this branch is kept."
-              label="Coverage roster"
+              hint="A short note saying where the roster is kept. Nothing is uploaded here."
+              label="Coverage roster (a note)"
             >
               <Input
                 aria-describedby={
@@ -814,7 +906,7 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
             <Field
               error={errors.qualifiedPersonValidFrom}
               htmlFor="qualifiedPersonValidFrom"
-              label="Registered from"
+              label="Pharmacist registration valid from"
             >
               <Input
                 aria-describedby={
@@ -831,7 +923,7 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
             <Field
               error={errors.qualifiedPersonValidTo}
               htmlFor="qualifiedPersonValidTo"
-              label="Registered to"
+              label="Pharmacist registration valid to"
             >
               <Input
                 aria-describedby={
@@ -851,6 +943,9 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
             <legend className="mb-2 font-display text-base font-semibold text-text-strong">
               Tax and retention
             </legend>
+            <p className="text-xs text-text-muted sm:col-span-2">
+              The years below are starting values only. Set the years your own records policy needs.
+            </p>
             <Field error={errors.ntn} htmlFor="ntn" hint="Optional." label="NTN">
               <Input className="mt-1 min-h-11" id="ntn" name="ntn" />
             </Field>
@@ -940,7 +1035,7 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
             {/* Not disabled when `rulesMissing`: that reads the rules in force today,
                 while the server checks the date this version takes effect, so a
                 province whose rules start later can still be recorded for that date. */}
-            <Button disabled={save.isPending || uploading} type="submit">
+            <Button disabled={save.isPending || uploading} size="touch" type="submit">
               {save.isPending ? 'Saving…' : 'Save this version'}
             </Button>
             <Link

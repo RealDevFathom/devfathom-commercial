@@ -152,7 +152,7 @@ export function FbrTier1Check({ initial }: { initial: Status }) {
 
   return (
     <div className="space-y-6">
-      <SectionCard title="Not tax advice" titleLevel={2} compact>
+      <SectionCard title="Not tax advice" titleLevel={2}>
         <p className="text-sm text-text-body">{status.disclaimer}</p>
       </SectionCard>
 

@@ -173,7 +173,19 @@ export type PharmacyReadiness = {
   blocking: readonly PharmacyOnboardingGate[];
   /** DEV-753: false only when supplier checks are turned off. Absent reads as on. */
   supplierChecksEnabled?: boolean;
+  /**
+   * Step 4 is judged on every active branch, not on whichever branch holds the
+   * newest profile: how many of them may operate today, out of how many are active.
+   */
+  branchLicence?: BranchLicenceCount;
 };
+
+export type BranchLicenceCount = { operating: number; total: number };
+
+/** "2 of 3 branches" — the owner's view of how many branches may sell today. */
+export function branchLicenceSummary({ operating, total }: BranchLicenceCount): string {
+  return `${operating} of ${total} ${total === 1 ? 'branch' : 'branches'}`;
+}
 
 function nonEmpty(value: string | null | undefined): boolean {
   return typeof value === 'string' && value.trim().length > 0;
@@ -263,46 +275,65 @@ export async function evaluatePharmacyReadiness(
   // DEV-298: a profile dated today is in force from the workspace's local midnight.
   const timeZone = organization?.timezone;
 
-  const [claims, branch, seededRoleKeys, catalogReady, receivedLotCount, supplierCount] =
-    await Promise.all([
-      db.pharmacyOnboardingGateState.findMany({
-        where: { organizationId },
-        select: { gate: true, status: true, evidenceRef: true, actorId: true, recordedAt: true },
-      }),
-      // The licences gate is answered per branch; the organization is ready when
-      // at least one branch has an effective profile that PLAT-02 allows to
-      // operate. Pick the branch that owns the most recent effective profile.
-      db.branchRegulatoryProfile.findFirst({
-        where: {
-          organizationId,
-          branch: { active: true },
-          ...regulatoryProfileInForceWhere(at, timeZone),
-        },
-        select: { branchId: true },
-        orderBy: { effectiveFrom: 'desc' },
-      }),
-      // "Roles seeded" means the vertical's own role templates are present, not
-      // merely that the organization has some roles from another vertical.
-      db.organizationRole.count({
-        where: { organizationId, key: { in: requiredRoleKeys } },
-      }),
-      medicineCatalogReady(db, organizationId, at),
-      // INV-01 receipt: a lot exists but is only opening stock once received.
-      db.pharmacyInventoryLot.count({ where: { organizationId, receivedAt: { not: null } } }),
-      // With supplier checks off, an active supplier counts whether or not it is authorized.
-      supplierPolicy.then(({ checksEnabled }) =>
-        db.pharmacySupplier.count({
-          where: checksEnabled
-            ? { organizationId, authorized: true, active: true }
-            : { organizationId, active: true },
-        })
-      ),
-    ]);
+  const [
+    claims,
+    activeBranches,
+    branchesWithProfile,
+    seededRoleKeys,
+    catalogReady,
+    receivedLotCount,
+    supplierCount,
+  ] = await Promise.all([
+    db.pharmacyOnboardingGateState.findMany({
+      where: { organizationId },
+      select: { gate: true, status: true, evidenceRef: true, actorId: true, recordedAt: true },
+    }),
+    // The licences gate is answered per branch, and every active branch must
+    // pass: a licence recorded for one branch never stands in for the others.
+    db.pharmacyBranch.findMany({
+      where: { organizationId, active: true },
+      select: { id: true },
+    }),
+    db.branchRegulatoryProfile.findMany({
+      where: {
+        organizationId,
+        branch: { active: true },
+        ...regulatoryProfileInForceWhere(at, timeZone),
+      },
+      select: { branchId: true },
+      distinct: ['branchId'],
+    }),
+    // "Roles seeded" means the vertical's own role templates are present, not
+    // merely that the organization has some roles from another vertical.
+    db.organizationRole.count({
+      where: { organizationId, key: { in: requiredRoleKeys } },
+    }),
+    medicineCatalogReady(db, organizationId, at),
+    // INV-01 receipt: a lot exists but is only opening stock once received.
+    db.pharmacyInventoryLot.count({ where: { organizationId, receivedAt: { not: null } } }),
+    // With supplier checks off, an active supplier counts whether or not it is authorized.
+    supplierPolicy.then(({ checksEnabled }) =>
+      db.pharmacySupplier.count({
+        where: checksEnabled
+          ? { organizationId, authorized: true, active: true }
+          : { organizationId, active: true },
+      })
+    ),
+  ]);
+
+  // Only a branch with a profile in force can pass, so only those are put through
+  // the audited operating check; the rest count as not licensed without a denial row.
+  const withProfile = new Set(branchesWithProfile.map((profile) => profile.branchId));
+  let operating = 0;
+  for (const { id } of activeBranches) {
+    if (withProfile.has(id) && (await branchMayOperate(db, organizationId, id, at, timeZone))) {
+      operating += 1;
+    }
+  }
+  const branchLicence: BranchLicenceCount = { operating, total: activeBranches.length };
 
   const evidence: PharmacyReadinessEvidence = {
-    PREMISES_AND_LICENCES: branch
-      ? await branchMayOperate(db, organizationId, branch.branchId, at, timeZone)
-      : false,
+    PREMISES_AND_LICENCES: branchLicence.total > 0 && operating === branchLicence.total,
     COMMERCIAL_PACKAGE: Boolean(
       organization?.packageId &&
       isPackageCompatibleWithVertical(organization.package?.vertical ?? 'AGENCY', 'PHARMACY')
@@ -317,6 +348,7 @@ export async function evaluatePharmacyReadiness(
   return {
     ...evaluateReadiness(organizationId, claims as PharmacyGateClaim[], evidence),
     supplierChecksEnabled: (await supplierPolicy).checksEnabled,
+    branchLicence,
   };
 }
 

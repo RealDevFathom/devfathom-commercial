@@ -2804,7 +2804,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       const message = await scanRefusedBill();
       const notice = message.closest('[role="alert"]') as HTMLElement;
       expect(notice).not.toHaveTextContent(COUNTER_UNKNOWN_ERROR_MESSAGE);
-      expect(notice).toHaveTextContent('Ask your owner or manager to set this up.');
+      expect(notice).toHaveTextContent('Ask the owner to set this up.');
       expect(within(notice).queryByRole('link')).not.toBeInTheDocument();
       expect(mocks.mutations.addLine).not.toHaveBeenCalled();
     });
@@ -2849,7 +2849,12 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       fireEvent.change(search, { target: { value: '123456' } });
       fireEvent.keyDown(search, { key: 'Enter' });
       const message = await screen.findByText(COUNTER_SETUP_GUIDANCE[reason].message);
-      expect(message.closest('[role="alert"]')).toHaveTextContent('Ask your owner or manager');
+      // Workspace and branch status are not licence gaps: they keep the general line.
+      expect(message.closest('[role="alert"]')).toHaveTextContent(
+        reason === 'ORGANIZATION_NOT_ACTIVE' || reason === 'BRANCH_INACTIVE'
+          ? 'Ask your owner or manager'
+          : 'Ask the owner to set this up.'
+      );
     });
 
     it('links an owner or administrator to the setup step', async () => {
@@ -2904,7 +2909,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       render(<PharmacyCounterConsole initialBranchId="branch-a" />);
       const panel = screen.getByRole('region', { name: 'This counter cannot sell yet' });
       expect(panel).toHaveTextContent('This branch has no valid licence on file');
-      expect(panel).toHaveTextContent('Ask your owner or manager to set this up.');
+      expect(panel).toHaveTextContent('Ask the owner to set this up.');
       expect(mocks.queryInputs).toHaveBeenCalledWith(
         'saleReadiness',
         expect.objectContaining({ branchId: 'branch-a' }),

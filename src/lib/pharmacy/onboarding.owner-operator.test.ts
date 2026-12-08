@@ -10,7 +10,11 @@ vi.mock('./regulatory', () => ({
 import { capabilityMatches, EXACT_GRANT_ONLY_ACTIONS } from '@/lib/abac/capabilities';
 import { roleTemplatesForVertical } from '@/lib/vertical-catalog';
 
-import { evaluatePharmacyReadiness, PHARMACY_ONBOARDING_STEPS } from './onboarding';
+import {
+  branchLicenceSummary,
+  evaluatePharmacyReadiness,
+  PHARMACY_ONBOARDING_STEPS,
+} from './onboarding';
 
 const standardRoleKeys = [
   'owner',
@@ -47,7 +51,8 @@ function readinessDb(
         }))
       ),
     },
-    branchRegulatoryProfile: { findFirst: vi.fn(async () => ({ branchId: 'branch-1' })) },
+    pharmacyBranch: { findMany: vi.fn(async () => [{ id: 'branch-1' }]) },
+    branchRegulatoryProfile: { findMany: vi.fn(async () => [{ branchId: 'branch-1' }]) },
     organizationRole: { count: countRoles },
     medicinePublicationEntry: { count: vi.fn(async () => counts.publication ?? 1) },
     packLevel: { count: countPacks },
@@ -66,7 +71,7 @@ describe('optional pharmacy Owner / Operator readiness', () => {
     expect(countRoles).toHaveBeenCalledExactlyOnceWith({
       where: { organizationId: 'standard', key: { in: standardRoleKeys } },
     });
-    expect(db.branchRegulatoryProfile.findFirst).toHaveBeenCalledWith(
+    expect(db.branchRegulatoryProfile.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ branch: { active: true } }) })
     );
   });
@@ -151,7 +156,7 @@ describe('licences gate starts on the workspace calendar day (DEV-298)', () => {
 
     await evaluatePharmacyReadiness(db, 'standard', at);
 
-    expect(db.branchRegulatoryProfile.findFirst).toHaveBeenCalledWith(
+    expect(db.branchRegulatoryProfile.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
           effectiveFrom: { lte: dayStart },
@@ -205,5 +210,43 @@ describe('Owner / Operator template grants (#975)', () => {
         'pharmacy:safety',
       ])
     );
+  });
+});
+
+describe('licences gate judges every active branch (QA 11.09)', () => {
+  function twoBranchDb(profileBranchIds: string[]) {
+    const { db } = readinessDb({ standard: standardRoleKeys });
+    (db.pharmacyBranch.findMany as unknown as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { id: 'branch-1' },
+      { id: 'branch-2' },
+    ]);
+    (db.branchRegulatoryProfile.findMany as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(
+      profileBranchIds.map((branchId) => ({ branchId }))
+    );
+    return db;
+  }
+
+  it('is not done while one active branch has no licence record, and counts n of m', async () => {
+    const result = await evaluatePharmacyReadiness(twoBranchDb(['branch-1']), 'standard');
+    expect(result.blocking).toEqual(['PREMISES_AND_LICENCES']);
+    expect(result.branchLicence).toEqual({ operating: 1, total: 2 });
+    expect(branchLicenceSummary(result.branchLicence!)).toBe('1 of 2 branches');
+  });
+
+  it('is done only when every active branch may operate', async () => {
+    const result = await evaluatePharmacyReadiness(
+      twoBranchDb(['branch-1', 'branch-2']),
+      'standard'
+    );
+    expect(result.ready).toBe(true);
+    expect(result.branchLicence).toEqual({ operating: 2, total: 2 });
+  });
+
+  it('does not let a newer licence on one branch flip the others back', async () => {
+    const both = await evaluatePharmacyReadiness(twoBranchDb(['branch-1', 'branch-2']), 'standard');
+    const onlyNewest = await evaluatePharmacyReadiness(twoBranchDb(['branch-2']), 'standard');
+    expect(both.blocking).toEqual([]);
+    expect(onlyNewest.branchLicence).toEqual({ operating: 1, total: 2 });
+    expect(onlyNewest.blocking).toEqual(['PREMISES_AND_LICENCES']);
   });
 });

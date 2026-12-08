@@ -23,7 +23,7 @@ vi.mock('@/server/routers/pharmacy-marketing', () => ({
   pharmacyMarketingRouter: { createCaller: () => mocks },
 }));
 vi.mock('./actions', () => ({ marketingAction: vi.fn() }));
-import Page from './page';
+import Page, { metadata } from './page';
 import Loading from './loading';
 const campaign = {
   id: 'campaign-a',
@@ -69,7 +69,7 @@ it('shows empty and disabled states with honest preparation language', async () 
   const page = await Page({ searchParams: Promise.resolve({}) });
   snapshot('empty', page);
   render(page);
-  expect(screen.getByRole('heading', { name: 'Marketing', level: 1 })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Marketing & growth', level: 1 })).toBeInTheDocument();
   expect(screen.getByText(/No campaigns yet/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Save draft' })).toBeDisabled();
   expect(screen.getByText(/No customer messages are sent/)).toBeInTheDocument();
@@ -112,9 +112,45 @@ it('shows retry guidance on data errors', async () => {
   const page = await Page({ searchParams: Promise.resolve({}) });
   snapshot('error', page);
   render(page);
-  expect(screen.getByRole('link', { name: 'Reload marketing' })).toHaveAttribute(
+  expect(screen.getByRole('link', { name: 'Try again' })).toHaveAttribute(
     'href',
     '/pharmacy/marketing'
+  );
+});
+it('uses plain words, says once that messages are not sent yet, and matches the menu name (QA 11.10, 11.12)', async () => {
+  mocks.history.mockResolvedValue({
+    campaigns: [campaign],
+    templates: [],
+    timezone: 'Asia/Karachi',
+  });
+  const page = await Page({ searchParams: Promise.resolve({ campaign: 'campaign-a' }) });
+  const { container } = render(page);
+  // The AI growth card is its own component (growth-panel.tsx), outside this pack.
+  const text = Array.from(container.querySelectorAll('[data-slot="section-card"]'))
+    .filter((card) => !card.textContent?.startsWith('AI growth insights'))
+    .map((card) => card.textContent)
+    .join(' ');
+  for (const banned of [
+    /sandbox/i,
+    /bounded batch/i,
+    /adapter fault/i,
+    /causal uplift/i,
+    /churn score/i,
+  ]) {
+    expect(text).not.toMatch(banned);
+  }
+  expect(text.match(/No customer messages are sent yet/g)).toHaveLength(1);
+  expect(screen.getByRole('heading', { name: 'Marketing & growth', level: 1 })).toBeInTheDocument();
+  expect(metadata.title).toMatch(/^Marketing & growth/);
+});
+it('shows one plain not-open card with no retry link when access is refused (QA 11.10)', async () => {
+  mocks.branches.mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
+  render(await Page({ searchParams: Promise.resolve({}) }));
+  expect(screen.getByText('Marketing is not open to your role')).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: /reload|try again/i })).not.toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Back to the dashboard' })).toHaveAttribute(
+    'href',
+    '/pharmacy'
   );
 });
 it('exposes loading status without motion dependence', () => {
@@ -149,8 +185,8 @@ it('offers persisted sandbox outcomes and confirmed-rejection retry with visible
     ],
   });
   render(await Page({ searchParams: Promise.resolve({ campaign: 'campaign-a' }) }));
-  expect(screen.getByRole('button', { name: 'Run sandbox dispatch' })).toBeInTheDocument();
-  expect(screen.getByRole('combobox', { name: 'Sandbox outcome' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Run practice send' })).toBeInTheDocument();
+  expect(screen.getByRole('combobox', { name: 'Practice result' })).toBeInTheDocument();
   expect(
     screen.getByRole('checkbox', { name: /Retry confirmed rejections only/ })
   ).toBeInTheDocument();
@@ -401,7 +437,9 @@ it('asks for local send times and never for replay keys or UTC timestamps', asyn
   const page = await Page({ searchParams: Promise.resolve({}) });
   const { container } = render(page);
   expect(screen.queryByLabelText(/request key/i)).not.toBeInTheDocument();
-  const batch = screen.getByRole('button', { name: 'Run bounded sandbox batch' }).closest('form')!;
+  const batch = screen
+    .getByRole('button', { name: 'Run due campaigns (practice)' })
+    .closest('form')!;
   expect(batch.querySelector('input[type="hidden"][name="requestKey"]')).not.toHaveValue('');
   expect(screen.getByLabelText('Send date and time (Pakistan time (PKT))')).toHaveAttribute(
     'type',

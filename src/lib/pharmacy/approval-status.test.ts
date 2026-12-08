@@ -50,6 +50,9 @@ describe('pharmacyApprovalStatus', () => {
     });
     expect(status).toEqual({ state: 'APPROVED', approvedAt: '2026-11-18T10:00:00.000Z' });
     expect(pharmacyApprovalMessage(status)).toBe(PHARMACY_APPROVED_MESSAGE);
+    // Approval is the pharmacy's; a branch still needs its own licence (QA 11.09).
+    expect(PHARMACY_APPROVED_MESSAGE).not.toMatch(/can sell now/);
+    expect(PHARMACY_APPROVED_MESSAGE).toMatch(/licence record is in force/);
   });
 
   it.each(['SUSPENDED', 'GRACE', 'TERMINATED', 'PROSPECT'])(

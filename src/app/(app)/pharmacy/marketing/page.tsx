@@ -21,7 +21,7 @@ import {
   timeZoneLabel,
 } from '@/lib/pharmacy/marketing-dates';
 
-export const metadata = { title: 'Marketing · Pharmacy' };
+export const metadata = { title: 'Marketing & growth · Pharmacy' };
 const control =
   'mt-1 min-h-11 w-full rounded-md border border-input bg-surface-raised px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring disabled:bg-muted disabled:text-text-muted';
 const scalar = (value: string | string[] | undefined) =>
@@ -92,7 +92,7 @@ export default async function PharmacyMarketingPage({
       eyebrowMuted
       className="[&_p]:text-text-body [&_[data-slot=eyebrow]]:text-text-body"
       eyebrow="Pharmacy"
-      heading="Marketing"
+      heading="Marketing & growth"
       description="Review retail outreach, prepare consented audiences, and track saved campaigns."
     />
   );
@@ -115,25 +115,40 @@ export default async function PharmacyMarketingPage({
       deniedReason = error.message;
     }
   }
+  if (failed && denied) {
+    // One plain card: what this is, who to ask, and a way back. No retry link,
+    // because trying again cannot change a refusal.
+    return (
+      <div className="min-w-0 space-y-6">
+        {heading}
+        <SectionCard title="Marketing is not open to your role" titleLevel={2}>
+          <p role="alert" className="text-sm text-text-body">
+            {deniedReason ||
+              'Marketing needs an owner account, the Pharmacy CRM licence and an active pharmacy branch. Ask your owner to open it for you.'}
+          </p>
+          <Link
+            href="/pharmacy"
+            className="mt-4 inline-flex min-h-11 items-center underline focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            Back to the dashboard
+          </Link>
+        </SectionCard>
+      </div>
+    );
+  }
   if (failed) {
     return (
       <div className="min-w-0 space-y-6">
         {heading}
-        <SectionCard
-          title={denied ? 'Marketing access required' : 'Marketing unavailable'}
-          titleLevel={2}
-        >
+        <SectionCard title="Marketing could not be loaded" titleLevel={2}>
           <p role="alert" className="text-sm text-text-body">
-            {denied
-              ? deniedReason ||
-                'An owner account, Pharmacy CRM license and an active pharmacy branch are required. Contact your workspace administrator.'
-              : 'The workspace could not be loaded. Reload to try again.'}
+            This page could not be loaded. Try again in a moment.
           </p>
           <Link
             href="/pharmacy/marketing"
             className="mt-4 inline-flex min-h-11 items-center underline focus-visible:outline-2 focus-visible:outline-ring"
           >
-            Reload marketing
+            Try again
           </Link>
         </SectionCard>
       </div>
@@ -186,22 +201,22 @@ export default async function PharmacyMarketingPage({
           </Button>
         </form>
         <p className="mt-4 text-sm text-text-muted">
-          Local sandbox only. No customer messages are sent. Sandbox delivery is simulated. Quiet
-          hours, dates and send times below use {zoneLabel}.
+          No customer messages are sent yet. Everything here is a practice run. Quiet hours, dates
+          and send times below use {zoneLabel}.
         </p>
       </SectionCard>
-      <SectionCard title="Run due sandbox campaigns" titleLevel={2}>
+      <SectionCard title="Run due campaigns (practice)" titleLevel={2}>
         <p className="mb-3 text-sm text-text-muted">
-          Explicitly process up to five due, approved and captured campaigns. Existing consent,
-          quiet hours, caps and unknown-outcome guards apply. No scheduler or live delivery.
+          Run up to five approved campaigns that are due. Customer consent, quiet hours and sending
+          limits still apply. Nothing runs by itself.
         </p>
         <MarketingActionForm
           branchId={branchId}
           operation="sandbox-due"
-          label="Run bounded sandbox batch"
+          label="Run due campaigns (practice)"
         >
           <fieldset className="space-y-2">
-            <legend className="text-sm">Select up to five captured campaigns</legend>
+            <legend className="text-sm">Pick up to five prepared campaigns</legend>
             {history.campaigns
               .filter((campaign) => campaign.status === 'CAPTURED')
               .map((campaign) => (
@@ -257,7 +272,7 @@ export default async function PharmacyMarketingPage({
               {review.rules.all
                 .map(
                   (rule) =>
-                    `${rule.field === 'receiptCount' ? 'Completed receipts' : rule.field === 'churnScore' ? 'Churn score (0–100)' : 'Days since last receipt'} ${rule.operator === 'gte' ? 'at least' : rule.operator === 'lte' ? 'at most' : 'equal to'} ${rule.value}`
+                    `${rule.field === 'receiptCount' ? 'Completed receipts' : rule.field === 'churnScore' ? 'Chance the customer stops coming (0–100)' : 'Days since last receipt'} ${rule.operator === 'gte' ? 'at least' : rule.operator === 'lte' ? 'at most' : 'equal to'} ${rule.value}`
                 )
                 .join('; ')}
               .
@@ -302,16 +317,16 @@ export default async function PharmacyMarketingPage({
                 branchId={branchId}
                 campaignId={review.campaign.id}
                 operation="sandbox"
-                label="Run sandbox dispatch"
+                label="Run practice send"
               >
                 <input type="hidden" name="requestKey" value={browserUuid()} />
                 <label className="block text-sm">
-                  Sandbox outcome
+                  Practice result
                   <StudioSelect name="outcome" className={control} defaultValue="DELIVERED">
-                    <option value="DELIVERED">Accepted and delivered (simulated)</option>
+                    <option value="DELIVERED">Accepted and delivered (practice)</option>
                     <option value="REJECTED">Confirmed rejection</option>
-                    <option value="TIMEOUT">Timeout — outcome unknown</option>
-                    <option value="FAULT">Adapter fault — outcome unknown</option>
+                    <option value="TIMEOUT">Timed out — result unknown</option>
+                    <option value="FAULT">Provider error — result unknown</option>
                   </StudioSelect>
                 </label>
                 <label className="flex items-start gap-2 text-sm">
@@ -330,17 +345,17 @@ export default async function PharmacyMarketingPage({
         </SectionCard>
       )}
       {delivery && (
-        <SectionCard title="Sandbox delivery history" titleLevel={2}>
+        <SectionCard title="Practice send history" titleLevel={2}>
           <p className="text-sm text-text-body">
             Attempted: {delivery.attempted}. Simulated acceptance: {delivery.accepted}. Simulated
             delivery: {delivery.delivered}. Failed: {delivery.failed}. Unknown: {delivery.unknown}.
             Suppressed: {delivery.suppressed}.
           </p>
           <p className="mt-3 text-sm text-text-muted">
-            Counts describe sandbox attempts, including retries, not unique customers. Acceptance
-            does not prove delivery. Unknown includes pending or conflicting evidence; resend is
-            blocked. Only definite rejections qualify for retry, with consent, opt-out, caps and
-            quiet hours checked again by the server. No unattended schedule is enabled here.
+            Counts are practice attempts, including retries, not unique customers. Acceptance does
+            not prove delivery. Unknown includes pending or conflicting evidence; resend is blocked.
+            Only definite rejections qualify for retry, with consent, opt-out, caps and quiet hours
+            checked again by the server. No unattended schedule is enabled here.
           </p>
           {!delivery.attempts.length ? (
             <p className="mt-3 text-sm">No dispatch attempts yet.</p>
@@ -371,8 +386,9 @@ export default async function PharmacyMarketingPage({
       )}
       <SectionCard title="Estimated receipt attribution" titleLevel={2}>
         <p className="mb-4 text-sm text-text-body">
-          Save estimated links from actual receipts and verified Meta delivery. Sandbox outcomes
-          never qualify. Returns reduce the reported amount; this does not measure causal uplift.
+          Save estimated links from actual receipts and verified Meta delivery. Practice sends never
+          count. Returns reduce the reported amount. These are estimates and do not prove a message
+          caused a sale.
         </p>
         <MarketingActionForm
           branchId={branchId}
@@ -552,7 +568,9 @@ export default async function PharmacyMarketingPage({
                 <StudioSelect className={control} name="field">
                   <option value="receiptCount">Completed receipt count</option>
                   <option value="daysSinceLastReceipt">Days since last receipt</option>
-                  <option value="churnScore">Churn score, 0–100 (nightly)</option>
+                  <option value="churnScore">
+                    Chance the customer stops coming, 0–100 (updated nightly)
+                  </option>
                 </StudioSelect>
               </label>
               <label className="block text-sm">
