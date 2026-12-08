@@ -62,11 +62,13 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+const hourSelect = () => document.querySelector('select') as HTMLSelectElement;
+
 describe('DayEndHourPanel (DEV-958A)', () => {
   it('shows midnight, today, and that receipts and past days stay as they are', () => {
     render(<DayEndHourPanel branchId="branch-1" />);
     expect(screen.getByText('Ends at Midnight')).toBeInTheDocument();
-    expect(screen.getByLabelText('The business day ends at')).toHaveValue('0');
+    expect(hourSelect()).toHaveValue('0');
     expect(screen.getByText(/Today's business day: 18 Nov 2026/)).toBeInTheDocument();
     expect(screen.getByText(/Receipts keep the real time\./)).toBeInTheDocument();
     expect(
@@ -79,7 +81,7 @@ describe('DayEndHourPanel (DEV-958A)', () => {
 
   it('saves a later hour at the loaded revision and says from which day', async () => {
     render(<DayEndHourPanel branchId="branch-1" />);
-    fireEvent.change(screen.getByLabelText('The business day ends at'), { target: { value: '5' } });
+    fireEvent.change(hourSelect(), { target: { value: '5' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save day end' }));
     await waitFor(() =>
       expect(mocks.mutateAsync).toHaveBeenCalledExactlyOnceWith({
@@ -93,9 +95,14 @@ describe('DayEndHourPanel (DEV-958A)', () => {
     ).toBeInTheDocument();
   });
 
+  it('uses the shared select field, not a bare native select', () => {
+    const { container } = render(<DayEndHourPanel branchId="branch-1" />);
+    expect(container.querySelector('[data-slot="select-native-control"]')).not.toBeNull();
+  });
+
   it('offers only midnight to 6:00 AM', () => {
     render(<DayEndHourPanel branchId="branch-1" />);
-    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
+    expect([...hourSelect().options].map((option) => option.textContent)).toEqual([
       'Midnight',
       '1:00 AM',
       '2:00 AM',
@@ -120,7 +127,7 @@ describe('DayEndHourPanel (DEV-958A)', () => {
     expect(screen.getByText('Ends at Midnight')).toBeInTheDocument();
     expect(screen.getByText('From 19 Nov 2026, the day ends at 5:00 AM.')).toBeInTheDocument();
     expect(screen.getByText('From 25 Nov 2026, the day ends at 2:00 AM.')).toBeInTheDocument();
-    expect(screen.getByLabelText('The business day ends at')).toHaveValue('5');
+    expect(hourSelect()).toHaveValue('5');
   });
 
   it('on the changeover day, shows the hour today ends at, not the one it started at', () => {
@@ -136,7 +143,7 @@ describe('DayEndHourPanel (DEV-958A)', () => {
     expect(screen.getByText('Ends at 5:00 AM')).toBeInTheDocument();
     expect(screen.queryByText('Ends at Midnight')).toBeNull();
     expect(screen.queryByRole('list')).toBeNull();
-    expect(screen.getByLabelText('The business day ends at')).toHaveValue('5');
+    expect(hourSelect()).toHaveValue('5');
   });
 
   it('shows the server refusal when a save is refused', async () => {
@@ -144,7 +151,7 @@ describe('DayEndHourPanel (DEV-958A)', () => {
       new Error('This setting changed while you were editing it. Reload and try again.')
     );
     render(<DayEndHourPanel branchId="branch-1" />);
-    fireEvent.change(screen.getByLabelText('The business day ends at'), { target: { value: '3' } });
+    fireEvent.change(hourSelect(), { target: { value: '3' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save day end' }));
     expect(
       await screen.findByText(/This setting changed while you were editing it/)

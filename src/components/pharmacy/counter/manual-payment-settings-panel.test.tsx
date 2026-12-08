@@ -32,7 +32,7 @@ beforeEach(() => {
 describe('#710 merchant settings form', () => {
   it('preserves the edited revision when background refresh discovers another owner’s change', async () => {
     const view = render(<ManualPaymentSettingsPanel branchId="branch" />);
-    fireEvent.click(screen.getByLabelText('Enable RAAST'));
+    fireEvent.click(screen.getByLabelText('Enable Raast'));
     fireEvent.change(screen.getByLabelText('IBAN or till number (optional)'), {
       target: { value: 'Till 123' },
     });
@@ -49,7 +49,7 @@ describe('#710 merchant settings form', () => {
   });
   it('DEV-713: enables a wallet without merchant details', async () => {
     render(<ManualPaymentSettingsPanel branchId="branch" />);
-    fireEvent.click(screen.getByLabelText('Enable JAZZCASH'));
+    fireEvent.click(screen.getByLabelText('Enable JazzCash'));
     fireEvent.click(screen.getByRole('button', { name: 'Save merchant details' }));
     await waitFor(() =>
       expect(mocks.save).toHaveBeenCalledWith({
@@ -61,20 +61,20 @@ describe('#710 merchant settings form', () => {
   });
   it('preserves invalid input for correction', async () => {
     render(<ManualPaymentSettingsPanel branchId="branch" />);
-    fireEvent.click(screen.getByLabelText('Enable RAAST'));
+    fireEvent.click(screen.getByLabelText('Enable Raast'));
     fireEvent.change(screen.getByLabelText('IBAN or till number (optional)'), {
       target: { value: 'x'.repeat(121) },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save merchant details' }));
     expect(await screen.findByRole('status')).toBeVisible();
     expect(mocks.save).not.toHaveBeenCalled();
-    expect(screen.getByLabelText('Enable RAAST')).toBeChecked();
+    expect(screen.getByLabelText('Enable Raast')).toBeChecked();
   });
   it('disables merchant edits when access or loading fails', () => {
     mocks.query.isError = true;
     render(<ManualPaymentSettingsPanel branchId="branch" />);
     expect(screen.getByRole('alert')).toHaveTextContent('Merchant details are unavailable');
-    expect(screen.getByLabelText('Enable RAAST')).toBeDisabled();
+    expect(screen.getByLabelText('Enable Raast')).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Save merchant details' })).toBeDisabled();
   });
 });

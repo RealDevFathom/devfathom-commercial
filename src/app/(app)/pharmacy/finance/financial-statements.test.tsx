@@ -49,6 +49,37 @@ async function renderJournal(change: Record<string, unknown> = {}, journalLabels
 }
 
 describe('accounting journal presentation', () => {
+  it('links an opened journal row to the entry lookup with its id', async () => {
+    const container = await renderJournal();
+    const link = [...container.querySelectorAll('a')].find(
+      (a) => a.textContent === 'Look up this entry'
+    )!;
+    const url = new URL(link.getAttribute('href')!, 'https://example.test');
+    expect(url.pathname).toBe('/pharmacy/accounts/journal-entry-lookup');
+    expect(url.searchParams.get('entryId')).toBe('internal-entry');
+    expect(url.searchParams.get('branchId')).toBe('branch');
+  });
+  it('writes amounts with commas and two decimals', async () => {
+    const container = await renderJournal({
+      lines: [
+        {
+          id: 'd',
+          accountCode: 'SALES_CLEARING',
+          side: 'DEBIT',
+          amountMinor: 123456750,
+          lotId: null,
+        },
+        {
+          id: 'c',
+          accountCode: 'SALES_REVENUE',
+          side: 'CREDIT',
+          amountMinor: 123456750,
+          lotId: null,
+        },
+      ],
+    });
+    expect(container.textContent).toContain('PKR 1,234,567.50');
+  });
   it.each([
     ['PHARMACY_SALE_LINE', 'Sale'],
     ['PHARMACY_TENDER', 'Payment received'],
@@ -82,7 +113,8 @@ describe('accounting journal presentation', () => {
       reversesEntryId: 'original',
     });
     const summary = container.querySelector('summary')!;
-    expect(summary.textContent).toContain('Bill unavailable');
+    expect(summary.textContent).not.toContain('Bill unavailable');
+    expect(summary.textContent).toContain('Sale line');
     expect(summary.textContent).toContain('User: Unavailable');
     expect(summary.textContent).toContain('reversal');
     expect(summary.textContent).not.toContain('internal-user');

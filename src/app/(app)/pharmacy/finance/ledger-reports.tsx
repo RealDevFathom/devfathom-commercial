@@ -660,7 +660,7 @@ function profitKey(row: TrueProfit['rows'][number], by: ProfitGroup) {
   if (row.key === null) return unknown;
   if (by === 'category')
     return row.key.charAt(0) + row.key.slice(1).toLowerCase().replace(/_/g, ' ');
-  return row.label ? `${row.label} (${row.key})` : row.key;
+  return row.label ?? row.key;
 }
 
 export function TrueProfitLedger({

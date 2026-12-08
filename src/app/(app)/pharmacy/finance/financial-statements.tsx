@@ -15,11 +15,14 @@ import {
 import { formatWorkspaceDateTime, workspaceZoneLabel } from '@/lib/timezone';
 import type { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 
-const money = (value: string | number) => {
-  const n = BigInt(value),
-    absolute = n < BigInt(0) ? -n : n;
-  return `${n < BigInt(0) ? '-' : ''}${absolute / BigInt(100)}.${String(absolute % BigInt(100)).padStart(2, '0')}`;
-};
+/** Paisa (a number or digit string) as rupees with commas and two decimals: "1,234,567.50". */
+export function formatPaisa(value: string | number | bigint): string {
+  const n = BigInt(value);
+  const absolute = n < BigInt(0) ? -n : n;
+  const whole = (absolute / BigInt(100)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${n < BigInt(0) ? '-' : ''}${whole}.${String(absolute % BigInt(100)).padStart(2, '0')}`;
+}
+const money = formatPaisa;
 /**
  * The instant a picked day starts on the organisation's clock, in the reader's existing
  * `YYYY-MM-DDTHH:MM:SSZ` form: for a UTC organisation, `${day}T00:00:00Z` exactly as before. A
@@ -251,8 +254,9 @@ export async function FinancialStatements({
             {result.journalLabels?.paymentMethods[e.id]
               ? ` · ${result.journalLabels.paymentMethods[e.id]}`
               : ''}{' '}
-            · {e.billNumber == null ? 'Bill unavailable' : `Bill ${e.billNumber}`} · User:{' '}
-            {e.userName ?? 'Unavailable'}
+            ·{' '}
+            {e.billNumber == null ? financeEntryDescription(e.description) : `Bill ${e.billNumber}`}{' '}
+            · User: {e.userName ?? 'Unavailable'}
             {e.reversesEntryId ? ' · reversal' : ''}
             <span className="mt-1 block font-mono text-sm tabular-nums">
               Debits {e.currency}{' '}
@@ -282,6 +286,19 @@ export async function FinancialStatements({
             {' · '}
             {financeEntryDescription(e.description)}
           </p>
+          <Link
+            className="inline-flex min-h-11 items-center underline focus-visible:outline-2 focus-visible:outline-ring"
+            href={`/pharmacy/accounts/journal-entry-lookup?${new URLSearchParams({
+              branchId,
+              entryId: e.id,
+              fromDate: start,
+              fromTime: '00:00',
+              toDate: end,
+              toTime: '00:00',
+            })}`}
+          >
+            Look up this entry
+          </Link>
           <ul>
             {e.lines.map((l) => (
               <li

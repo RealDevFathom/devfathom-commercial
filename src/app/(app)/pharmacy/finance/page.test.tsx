@@ -43,6 +43,7 @@ const mocks = vi.hoisted(() => ({
   post: vi.fn(),
   importBankLine: vi.fn(),
   reconcile: vi.fn(),
+  publishTaxProfile: vi.fn(),
 }));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({
   resolveTenantActor: vi.fn().mockResolvedValue({ session: { user: { role: 'ADMIN' } } }),
@@ -329,6 +330,78 @@ describe('DEV-103 native AP payments in recent transactions', () => {
   });
 });
 
+describe('QA pack 02: finance page layout and labels', () => {
+  const render = async (query: Record<string, string> = {}) =>
+    renderToStaticMarkup(await PharmacyFinancePage({ searchParams: Promise.resolve(query) }));
+
+  it('puts Working branch straight under the header, with a jump-link row to the sections', async () => {
+    const html = await render();
+    const header = html.indexOf('Pharmacy operations');
+    const branch = html.indexOf('Working branch');
+    const jumps = html.indexOf('aria-label="Jump to a section"');
+    expect(header).toBeGreaterThan(-1);
+    expect(branch).toBeGreaterThan(header);
+    expect(jumps).toBeGreaterThan(branch);
+    for (const id of [
+      'finance-statements',
+      'finance-reports',
+      'finance-margin',
+      'finance-settings',
+    ])
+      expect(html).toContain(`href="#${id}"`);
+    for (const id of [
+      'finance-statements',
+      'finance-reports',
+      'finance-margin',
+      'finance-settings',
+    ])
+      expect(html).toContain(`id="${id}"`);
+  });
+
+  it('draws the Balance sheet header action as a secondary button', async () => {
+    const tree = await PharmacyFinancePage({ searchParams: Promise.resolve({}) });
+    const html = renderToStaticMarkup(sectionProps(tree, PageHeader).actions as ReactElement);
+    expect(html).toContain('bg-secondary');
+    expect(html).not.toMatch(/(^|\s)border-border(\s|")/);
+  });
+
+  it('shows the tender label, not the provider code, for an unsettled payment', async () => {
+    mocks.workspace.mockResolvedValue({
+      mayManageAccounts: true,
+      settlementCandidates: [
+        {
+          id: 't1',
+          type: 'RAAST',
+          provider: 'MANUAL_MERCHANT',
+          amountMinor: 1000,
+          sale: { receiptNumber: 7 },
+          payerName: null,
+          providerRef: null,
+          referenceSkipped: false,
+        },
+      ],
+      settlementBatches: [],
+      transactions: [],
+      bankLines: [],
+      taxProfiles: [],
+      periods: [],
+    });
+    const html = await render();
+    expect(html).not.toContain('MANUAL_MERCHANT');
+  });
+
+  it('asks for the tax rate as a percentage and gives touch-size buttons', async () => {
+    const html = await render();
+    expect(html).toContain('Tax rate (%)');
+    expect(html).not.toContain('Rate (0');
+    expect(html).toContain('placeholder="18"');
+    const buttons = html.match(/<button[^>]*>/g) ?? [];
+    // Switch branch, settlement batch, post transaction and publish tax profile always render.
+    const touch = buttons.filter((button) => /class="[^"]*(^|[\s"])h-11/.test(button));
+    expect(touch.length).toBeGreaterThanOrEqual(4);
+  });
+});
+
 describe('DEV-942 typed finance amounts', () => {
   async function performAction() {
     const tree = await PharmacyFinancePage({ searchParams: Promise.resolve({}) });
@@ -395,6 +468,25 @@ describe('DEV-942 typed finance amounts', () => {
       kind: 'error',
     });
     expect(mocks.post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['18', '0.18'],
+    ['7.5', '0.075'],
+  ])('saves a typed tax rate of %s%% as the fraction %s', async (typed, saved) => {
+    await notice({
+      branchId: 'branch_1',
+      action: 'tax',
+      priceMode: 'INCLUSIVE',
+      rate: typed,
+      profileName: 'Standard',
+      effectiveFrom: '2026-09-12',
+      approvalReference: 'APP-1',
+      medicineHs: '3004',
+      frontShopHs: '3304',
+    });
+    const [{ rules }] = mocks.publishTaxProfile.mock.calls[0];
+    expect(rules.map((rule: { rate: string }) => rule.rate)).toEqual([saved, saved]);
   });
 
   it('posts a typed amount as exact paisa', async () => {

@@ -12,6 +12,7 @@ import { redirect, unstable_rethrow } from 'next/navigation';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
+import { tenderTypeLabel } from '@/lib/pharmacy/finance-labels';
 import { SectionCard } from '@/components/ui/section-card';
 import { ManualPaymentSettingsPanel } from '@/components/pharmacy/counter/manual-payment-settings-panel';
 import { KhataReminderSettingsPanel } from '@/components/pharmacy/counter/khata-reminder-settings-panel';
@@ -55,6 +56,12 @@ const label = (value: string) =>
     .replace(/^./, (c) => c.toUpperCase());
 const money = (minor: number) =>
   `PKR ${(minor / 100).toLocaleString('en-PK', { minimumFractionDigits: 2 })}`;
+/** Staff type a percentage (18); the rule stores a fraction (0.18). Bad input passes through so the server refuses it. */
+const taxRateFromPercent = (value: string) => {
+  const percent = Number(value);
+  if (value.trim() === '' || !Number.isFinite(percent)) return value;
+  return String(Math.round(percent * 1e6) / 1e8);
+};
 const destination = (branchId: string, notice: string, kind: 'success' | 'error' = 'success') =>
   `${route}?${new URLSearchParams({ branch: branchId, notice, kind })}`;
 
@@ -282,7 +289,7 @@ export default async function PharmacyFinancePage({
       if (action === 'tax') {
         const common = {
           priceMode: field(data, 'priceMode') as 'INCLUSIVE' | 'EXCLUSIVE',
-          rate: field(data, 'rate'),
+          rate: taxRateFromPercent(field(data, 'rate')),
           roundingScale: 2,
           sroReference: field(data, 'sroReference') || undefined,
         };
@@ -338,100 +345,12 @@ export default async function PharmacyFinancePage({
         actions={
           <Link
             href={`/pharmacy/accounts/balance-sheet?${new URLSearchParams({ branch: branch.id })}`}
-            className={buttonVariants({ variant: 'outline', size: 'lg' })}
+            className={buttonVariants({ variant: 'secondary', size: 'lg' })}
           >
             Balance sheet
           </Link>
         }
       />
-      <Suspense fallback={<LedgerReportsLoading />}>
-        <FinancialStatements
-          caller={caller}
-          branchId={branch.id}
-          from={ledgerFrom}
-          to={ledgerTo}
-          page={query.journalPage}
-          timeZone={timeZone}
-          dayEnd={branch.businessDayEndsAtHistory}
-        />
-      </Suspense>
-      <Suspense
-        key={[branch.id, ledgerFrom, ledgerTo, query.ledgerAt, query.ledgerBy].join(':')}
-        fallback={<LedgerReportsLoading />}
-      >
-        <LedgerReportsSection
-          caller={caller}
-          branch={branch}
-          from={ledgerFrom}
-          to={ledgerTo}
-          at={query.ledgerAt}
-          by={query.ledgerBy}
-          marginFrom={query.marginFrom}
-          marginTo={query.marginTo}
-          profitBy={query.profitBy}
-          timeZone={timeZone}
-        />
-      </Suspense>
-      <Suspense
-        key={[branch.id, ledgerFrom, ledgerTo, query.profitBy].join(':')}
-        fallback={
-          <SectionCard title="True profit" titleLevel={2}>
-            <p role="status" className="text-sm text-text-muted">
-              Loading true profit from posted landed cost… No financial data is being changed.
-            </p>
-          </SectionCard>
-        }
-      >
-        <TrueProfitSection
-          caller={caller}
-          branch={branch}
-          from={ledgerFrom}
-          to={ledgerTo}
-          by={query.profitBy}
-          preserved={{
-            ledgerFrom: query.ledgerFrom,
-            ledgerTo: query.ledgerTo,
-            ledgerAt: query.ledgerAt,
-            ledgerBy: query.ledgerBy,
-            marginFrom: query.marginFrom,
-            marginTo: query.marginTo,
-          }}
-          timeZone={timeZone}
-        />
-      </Suspense>
-      <Suspense
-        fallback={
-          <SectionCard title="Gross-margin comparison" titleLevel={2}>
-            <p role="status">Loading posted ledger comparison…</p>
-          </SectionCard>
-        }
-      >
-        <MarginComparisonSection
-          caller={caller}
-          branch={branch}
-          from={query.marginFrom}
-          to={query.marginTo}
-          ledgerFrom={query.ledgerFrom}
-          ledgerTo={query.ledgerTo}
-          ledgerAt={query.ledgerAt}
-          ledgerBy={query.ledgerBy}
-          profitBy={query.profitBy}
-          timeZone={timeZone}
-        />
-      </Suspense>
-      {query.notice ? (
-        <div
-          role={query.kind === 'error' ? 'alert' : 'status'}
-          className={`rounded-[var(--radius-sm)] border p-4 text-sm ${query.kind === 'error' ? 'border-destructive bg-destructive-subtle text-destructive-foreground' : 'border-success bg-success-subtle text-success-foreground'}`}
-        >
-          {query.notice}
-        </div>
-      ) : null}
-      {!workspace.mayManageAccounts && (
-        <SectionCard title="View-only finance access">
-          <p className="text-sm text-text-muted">{PHARMACY_FINANCE_MANAGE_DENIED_MESSAGE}</p>
-        </SectionCard>
-      )}
       <SectionCard title="Working branch" eyebrow="Organization scope">
         <form method="get" className="flex flex-wrap items-end gap-3">
           {(
@@ -457,270 +376,401 @@ export default async function PharmacyFinancePage({
               ))}
             </StudioSelect>
           </label>
-          <Button type="submit" variant="secondary">
+          <Button type="submit" variant="secondary" size="touch">
             Switch branch
           </Button>
         </form>
       </SectionCard>
-      <ManualPaymentSettingsPanel key={branch.id} branchId={branch.id} />
-      <KhataReminderSettingsPanel key={`khata-reminders-${branch.id}`} branchId={branch.id} />
-      <DiscountMaximumPanel key={`discount-maximum-${branch.id}`} branchId={branch.id} />
-      <DayEndHourPanel key={`day-end-hour-${branch.id}`} branchId={branch.id} />
-      <BillDiscountSettingPanel key={`bill-discount-${branch.id}`} branchId={branch.id} />
-      <SectionCard
-        title="Create POS settlement batch"
-        eyebrow="Card · Raast · wallet · bank transfer"
-      >
-        {workspace.settlementCandidates.length ? (
-          <form action={perform} className="grid gap-4 md:grid-cols-3">
-            <input type="hidden" name="action" value="settlement-batch" />
-            <input type="hidden" name="branchId" value={branch.id} />
-            <label className="text-sm text-text-body">
-              Batch reference
-              <Input
-                className="mt-1 min-h-11"
-                name="reference"
-                required
-                placeholder="SET-2026-001"
-              />
-            </label>
-            <label className="text-sm text-text-body">
-              Provider
-              <Input
-                className="mt-1 min-h-11"
-                name="provider"
-                required
-                placeholder="Bank or wallet provider"
-              />
-            </label>
-            <label className="text-sm text-text-body">
-              Business date
-              <Input
-                className="mt-1 min-h-11"
-                name="businessDate"
-                type="date"
-                required
-                defaultValue={today}
-              />
-            </label>
-            <label className="text-sm text-text-body">
-              Tender type
-              <StudioSelect className={inputClass} name="tenderType">
-                <option value="CARD">Card</option>
-                <option value="WALLET">Wallet</option>
-                <option value="BANK_TRANSFER">Bank transfer</option>
-                <option value="RAAST">Raast</option>
-                <option value="JAZZCASH">JazzCash</option>
-                <option value="EASYPAISA">Easypaisa</option>
-              </StudioSelect>
-            </label>
-            <fieldset className="space-y-2 md:col-span-2">
-              <legend className="text-sm text-text-body">Unsettled POS tenders</legend>
-              {workspace.settlementCandidates.map((tender) => (
-                <label
-                  className="flex min-h-11 items-center gap-3 rounded-[var(--radius-sm)] border border-border-subtle px-3 text-sm"
-                  key={tender.id}
-                >
-                  <input name="tenderIds" type="checkbox" value={tender.id} />
-                  <span>
-                    Receipt {tender.sale.receiptNumber ?? 'pending'} · {label(tender.type)} ·{' '}
-                    {tender.provider ?? 'Direct'} · {money(tender.amountMinor)}
-                    {tender.payerName ? ` · ${tender.payerName}` : ''}
-                    {tender.providerRef
-                      ? ` · Ref ${tender.providerRef}`
-                      : tender.referenceSkipped
-                        ? ' · Reference skipped'
-                        : ''}
-                  </span>
-                </label>
-              ))}
-            </fieldset>
-            <Button disabled={!workspace.mayManageAccounts} className="md:col-span-3" type="submit">
-              Create settlement batch
-            </Button>
-          </form>
-        ) : (
-          <p className="text-sm text-text-muted">
-            No unsettled electronic POS tenders. Card, wallet, or bank-transfer sales appear here
-            automatically.
-          </p>
-        )}
-        {workspace.settlementBatches.length ? (
-          <div className="mt-5 space-y-2">
-            {workspace.settlementBatches.map((batch) => (
-              <div
-                className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-border-subtle p-3"
-                key={batch.id}
-              >
-                <span className="text-sm text-text-strong">
-                  {batch.reference} · {batch.provider} · {batch.tenders.length} tenders
-                </span>
-                <span className="tabular-nums text-sm text-text-muted">
-                  {money(batch.expectedMinor)} · Matched {money(batch.settledMinor ?? 0)}
-                </span>
-              </div>
-            ))}
-          </div>
-        ) : null}
-      </SectionCard>
-      <div className="grid gap-6 xl:grid-cols-2">
-        <SectionCard title="Record money movement" eyebrow="Cash and bank">
-          <form action={perform} className="grid gap-4 sm:grid-cols-2">
-            <input type="hidden" name="action" value="post" />
-            <input type="hidden" name="branchId" value={branch.id} />
-            <label className="text-sm text-text-body">
-              Workflow
-              <StudioSelect className={inputClass} name="transactionKind" required>
-                {[
-                  'SUPPLIER_PAYMENT',
-                  'CUSTOMER_RECEIPT',
-                  'EXPENSE',
-                  'PETTY_CASH',
-                  'BANK_DEPOSIT',
-                  'SETTLEMENT',
-                  'VOUCHER',
-                  'CHEQUE',
-                ].map((kind) => (
-                  <option key={kind} value={kind}>
-                    {label(kind)}
-                  </option>
-                ))}
-              </StudioSelect>
-            </label>
-            <label className="text-sm text-text-body">
-              Reference
-              <Input
-                className="mt-1 min-h-11"
-                name="reference"
-                required
-                placeholder="PV-2026-001"
-              />
-            </label>
-            <label className="text-sm text-text-body">
-              Amount (PKR)
-              <Input
-                className="mt-1 min-h-11"
-                name="amount"
-                required
-                type="number"
-                min="0.01"
-                step="0.01"
-              />
-            </label>
-            <label className="text-sm text-text-body">
-              Posting date
-              <Input
-                className="mt-1 min-h-11"
-                name="occurredAt"
-                required
-                type="date"
-                defaultValue={today}
-              />
-            </label>
-            <label className="text-sm text-text-body">
-              Counterparty name
-              <Input
-                className="mt-1 min-h-11"
-                name="counterpartyName"
-                placeholder="Supplier or customer"
-              />
-            </label>
-            <label className="text-sm text-text-body">
-              Pay from / receive into
-              <StudioSelect className={inputClass} name="fundingAccount">
-                <option value="BANK">Bank</option>
-                <option value="CASH">Cash / petty cash</option>
-              </StudioSelect>
-            </label>
-            <label className="text-sm text-text-body">
-              Bank reference
-              <Input className="mt-1 min-h-11" name="bankReference" />
-            </label>
-            <label className="text-sm text-text-body">
-              Cheque number (cheque only)
-              <Input className="mt-1 min-h-11" name="chequeNumber" />
-            </label>
-            <label className="text-sm text-text-body">
-              Cheque due date
-              <Input className="mt-1 min-h-11" name="chequeDueAt" type="date" />
-            </label>
-            <label className="text-sm text-text-body sm:col-span-2">
-              Memo
-              <Input className="mt-1 min-h-11" name="memo" />
-            </label>
-            <Button disabled={!workspace.mayManageAccounts} className="sm:col-span-2" type="submit">
-              Post transaction
-            </Button>
-          </form>
-        </SectionCard>
-        <SectionCard title="Close accounting period" eyebrow="Controlled close">
-          <form action={perform} className="grid gap-4 sm:grid-cols-2">
-            <input type="hidden" name="action" value="close" />
-            <input type="hidden" name="branchId" value={branch.id} />
-            <label className="text-sm text-text-body">
-              Period starts
-              <Input className="mt-1 min-h-11" type="date" name="startsAt" required />
-            </label>
-            <label className="text-sm text-text-body">
-              Period ends (exclusive)
-              <Input className="mt-1 min-h-11" type="date" name="endsAt" required />
-            </label>
-            <Button
-              disabled={!workspace.mayManageAccounts}
-              className="sm:col-span-2"
-              type="submit"
-              variant="destructive"
-            >
-              Close period
-            </Button>
-          </form>
-          <div className="mt-5 space-y-3">
-            {workspace.periods.length ? (
-              workspace.periods.map((period) => (
-                <div
-                  key={period.id}
-                  className="rounded-[var(--radius-sm)] border border-border-subtle p-3"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-sm text-text-strong">
-                      {dated(period.startsAt)} – {dated(period.endsAt)}
-                    </span>
-                    <StatusPill
-                      status={label(period.status)}
-                      tone={period.status === 'CLOSED' ? 'warning' : 'success'}
-                    />
-                  </div>
-                  {period.status === 'CLOSED' ? (
-                    <form action={perform} className="mt-3 flex flex-wrap gap-2">
-                      <input type="hidden" name="action" value="reopen" />
-                      <input type="hidden" name="branchId" value={branch.id} />
-                      <input type="hidden" name="periodId" value={period.id} />
-                      <Input
-                        className="min-h-11 flex-1"
-                        name="reason"
-                        required
-                        placeholder="Reason for controlled reopen"
-                      />
-                      <Button
-                        disabled={!workspace.mayManageAccounts}
-                        type="submit"
-                        variant="secondary"
-                      >
-                        Reopen
-                      </Button>
-                    </form>
-                  ) : (
-                    <p className="mt-2 text-xs text-text-muted">Reopened: {period.reopenReason}</p>
-                  )}
-                </div>
-              ))
-            ) : (
-              <p className="text-sm text-text-muted">
-                No closed periods yet. Close a completed date range to prevent back-posting.
+      <nav aria-label="Jump to a section" className="flex flex-wrap gap-2 text-sm">
+        {[
+          ['#finance-statements', 'Statements and journal'],
+          ['#finance-reports', 'Reports'],
+          ['#finance-margin', 'Margin comparison'],
+          ['#finance-settings', 'Settings'],
+          ['#finance-settlement', 'Settlement and money movement'],
+          ['#finance-tax', 'Tax profile'],
+        ].map(([href, text]) => (
+          <a
+            key={href}
+            href={href}
+            className="inline-flex min-h-11 items-center rounded-[var(--radius-sm)] border border-border-default px-3 text-text-body underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            {text}
+          </a>
+        ))}
+      </nav>
+      <div id="finance-statements" className="scroll-mt-4">
+        <Suspense fallback={<LedgerReportsLoading />}>
+          <FinancialStatements
+            caller={caller}
+            branchId={branch.id}
+            from={ledgerFrom}
+            to={ledgerTo}
+            page={query.journalPage}
+            timeZone={timeZone}
+            dayEnd={branch.businessDayEndsAtHistory}
+          />
+        </Suspense>
+      </div>
+      <div id="finance-reports" className="scroll-mt-4 space-y-6">
+        <Suspense
+          key={[branch.id, ledgerFrom, ledgerTo, query.ledgerAt, query.ledgerBy].join(':')}
+          fallback={<LedgerReportsLoading />}
+        >
+          <LedgerReportsSection
+            caller={caller}
+            branch={branch}
+            from={ledgerFrom}
+            to={ledgerTo}
+            at={query.ledgerAt}
+            by={query.ledgerBy}
+            marginFrom={query.marginFrom}
+            marginTo={query.marginTo}
+            profitBy={query.profitBy}
+            timeZone={timeZone}
+          />
+        </Suspense>
+        <Suspense
+          key={[branch.id, ledgerFrom, ledgerTo, query.profitBy].join(':')}
+          fallback={
+            <SectionCard title="True profit" titleLevel={2}>
+              <p role="status" className="text-sm text-text-muted">
+                Loading true profit from posted landed cost… No financial data is being changed.
               </p>
-            )}
-          </div>
+            </SectionCard>
+          }
+        >
+          <TrueProfitSection
+            caller={caller}
+            branch={branch}
+            from={ledgerFrom}
+            to={ledgerTo}
+            by={query.profitBy}
+            preserved={{
+              ledgerFrom: query.ledgerFrom,
+              ledgerTo: query.ledgerTo,
+              ledgerAt: query.ledgerAt,
+              ledgerBy: query.ledgerBy,
+              marginFrom: query.marginFrom,
+              marginTo: query.marginTo,
+            }}
+            timeZone={timeZone}
+          />
+        </Suspense>
+      </div>
+      <div id="finance-margin" className="scroll-mt-4">
+        <Suspense
+          fallback={
+            <SectionCard title="Gross-margin comparison" titleLevel={2}>
+              <p role="status">Loading posted ledger comparison…</p>
+            </SectionCard>
+          }
+        >
+          <MarginComparisonSection
+            caller={caller}
+            branch={branch}
+            from={query.marginFrom}
+            to={query.marginTo}
+            ledgerFrom={query.ledgerFrom}
+            ledgerTo={query.ledgerTo}
+            ledgerAt={query.ledgerAt}
+            ledgerBy={query.ledgerBy}
+            profitBy={query.profitBy}
+            timeZone={timeZone}
+          />
+        </Suspense>
+      </div>
+      {query.notice ? (
+        <div
+          role={query.kind === 'error' ? 'alert' : 'status'}
+          className={`rounded-[var(--radius-sm)] border p-4 text-sm ${query.kind === 'error' ? 'border-destructive bg-destructive-subtle text-destructive-foreground' : 'border-success bg-success-subtle text-success-foreground'}`}
+        >
+          {query.notice}
+        </div>
+      ) : null}
+      {!workspace.mayManageAccounts && (
+        <SectionCard title="View-only finance access">
+          <p className="text-sm text-text-muted">{PHARMACY_FINANCE_MANAGE_DENIED_MESSAGE}</p>
         </SectionCard>
+      )}
+      <div id="finance-settings" className="scroll-mt-4 space-y-6">
+        <ManualPaymentSettingsPanel key={branch.id} branchId={branch.id} />
+        <KhataReminderSettingsPanel key={`khata-reminders-${branch.id}`} branchId={branch.id} />
+        <DiscountMaximumPanel key={`discount-maximum-${branch.id}`} branchId={branch.id} />
+        <DayEndHourPanel key={`day-end-hour-${branch.id}`} branchId={branch.id} />
+        <BillDiscountSettingPanel key={`bill-discount-${branch.id}`} branchId={branch.id} />
+      </div>
+      <div id="finance-settlement" className="scroll-mt-4">
+        <SectionCard
+          title="Create POS settlement batch"
+          eyebrow="Card · Raast · wallet · bank transfer"
+        >
+          {workspace.settlementCandidates.length ? (
+            <form action={perform} className="grid gap-4 md:grid-cols-3">
+              <input type="hidden" name="action" value="settlement-batch" />
+              <input type="hidden" name="branchId" value={branch.id} />
+              <label className="text-sm text-text-body">
+                Batch reference
+                <Input
+                  className="mt-1 min-h-11"
+                  name="reference"
+                  required
+                  placeholder="SET-2026-001"
+                />
+              </label>
+              <label className="text-sm text-text-body">
+                Provider
+                <Input
+                  className="mt-1 min-h-11"
+                  name="provider"
+                  required
+                  placeholder="Bank or wallet provider"
+                />
+              </label>
+              <label className="text-sm text-text-body">
+                Business date
+                <Input
+                  className="mt-1 min-h-11"
+                  name="businessDate"
+                  type="date"
+                  required
+                  defaultValue={today}
+                />
+              </label>
+              <label className="text-sm text-text-body">
+                Tender type
+                <StudioSelect className={inputClass} name="tenderType">
+                  <option value="CARD">Card</option>
+                  <option value="WALLET">Wallet</option>
+                  <option value="BANK_TRANSFER">Bank transfer</option>
+                  <option value="RAAST">Raast</option>
+                  <option value="JAZZCASH">JazzCash</option>
+                  <option value="EASYPAISA">Easypaisa</option>
+                </StudioSelect>
+              </label>
+              <fieldset className="space-y-2 md:col-span-2">
+                <legend className="text-sm text-text-body">Unsettled POS tenders</legend>
+                {workspace.settlementCandidates.map((tender) => (
+                  <label
+                    className="flex min-h-11 items-center gap-3 rounded-[var(--radius-sm)] border border-border-subtle px-3 text-sm"
+                    key={tender.id}
+                  >
+                    <input name="tenderIds" type="checkbox" value={tender.id} />
+                    <span>
+                      Receipt {tender.sale.receiptNumber ?? 'pending'} · {label(tender.type)} ·{' '}
+                      {tender.provider ? tenderTypeLabel(tender.provider) : 'Direct'} ·{' '}
+                      {money(tender.amountMinor)}
+                      {tender.payerName ? ` · ${tender.payerName}` : ''}
+                      {tender.providerRef
+                        ? ` · Ref ${tender.providerRef}`
+                        : tender.referenceSkipped
+                          ? ' · Reference skipped'
+                          : ''}
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+              <Button
+                size="touch"
+                disabled={!workspace.mayManageAccounts}
+                className="md:col-span-3"
+                type="submit"
+              >
+                Create settlement batch
+              </Button>
+            </form>
+          ) : (
+            <p className="text-sm text-text-muted">
+              No unsettled electronic POS tenders. Card, wallet, or bank-transfer sales appear here
+              automatically.
+            </p>
+          )}
+          {workspace.settlementBatches.length ? (
+            <div className="mt-5 space-y-2">
+              {workspace.settlementBatches.map((batch) => (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-border-subtle p-3"
+                  key={batch.id}
+                >
+                  <span className="text-sm text-text-strong">
+                    {batch.reference} · {batch.provider} · {batch.tenders.length} tenders
+                  </span>
+                  <span className="tabular-nums text-sm text-text-muted">
+                    {money(batch.expectedMinor)} · Matched {money(batch.settledMinor ?? 0)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </SectionCard>
+        <div className="grid gap-6 xl:grid-cols-2">
+          <SectionCard title="Record money movement" eyebrow="Cash and bank">
+            <form action={perform} className="grid gap-4 sm:grid-cols-2">
+              <input type="hidden" name="action" value="post" />
+              <input type="hidden" name="branchId" value={branch.id} />
+              <label className="text-sm text-text-body">
+                Workflow
+                <StudioSelect className={inputClass} name="transactionKind" required>
+                  {[
+                    'SUPPLIER_PAYMENT',
+                    'CUSTOMER_RECEIPT',
+                    'EXPENSE',
+                    'PETTY_CASH',
+                    'BANK_DEPOSIT',
+                    'SETTLEMENT',
+                    'VOUCHER',
+                    'CHEQUE',
+                  ].map((kind) => (
+                    <option key={kind} value={kind}>
+                      {label(kind)}
+                    </option>
+                  ))}
+                </StudioSelect>
+              </label>
+              <label className="text-sm text-text-body">
+                Reference
+                <Input
+                  className="mt-1 min-h-11"
+                  name="reference"
+                  required
+                  placeholder="PV-2026-001"
+                />
+              </label>
+              <label className="text-sm text-text-body">
+                Amount (PKR)
+                <Input
+                  className="mt-1 min-h-11"
+                  name="amount"
+                  required
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                />
+              </label>
+              <label className="text-sm text-text-body">
+                Posting date
+                <Input
+                  className="mt-1 min-h-11"
+                  name="occurredAt"
+                  required
+                  type="date"
+                  defaultValue={today}
+                />
+              </label>
+              <label className="text-sm text-text-body">
+                Counterparty name
+                <Input
+                  className="mt-1 min-h-11"
+                  name="counterpartyName"
+                  placeholder="Supplier or customer"
+                />
+              </label>
+              <label className="text-sm text-text-body">
+                Pay from / receive into
+                <StudioSelect className={inputClass} name="fundingAccount">
+                  <option value="BANK">Bank</option>
+                  <option value="CASH">Cash / petty cash</option>
+                </StudioSelect>
+              </label>
+              <label className="text-sm text-text-body">
+                Bank reference
+                <Input className="mt-1 min-h-11" name="bankReference" />
+              </label>
+              <label className="text-sm text-text-body">
+                Cheque number (cheque only)
+                <Input className="mt-1 min-h-11" name="chequeNumber" />
+              </label>
+              <label className="text-sm text-text-body">
+                Cheque due date
+                <Input className="mt-1 min-h-11" name="chequeDueAt" type="date" />
+              </label>
+              <label className="text-sm text-text-body sm:col-span-2">
+                Memo
+                <Input className="mt-1 min-h-11" name="memo" />
+              </label>
+              <Button
+                size="touch"
+                disabled={!workspace.mayManageAccounts}
+                className="sm:col-span-2"
+                type="submit"
+              >
+                Post transaction
+              </Button>
+            </form>
+          </SectionCard>
+          <SectionCard title="Close accounting period" eyebrow="Controlled close">
+            <form action={perform} className="grid gap-4 sm:grid-cols-2">
+              <input type="hidden" name="action" value="close" />
+              <input type="hidden" name="branchId" value={branch.id} />
+              <label className="text-sm text-text-body">
+                Period starts
+                <Input className="mt-1 min-h-11" type="date" name="startsAt" required />
+              </label>
+              <label className="text-sm text-text-body">
+                Period ends (exclusive)
+                <Input className="mt-1 min-h-11" type="date" name="endsAt" required />
+              </label>
+              <Button
+                size="touch"
+                disabled={!workspace.mayManageAccounts}
+                className="sm:col-span-2"
+                type="submit"
+                variant="destructive"
+              >
+                Close period
+              </Button>
+            </form>
+            <div className="mt-5 space-y-3">
+              {workspace.periods.length ? (
+                workspace.periods.map((period) => (
+                  <div
+                    key={period.id}
+                    className="rounded-[var(--radius-sm)] border border-border-subtle p-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-sm text-text-strong">
+                        {dated(period.startsAt)} – {dated(period.endsAt)}
+                      </span>
+                      <StatusPill
+                        status={label(period.status)}
+                        tone={period.status === 'CLOSED' ? 'warning' : 'success'}
+                      />
+                    </div>
+                    {period.status === 'CLOSED' ? (
+                      <form action={perform} className="mt-3 flex flex-wrap gap-2">
+                        <input type="hidden" name="action" value="reopen" />
+                        <input type="hidden" name="branchId" value={branch.id} />
+                        <input type="hidden" name="periodId" value={period.id} />
+                        <Input
+                          className="min-h-11 flex-1"
+                          name="reason"
+                          required
+                          placeholder="Reason for controlled reopen"
+                        />
+                        <Button
+                          size="touch"
+                          disabled={!workspace.mayManageAccounts}
+                          type="submit"
+                          variant="secondary"
+                        >
+                          Reopen
+                        </Button>
+                      </form>
+                    ) : (
+                      <p className="mt-2 text-xs text-text-muted">
+                        Reopened: {period.reopenReason}
+                      </p>
+                    )}
+                  </div>
+                ))
+              ) : (
+                <p className="text-sm text-text-muted">
+                  No closed periods yet. Close a completed date range to prevent back-posting.
+                </p>
+              )}
+            </div>
+          </SectionCard>
+        </div>
       </div>
       <SectionCard title="Recent transactions" eyebrow="Balanced shared journal">
         {workspace.transactions.length ? (
@@ -787,6 +837,7 @@ export default async function PharmacyFinancePage({
                           placeholder="Reversal reason"
                         />
                         <Button
+                          size="touch"
                           disabled={!workspace.mayManageAccounts}
                           type="submit"
                           variant="destructive"
@@ -854,7 +905,7 @@ export default async function PharmacyFinancePage({
                   required
                 />
               </label>
-              <Button disabled={!workspace.mayManageAccounts} type="submit">
+              <Button size="touch" disabled={!workspace.mayManageAccounts} type="submit">
                 Match POS settlement to statement
               </Button>
             </form>
@@ -883,6 +934,7 @@ export default async function PharmacyFinancePage({
               <Input className="mt-1 min-h-11" name="description" required />
             </label>
             <Button
+              size="touch"
               disabled={!workspace.mayManageAccounts}
               type="submit"
               variant="secondary"
@@ -931,7 +983,7 @@ export default async function PharmacyFinancePage({
                   required
                 />
               </label>
-              <Button disabled={!workspace.mayManageAccounts} type="submit">
+              <Button size="touch" disabled={!workspace.mayManageAccounts} type="submit">
                 Match selected records
               </Button>
             </form>
@@ -941,7 +993,11 @@ export default async function PharmacyFinancePage({
             </p>
           )}
         </SectionCard>
-        <SectionCard title="Publish tax profile" eyebrow="Tax · Accountant approval">
+        <SectionCard
+          id="finance-tax"
+          title="Publish tax profile"
+          eyebrow="Tax · Accountant approval"
+        >
           <a
             href={`/pharmacy/accounts/tax-profile-review?${new URLSearchParams({ branch: branch.id })}`}
             className="mb-5 inline-flex min-h-11 items-center text-sm text-primary underline underline-offset-4 hover:text-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -976,8 +1032,14 @@ export default async function PharmacyFinancePage({
               <Input className="mt-1 min-h-11" name="frontShopHs" required />
             </label>
             <label className="text-sm">
-              Rate (0–1)
-              <Input className="mt-1 min-h-11" name="rate" required placeholder="0.18" />
+              Tax rate (%)
+              <Input
+                className="mt-1 min-h-11"
+                name="rate"
+                required
+                inputMode="decimal"
+                placeholder="18"
+              />
             </label>
             <label className="text-sm">
               Price mode
@@ -993,7 +1055,12 @@ export default async function PharmacyFinancePage({
                 Verify against the final gazette before operational use.
               </span>
             </label>
-            <Button disabled={!workspace.mayManageAccounts} type="submit" className="sm:col-span-2">
+            <Button
+              size="touch"
+              disabled={!workspace.mayManageAccounts}
+              type="submit"
+              className="sm:col-span-2"
+            >
               Publish approved version
             </Button>
           </form>
