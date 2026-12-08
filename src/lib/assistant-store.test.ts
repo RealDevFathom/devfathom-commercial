@@ -130,4 +130,31 @@ describe('organization-bound Ask Fathom presentation state', () => {
     store.setOpen(true);
     expect(useAssistant.getState().open).toBe(true);
   });
+
+  it('hides the launcher and says why in a demo workspace', () => {
+    const store = useAssistant.getState();
+    store.setOrganization('org-a');
+    store.confirmSettings(settings(true), 10);
+    store.setOpen(true);
+    store.confirmSettings(
+      {
+        organizationId: 'org-a',
+        askFathomEnabled: true,
+        available: false,
+        unavailableReason: 'DEMO_WORKSPACE',
+      },
+      20
+    );
+    expect(useAssistant.getState()).toMatchObject({
+      open: false,
+      hasOpened: false,
+      unavailableReason: 'DEMO_WORKSPACE',
+    });
+    expect(isAssistantAvailable(useAssistant.getState(), 'org-a')).toBe(false);
+    store.setOpen(true);
+    expect(useAssistant.getState().open).toBe(false);
+    expect(assistantAvailabilityMessage(useAssistant.getState(), 'org-a')).toBe(
+      'Ask Fathom is not available in demo workspaces.'
+    );
+  });
 });
