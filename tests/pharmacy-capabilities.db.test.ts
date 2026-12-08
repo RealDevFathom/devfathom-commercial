@@ -51,7 +51,7 @@ const pharmacistCloseMigration = readFileSync(
 // new tenants only. DEV-952 brings legacy Pharmacist day-close grants up to date.
 const laterTemplateGrants: Record<string, readonly string[]> = {
   ...PHARMACY_SOP_TEMPLATE_GRANTS,
-  // DEV-958: `pharmacy:shift-close` is backfilled by 20261208000100, after the migrations replayed here.
+  // DEV-958: `pharmacy:shift-close` is backfilled by 20261208000700, after the migrations replayed here.
   cashier: [...(PHARMACY_SOP_TEMPLATE_GRANTS.cashier ?? []), 'pharmacy:shift-close'],
   'owner-operator': [
     ...(PHARMACY_SOP_TEMPLATE_GRANTS['owner-operator'] ?? []),

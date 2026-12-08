@@ -20,7 +20,7 @@ const migration = readFileSync(
   .replace(/^BEGIN;$/m, '')
   .replace(/^COMMIT;$/m, '');
 const fullTemplate = PHARMACY_ROLE_TEMPLATES.find((role) => role.key === 'pharmacist-cashier')!;
-// DEV-958: `pharmacy:shift-close` joined this template later; 20261208000100 backfills it.
+// DEV-958: `pharmacy:shift-close` joined this template later; 20261208000700 backfills it.
 const template = {
   ...fullTemplate,
   capabilities: fullTemplate.capabilities.filter(

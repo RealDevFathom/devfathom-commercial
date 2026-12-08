@@ -52,7 +52,7 @@ it('starts on closing cash once a day, with nothing to save until the owner chan
   render(<OnboardingCashClosing />);
   expect(screen.getByRole('radio', { name: /Close cash once a day/ })).toBeChecked();
   expect(screen.getByRole('radio', { name: /Close cash every shift/ })).not.toBeChecked();
-  expect(screen.getByLabelText('The business day ends at')).toHaveValue('0');
+  expect(screen.getByLabelText('The business day ends at', { selector: 'select' })).toHaveValue('0');
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   expect(mocks.setMode).not.toHaveBeenCalled();
   expect(screen.getByRole('link', { name: 'Open branch settings' })).toHaveAttribute(
@@ -64,7 +64,7 @@ it('starts on closing cash once a day, with nothing to save until the owner chan
 it('writes the choice and the day-end hour through the branch setting procedures', async () => {
   render(<OnboardingCashClosing />);
   fireEvent.click(screen.getByRole('radio', { name: /Close cash every shift/ }));
-  fireEvent.change(screen.getByLabelText('The business day ends at'), { target: { value: '5' } });
+  fireEvent.change(screen.getByLabelText('The business day ends at', { selector: 'select' }), { target: { value: '5' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Saved for Main.'));
   expect(mocks.setMode).toHaveBeenCalledWith({ branchId: 'branch-a', enabled: true });
@@ -90,7 +90,7 @@ it("shows the server's refusal and does not touch the hour when the mode is refu
   mocks.setMode.mockRejectedValue(new Error('Close the open shifts first.'));
   render(<OnboardingCashClosing />);
   fireEvent.click(screen.getByRole('radio', { name: /Close cash every shift/ }));
-  fireEvent.change(screen.getByLabelText('The business day ends at'), { target: { value: '2' } });
+  fireEvent.change(screen.getByLabelText('The business day ends at', { selector: 'select' }), { target: { value: '2' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() =>
     expect(screen.getByRole('alert')).toHaveTextContent('Close the open shifts first.')
@@ -111,4 +111,27 @@ it('shows nothing to someone who is not the owner, and handles load, error and n
   mocks.modes.mockReturnValue({ data: [] });
   view.rerender(<OnboardingCashClosing />);
   expect(screen.getByText(/Add a branch/)).toBeVisible();
+});
+
+it('says nothing was saved when the choice itself is refused', async () => {
+  mocks.setMode.mockRejectedValue(new Error('Close the open shifts first.'));
+  render(<OnboardingCashClosing />);
+  fireEvent.click(screen.getByRole('radio', { name: /Close cash every shift/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Nothing was saved.'));
+});
+
+it('says the choice was saved when only the day-end hour fails', async () => {
+  mocks.saveHour.mockRejectedValue(new Error('Someone else changed this. Reload and try again.'));
+  render(<OnboardingCashClosing />);
+  fireEvent.click(screen.getByRole('radio', { name: /Close cash every shift/ }));
+  fireEvent.change(screen.getByLabelText('The business day ends at', { selector: 'select' }), { target: { value: '5' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() =>
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Your cash closing choice was saved, but the time the business day ends was not.'
+    )
+  );
+  expect(screen.getByRole('alert')).not.toHaveTextContent('Nothing was saved');
+  expect(mocks.setMode).toHaveBeenCalledTimes(1);
 });

@@ -26,7 +26,7 @@ const otherVerticalOrg = `org_sc_agency_${suffix}`;
 const role = (name: string) => `role_sc_${name}_${suffix}`;
 const user = (name: string) => `user_sc_${name}_${suffix}`;
 const MIGRATION = readFileSync(
-  'prisma/migrations/20261208000100_pharmacy_shift_close_permission/migration.sql',
+  'prisma/migrations/20261208000700_pharmacy_shift_close_permission/migration.sql',
   'utf8'
 );
 

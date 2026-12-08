@@ -22,6 +22,8 @@ import { canAccessPharmacyCounter, canClosePharmacyDay } from './pharmacy-sales'
  *   `pharmacy:close`, or a manager actively assigned to a branch).
  * - `pharmacy:inventory` / `pharmacy:manage` — inventory, for stock staff and
  *   managers (DEV-240); administrators keep it as before.
+ * - `pharmacy:shift-close` — whether the counter offers Close shift (DEV-958); the server
+ *   still refuses a close without it.
  * - `pharmacy:safety` — with `pharmacy:dispense`, opens the substitution workspace
  *   (DEV-35), so the counter only links there for a holder of either.
  */
@@ -36,6 +38,7 @@ export const PHARMACY_NAVIGATION_CAPABILITIES = [
   'pharmacy:safety',
   'pharmacy:inventory',
   'pharmacy:manage',
+  'pharmacy:shift-close',
 ] as const satisfies readonly Action[];
 
 export type PharmacyNavigationCapability = (typeof PHARMACY_NAVIGATION_CAPABILITIES)[number];

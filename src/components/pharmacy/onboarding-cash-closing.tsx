@@ -12,6 +12,7 @@ import Link from 'next/link';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { SectionCard } from '@/components/ui/section-card';
+import { SelectField } from '@/components/ui/select-field';
 import {
   PHARMACY_DEFAULT_DAY_END_HOUR,
   PHARMACY_MAX_DAY_END_HOUR,
@@ -68,9 +69,12 @@ function BranchClosing({ branch }: { branch: Branch }) {
     if (busy || (!modeChanged && !hourChanged)) return;
     setNotice('');
     setProblem('');
+    let modeSaved = false;
     try {
-      if (modeChanged)
+      if (modeChanged) {
         await setMode.mutateAsync({ branchId: branch.id, enabled: mode === 'shift' });
+        modeSaved = true;
+      }
       setModeDraft(null);
       await utils.pharmacyBranchAssignments.cashModes.invalidate();
       if (hourChanged && hourData && hourDraft !== null)
@@ -83,10 +87,16 @@ function BranchClosing({ branch }: { branch: Branch }) {
       await hourQuery.refetch();
       setNotice(`Saved for ${branch.name}.`);
     } catch (error) {
+      const reason =
+        error instanceof Error && error.message ? error.message : 'That could not be saved.';
+      // Say only what is true: the choice is written first, then the hour, so a failure may
+      // come after the choice was already saved.
       setProblem(
-        error instanceof Error && error.message
-          ? error.message
-          : 'That could not be saved. Nothing else was changed. Try again.'
+        !modeSaved
+          ? `Nothing was saved. ${reason} Try again.`
+          : hourChanged
+            ? `Your cash closing choice was saved, but the time the business day ends was not. ${reason} Try again.`
+            : `Your cash closing choice was saved, but this page could not refresh. ${reason} Reload the page to see it.`
       );
     }
   }
@@ -107,10 +117,7 @@ function BranchClosing({ branch }: { branch: Branch }) {
           {OPTIONS.map((option) => (
             <label
               key={option.value}
-              className={cn(
-                'flex min-h-11 cursor-pointer items-start gap-3 rounded-md border bg-surface-card p-3 text-sm',
-                mode === option.value ? 'border-primary' : 'border-border-subtle'
-              )}
+              className="flex min-h-11 cursor-pointer items-start gap-3 rounded-sm border border-border-default bg-surface-card p-3 text-sm transition-colors hover:bg-surface-sunken has-[:checked]:border-border-strong has-[:checked]:bg-surface-sunken has-[:checked]:ring-1 has-[:checked]:ring-border-strong has-[:focus-visible]:border-ring has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/30 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60"
             >
               <input
                 type="radio"
@@ -126,7 +133,7 @@ function BranchClosing({ branch }: { branch: Branch }) {
               />
               <span className="min-w-0">
                 <span className="block font-medium text-text-strong">{option.label}</span>
-                <span className="mt-1 block text-text-muted">{option.help}</span>
+                <span className="mt-1 block text-text-body">{option.help}</span>
               </span>
             </label>
           ))}
@@ -135,12 +142,12 @@ function BranchClosing({ branch }: { branch: Branch }) {
       {hourData ? (
         <div className="space-y-2">
           <Label htmlFor={`${id}-hour`}>The business day ends at</Label>
-          <select
+          <SelectField
             id={`${id}-hour`}
             aria-describedby={`${id}-hour-help`}
-            className="min-h-11 w-full max-w-xs rounded-control border border-border-default bg-surface-card px-3 text-sm text-text-strong focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-60"
+            className="min-h-11 w-full sm:max-w-xs"
             disabled={busy}
-            value={hour}
+            value={String(hour)}
             onChange={(event) => {
               setNotice('');
               setProblem('');
@@ -152,7 +159,7 @@ function BranchClosing({ branch }: { branch: Branch }) {
                 {pharmacyDayEndLabel(value)}
               </option>
             ))}
-          </select>
+          </SelectField>
           <p id={`${id}-hour-help`} className="text-sm text-text-muted">
             Open past midnight? Pick a later hour so late sales stay on the same day. Most
             pharmacies keep midnight.
