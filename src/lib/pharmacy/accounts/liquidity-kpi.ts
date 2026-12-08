@@ -146,23 +146,44 @@ export function projectLiquidityKpi(accounts: unknown): LiquidityKpi {
 }
 
 export const LIQUIDITY_KPI_CSV_HEADER = [
-  'evidence_scope',
-  'branch_id',
-  'cutoff_exclusive_utc',
-  'retrieved_at_utc',
-  'recorded_currency',
-  'cash_minor',
-  'bank_minor',
-  'accounts_payable_minor',
-  'goods_received_accrual_minor',
-  'numerator_minor',
-  'denominator_minor',
-  'ratio_exact',
-  'ratio_truncated_4dp',
-  'status',
-  'flags',
-  'provider_refund_liability_minor',
+  'Source',
+  'Branch',
+  'Through (before, UTC)',
+  'Report read at (UTC)',
+  'Currency',
+  'Cash in hand',
+  'Cash in bank',
+  'Accounts payable',
+  'Goods received, not yet billed',
+  'Card refunds payable',
+  'Cash and bank total',
+  'Amounts owed total',
+  'Coverage (exact)',
+  'Coverage (4 decimals)',
+  'Status',
+  'Warnings',
 ] as const;
+
+/** Paisa as a rupee amount with two decimals, on integers; non-integers stay blank. */
+function rupees(minor: string): string {
+  if (!INTEGER.test(minor)) return '';
+  const value = BigInt(minor);
+  const absolute = value < ZERO ? -value : value;
+  const hundred = BigInt(100);
+  return `${value < ZERO ? '-' : ''}${absolute / hundred}.${String(absolute % hundred).padStart(2, '0')}`;
+}
+
+const CSV_STATUS = {
+  NO_RECORDED_LIABILITIES: 'Not available: nothing owed',
+  NONPOSITIVE_LIABILITIES: 'Not available: amounts owed are zero or below',
+} as const;
+
+const CSV_FLAG: Record<LiquidityKpiFlag, string> = {
+  NEGATIVE_CASH: 'Cash in hand is below zero',
+  NEGATIVE_BANK: 'Cash in bank is below zero',
+  DEBIT_ACCOUNTS_PAYABLE: 'Accounts payable is in debit',
+  DEBIT_GOODS_RECEIVED_ACCRUAL: 'Goods received is in debit',
+};
 
 /** Injection-safe CSV of the computed KPI rows. Reads nothing and mutates nothing. */
 export function liquidityKpiCsv(
@@ -177,17 +198,17 @@ export function liquidityKpiCsv(
       meta.cutoff,
       meta.retrievedAt,
       row.currency,
-      row.cashMinor,
-      row.bankMinor,
-      row.accountsPayableMinor,
-      row.goodsReceivedAccrualMinor,
-      row.numeratorMinor,
-      row.denominatorMinor,
+      rupees(row.cashMinor),
+      rupees(row.bankMinor),
+      rupees(row.accountsPayableMinor),
+      rupees(row.goodsReceivedAccrualMinor),
+      rupees(row.providerRefundLiabilityMinor),
+      rupees(row.numeratorMinor),
+      rupees(row.denominatorMinor),
       row.ratio ?? '',
       row.ratioDecimal ?? '',
-      row.unavailableReason ?? 'AVAILABLE',
-      row.flags.join(' '),
-      row.providerRefundLiabilityMinor,
+      row.unavailableReason ? CSV_STATUS[row.unavailableReason] : 'Available',
+      row.flags.map((flag) => CSV_FLAG[flag]).join('; '),
     ]),
   ]
     .map((line) => line.map(csvCell).join(','))
