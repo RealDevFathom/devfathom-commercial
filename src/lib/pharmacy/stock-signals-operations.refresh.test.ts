@@ -36,6 +36,7 @@ function database() {
   const update = vi.fn(async ({ where }: { where: { id: string } }) => ({ id: where.id }));
   const db = {
     $queryRaw: vi.fn(async () => []),
+    organization: { findUnique: vi.fn(async () => ({ timezone: 'UTC' })) },
     pharmacySafetyStock: { findMany: vi.fn(async () => []) },
     pharmacyStockMovement: { aggregate: vi.fn(async () => ({ _max: { occurredAt: null } })) },
     pharmacyStockLocation: { findMany: vi.fn(async () => []) },

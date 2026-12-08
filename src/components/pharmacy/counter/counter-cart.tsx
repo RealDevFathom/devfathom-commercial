@@ -14,6 +14,11 @@ import {
 } from '@/lib/pharmacy/counter-pricing';
 import type { CounterAlert } from '@/lib/pharmacy/counter-alerts';
 import { formatMinor, formatShortExpiry } from '@/lib/pharmacy/counter-receipt';
+import {
+  daysUntilExpiry,
+  isNearExpiry,
+  NEAR_EXPIRY_WINDOW_DAYS,
+} from '@/lib/pharmacy/near-expiry-alerts';
 import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
 
 export type CounterCartPanelProps = {
@@ -24,6 +29,8 @@ export type CounterCartPanelProps = {
   alerts?: readonly CounterAlert[];
   /** The instant near-expiry is measured from; injectable for tests. */
   now?: Date;
+  /** The organisation's zone, so days are counted on the shop's calendar. */
+  timeZone?: string | null;
   /** DEV-977: the keys that start a bill, shown under the empty bill. */
   emptyHints?: ReactNode;
   /**
@@ -218,21 +225,36 @@ function CounterLineEditor({
   );
 }
 
-/** PH-A4: a batch this close to expiry is flagged at the counter. */
-export const NEAR_EXPIRY_DAYS = 90;
+/** PH-A4: a batch this close to expiry is flagged at the counter (same window as the server). */
+export const NEAR_EXPIRY_DAYS = NEAR_EXPIRY_WINDOW_DAYS;
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-/** Whole days until `expiresAt` when under {@link NEAR_EXPIRY_DAYS}; otherwise null. */
-export function nearExpiryDays(expiresAt: string | null, now: Date): number | null {
+/**
+ * Calendar days until `expiresAt` when it is near expiry, otherwise null. It is the server's own
+ * rule (`isNearExpiry`), so the pill and the counter alert never differ.
+ */
+export function nearExpiryDays(
+  expiresAt: string | null,
+  now: Date,
+  timeZone?: string | null
+): number | null {
   // DEV-853: an expiry that was never recorded is never "near".
   if (expiresAt === null) return null;
-  const days = Math.floor((new Date(expiresAt).getTime() - now.getTime()) / DAY_MS);
-  return days >= 0 && days < NEAR_EXPIRY_DAYS ? days : null;
+  const expiry = new Date(expiresAt);
+  return isNearExpiry(expiry, now, timeZone, NEAR_EXPIRY_DAYS)
+    ? daysUntilExpiry(expiry, now, timeZone)
+    : null;
 }
 
-function NearExpiryPill({ expiresAt, now }: { expiresAt: string | null; now: Date }) {
-  const days = nearExpiryDays(expiresAt, now);
+function NearExpiryPill({
+  expiresAt,
+  now,
+  timeZone,
+}: {
+  expiresAt: string | null;
+  now: Date;
+  timeZone?: string | null;
+}) {
+  const days = nearExpiryDays(expiresAt, now, timeZone);
   return days === null ? null : (
     <StatusPill status="near-expiry" tone="warning" label={`Near expiry · ${days} d`} />
   );
@@ -253,6 +275,7 @@ export function CounterCartPanel({
   onRetry,
   alerts = [],
   now = new Date(),
+  timeZone,
   emptyHints,
   lineControls,
 }: CounterCartPanelProps) {
@@ -462,7 +485,11 @@ export function CounterCartPanel({
                           ) : allocation.overridden === false ? (
                             <StatusPill status="fefo" tone="neutral" label="Earliest expiry" />
                           ) : null}
-                          <NearExpiryPill expiresAt={allocation.expiresAt} now={now} />
+                          <NearExpiryPill
+                            expiresAt={allocation.expiresAt}
+                            now={now}
+                            timeZone={timeZone}
+                          />
                         </div>
                       </li>
                     ))}
@@ -566,6 +593,7 @@ export type CounterLotOverrideProps = {
   error?: string | null;
   disabled?: boolean;
   now?: Date;
+  timeZone?: string | null;
   onChange: (value: CounterLotOverrideValue | null) => void;
   onRetry: () => void;
 };
@@ -585,6 +613,7 @@ export function CounterLotOverride({
   error,
   disabled = false,
   now = new Date(),
+  timeZone,
   onChange,
   onRetry,
 }: CounterLotOverrideProps) {
@@ -701,7 +730,7 @@ export function CounterLotOverride({
                     label={BLOCK_LABEL[lot.blockedBy ?? 'EMPTY'] ?? 'Not sellable'}
                   />
                 ) : (
-                  <NearExpiryPill expiresAt={lot.expiresAt} now={now} />
+                  <NearExpiryPill expiresAt={lot.expiresAt} now={now} timeZone={timeZone} />
                 )}
               </label>
             );

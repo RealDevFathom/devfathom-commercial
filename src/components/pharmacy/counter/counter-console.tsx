@@ -5344,6 +5344,7 @@ function ScopedPharmacyCounterConsole({
                     </span>
                     <CounterLotOverride
                       value={lotOverride}
+                      timeZone={workspaceZone}
                       lots={lotOptionsQuery.data ?? []}
                       state={
                         lotOptionsQuery.isError
@@ -5382,6 +5383,7 @@ function ScopedPharmacyCounterConsole({
               <CounterCartPanel
                 cart={cart}
                 alerts={alerts}
+                timeZone={workspaceZone}
                 state={
                   !saleId
                     ? 'idle'

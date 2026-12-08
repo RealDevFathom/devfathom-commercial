@@ -2366,7 +2366,7 @@ export const pharmacyInventoryRouter = router({
         undefined,
         { db: ctx.db, source: 'TRPC', ip: ctx.requestMeta?.ip ?? null }
       );
-      const buckets = await nearExpiryBoard(ctx.db, scope, new Date());
+      const buckets = await nearExpiryBoard(ctx.db, scope, new Date(), ctx.organization?.timezone);
       return buckets.map((bucket) => ({
         ...bucket,
         valueAtRiskMinor: costVisible ? bucket.valueAtRiskMinor : null,
