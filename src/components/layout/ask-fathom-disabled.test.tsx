@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
           organizationId: string;
           askFathomEnabled: boolean;
           available: boolean;
-          unavailableReason: 'COMPANY_DISABLED' | 'AI_NOT_CONFIGURED' | null;
+          unavailableReason: 'COMPANY_DISABLED' | 'DEMO_WORKSPACE' | 'AI_NOT_CONFIGURED' | null;
         }
       | undefined,
     dataUpdatedAt: 0,
@@ -128,13 +128,16 @@ function confirm(
   askFathomEnabled: boolean,
   updatedAt: number,
   organizationId = 'org-a',
-  aiConfigured = true
+  aiConfigured = true,
+  isDemo = false
 ) {
   const unavailableReason = !askFathomEnabled
     ? ('COMPANY_DISABLED' as const)
-    : aiConfigured
-      ? null
-      : ('AI_NOT_CONFIGURED' as const);
+    : isDemo
+      ? ('DEMO_WORKSPACE' as const)
+      : aiConfigured
+        ? null
+        : ('AI_NOT_CONFIGURED' as const);
   mocks.settings = {
     data: {
       organizationId,
@@ -195,6 +198,20 @@ describe('both real Ask Fathom launch buttons and shell lifecycle', () => {
       expect(dashboardLauncher()).not.toHaveTextContent(/provider|environment|AI_NOT_CONFIGURED/);
     }
   );
+
+  it('hides the top-bar launcher in a demo workspace and the dashboard card says why', () => {
+    confirm(true, 10, 'org-a', true, true);
+    render(shell());
+    expect(
+      screen.queryByRole('button', { name: 'Open Ask Fathom assistant' })
+    ).not.toBeInTheDocument();
+    expect(dashboardLauncher()).toBeDisabled();
+    expect(dashboardLauncher()).toHaveTextContent(
+      'Ask Fathom is not available in demo workspaces.'
+    );
+    fireEvent.click(dashboardLauncher());
+    expect(useAssistant.getState().open).toBe(false);
+  });
 
   it('hides the top-bar launcher and explains the dashboard while unknown and keeps the ordinary dashboard available', () => {
     render(shell());
