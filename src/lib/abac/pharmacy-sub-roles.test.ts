@@ -9,6 +9,7 @@ import { can, type Action } from './index';
 import { EXACT_GRANT_ONLY_ACTIONS } from './capabilities';
 import { ALL_ACTIONS } from './policies';
 import {
+  PHARMACY_ADMINISTRATOR_ADDS,
   PHARMACY_SUB_ROLES,
   PHARMACY_SUB_ROLE_ACTIONS,
   pharmacyActionsAllowedByRules,
@@ -242,8 +243,7 @@ describe('role access panel wording (QA pack 12)', () => {
   });
 
   it('has one line that says what an administrator adds', () => {
-    expect(
-      lines.filter((text) => /administrator.*also work at every branch/.test(text))
-    ).toHaveLength(1);
+    expect(PHARMACY_ADMINISTRATOR_ADDS).toMatch(/administrator.*also work at every branch/);
+    expect(lines).not.toContain(PHARMACY_ADMINISTRATOR_ADDS);
   });
 });

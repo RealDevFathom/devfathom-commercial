@@ -1289,14 +1289,13 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
         text: 'Can work at every branch, like the owner. Only the owner can give or remove this.',
         sites: { 'src/lib/pharmacy/branch-reach.ts': 1 },
       },
-      {
-        id: 'administrator-adds',
-        text: 'A workspace administrator does not need this tick: they also work at every branch, close and reopen the day, reset staff PINs and change workspace settings.',
-        sites: {},
-      },
     ],
   },
 ];
+
+/** The one line that says what a workspace administrator has beyond the ticks. */
+export const PHARMACY_ADMINISTRATOR_ADDS =
+  'A workspace administrator does not need these ticks: they also work at every branch, close and reopen the day, reset staff PINs and change workspace settings.';
 
 export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
   Record<string, Readonly<Record<string, NonGrantingSite>>>
