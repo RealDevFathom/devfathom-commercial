@@ -8,11 +8,15 @@ import { StatusPill } from '@/components/ui/status-pill';
 import { cn } from '@/lib/utils';
 import {
   counterSetupAdvice,
+  isBranchStandingReason,
   isCounterSetupReason,
   type CounterSetupAdvice,
   type CounterSetupReason,
 } from '@/lib/pharmacy/counter-setup';
-import type { PharmacyApprovalStatus } from '@/lib/pharmacy/approval-status';
+import {
+  BRANCH_CANNOT_SELL_MESSAGE,
+  type PharmacyApprovalStatus,
+} from '@/lib/pharmacy/approval-status';
 import {
   acknowledgedReadinessReasons,
   counterReadinessOkayKey,
@@ -28,6 +32,8 @@ export type CounterSaleReadinessView = {
   canFixSetup: boolean;
   /** DEV-905: sent only when the workspace is not active: waiting for approval, or not. */
   approval?: PharmacyApprovalStatus | null;
+  /** Sent when the branch has no regulatory profile: its province's rules are still provisional. */
+  ruleSetProvisional?: boolean;
 };
 
 /**
@@ -203,12 +209,18 @@ export function CounterSaleReadiness({
           </Button>
         </div>
       </div>
+      {blockers.some(isBranchStandingReason) ? (
+        <p data-branch-cannot-sell="" className="font-medium text-text-strong">
+          {BRANCH_CANNOT_SELL_MESSAGE}
+        </p>
+      ) : null}
       <ul className="space-y-3">
         {items.map(({ reason, blocking }) => {
           const advice = counterSetupAdvice(reason, {
             canFixSetup: readiness.canFixSetup,
             branchId,
             approval: readiness.approval,
+            ruleSetProvisional: readiness.ruleSetProvisional,
           });
           return (
             <li key={reason} data-reason={reason} className="flex items-start gap-3">

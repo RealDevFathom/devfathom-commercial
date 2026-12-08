@@ -1277,6 +1277,8 @@ function ScopedPharmacyCounterConsole({
   const refetchSaleReadiness = saleReadiness.refetch;
   // DEV-905: a refusal for a workspace waiting on approval says so, like the panel does.
   const organizationApproval = saleReadiness.data?.approval ?? null;
+  // The same readiness answer says whether a missing profile waits on DevFathom's rule check.
+  const ruleSetProvisional = saleReadiness.data?.ruleSetProvisional === true;
   const setupNotice = useCallback(
     (error: unknown): { setup?: CounterSetupAdvice } => {
       const reason = counterSetupReason(error);
@@ -1287,10 +1289,11 @@ function ScopedPharmacyCounterConsole({
           canFixSetup,
           branchId,
           approval: organizationApproval,
+          ruleSetProvisional,
         }),
       };
     },
-    [organizationApproval, branchId, canFixSetup]
+    [organizationApproval, ruleSetProvisional, branchId, canFixSetup]
   );
   // DEV-911: the owner switched the pharmacist check at each sale off. Only an explicit OFF
   // from the server counts; unknown (loading, failed, offline before a read) means on. The

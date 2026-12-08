@@ -13,6 +13,7 @@ import {
   COUNTER_SETUP_GUIDANCE,
   counterSetupAdvice,
   counterSetupReason,
+  isBranchStandingReason,
   type CounterSetupReason,
   AWAITING_APPROVAL_NEXT_STEP,
 } from './counter-setup';
@@ -262,5 +263,29 @@ describe('counter advice for a pharmacy awaiting approval (DEV-905)', () => {
         approval: { state: 'AWAITING_APPROVAL' },
       }).message
     ).toBe(COUNTER_SETUP_GUIDANCE.PROFILE_MISSING.message);
+  });
+});
+
+describe('isBranchStandingReason (QA 11.09)', () => {
+  it.each([
+    'PROFILE_MISSING',
+    'BRANCH_INACTIVE',
+    'PROFILE_PREMISES_MISMATCH',
+    'RULE_SET_UNCONFIRMED',
+    'LICENCE_INVALID',
+    'QUALIFIED_PERSON_COVERAGE_MISSING',
+  ] as const)('counts %s as the branch not being cleared to trade', (reason) => {
+    expect(isBranchStandingReason(reason)).toBe(true);
+  });
+
+  it.each([
+    'ORGANIZATION_NOT_ACTIVE',
+    'BRANCH_NOT_ASSIGNED',
+    'NO_INDEPENDENT_PHARMACIST',
+    'DRAWER_NOT_OPEN',
+    'SCHEDULE_NOT_PERMITTED',
+    'PHARMACIST_NOT_PRESENT',
+  ] as const)('does not count %s', (reason) => {
+    expect(isBranchStandingReason(reason)).toBe(false);
   });
 });

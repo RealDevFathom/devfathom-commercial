@@ -19,6 +19,7 @@ vi.mock('@/server/audit', () => ({
 vi.mock('@/lib/pharmacy/regulatory', async (original) => ({
   ...(await original<typeof import('@/lib/pharmacy/regulatory')>()),
   assertStoredPharmacyMayOperate: vi.fn(),
+  branchRuleSetProvisional: vi.fn(),
 }));
 vi.mock('@/lib/pharmacy/sale-readiness', () => ({ evaluateCounterSaleReadiness: vi.fn() }));
 vi.mock('@/lib/pharmacy/onboarding', async (original) => ({
@@ -26,7 +27,10 @@ vi.mock('@/lib/pharmacy/onboarding', async (original) => ({
   readPharmacyApprovalStatus: vi.fn(),
 }));
 
-import { assertStoredPharmacyMayOperate } from '@/lib/pharmacy/regulatory';
+import {
+  assertStoredPharmacyMayOperate,
+  branchRuleSetProvisional,
+} from '@/lib/pharmacy/regulatory';
 import { evaluateCounterSaleReadiness } from '@/lib/pharmacy/sale-readiness';
 import { readPharmacyApprovalStatus } from '@/lib/pharmacy/onboarding';
 import { RefusalReason } from '@/server/refusal-reason';
@@ -140,6 +144,7 @@ beforeEach(() => {
   vi.mocked(assertStoredPharmacyMayOperate).mockReset().mockResolvedValue(undefined);
   vi.mocked(evaluateCounterSaleReadiness).mockReset().mockResolvedValue(READY);
   vi.mocked(readPharmacyApprovalStatus).mockReset().mockResolvedValue(null);
+  vi.mocked(branchRuleSetProvisional).mockReset().mockResolvedValue(false);
 });
 
 describe('sale refusals name their reason (DEV-860)', () => {
@@ -334,5 +339,50 @@ describe('pharmacySales.saleReadiness approval answer (DEV-905)', () => {
     const f = fixture();
     const answer = await f.caller.saleReadiness({ branchId: 'branch-1' });
     expect(answer).toEqual({ ...NOT_ACTIVE, canFixSetup: false });
+  });
+});
+
+// QA 11.08: a branch with no regulatory profile in a province whose rules are provisional
+// cannot be fixed by recording one, so the readiness answer says so for the counter.
+describe('pharmacySales.saleReadiness provisional province rules (QA 11.08)', () => {
+  const MISSING = { ready: false, blockers: ['PROFILE_MISSING'], warnings: [] };
+
+  it('flags a missing profile on a provisional province, reading this organization and branch only', async () => {
+    vi.mocked(evaluateCounterSaleReadiness).mockResolvedValueOnce(MISSING as never);
+    vi.mocked(branchRuleSetProvisional).mockResolvedValueOnce(true);
+    const f = fixture();
+    await expect(f.caller.saleReadiness({ branchId: 'branch-1' })).resolves.toMatchObject({
+      blockers: ['PROFILE_MISSING'],
+      ruleSetProvisional: true,
+    });
+    expect(branchRuleSetProvisional).toHaveBeenCalledWith(f.db, 'org-1', 'branch-1');
+  });
+
+  it('says nothing about the rules when the province is confirmed', async () => {
+    vi.mocked(evaluateCounterSaleReadiness).mockResolvedValueOnce(MISSING as never);
+    const answer = await fixture().caller.saleReadiness({ branchId: 'branch-1' });
+    expect(answer).not.toHaveProperty('ruleSetProvisional');
+  });
+
+  it('does not read the rules for any other blocker', async () => {
+    vi.mocked(evaluateCounterSaleReadiness).mockResolvedValueOnce({
+      ready: false,
+      blockers: ['LICENCE_INVALID'],
+      warnings: [],
+    });
+    await fixture().caller.saleReadiness({ branchId: 'branch-1' });
+    expect(branchRuleSetProvisional).not.toHaveBeenCalled();
+  });
+
+  it('keeps the generic answer when the rules cannot be read', async () => {
+    vi.mocked(evaluateCounterSaleReadiness).mockResolvedValueOnce(MISSING as never);
+    vi.mocked(branchRuleSetProvisional).mockRejectedValueOnce(new Error('db down'));
+    const answer = await fixture().caller.saleReadiness({ branchId: 'branch-1' });
+    expect(answer).not.toHaveProperty('ruleSetProvisional');
+  });
+
+  it('keeps the counter gate: no rules read for an unassigned operator', async () => {
+    await fixture({ assigned: ['branch-other'] }).caller.saleReadiness({ branchId: 'branch-1' });
+    expect(branchRuleSetProvisional).not.toHaveBeenCalled();
   });
 });
