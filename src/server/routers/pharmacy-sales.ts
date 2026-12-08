@@ -33,7 +33,9 @@ import { pharmacistCheckOffSignature } from '@/lib/pharmacy/pharmacist-check';
 import { PharmacyDispensingError } from '@/lib/pharmacy/dispensing';
 import {
   PharmacyRxReferenceError,
+  activeFillUsage,
   attachPrescriptionReference,
+  nextFillSequence,
   resolvePrescriptionReference,
 } from '@/lib/pharmacy/rx-prescription-reference';
 import { hasModule } from '@/lib/entitlements';
@@ -3892,11 +3894,11 @@ export const pharmacySalesRouter = router({
           )
             return blocked();
           const units = input.quantity * input.canonicalUnitsPerSaleUnit;
+          const usage = activeFillUsage(rx.fills);
           if (
             !Number.isSafeInteger(units) ||
-            rx.fills.reduce((sum, fill) => sum + fill.quantityCanonicalUnits, 0) + units >
-              rx.authorizedCanonicalUnits ||
-            rx.fills.length > rx.prescription.authorizedRepeats
+            usage.filled + units > rx.authorizedCanonicalUnits ||
+            usage.events > rx.prescription.authorizedRepeats
           )
             return { blocked: 'Prescription quantity or repeat allowance is exhausted.' };
           if (
@@ -3917,7 +3919,9 @@ export const pharmacySalesRouter = router({
               // DEV-962: the dispensing branch, so only it records this fill's refill reminder.
               branchId: scope.branchId,
               prescriptionLineId: rx.id,
-              fillSequence: rx.fills.length + 1,
+              // Bound to this sale line, so voiding the sale gives the quantity back.
+              saleLineId: result.line.id,
+              fillSequence: nextFillSequence(rx.fills),
               quantityCanonicalUnits: units,
               dispensedByUserId: pharmacist.id,
               idempotencyKey: `controlled:${result.line.id}`,

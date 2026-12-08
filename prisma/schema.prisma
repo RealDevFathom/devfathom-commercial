@@ -2254,6 +2254,7 @@ model PharmacySaleLine {
   allocations               PharmacySaleLineAllocation[]
   returnLines               PharmacySaleReturnLine[]
   unidentifiedReturnHolds   PharmacyUnidentifiedReturnHold[]
+  prescriptionFill          PrescriptionFill?
 
   @@unique([organizationId, id])
   @@unique([organizationId, branchId, id])
@@ -14067,12 +14068,21 @@ model PrescriptionFill {
   /// DEV-962: the branch that dispensed this fill; only that branch records its refill reminder
   /// (an organisation admin excepted). NULL for an older fill whose branch could not be proven.
   branchId               String?
+  /// The sale line that dispensed this fill. NULL for a fill recorded before this link existed or
+  /// by hand: such a fill stays valid and is never guessed into a sale line.
+  saleLineId             String?
+  /// Set once, inside the void of the sale that dispensed it. A reversed fill stays as the audit
+  /// record but no longer uses up the prescription's quantity or repeats.
+  reversedAt             DateTime?
+  reversedByUserId       String?
   line                   PrescriptionLine               @relation(fields: [organizationId, prescriptionLineId], references: [organizationId, id], onDelete: Restrict)
   branch                 PharmacyBranch?                @relation(fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict)
+  saleLine               PharmacySaleLine?              @relation(fields: [organizationId, saleLineId], references: [organizationId, id], onDelete: Restrict)
   reminderCapture        PharmacyRefillReminderCapture?
 
   @@unique([organizationId, id])
   @@unique([organizationId, prescriptionLineId, fillSequence])
+  @@unique([organizationId, saleLineId])
   @@unique([organizationId, idempotencyKey])
   @@index([organizationId, branchId])
   @@map("pharmacy_prescription_fills")
