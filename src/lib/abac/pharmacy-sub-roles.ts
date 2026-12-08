@@ -366,7 +366,10 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'see-brand-margins-branch',
         text: 'See brand margins at their branch: discount suggestions and higher-margin brand ranking',
-        sites: { 'src/server/routers/pharmacy-sales.ts': 3 },
+        sites: {
+          'src/server/routers/pharmacy-sales.ts': 3,
+          'src/lib/pharmacy/brand-mix-access.ts': 1,
+        },
       },
       {
         id: 'redeem-customers-loyalty-points',
@@ -567,7 +570,10 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'see-brand-margins-highermargin',
         text: 'See brand margins and higher-margin brand suggestions at their branches',
-        sites: { 'src/server/routers/pharmacy-sales.ts': 3 },
+        sites: {
+          'src/server/routers/pharmacy-sales.ts': 3,
+          'src/lib/pharmacy/brand-mix-access.ts': 1,
+        },
       },
       {
         id: 'create-view-switch-off',
@@ -770,7 +776,10 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'see-highermargin-brand-suggestions',
         text: 'See higher-margin brand suggestions, with cost and margin, for their branches',
-        sites: { 'src/server/routers/pharmacy-sales.ts': 1 },
+        sites: {
+          'src/server/routers/pharmacy-sales.ts': 1,
+          'src/lib/pharmacy/brand-mix-access.ts': 1,
+        },
       },
       {
         id: 'import-supplier-price-lists',
