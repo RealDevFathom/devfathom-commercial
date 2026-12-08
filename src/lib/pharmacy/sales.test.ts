@@ -66,6 +66,8 @@ describe('POS sale voiding', () => {
     const db = {
       // DEV-825: reversals lock their balance rows first.
       $queryRaw: async () => [],
+      // A void also releases the bill's prescription fills (none in these bills).
+      $executeRaw: async () => 0,
       pharmacySale: {
         findFirst: async () => ({ id: 'sale-a', status, lines: [] }),
         // Keeps this regression runnable against the original implementation:
@@ -164,6 +166,8 @@ describe('POS sale voiding', () => {
     const db = {
       // DEV-825: reversals lock their balance rows first.
       $queryRaw: async () => [],
+      // A void also releases the bill's prescription fills (none in these bills).
+      $executeRaw: async () => 0,
       pharmacySale: {
         findFirst: async () => ({ id: 'sale-held', status, lines: [] }),
         updateMany: async ({
@@ -235,6 +239,8 @@ describe('POS sale voiding', () => {
     const db = {
       // DEV-825: reversals lock their balance rows first.
       $queryRaw: async () => [],
+      // A void also releases the bill's prescription fills (none in these bills).
+      $executeRaw: async () => 0,
       pharmacySale: {
         findFirst: async () => ({ id: 'sale-held', status, lines: [] }),
         updateMany: async ({
@@ -465,6 +471,8 @@ describe('POS sale voiding', () => {
   ])('lets %s void a held bill', async (_who, createdByUserId, actorIsManager) => {
     let status = 'HELD';
     const db = {
+      // A void also releases the bill's prescription fills (none in this bill).
+      $executeRaw: async () => 0,
       pharmacySale: {
         findFirst: async () => ({ id: 'sale-a', status, createdByUserId, lines: [] }),
         updateMany: async ({ data }: { data: { status: string } }) => {
@@ -508,6 +516,8 @@ describe('POS sale voiding', () => {
     let medicineReads = 0;
     const db = {
       $queryRaw: vi.fn(async () => []),
+      // A void also releases the bill's prescription fills (none in these bills).
+      $executeRaw: vi.fn(async () => 0),
       pharmacySaleLine: { findFirst: vi.fn(async () => null) },
       pharmacySale: {
         findFirst: async () => ({ id: 'sale-a', status: 'OPEN' }),
@@ -542,6 +552,8 @@ describe('DEV-819 voucher uses on a voided bill', () => {
     let status = 'OPEN';
     const released: unknown[] = [];
     const db = {
+      // A void also releases the bill's prescription fills (none in this bill).
+      $executeRaw: async () => 0,
       pharmacySale: {
         findFirst: async () => ({
           id: 'sale-a',

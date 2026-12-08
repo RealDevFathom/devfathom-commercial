@@ -24,7 +24,7 @@ import {
   refillCycleOpensBy,
 } from './refill-subscription-rules';
 
-import { attachPrescriptionReference } from './rx-prescription-reference';
+import { activeFillUsage, attachPrescriptionReference } from './rx-prescription-reference';
 import { rxReviewSignerDenial, rxReviewSignerRowDenial } from './rx-review-self-sign';
 import { assertRxSaleAllowed } from './rx-sale-gate';
 import {
@@ -510,7 +510,7 @@ async function assertPrescriptionCoversCycle(
       prescription: {
         select: { patientId: true, validFrom: true, validUntil: true, authorizedRepeats: true },
       },
-      fills: { select: { quantityCanonicalUnits: true } },
+      fills: { select: { quantityCanonicalUnits: true, reversedAt: true } },
     },
   });
   if (!line) throw new RefillSubscriptionError('PRESCRIPTION_NOT_FOUND');
@@ -533,10 +533,10 @@ async function assertPrescriptionCoversCycle(
   ) {
     throw new RefillSubscriptionError('PRESCRIPTION_NOT_IN_DATE');
   }
-  const filled = line.fills.reduce((sum, fill) => sum + fill.quantityCanonicalUnits, 0);
+  const { filled, events } = activeFillUsage(line.fills);
   if (
     filled + cycle.canonicalUnits > line.authorizedCanonicalUnits ||
-    line.fills.length > line.prescription.authorizedRepeats
+    events > line.prescription.authorizedRepeats
   ) {
     throw new RefillSubscriptionError('PRESCRIPTION_EXHAUSTED');
   }
@@ -1059,20 +1059,20 @@ export async function listRefillCyclePrescriptionCandidates(
           prescriber: { select: { name: true } },
         },
       },
-      fills: { select: { quantityCanonicalUnits: true } },
+      fills: { select: { quantityCanonicalUnits: true, reversedAt: true } },
     },
     orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
     take: 20,
   });
   return lines.map((line) => {
-    const filled = line.fills.reduce((sum, fill) => sum + fill.quantityCanonicalUnits, 0);
+    const { filled, events } = activeFillUsage(line.fills);
     return {
       id: line.id,
       prescriberName: line.prescription.prescriber.name,
       validFrom: line.prescription.validFrom,
       validUntil: line.prescription.validUntil,
       remainingUnits: Math.max(0, line.authorizedCanonicalUnits - filled),
-      repeatsLeft: Math.max(0, line.prescription.authorizedRepeats + 1 - line.fills.length),
+      repeatsLeft: Math.max(0, line.prescription.authorizedRepeats + 1 - events),
     };
   });
 }

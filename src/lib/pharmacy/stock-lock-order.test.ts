@@ -453,6 +453,8 @@ describe('sales, voids and returns take stock locks in the global order', () => 
     };
     const db = {
       $queryRaw: trace.queryRaw,
+      // A void also releases the sale's prescription fills (none in this bill).
+      $executeRaw: vi.fn(async () => 0),
       pharmacySale: {
         findFirst: async () => ({
           id: 'sale',

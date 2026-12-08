@@ -210,6 +210,9 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
   // DEV-743: the day cannot close while a terminal payment on it may have charged the customer.
   CARD_TERMINAL_PAYMENT_OPEN:
     'A card terminal payment on this day is still open. Check its status on the counter, or have a manager review it, before closing the day.',
+  // DEV-1073: a refund sent to the payment company is not settled, so nothing can close over it.
+  PROVIDER_REFUND_OPEN:
+    'A card or wallet refund is not settled yet. A manager must check it and settle it before the shift, day or period closes.',
   // DEV-743: a terminal charge goes back through the card provider, never as cash.
   CARD_TERMINAL_REFUND_VIA_PROVIDER:
     'Do not give cash. Record the amount owed without a cash fallback, refund it through the card provider’s own refund process, and keep the refund slip with this bill.',

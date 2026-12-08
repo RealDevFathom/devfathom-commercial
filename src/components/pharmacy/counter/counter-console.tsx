@@ -841,6 +841,13 @@ function ScopedPharmacyCounterConsole({
     dispensingLicensed &&
     railAccess.data?.userId === accountId &&
     (railAccess.data?.capabilities ?? []).includes('pharmacy:dispense');
+  // DEV-958: closing a shift needs `pharmacy:shift-close`. Read from the same access query, so
+  // the Close shift button says why it is off before anyone fills in a count. Until the read
+  // answers (or if it fails) the button stays on and the server decides.
+  const canCloseShift =
+    railAccess.data?.userId === accountId
+      ? railAccess.data.capabilities.includes('pharmacy:shift-close')
+      : true;
   const [patientId, setPatientId] = useState<string | null>(null);
   const [patientAddressDraft, setPatientAddressDraft] = useState<string | null>(null);
   const [customerId, setCustomerId] = useState<string | null>(null);
@@ -4843,6 +4850,7 @@ function ScopedPharmacyCounterConsole({
                   currency={cashShift.currency}
                   timeZone={workspaceZone ?? 'UTC'}
                   actorIsManager={actorIsManager}
+                  canCloseShift={canCloseShift}
                   cashiers={actorIsManager ? drawerCashiers.data : undefined}
                   currentUserId={accountId}
                   onChanged={() => void utils.pharmacySales.drawerStatus.invalidate()}
@@ -4858,6 +4866,7 @@ function ScopedPharmacyCounterConsole({
                       currency={cashShift.currency}
                       timeZone={workspaceZone ?? 'UTC'}
                       actorIsManager={actorIsManager}
+                      canCloseShift={canCloseShift}
                       cashiers={actorIsManager ? drawerCashiers.data : undefined}
                       currentUserId={accountId}
                       onChanged={() => void utils.pharmacySales.drawerStatus.invalidate()}

@@ -485,7 +485,7 @@ function expectExactPharmacyFinanceGrants(capabilities: readonly string[]) {
 }
 
 describe('optional pharmacy Owner / Operator', () => {
-  it('offers exactly eighteen explicit grants accepted by the pharmacy capability catalog', () => {
+  it('offers exactly nineteen explicit grants accepted by the pharmacy capability catalog', () => {
     const templates = roleTemplatesForVertical('PHARMACY').filter(
       (role) => role.key === 'owner-operator'
     );
@@ -507,6 +507,7 @@ describe('optional pharmacy Owner / Operator', () => {
           'pharmacy:inventory',
           'pharmacy:counter',
           'pharmacy:close',
+          'pharmacy:shift-close',
           'pharmacy:manage',
           'pharmacy:procurement-approve',
           'pharmacy:catalogue-edit',
@@ -554,13 +555,17 @@ describe('optional pharmacy Owner / Operator', () => {
         key: 'manager',
         capabilities: [
           'pharmacy:manage',
+          'pharmacy:shift-close',
           'pharmacy:orders',
           'pharmacy:procurement',
           'pharmacy:procurement-approve',
           'pharmacy:inventory',
         ],
       },
-      { key: 'cashier', capabilities: ['pharmacy:counter', 'pharmacy:orders'] },
+      {
+        key: 'cashier',
+        capabilities: ['pharmacy:counter', 'pharmacy:shift-close', 'pharmacy:orders'],
+      },
       { key: 'procurement', capabilities: ['pharmacy:procurement'] },
       { key: 'inventory', capabilities: ['pharmacy:inventory'] },
       {
@@ -591,6 +596,7 @@ describe('optional pharmacy Owner / Operator', () => {
         'pharmacy:catalogue-review',
         'pharmacy:close',
         'pharmacy:counter',
+        'pharmacy:shift-close',
         'pharmacy:orders',
       ]);
       expect(new Set(base('pharmacist-cashier'))).toEqual(

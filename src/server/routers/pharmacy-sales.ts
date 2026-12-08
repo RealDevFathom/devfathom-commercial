@@ -33,7 +33,9 @@ import { pharmacistCheckOffSignature } from '@/lib/pharmacy/pharmacist-check';
 import { PharmacyDispensingError } from '@/lib/pharmacy/dispensing';
 import {
   PharmacyRxReferenceError,
+  activeFillUsage,
   attachPrescriptionReference,
+  nextFillSequence,
   resolvePrescriptionReference,
 } from '@/lib/pharmacy/rx-prescription-reference';
 import { hasModule } from '@/lib/entitlements';
@@ -277,6 +279,7 @@ import {
   refundPharmacyTender,
   requireCurrentPharmacyBusinessDate,
 } from '@/lib/pharmacy/settlement';
+import { providerRefundDepsFor, refundPharmacyTenderRouted } from '@/lib/pharmacy/refund-entry';
 import {
   actorMayRefund,
   authenticateRefundPin,
@@ -791,7 +794,13 @@ async function refundTenderInTransaction(
   db: ScopedDb,
   scope: LedgerScope,
   refund: TenderRefund,
-  receiptAccess: boolean
+  receiptAccess: boolean,
+  /**
+   * Whether a certified provider's refund may run its own committed steps from here. False where
+   * the refund is booked in the same transaction as a stock return that must not be left
+   * half-done (DEV-1073): a provider tender is then refused as uncertified, never called here.
+   */
+  providerPath = false
 ) {
   const tender = await db.pharmacyTender.findFirst({
     where: {
@@ -811,12 +820,21 @@ async function refundTenderInTransaction(
     // owner with a fresh PIN (DEV-647), so any open till of the branch may pay the
     // refund out (DEV-821).
     const terminalPosting = tender && (await anyCardTerminalTender(db, scope, [tender]));
+    const providerRefunds = providerPath
+      ? await providerRefundDepsFor(scope, tender?.provider ?? null)
+      : null;
     const book = () =>
-      refundPharmacyTender(db, scope, refund, {
-        ...(terminalPosting ? { recordProviderRefundOwed: true } : {}),
-        requireCurrentBusinessDate: true,
-        drawerOperator: { kind: 'COUNTER', actorIsManager: true },
-      });
+      refundPharmacyTenderRouted(
+        db,
+        scope,
+        refund,
+        {
+          ...(terminalPosting ? { recordProviderRefundOwed: true } : {}),
+          requireCurrentBusinessDate: true,
+          drawerOperator: { kind: 'COUNTER', actorIsManager: true },
+        },
+        providerRefunds
+      );
     if (terminalPosting) {
       // This counter command also books a provider liability. Invoke the accounts write
       // procedure in this transaction, after the existing refund and branch controls.
@@ -839,9 +857,13 @@ async function refundTenderInTransaction(
       Prisma.sql`SELECT id FROM pharmacy_family_accounts WHERE id=${charge.familyAccountId} AND "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId} FOR UPDATE`
     );
   }
-  const result = await refundPharmacyTender(db, scope, refund, {
-    requireCurrentBusinessDate: true,
-  });
+  const result = await refundPharmacyTenderRouted(
+    db,
+    scope,
+    refund,
+    { requireCurrentBusinessDate: true },
+    null
+  );
   if (charge && 'refundId' in result && typeof result.refundId === 'string') {
     const id = `khata-refund:${result.refundId}`;
     const prior = await db.pharmacyKhataEvent.findFirst({
@@ -922,6 +944,27 @@ async function cashShiftScope(
       actorIsManager: false,
     };
   }
+}
+
+/**
+ * DEV-958: closing a shift needs its own permission, on top of the cash-shift gate above (which
+ * still decides the branch and whose shift). It is checked through `can()`, so an explicit DENY
+ * wins and the owner's pharmacy-wide grant covers it. Day close keeps its own separate permission.
+ */
+async function requireShiftClosePermission(ctx: TRPCContext): Promise<void> {
+  const allowed = await can(
+    subjectFromSession(ctx.session!.user),
+    'pharmacy:shift-close',
+    undefined,
+    {
+      db: ctx.db,
+    }
+  );
+  if (!allowed)
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'You do not have permission to close a shift.',
+    });
 }
 
 /**
@@ -1063,6 +1106,7 @@ function fail(error: unknown): never {
         error.reason === 'OPEN_DRAWER' ||
         error.reason === 'IDEMPOTENCY_CONFLICT' ||
         error.reason === 'CARD_TERMINAL_PAYMENT_OPEN' ||
+        error.reason === 'PROVIDER_REFUND_OPEN' ||
         SHIFT_CONFLICTS.has(error.reason)
           ? 'CONFLICT'
           : error.reason === 'DRAWER_NOT_YOURS' || error.reason.startsWith('SHIFT_APPROVAL_')
@@ -2465,6 +2509,7 @@ export const pharmacySalesRouter = router({
     .mutation(async ({ ctx, input }) => {
       try {
         const { scope, actorIsManager } = await cashShiftScope(ctx, input.branchId);
+        await requireShiftClosePermission(ctx);
         const approval = input.approval
           ? await authorizeCashShiftVariance(
               ctx.db,
@@ -3209,7 +3254,7 @@ export const pharmacySalesRouter = router({
         });
         if ('blocked' in pin) return pin;
         return await ctx.db.$transaction((tx) =>
-          refundTenderInTransaction(ctx, txDb(tx), scope, refund, receiptAccess)
+          refundTenderInTransaction(ctx, txDb(tx), scope, refund, receiptAccess, true)
         );
       } catch (error) {
         fail(error);
@@ -3892,11 +3937,11 @@ export const pharmacySalesRouter = router({
           )
             return blocked();
           const units = input.quantity * input.canonicalUnitsPerSaleUnit;
+          const usage = activeFillUsage(rx.fills);
           if (
             !Number.isSafeInteger(units) ||
-            rx.fills.reduce((sum, fill) => sum + fill.quantityCanonicalUnits, 0) + units >
-              rx.authorizedCanonicalUnits ||
-            rx.fills.length > rx.prescription.authorizedRepeats
+            usage.filled + units > rx.authorizedCanonicalUnits ||
+            usage.events > rx.prescription.authorizedRepeats
           )
             return { blocked: 'Prescription quantity or repeat allowance is exhausted.' };
           if (
@@ -3917,7 +3962,9 @@ export const pharmacySalesRouter = router({
               // DEV-962: the dispensing branch, so only it records this fill's refill reminder.
               branchId: scope.branchId,
               prescriptionLineId: rx.id,
-              fillSequence: rx.fills.length + 1,
+              // Bound to this sale line, so voiding the sale gives the quantity back.
+              saleLineId: result.line.id,
+              fillSequence: nextFillSequence(rx.fills),
               quantityCanonicalUnits: units,
               dispensedByUserId: pharmacist.id,
               idempotencyKey: `controlled:${result.line.id}`,

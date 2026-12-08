@@ -366,7 +366,10 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'see-brand-margins-branch',
         text: 'See brand margins at their branch: discount suggestions and higher-margin brand ranking',
-        sites: { 'src/server/routers/pharmacy-sales.ts': 3 },
+        sites: {
+          'src/server/routers/pharmacy-sales.ts': 3,
+          'src/lib/pharmacy/brand-mix-access.ts': 1,
+        },
       },
       {
         id: 'redeem-customers-loyalty-points',
@@ -505,6 +508,19 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     ],
   },
   {
+    key: 'close-cash-shift',
+    label: 'Close a cash shift',
+    homeRole: 'cashier',
+    actions: ['pharmacy:shift-close'],
+    allows: [
+      {
+        id: 'close-a-shift-with-count',
+        text: "At a branch that closes cash every shift, count the cash and close a shift (their own, or anyone's at their branches with Manage their branches). Closing the whole day is Close the day. Where the count is over or short by more than the owner's limit, another manager or owner must approve with their PIN",
+        sites: { 'src/server/routers/pharmacy-sales.ts': 1 },
+      },
+    ],
+  },
+  {
     key: 'run-branches',
     label: 'Manage their branches (cash, refunds and approvals)',
     homeRole: 'manager',
@@ -567,7 +583,10 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'see-brand-margins-highermargin',
         text: 'See brand margins and higher-margin brand suggestions at their branches',
-        sites: { 'src/server/routers/pharmacy-sales.ts': 3 },
+        sites: {
+          'src/server/routers/pharmacy-sales.ts': 3,
+          'src/lib/pharmacy/brand-mix-access.ts': 1,
+        },
       },
       {
         id: 'create-view-switch-off',
@@ -770,7 +789,10 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'see-highermargin-brand-suggestions',
         text: 'See higher-margin brand suggestions, with cost and margin, for their branches',
-        sites: { 'src/server/routers/pharmacy-sales.ts': 1 },
+        sites: {
+          'src/server/routers/pharmacy-sales.ts': 1,
+          'src/lib/pharmacy/brand-mix-access.ts': 1,
+        },
       },
       {
         id: 'import-supplier-price-lists',
@@ -1315,6 +1337,12 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
     'src/server/routers/pharmacy-ap-invoices.ts': {
       count: 1,
       reason: 'comment describing the finance check',
+    },
+  },
+  'pharmacy:shift-close': {
+    'src/server/routers/pharmacy-access.ts': {
+      count: 2,
+      reason: 'comment and the list the counter reads to turn Close shift off',
     },
   },
   'pharmacy:counter': {

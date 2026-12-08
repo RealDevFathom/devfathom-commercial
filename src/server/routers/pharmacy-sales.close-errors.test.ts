@@ -66,6 +66,7 @@ function fixture() {
     },
     // DEV-743: no card-terminal payment is open on the day unless a test says so.
     pharmacyCardTerminalAttempt: { count: vi.fn().mockResolvedValue(0) },
+    pharmacyProviderRefundAttempt: { count: vi.fn().mockResolvedValue(0) },
     pharmacyDrawerSession: {
       count: vi.fn().mockResolvedValue(0),
       findFirst: vi.fn().mockResolvedValue(null),
@@ -128,6 +129,15 @@ describe('pharmacy close family refusals', () => {
     await expect(f.caller.dailyClose({ branchId: BRANCH, businessDate })).rejects.toMatchObject({
       code: 'CONFLICT',
       message: 'CARD_TERMINAL_PAYMENT_OPEN',
+    });
+    expect(f.db.pharmacyDailyClose.create).not.toHaveBeenCalled();
+  });
+
+  it('answers a daily close with a provider refund not settled as a CONFLICT, writing no close', async () => {
+    f.db.pharmacyProviderRefundAttempt.count.mockResolvedValue(1);
+    await expect(f.caller.dailyClose({ branchId: BRANCH, businessDate })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'PROVIDER_REFUND_OPEN',
     });
     expect(f.db.pharmacyDailyClose.create).not.toHaveBeenCalled();
   });
