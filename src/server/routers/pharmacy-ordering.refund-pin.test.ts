@@ -42,16 +42,30 @@ const physicalReturn = {
   businessDate: new Date('2026-11-14T00:00:00.000Z'),
 };
 
-function fixture(rules: Rule[]) {
+function fixture(rules: Rule[], overrides: Rule[] = []) {
   const db = {
     user: {
-      findUnique: vi
-        .fn()
-        .mockResolvedValue({ organizationRole: { permissions: rules }, permissionOverrides: [] }),
+      // An active member of org-a: the counter's drawer decision (P37) reads it too.
+      findUnique: vi.fn().mockResolvedValue({
+        status: 'ACTIVE',
+        organizationId: 'org-a',
+        organizationRole: { permissions: rules },
+        permissionOverrides: overrides,
+      }),
+      // Branch reach (assigned branches) reads the same member.
+      findFirst: vi.fn().mockResolvedValue({
+        status: 'ACTIVE',
+        role: 'EMPLOYEE',
+        organizationRole: { key: 'custom', isSystem: false, permissions: rules },
+        permissionOverrides: overrides,
+      }),
     },
     pharmacyBranch: { findMany: vi.fn().mockResolvedValue([{ id: 'branch-a' }]) },
     // DEV-845: the staff member is assigned to the branch.
-    pharmacyBranchAssignment: { findFirst: vi.fn().mockResolvedValue({ id: 'assignment-a' }) },
+    pharmacyBranchAssignment: {
+      findFirst: vi.fn().mockResolvedValue({ id: 'assignment-a' }),
+      findMany: vi.fn().mockResolvedValue([{ branchId: 'branch-a' }]),
+    },
     $transaction: vi.fn(async (callback: (tx: unknown) => unknown): Promise<unknown> =>
       callback(db)
     ),
@@ -95,6 +109,14 @@ beforeEach(() => {
 describe('DEV-647 delivery physical-return refunds', () => {
   it('refuses a cashier before any PIN check', async () => {
     const f = fixture(CASHIER);
+    await expect(
+      f.caller.deliveryCommand({ ...physicalReturn, managerPin: '7391' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Only a manager or owner can refund.' });
+    expect(authenticateRefundPin).not.toHaveBeenCalled();
+  });
+
+  it('refuses a manager whose counter permission is explicitly denied, before any PIN check', async () => {
+    const f = fixture(MANAGER, [{ capability: 'pharmacy:counter', effect: 'DENY' }]);
     await expect(
       f.caller.deliveryCommand({ ...physicalReturn, managerPin: '7391' })
     ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Only a manager or owner can refund.' });

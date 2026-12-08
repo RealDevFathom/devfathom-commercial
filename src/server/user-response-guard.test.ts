@@ -291,7 +291,6 @@ const REVIEWED_ROW_READS: Record<string, Record<string, number>> = {
     User: 1,
   },
   'src/lib/pharmacy/counter-line-approval.ts': { RestaurantOperatorCredential: 2, User: 3 },
-  'src/lib/pharmacy/customer-ordering.ts': { User: 1 },
   'src/lib/pharmacy/goods-receipt.ts': { RestaurantOperatorCredential: 1 },
   'src/lib/pharmacy/hosted-receipt-service.ts': { PharmacyHostedReceipt: 1 },
   'src/lib/pharmacy/offline-devices.ts': { PharmacyRegisteredDevice: 4 },
