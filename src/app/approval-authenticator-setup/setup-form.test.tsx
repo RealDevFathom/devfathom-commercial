@@ -51,7 +51,7 @@ describe('DEV-961 approval authenticator set-up form', () => {
       } as never)
     );
     expect(screen.getByRole('img', { name: 'QR code for your authenticator app' })).toBeTruthy();
-    expect(screen.getByText('JBSWY3DPEHPK3PXP')).toBeTruthy();
+    expect(screen.getByLabelText('Setup key').textContent).toBe('JBSW Y3DP EHPK 3PXP');
     const check = screen.getByRole('button', {
       name: 'Check code and turn on',
     }) as HTMLButtonElement;
@@ -141,5 +141,51 @@ describe('DEV-961 the owner may use permanent PINs instead', () => {
       required: false,
       acknowledged: true,
     });
+  });
+});
+
+describe('QA pack 04: set-up form on a phone', () => {
+  const toScan = () => {
+    render(<ApprovalAuthenticatorSetupForm />);
+    fireEvent.change(screen.getByLabelText('Your current password'), { target: { value: 'pw' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    act(() =>
+      mocks.options['approvalAuthenticator.beginEnrollment'].onSuccess?.({
+        secret: 'JBSWY3DPEHPK3PXP',
+        otpauthUri: 'otpauth://totp/x?secret=JBSWY3DPEHPK3PXP',
+      } as never)
+    );
+  };
+
+  it('04.10: copies the key, shows it in groups of four, and opens the app from a link', async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    toScan();
+    const link = screen.getByRole('link', { name: 'Open in authenticator app' });
+    expect(link.getAttribute('href')).toBe('otpauth://totp/x?secret=JBSWY3DPEHPK3PXP');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Copy key' }));
+    });
+    expect(writeText).toHaveBeenCalledWith('JBSWY3DPEHPK3PXP');
+  });
+
+  it('04.04: the last step has Copy and Print buttons for the recovery codes', async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const print = vi.spyOn(window, 'print').mockImplementation(() => undefined);
+    toScan();
+    act(() =>
+      mocks.options['approvalAuthenticator.confirmEnrollment'].onSuccess?.({
+        enrolled: true,
+        recoveryCodes: ['aaaaa-11111', 'bbbbb-22222'],
+      } as never)
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Copy codes' }));
+    });
+    expect(writeText).toHaveBeenCalledWith('aaaaa-11111\nbbbbb-22222');
+    fireEvent.click(screen.getByRole('button', { name: 'Print codes' }));
+    expect(print).toHaveBeenCalled();
+    print.mockRestore();
   });
 });

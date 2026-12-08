@@ -121,7 +121,19 @@ export function generateRecoveryCodes(count = 10): { codes: string[]; hashes: st
   return { codes, hashes };
 }
 
+/**
+ * The stored form of a typed recovery code. Ten hex characters typed with a space, a different
+ * dash or no separator at all are put back into "xxxxx-xxxxx", the form the stored hash was
+ * made from. Anything else keeps the old normalisation, so it can never match by accident.
+ */
+export function normalizeRecoveryCode(code: string): string {
+  const lowered = code.trim().toLowerCase();
+  const compact = lowered.replace(/[\s\-_\u2010-\u2015\u2212]+/g, '');
+  if (/^[0-9a-f]{10}$/.test(compact)) return `${compact.slice(0, 5)}-${compact.slice(5)}`;
+  return lowered.replace(/\s+/g, '');
+}
+
 /** SHA-256 of a normalized recovery code — codes are high-entropy, so a fast hash is fine. */
 export function hashRecoveryCode(code: string): string {
-  return createHash('sha256').update(code.trim().toLowerCase().replace(/\s+/g, '')).digest('hex');
+  return createHash('sha256').update(normalizeRecoveryCode(code)).digest('hex');
 }
