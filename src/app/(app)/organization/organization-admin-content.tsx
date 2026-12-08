@@ -13,7 +13,11 @@ import { Button } from '@/components/ui/button';
 import { Switch as StudioSwitch } from '@/components/ui/switch';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
-import { permissionDisplayName } from '@/lib/abac/permission-labels';
+import {
+  PERMISSION_DESCRIPTIONS,
+  PERMISSION_LABELS,
+  permissionDisplayName,
+} from '@/lib/abac/permission-labels';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { useAssistant } from '@/lib/assistant-store';
@@ -872,6 +876,17 @@ export function OrganizationAdminContent() {
                       )
                       .join(' · ') || 'No rules'}
                   </p>
+                  {item.permissions
+                    .filter((permission) => PERMISSION_DESCRIPTIONS[permission.capability])
+                    .map((permission) => (
+                      <p
+                        key={permission.capability}
+                        className="mt-1 text-[11px] leading-5 text-muted-foreground"
+                      >
+                        {PERMISSION_LABELS[permission.capability] ?? permission.capability}:{' '}
+                        {PERMISSION_DESCRIPTIONS[permission.capability]}
+                      </p>
+                    ))}
                 </summary>
                 <form
                   className="mt-3 space-y-3 border-t border-border/60 pt-3"

@@ -505,6 +505,19 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     ],
   },
   {
+    key: 'close-cash-shift',
+    label: 'Close a cash shift',
+    homeRole: 'cashier',
+    actions: ['pharmacy:shift-close'],
+    allows: [
+      {
+        id: 'close-a-shift-with-count',
+        text: "At a branch that closes cash every shift, count the cash and close a shift (their own, or anyone's at their branches with Manage their branches). Closing the whole day is Close the day. Where the count is over or short by more than the owner's limit, another manager or owner must approve with their PIN",
+        sites: { 'src/server/routers/pharmacy-sales.ts': 1 },
+      },
+    ],
+  },
+  {
     key: 'run-branches',
     label: 'Manage their branches (cash, refunds and approvals)',
     homeRole: 'manager',
