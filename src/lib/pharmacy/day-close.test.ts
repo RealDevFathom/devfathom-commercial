@@ -57,12 +57,22 @@ describe('day close boundaries', () => {
   it('changes the preview hash when a manual partial tender arrives on an open bill', async () => {
     const { db, scoped } = fixture();
     const before = await readPharmacyClose(scoped, scope, date);
-    db.pharmacyTender.findMany.mockResolvedValue([{ id: 'manual-1', type: 'RAAST', amountMinor: 100 }]);
+    db.pharmacyTender.findMany.mockResolvedValue([
+      { id: 'manual-1', type: 'RAAST', amountMinor: 100 },
+    ]);
     const after = await readPharmacyClose(scoped, scope, date);
     expect(after.totals.sourceHash).not.toBe(before.totals.sourceHash);
-    expect(after.tenderTotals).toEqual([{ type: 'RAAST', amountMinor: 100, refundMinor: 0, netMinor: 100 }]);
-    await expect(closePharmacyDay(scoped, scope, { businessDate: date, sourceHash: before.totals.sourceHash,
-      counts: [{ drawerSessionId: 'drawer', countedCashMinor: 12500 }], varianceNote: '' })).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(after.tenderTotals).toEqual([
+      { type: 'RAAST', amountMinor: 100, refundMinor: 0, netMinor: 100 },
+    ]);
+    await expect(
+      closePharmacyDay(scoped, scope, {
+        businessDate: date,
+        sourceHash: before.totals.sourceHash,
+        counts: [{ drawerSessionId: 'drawer', countedCashMinor: 12500 }],
+        varianceNote: '',
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
   });
   it('computes expected cash including float and sales within the tenant/branch/date', async () => {
     const { db, scoped } = fixture();
@@ -221,7 +231,12 @@ describe('day close open bills (DEV-623)', () => {
 
     expect(preview.openBills).toEqual({ open: 2, held: 1 });
     expect(db.pharmacySale.findMany).toHaveBeenCalledWith({
-      where: { organizationId: 'org', branchId: 'branch', status: { in: ['OPEN', 'HELD'] } },
+      where: {
+        organizationId: 'org',
+        branchId: 'branch',
+        status: { in: ['OPEN', 'HELD'] },
+        lines: { some: {} },
+      },
       select: { status: true },
     });
     // Unpaid bills are reported, never counted as sales.

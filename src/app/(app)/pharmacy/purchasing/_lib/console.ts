@@ -26,17 +26,28 @@ export const PURCHASING_ROUTE = '/pharmacy/purchasing';
 /**
  * `onlyWith` marks a tab that is not for everyone who can open Purchasing. The Brand mix tab
  * follows `pharmacySales.higherMarginBrandMix`, which accepts procurement, dispense or manage.
+ * The Returns & claims tab also needs financial report access (the returns page refuses without
+ * it), so a page that knows the person lacks it passes `returns={false}` to `PurchasingTabs`.
  */
-export const PURCHASING_TABS: readonly { href: string; label: string; onlyWith?: 'brandMix' }[] = [
+export const PURCHASING_TABS: readonly {
+  href: string;
+  label: string;
+  onlyWith?: 'brandMix' | 'returns';
+}[] = [
   { href: PURCHASING_ROUTE, label: 'Overview' },
   { href: `${PURCHASING_ROUTE}/suppliers`, label: 'Suppliers' },
   { href: `${PURCHASING_ROUTE}/orders`, label: 'Requisitions & orders' },
   { href: `${PURCHASING_ROUTE}/reorder`, label: 'Reorder' },
   { href: `${PURCHASING_ROUTE}/receiving`, label: 'Goods in' },
-  { href: `${PURCHASING_ROUTE}/returns`, label: 'Returns & claims' },
+  { href: `${PURCHASING_ROUTE}/returns`, label: 'Returns & claims', onlyWith: 'returns' },
   { href: `${PURCHASING_ROUTE}/price-lists`, label: 'Price lists' },
   { href: `${PURCHASING_ROUTE}/brand-mix`, label: 'Brand mix', onlyWith: 'brandMix' },
 ];
+
+/** A tab's link with the branch already chosen, so moving between tabs never asks again. */
+export function purchasingTabHref(href: string, branchId?: string | null): string {
+  return branchId ? `${href}?branch=${encodeURIComponent(branchId)}` : href;
+}
 
 /**
  * Resolve the tenant actor first, then hand the resolved session and
@@ -197,6 +208,14 @@ const DOMAIN_MESSAGES: Record<string, { message: string; field?: string }> = {
       'This GS1-128 carton label states a different pack count. Receive the count printed on the carton, or enter the packs by hand.',
     field: 'receivedPacks',
   },
+  MISSING_BATCH: {
+    message: 'Batch: enter the batch number printed on the pack.',
+    field: 'batchNumber',
+  },
+  MISSING_EXPIRY: {
+    message: 'Expiry: enter the expiry date printed on the pack.',
+    field: 'printedExpiry',
+  },
   EXPIRED_PACK: {
     message:
       'This pack is already expired. Reject the units into quarantine, or do not receive it.',
@@ -210,6 +229,8 @@ const KNOWN_REJECTIONS = new Set([
   'DUPLICATE_SERIAL',
   'DUPLICATE_SUPPLIER_INVOICE',
   'EXPIRED_PACK',
+  'MISSING_BATCH',
+  'MISSING_EXPIRY',
   'GS1_INVALID',
   'GTIN_MEDICINE_MISMATCH',
   'PACK_CONVERSION_MISMATCH',
@@ -287,6 +308,9 @@ function zodFailure(error: unknown): ActionFailure | null {
         )
         .replace(/^./, (character) => character.toUpperCase())
     : null;
+  if (field === 'stockLocationId') {
+    return { message: 'Choose where to receive into.', field };
+  }
   return {
     message: label ? `${label}: ${issue.message}` : issue.message,
     ...(field ? { field } : {}),

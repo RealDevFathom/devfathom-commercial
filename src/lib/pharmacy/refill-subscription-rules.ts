@@ -1,6 +1,6 @@
 /** DEV-73 pure refill-subscription rules, safe to import from any server module. */
 
-import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
+import { pharmacyCalendarDay, pharmacyCalendarDayOffset } from '@/lib/pharmacy/business-day';
 
 export const DAY_MS = 86_400_000;
 
@@ -27,16 +27,20 @@ export function nextCycleDueAt(dueAt: Date, cycleDays: number) {
  * The scheduled job opens a cycle on the organisation's own calendar day: the day,
  * in its workspace time zone, that falls `reminderLeadDays` before the due date.
  * Midnight UTC is not the pharmacy's midnight; the shop's own day decides.
+ * The lead is counted in calendar days back from the due date's local day, never in
+ * 24-hour steps, so a daylight-saving change cannot open a cycle a day early or late.
  */
 export function refillCycleOpensBy(
   subscription: { nextDueAt: Date; reminderLeadDays: number },
   timeZone: string | null | undefined,
   now: Date
 ) {
-  const opensAt = new Date(
-    subscription.nextDueAt.getTime() - subscription.reminderLeadDays * DAY_MS
+  const opensOn = pharmacyCalendarDayOffset(
+    timeZone,
+    -subscription.reminderLeadDays,
+    subscription.nextDueAt
   );
-  return pharmacyCalendarDay(timeZone, opensAt) <= pharmacyCalendarDay(timeZone, now);
+  return opensOn <= pharmacyCalendarDay(timeZone, now);
 }
 
 /**

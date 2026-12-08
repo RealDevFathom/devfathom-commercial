@@ -17,6 +17,7 @@ import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
+import { SelectField } from '@/components/ui/select-field';
 import { CashCloseCheckPanel } from './cash-close-check-panel';
 import { ShiftHandoverPanel } from './shift-handover-panel';
 import { CashShiftReportView, shiftVarianceLabel } from './cash-shift-report-view';
@@ -104,12 +105,15 @@ export function cashCountError(value: string): string | null {
  * DEV-623: unpaid bills keep their stock off the shelf. The close does not void
  * them; it says how many are left so they are resumed or voided on the counter.
  */
-export function openBillsWarning(bills: { open: number; held: number }): string {
+export function openBillsWarning(bills: { open: number; held: number }, isToday = true): string {
   const parts = [
     bills.open ? `${bills.open} open` : '',
     bills.held ? `${bills.held} held` : '',
   ].filter(Boolean);
   const total = bills.open + bills.held;
+  // A past day's close is not about these bills: they were opened after it. Say so.
+  if (!isToday)
+    return `${total} ${total === 1 ? 'bill' : 'bills'} opened later ${total === 1 ? 'is' : 'are'} still unpaid and holding stock. This does not change this day's close.`;
   return `${parts.join(' and ')} ${total === 1 ? 'bill is' : 'bills are'} still unpaid and holding stock. Resume or void ${total === 1 ? 'it' : 'them'} from Open bills on the counter.`;
 }
 
@@ -123,7 +127,7 @@ const serverReady = () => false;
 export type DayCloseInitial = { branch?: string; date?: string };
 
 const DAY_CLOSE_PERMISSION_DETAIL =
-  'This day-close screen requires day-close permission. Ask your workspace administrator to review your day-close permission.';
+  'This day-close screen requires day-close permission. Ask the owner to give you day-close access.';
 
 export function PharmacyDayCloseConsole({ initial }: { initial?: DayCloseInitial } = {}) {
   const { data: session, status } = useSession();
@@ -250,7 +254,7 @@ function DayCloseBranches({
         <div className="flex flex-wrap gap-4">
           <label className="grid gap-2">
             Branch
-            <select
+            <SelectField
               className="min-h-11 rounded-sm border border-border-default bg-surface-card px-3 focus-visible:outline-2 focus-visible:outline-ring"
               value={branchId}
               onChange={(e) => setSelected(e.target.value)}
@@ -261,7 +265,7 @@ function DayCloseBranches({
                   {b.name}
                 </option>
               ))}
-            </select>
+            </SelectField>
           </label>
           <label className="grid gap-2">
             Business date
@@ -490,14 +494,14 @@ function DayCloseForm({
           {tenderTotals.map((row) => (
             <div key={row.type} className="space-y-1">
               <p className="text-sm text-text-body">
-                <span className="font-medium">{row.type}</span> · Received{' '}
+                <span className="font-medium">{tenderTypeLabel(row.type)}</span> · Received{' '}
                 {formatMinor(row.amountMinor)} · Refunds {formatMinor(row.refundMinor)} · Net{' '}
                 {formatMinor(row.netMinor)} {currency}
               </p>
               {row.confirmers?.length ? (
                 <ul
                   className="ps-4 text-sm text-text-muted"
-                  aria-label={`${row.type} confirmed by`}
+                  aria-label={`${tenderTypeLabel(row.type)} confirmed by`}
                 >
                   {row.confirmers.map((confirmer, index) => (
                     <li key={confirmer.id ?? `${confirmer.name}-${index}`}>
@@ -532,21 +536,31 @@ function DayCloseForm({
             {!report.isFinal && <p>Provisional report: migration reconciliation is pending.</p>}
             <label className="grid gap-2">
               Report language
-              <select
+              <SelectField
                 className="min-h-11 rounded-sm border border-border-default bg-surface-card px-3"
                 value={locale}
                 onChange={(e) => setLocale(e.target.value as CounterReceiptLocale)}
               >
                 <option value="en">English</option>
                 <option value="ur">اردو</option>
-              </select>
+              </SelectField>
             </label>
             <Button
               variant="outline"
               onClick={async () => {
                 try {
                   await printCounterBrowserZReport(
-                    { ...report, branchName: data.branchName, businessDate: date, currency },
+                    {
+                      ...report,
+                      branchName: data.branchName,
+                      businessDate: date,
+                      currency,
+                      drawers: data.drawers.map((d) => ({
+                        cashier: d.operatingCashier ?? d.openedBy,
+                        expectedMinor: d.expectedMinor,
+                        countedMinor: d.countedMinor,
+                      })),
+                    },
                     locale
                   );
                   setPrintMessage(
@@ -658,7 +672,7 @@ function DayCloseForm({
           >
             {data.openBills && data.openBills.open + data.openBills.held > 0 ? (
               <p className="text-sm text-warning" role="alert">
-                {openBillsWarning(data.openBills)}
+                {openBillsWarning(data.openBills, isToday)}
               </p>
             ) : null}
             {reopened && (

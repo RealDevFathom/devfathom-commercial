@@ -76,6 +76,13 @@ describe('account activity bridge filters', () => {
     return container;
   }
 
+  it('makes the date boxes 44 px tall and the read button a touch-size button', async () => {
+    const container = await read();
+    expect(container.querySelector('[name="from"]')?.className).toContain('min-h-11');
+    expect(container.querySelector('[name="to"]')?.className).toContain('min-h-11');
+    expect(container.querySelector('form button')?.className).toContain('h-11');
+  });
+
   it('submits the filter form', async () => {
     const container = await read();
     expect(container.querySelector('form button')?.getAttribute('type')).toBe('submit');
@@ -88,7 +95,7 @@ describe('account activity bridge filters', () => {
     selection.selectedIndex = 1;
     const query = Object.fromEntries(new FormData(form)) as Record<string, string>;
     const result = await read(query);
-    expect(result.querySelector('tbody')?.textContent).toContain('CASH / USD');
+    expect(result.querySelector('tbody')?.textContent).toContain('Cash / USD');
     expect(result.querySelector('button[type="button"]')?.textContent).toContain('Download CSV');
   });
 

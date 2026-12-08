@@ -30,7 +30,11 @@ import {
   sharedPharmacyDayEnd,
 } from '@/lib/pharmacy/business-day';
 import { workspaceTimezone, workspaceZoneLabel } from '@/lib/timezone';
-import { pharmacyReportsRouter } from '@/server/routers/pharmacy-reports';
+import {
+  pharmacyReportAccessDetail,
+  pharmacyReportsRouter,
+} from '@/server/routers/pharmacy-reports';
+import { NoAccessCard } from '@/components/pharmacy/no-access-card';
 import { pharmacySalesRouter } from '@/server/routers/pharmacy-sales';
 import { createTRPCContext } from '@/server/trpc';
 import { DailyWorkPack, DailyWorkPackLoading } from './daily-work-pack';
@@ -113,16 +117,13 @@ export default async function PharmacyReportsPage({
   // the operational reports permission sees it at once rather than after the
   // branch and catalog loads. The procedures below stay the authority.
   const user = ctx.session?.user;
-  const lockedDetail = !user?.id
-    ? 'Sign in again to access pharmacy reports.'
-    : !(await can(subjectFromSession(user), 'reports:operational', undefined, {
-          db: ctx.db,
-          source: 'TRPC',
-          ip: ctx.requestMeta.ip,
-        }))
-      ? 'You need the operational reports permission to view pharmacy reports. Ask your workspace administrator to grant it.'
-      : null;
-  if (lockedDetail) {
+  // The same answer the menu and the report procedures give: the operational reports permission
+  // itself, or a Manager's reports for the branches they are assigned to.
+  const reportAccess = user?.id ? await pharmacyReportAccessDetail(ctx) : null;
+  const reportsDenied =
+    reportAccess !== null && reportAccess.branches !== 'ALL' && reportAccess.branches.length === 0;
+  const lockedDetail = !user?.id ? 'Sign in again to access pharmacy reports.' : null;
+  if (lockedDetail || reportsDenied) {
     return (
       <div className="min-w-0 space-y-6">
         <PageHeader
@@ -130,7 +131,11 @@ export default async function PharmacyReportsPage({
           heading={screenCopy.reports.reports}
           description={copy.reportsDescription}
         />
-        <ReportNotice title={screenCopy.reports.reportsUnavailable} detail={lockedDetail} />
+        {lockedDetail ? (
+          <ReportNotice title={screenCopy.reports.reportsUnavailable} detail={lockedDetail} />
+        ) : (
+          <NoAccessCard what="Reports" />
+        )}
       </div>
     );
   }
@@ -142,6 +147,7 @@ export default async function PharmacyReportsPage({
   } catch (error) {
     let detail =
       'Reports could not be loaded. Try again, or contact your workspace administrator if the problem continues.';
+    let denied = false;
     if (error instanceof TRPCError) {
       if (error.code === 'UNAUTHORIZED') {
         detail = 'Sign in again to access pharmacy reports.';
@@ -150,8 +156,7 @@ export default async function PharmacyReportsPage({
           ctx.entitlements.modules.find((module) => module.key === 'pharmacy-reports')?.name ??
           'pharmacy-reports';
         if (error.message === 'You do not have permission for this action.') {
-          detail =
-            'You need the operational reports permission to view pharmacy reports. Ask your workspace administrator to grant it.';
+          denied = true;
         } else if (
           !isModuleGranted('pharmacy-reports', ctx.entitlements.enabledModules) &&
           (error.message === 'Pharmacy reports are not licensed.' ||
@@ -169,7 +174,11 @@ export default async function PharmacyReportsPage({
           heading={screenCopy.reports.reports}
           description={copy.reportsDescription}
         />
-        <ReportNotice title={screenCopy.reports.reportsUnavailable} detail={detail} />
+        {denied ? (
+          <NoAccessCard what="Reports" />
+        ) : (
+          <ReportNotice title={screenCopy.reports.reportsUnavailable} detail={detail} />
+        )}
       </div>
     );
   }

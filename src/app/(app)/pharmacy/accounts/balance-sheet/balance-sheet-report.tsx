@@ -16,6 +16,8 @@ import type { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 import { formatWorkspaceDateTime, workspaceZoneLabel } from '@/lib/timezone';
 import { pharmacyCalendarDayRange } from '@/lib/pharmacy/business-day';
 import { plainReportSource } from '@/lib/pharmacy/report-labels';
+import { financeAccountLabel } from '@/lib/finance/account-labels';
+import { BranchSelect, type BranchOption } from '../branch-picker';
 
 const money = (minor: string) => {
   const value = BigInt(minor);
@@ -23,6 +25,10 @@ const money = (minor: string) => {
   const hundred = BigInt(100);
   const absolute = value < zero ? -value : value;
   return `${value < zero ? '-' : ''}${absolute / hundred}.${String(absolute % hundred).padStart(2, '0')}`;
+};
+
+const COVERAGE_BASIS: Record<string, string> = {
+  posted_entries_only: 'posted entries only',
 };
 
 const heading: Record<string, string> = {
@@ -36,11 +42,14 @@ const heading: Record<string, string> = {
 export async function BalanceSheetReport({
   caller,
   branchId,
+  branches,
   cutoff,
   timeZone,
 }: {
   caller: ReturnType<typeof pharmacyFinanceRouter.createCaller>;
   branchId: string;
+  /** The branches the caller reaches, for the picker. */
+  branches: BranchOption[];
   cutoff: string;
   /** The organization zone the cutoff day is read in. */
   timeZone?: string | null;
@@ -78,19 +87,25 @@ export async function BalanceSheetReport({
     <div className="space-y-6">
       <SectionCard title="Report cutoff">
         <form className="flex flex-wrap items-end gap-3">
-          <input type="hidden" name="branch" value={branchId} />
+          <label className="grid min-w-64 gap-2 text-sm">
+            Branch
+            <BranchSelect branchId={branchId} branches={branches} />
+          </label>
           <label className="grid gap-2 text-sm">
-            As of (exclusive cutoff, {zone})
-            <Input type="date" name="cutoff" defaultValue={cutoff} required />
+            Balances up to the start of this day ({zone})
+            <Input type="date" name="cutoff" defaultValue={cutoff} className="min-h-11" required />
           </label>
           <Button className="min-h-11" type="submit">
             Read balance sheet
           </Button>
         </form>
+        <p className="mt-2 text-sm text-text-muted">
+          Pick tomorrow&apos;s date to include everything posted today.
+        </p>
         <p className="mt-4 text-sm text-text-muted">
-          Posted journal balances before {formatWorkspaceDateTime(to, timeZone)}, grouped by
-          recorded currency. The one-day reader window still includes every earlier posting in each
-          closing balance; it is not a selected-window earnings calculation.
+          Posted journal balances up to {formatWorkspaceDateTime(to, timeZone)}, grouped by recorded
+          currency. The one-day reader window still includes every earlier posting in each closing
+          balance; it is not a selected-window earnings calculation.
         </p>
       </SectionCard>
 
@@ -139,9 +154,11 @@ export async function BalanceSheetReport({
             <TableHeader>
               <TableRow>
                 <TableHead>Classification / account</TableHead>
-                <TableHead>Normal side</TableHead>
+                <TableHead className="hidden sm:table-cell">Normal side</TableHead>
                 <TableHead className="text-right">Raw closing (Dr−Cr)</TableHead>
-                <TableHead className="text-right">Normal-side balance</TableHead>
+                <TableHead className="hidden text-right sm:table-cell">
+                  Normal-side balance
+                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -151,13 +168,18 @@ export async function BalanceSheetReport({
                     <span className="block text-xs text-text-muted">
                       {heading[account.section]}
                     </span>
-                    {account.accountCode}
+                    {financeAccountLabel(account.accountCode)}
+                    <span className="mt-1 block font-mono text-sm sm:hidden">
+                      {money(account.normalBalanceMinor)}
+                    </span>
                   </TableCell>
-                  <TableCell>{account.normalSide ?? 'Unknown'}</TableCell>
+                  <TableCell className="hidden sm:table-cell">
+                    {account.normalSide ?? 'Unknown'}
+                  </TableCell>
                   <TableCell className="text-right font-mono">
                     {money(account.closingMinor)}
                   </TableCell>
-                  <TableCell className="text-right font-mono">
+                  <TableCell className="hidden text-right font-mono sm:table-cell">
                     {money(account.normalBalanceMinor)}
                   </TableCell>
                 </TableRow>
@@ -187,15 +209,15 @@ export async function BalanceSheetReport({
           {sheet.unmappedAccountCodes.length > 0 && (
             <p role="alert" className="mt-4 text-sm text-text-muted">
               Nonzero unmapped accounts block a reconciled claim:{' '}
-              {sheet.unmappedAccountCodes.join(', ')}. No customer-deposit, supplier-credit, or
-              later wallet policy has been guessed.
+              {sheet.unmappedAccountCodes.map(financeAccountLabel).join(', ')}. No customer-deposit,
+              supplier-credit, or later wallet policy has been guessed.
             </p>
           )}
           <p className="mt-4 text-xs text-text-muted">
-            Source: {plainReportSource(result.source) ?? 'posted accounts'}; {result.coverage.basis}
-            . Coverage and completeness remain {result.coverage.completeness}. Before unrecorded
-            tax; not statutory or audited. Retrieved{' '}
-            {formatWorkspaceDateTime(result.freshness.retrievedAt, timeZone)}.
+            Source: {plainReportSource(result.source) ?? 'posted accounts'};{' '}
+            {COVERAGE_BASIS[result.coverage.basis] ?? 'posted entries'}. Coverage and completeness
+            remain {result.coverage.completeness}. Before unrecorded tax; not statutory or audited.
+            Retrieved {formatWorkspaceDateTime(result.freshness.retrievedAt, timeZone)}.
           </p>
         </SectionCard>
       ))}

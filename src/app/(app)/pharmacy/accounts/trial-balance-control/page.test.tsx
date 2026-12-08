@@ -108,6 +108,10 @@ describe('TrialBalanceControlPage', () => {
     }
   );
 
+  it('states the 92-day limit beside the date fields', async () => {
+    expect(await html({})).toContain('Up to 92 days.');
+  });
+
   it('calls the guarded real report contract once and renders account controls with exact precision', async () => {
     mocks.financialStatements.mockResolvedValue(
       report([

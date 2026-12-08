@@ -7,10 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  * working with the reduced lists and never words a filtered list as the whole:
  * "No projects assigned" would tell a member their colleague is idle.
  */
-const state = vi.hoisted(() => ({ member: null as unknown }));
+const state = vi.hoisted(() => ({ member: null as unknown, vertical: 'AGENCY' as string }));
 const idle = { data: undefined, isLoading: false, isError: false };
 vi.mock('next-auth/react', () => ({
   useSession: () => ({ data: { user: { id: 'viewer', role: 'EMPLOYEE' } } }),
+}));
+vi.mock('@/components/entitlements-provider', () => ({
+  useEntitlements: () => ({ vertical: state.vertical, enabledModules: [] }),
 }));
 vi.mock('@/lib/breadcrumb-store', () => ({ useBreadcrumbLabel: vi.fn() }));
 vi.mock('@/lib/trpc', () => ({
@@ -63,6 +66,7 @@ const visibleTask = {
 };
 
 beforeEach(() => {
+  state.vertical = 'AGENCY';
   state.member = colleague({});
 });
 afterEach(cleanup);
@@ -95,5 +99,26 @@ describe('member page with a colleague’s reduced work lists', () => {
     expect(screen.getByText(/Projects \(\s*1\s*\)/)).not.toHaveTextContent('Shared');
     expect(screen.getByText('No tasks assigned')).toBeInTheDocument();
     expect(screen.queryByText('Tasks you can see')).not.toBeInTheDocument();
+  });
+});
+
+describe('member page in a pharmacy workspace (QA pack 12)', () => {
+  it('uses pharmacy words and leaves out the project block', () => {
+    state.vertical = 'PHARMACY';
+    state.member = colleague({ projectMembers: [sharedProject], assignedTasks: [visibleTask] });
+    render(<MemberDetailContent memberId="colleague" />);
+    expect(screen.getByText('Pharmacy')).toBeInTheDocument();
+    expect(screen.queryByText('FIRM')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Shared projects/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Projects \(/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Performance Notes')).not.toBeInTheDocument();
+    expect(screen.getByText('Tasks you can see')).toBeInTheDocument();
+  });
+
+  it('keeps the firm wording and the project block for every other workspace', () => {
+    state.member = colleague({ projectMembers: [sharedProject] });
+    render(<MemberDetailContent memberId="colleague" />);
+    expect(screen.getByText('FIRM')).toBeInTheDocument();
+    expect(screen.getByText(/Shared projects/)).toBeInTheDocument();
   });
 });

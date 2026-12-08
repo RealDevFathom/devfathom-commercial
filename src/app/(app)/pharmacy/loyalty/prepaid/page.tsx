@@ -1,5 +1,6 @@
 import { formatWorkspaceDateTime, pharmacyShopTimezone } from '@/lib/timezone';
 import { randomUUID } from 'node:crypto';
+import type { Metadata } from 'next';
 import Link from 'next/link';
 import { unstable_rethrow } from 'next/navigation';
 import { PageHeader } from '@/components/ui/page-header';
@@ -10,6 +11,8 @@ import { pharmacyPrepaidRouter } from '../prepaid-router';
 import { prepaidTierSettings } from '@/lib/pharmacy/prepaid-tiers';
 import { TierSettingsForm, PrepaidPaymentForm, PrepaidPinForm } from './forms';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
+export const metadata: Metadata = { title: 'Prepaid tiers · Pharmacy' };
+
 // Plain names for the prepaid ledger's entry kinds.
 const ENTRY_KIND_LABELS: Record<string, string> = {
   PAYMENT: 'Upfront payment',
@@ -65,7 +68,11 @@ export default async function PrepaidPage({
         </p>
       </SectionCard>
       <SectionCard title="Tier settings" titleLevel={2}>
-        <TierSettingsForm tiers={settings.tiers} refundable={settings.refundable} />
+        <TierSettingsForm
+          tiers={settings.tiers}
+          refundable={settings.refundable}
+          version={current?.version ?? 0}
+        />
         {current && (
           <p className="mt-4 text-sm text-text-muted">
             Version {current.version} · effective {shopTime(current.effectiveFrom)}
@@ -98,6 +105,7 @@ export default async function PrepaidPage({
             id: c.id,
             displayName: c.displayName,
             pinSet: !!c.prepaidAccount?.pinSet,
+            pinVersion: c.prepaidAccount?.pinVersion ?? 0,
           }))}
           branches={data.branches}
           customerId={customerId}
@@ -106,7 +114,11 @@ export default async function PrepaidPage({
       </SectionCard>
       <SectionCard title="Customer prepaid PIN" titleLevel={2}>
         <PrepaidPinForm
-          customers={data.customers.map((c) => ({ id: c.id, displayName: c.displayName }))}
+          customers={data.customers.map((c) => ({
+            id: c.id,
+            displayName: c.displayName,
+            pinVersion: c.prepaidAccount?.pinVersion ?? 0,
+          }))}
           customerId={customerId}
         />
       </SectionCard>

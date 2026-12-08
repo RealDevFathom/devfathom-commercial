@@ -124,7 +124,17 @@ function fixture(member: Member) {
           ? stored
           : null
       ),
-      findMany: vi.fn(async () => [{ id: 'runner-1', name: 'Runner' }]),
+      findMany: vi.fn(async () => [
+        {
+          id: 'runner-1',
+          name: 'Runner',
+          organizationRole: null,
+          role: 'EMPLOYEE',
+          status: 'ACTIVE',
+          department: 'PHARMACY',
+          pharmacyBranchAssignments: [{ id: 'assignment-1' }],
+        },
+      ]),
     },
     pharmacyCustomer: {
       findMany: vi.fn(async () => [
