@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 import {
   movePrepaid,
+  PrepaidReferenceUsedError,
   prepaidTierSettings,
   publishPrepaidSettings,
   qualifyingTier,
@@ -248,9 +249,13 @@ describe('prepaid customer money', () => {
       replayed: true,
     });
     expect(f.entries).toHaveLength(1);
-    await expect(
-      movePrepaid(f.db as never, scope, { ...payment, amountMinor: 10001 })
-    ).rejects.toThrow('different details');
+    // S3: changed details under a used reference are refused, saying the first record stands.
+    const changed = movePrepaid(f.db as never, scope, { ...payment, amountMinor: 10001 });
+    await expect(changed).rejects.toBeInstanceOf(PrepaidReferenceUsedError);
+    await expect(changed).rejects.toThrow(
+      /already used: an upfront payment of PKR \d+\.\d{2} was recorded at .+\. That record stands; nothing new was recorded\./
+    );
+    expect(f.entries).toHaveLength(1);
     await expect(
       movePrepaid(f.db as never, scope, {
         ...payment,
