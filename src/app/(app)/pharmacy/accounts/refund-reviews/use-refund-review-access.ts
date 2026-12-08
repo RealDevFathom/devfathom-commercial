@@ -25,7 +25,8 @@ export function useRefundReviewAccess() {
   });
   if (reached.length === 0) {
     const refused = reads.some((read) => read.error?.data?.code === 'FORBIDDEN');
-    return { state: refused || list.length === 0 ? ('denied' as const) : ('error' as const) };
+    if (refused || list.length === 0) return { state: 'denied' as const };
+    return { state: 'error' as const };
   }
   return { state: 'allowed' as const, reached };
 }
