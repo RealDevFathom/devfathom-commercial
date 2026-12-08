@@ -126,6 +126,10 @@ export const ASK_OWNER_OR_MANAGER = 'Ask your owner or manager to set this up.';
  */
 export const ASK_THE_OWNER = 'Ask the owner to set this up.';
 
+/** The branch's province rules are provisional, so no licence record can bring it into force yet. */
+export const PROFILE_WAITS_FOR_DEVFATHOM =
+  'DevFathom must confirm this province’s rules first. The owner can record the licence once they are confirmed.';
+
 /**
  * Shown before any branch loads, when the server says the caller is assigned to no
  * active branch (`counterBranches.setupReason`). It names only the caller's own standing.
@@ -171,6 +175,8 @@ export function counterSetupAdvice(
     branchId: string;
     /** DEV-905: the server's approval answer, read when the workspace is not active. */
     approval?: PharmacyApprovalStatus | null;
+    /** The province's rule set for this branch is still provisional (read it before choosing the link). */
+    ruleSetProvisional?: boolean;
   }
 ): CounterSetupAdvice {
   if (reason === 'ORGANIZATION_NOT_ACTIVE' && options.approval) {
@@ -180,6 +186,11 @@ export function counterSetupAdvice(
   const guidance = COUNTER_SETUP_GUIDANCE[reason];
   if (guidance.selfService) {
     return { reason, message: guidance.message, nextStep: null, link: null };
+  }
+  // A missing profile on a province whose rules are provisional cannot be fixed
+  // by recording one: DevFathom confirms the rules first, so no link is offered.
+  if (reason === 'PROFILE_MISSING' && options.ruleSetProvisional) {
+    return { reason, message: guidance.message, nextStep: PROFILE_WAITS_FOR_DEVFATHOM, link: null };
   }
   if (!options.canFixSetup) {
     return {

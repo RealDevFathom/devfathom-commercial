@@ -9,6 +9,7 @@ import {
 import {
   ASK_OWNER_OR_MANAGER,
   ASK_THE_OWNER,
+  PROFILE_WAITS_FOR_DEVFATHOM,
   COUNTER_SETUP_GUIDANCE,
   counterSetupAdvice,
   counterSetupReason,
@@ -141,6 +142,21 @@ describe('counter setup reasons (DEV-860)', () => {
       expect(advice.nextStep).not.toMatch(/manager/);
     }
   );
+
+  it('says DevFathom must confirm first for a missing profile on a provisional province (QA 11.08)', () => {
+    for (const canFixSetup of [true, false]) {
+      expect(
+        counterSetupAdvice('PROFILE_MISSING', {
+          canFixSetup,
+          branchId: 'branch-1',
+          ruleSetProvisional: true,
+        })
+      ).toMatchObject({ nextStep: PROFILE_WAITS_FOR_DEVFATHOM, link: null });
+    }
+    expect(
+      counterSetupAdvice('PROFILE_MISSING', { canFixSetup: true, branchId: 'branch-1' }).link
+    ).not.toBeNull();
+  });
 
   it.each(ALL_REASONS.filter((reason) => reason !== 'DRAWER_NOT_OPEN'))(
     'gives an owner or administrator the next step for %s',
