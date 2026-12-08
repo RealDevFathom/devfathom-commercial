@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const sql = readFileSync(
-  'prisma/migrations/20261208000100_pharmacy_provider_refund_attempts/migration.sql',
+  'prisma/migrations/20261208000800_pharmacy_provider_refund_attempts/migration.sql',
   'utf8'
 );
 

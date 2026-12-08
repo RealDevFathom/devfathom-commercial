@@ -29,6 +29,10 @@ export const PROVIDER_REFUND_STALE_AFTER_MS = 5 * 60_000;
 /** After this many status questions with no answer, a person takes over. */
 export const PROVIDER_REFUND_MAX_STATUS_CHECKS = 5;
 
+/** After this many failed tries to book an approval, or this long since it was sent, a person takes over. */
+export const PROVIDER_REFUND_MAX_BOOK_ATTEMPTS = 5;
+export const PROVIDER_REFUND_MAX_BOOK_AGE_MS = 24 * 60 * 60_000;
+
 const MOVES: Record<ProviderRefundStatus, readonly ProviderRefundStatus[]> = {
   PENDING: ['PENDING', 'APPROVED', 'DECLINED', 'UNKNOWN', 'NEEDS_REVIEW'],
   UNKNOWN: ['UNKNOWN', 'APPROVED', 'DECLINED', 'NEEDS_REVIEW'],
@@ -50,8 +54,24 @@ export type RecoverableAttempt = {
   sentAt: Date | null;
   providerRef: string | null;
   statusChecks: number;
+  /** Failed tries to book an approval already given. Absent reads as none. */
+  bookAttempts?: number;
+  /** When the attempt was recorded; with `bookAttempts` it bounds how long booking is retried. */
+  createdAt?: Date;
   updatedAt: Date;
 };
+
+/** Whether booking an approved refund has failed too often, or for too long, to keep retrying. */
+export function bookingGivenUp(
+  attempt: Pick<RecoverableAttempt, 'bookAttempts' | 'createdAt'>,
+  now: Date
+) {
+  return (
+    (attempt.bookAttempts ?? 0) >= PROVIDER_REFUND_MAX_BOOK_ATTEMPTS ||
+    (attempt.createdAt !== undefined &&
+      now.getTime() - attempt.createdAt.getTime() >= PROVIDER_REFUND_MAX_BOOK_AGE_MS)
+  );
+}
 
 export type RecoveryAction =
   /** Nothing to do: settled, waiting for a person, or not old enough yet. */
@@ -74,7 +94,8 @@ export function recoveryAction(
   const staleAfter = context.staleAfterMs ?? PROVIDER_REFUND_STALE_AFTER_MS;
   if (context.now.getTime() - attempt.updatedAt.getTime() < staleAfter) return 'NONE';
   if (attempt.status === 'PENDING' && !attempt.sentAt) return 'CLOSE_UNSENT';
-  if (attempt.providerRef) return 'BOOK_KNOWN_REF';
+  if (attempt.providerRef)
+    return bookingGivenUp(attempt, context.now) ? 'NEEDS_REVIEW' : 'BOOK_KNOWN_REF';
   if (!context.adapterCanAnswer || attempt.statusChecks >= PROVIDER_REFUND_MAX_STATUS_CHECKS)
     return 'NEEDS_REVIEW';
   return 'ASK_PROVIDER';
@@ -83,6 +104,8 @@ export function recoveryAction(
 export const PROVIDER_REFUND_REVIEW_REASONS = {
   NO_STATUS_CHECK:
     'The payment company cannot tell us if this refund went through. Check with them before refunding again.',
+  BOOKING_FAILED:
+    'The payment company refunded this, but we could not record it. A manager must record it or check it.',
   STILL_UNKNOWN:
     'The payment company has not said if this refund went through. Check with them before refunding again.',
 } as const;

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  PROVIDER_REFUND_MAX_BOOK_AGE_MS,
+  PROVIDER_REFUND_MAX_BOOK_ATTEMPTS,
   PROVIDER_REFUND_MAX_STATUS_CHECKS,
   PROVIDER_REFUND_STALE_AFTER_MS,
   PROVIDER_REFUND_STATUSES,
@@ -84,6 +86,25 @@ describe('DEV-1073 provider refund lifecycle', () => {
         now,
         adapterCanAnswer: true,
       })
+    ).toBe('NEEDS_REVIEW');
+  });
+
+  it('stops booking an approval after too many failed tries or too long, and hands it to a person', () => {
+    const known = { providerRef: 'ref-1' };
+    expect(
+      recoveryAction(attempt({ ...known, bookAttempts: 1 }), { now, adapterCanAnswer: false })
+    ).toBe('BOOK_KNOWN_REF');
+    expect(
+      recoveryAction(attempt({ ...known, bookAttempts: PROVIDER_REFUND_MAX_BOOK_ATTEMPTS }), {
+        now,
+        adapterCanAnswer: false,
+      })
+    ).toBe('NEEDS_REVIEW');
+    expect(
+      recoveryAction(
+        attempt({ ...known, createdAt: new Date(now.getTime() - PROVIDER_REFUND_MAX_BOOK_AGE_MS) }),
+        { now, adapterCanAnswer: true }
+      )
     ).toBe('NEEDS_REVIEW');
   });
 });

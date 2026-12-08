@@ -277,6 +277,7 @@ import {
   refundPharmacyTender,
   requireCurrentPharmacyBusinessDate,
 } from '@/lib/pharmacy/settlement';
+import { providerRefundDepsFor, refundPharmacyTenderRouted } from '@/lib/pharmacy/refund-entry';
 import {
   actorMayRefund,
   authenticateRefundPin,
@@ -791,7 +792,13 @@ async function refundTenderInTransaction(
   db: ScopedDb,
   scope: LedgerScope,
   refund: TenderRefund,
-  receiptAccess: boolean
+  receiptAccess: boolean,
+  /**
+   * Whether a certified provider's refund may run its own committed steps from here. False where
+   * the refund is booked in the same transaction as a stock return that must not be left
+   * half-done (DEV-1073): a provider tender is then refused as uncertified, never called here.
+   */
+  providerPath = false
 ) {
   const tender = await db.pharmacyTender.findFirst({
     where: {
@@ -811,12 +818,21 @@ async function refundTenderInTransaction(
     // owner with a fresh PIN (DEV-647), so any open till of the branch may pay the
     // refund out (DEV-821).
     const terminalPosting = tender && (await anyCardTerminalTender(db, scope, [tender]));
+    const providerRefunds = providerPath
+      ? await providerRefundDepsFor(scope, tender?.provider ?? null)
+      : null;
     const book = () =>
-      refundPharmacyTender(db, scope, refund, {
-        ...(terminalPosting ? { recordProviderRefundOwed: true } : {}),
-        requireCurrentBusinessDate: true,
-        drawerOperator: { kind: 'COUNTER', actorIsManager: true },
-      });
+      refundPharmacyTenderRouted(
+        db,
+        scope,
+        refund,
+        {
+          ...(terminalPosting ? { recordProviderRefundOwed: true } : {}),
+          requireCurrentBusinessDate: true,
+          drawerOperator: { kind: 'COUNTER', actorIsManager: true },
+        },
+        providerRefunds
+      );
     if (terminalPosting) {
       // This counter command also books a provider liability. Invoke the accounts write
       // procedure in this transaction, after the existing refund and branch controls.
@@ -839,9 +855,13 @@ async function refundTenderInTransaction(
       Prisma.sql`SELECT id FROM pharmacy_family_accounts WHERE id=${charge.familyAccountId} AND "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId} FOR UPDATE`
     );
   }
-  const result = await refundPharmacyTender(db, scope, refund, {
-    requireCurrentBusinessDate: true,
-  });
+  const result = await refundPharmacyTenderRouted(
+    db,
+    scope,
+    refund,
+    { requireCurrentBusinessDate: true },
+    null
+  );
   if (charge && 'refundId' in result && typeof result.refundId === 'string') {
     const id = `khata-refund:${result.refundId}`;
     const prior = await db.pharmacyKhataEvent.findFirst({
@@ -1063,6 +1083,7 @@ function fail(error: unknown): never {
         error.reason === 'OPEN_DRAWER' ||
         error.reason === 'IDEMPOTENCY_CONFLICT' ||
         error.reason === 'CARD_TERMINAL_PAYMENT_OPEN' ||
+        error.reason === 'PROVIDER_REFUND_OPEN' ||
         SHIFT_CONFLICTS.has(error.reason)
           ? 'CONFLICT'
           : error.reason === 'DRAWER_NOT_YOURS' || error.reason.startsWith('SHIFT_APPROVAL_')
@@ -3209,7 +3230,7 @@ export const pharmacySalesRouter = router({
         });
         if ('blocked' in pin) return pin;
         return await ctx.db.$transaction((tx) =>
-          refundTenderInTransaction(ctx, txDb(tx), scope, refund, receiptAccess)
+          refundTenderInTransaction(ctx, txDb(tx), scope, refund, receiptAccess, true)
         );
       } catch (error) {
         fail(error);

@@ -6,9 +6,11 @@ import {
   bookApprovedProviderRefund,
   markProviderRefundDeclined,
   markProviderRefundNeedsReview,
+  recordProviderRefundBookingFailure,
   type ProviderRefundDeps,
   type ProviderRefundRunner,
 } from './provider-refund';
+import { writeProviderRefundAudit } from './provider-refund-audit';
 import {
   PROVIDER_REFUND_REVIEW_REASONS,
   PROVIDER_REFUND_STALE_AFTER_MS,
@@ -50,6 +52,11 @@ export type ProviderRefundRecoveryOptions = {
   runnerFor?: (scope: LedgerScope) => ProviderRefundRunner;
   listDue?: (staleBefore: Date, take: number) => Promise<ProviderRefundCandidate[]>;
   staleAfterMs?: number;
+  /**
+   * The manager who asked for this check. The refund is still booked as the attempt's own cashier;
+   * the manager is recorded as the one who rechecked, with an audit entry.
+   */
+  recheckedById?: string;
 };
 
 /** NO PROVIDER IS BOUND. Binding one is its own reviewed change, with certification evidence. */
@@ -86,12 +93,52 @@ export async function recoverProviderRefundAttempt(
 ): Promise<ProviderRefundRecovery> {
   const now = options.now ?? new Date();
   const run = (options.runnerFor ?? tenantRunner)(scope);
+  const outcome = await recoverOne(scope, attemptId, options, now, run);
+  if (options.recheckedById && outcome !== 'SKIPPED') {
+    // Who asked, and what came of it. The check's own changes have already committed.
+    const asker = { ...scope, actorId: options.recheckedById };
+    await run(async (db) => {
+      const attempt = await db.pharmacyProviderRefundAttempt.findFirst({
+        where: { id: attemptId, organizationId: scope.organizationId, branchId: scope.branchId },
+      });
+      if (!attempt) return;
+      await writeProviderRefundAudit(db, asker, attempt, 'rechecked', {
+        outcome,
+        attemptCashierId: attempt.actorId,
+      });
+    });
+  }
+  return outcome;
+}
+
+async function recoverOne(
+  scope: LedgerScope,
+  attemptId: string,
+  options: ProviderRefundRecoveryOptions & { now?: Date },
+  now: Date,
+  run: ProviderRefundRunner
+): Promise<ProviderRefundRecovery> {
   const attempt = await run((db) =>
     db.pharmacyProviderRefundAttempt.findFirst({
       where: { id: attemptId, organizationId: scope.organizationId, branchId: scope.branchId },
     })
   );
   if (!attempt) return 'SKIPPED';
+  // The refund is the attempt's own cashier's, whoever asked for the check or runs the job.
+  const bookScope: LedgerScope = { ...scope, actorId: attempt.actorId };
+  const bookRun = (options.runnerFor ?? tenantRunner)(bookScope);
+  if (options.recheckedById)
+    await run((db) =>
+      db.pharmacyProviderRefundAttempt.updateMany({
+        where: {
+          id: attempt.id,
+          organizationId: scope.organizationId,
+          branchId: scope.branchId,
+          status: { in: ['PENDING', 'UNKNOWN', 'NEEDS_REVIEW'] },
+        },
+        data: { recheckedById: options.recheckedById, recheckedAt: now },
+      })
+    );
   const adapter = await (options.resolveAdapter ?? resolveProviderRefundAdapter)(
     scope,
     attempt.provider
@@ -116,16 +163,18 @@ export async function recoverProviderRefundAttempt(
       { run },
       scope,
       attempt.id,
-      adapter?.status
-        ? PROVIDER_REFUND_REVIEW_REASONS.STILL_UNKNOWN
-        : PROVIDER_REFUND_REVIEW_REASONS.NO_STATUS_CHECK
+      attempt.providerRef
+        ? PROVIDER_REFUND_REVIEW_REASONS.BOOKING_FAILED
+        : adapter?.status
+          ? PROVIDER_REFUND_REVIEW_REASONS.STILL_UNKNOWN
+          : PROVIDER_REFUND_REVIEW_REASONS.NO_STATUS_CHECK
     );
     return 'NEEDS_REVIEW';
   }
 
   if (action === 'BOOK_KNOWN_REF') {
     // The provider already approved: booking it needs no adapter.
-    return book({ run }, scope, attempt.id, attempt.providerRef!);
+    return book({ run: bookRun }, bookScope, attempt.id, attempt.providerRef!, now);
   }
 
   // Asking the provider needs an adapter; without one, a person decides.
@@ -148,7 +197,8 @@ export async function recoverProviderRefundAttempt(
   } catch {
     return 'WAITING';
   }
-  if (answer.state === 'APPROVED') return book({ run }, scope, attempt.id, answer.providerRef);
+  if (answer.state === 'APPROVED')
+    return book({ run: bookRun }, bookScope, attempt.id, answer.providerRef, now);
   if (answer.state === 'DECLINED') {
     await markProviderRefundDeclined({ run }, scope, attempt.id);
     return 'DECLINED';
@@ -160,7 +210,8 @@ async function book(
   deps: Pick<ProviderRefundDeps, 'run'>,
   scope: LedgerScope,
   attemptId: string,
-  providerRef: string
+  providerRef: string,
+  now: Date
 ): Promise<ProviderRefundRecovery> {
   try {
     await deps.run((db) =>
@@ -182,7 +233,15 @@ async function book(
       '[pharmacy-provider-refund] recovery could not book the refund',
       redactForLog({ attemptId, error: error instanceof Error ? error.name : 'unknown' })
     );
-    return 'WAITING';
+    // Counted: too many failures, or too long, and a manager takes over.
+    const toReview = await recordProviderRefundBookingFailure(
+      deps,
+      scope,
+      attemptId,
+      providerRef,
+      now
+    ).catch(() => false);
+    return toReview ? 'NEEDS_REVIEW' : 'WAITING';
   }
 }
 

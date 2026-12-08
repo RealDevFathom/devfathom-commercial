@@ -237,6 +237,10 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     gate: 'protectedProcedure + pharmacy-finance + requireCounterReceiptAccess(pharmacy:counter) AND actorMayRefund (pharmacy:manage)',
     lines: ['take-payment/settle-card-reviews', 'run-branches/settle-cardmachine-payments-under'],
   },
+  'pharmacyProviderRefunds.resolve': {
+    gate: 'protectedProcedure + pharmacy-finance + requireCounterReceiptAccess(pharmacy:counter) AND actorMayRefund (pharmacy:manage); never a support session',
+    lines: ['take-payment/settle-card-reviews', 'run-branches/settle-cardmachine-payments-under'],
+  },
   'pharmacyDispensing.counterSignStatus': {
     gate: "capabilityProcedure('pharmacy:dispense') + branch assignment (else empty)",
     lines: ['dispense-prescriptions/sign-own-line-alone'],

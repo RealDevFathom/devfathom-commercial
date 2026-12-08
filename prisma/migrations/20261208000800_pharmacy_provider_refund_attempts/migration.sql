@@ -1,4 +1,5 @@
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 -- DEV-1073: the durable record of one provider refund. A row is committed as PENDING before any
 -- provider call, so a crash, timeout or rolled-back booking always leaves something to recover

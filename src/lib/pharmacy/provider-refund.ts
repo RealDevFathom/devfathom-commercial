@@ -4,12 +4,18 @@ import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
   PharmacySettlementError,
+  providerRefundPayloadHash,
   refundPharmacyTender,
   requireReleaseSafeAdapter,
   type PharmacyPaymentAdapter,
   type PharmacySettlementOptions,
 } from './settlement';
-import { PROVIDER_REFUND_REVIEW_REASONS, type ProviderRefundStatus } from './provider-refund-state';
+import { writeProviderRefundAudit } from './provider-refund-audit';
+import {
+  bookingGivenUp,
+  PROVIDER_REFUND_REVIEW_REASONS,
+  type ProviderRefundStatus,
+} from './provider-refund-state';
 import type { LedgerScope } from './stock-ledger';
 
 /**
@@ -60,6 +66,11 @@ export type ProviderRefundDeps = {
   /** Each call commits on its own. Never one shared transaction. */
   run: ProviderRefundRunner;
   adapter: PharmacyPaymentAdapter;
+  /**
+   * A caller whose double submit lost the race waits this long for the winner's answer before it
+   * reports the refund as in progress. Default 3000.
+   */
+  settleWaitMs?: number;
 };
 
 type Attempt = {
@@ -68,6 +79,7 @@ type Attempt = {
   sentAt: Date | null;
   providerRef: string | null;
   refundId: string | null;
+  payloadHash: string | null;
 };
 
 async function findAttempt(db: ScopedDb, scope: LedgerScope, operationRef: string) {
@@ -77,7 +89,14 @@ async function findAttempt(db: ScopedDb, scope: LedgerScope, operationRef: strin
       branchId: scope.branchId,
       operationRef,
     },
-    select: { id: true, status: true, sentAt: true, providerRef: true, refundId: true },
+    select: {
+      id: true,
+      status: true,
+      sentAt: true,
+      providerRef: true,
+      refundId: true,
+      payloadHash: true,
+    },
   }) as Promise<Attempt | null>;
 }
 
@@ -150,6 +169,75 @@ async function markUnknown(
   );
 }
 
+/**
+ * Records that booking an approval the provider already gave failed once more. The approval stays
+ * UNKNOWN with the provider's reference, so recovery tries again; after too many tries, or too
+ * long, it goes to a manager (NEEDS_REVIEW) with an audit entry, and recovery stops trying.
+ * Returns whether it was handed to a manager.
+ */
+export async function recordProviderRefundBookingFailure(
+  deps: Pick<ProviderRefundDeps, 'run'>,
+  scope: LedgerScope,
+  attemptId: string,
+  providerRef: string | null,
+  now: Date = new Date()
+): Promise<boolean> {
+  return deps.run(async (db) => {
+    const where = {
+      id: attemptId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      status: { in: ['PENDING', 'UNKNOWN'] as ('PENDING' | 'UNKNOWN')[] },
+    };
+    const updated = await db.pharmacyProviderRefundAttempt.updateMany({
+      where,
+      data: {
+        status: 'UNKNOWN',
+        bookAttempts: { increment: 1 },
+        ...(providerRef ? { providerRef } : {}),
+      },
+    });
+    if (updated.count !== 1) return false;
+    const attempt = await db.pharmacyProviderRefundAttempt.findFirstOrThrow({
+      where: { id: attemptId, organizationId: scope.organizationId, branchId: scope.branchId },
+    });
+    if (!bookingGivenUp(attempt, now)) return false;
+    return sendToReview(db, scope, attempt, PROVIDER_REFUND_REVIEW_REASONS.BOOKING_FAILED);
+  });
+}
+
+type StoredAttempt = Awaited<
+  ReturnType<ScopedDb['pharmacyProviderRefundAttempt']['findFirstOrThrow']>
+>;
+
+/** Moves an open attempt to NEEDS_REVIEW and writes the audit entry, in the caller's transaction. */
+async function sendToReview(
+  db: ScopedDb,
+  scope: LedgerScope,
+  attempt: StoredAttempt,
+  reason: string
+): Promise<boolean> {
+  const moved = await db.pharmacyProviderRefundAttempt.updateMany({
+    where: {
+      id: attempt.id,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      status: { in: ['PENDING', 'UNKNOWN'] },
+    },
+    data: { status: 'NEEDS_REVIEW', reviewReason: reason },
+  });
+  if (moved.count !== 1) return false;
+  await writeProviderRefundAudit(
+    db,
+    scope,
+    { ...attempt, status: 'NEEDS_REVIEW' },
+    'sentToReview',
+    { from: attempt.status, reviewReason: reason, bookAttempts: attempt.bookAttempts },
+    'SYSTEM'
+  );
+  return true;
+}
+
 export async function markProviderRefundDeclined(
   deps: Pick<ProviderRefundDeps, 'run'>,
   scope: LedgerScope,
@@ -162,7 +250,8 @@ export async function markProviderRefundDeclined(
         id: attemptId,
         organizationId: scope.organizationId,
         branchId: scope.branchId,
-        status: { in: ['PENDING', 'UNKNOWN', 'NEEDS_REVIEW'] },
+        // A refund waiting for a person is settled only by that person's recorded decision.
+        status: { in: ['PENDING', 'UNKNOWN'] },
         providerRef: null,
         ...(onlyIfUnsent ? { status: 'PENDING', sentAt: null } : {}),
       },
@@ -178,22 +267,23 @@ export async function markProviderRefundNeedsReview(
   attemptId: string,
   reason: string = PROVIDER_REFUND_REVIEW_REASONS.NO_STATUS_CHECK
 ) {
-  await deps.run((db) =>
-    db.pharmacyProviderRefundAttempt.updateMany({
-      where: {
-        id: attemptId,
-        organizationId: scope.organizationId,
-        branchId: scope.branchId,
-        status: { in: ['PENDING', 'UNKNOWN', 'NEEDS_REVIEW'] },
-      },
-      data: { status: 'NEEDS_REVIEW', reviewReason: reason },
-    })
-  );
+  await deps.run(async (db) => {
+    const attempt = await db.pharmacyProviderRefundAttempt.findFirst({
+      where: { id: attemptId, organizationId: scope.organizationId, branchId: scope.branchId },
+    });
+    if (attempt) await sendToReview(db, scope, attempt, reason);
+  });
+}
+
+function sameCommand(attempt: Pick<Attempt, 'payloadHash'>, input: ProviderRefundInput) {
+  // An attempt recorded before the hash existed is compared by the idempotency record alone.
+  return attempt.payloadHash === null || attempt.payloadHash === providerRefundPayloadHash(input);
 }
 
 /**
  * Refunds a provider-paid tender. Safe to call again with the same idempotency key: it never
- * sends a second provider refund and never books a second refund.
+ * sends a second provider refund and never books a second refund. The same key with a different
+ * tender, amount, reason, counter or day is refused (IDEMPOTENCY_CONFLICT).
  */
 export async function refundPharmacyTenderViaProvider(
   deps: ProviderRefundDeps,
@@ -233,6 +323,7 @@ export async function refundPharmacyTenderViaProvider(
     existing = await deps.run((db) => findAttempt(db, scope, input.idempotencyKey));
     if (!existing) throw new PharmacySettlementError('IDEMPOTENCY_CONFLICT');
   }
+  if (!sameCommand(existing, input)) throw new PharmacySettlementError('IDEMPOTENCY_CONFLICT');
   return continueProviderRefund(deps, scope, input, existing, options);
 }
 
@@ -280,7 +371,8 @@ async function continueProviderRefund(
       data: { sentAt: new Date() },
     })
   );
-  if (claimed.count !== 1) return { outcome: 'IN_PROGRESS', attemptId: attempt.id };
+  // The winner is calling the provider now: wait briefly for its answer, then report that.
+  if (claimed.count !== 1) return awaitWinner(deps, scope, input, attempt.id, options);
 
   // 3. The provider, with no transaction open.
   let result: { approved: boolean; providerRef: string };
@@ -304,6 +396,28 @@ async function continueProviderRefund(
     return { outcome: 'DECLINED', attemptId: attempt.id };
   }
   return bookOrKeep(deps, scope, input, attempt.id, result.providerRef, options);
+}
+
+/** A double submit that lost the claim answers with the winner's result once it is settled. */
+async function awaitWinner(
+  deps: ProviderRefundDeps,
+  scope: LedgerScope,
+  input: ProviderRefundInput,
+  attemptId: string,
+  options: PharmacySettlementOptions
+): Promise<ProviderRefundOutcome> {
+  const waitMs = deps.settleWaitMs ?? 3000;
+  const until = Date.now() + waitMs;
+  for (;;) {
+    const current = await deps.run((db) => findAttempt(db, scope, input.idempotencyKey));
+    if (current && current.status !== 'PENDING') {
+      // Settled, or left for recovery: report what the winner left, never act on it twice.
+      if (current.status === 'UNKNOWN') return { outcome: 'UNKNOWN', attemptId };
+      return continueProviderRefund(deps, scope, input, current, options);
+    }
+    if (Date.now() >= until) return { outcome: 'IN_PROGRESS', attemptId };
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
 }
 
 /** Books an approval. If booking fails the attempt stays UNKNOWN with the provider's reference. */
@@ -338,8 +452,13 @@ async function bookOrKeep(
       '[pharmacy-provider-refund] booking failed after the provider approved; recovery will retry',
       error instanceof Error ? error.name : 'error'
     );
-    await markUnknown(deps, scope, attemptId, providerRef).catch(() => undefined);
-    return { outcome: 'UNKNOWN', attemptId };
+    const toReview = await recordProviderRefundBookingFailure(
+      deps,
+      scope,
+      attemptId,
+      providerRef
+    ).catch(() => false);
+    return toReview ? { outcome: 'NEEDS_REVIEW', attemptId } : { outcome: 'UNKNOWN', attemptId };
   }
 }
 
@@ -352,8 +471,7 @@ async function settleKnownOrReport(
 ): Promise<ProviderRefundOutcome> {
   if (attempt.providerRef)
     return bookOrKeep(deps, scope, input, attempt.id, attempt.providerRef, options);
-  return {
-    outcome: attempt.status === 'PENDING' ? 'IN_PROGRESS' : 'UNKNOWN',
-    attemptId: attempt.id,
-  };
+  // Sent and not answered yet: another request is calling the provider. Wait briefly for it.
+  if (attempt.status === 'PENDING') return awaitWinner(deps, scope, input, attempt.id, options);
+  return { outcome: 'UNKNOWN', attemptId: attempt.id };
 }

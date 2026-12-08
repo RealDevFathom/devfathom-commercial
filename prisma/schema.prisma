@@ -1900,6 +1900,19 @@ model PharmacyProviderRefundAttempt {
   statusChecks     Int                                  @default(0)
   reviewReason     String?
   resolvedAt       DateTime?
+  /// Hash of the refund command (tender, amount, reason, counter, day): the same operation
+  /// reference with a different command is refused.
+  payloadHash      String?
+  /// Failed tries to book an approval the provider already gave. Too many sends it to review.
+  bookAttempts     Int                                  @default(0)
+  /// A manager's decision on a refund under review: BOOKED or RELEASED, who, why, and the
+  /// provider reference they saw.
+  resolution            String?
+  resolvedById          String?
+  resolutionNote        String?
+  resolutionProviderRef String?
+  recheckedById    String?
+  recheckedAt      DateTime?
   createdAt        DateTime                             @default(now())
   updatedAt        DateTime                             @updatedAt
 
