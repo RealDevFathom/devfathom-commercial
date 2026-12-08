@@ -136,7 +136,7 @@ export async function readDashboardApprovals(
       'Price-change proposals',
       price,
       '/pharmacy/medicines',
-      'Pending pack prices in the catalogue review queue'
+      'Pending pack prices in the catalog review queue'
     );
   }
 

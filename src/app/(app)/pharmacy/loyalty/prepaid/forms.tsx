@@ -350,7 +350,7 @@ export function PrepaidPaymentForm({
         <SectionCard className="prepaid-receipt" title="Prepaid receipt" titleLevel={3}>
           <style>{`@media print { body * { visibility: hidden; } .prepaid-receipt, .prepaid-receipt * { visibility: visible; } .prepaid-receipt { position: absolute; left: 0; top: 0; width: 100%; } }`}</style>
           <div className="space-y-2 break-words text-sm">
-            <p>Reference: {receipt.id}</p>
+            {receipt.sequence != null && <p>Entry no. {receipt.sequence}</p>}
             <p>{formatWorkspaceDateTime(new Date(receipt.createdAt), timeZone)}</p>
             <p>
               {receipt.amountMinor > 0 ? 'Upfront payment' : 'Refund'}: PKR{' '}

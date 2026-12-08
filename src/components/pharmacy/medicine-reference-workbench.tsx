@@ -292,7 +292,7 @@ function CatalogueMatch({ medicine }: { medicine: CatalogueMatchMedicine }) {
 }
 
 const CATALOGUE_REVIEW_DENIED =
-  'Confirming connector proposals needs the pharmacy:catalogue-review permission granted to your role by name. Wildcard grants such as * or pharmacy:* do not include it.';
+  'Confirming connector proposals needs the “Approve medicine catalog changes” permission granted to your role by name. Wildcard grants such as * or pharmacy:* do not include it.';
 
 export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth[] }) {
   const [source, setSource] = useState<ReferenceSource>('manual-file');

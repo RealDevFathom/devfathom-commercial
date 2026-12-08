@@ -379,8 +379,6 @@ test('an unissued bill shows a user-facing time instead of a UTC timestamp', asy
   await expect(
     page.getByRole('button', { name: 'Record substitution', exact: true })
   ).toBeVisible();
-  // The unissued bill displays its raw UTC creation time in the picker and form heading.
-  test.fail();
   await expect(page.getByRole('main')).not.toContainText(utcTime);
 });
 

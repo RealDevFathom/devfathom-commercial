@@ -11,6 +11,7 @@ import { readOwnPinState } from '@/lib/pharmacy/own-pin';
 import { NO_PIN_SET_MESSAGE } from '@/lib/pharmacy/own-pin-policy';
 import { actorIsPharmacyOwner } from '@/lib/pharmacy/procurement-access';
 import { counterBranchAssignmentDenial } from '@/lib/pharmacy/counter-capability';
+import { billReceiptLabel } from '@/lib/pharmacy/bill-receipt-label';
 import {
   assertRxSelfSignAllowed,
   declaredSoloMetadata,
@@ -269,10 +270,7 @@ export const pharmacyDispensingRouter = router({
     >();
     const occurrences = new Map<string, number>();
     for (const sale of sales) {
-      const receipt =
-        sale.receiptNumber === null
-          ? `Receipt unissued · Opened ${sale.createdAt.toISOString().replace('T', ' ').replace('Z', ' UTC')}`
-          : `Receipt ${sale.receiptNumber}`;
+      const receipt = billReceiptLabel(sale, ctx.organization?.timezone);
       const label = `${sale.visibilityAnchor.code} · ${receipt}`;
       // Older receipts may repeat within a branch. Keep identical visible references distinct.
       const occurrence = (occurrences.get(label) ?? 0) + 1;

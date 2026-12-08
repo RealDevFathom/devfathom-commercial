@@ -40,6 +40,7 @@ function overview() {
     entries: [
       {
         id: 'e1',
+        sequence: 1,
         kind: 'PAYMENT',
         createdAt: boundary,
         amountMinor: 500000,
@@ -50,6 +51,7 @@ function overview() {
       },
       {
         id: 'e2',
+        sequence: 2,
         kind: 'SPEND',
         createdAt: boundary,
         amountMinor: -10000,
@@ -86,5 +88,14 @@ describe('prepaid tiers page wording', () => {
     await show(null);
     expect(document.body.textContent).toContain('1 Nov 2026, 12:30 AM PKT');
     expect(screen.queryByText(/UTC/)).toBeNull();
+  });
+
+  it('shows a human entry number, never the internal entry id', async () => {
+    await show('Asia/Karachi');
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('Entry no. 1');
+    expect(text).toContain('Entry no. 2');
+    expect(text).not.toMatch(/Reference:/);
+    expect(text).not.toMatch(/\be[12]\b/);
   });
 });

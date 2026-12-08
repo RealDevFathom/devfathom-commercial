@@ -57,6 +57,7 @@ let inventory: typeof import('./pharmacy-inventory');
 let ledger: typeof import('@/lib/pharmacy/stock-ledger');
 let drap: typeof import('@/lib/pharmacy/drap-monitoring');
 let refusals: typeof import('@/lib/pharmacy/recall-branch-reach');
+let staleRefusals: typeof import('@/lib/pharmacy/recall-refusal');
 let disconnect: (() => Promise<void>) | null = null;
 
 function context(db: unknown, user: Person) {
@@ -253,6 +254,7 @@ beforeAll(async () => {
   ledger = await import('@/lib/pharmacy/stock-ledger');
   drap = await import('@/lib/pharmacy/drap-monitoring');
   refusals = await import('@/lib/pharmacy/recall-branch-reach');
+  staleRefusals = await import('@/lib/pharmacy/recall-refusal');
   withTenantDb = scoped.withTenantDb;
   withPlatformDb = scoped.withPlatformDb;
   disconnect = () => db.$disconnect();
@@ -419,6 +421,29 @@ describeIfDatabase('RC3 recalls act for the caller’s own branches', () => {
         await outcome(legacyAdmin, (api) => api.closeRecall({ recallNoticeId: notice.id }))
       ).toEqual({ code: 'FORBIDDEN', message: refusals.RECALL_ALL_BRANCHES_REFUSAL });
       expect((await noticeState(notice.id)).status).toBe('OPEN');
+    });
+  });
+
+  describe('acknowledgeRecall state refusals', () => {
+    it('says in plain words why an acknowledgement is refused for state, and names no other branch', async () => {
+      const seeded = await seed('ack-state', [{ branchId: ids.branchA, units: 10 }]);
+      const notice = await raise(seeded);
+      const nothing = await outcome(owner, (api) =>
+        api.acknowledgeRecall({ branchId: ids.branchB, recallNoticeId: notice.id })
+      );
+      expect(nothing).toEqual({
+        code: 'BAD_REQUEST',
+        message: staleRefusals.RECALL_NOTHING_HERE_REFUSAL,
+      });
+      await act(owner, (api) =>
+        api.acknowledgeRecall({ branchId: ids.branchA, recallNoticeId: notice.id })
+      );
+      expect(
+        await outcome(owner, (api) =>
+          api.acknowledgeRecall({ branchId: ids.branchA, recallNoticeId: notice.id })
+        )
+      ).toEqual({ code: 'CONFLICT', message: 'A record with these details already exists.' });
+      expect(await acknowledgements(notice.id)).toHaveLength(1);
     });
   });
 

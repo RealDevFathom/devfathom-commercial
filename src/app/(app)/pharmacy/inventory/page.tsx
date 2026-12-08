@@ -62,7 +62,11 @@ import {
   RECALL_ACKNOWLEDGE_REFUSAL,
   RECALL_ALL_BRANCHES_REFUSAL,
 } from '@/lib/pharmacy/recall-branch-reach';
-import { recallReachRefusal } from '@/lib/pharmacy/recall-refusal';
+import {
+  RECALL_NOTHING_HERE_REFUSAL,
+  recallReachRefusal,
+  recallStateRefusal,
+} from '@/lib/pharmacy/recall-refusal';
 import { UntrackedStockNotice } from '@/components/pharmacy/untracked-stock-notice';
 import {
   listQuarantineHolds,
@@ -869,6 +873,7 @@ export default async function PharmacyInventoryPage({
         (action === 'release-batch' ? releaseBatchRefusal(error) : null) ??
           // RC3: the server's own plain sentence when a recall action is refused for branch reach.
           (RECALL_REFUSAL_ACTIONS.has(action) ? recallReachRefusal(error) : null) ??
+          (action === 'ack-recall' ? recallStateRefusal(error) : null) ??
           (action === 'release-quarantine' ? quarantineReleaseRefusal(error) : null) ??
           (accessDenied
             ? PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE
@@ -1890,6 +1895,9 @@ export default async function PharmacyInventoryPage({
               const acknowledged = recall.acknowledgements.some(
                 (ack) => ack.branchId === branch.id
               );
+              // The same list the "n branches acknowledged" count uses: offer the button only
+              // when this branch is one that still has something to acknowledge.
+              const holdsRecalled = toAcknowledge.get(recall.id)?.has(branch.id) ?? false;
               return (
                 <div
                   className="rounded-[var(--radius-sm)] border border-border-subtle p-3"
@@ -1925,7 +1933,7 @@ export default async function PharmacyInventoryPage({
                   ) : null}
                   {recall.status === 'OPEN' ? (
                     <div className="mt-3 flex flex-wrap gap-2">
-                      {!acknowledged ? (
+                      {!acknowledged && holdsRecalled ? (
                         <form action={perform}>
                           <input name="action" type="hidden" value="ack-recall" />
                           <input name="branchId" type="hidden" value={branch.id} />
@@ -1943,8 +1951,14 @@ export default async function PharmacyInventoryPage({
                       </form>
                     </div>
                   ) : null}
-                  {recall.status === 'OPEN' && !acknowledged && !canAcknowledgeHere ? (
+                  {recall.status === 'OPEN' &&
+                  !acknowledged &&
+                  holdsRecalled &&
+                  !canAcknowledgeHere ? (
                     <p className="mt-2 text-xs text-text-muted">{RECALL_ACKNOWLEDGE_REFUSAL}</p>
+                  ) : null}
+                  {recall.status === 'OPEN' && !acknowledged && !holdsRecalled ? (
+                    <p className="mt-2 text-xs text-text-muted">{RECALL_NOTHING_HERE_REFUSAL}</p>
                   ) : null}
                   {recall.status === 'OPEN' && !recallsCloseable.get(recall.id) ? (
                     <p className="mt-2 text-xs text-text-muted">{RECALL_ALL_BRANCHES_REFUSAL}</p>

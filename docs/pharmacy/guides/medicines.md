@@ -6,7 +6,7 @@ Use this screen to set up and check the shop's medicine list. You can bring in a
 
 Open **Stock**, then **Medicine catalog**. The page is headed **Medicine catalog**. If **Medicine catalog** is already on the top bar, click it there. The review screen for pharmacists is headed **Catalog review**.
 
-![The Medicine catalogue screen in a sample pharmacy](img/medicines-overview.png)
+![The Medicine catalog screen in a sample pharmacy](img/medicines-overview.png)
 
 ## Who can use it
 
