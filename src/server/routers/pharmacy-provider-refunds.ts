@@ -11,6 +11,7 @@ import {
   ProviderRefundReviewError,
   resolveProviderRefundReview,
 } from '@/lib/pharmacy/provider-refund-review';
+import { PROVIDER_REFUND_REVIEW_REASONS } from '@/lib/pharmacy/provider-refund-state';
 import { actorMayRefund } from '@/lib/pharmacy/refund-authorization';
 import { PharmacySettlementError } from '@/lib/pharmacy/settlement';
 import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
@@ -55,10 +56,31 @@ function plainFailure(error: unknown): never {
 }
 
 const PLAIN_STATUS = {
-  PENDING: 'Waiting to be sent',
-  UNKNOWN: 'Being checked',
+  PENDING: 'Refund sent, waiting for the provider',
+  UNKNOWN: 'Refund sent, waiting for the provider',
   NEEDS_REVIEW: 'Needs a person to check',
 } as const;
+
+const TENDER_LABEL: Record<string, string> = {
+  CARD: 'Card',
+  WALLET: 'Wallet',
+  JAZZCASH: 'JazzCash',
+  EASYPAISA: 'Easypaisa',
+  RAAST: 'Raast',
+  BANK_TRANSFER: 'Bank transfer',
+};
+
+/** The payment company's name in words, never an internal code. */
+function providerName(provider: string) {
+  return provider
+    .replace(/[_-]+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .replace(/(^|\s)\S/g, (letter) => letter.toUpperCase());
+}
+
+/** Only the sentences this feature writes ever reach the screen, never a provider's own text. */
+const KNOWN_NOTES = new Set<string>(Object.values(PROVIDER_REFUND_REVIEW_REASONS));
 
 export const pharmacyProviderRefundsRouter = router({
   /** Refunds sent to the payment company that are not settled yet, newest first. */
@@ -80,20 +102,45 @@ export const pharmacyProviderRefundsRouter = router({
         updatedAt: true,
         reviewReason: true,
         originalTenderId: true,
+        saleId: true,
+        provider: true,
         providerRef: true,
         bookAttempts: true,
         recheckedAt: true,
       },
     });
+    const [tenders, sales] = await Promise.all([
+      ctx.db.pharmacyTender.findMany({
+        where: {
+          organizationId: scope.organizationId,
+          branchId: scope.branchId,
+          id: { in: rows.map((row) => row.originalTenderId) },
+        },
+        select: { id: true, type: true },
+      }),
+      ctx.db.pharmacySale.findMany({
+        where: {
+          organizationId: scope.organizationId,
+          branchId: scope.branchId,
+          id: { in: rows.map((row) => row.saleId) },
+        },
+        select: { id: true, receiptNumber: true },
+      }),
+    ]);
+    const tenderType = new Map(tenders.map((tender) => [tender.id, tender.type]));
+    const receipt = new Map(sales.map((sale) => [sale.id, sale.receiptNumber]));
     return rows.map((row) => ({
       id: row.id,
+      receiptNumber: receipt.get(row.saleId) ?? null,
+      tenderLabel: TENDER_LABEL[tenderType.get(row.originalTenderId) ?? ''] ?? 'Card or wallet',
+      providerName: providerName(row.provider),
       amountMinor: row.amountMinor,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
       originalTenderId: row.originalTenderId,
       needsReview: row.status === 'NEEDS_REVIEW',
       statusText: PLAIN_STATUS[row.status as keyof typeof PLAIN_STATUS],
-      note: row.reviewReason,
+      note: row.reviewReason && KNOWN_NOTES.has(row.reviewReason) ? row.reviewReason : null,
       // The payment company's reference is known: the refund can only be recorded, not released.
       providerApproved: row.providerRef !== null,
       recheckedAt: row.recheckedAt,

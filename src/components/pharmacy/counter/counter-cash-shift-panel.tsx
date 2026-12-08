@@ -11,6 +11,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { cashShiftNeedsApproval } from '@/lib/pharmacy/cash-shift-report';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { counterErrorMessage } from '@/lib/pharmacy/counter-messages';
+import { CloseRefusalMessage } from './provider-refund-open-notice';
 import { amountInputError, amountInputToMinor } from '@/lib/money-input';
 import { trpc } from '@/lib/trpc';
 
@@ -429,9 +430,12 @@ function CloseShift({
             </fieldset>
           ) : null}
           {close.error ? (
-            <p role="alert" className="text-sm text-destructive">
-              {counterErrorMessage(close.error, mode)}
-            </p>
+            <CloseRefusalMessage
+              error={close.error}
+              branchId={branchId}
+              mode={mode}
+              className="text-sm text-destructive"
+            />
           ) : null}
           <div className="flex flex-wrap gap-2">
             <Button
