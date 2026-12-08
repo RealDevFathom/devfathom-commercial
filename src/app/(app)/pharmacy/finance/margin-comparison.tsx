@@ -83,7 +83,15 @@ export function MarginComparisonLedger({
           {screenCopy.marginComparison.ledgerTotalsAreZeroForThatPeriodThis}
         </p>
       ) : null}
-      <Table>
+      <Table
+        containerProps={{
+          role: 'region',
+          'aria-label': 'Margin comparison',
+          tabIndex: 0,
+          className:
+            'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+        }}
+      >
         <caption className="text-left text-sm text-text-muted">
           {
             screenCopy.marginComparison

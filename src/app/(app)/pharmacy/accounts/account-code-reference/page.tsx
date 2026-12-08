@@ -126,24 +126,30 @@ export default async function AccountCodeReferencePage({
           Read-only reference for {branch.name}. These values come directly from the shared journal
           definition and do not create or change accounts, balances, or postings.
         </p>
-        <div className="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Account code</TableHead>
-                <TableHead>Normal side</TableHead>
+        <Table
+          containerProps={{
+            role: 'region',
+            'aria-label': 'Normal sides by account type',
+            tabIndex: 0,
+            className:
+              'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+          }}
+        >
+          <TableHeader>
+            <TableRow>
+              <TableHead>Account code</TableHead>
+              <TableHead>Normal side</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((row) => (
+              <TableRow key={row.code}>
+                <TableCell className="font-mono text-xs font-medium">{row.code}</TableCell>
+                <TableCell>{row.normalSide}</TableCell>
               </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((row) => (
-                <TableRow key={row.code}>
-                  <TableCell className="font-mono text-xs font-medium">{row.code}</TableCell>
-                  <TableCell>{row.normalSide}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
+            ))}
+          </TableBody>
+        </Table>
       </SectionCard>
     </div>
   );

@@ -240,7 +240,15 @@ export default async function ChequeMaturityPage({
 
 function EvidenceTable({ rows }: { rows: ReturnType<typeof chequeMaturityEvidence> }) {
   return (
-    <Table>
+    <Table
+      containerProps={{
+        role: 'region',
+        'aria-label': 'Cheque evidence',
+        tabIndex: 0,
+        className:
+          'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+      }}
+    >
       <TableHeader>
         <TableRow>
           <TableHead>{screenCopy.cheques.dueDateUtc}</TableHead>

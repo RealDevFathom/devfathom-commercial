@@ -285,7 +285,7 @@ export default async function LoyaltyPage({
         />
         {earnRate.versions.length > 1 && (
           <div
-            className="mt-5 overflow-x-auto"
+            className="mt-5 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             role="region"
             aria-label="Earning rate history"
             tabIndex={0}
@@ -343,7 +343,7 @@ export default async function LoyaltyPage({
         </p>
         {liability.branches.length > 0 && (
           <div
-            className="mt-4 overflow-x-auto"
+            className="mt-4 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             role="region"
             aria-label="Points liability by branch"
             tabIndex={0}
@@ -390,7 +390,7 @@ export default async function LoyaltyPage({
         </p>
         {customers.length > 0 && (
           <div
-            className="mt-4 overflow-x-auto"
+            className="mt-4 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             role="region"
             aria-label="Loyalty customers"
             tabIndex={0}
@@ -517,7 +517,7 @@ export default async function LoyaltyPage({
                 ; together they make the balance above. Nothing was added or removed.
               </p>
               <div
-                className="overflow-x-auto"
+                className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                 role="region"
                 aria-label="Branch balances merged"
                 tabIndex={0}
@@ -585,7 +585,7 @@ export default async function LoyaltyPage({
           </div>
           {history.entries.length ? (
             <div
-              className="mt-4 overflow-x-auto"
+              className="mt-4 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               role="region"
               aria-label="Loyalty history"
               tabIndex={0}
@@ -714,7 +714,7 @@ export default async function LoyaltyPage({
         </p>
         {redemptions.redemptions.length ? (
           <div
-            className="mt-4 overflow-x-auto"
+            className="mt-4 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             role="region"
             aria-label="Redemption history"
             tabIndex={0}

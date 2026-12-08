@@ -1493,73 +1493,79 @@ export default async function PharmacyInventoryPage({
                 saves a draft count; the variance is posted only after a person approves it with a
                 reason.
               </p>
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Medicine</TableHead>
-                      <TableHead>Location</TableHead>
-                      <TableHead>Why today</TableHead>
-                      <TableHead className="text-right">Sealed packs</TableHead>
-                      <TableHead className="text-right">Loose units</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {cycleCount.map((item) => (
-                      <TableRow key={`${item.inventoryLotId}:${item.stockLocationId}`}>
-                        <TableCell>
-                          <input
-                            name="cyclePosition"
-                            type="hidden"
-                            value={`${item.inventoryLotId}:${item.stockLocationId}`}
-                          />
-                          {item.medicineName}
-                          {compositionByLotId.get(item.inventoryLotId) ? (
-                            <span dir="auto" className="block text-xs text-text-body">
-                              {compositionByLotId.get(item.inventoryLotId)}
-                            </span>
-                          ) : null}
-                          <span className="block text-xs text-text-muted">
-                            {batchPhrase(item.batchNumber, 'batch')} · {item.unitsPerPack} per pack
+              <Table
+                containerProps={{
+                  role: 'region',
+                  'aria-label': 'Stock count sheet',
+                  tabIndex: 0,
+                  className:
+                    'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+                }}
+              >
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Medicine</TableHead>
+                    <TableHead>Location</TableHead>
+                    <TableHead>Why today</TableHead>
+                    <TableHead className="text-right">Sealed packs</TableHead>
+                    <TableHead className="text-right">Loose units</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {cycleCount.map((item) => (
+                    <TableRow key={`${item.inventoryLotId}:${item.stockLocationId}`}>
+                      <TableCell>
+                        <input
+                          name="cyclePosition"
+                          type="hidden"
+                          value={`${item.inventoryLotId}:${item.stockLocationId}`}
+                        />
+                        {item.medicineName}
+                        {compositionByLotId.get(item.inventoryLotId) ? (
+                          <span dir="auto" className="block text-xs text-text-body">
+                            {compositionByLotId.get(item.inventoryLotId)}
                           </span>
-                        </TableCell>
-                        <TableCell>{item.locationName}</TableCell>
-                        <TableCell>
-                          <div className="flex flex-wrap gap-1">
-                            {item.basis.map((basis) => (
-                              <StatusPill
-                                key={basis}
-                                status={basis === 'FAST_MOVER' ? 'Fast mover' : 'High value'}
-                                tone="neutral"
-                              />
-                            ))}
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <Input
-                            aria-label={`Counted sealed packs, ${item.medicineName} ${batchPhrase(item.batchNumber, 'batch')} at ${item.locationName}`}
-                            className="ml-auto w-24"
-                            min="0"
-                            name="cycleSealed"
-                            required
-                            type="number"
-                          />
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <Input
-                            aria-label={`Counted loose units, ${item.medicineName} ${batchPhrase(item.batchNumber, 'batch')} at ${item.locationName}`}
-                            className="ml-auto w-24"
-                            min="0"
-                            name="cycleLoose"
-                            required
-                            type="number"
-                          />
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
+                        ) : null}
+                        <span className="block text-xs text-text-muted">
+                          {batchPhrase(item.batchNumber, 'batch')} · {item.unitsPerPack} per pack
+                        </span>
+                      </TableCell>
+                      <TableCell>{item.locationName}</TableCell>
+                      <TableCell>
+                        <div className="flex flex-wrap gap-1">
+                          {item.basis.map((basis) => (
+                            <StatusPill
+                              key={basis}
+                              status={basis === 'FAST_MOVER' ? 'Fast mover' : 'High value'}
+                              tone="neutral"
+                            />
+                          ))}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Input
+                          aria-label={`Counted sealed packs, ${item.medicineName} ${batchPhrase(item.batchNumber, 'batch')} at ${item.locationName}`}
+                          className="ml-auto w-24"
+                          min="0"
+                          name="cycleSealed"
+                          required
+                          type="number"
+                        />
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Input
+                          aria-label={`Counted loose units, ${item.medicineName} ${batchPhrase(item.batchNumber, 'batch')} at ${item.locationName}`}
+                          className="ml-auto w-24"
+                          min="0"
+                          name="cycleLoose"
+                          required
+                          type="number"
+                        />
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
               <div className="flex flex-wrap items-end gap-3">
                 <label className="text-sm">
                   Variance threshold

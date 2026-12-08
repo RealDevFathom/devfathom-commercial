@@ -426,7 +426,15 @@ export function OwnerImportWizard() {
                   <ImportCorrectionLinks hasMapping />
                 </div>
               )}
-              <Table>
+              <Table
+                containerProps={{
+                  role: 'region',
+                  'aria-label': 'Import preview',
+                  tabIndex: 0,
+                  className:
+                    'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+                }}
+              >
                 <caption className="sr-only">
                   Opening stock rows, count differences, cost warnings and blocking validation
                   errors
