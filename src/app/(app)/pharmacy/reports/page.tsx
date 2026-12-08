@@ -1510,7 +1510,12 @@ export default async function PharmacyReportsPage({
                           </h3>
                           <StatusPill status="Captured" tone="success" />
                         </div>
-                        <pre className="mt-3 overflow-x-auto whitespace-pre-wrap font-mono text-xs leading-5 text-text-body">
+                        <pre
+                          role="region"
+                          aria-label={`Captured digest, ${capture.branch.name} ${capture.businessDate}`}
+                          tabIndex={0}
+                          className="mt-3 overflow-x-auto whitespace-pre-wrap font-mono text-xs leading-5 text-text-body focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                        >
                           {capture.rendered}
                         </pre>
                       </li>

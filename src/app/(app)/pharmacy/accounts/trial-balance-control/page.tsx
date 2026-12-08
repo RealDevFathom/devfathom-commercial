@@ -184,7 +184,7 @@ function ControlRows({
       </ul>
       <div
         role="region"
-        aria-label={title}
+        aria-label={`${title}, scrolling view`}
         tabIndex={0}
         className="hidden overflow-x-auto sm:block focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >

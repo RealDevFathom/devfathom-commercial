@@ -94,7 +94,7 @@ export function TransferCard({
       <Table
         containerProps={{
           role: 'region',
-          'aria-label': 'Transfer lines',
+          'aria-label': `Lines of transfer ${reference}`,
           tabIndex: 0,
           className:
             'mt-4 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',

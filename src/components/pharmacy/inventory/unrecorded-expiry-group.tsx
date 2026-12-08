@@ -71,7 +71,7 @@ export function UnrecordedExpiryGroup({
         <Table
           containerProps={{
             role: 'region',
-            'aria-label': 'Lots with no recorded batch or expiry',
+            'aria-label': 'Lots with no recorded batch or expiry, scrolling view',
             tabIndex: 0,
             className:
               'mt-4 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',

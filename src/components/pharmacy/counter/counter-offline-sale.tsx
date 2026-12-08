@@ -453,8 +453,10 @@ export function OfflinePaidCard({ paid, onNext }: { paid: OfflinePaid; onNext: (
       </div>
       {preview ? (
         <pre
+          role="region"
           aria-label={`Receipt ${paid.receipt.receiptNumber}`}
-          className="max-h-80 overflow-auto rounded-md border border-border-subtle bg-surface-raised p-3 font-mono text-xs text-text-body"
+          tabIndex={0}
+          className="max-h-80 overflow-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring rounded-md border border-border-subtle bg-surface-raised p-3 font-mono text-xs text-text-body"
         >
           {preview}
         </pre>
