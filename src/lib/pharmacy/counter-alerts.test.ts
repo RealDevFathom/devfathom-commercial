@@ -6,6 +6,8 @@ import {
   type CounterAlertLine,
   type CounterAlertMedicine,
 } from './counter-alerts';
+import { expiryInstant } from './stock-ledger';
+import { hasKnownExpiryPassed } from './unrecorded-batch';
 
 const AT = new Date('2026-09-02T09:00:00.000Z');
 
@@ -370,28 +372,44 @@ describe('counterAlertsFor duplicate active salt (#724)', () => {
 });
 
 describe('near-expiry notice counts calendar days', () => {
+  // What production stores for a pack printed to expire on that date (Karachi midnight after it).
+  const stored = (printed: string) => expiryInstant(new Date(`${printed}T00:00:00.000Z`), 'DAY');
   const near = (nearestSafeExpiry: Date, at: Date, timeZone?: string) =>
     counterAlertsFor([line({ nearestSafeExpiry })], { at, timeZone }).find(
       (alert) => alert.code === 'NEAR_EXPIRY_BATCH'
     );
 
-  it('flags a batch that expires today as 0 days, at any time of day', () => {
-    const expiry = new Date('2026-09-02T00:00:00.000Z');
-    for (const now of ['2026-09-02T00:30:00.000Z', '2026-09-02T23:30:00.000Z']) {
-      expect(near(expiry, new Date(now), 'UTC')?.message).toContain('expiring in 0 day(s)');
+  it('flags a lot printed to expire today as 0 days, until it can no longer be sold', () => {
+    const expiry = stored('2026-09-02'); // 2026-09-02T19:00Z
+    for (const now of [
+      '2026-09-01T19:00:00.000Z',
+      '2026-09-02T07:00:00.000Z',
+      '2026-09-02T18:59:59.999Z',
+    ]) {
+      expect(hasKnownExpiryPassed(expiry, new Date(now))).toBe(false);
+      expect(near(expiry, new Date(now), 'Asia/Karachi')?.message).toContain(
+        'expiring in 0 day(s)'
+      );
     }
   });
 
-  it('does not flag a batch that expired on an earlier date', () => {
-    expect(
-      near(new Date('2026-09-01T23:00:00.000Z'), new Date('2026-09-02T09:00:00.000Z'), 'UTC')
-    ).toBeUndefined();
+  it('does not flag a lot that is already expired and sale-blocked', () => {
+    const printedToday = stored('2026-09-02');
+    const printedYesterday = stored('2026-09-01');
+    const now = new Date('2026-09-02T19:00:00.000Z');
+    expect(hasKnownExpiryPassed(printedToday, now)).toBe(true);
+    expect(near(printedToday, now, 'Asia/Karachi')).toBeUndefined();
+    for (const at of ['2026-09-02T07:00:00.000Z', '2026-09-02T18:59:00.000Z']) {
+      expect(hasKnownExpiryPassed(printedYesterday, new Date(at))).toBe(true);
+      expect(near(printedYesterday, new Date(at), 'Asia/Karachi')).toBeUndefined();
+    }
   });
 
-  it('uses the organisation zone', () => {
-    const expiry = new Date('2026-09-02T00:00:00.000Z');
-    const now = new Date('2026-09-02T20:00:00.000Z');
-    expect(near(expiry, now, 'UTC')).toBeDefined();
-    expect(near(expiry, now, 'Asia/Karachi')).toBeUndefined();
+  it('follows the same rule in a negative-offset zone and a half-hour zone', () => {
+    const expiry = stored('2026-09-02');
+    for (const zone of ['America/Los_Angeles', 'Asia/Kolkata']) {
+      expect(near(expiry, new Date('2026-09-02T18:59:59.999Z'), zone), zone).toBeDefined();
+      expect(near(expiry, new Date('2026-09-02T19:00:00.000Z'), zone), zone).toBeUndefined();
+    }
   });
 });

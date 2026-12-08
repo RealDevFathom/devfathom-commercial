@@ -21,7 +21,7 @@
 
 import { duplicateSaltGroups, type DuplicateSaltGroup } from './duplicate-salt';
 import type { BlockReason } from './inventory';
-import { daysUntilExpiry, isNearExpiry } from './near-expiry-alerts';
+import { daysUntilExpiry, isNearExpiry, NEAR_EXPIRY_WINDOW_DAYS } from './near-expiry-alerts';
 import { prescriptionIsCurrent } from './prescription-calendar';
 import { PHARMACIST_CHECK_OFF_NOTE } from './pharmacist-check';
 
@@ -270,7 +270,7 @@ function alertsForLine(line: CounterAlertLine, context: CounterAlertContext): Co
     });
   }
 
-  const nearExpiryDays = context.nearExpiryDays ?? 90;
+  const nearExpiryDays = context.nearExpiryDays ?? NEAR_EXPIRY_WINDOW_DAYS;
   if (line.nearestSafeExpiry) {
     const remainingDays = daysUntilExpiry(line.nearestSafeExpiry, context.at, context.timeZone);
     if (isNearExpiry(line.nearestSafeExpiry, context.at, context.timeZone, nearExpiryDays)) {

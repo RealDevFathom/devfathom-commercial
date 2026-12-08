@@ -2,16 +2,23 @@
  * The near-expiry board counts calendar days on the organisation's clock, the same rule the
  * counter and the stock signals use (near-expiry-alerts.ts), against migrated PostgreSQL.
  *
- * - a batch expiring today (0 days) is in every window; one that expired on an earlier date is in none;
+ * Expiries are the values production stores (`expiryInstant`: the exclusive boundary, the next
+ * Karachi midnight after the printed date) and each case is checked against the sale-block rule.
+ *
+ * - a lot printed to expire today (0 days) is in every window while it can still be sold; one that
+ *   is expired and sale-blocked (printed yesterday, or the boundary has passed) is in none;
  * - the window edge falls on the calendar day, not after 24 elapsed hours;
  * - the same instants land in different buckets in different organisation zones;
- * - every batch lands exactly where the shared helper says it should.
+ * - every batch lands exactly where the shared helper says it should, in three zones.
  */
 import { randomBytes } from 'node:crypto';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+
+import { expiryInstant } from './stock-ledger';
+import { hasKnownExpiryPassed } from './unrecorded-batch';
 
 const TEST_DATABASE_URL = process.env.M8_TEST_RUNTIME_DATABASE_URL ?? process.env.TEST_DATABASE_URL;
 if (TEST_DATABASE_URL) process.env.DATABASE_URL = TEST_DATABASE_URL;
@@ -148,119 +155,156 @@ afterAll(() => {
 });
 
 const at = (iso: string) => new Date(iso);
+/** What production stores for a pack printed to expire on `printed`. */
+const stored = (printed: string) => expiryInstant(at(`${printed}T00:00:00.000Z`), 'DAY');
 
-/** Which of the four windows hold a batch, read off the board's cumulative buckets. */
-function windowsHolding(board: Array<{ bucketDays: number; units: number }>, units: number) {
-  return board.filter((row) => row.units >= units).map((row) => row.bucketDays);
+async function boardFor(
+  label: string,
+  expiresAt: Date,
+  now: Date,
+  zone: string,
+  units = 3
+): Promise<number[]> {
+  const org = await tenant(label);
+  const board = await deps.withTenantDb(org, async (db) => {
+    const f = await fixture(db, org, label);
+    await stock(db, f, { expiresAt, units, unitCostMinor: 100, label });
+    return deps.operations.nearExpiryBoard(db, f, now, zone);
+  });
+  return board.map((row) => row.units);
 }
 
 describeIfDatabase('near-expiry board counts calendar days', () => {
-  it('puts a batch expiring today in every window, at any time of day', async () => {
-    const org = await tenant('today');
-    // Late evening: the expiry instant (00:00 UTC) is almost a whole day behind.
-    const NOW = at('2026-09-02T22:00:00.000Z');
-    const board = await deps.withTenantDb(org, async (db) => {
-      const f = await fixture(db, org, 'today');
-      await stock(db, f, {
-        expiresAt: at('2026-09-02T00:00:00.000Z'),
-        units: 3,
-        unitCostMinor: 100,
-        label: 'today',
-      });
-      return deps.operations.nearExpiryBoard(db, f, NOW, 'UTC');
-    });
-    expect(board.map((row) => row.units)).toEqual([3, 3, 3, 3]);
+  it('puts a lot printed to expire today in every window while it can still be sold', async () => {
+    const expiry = stored('2026-09-02'); // 2026-09-02T19:00Z
+    for (const [index, iso] of [
+      '2026-09-01T19:00:00.000Z', // 00:00 on 2 Sep in Karachi
+      '2026-09-02T07:00:00.000Z',
+      '2026-09-02T18:59:59.000Z',
+    ].entries()) {
+      expect(hasKnownExpiryPassed(expiry, at(iso))).toBe(false);
+      expect(await boardFor(`today${index}`, expiry, at(iso), 'Asia/Karachi'), iso).toEqual([
+        3, 3, 3, 3,
+      ]);
+    }
   });
 
-  it('leaves out a batch that expired on an earlier date', async () => {
-    const org = await tenant('past');
-    const board = await deps.withTenantDb(org, async (db) => {
-      const f = await fixture(db, org, 'past');
-      await stock(db, f, {
-        expiresAt: at('2026-09-01T23:59:00.000Z'),
-        units: 4,
-        unitCostMinor: 100,
-        label: 'past',
-      });
-      return deps.operations.nearExpiryBoard(db, f, at('2026-09-02T00:01:00.000Z'), 'UTC');
-    });
-    expect(board.map((row) => row.units)).toEqual([0, 0, 0, 0]);
+  it('leaves out a lot that is expired and sale-blocked, all day', async () => {
+    const printedYesterday = stored('2026-09-01');
+    for (const [index, iso] of [
+      '2026-09-01T19:00:00.000Z',
+      '2026-09-02T07:00:00.000Z',
+      '2026-09-02T18:59:00.000Z',
+    ].entries()) {
+      expect(hasKnownExpiryPassed(printedYesterday, at(iso))).toBe(true);
+      expect(
+        await boardFor(`past${index}`, printedYesterday, at(iso), 'Asia/Karachi', 4),
+        iso
+      ).toEqual([0, 0, 0, 0]);
+    }
+    // The boundary itself: printed today, and the moment it can no longer be sold.
+    const boundary = at('2026-09-02T19:00:00.000Z');
+    expect(hasKnownExpiryPassed(stored('2026-09-02'), boundary)).toBe(true);
+    expect(await boardFor('boundary', stored('2026-09-02'), boundary, 'Asia/Karachi', 4)).toEqual([
+      0, 0, 0, 0,
+    ]);
   });
 
   it('puts the window edge on the calendar day, not on 24 elapsed hours', async () => {
     const org = await tenant('edge');
-    const NOW = at('2026-09-02T22:00:00.000Z');
+    const NOW = at('2026-09-02T17:00:00.000Z'); // 22:00 on 2 Sep in Karachi
     const board = await deps.withTenantDb(org, async (db) => {
       const f = await fixture(db, org, 'edge');
-      // 30 calendar days away, although only 29 days 2 hours of clock time remain.
+      // Printed 2 Oct: its last sellable day is 30 calendar days away, although only 29 days
+      // 2 hours of clock time remain before the boundary.
       await stock(db, f, {
-        expiresAt: at('2026-10-02T00:00:00.000Z'),
+        expiresAt: stored('2026-10-02'),
         units: 5,
         unitCostMinor: 100,
         label: 'day30',
       });
-      // 31 calendar days away.
+      // Printed 3 Oct: 31 calendar days away.
       await stock(db, f, {
-        expiresAt: at('2026-10-03T00:00:00.000Z'),
+        expiresAt: stored('2026-10-03'),
         units: 7,
         unitCostMinor: 100,
         label: 'day31',
       });
-      return deps.operations.nearExpiryBoard(db, f, NOW, 'UTC');
+      return deps.operations.nearExpiryBoard(db, f, NOW, 'Asia/Karachi');
     });
     expect(board.map((row) => row.units)).toEqual([5, 12, 12, 12]);
   });
 
-  it("counts on the organisation's zone: the same batch is expired in Karachi and near expiry in UTC", async () => {
-    const org = await tenant('zone');
-    // 01:00 on 3 Sep in Karachi, still 2 Sep in UTC. The batch's date reads 2 Sep in both.
+  it("counts on the organisation's zone: the same lot is sellable in Los Angeles and blocked in Karachi", async () => {
+    // 2026-09-02T20:00Z is 01:00 on 3 Sep in Karachi and 13:00 on 2 Sep in Los Angeles.
     const NOW = at('2026-09-02T20:00:00.000Z');
-    const { utc, karachi } = await deps.withTenantDb(org, async (db) => {
-      const f = await fixture(db, org, 'zone');
-      await stock(db, f, {
-        expiresAt: at('2026-09-02T00:00:00.000Z'),
-        units: 6,
-        unitCostMinor: 100,
-        label: 'zone',
-      });
-      return {
-        utc: await deps.operations.nearExpiryBoard(db, f, NOW, 'UTC'),
-        karachi: await deps.operations.nearExpiryBoard(db, f, NOW, 'Asia/Karachi'),
-      };
-    });
-    expect(utc.map((row) => row.units)).toEqual([6, 6, 6, 6]);
-    expect(karachi.map((row) => row.units)).toEqual([0, 0, 0, 0]);
+    const expiry = stored('2026-09-03'); // boundary 2026-09-03T19:00Z, still ahead of NOW
+    expect(hasKnownExpiryPassed(expiry, NOW)).toBe(false);
+    // Karachi: last sellable day is 3 Sep, today. Los Angeles: it is a day ahead of 2 Sep.
+    expect(await boardFor('zk', expiry, NOW, 'Asia/Karachi', 6)).toEqual([6, 6, 6, 6]);
+    expect(await boardFor('zl', expiry, NOW, 'America/Los_Angeles', 6)).toEqual([6, 6, 6, 6]);
+    // A lot printed to expire on 2 Sep is already blocked at NOW, whatever zone the board uses.
+    const blocked = stored('2026-09-02');
+    expect(hasKnownExpiryPassed(blocked, NOW)).toBe(true);
+    for (const [index, zone] of ['Asia/Karachi', 'America/Los_Angeles', 'Asia/Kolkata'].entries()) {
+      expect(await boardFor(`zb${index}`, blocked, NOW, zone, 6), zone).toEqual([0, 0, 0, 0]);
+    }
   });
 
-  it('agrees with the shared helper for every batch, in two zones', async () => {
+  it('agrees with the shared helper and the sale-block rule for every lot, in three zones', async () => {
     const { isNearExpiry } = await import('./near-expiry-alerts');
-    const org = await tenant('agree');
-    const NOW = at('2026-09-02T20:00:00.000Z');
-    const expiries = [
-      '2026-09-01T23:59:00.000Z',
-      '2026-09-02T00:00:00.000Z',
-      '2026-09-02T23:59:00.000Z',
-      '2026-10-02T00:00:00.000Z',
-      '2026-10-02T23:00:00.000Z',
-      '2026-11-01T00:00:00.000Z',
-      '2026-12-01T00:00:00.000Z',
-      '2027-03-01T00:00:00.000Z',
-      '2027-03-02T00:00:00.000Z',
+    const printedDates = [
+      '2026-08-31',
+      '2026-09-01',
+      '2026-09-02',
+      '2026-09-03',
+      '2026-10-02',
+      '2026-11-01',
+      '2026-12-01',
+      '2026-12-02',
+      '2027-03-01',
+      '2027-03-02',
     ];
-    for (const zone of ['UTC', 'Asia/Karachi']) {
-      for (const [index, iso] of expiries.entries()) {
+    const times = [
+      '2026-09-02T00:30:00.000Z',
+      '2026-09-02T12:00:00.000Z',
+      '2026-09-02T18:59:00.000Z',
+      '2026-09-02T19:30:00.000Z',
+      '2026-09-02T23:50:00.000Z',
+    ];
+    let label = 0;
+    for (const [zoneIndex, zone] of [
+      'Asia/Karachi',
+      'America/Los_Angeles',
+      'Asia/Kolkata',
+    ].entries()) {
+      const org = await tenant(`agree${zoneIndex}`);
+      for (const iso of times) {
+        const now = at(iso);
         const board = await deps.withTenantDb(org, async (db) => {
-          const f = await fixture(db, org, `agree${zone === 'UTC' ? 'u' : 'k'}${index}`);
-          await stock(db, f, {
-            expiresAt: at(iso),
-            units: 1,
-            unitCostMinor: 100,
-            label: `agree${index}`,
-          });
-          return deps.operations.nearExpiryBoard(db, f, NOW, zone);
+          const f = await fixture(db, org, `agree${(label += 1)}`);
+          for (const [index, printed] of printedDates.entries()) {
+            await stock(db, f, {
+              expiresAt: stored(printed),
+              units: 1 << index,
+              unitCostMinor: 100,
+              label: `agree${label}-${index}`,
+            });
+          }
+          return deps.operations.nearExpiryBoard(db, f, now, zone);
         });
-        const expected = [30, 60, 90, 180].filter((days) => isNearExpiry(at(iso), NOW, zone, days));
-        expect(windowsHolding(board, 1), `${iso} in ${zone}`).toEqual(expected);
+        for (const [index, printed] of printedDates.entries()) {
+          const expiry = stored(printed);
+          const expected = [30, 60, 90, 180].filter((days) =>
+            isNearExpiry(expiry, now, zone, days)
+          );
+          // Read this lot's own units off each cumulative bucket (units are distinct powers of 2).
+          const actual = board
+            .filter((row) => (row.units & (1 << index)) !== 0)
+            .map((row) => row.bucketDays);
+          expect(actual, `${printed} at ${iso} in ${zone}`).toEqual(expected);
+          if (hasKnownExpiryPassed(expiry, now)) expect(actual).toEqual([]);
+        }
       }
     }
   });

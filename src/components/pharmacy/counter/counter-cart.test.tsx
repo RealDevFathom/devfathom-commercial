@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { CounterCart } from '@/lib/pharmacy/counter';
 import { counterAlertsFor } from '@/lib/pharmacy/counter-alerts';
+import { expiryInstant } from '@/lib/pharmacy/stock-ledger';
 
 import {
   CounterCartPanel,
@@ -56,15 +57,60 @@ function cart(expiries: string[]): CounterCart {
 }
 
 describe('nearExpiryDays', () => {
+  // Stored expiries are the exclusive boundary: Karachi midnight after the printed date.
+  const printed = (date: string) =>
+    expiryInstant(new Date(`${date}T00:00:00.000Z`), 'DAY').toISOString();
+  const KARACHI = 'Asia/Karachi';
+  const MIDDAY = new Date('2026-09-02T07:00:00.000Z'); // 12:00 on 2 Sep in Karachi
+
   it.each([
-    [0, 0],
-    [45, 45],
-    [89, 89],
-    [90, null],
-    [365, null],
-    [-1, null],
-  ])('%i days out → %s', (days, expected) => {
-    expect(nearExpiryDays(inDays(days), NOW)).toBe(expected);
+    ['2026-09-02', 0],
+    ['2026-09-03', 1],
+    ['2026-12-01', 90], // the server counts the 90th day too (days <= window)
+    ['2026-12-02', null],
+    ['2026-09-01', null], // printed yesterday: expired and sale-blocked
+  ])('printed %s → %s', (date, expected) => {
+    expect(nearExpiryDays(printed(date), MIDDAY, KARACHI)).toBe(expected);
+  });
+
+  it('is not near expiry from the boundary on, and has no gap before it', () => {
+    const expiry = printed('2026-09-02');
+    expect(nearExpiryDays(expiry, new Date('2026-09-02T18:59:59.999Z'), KARACHI)).toBe(0);
+    expect(nearExpiryDays(expiry, new Date('2026-09-02T19:00:00.000Z'), KARACHI)).toBeNull();
+  });
+
+  it('never differs from the counter alert for the same lot and instant', () => {
+    const now = new Date('2026-09-02T07:00:00.000Z');
+    for (const date of ['2026-09-01', '2026-09-02', '2026-12-01', '2026-12-02']) {
+      const alert = counterAlertsFor(
+        [
+          {
+            ref: 'l',
+            medicine: {
+              medicineId: 'm',
+              displayName: 'M',
+              rx: false,
+              controlled: false,
+              restricted: false,
+              highAlert: false,
+              lasa: false,
+              coldChain: false,
+            },
+            blocked: [],
+            prescription: null,
+            requestedCanonicalUnits: 1,
+            nearestSafeExpiry: new Date(printed(date)),
+            discountMinor: 0,
+          },
+        ],
+        { at: now, timeZone: KARACHI }
+      ).some((a) => a.code === 'NEAR_EXPIRY_BATCH');
+      expect(nearExpiryDays(printed(date), now, KARACHI) !== null, date).toBe(alert);
+    }
+  });
+
+  it('is never near for an expiry that was never recorded', () => {
+    expect(nearExpiryDays(null, MIDDAY, KARACHI)).toBeNull();
   });
 });
 
@@ -103,7 +149,7 @@ describe('CounterCartPanel', () => {
   });
 
   it('renders actual line-specific notes and safety remedies once, without treating expiry as FEFO', () => {
-    const value = cart([inDays(30)]);
+    const value = cart([inDays(31)]);
     const line = value.lines[0]!;
     line.rx = true;
     line.allocations[0]!.overridden = true;
@@ -115,7 +161,7 @@ describe('CounterCartPanel', () => {
           blocked: [],
           prescription: null,
           requestedCanonicalUnits: line.canonicalUnits,
-          nearestSafeExpiry: new Date(inDays(30)),
+          nearestSafeExpiry: new Date(inDays(31)),
           discountMinor: line.discountMinor,
         },
         {
@@ -167,7 +213,7 @@ describe('CounterCartPanel', () => {
   it('shows batch, expiry and a near-expiry warning only on the batch under 90 days', () => {
     render(
       <CounterCartPanel
-        cart={cart([inDays(30), inDays(400)])}
+        cart={cart([inDays(31), inDays(400)])}
         state="ready"
         onRetry={vi.fn()}
         now={NOW}
@@ -226,7 +272,7 @@ const lots: CounterLotOption[] = [
   {
     inventoryLotId: 'lot-fefo',
     batchNumber: 'SOON-1',
-    expiresAt: inDays(20),
+    expiresAt: inDays(21),
     sellableUnits: 40,
     blockedBy: null,
   },
