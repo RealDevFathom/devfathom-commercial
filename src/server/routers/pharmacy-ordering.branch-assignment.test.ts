@@ -507,6 +507,62 @@ describe('DEV-845 tenant-wide access yields to an explicit DENY', () => {
   });
 });
 
+describe('the branch list offered to staff', () => {
+  function withBranchLookups(member: Member) {
+    const made = fixture(member);
+    Object.assign(made.db, {
+      organization: { findUnique: vi.fn(async () => ({ currency: 'PKR' })) },
+    });
+    Object.assign(made.db.pharmacyCustomer, { findFirst: vi.fn(async () => null) });
+    return made;
+  }
+
+  it('offers a second-branch-only cashier only that branch', async () => {
+    const { caller, db } = withBranchLookups({
+      role: 'EMPLOYEE',
+      rules: [ORDERS],
+      assigned: ['branch-b'],
+    });
+    const result = await caller.branches();
+    expect(result.branches.map((branch) => branch.id)).toEqual(['branch-b']);
+    expect(db.pharmacyBranch.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org-a', active: true, id: { in: ['branch-b'] } },
+      })
+    );
+  });
+
+  it('offers a staff member with no assignment no branch', async () => {
+    const { caller } = withBranchLookups({ role: 'EMPLOYEE', rules: [ORDERS], assigned: [] });
+    expect((await caller.branches()).branches).toEqual([]);
+  });
+
+  it('keeps every active branch for an all-branches holder', async () => {
+    const { caller, db } = withBranchLookups({
+      role: 'EMPLOYEE',
+      rules: [ORDERS],
+      overrides: [ALL_BRANCHES],
+      assigned: [],
+    });
+    await caller.branches();
+    expect(db.pharmacyBranch.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { organizationId: 'org-a', active: true } })
+    );
+  });
+
+  it('does not narrow the list for a customer without orders access', async () => {
+    const { caller, db } = withBranchLookups({
+      role: 'EMPLOYEE',
+      rules: [],
+      assigned: ['branch-b'],
+    });
+    await caller.branches();
+    expect(db.pharmacyBranch.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { organizationId: 'org-a', active: true } })
+    );
+  });
+});
+
 describe('DEV-845 runners and customers are scoped to assigned branches', () => {
   it('returns nothing to an orders member with no active assignment', async () => {
     const { caller, db } = fixture({ role: 'EMPLOYEE', rules: [ORDERS], assigned: [] });

@@ -63,11 +63,13 @@ describe('DEV-19 medicine page access', () => {
     mocks.can.mockResolvedValue(false);
     render(await MedicinePage({}));
     expect(
-      screen.getByRole('heading', { name: 'Catalog administration permission required' })
+      screen.getByRole('heading', { name: 'You cannot open the medicine catalog' })
     ).toBeVisible();
-    expect(
-      screen.getByText(/Ask a pharmacist with catalog review permission to review this import/)
-    ).toBeVisible();
+    expect(screen.getByText('You cannot open the medicine catalog. Ask the owner.')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Back to the Counter' })).toHaveAttribute(
+      'href',
+      '/pharmacy/counter'
+    );
     expect(screen.queryByText('Catalog approval queue')).toBeNull();
     expect(mocks.staged).not.toHaveBeenCalled();
   });

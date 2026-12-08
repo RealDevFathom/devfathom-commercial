@@ -17,6 +17,7 @@ import { StagedMedicineExport } from '@/components/pharmacy/staged-medicine-expo
 import {
   STAGED_COLUMN_HEADINGS,
   stagedListIntro,
+  STAGED_STOCK_STEP,
   plainExceptionStatus,
   plainReviewFlag,
   plainSeverity,
@@ -140,18 +141,30 @@ export async function StagedMedicineCatalogue({
         <SectionCard
           title={
             loaded.errorCode === 'FORBIDDEN' || loaded.errorCode === 'UNAUTHORIZED'
-              ? 'Review permission required'
+              ? 'You cannot open the staged medicine list'
               : 'Review selection unavailable'
           }
           titleLevel={2}
         >
-          <p className="text-sm text-text-muted">
-            An active workspace administrator with pharmacy access must select a valid branch,
-            source and batch. No candidates have been changed.
-          </p>
-          <Link className={linkClass} href={route}>
-            Reset selection
-          </Link>
+          {loaded.errorCode === 'FORBIDDEN' || loaded.errorCode === 'UNAUTHORIZED' ? (
+            <>
+              <p className="text-sm text-text-muted">
+                You cannot open the staged medicine list. Ask the owner.
+              </p>
+              <Link className={linkClass} href="/pharmacy/counter">
+                Back to the Counter
+              </Link>
+            </>
+          ) : (
+            <>
+              <p className="text-sm text-text-muted">
+                Choose a valid branch, file and batch. Nothing has been changed.
+              </p>
+              <Link className={linkClass} href={route}>
+                Reset selection
+              </Link>
+            </>
+          )}
         </SectionCard>
       </div>
     );
@@ -161,6 +174,10 @@ export async function StagedMedicineCatalogue({
   const creationRead =
     result && selected.batchId ? await readStagedMedicineCreation(selected.batchId) : null;
   const creation = creationRead && 'data' in creationRead ? creationRead.data : null;
+  const createdCount =
+    creation && creation.request?.status === 'APPROVED' && creation.remaining === 0
+      ? creation.done
+      : 0;
   // DEV-1002: the first rows that could not be created, read through the review itself.
   const notCreatedRead =
     creation && creation.notCreated > 0 ? await readNotCreatedStagedRows(selected) : null;
@@ -253,7 +270,15 @@ export async function StagedMedicineCatalogue({
       {result && (
         <SectionCard title="Candidates and source quantities" titleLevel={2}>
           <p className="mb-2 text-sm font-medium text-text-strong">
-            {stagedListIntro(creation !== null)}
+            {stagedListIntro(creation !== null, createdCount)}
+            {createdCount > 0 && (
+              <>
+                {' '}
+                <Link className={linkClass} href={STAGED_STOCK_STEP.href}>
+                  {STAGED_STOCK_STEP.label}
+                </Link>
+              </>
+            )}
           </p>
           <p className="mb-4 text-sm">
             {result.candidateCount.toLocaleString('en-US')} staged product candidates available for
@@ -261,10 +286,7 @@ export async function StagedMedicineCatalogue({
             references, not physical stock.
           </p>
           {result.batch && (
-            <p className="mb-4 break-all font-mono text-xs text-text-muted">
-              {result.batch.source.fileName} · SHA256 {result.batch.source.contentHash} ·{' '}
-              {result.batch.profilerVersion}
-            </p>
+            <p className="mb-4 break-all text-xs text-text-muted">{result.batch.source.fileName}</p>
           )}
           {creation && (
             <div className="mb-4">
@@ -317,7 +339,7 @@ export async function StagedMedicineCatalogue({
             </Button>
             <StagedMedicineExport rows={result.rows} />
           </form>
-          <h3 className="mb-2 font-semibold">All open exceptions in this batch</h3>
+          <h3 className="mb-2 font-semibold">Open review items in this file</h3>
           <ul className="mb-4 space-y-1 text-sm text-text-muted">
             {result.exceptions.map((e) => (
               <li key={e.bucket}>
@@ -335,7 +357,7 @@ export async function StagedMedicineCatalogue({
               <caption className="sr-only">
                 Unverified source quantities. No saleable stock is created.
               </caption>
-              <thead className="font-mono text-xs uppercase">
+              <thead className="font-mono text-xs tracking-wide text-text-muted uppercase">
                 <tr>
                   {STAGED_COLUMN_HEADINGS.map((label) => (
                     <th className="px-3 py-3 text-left" key={label} scope="col">
@@ -445,6 +467,7 @@ export async function StagedMedicineCatalogue({
               Row: detail.rowNumber,
               'Source key': detail.sourceKey,
               'Source SHA256': detail.contentHash,
+              'Reader version': result?.batch?.profilerVersion ?? null,
               'Source SHA256 recorded on row': detail.sourceHash,
               'Lineage check': detail.lineage,
               'Normalized name preview': detail.normalizedNamePreview,

@@ -34,8 +34,20 @@ export function customerOrderingErrorMessage(error: { message: string }) {
     INVALID_STATE: 'That order has already moved to another stage. Refresh and try again.',
     RUNNER_REQUIRED: 'Assign a staff runner before dispatch.',
     SALE_NOT_COMPLETED: 'Complete the linked counter sale before completing this order.',
+    CUSTOMER_NOT_FOUND: 'That customer could not be found. Check the customer and try again.',
+    STAFF_ACCESS_REQUIRED: 'Only pharmacy staff can place an order for a customer.',
+    INVALID_FULFILLMENT: 'That order cannot be collected or delivered the way you chose.',
+    ORDER_NOT_FOUND: 'That order could not be found. Refresh and try again.',
+    RESERVATION_UNAVAILABLE: 'The stock held for this order is no longer available.',
+    INVALID_DELIVERY_DISTANCE: 'That address is outside the delivery distance for this branch.',
+    REQUEST_KEY_CONFLICT: 'This order was already sent with different items. Review and try again.',
   };
-  return messages[error.message] ?? error.message;
+  const known = messages[error.message];
+  if (known) return known;
+  // A bare code word is never shown to staff; ordinary sentences pass through.
+  return /^[A-Z][A-Z0-9_]{2,}$/.test(error.message)
+    ? 'That could not be done. Nothing was changed. Try again.'
+    : error.message;
 }
 
 export function OrderCard({
@@ -238,6 +250,12 @@ export function PharmacyCustomerOrderingConsole() {
   const customersQuery = trpc.pharmacyOrdering.customers.useQuery(undefined, { retry: false });
   const runnersQuery = trpc.pharmacyOrdering.runners.useQuery(undefined, { retry: false });
   const staff = staffQueueQuery.isSuccess;
+  // A refusal means this person is not staff; any other failure means the queue did not load.
+  const staffDenied =
+    staffQueueQuery.error?.data?.code === 'FORBIDDEN' ||
+    staffQueueQuery.error?.data?.code === 'UNAUTHORIZED';
+  const staffLoadFailed = staffQueueQuery.isError && !staffDenied;
+  const ordersQuery = staff || staffLoadFailed ? staffQueueQuery : mineQuery;
   const currency = branchesQuery.data?.currency ?? 'PKR';
 
   const place = trpc.pharmacyOrdering.place.useMutation();
@@ -366,6 +384,21 @@ export function PharmacyCustomerOrderingConsole() {
             </label>
           }
         >
+          {branchesQuery.isError ? (
+            <div role="alert" className="mb-4">
+              <p className="text-sm text-destructive">
+                The branches could not be loaded. Nothing was changed.
+              </p>
+              <Button
+                className="mt-3"
+                variant="outline"
+                size="touch"
+                onClick={() => void branchesQuery.refetch()}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : null}
           <div className="mb-4 grid gap-3 sm:grid-cols-2">
             <div>
               <Label htmlFor="order-branch">Fulfilling branch</Label>
@@ -439,7 +472,7 @@ export function PharmacyCustomerOrderingConsole() {
                     <StatusPill
                       status="in stock"
                       tone="success"
-                      label={`${item.availablePacks} packs`}
+                      label={`${item.availablePacks} ${item.availablePacks === 1 ? 'pack' : 'packs'}`}
                     />
                   </div>
                   <div className="mt-4 flex items-center justify-between">
@@ -463,10 +496,24 @@ export function PharmacyCustomerOrderingConsole() {
 
         <SectionCard
           eyebrow="Orders"
-          title={staff ? 'Branch fulfilment queue' : 'Your orders'}
+          title={staff || staffLoadFailed ? 'Branch fulfilment queue' : 'Your orders'}
           titleLevel={2}
         >
-          {(staff ? staffQueueQuery : mineQuery).isLoading ? (
+          {ordersQuery.isError ? (
+            <div role="alert">
+              <p className="text-sm text-destructive">
+                The orders could not be loaded. Nothing was changed.
+              </p>
+              <Button
+                className="mt-3"
+                variant="outline"
+                size="touch"
+                onClick={() => void ordersQuery.refetch()}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : ordersQuery.isLoading ? (
             <p className="text-sm text-text-muted">Loading orders…</p>
           ) : (staff ? staffQueueQuery.data : mineQuery.data)?.length ? (
             <div className="space-y-3">

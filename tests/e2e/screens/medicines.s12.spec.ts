@@ -21,7 +21,7 @@ const screens = [
     heading: 'Medicine catalog',
     ready: 'Source and branch',
     action: 'Download CSV template',
-    denied: 'Catalog administration permission required',
+    denied: 'You cannot open the medicine catalog',
   },
   {
     slug: 'staged',
@@ -29,7 +29,7 @@ const screens = [
     heading: 'Staged medicines',
     ready: 'Source and branch',
     action: 'Download CSV template',
-    denied: 'Review permission required',
+    denied: 'You cannot open the staged medicine list',
   },
   {
     slug: 'prices',
@@ -37,7 +37,7 @@ const screens = [
     heading: 'Price intelligence',
     ready: 'Current organization pack prices',
     action: 'Export CSV',
-    denied: 'Price review permission required',
+    denied: 'You cannot open price notices',
   },
 ] as const;
 type Screen = (typeof screens)[number];

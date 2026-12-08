@@ -62,7 +62,9 @@ describe('price intelligence page states', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(base.onRetry).toHaveBeenCalled();
     rerender(<PriceNoticesView {...base} forbidden />);
-    expect(screen.getByRole('alert')).toHaveTextContent('safety access');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'You cannot open price notices. Ask the owner.'
+    );
     rerender(<PriceNoticesView {...base} data={{ ...data, rows: [] }} />);
     expect(screen.getByRole('status')).toHaveTextContent('No DRAP');
   });

@@ -211,11 +211,15 @@ export function OwnerImportWizard() {
             titleLevel={2}
           >
             <p className="mb-4 text-sm text-text-muted">
-              Complete opening imports before sales or receiving begin. Publish your medicines and
-              configure their packs first. Counts and costs use single units (tablets, capsules,
-              ml); printed MRP is per selected pack. Physical counts are entered separately from the
-              old system’s quantities. Large stock files may use several files with distinct
-              medicine/batch/pack rows.
+              Complete opening imports before sales or receiving begin. If this branch has started
+              trading, load new stock through{' '}
+              <Link href="/pharmacy/purchasing/receiving" className="underline">
+                Goods in
+              </Link>{' '}
+              instead. Publish your medicines and configure their packs first. Counts and costs use
+              single units (tablets, capsules, ml); printed MRP is per selected pack. Physical
+              counts are entered separately from the old system’s quantities. Large stock files may
+              use several files with distinct medicine/batch/pack rows.
             </p>
             <div className="mb-5 flex flex-wrap gap-3">
               <a
@@ -412,7 +416,17 @@ export function OwnerImportWizard() {
               {preview.blockers.length > 0 && (
                 <ul className="mb-4 list-disc space-y-2 pl-5 text-sm text-destructive">
                   {preview.blockers.map((blocker) => (
-                    <li key={blocker}>{blocker}</li>
+                    <li key={blocker}>
+                      {blocker}
+                      {blocker.startsWith('This branch has started trading') && (
+                        <>
+                          {' '}
+                          <Link href="/pharmacy/purchasing/receiving" className="underline">
+                            Go to Goods in
+                          </Link>
+                        </>
+                      )}
+                    </li>
                   ))}
                 </ul>
               )}

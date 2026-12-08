@@ -133,7 +133,7 @@ export const MEDICINE_IMPORT_TEMPLATE_COLUMNS: readonly ImportTemplateColumn[] =
 ];
 
 export const MEDICINE_IMPORT_TEMPLATE_NOTE =
-  'Only the product name is required. Leave a cell blank when you do not know it: it is stored as not recorded and the medicine can still be sold.';
+  'Only the product name is required. Leave a cell blank when you do not know it: it is stored as not recorded and the medicine can still be sold. Stock is loaded in a second step, Import opening stock: quantity, batch and expiry in this file do not become stock.';
 
 /** The CSV template: the header row and one example row. Notes live beside the download. */
 export function medicineImportTemplateCsv(): string {

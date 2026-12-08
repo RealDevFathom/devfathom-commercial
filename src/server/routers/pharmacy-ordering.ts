@@ -302,9 +302,16 @@ export const pharmacyOrderingRouter = router({
   }),
   branches: protectedProcedure.query(async ({ ctx }) => {
     const organizationId = ctx.entitlements.organizationId;
+    // Staff are offered only the branches they are assigned to; the owner and an
+    // all-branches holder keep every branch. A customer sees every branch they can order from.
+    const staffBranches = (await isStaff(ctx)) ? await staffBranchIds(ctx) : null;
     const [branches, organization, customer] = await Promise.all([
       ctx.db.pharmacyBranch.findMany({
-        where: { organizationId, active: true },
+        where: {
+          organizationId,
+          active: true,
+          ...(staffBranches ? { id: { in: staffBranches } } : {}),
+        },
         select: { id: true, name: true, city: true, addressLine: true },
         orderBy: [{ name: 'asc' }, { id: 'asc' }],
       }),

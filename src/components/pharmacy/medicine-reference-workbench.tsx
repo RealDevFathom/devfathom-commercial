@@ -899,7 +899,7 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
                   {(['ACCEPT', 'REJECT', 'DEFER'] as const).map((action) => (
                     <Button
                       key={action}
-                      size="sm"
+                      size="touch"
                       variant={action === 'REJECT' ? 'destructive' : 'outline'}
                       disabled={!reviewAssertionIds.length || isReviewing}
                       aria-describedby={reviewAssertionIds.length ? undefined : reviewNoteId}
@@ -920,7 +920,7 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
                   ))}
                   <Button
                     className="sm:ml-auto"
-                    size="sm"
+                    size="touch"
                     disabled={!publishAssertionIds.length || isPublishing}
                     aria-describedby={publishAssertionIds.length ? undefined : publishNoteId}
                     onClick={() =>

@@ -33,6 +33,23 @@ function show(
   render(<PriceNoticesView data={{ asOf, rows: [], packRows }} onRetry={vi.fn()} />);
 }
 
+describe('price notices access and heading style', () => {
+  it('tells a refused cashier who to ask and links back to the Counter', () => {
+    render(<PriceNoticesView forbidden onRetry={vi.fn()} />);
+    expect(screen.getByRole('heading', { name: 'You cannot open price notices' })).toBeVisible();
+    expect(screen.getByText('You cannot open price notices. Ask the owner.')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Back to the Counter' })).toHaveAttribute(
+      'href',
+      '/pharmacy/counter'
+    );
+  });
+  it('uses the muted table heading style', () => {
+    show([box]);
+    for (const head of document.querySelectorAll('thead'))
+      expect(head.className).toContain('text-text-muted');
+  });
+});
+
 describe('Q7 current medicine prices', () => {
   it('shows the box-to-tablet breakdown and a readable per-tablet MRP', () => {
     show([box]);

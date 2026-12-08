@@ -157,10 +157,7 @@ export default async function ImportedStockPage({
                         {row.originalPackUnits ?? 'Unknown'}
                       </TableCell>
                       <TableCell className="min-w-48 max-w-80 whitespace-normal break-all text-xs text-text-muted">
-                        <p>Source: {row.sourceId}</p>
-                        <p>Import batch: {row.batchId}</p>
                         <p>Source row: {row.rowNumber}</p>
-                        <p>Row ID: {row.id}</p>
                       </TableCell>
                       <TableCell>
                         <StatusPill status="reference" tone="neutral" label="Import reference" />
