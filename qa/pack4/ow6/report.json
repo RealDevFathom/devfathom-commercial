@@ -1,0 +1,730 @@
+[
+  {
+    "person": "owner",
+    "screen": "branch-assignments",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/settings/branches",
+    "h1": [
+      "Branch assignments"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "branch-assignments",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/settings/branches",
+    "h1": [
+      "Branch assignments"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "branch-assignments",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/settings/branches",
+    "h1": [
+      "Branch assignments"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "branch-assignments",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/settings/branches",
+    "h1": [
+      "Branch assignments"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "team-converted-access",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/team",
+    "h1": [
+      "Team"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "team-converted-access",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/team",
+    "h1": [
+      "Team"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "team-converted-access",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/team",
+    "h1": [
+      "Team"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "team-converted-access",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/team",
+    "h1": [
+      "Team"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "recall-screen",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/inventory/drap-recalls",
+    "h1": [
+      "DRAP recall alerts"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "recall-screen",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/inventory/drap-recalls",
+    "h1": [
+      "DRAP recall alerts"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "recall-screen",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/inventory/drap-recalls",
+    "h1": [
+      "DRAP recall alerts"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "recall-screen",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/inventory/drap-recalls",
+    "h1": [
+      "DRAP recall alerts"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "inventory-recalls",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/inventory",
+    "h1": [
+      "Inventory"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "inventory-recalls",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/inventory",
+    "h1": [
+      "Inventory"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "inventory-recalls",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/inventory",
+    "h1": [
+      "Inventory"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "inventory-recalls",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/inventory",
+    "h1": [
+      "Inventory"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "profit-and-loss",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/accounts/profit-loss",
+    "h1": [
+      "Profit and loss"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "profit-and-loss",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/accounts/profit-loss",
+    "h1": [
+      "Profit and loss"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "profit-and-loss",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/accounts/profit-loss",
+    "h1": [
+      "Profit and loss"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "profit-and-loss",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/accounts/profit-loss",
+    "h1": [
+      "Profit and loss"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "journal-export",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/accounts/journal-evidence-export",
+    "h1": [
+      "Download account entries"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "journal-export",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/accounts/journal-evidence-export",
+    "h1": [
+      "Download account entries"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "journal-export",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/accounts/journal-evidence-export",
+    "h1": [
+      "Download account entries"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "journal-export",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/accounts/journal-evidence-export",
+    "h1": [
+      "Download account entries"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "owner-digest",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/reports",
+    "h1": [
+      "Reports"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "owner-digest",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/reports",
+    "h1": [
+      "Reports"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "owner-digest",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/reports",
+    "h1": [
+      "Reports"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "owner",
+    "screen": "owner-digest",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/reports",
+    "h1": [
+      "Reports"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "branch-assignments",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/settings/branches",
+    "h1": [
+      "Branch assignments"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "branch-assignments",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/settings/branches",
+    "h1": [
+      "Branch assignments"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "branch-assignments",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/settings/branches",
+    "h1": [
+      "Branch assignments"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "branch-assignments",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/settings/branches",
+    "h1": [
+      "Branch assignments"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "team-converted-access",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/team",
+    "h1": [
+      "Team"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "team-converted-access",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/team",
+    "h1": [
+      "Team"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "team-converted-access",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/team",
+    "h1": [
+      "Team"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "team-converted-access",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/team",
+    "h1": [
+      "Team"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "recall-screen",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/inventory/drap-recalls",
+    "h1": [
+      "DRAP recall alerts"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "recall-screen",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/inventory/drap-recalls",
+    "h1": [
+      "DRAP recall alerts"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "recall-screen",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/inventory/drap-recalls",
+    "h1": [
+      "DRAP recall alerts"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "recall-screen",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/inventory/drap-recalls",
+    "h1": [
+      "DRAP recall alerts"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "inventory-recalls",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/inventory",
+    "h1": [
+      "Inventory"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "inventory-recalls",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/inventory",
+    "h1": [
+      "Inventory"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "inventory-recalls",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/inventory",
+    "h1": [
+      "Inventory"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "inventory-recalls",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/inventory",
+    "h1": [
+      "Inventory"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "profit-and-loss",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/accounts/profit-loss",
+    "h1": [
+      "Profit and loss"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "profit-and-loss",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/accounts/profit-loss",
+    "h1": [
+      "Profit and loss"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "profit-and-loss",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/accounts/profit-loss",
+    "h1": [
+      "Profit and loss"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "profit-and-loss",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/accounts/profit-loss",
+    "h1": [
+      "Profit and loss"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "journal-export",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/accounts/journal-evidence-export",
+    "h1": [
+      "Download account entries"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "journal-export",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/accounts/journal-evidence-export",
+    "h1": [
+      "Download account entries"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "journal-export",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/accounts/journal-evidence-export",
+    "h1": [
+      "Download account entries"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "journal-export",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/accounts/journal-evidence-export",
+    "h1": [
+      "Download account entries"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "owner-digest",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/reports",
+    "h1": [
+      "Reports"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "owner-digest",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/reports",
+    "h1": [
+      "Reports"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "owner-digest",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/reports",
+    "h1": [
+      "Reports"
+    ],
+    "overflowX": 0,
+    "problems": []
+  },
+  {
+    "person": "one-branch",
+    "screen": "owner-digest",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/reports",
+    "h1": [
+      "Reports"
+    ],
+    "overflowX": 0,
+    "problems": []
+  }
+]
