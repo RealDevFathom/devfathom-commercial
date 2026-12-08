@@ -206,7 +206,7 @@ export async function startPortalSignIn(
   // The lock is re-checked in the write, so a guess that locks the link while this
   // request is in flight still stops the code from being stored or sent.
   const stored = await db.pharmacyCustomerPortalLink.updateMany({
-    where: { id: link.id, otpFailedAttempts: { lt: PORTAL_OTP_MAX_ATTEMPTS } },
+    where: { id: link.id, revokedAt: null, otpFailedAttempts: { lt: PORTAL_OTP_MAX_ATTEMPTS } },
     data: {
       otpHash: hashPortalOtp(otp),
       otpExpiresAt: new Date(Date.now() + PORTAL_OTP_TTL_MS),
@@ -259,10 +259,30 @@ export async function verifyPortalSignIn(
   token: string,
   otp: string
 ): Promise<PortalVerifyResult> {
-  const link = await resolvePortalLink(db, organizationId, token);
+  const resolved = await resolvePortalLink(db, organizationId, token);
+  if (!resolved || !/^\d{6}$/.test(otp)) return { ok: false };
+  // Lock in branch-then-link order, as deactivation does. Parallel guesses
+  // then queue on the link and see the count the previous guess left.
+  const [link] = await db.$queryRaw<
+    Array<{
+      id: string;
+      otpHash: string | null;
+      otpExpiresAt: Date | null;
+      otpFailedAttempts: number;
+    }>
+  >`WITH active_branch AS MATERIALIZED (
+       SELECT id FROM pharmacy_branches
+       WHERE id = ${resolved.branchId} AND "organizationId" = ${organizationId} AND active
+       FOR SHARE
+     )
+     SELECT link.id, link."otpHash", link."otpExpiresAt", link."otpFailedAttempts"
+     FROM active_branch
+     JOIN pharmacy_customer_portal_links AS link ON link."branchId" = active_branch.id
+     WHERE link.id = ${resolved.id} AND link."organizationId" = ${organizationId}
+       AND link."revokedAt" IS NULL
+     FOR UPDATE OF link`;
   if (
     !link ||
-    !/^\d{6}$/.test(otp) ||
     !link.otpHash ||
     !link.otpExpiresAt ||
     link.otpExpiresAt <= new Date() ||
@@ -287,8 +307,8 @@ export async function verifyPortalSignIn(
   await db.pharmacyCustomerPortalSession.create({
     data: {
       organizationId,
-      branchId: link.branchId,
-      customerId: link.customerId,
+      branchId: resolved.branchId,
+      customerId: resolved.customerId,
       linkId: link.id,
       tokenHash: hashPortalSecret(sessionToken),
       expiresAt,
@@ -313,6 +333,7 @@ export async function readPortalSession(
       expiresAt: true,
       revokedAt: true,
       customer: { select: { active: true } },
+      branch: { select: { active: true } },
       link: { select: { revokedAt: true } },
     },
   });
@@ -322,7 +343,9 @@ export async function readPortalSession(
     session.revokedAt ||
     session.link.revokedAt ||
     session.expiresAt <= new Date() ||
-    !session.customer.active
+    !session.customer.active ||
+    // A session belongs to one branch: it ends when that branch is deactivated.
+    !session.branch.active
   )
     return null;
   return {
@@ -353,7 +376,7 @@ const requestSelect = {
   refillSale: { select: { receiptNumber: true } },
 } as const;
 
-/** Everything the signed-in customer sees: only their own records. */
+/** Everything the signed-in customer sees: only their own records at the session's branch. */
 export async function readPortalHome(db: ScopedDb, session: PortalSession) {
   await bindPortalBranch(db, session);
   const scope = portalScope(session);
@@ -384,7 +407,11 @@ export async function readPortalHome(db: ScopedDb, session: PortalSession) {
       take: 20,
     }),
     db.pharmacyCustomerPortalRequest.findMany({
-      where: { organizationId: session.organizationId, customerId: session.customerId },
+      where: {
+        organizationId: session.organizationId,
+        branchId: session.branchId,
+        customerId: session.customerId,
+      },
       select: requestSelect,
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 20,
@@ -508,6 +535,7 @@ export async function cancelPortalRequest(db: ScopedDb, session: PortalSession, 
     where: {
       id: requestId,
       organizationId: session.organizationId,
+      branchId: session.branchId,
       customerId: session.customerId,
       status: 'PENDING',
     },
