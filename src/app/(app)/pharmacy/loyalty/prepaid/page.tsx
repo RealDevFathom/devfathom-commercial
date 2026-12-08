@@ -65,7 +65,11 @@ export default async function PrepaidPage({
         </p>
       </SectionCard>
       <SectionCard title="Tier settings" titleLevel={2}>
-        <TierSettingsForm tiers={settings.tiers} refundable={settings.refundable} />
+        <TierSettingsForm
+          tiers={settings.tiers}
+          refundable={settings.refundable}
+          version={current?.version ?? 0}
+        />
         {current && (
           <p className="mt-4 text-sm text-text-muted">
             Version {current.version} · effective {shopTime(current.effectiveFrom)}
@@ -98,6 +102,7 @@ export default async function PrepaidPage({
             id: c.id,
             displayName: c.displayName,
             pinSet: !!c.prepaidAccount?.pinSet,
+            pinVersion: c.prepaidAccount?.pinVersion ?? 0,
           }))}
           branches={data.branches}
           customerId={customerId}
@@ -106,7 +111,11 @@ export default async function PrepaidPage({
       </SectionCard>
       <SectionCard title="Customer prepaid PIN" titleLevel={2}>
         <PrepaidPinForm
-          customers={data.customers.map((c) => ({ id: c.id, displayName: c.displayName }))}
+          customers={data.customers.map((c) => ({
+            id: c.id,
+            displayName: c.displayName,
+            pinVersion: c.prepaidAccount?.pinVersion ?? 0,
+          }))}
           customerId={customerId}
         />
       </SectionCard>
