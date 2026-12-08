@@ -1,4 +1,5 @@
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 -- A voided prescription sale gives the prescription quantity back.
 --
