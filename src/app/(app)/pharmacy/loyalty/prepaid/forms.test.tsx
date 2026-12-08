@@ -114,8 +114,9 @@ describe('S3 reused payment reference', () => {
     await screen.findByText(/an upfront payment of PKR 100\.00 was recorded/);
     expect(screen.getByRole('button', { name: 'Start another payment' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Retry with the same reference' })).toBeNull();
-    // The used reference's draft is over: a new payment gets a new reference.
-    expect(window.sessionStorage.getItem(PREPAID_DRAFT_KEY)).toBeNull();
+    // The used reference's draft is over: a new payment gets a new reference. The draft is
+    // cleared in an effect after the message is painted, so wait for it.
+    await waitFor(() => expect(window.sessionStorage.getItem(PREPAID_DRAFT_KEY)).toBeNull());
   });
 });
 
