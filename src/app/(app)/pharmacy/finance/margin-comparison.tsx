@@ -11,14 +11,14 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { formatMinorGrouped } from '@/lib/pharmacy/counter-receipt';
+import { formatLedgerMinor } from './ledger-money';
 import type { grossMarginComparison } from '@/lib/pharmacy/finance-reports';
 import type { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 import { pharmacyBusinessDayOffset, pharmacyBusinessDayRange } from '@/lib/pharmacy/business-day';
 import { formatWorkspaceDateTime, workspaceZoneLabel } from '@/lib/timezone';
 
 type Comparison = Awaited<ReturnType<typeof grossMarginComparison>>;
-const money = (minor: number) => `PKR ${formatMinorGrouped(Math.round(minor))}`;
+const money = (minor: number) => `PKR ${formatLedgerMinor(Math.round(minor))}`;
 
 export function MarginComparisonLedger({
   report,

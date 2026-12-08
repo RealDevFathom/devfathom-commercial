@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { financeAccountLabel } from '@/lib/finance/account-labels';
 import { financeEntryDescription, financeSourceLabel } from '@/lib/finance/source-labels';
-import { formatMinorGrouped } from '@/lib/pharmacy/counter-receipt';
+import { formatLedgerMinor } from './ledger-money';
 import { SHOP_SCREEN_COPY as screenCopy } from '@/lib/pharmacy/plain-language';
 import {
   pharmacyBusinessDayOffset,
@@ -17,7 +17,7 @@ import {
 import { formatWorkspaceDateTime, workspaceZoneLabel } from '@/lib/timezone';
 import type { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 
-const money = formatMinorGrouped;
+const money = formatLedgerMinor;
 /**
  * The instant a picked day starts on the organisation's clock, in the reader's existing
  * `YYYY-MM-DDTHH:MM:SSZ` form: for a UTC organisation, `${day}T00:00:00Z` exactly as before. A
