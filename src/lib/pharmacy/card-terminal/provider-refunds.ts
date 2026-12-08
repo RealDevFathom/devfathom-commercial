@@ -8,6 +8,7 @@ import { postJournalEntry, reverseJournalEntry } from '@/lib/finance/journal';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { actorIsPharmacyOwner } from '../procurement-access';
 import type { LedgerScope } from '../stock-ledger';
+import { needsStatementAmount } from './counter-view';
 import { assertNoCardholderData } from './cardholder-data';
 import { otherCardTerminalReviewers } from './review-approvers';
 import type { CardTerminalAttempt } from './store';
@@ -39,6 +40,22 @@ function checkEvidence(reason: string, slipRef: string) {
       code: 'BAD_REQUEST',
       message: 'Supply a reason and an opaque slip reference.',
     });
+}
+
+/**
+ * P29 (DEV-1072): one slip reference backs one terminal charge. Claims the slip for this attempt
+ * in the caller's transaction, the one that books the liability. False when another attempt of
+ * this business already holds it, at any branch. Two claims racing for one slip serialize on
+ * the claim's primary key: the second sees the first once it commits.
+ */
+export async function claimTerminalSlip(
+  db: ScopedDb,
+  attempt: Pick<CardTerminalAttempt, 'id' | 'organizationId' | 'branchId' | 'provider'>,
+  slipRef: string
+) {
+  const [row] = await db.$queryRaw<{ claimed: boolean }[]>`
+    SELECT pharmacy_claim_terminal_slip(${attempt.organizationId},${attempt.branchId},${attempt.provider},${slipRef},${attempt.id}) AS claimed`;
+  return row.claimed;
 }
 
 async function book(
@@ -149,8 +166,7 @@ export async function recordTerminalRefundRoot(
       message: 'No completed review or settled tender for this refund.',
     });
   checkEvidence(reason, slipRef);
-  const unknownAmount =
-    attempt.reviewReason === 'Terminal approved a different amount' && !attempt.approvedAmountMinor;
+  const unknownAmount = needsStatementAmount(attempt);
   if (
     options.verifiedAmountMinor !== undefined &&
     attempt.approvedAmountMinor != null &&
@@ -175,6 +191,12 @@ export async function recordTerminalRefundRoot(
       code: 'PRECONDITION_FAILED',
       message: 'Verify the amount charged from the provider statement.',
     });
+  if (charged && !(await claimTerminalSlip(db, attempt, slipRef))) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'Another terminal charge already uses this slip reference.',
+    });
+  }
   const actorId = refund ? scope.actorId : attempt.resolvedById!;
   const event: Event = {
     id: refund ? 'refund:' + refund.id : 'review:' + attempt.id,
@@ -334,6 +356,33 @@ export async function changeProviderRefund(
       });
   }
   const settling = input.kind === 'SETTLED';
+  if (settling) {
+    // P29: a provider settlement reference settles this liability once. A retry under another
+    // command key, from any head of the chain, returns the recorded settlement.
+    const recorded = await db.pharmacyTerminalRefundEvent.findFirst({
+      where: {
+        ...where,
+        attemptId: previous.attemptId,
+        refundId: previous.refundId,
+        kind: 'SETTLED',
+        slipRef: input.slipRef,
+      },
+    });
+    // The same command is answered by the replay check below.
+    if (recorded && recorded.commandKey !== 'action:' + input.commandKey) {
+      if (
+        (input.settlementAmountMinor ??
+          (recorded.previousId === previous.id ? previous.remainingMinor : undefined)) ===
+          recorded.amountMinor &&
+        (!input.settledOn || pharmacyCalendarDay('UTC', recorded.settledOn!) === input.settledOn)
+      )
+        return recorded;
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message: 'This provider settlement reference is already recorded for this refund.',
+      });
+    }
+  }
   const amountMinor = settling
     ? (input.settlementAmountMinor ?? previous.remainingMinor)
     : (input.verifiedAmountMinor ?? previous.amountMinor);
@@ -400,27 +449,7 @@ export async function changeProviderRefund(
       message: 'This correction conflicts with the recorded charge or settlement.',
     });
   if (input.kind === 'OWED') {
-    // The original attempt remains immutable. A corrected slip must not claim a charge
-    // already identified on another attempt in this organization.
-    await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${scope.organizationId + ':terminal-slip:' + input.slipRef},0))::text`;
-    if (
-      (await db.pharmacyCardTerminalAttempt.findFirst({
-        where: {
-          organizationId: scope.organizationId,
-          provider: attempt.provider,
-          providerRef: input.slipRef,
-          id: { not: attempt.id },
-        },
-      })) ||
-      (await db.pharmacyTerminalRefundEvent.findFirst({
-        where: {
-          organizationId: scope.organizationId,
-          attemptId: { not: attempt.id },
-          kind: 'OWED',
-          slipRef: input.slipRef,
-        },
-      }))
-    )
+    if (!(await claimTerminalSlip(db, attempt, input.slipRef)))
       throw new TRPCError({
         code: 'CONFLICT',
         message: 'Another terminal charge already uses this slip reference.',
@@ -485,6 +514,24 @@ export async function changeProviderRefund(
       },
     },
   });
+  if (
+    event.kind === 'DECLINED' &&
+    previous.kind === 'OWED' &&
+    !previous.refundId &&
+    !previous.terminalConfirmed
+  ) {
+    // Release the original slip, never the reviewer's new statement reference.
+    await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${scope.organizationId + ':terminal-slip:' + previous.slipRef},0))::text`;
+    await db.$executeRaw`
+      INSERT INTO pharmacy_terminal_slip_claims ("organizationId","branchId",provider,"slipRef","attemptId",position,"correctionId")
+      SELECT "organizationId","branchId",provider,"slipRef","attemptId",position+1,${event.id}
+      FROM pharmacy_terminal_slip_claims c
+      WHERE c."organizationId"=${scope.organizationId} AND c."branchId"=${scope.branchId}
+        AND c.provider=${attempt.provider} AND c."slipRef"=${previous.slipRef} AND c."attemptId"=${attempt.id}
+        AND c."correctionId" IS NULL AND NOT EXISTS (
+          SELECT 1 FROM pharmacy_terminal_slip_claims released WHERE released."organizationId"=c."organizationId"
+          AND released.provider=c.provider AND released."slipRef"=c."slipRef" AND released.position=c.position+1)`;
+  }
   return result;
 }
 

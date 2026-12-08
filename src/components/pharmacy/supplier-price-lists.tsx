@@ -40,7 +40,7 @@ function change(minor: number | null, bps: number | null) {
 
 const MATCH_LABEL = {
   MATCHED: 'Matched',
-  NO_MATCH: 'Not in catalogue',
+  NO_MATCH: 'Not in catalog',
   AMBIGUOUS: 'Needs mapping',
 };
 
@@ -202,10 +202,10 @@ export function SupplierPriceListsConsole({
       )}
       <SectionCard title="Import a distributor price list" titleLevel={2}>
         <p className="mb-4 text-sm text-text-muted">
-          Prices are per pack in PKR. Rows are matched by pack barcode, or by the exact catalogue
-          name or alias. Importing never changes a price: changed MRPs become drafts that an owner
-          or administrator other than the importer approves one by one. PDF lists: export or copy
-          them to Excel or CSV first.
+          Prices are per pack in PKR. Rows are matched by pack barcode, or by the exact catalog name
+          or alias. Importing never changes a price: changed MRPs become drafts that an owner or
+          administrator other than the importer approves one by one. PDF lists: export or copy them
+          to Excel or CSV first.
         </p>
         <div className="mb-5 flex flex-wrap gap-3">
           <a
@@ -274,39 +274,45 @@ export function SupplierPriceListsConsole({
             No price lists yet. Import a distributor list above.
           </p>
         ) : (
-          <div className="overflow-x-auto">
-            <Table>
-              <caption className="sr-only">Imported supplier price lists</caption>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Supplier</TableHead>
-                  <TableHead>File</TableHead>
-                  <TableHead className="text-right">Rows</TableHead>
-                  <TableHead className="text-right">Matched</TableHead>
-                  <TableHead className="text-right">Price alerts</TableHead>
-                  <TableHead className="text-right">Open drafts</TableHead>
-                  <TableHead className="text-right">Action</TableHead>
+          <Table
+            containerProps={{
+              role: 'region',
+              'aria-label': 'Imported supplier price lists',
+              tabIndex: 0,
+              className:
+                'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+            }}
+          >
+            <caption className="sr-only">Imported supplier price lists</caption>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Supplier</TableHead>
+                <TableHead>File</TableHead>
+                <TableHead className="text-right">Rows</TableHead>
+                <TableHead className="text-right">Matched</TableHead>
+                <TableHead className="text-right">Price alerts</TableHead>
+                <TableHead className="text-right">Open drafts</TableHead>
+                <TableHead className="text-right">Action</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {lists.data.map((list) => (
+                <TableRow key={list.id} aria-current={list.id === selected ? 'true' : undefined}>
+                  <TableCell>{list.supplierName}</TableCell>
+                  <TableCell className="break-all">{list.fileName}</TableCell>
+                  <TableCell className="text-right tabular-nums">{list.rowCount}</TableCell>
+                  <TableCell className="text-right tabular-nums">{list.matched}</TableCell>
+                  <TableCell className="text-right tabular-nums">{list.alerts}</TableCell>
+                  <TableCell className="text-right tabular-nums">{list.drafts}</TableCell>
+                  <TableCell className="text-right">
+                    <Button variant="secondary" size="touch" onClick={() => setSelected(list.id)}>
+                      Review
+                    </Button>
+                  </TableCell>
                 </TableRow>
-              </TableHeader>
-              <TableBody>
-                {lists.data.map((list) => (
-                  <TableRow key={list.id} aria-current={list.id === selected ? 'true' : undefined}>
-                    <TableCell>{list.supplierName}</TableCell>
-                    <TableCell className="break-all">{list.fileName}</TableCell>
-                    <TableCell className="text-right tabular-nums">{list.rowCount}</TableCell>
-                    <TableCell className="text-right tabular-nums">{list.matched}</TableCell>
-                    <TableCell className="text-right tabular-nums">{list.alerts}</TableCell>
-                    <TableCell className="text-right tabular-nums">{list.drafts}</TableCell>
-                    <TableCell className="text-right">
-                      <Button variant="secondary" size="touch" onClick={() => setSelected(list.id)}>
-                        Review
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
+              ))}
+            </TableBody>
+          </Table>
         )}
       </SectionCard>
 
@@ -365,136 +371,137 @@ export function SupplierPriceListsConsole({
                   {flaggedOnly ? 'Show all rows' : 'Show flagged rows only'}
                 </Button>
               </div>
-              <div className="overflow-x-auto">
-                <Table>
-                  <caption className="sr-only">
-                    Trade price and MRP changes against current records, with shelf-price drafts
-                  </caption>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Row</TableHead>
-                      <TableHead>Product</TableHead>
-                      <TableHead>Match</TableHead>
-                      <TableHead>Change flag</TableHead>
-                      <TableHead className="text-right">List TP</TableHead>
-                      <TableHead className="text-right">TP change</TableHead>
-                      <TableHead className="text-right">List MRP</TableHead>
-                      <TableHead className="text-right">MRP change</TableHead>
-                      <TableHead className="text-right">Draft shelf price</TableHead>
-                      <TableHead className="text-right">Decision</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {lines.map((line) => (
-                      <TableRow key={line.id}>
-                        <TableCell className="tabular-nums">{line.rowNumber}</TableCell>
-                        <TableCell>
-                          <span className="block">{line.productText}</span>
-                          {line.medicineName && (
+              <Table
+                containerProps={{
+                  role: 'region',
+                  'aria-label': 'Price changes against current records',
+                  tabIndex: 0,
+                  className:
+                    'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+                }}
+              >
+                <caption className="sr-only">
+                  Trade price and MRP changes against current records, with shelf-price drafts
+                </caption>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Row</TableHead>
+                    <TableHead>Product</TableHead>
+                    <TableHead>Match</TableHead>
+                    <TableHead>Change flag</TableHead>
+                    <TableHead className="text-right">List TP</TableHead>
+                    <TableHead className="text-right">TP change</TableHead>
+                    <TableHead className="text-right">List MRP</TableHead>
+                    <TableHead className="text-right">MRP change</TableHead>
+                    <TableHead className="text-right">Draft shelf price</TableHead>
+                    <TableHead className="text-right">Decision</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {lines.map((line) => (
+                    <TableRow key={line.id}>
+                      <TableCell className="tabular-nums">{line.rowNumber}</TableCell>
+                      <TableCell>
+                        <span className="block">{line.productText}</span>
+                        {line.medicineName && (
+                          <span className="block text-xs text-text-muted">
+                            {line.medicineName}
+                            {line.packLevel ? ` · ${line.packLevel}` : ''}
+                          </span>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <StatusPill
+                          status={line.matchStatus}
+                          tone={line.matchStatus === 'MATCHED' ? 'success' : 'warning'}
+                          label={MATCH_LABEL[line.matchStatus]}
+                        />
+                      </TableCell>
+                      <TableCell>
+                        {changeFlag(line) ? (
+                          <StatusPill status="changed" tone="warning" label={changeFlag(line)} />
+                        ) : (
+                          <span className="text-xs text-text-muted">No change</span>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {pkr(line.listTradePriceMinor)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {line.previousTradePriceMinor === null
+                          ? 'No earlier invoice'
+                          : change(line.tradeChangeMinor, line.tradeChangeBps)}
+                        {line.tradeAboveMrp && (
+                          <span className="block text-xs text-destructive">TP above list MRP</span>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {pkr(line.listMrpMinor)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {line.matchStatus !== 'MATCHED'
+                          ? '—'
+                          : line.currentMrpMinor === null
+                            ? 'No current price'
+                            : change(line.mrpChangeMinor, line.mrpChangeBps)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {line.draftStatus === 'NONE' ? (
+                          '—'
+                        ) : (
+                          <>
+                            <span className="block">MRP {pkr(line.draftMrpMinor)}</span>
                             <span className="block text-xs text-text-muted">
-                              {line.medicineName}
-                              {line.packLevel ? ` · ${line.packLevel}` : ''}
+                              Sell{' '}
+                              {line.draftSellingPriceMinor === null
+                                ? 'at MRP'
+                                : pkr(line.draftSellingPriceMinor)}
                             </span>
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          <StatusPill
-                            status={line.matchStatus}
-                            tone={line.matchStatus === 'MATCHED' ? 'success' : 'warning'}
-                            label={MATCH_LABEL[line.matchStatus]}
-                          />
-                        </TableCell>
-                        <TableCell>
-                          {changeFlag(line) ? (
-                            <StatusPill status="changed" tone="warning" label={changeFlag(line)} />
+                          </>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {line.draftStatus === 'DRAFT' ? (
+                          line.stale ? (
+                            <StatusPill status="blocked" label="Price changed · re-import" />
+                          ) : !canApprove ? (
+                            <StatusPill status="pending" label="Awaiting owner approval" />
+                          ) : !mayApprove ? (
+                            <StatusPill status="pending" label="Another owner or admin approves" />
                           ) : (
-                            <span className="text-xs text-text-muted">No change</span>
-                          )}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {pkr(line.listTradePriceMinor)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {line.previousTradePriceMinor === null
-                            ? 'No earlier invoice'
-                            : change(line.tradeChangeMinor, line.tradeChangeBps)}
-                          {line.tradeAboveMrp && (
-                            <span className="block text-xs text-destructive">
-                              TP above list MRP
-                            </span>
-                          )}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {pkr(line.listMrpMinor)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {line.matchStatus !== 'MATCHED'
-                            ? '—'
-                            : line.currentMrpMinor === null
-                              ? 'No current price'
-                              : change(line.mrpChangeMinor, line.mrpChangeBps)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {line.draftStatus === 'NONE' ? (
-                            '—'
-                          ) : (
-                            <>
-                              <span className="block">MRP {pkr(line.draftMrpMinor)}</span>
-                              <span className="block text-xs text-text-muted">
-                                Sell{' '}
-                                {line.draftSellingPriceMinor === null
-                                  ? 'at MRP'
-                                  : pkr(line.draftSellingPriceMinor)}
-                              </span>
-                            </>
-                          )}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          {line.draftStatus === 'DRAFT' ? (
-                            line.stale ? (
-                              <StatusPill status="blocked" label="Price changed · re-import" />
-                            ) : !canApprove ? (
-                              <StatusPill status="pending" label="Awaiting owner approval" />
-                            ) : !mayApprove ? (
-                              <StatusPill
-                                status="pending"
-                                label="Another owner or admin approves"
-                              />
-                            ) : (
-                              <div className="flex justify-end gap-2">
-                                <Button
-                                  size="touch"
-                                  disabled={
-                                    busy ||
-                                    (pinNeeded && !acceptsApprovalInput(pin, approval.pattern))
-                                  }
-                                  aria-label={`Approve shelf price for row ${line.rowNumber}`}
-                                  onClick={() => void decideLine(line.id, 'APPROVE')}
-                                >
-                                  Approve
-                                </Button>
-                                <Button
-                                  size="touch"
-                                  variant="secondary"
-                                  disabled={busy}
-                                  aria-label={`Reject shelf price for row ${line.rowNumber}`}
-                                  onClick={() => void decideLine(line.id, 'REJECT')}
-                                >
-                                  Reject
-                                </Button>
-                              </div>
-                            )
-                          ) : line.draftStatus === 'NONE' ? (
-                            <span className="text-xs text-text-muted">Nothing to change</span>
-                          ) : (
-                            <StatusPill status={line.draftStatus} />
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
+                            <div className="flex justify-end gap-2">
+                              <Button
+                                size="touch"
+                                disabled={
+                                  busy ||
+                                  (pinNeeded && !acceptsApprovalInput(pin, approval.pattern))
+                                }
+                                aria-label={`Approve shelf price for row ${line.rowNumber}`}
+                                onClick={() => void decideLine(line.id, 'APPROVE')}
+                              >
+                                Approve
+                              </Button>
+                              <Button
+                                size="touch"
+                                variant="secondary"
+                                disabled={busy}
+                                aria-label={`Reject shelf price for row ${line.rowNumber}`}
+                                onClick={() => void decideLine(line.id, 'REJECT')}
+                              >
+                                Reject
+                              </Button>
+                            </div>
+                          )
+                        ) : line.draftStatus === 'NONE' ? (
+                          <span className="text-xs text-text-muted">Nothing to change</span>
+                        ) : (
+                          <StatusPill status={line.draftStatus} />
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
             </div>
           )}
         </SectionCard>

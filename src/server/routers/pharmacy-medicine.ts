@@ -32,6 +32,7 @@ import {
   assertSaleable,
   isImportedIdentity,
   deriveLooseUnitPrice,
+  priceFromLot,
   medicineDuplicateKey,
   normalizeMedicineText,
   parseDefaultPackSize,
@@ -62,7 +63,8 @@ import {
   registrationIdentityConflicts,
   searchDrapReference,
 } from '@/lib/pharmacy/drap-reference-autofill';
-import { isEffective } from '@/lib/pharmacy/pack-conversion';
+import { counterUnitNoun, packLevelCanonicalUnits } from '@/lib/pharmacy/counter-pricing';
+import { isEffective, salePackUnits } from '@/lib/pharmacy/pack-conversion';
 import { actorIsPharmacyOwner } from '@/lib/pharmacy/procurement-access';
 import { ACTIVE_STATUSES, can, subjectFromSession, type Action } from '@/lib/abac';
 import {
@@ -84,7 +86,7 @@ import {
 import { STAGING_MAX_ROWS } from '@/lib/pharmacy/migration/staging-input';
 import { admittedInventoryBranchIds } from './pharmacy-inventory';
 import { annotateAudit } from '../audit';
-import { requireAdmittedBranch } from '../pharmacy-access';
+import { admittedBranchIdsFor, requireAdmittedBranch } from '../pharmacy-access';
 import { workspaceTimezone } from '@/lib/timezone';
 import {
   adminProcedure,
@@ -448,7 +450,7 @@ async function maySetStockThresholds(ctx: TRPCContext, branchId: string) {
 }
 
 const STAGED_CREATION_ACCESS_REFUSAL =
-  'Only a catalogue editor or reviewer can check or create medicines from this file. Ask the pharmacy owner for catalogue edit or review access.';
+  'Only a catalog editor or reviewer can check or create medicines from this file. Ask the pharmacy owner for catalog edit or review access.';
 
 async function requireStagedReviewBranch(ctx: TRPCContext, reorderBranchId?: string | null) {
   const branches = await admittedInventoryBranchIds(ctx);
@@ -456,7 +458,7 @@ async function requireStagedReviewBranch(ctx: TRPCContext, reorderBranchId?: str
     throw new TRPCError({
       code: 'FORBIDDEN',
       message:
-        'This import needs a catalogue reviewer assigned to an active branch covered by the request. Ask the pharmacy owner to check the branch assignment.',
+        'This import needs a catalog reviewer assigned to an active branch covered by the request. Ask the pharmacy owner to check the branch assignment.',
     });
 }
 
@@ -494,7 +496,7 @@ async function queueCatalogueCommand(
   if (!medicine)
     throw new TRPCError({
       code: 'NOT_FOUND',
-      message: 'Catalogue item not found.',
+      message: 'Catalog item not found.',
     });
   return ctx.db.pharmacyCatalogueEdit.create({
     data: {
@@ -517,7 +519,7 @@ async function applyCatalogueCommand(
   if (!catalogueCommands.includes(operation as CatalogueCommand))
     throw new TRPCError({
       code: 'BAD_REQUEST',
-      message: 'Unsupported catalogue edit.',
+      message: 'Unsupported catalog edit.',
     });
   const replayContext = {
     ...ctx,
@@ -547,7 +549,7 @@ const reviewerProcedure = auditedProtectedProcedure.use(async ({ ctx, next }) =>
   if (!access.reviewer && !access.ownerFallback)
     throw new TRPCError({
       code: 'FORBIDDEN',
-      message: 'Reviewing and publishing catalogue changes needs the catalogue review permission.',
+      message: 'Reviewing and publishing catalog changes needs the catalog review permission.',
     });
   return next({ ctx: { catalogueOwnerFallback: !access.reviewer } });
 });
@@ -600,7 +602,7 @@ export const pharmacyMedicineRouter = router({
       throw new TRPCError({
         code: 'FORBIDDEN',
         message:
-          'Your role cannot open the catalogue queue. Ask a catalogue editor to submit the change or a catalogue reviewer to decide it.',
+          'Your role cannot open the catalog queue. Ask a catalog editor to submit the change or a catalog reviewer to decide it.',
       });
     // DEV-976: the screen asks for the approver's own PIN only on edits they submitted.
     return (await listPendingCatalogueEdits(ctx.db)).map((edit) => ({
@@ -622,7 +624,7 @@ export const pharmacyMedicineRouter = router({
       throw new TRPCError({
         code: 'FORBIDDEN',
         message:
-          'Ask a catalogue reviewer to decide this edit. When nobody else holds catalogue review permission, a pharmacy owner can approve it with their own approval code or PIN.',
+          'Ask a catalog reviewer to decide this edit. When nobody else holds catalog review permission, a pharmacy owner can approve it with their own approval code or PIN.',
       });
     const scope = { organizationId, actorId: user.id, actorOrganizationId: user.organizationId };
     // The check decideCatalogueEdit makes when the approver submitted the edit.
@@ -705,7 +707,7 @@ export const pharmacyMedicineRouter = router({
         throw new TRPCError({
           code: 'FORBIDDEN',
           message:
-            'Ask a catalogue reviewer to decide this edit. When nobody else holds catalogue review permission, a pharmacy owner can approve it with their own approval code or PIN.',
+            'Ask a catalog reviewer to decide this edit. When nobody else holds catalog review permission, a pharmacy owner can approve it with their own approval code or PIN.',
         });
       const authority = access.reviewer ? REVIEWER_AUTHORITY : SOLO_OWNER_AUTHORITY;
       return decideCatalogueEdit(
@@ -834,6 +836,7 @@ export const pharmacyMedicineRouter = router({
         include: { presentation: true },
       });
       if (!pack) throw new TRPCError({ code: 'NOT_FOUND', message: 'Pack not found.' });
+      if (input.branchId) await requireAdmittedBranch(ctx, input.branchId);
       const queued = await queueCatalogueCommand(
         ctx,
         pack.presentation.medicineId,
@@ -850,13 +853,15 @@ export const pharmacyMedicineRouter = router({
     }),
   priceOverrides: adminProcedure
     .input(z.object({ branchId: z.string().min(1).max(200).optional() }).strict())
-    .query(({ ctx, input }) =>
-      priceOverrides(
+    .query(async ({ ctx, input }) => {
+      if (input.branchId) await requireAdmittedBranch(ctx, input.branchId);
+      return priceOverrides(
         ctx.db,
         { organizationId: ctx.entitlements.organizationId, actorId: ctx.session.user.id },
-        input.branchId
-      )
-    ),
+        input.branchId,
+        input.branchId ? undefined : [...(await admittedBranchIdsFor(ctx))]
+      );
+    }),
 
   configureReferenceConnector: adminProcedure
     .input(
@@ -1139,12 +1144,12 @@ export const pharmacyMedicineRouter = router({
           if (ids.length > 1)
             throw new TRPCError({
               code: 'CONFLICT',
-              message: `More than one catalogue medicine carries DRAP registration number ${registration}. Resolve them before confirming this row.`,
+              message: `More than one catalog medicine carries DRAP registration number ${registration}. Resolve them before confirming this row.`,
             });
           if (medicine && ids.length === 1 && ids[0] !== medicine.id)
             throw new TRPCError({
               code: 'CONFLICT',
-              message: `Another catalogue medicine carries DRAP registration number ${registration}. Resolve it before confirming this row.`,
+              message: `Another catalog medicine carries DRAP registration number ${registration}. Resolve it before confirming this row.`,
             });
           if (!medicine && ids.length === 1)
             medicine = await tx.medicine.findFirst({ where: { id: ids[0]! } });
@@ -1181,7 +1186,7 @@ export const pharmacyMedicineRouter = router({
           if (conflicts.length)
             throw new TRPCError({
               code: 'CONFLICT',
-              message: `This DRAP row does not match ${medicine.productName}, already in the catalogue with registration number ${registration ?? 'none'}: the ${conflicts.join(', ')} differ. Reject the row, or correct the catalogue medicine first.`,
+              message: `This DRAP row does not match ${medicine.productName}, already in the catalog with registration number ${registration ?? 'none'}: the ${conflicts.join(', ')} differ. Reject the row, or correct the catalog medicine first.`,
             });
           // The same product: descriptive fields are filled in, the name and registration kept, so
           // the row's spelling of either is not recorded as accepted.
@@ -1380,7 +1385,7 @@ export const pharmacyMedicineRouter = router({
    */
   createStagedMedicines: contextualCapabilityProcedure(
     catalogueCommandAuthority,
-    'An administrator with catalogue edit access can submit this import. Ask the pharmacy owner to assign an editor to submit it or a reviewer to approve it.'
+    'An administrator with catalog edit access can submit this import. Ask the pharmacy owner to assign an editor to submit it or a reviewer to approve it.'
   )
     .input(
       z
@@ -1495,7 +1500,7 @@ export const pharmacyMedicineRouter = router({
   /** The proposal exposes staged rows only while pending. Its signer can resume an approved file. */
   proposedImport: capabilityProcedure(
     CATALOGUE_REVIEW_ACTION,
-    'Only a catalogue reviewer can inspect the proposed medicines. Ask the pharmacy owner to assign a reviewer.'
+    'Only a catalog reviewer can inspect the proposed medicines. Ask the pharmacy owner to assign a reviewer.'
   )
     .input(
       z
@@ -1537,8 +1542,8 @@ export const pharmacyMedicineRouter = router({
         })
         .safeParse(proposal?.changes);
       const unavailable = input.approvedByMe
-        ? 'This file needs an approved request signed by you. Ask its catalogue editor to check the approval.'
-        : 'This import is no longer awaiting review here. Ask the catalogue editor to check the request.';
+        ? 'This file needs an approved request signed by you. Ask its catalog editor to check the approval.'
+        : 'This import is no longer awaiting review here. Ask the catalog editor to check the request.';
       if (!request.success) throw new TRPCError({ code: 'NOT_FOUND', message: unavailable });
       const { batchId, sourceSha256, reorderBranchId } = request.data.json;
       await requireStagedReviewBranch(ctx, reorderBranchId);
@@ -1655,7 +1660,7 @@ export const pharmacyMedicineRouter = router({
             throw new TRPCError({
               code: 'PRECONDITION_FAILED',
               message:
-                'Creating these medicines needs an approved request first. Ask a catalogue reviewer to approve this import.',
+                'Creating these medicines needs an approved request first. Ask a catalog reviewer to approve this import.',
             });
           // P05a: the reorder levels become safety stock at the approved branch, so the
           // person running the creation must be its owner or assigned to it.
@@ -1895,7 +1900,7 @@ export const pharmacyMedicineRouter = router({
         if ((await findMedicinesByRegistration(db, organizationId, registration)).length)
           throw new TRPCError({
             code: 'CONFLICT',
-            message: 'A medicine with this DRAP registration number is already in the catalogue.',
+            message: 'A medicine with this DRAP registration number is already in the catalog.',
           });
         const chosen = { ...draft, rx: flags.rx!, controlled: flags.controlled! };
         // The DRAP row is left untouched (its guard allows only a decision). Confirming it later
@@ -2127,13 +2132,50 @@ export const pharmacyMedicineRouter = router({
     .mutation(async ({ ctx, input }) => {
       const pack = await ctx.db.packLevel.findFirst({
         where: { id: input.packLevelId },
-        include: { presentation: true },
+        include: {
+          presentation: { select: { medicineId: true, dosageForm: true, packLevels: true } },
+          inventoryLots: {
+            where: { batch: { batchNumber: input.batchReference } },
+            select: { unitsPerPack: true, printedMrpMinor: true },
+          },
+        },
       });
       if (!pack)
         throw new TRPCError({
           code: 'FORBIDDEN',
           message: 'Pack level is outside this workspace.',
         });
+      // Inspect the requested pack during its lifetime, including older batches.
+      let at = new Date();
+      if (at < pack.effectiveFrom) at = pack.effectiveFrom;
+      if (pack.effectiveTo && at >= pack.effectiveTo) at = new Date(pack.effectiveTo.getTime() - 1);
+      const versions = pack.presentation.packLevels;
+      const levels = versions.filter((level) => isEffective(level, at));
+      try {
+        // Rounding down is monotone: if the smallest sale unit has a positive
+        // price, every larger one does too. Sealed packs keep their exact MRP.
+        const checkLoosePrice = (printedMrpMinor: number, canonicalUnitsInPack: number) =>
+          priceFromLot({
+            printedMrpMinor,
+            canonicalUnitsInPack,
+            canonicalUnitsPerSaleUnit: 1,
+            roundingIncrementMinor: input.roundingIncrementMinor,
+            saleUnitLabel: counterUnitNoun(pack.presentation.dosageForm),
+          });
+        checkLoosePrice(input.printedMrpMinor, salePackUnits(levels, pack.id, at));
+        // The counter can also resolve children through a revised parent's version group.
+        for (const size of packLevelCanonicalUnits({
+          packLevels: versions,
+          packLevelId: pack.id,
+          at,
+        })) {
+          checkLoosePrice(input.printedMrpMinor, size);
+        }
+        for (const lot of pack.inventoryLots)
+          checkLoosePrice(lot.printedMrpMinor, lot.unitsPerPack);
+      } catch (error) {
+        domainError(error);
+      }
       const queued = await queueCatalogueCommand(
         ctx,
         pack.presentation.medicineId,
@@ -2156,11 +2198,15 @@ export const pharmacyMedicineRouter = router({
     .query(async ({ ctx, input }) => {
       const mrp = await ctx.db.medicinePackMrp.findFirst({ where: { id: input.mrpId } });
       if (!mrp) throw new TRPCError({ code: 'NOT_FOUND', message: 'Printed MRP not found.' });
-      return deriveLooseUnitPrice({
-        printedMrpMinor: mrp.printedMrpMinor,
-        canonicalUnitsInPack: input.canonicalUnitsInPack,
-        roundingIncrementMinor: mrp.roundingIncrementMinor,
-      });
+      try {
+        return deriveLooseUnitPrice({
+          printedMrpMinor: mrp.printedMrpMinor,
+          canonicalUnitsInPack: input.canonicalUnitsInPack,
+          roundingIncrementMinor: mrp.roundingIncrementMinor,
+        });
+      } catch (error) {
+        domainError(error);
+      }
     }),
 
   addBarcode: catalogueCommandProcedure

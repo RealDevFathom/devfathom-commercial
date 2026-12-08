@@ -1,7 +1,8 @@
 /**
  * DEV-941 — refill reminders and refill cycles follow the branch rule prescription checks use
- * (DEV-955): a pharmacist sees and approves refills only at a branch they are assigned to, an
- * organisation admin at every branch of the organisation, and another organisation nowhere.
+ * (DEV-955): a pharmacist sees and approves refills only at a branch they are assigned to, the
+ * owner (or a holder of the personal all-branches grant) at every branch of the organisation,
+ * a mere role ADMIN only where assigned, and another organisation nowhere.
  *
  *   - Viewing: the prescriptions workspace offers only the caller's branches, refuses another
  *     branch plainly (and the refusal is logged), and never shows another branch's reminder
@@ -14,7 +15,7 @@
  * security, as the NOSUPERUSER NOBYPASSRLS runtime role. Only the audit-log writer is stubbed,
  * so the refusals it is handed can be checked. Skipped unless TEST_DATABASE_URL is set.
  */
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -55,6 +56,8 @@ type Person = {
   branchId: string | null;
   /** The PIN on their staff profile, when they have one. */
   pin: string | null;
+  /** OW3: 'owner' holds the system owner role; 'holder' has the personal all-branches grant. */
+  reach?: 'owner' | 'holder';
 };
 const PHARMACIST_GRANTS = ['pharmacy:dispense', 'pharmacy:prescriptions', 'pharmacy:orders'];
 const P = {
@@ -83,7 +86,27 @@ const P = {
     branchId: X.south,
     pin: '582047',
   },
-  /** An organisation admin with the pharmacist's rights, assigned to no branch. */
+  /** The owner (system owner role) with the pharmacist's rights, assigned to no branch. */
+  owner: {
+    id: `u941_owner_${suffix}`,
+    org: X.org,
+    role: 'ADMIN',
+    grants: PHARMACIST_GRANTS,
+    branchId: null,
+    pin: '271835',
+    reach: 'owner',
+  },
+  /** A non-owner pharmacist with the personal all-branches grant, assigned to no branch. */
+  holder: {
+    id: `u941_holder_${suffix}`,
+    org: X.org,
+    role: 'EMPLOYEE',
+    grants: PHARMACIST_GRANTS,
+    branchId: null,
+    pin: '846201',
+    reach: 'holder',
+  },
+  /** A mere role ADMIN with the pharmacist's rights, assigned to no branch (reaches nothing). */
   admin: {
     id: `u941_admin_${suffix}`,
     org: X.org,
@@ -137,6 +160,11 @@ type PrescriptionsApi = {
 type Cycle = { id: string; status: string; approvedByUserId: string | null };
 type OrderingApi = {
   createSubscription: (input: Record<string, unknown>) => Promise<{ id: string }>;
+  setSubscriptionStatus: (input: {
+    branchId: string;
+    subscriptionId: string;
+    action: 'pause' | 'resume' | 'cancel';
+  }) => Promise<unknown>;
   openSubscriptionCycle: (input: { branchId: string; subscriptionId: string }) => Promise<Cycle>;
   approveSubscriptionCycle: (input: {
     branchId: string;
@@ -213,8 +241,20 @@ async function cycleRow(id: string) {
   });
 }
 
+let previousSubscriptionId: string | null = null;
+
 /** A fresh prescription-only cycle at north, opened by the north counter clerk. */
 async function openCycle() {
+  // X11a: creating the same subscription again returns the active one, so end the last one first.
+  if (previousSubscriptionId) {
+    await as(P.clerk, (api) =>
+      api.pharmacyOrdering.setSubscriptionStatus({
+        branchId: X.north,
+        subscriptionId: previousSubscriptionId!,
+        action: 'cancel',
+      })
+    );
+  }
   const subscription = await as(P.clerk, (api) =>
     api.pharmacyOrdering.createSubscription({
       branchId: X.north,
@@ -226,9 +266,9 @@ async function openCycle() {
       fulfillment: 'COLLECT',
       paymentMode: 'PREPAY',
       firstDueAt: new Date(Date.now() + 2 * DAY),
-      idempotencyKey: randomUUID(),
     })
   );
+  previousSubscriptionId = subscription.id;
   const cycle = await as(P.clerk, (api) =>
     api.pharmacyOrdering.openSubscriptionCycle({
       branchId: X.north,
@@ -341,7 +381,8 @@ beforeAll(async () => {
           await tx.organizationRole.create({
             data: {
               id: `role_${entry.id}`,
-              key: `role_${entry.id}`,
+              key: entry.reach === 'owner' ? 'owner' : `role_${entry.id}`,
+              isSystem: entry.reach === 'owner',
               name: entry.id,
               permissions: {
                 create: entry.grants.map((capability) => ({
@@ -363,6 +404,15 @@ beforeAll(async () => {
               organizationRoleId: `role_${entry.id}`,
             },
           });
+          if (entry.reach === 'holder')
+            await tx.userPermissionOverride.create({
+              data: {
+                userId: entry.id,
+                capability: 'pharmacy:all-branches',
+                effect: 'ALLOW',
+                reason: 'OW3 personal all-branches grant',
+              },
+            });
           if (entry.branchId)
             await tx.pharmacyBranchAssignment.create({
               data: { userId: entry.id, branchId: entry.branchId, active: true },
@@ -568,7 +618,8 @@ describeIfDatabase('DEV-941 viewing refill reminders follows the branch rule', (
     // The prescription list does not carry the other branch's record either.
     const shown = allFills(workspace);
     expect(shown.find((fill) => fill.id === fills[0])?.reminderCapture?.id).toBe(northReminder);
-    expect(shown.find((fill) => fill.id === fills[1])).toMatchObject({ reminderCapture: null });
+    // X12: the other branch's fill is not returned at all.
+    expect(shown.find((fill) => fill.id === fills[1])).toBeUndefined();
     expect(JSON.stringify(workspace)).not.toContain(southReminder);
   });
 
@@ -581,10 +632,21 @@ describeIfDatabase('DEV-941 viewing refill reminders follows the branch rule', (
     expect(entry!.ctx.audit.detail).toMatchObject({ metadata: { branchId: X.south } });
   });
 
-  it('shows an organisation admin every branch and each branch’s records', async () => {
+  it('shows a mere ADMIN assigned to no branch none, and refuses the branch they ask for', async () => {
     const all = await as(P.admin, (api) => api.pharmacyPrescriptions.workspace());
+    expect(all.branches).toEqual([]);
+    await expect(
+      settle(as(P.admin, (api) => api.pharmacyPrescriptions.workspace({ branchId: X.south })))
+    ).resolves.toEqual(VIEW_REFUSAL);
+  });
+
+  it.each([
+    ['the owner', P.owner],
+    ['a holder of the all-branches grant', P.holder],
+  ])('shows %s every branch and each branch’s records', async (_label, entry) => {
+    const all = await as(entry, (api) => api.pharmacyPrescriptions.workspace());
     expect(all.branches.map((branch) => branch.id).sort()).toEqual([X.north, X.south].sort());
-    const south = await as(P.admin, (api) =>
+    const south = await as(entry, (api) =>
       api.pharmacyPrescriptions.workspace({ branchId: X.south })
     );
     expect(south.selectedBranchId).toBe(X.south);
@@ -612,7 +674,7 @@ describeIfDatabase('DEV-941 approving a refill cycle follows the branch rule', (
       api.pharmacyOrdering.subscriptionCycleApprovers({ branchId: X.north })
     );
     expect(approvers.map((approver) => approver.id).sort()).toEqual(
-      [profiles[P.north.id], profiles[P.admin.id]].sort()
+      [profiles[P.north.id], profiles[P.owner.id], profiles[P.holder.id]].sort()
     );
   });
 
@@ -660,11 +722,20 @@ describeIfDatabase('DEV-941 approving a refill cycle follows the branch rule', (
     });
   });
 
-  it('accepts the PIN of an organisation admin assigned to no branch', async () => {
+  it('refuses the PIN of a mere ADMIN assigned to no branch, and keeps the cycle held', async () => {
     const cycleId = await openCycle();
-    await expect(approveWith(P.admin, cycleId)).resolves.toMatchObject({
+    await expect(settle(approveWith(P.admin, cycleId))).resolves.toEqual(APPROVE_REFUSAL);
+    await expect(cycleRow(cycleId)).resolves.toMatchObject({ status: 'AWAITING_PHARMACIST' });
+  });
+
+  it.each([
+    ['the owner', P.owner],
+    ['a holder of the all-branches grant', P.holder],
+  ])('accepts the PIN of %s assigned to no branch', async (_label, entry) => {
+    const cycleId = await openCycle();
+    await expect(approveWith(entry, cycleId)).resolves.toMatchObject({
       status: 'RESERVED',
-      approvedByUserId: P.admin.id,
+      approvedByUserId: entry.id,
     });
   });
 });

@@ -5,13 +5,12 @@
  * (NOSUPERUSER, NOBYPASSRLS, asserted first), through the real tenant transactions.
  *
  * Pins:
- *   - a place-order retried with the same key, one after the other and two at once,
- *     places one order with one set of stock holds; the same key with other details is
- *     refused;
- *   - a subscribe retried the same way creates one subscription;
+ *   - a place-order retried with the same request key, one after the other and two at
+ *     once, places one order with one set of stock holds; the same key with other details
+ *     is refused;
  *   - an order that is ready for collection, or out with a runner, once its placement
- *     hold window has passed, still checks out against its held stock and cannot be
- *     expired;
+ *     hold window has passed, still checks out against its held stock; once the bill is
+ *     open it can no longer expire or be cancelled;
  *   - the failed-delivery refund is refused to a manager whose counter permission is
  *     explicitly denied (the counter's own drawer decision), and still allowed to a
  *     manager who passes it;
@@ -90,7 +89,7 @@ function orderInput(key: string, quantity = 1) {
     staff: true,
     fulfillment: 'COLLECT' as const,
     intendedPaymentMethod: 'CASH' as const,
-    idempotencyKey: key,
+    clientRequestKey: key,
     lines: [{ ...item, saleUnit: 'PACK' as const, quantity }],
   };
 }
@@ -109,7 +108,7 @@ async function ordersWithKey(key: string) {
     await bindBranch(db);
     const rows = await db.$queryRaw<{ id: string }[]>`
       SELECT id FROM pharmacy_customer_orders
-      WHERE "organizationId" = ${ORG} AND "idempotencyKey" = ${key}`;
+      WHERE "organizationId" = ${ORG} AND "clientRequestKey" = ${key}`;
     const holds = await db.pharmacyRestockReservation.count({
       where: {
         organizationId: ORG,
@@ -124,7 +123,7 @@ async function ordersWithKey(key: string) {
 
 const transition = (
   orderId: string,
-  action: 'accept' | 'pack' | 'ready' | 'dispatch' | 'expire',
+  action: 'accept' | 'pack' | 'ready' | 'dispatch' | 'expire' | 'cancel',
   extra: { runnerUserId?: string } = {}
 ) =>
   inOrg(STAFF, (db) =>
@@ -188,6 +187,14 @@ function caller(
 async function refillApprovalFixture(name: string) {
   return inOrg(STAFF, async (db) => {
     const scope = scopeOf(STAFF);
+    // Creating a subscription for an item the customer already has an active one for
+    // returns that one, so end the previous fixture's subscription first.
+    for (const previous of createdSubscriptions.splice(0))
+      await deps.refills.cancelRefillSubscription(
+        db,
+        { organizationId: previous.org, branchId: previous.branch, actorId: previous.actor },
+        previous.id
+      );
     const subscription = await deps.refills.createRefillSubscription(db, scope, {
       customerId,
       ...rxItem,
@@ -637,53 +644,9 @@ describeIfDatabase('P37 customer orders and refills — PostgreSQL, runtime role
     const key = `place-${suffix}-changed`;
     const first = await place(orderInput(key, 1));
     await expect(place(orderInput(key, 2))).rejects.toMatchObject({
-      reason: 'IDEMPOTENCY_CONFLICT',
+      reason: 'REQUEST_KEY_CONFLICT',
     });
     expect(await ordersWithKey(key)).toEqual({ orders: [first!.id], holds: 1 });
-  });
-
-  it('creates one subscription for a subscribe retried with the same key', async () => {
-    const input = (key: string) => ({
-      customerId,
-      ...rxItem,
-      packsPerCycle: 1,
-      cycleDays: 30,
-      reminderLeadDays: 3,
-      fulfillment: 'COLLECT' as const,
-      paymentMode: 'PREPAY' as const,
-      firstDueAt: new Date('2027-06-01T10:00:00.000Z'),
-      idempotencyKey: key,
-    });
-    const subscribe = (key: string) =>
-      inOrg(STAFF, (db) =>
-        deps.refills.createRefillSubscription(
-          db,
-          scopeOf(STAFF),
-          input(key) as Parameters<typeof deps.refills.createRefillSubscription>[2]
-        )
-      );
-    const count = (key: string) =>
-      inOrg(STAFF, async (db) => {
-        await bindBranch(db);
-        const rows = await db.$queryRaw<{ id: string }[]>`
-          SELECT id FROM pharmacy_refill_subscriptions
-          WHERE "organizationId" = ${ORG} AND "idempotencyKey" = ${key}`;
-        return rows.map((row) => row.id);
-      });
-
-    const key = `subscribe-${suffix}-sequential`;
-    const first = await subscribe(key);
-    createdSubscriptions.push({ org: ORG, branch: BRANCH, actor: STAFF, id: first.id });
-    const retry = await subscribe(key);
-    expect(retry.id).toBe(first.id);
-    expect(await count(key)).toEqual([first.id]);
-
-    const concurrent = `subscribe-${suffix}-concurrent`;
-    const [a, b] = await Promise.all([subscribe(concurrent), subscribe(concurrent)]);
-    for (const row of new Set([a.id, b.id]))
-      createdSubscriptions.push({ org: ORG, branch: BRANCH, actor: STAFF, id: row });
-    expect(a.id).toBe(b.id);
-    expect(await count(concurrent)).toEqual([a.id]);
   });
 
   it('checks out a ready-for-collection order after its placement hold window has passed', async () => {
@@ -694,13 +657,19 @@ describeIfDatabase('P37 customer orders and refills — PostgreSQL, runtime role
 
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(Date.now() + HOLD_PASSED_MS);
-    await expect(transition(order!.id, 'expire')).rejects.toMatchObject({
-      reason: 'INVALID_STATE',
-    });
     const checkout = await inOrg(STAFF, (db) =>
       deps.ordering.startCustomerOrderCheckout(db, scopeOf(STAFF), order!.id)
     );
     expect(checkout).toMatchObject({ replayed: false });
+    // Once the bill is open the order can no longer expire or be cancelled mid-payment,
+    // and the stock is not released a second time.
+    for (const action of ['expire', 'cancel'] as const)
+      await expect(transition(order!.id, action)).rejects.toMatchObject({
+        reason: 'INVALID_STATE',
+      });
+    await expect(
+      inOrg(STAFF, (db) => deps.ordering.startCustomerOrderCheckout(db, scopeOf(STAFF), order!.id))
+    ).resolves.toMatchObject({ replayed: true, saleId: checkout.saleId });
     const after = await inOrg(STAFF, async (db) => {
       await bindBranch(db);
       return db.pharmacySale.findFirstOrThrow({
@@ -724,12 +693,15 @@ describeIfDatabase('P37 customer orders and refills — PostgreSQL, runtime role
 
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(Date.now() + HOLD_PASSED_MS);
-    await expect(transition(order!.id, 'expire')).rejects.toMatchObject({
-      reason: 'INVALID_STATE',
-    });
-    await expect(
-      inOrg(STAFF, (db) => deps.ordering.startCustomerOrderCheckout(db, scopeOf(STAFF), order!.id))
-    ).resolves.toMatchObject({ replayed: false });
+    const checkout = await inOrg(STAFF, (db) =>
+      deps.ordering.startCustomerOrderCheckout(db, scopeOf(STAFF), order!.id)
+    );
+    expect(checkout).toMatchObject({ replayed: false });
+    // Out for delivery is never releasable, so the order cannot expire or be cancelled.
+    for (const action of ['expire', 'cancel'] as const)
+      await expect(transition(order!.id, action)).rejects.toMatchObject({
+        reason: 'INVALID_STATE',
+      });
   });
 
   it('R19.9 dispatches only with an orders-capable runner assigned to the order branch', async () => {

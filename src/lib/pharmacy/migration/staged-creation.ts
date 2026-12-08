@@ -37,6 +37,7 @@ import { deriveLooseUnitPrice, normalizeMedicineText, parseDefaultPackSize } fro
 import { applyLegacyControlledToMedicines, lockStagedMedicineCreation } from './legacy-controlled';
 import { isLegacyControlledRow } from './legacy-class';
 import { MIGRATION_TARGET_KEYS } from './mapping-targets';
+import { basePackUnitsDownChain } from '../pack-conversion';
 import { isStrengthPackLabel } from './source-values';
 
 /**
@@ -268,13 +269,14 @@ export function stagedLevelPrices(plan: Pick<StagedMedicinePlan, 'mrpMinor' | 'p
       canonicalUnitsInPack: count,
       roundingIncrementMinor: 1,
     }).unitPriceMinor;
-  // How many packs of each level one outer pack holds: 1 for the outer, then the running product.
-  let inside = 1;
-  const levels = plan.packLevels.map((level, index) => {
-    if (index > 0) inside *= plan.packLevels[index - 1]!.unitsPerParent;
-    return { level: level.level, priceMinor: share(inside) };
-  });
-  const units = plan.packLevels.reduce((total, level) => total * level.unitsPerParent, 1);
+  // Base units per pack at each level, by the rule receiving and the counter use;
+  // the outer pack holds outer/inner packs of each level (1 for the outer itself).
+  const sizes = basePackUnitsDownChain(plan.packLevels, false);
+  const units = sizes[0]!;
+  const levels = plan.packLevels.map((level, index) => ({
+    level: level.level,
+    priceMinor: share(units / sizes[index]!),
+  }));
   return { levels, unitPriceMinor: share(units) };
 }
 
@@ -486,26 +488,26 @@ const CORRECT_AND_UPLOAD =
 export function notCreatedReason(error: unknown): string {
   const state = sqlState(error) ?? '';
   if (state === '23505')
-    return `A code or barcode in this row is already used in your catalogue.${CORRECT_AND_UPLOAD}`;
+    return `A code or barcode in this row is already used in your catalog.${CORRECT_AND_UPLOAD}`;
   if (state === '22001' || state.startsWith('54'))
-    return `A cell in this row is too long for the catalogue.${CORRECT_AND_UPLOAD}`;
+    return `A cell in this row is too long for the catalog.${CORRECT_AND_UPLOAD}`;
   if (state === '22003')
-    return `A number in this row is too large for the catalogue.${CORRECT_AND_UPLOAD}`;
+    return `A number in this row is too large for the catalog.${CORRECT_AND_UPLOAD}`;
   if (state.startsWith('22'))
-    return `A cell in this row has characters the catalogue cannot store.${CORRECT_AND_UPLOAD}`;
-  return `A value in this row is not accepted by the catalogue.${CORRECT_AND_UPLOAD}`;
+    return `A cell in this row has characters the catalog cannot store.${CORRECT_AND_UPLOAD}`;
+  return `A value in this row is not accepted by the catalog.${CORRECT_AND_UPLOAD}`;
 }
 
-const NO_NAME_REASON = `This row has no medicine name the catalogue can use.${CORRECT_AND_UPLOAD}`;
+const NO_NAME_REASON = `This row has no medicine name the catalog can use.${CORRECT_AND_UPLOAD}`;
 
 /** The cause of a refusal in a few plain words, for the message when many rows share it. */
 export function refusalCause(error: unknown): string {
   const state = sqlState(error) ?? '';
-  if (state === '23505') return 'a code or barcode is already used in your catalogue';
-  if (state === '22001' || state.startsWith('54')) return 'a cell is too long for the catalogue';
-  if (state === '22003') return 'a number is too large for the catalogue';
-  if (state.startsWith('22')) return 'a cell has characters the catalogue cannot store';
-  return 'a value is not accepted by the catalogue';
+  if (state === '23505') return 'a code or barcode is already used in your catalog';
+  if (state === '22001' || state.startsWith('54')) return 'a cell is too long for the catalog';
+  if (state === '22003') return 'a number is too large for the catalog';
+  if (state.startsWith('22')) return 'a cell has characters the catalog cannot store';
+  return 'a value is not accepted by the catalog';
 }
 
 /**

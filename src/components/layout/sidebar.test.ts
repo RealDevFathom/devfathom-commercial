@@ -277,7 +277,7 @@ describe('pharmacy navigation', () => {
       expect(hrefs('ADMIN')).not.toContain(route);
     });
 
-    it.each(['pharmacy:inventory', 'pharmacy:manage'])(
+    it.each(['pharmacy:inventory', 'pharmacy:manage', 'pharmacy:safety'])(
       'shows Inventory to a member holding %s, and always to administrators (DEV-240)',
       (capability) => {
         expect(hrefs('EMPLOYEE', ['pharmacy:counter', 'pharmacy:close'])).not.toContain(

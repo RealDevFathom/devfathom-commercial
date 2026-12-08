@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { Prisma } from '@/generated/prisma/client';
+import { can, subjectFromSession } from '@/lib/abac';
 import { evaluateSessionUser } from '@/lib/auth/session-state';
 import { hasModule } from '@/lib/entitlements';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
@@ -11,9 +12,35 @@ const PAGE_SIZE = 50;
 const SOURCE_DECIMAL = '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)$';
 const SOURCE_DECIMAL_PATTERN = new RegExp(SOURCE_DECIMAL);
 // ECMAScript trim() whitespace and line terminators, not PostgreSQL's locale-dependent space class.
-const SOURCE_TRIM_CHARACTERS =
-  '\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004' +
-  '\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+// Multi-byte characters are listed as alternatives, never inside a bracket class or a btrim()
+// character set: a database whose encoding is SQL_ASCII reads those byte by byte, which would
+// trim stray bytes (0x85 of U+2005 would eat the NEL that must stay invalid) and over-count.
+const SOURCE_SPACE =
+  '(?:[\\t\\n\\v\\f\\r ]|' +
+  [
+    '\u00a0',
+    '\u1680',
+    '\u2000',
+    '\u2001',
+    '\u2002',
+    '\u2003',
+    '\u2004',
+    '\u2005',
+    '\u2006',
+    '\u2007',
+    '\u2008',
+    '\u2009',
+    '\u200a',
+    '\u2028',
+    '\u2029',
+    '\u202f',
+    '\u205f',
+    '\u3000',
+    '\ufeff',
+  ].join('|') +
+  ')*';
+/** A source decimal that is not negative, in any database encoding, ignoring the spaces above. */
+const SOURCE_NON_NEGATIVE_DECIMAL = `^${SOURCE_SPACE}[+]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)${SOURCE_SPACE}$`;
 
 /** Validate the reference, but return its exact text, including decimal precision. */
 export function originalCount(value: unknown): string | null {
@@ -59,6 +86,14 @@ export async function readImportedStock(query: ImportedStockQuery) {
   )
     return null;
 
+  // Source stock references are inventory data: require the inventory capability.
+  const permitted = await can(subjectFromSession(user), 'pharmacy:inventory', undefined, {
+    db: ctx.db,
+    source: 'TRPC',
+    ip: ctx.requestMeta.ip,
+  }).catch(() => false);
+  if (!permitted) return null;
+
   const search = typeof query.q === 'string' ? query.q.trim().slice(0, 160) : '';
   const requestedPage =
     typeof query.page === 'string' && /^[1-9][0-9]{0,8}$/.test(query.page) ? Number(query.page) : 1;
@@ -73,7 +108,7 @@ export async function readImportedStock(query: ImportedStockQuery) {
       AND b.status = 'PROFILED' AND r."targetModelKey" = 'med.product'
   `;
   const matches = Prisma.sql`strpos(lower(coalesce(r."productName", '')), lower(${search})) > 0`;
-  const trimmedQty = Prisma.sql`btrim(r."rawPayload"->>'QTY', ${SOURCE_TRIM_CHARACTERS})`;
+  const sourceQty = Prisma.sql`r."rawPayload"->>'QTY'`;
   const [totals] = await ctx.db.$queryRaw<
     {
       importedRows: number;
@@ -83,9 +118,8 @@ export async function readImportedStock(query: ImportedStockQuery) {
   >(Prisma.sql`
     SELECT count(*)::int AS "importedRows",
       count(*) FILTER (WHERE jsonb_typeof(r."rawPayload"->'QTY') = 'string'
-        AND ${trimmedQty} ~ ${SOURCE_DECIMAL}
-        AND left(${trimmedQty}, 1) <> '-'
-        AND ${trimmedQty} ~ '[1-9]')::int AS "reportedStockRows",
+        AND ${sourceQty} ~ ${SOURCE_NON_NEGATIVE_DECIMAL}
+        AND ${sourceQty} ~ '[1-9]')::int AS "reportedStockRows",
       count(*) FILTER (WHERE ${matches})::int AS "matchingRows"
     ${source}
   `);

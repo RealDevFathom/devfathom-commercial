@@ -116,6 +116,15 @@ export async function readDailyTrade(
       return { id: p.id, date, offset, ...pharmacyBusinessDayRange(date, date, p.clock) };
     }).filter((row) => row.date >= first);
   });
+  return readTradeWindows(db, organizationId, periods, windows);
+}
+
+export async function readTradeWindows(
+  db: ScopedDb,
+  organizationId: string,
+  periods: DashboardPeriod[],
+  windows: { id: string; date: string; offset: number; from: Date; to: Date }[]
+): Promise<DailyTradePoint[]> {
   if (!windows.length) return [];
   const profit = grossMarginQuery(
     { organizationId, branchIds: periods.map((p) => p.id) },
@@ -129,12 +138,24 @@ export async function readDailyTrade(
       },
     }
   );
+  // The join to the window list alone leaves the planner unable to bound the sales it reads, so it
+  // scans them all. These bounds repeat what the join already enforces, letting the
+  // (organization, branch, business date) index serve the read; they cannot change the result.
+  const dates = windows.map((w) => w.date).sort();
+  const first = dates[0]!;
+  const last = dates[dates.length - 1]!;
+  const branchIds = [...new Set(windows.map((w) => w.id))];
   return db.$queryRaw<DailyTradePoint[]>(Prisma.sql`
-    WITH windows(id,day,day_offset,start_at,end_at) AS (VALUES ${Prisma.join(windows.map((w) => Prisma.sql`(${w.id}::text,${w.date}::date,${w.offset}::int,${w.from}::timestamp,${w.to}::timestamp)`))}),
+    WITH windows AS (
+      SELECT id, date::date AS day, "offset" AS day_offset, "from"::timestamp AS start_at, "to"::timestamp AS end_at
+      FROM jsonb_to_recordset(${JSON.stringify(windows)}::jsonb)
+        AS w(id text, date text, "offset" int, "from" text, "to" text)
+    ),
     sales AS (
       SELECT w.day_offset,SUM(${reportSaleLineMinor}) AS amount
       FROM windows w JOIN pharmacy_sales s ON s."organizationId"=${organizationId} AND s."branchId"=w.id
         AND s."businessDate"=w.day AND s.status='COMPLETED'
+        AND s."branchId"=ANY(${branchIds}::text[]) AND s."businessDate" BETWEEN ${first}::date AND ${last}::date
       JOIN pharmacy_sale_lines l ON ${reportSaleLineJoin} GROUP BY 1
     ), margin AS (${profit}), refunds AS (
       SELECT w.day_offset,SUM(r."amountMinor") AS amount FROM windows w JOIN pharmacy_refunds r

@@ -20,15 +20,22 @@ function fixture(drawer: { openingFloatMinor: number; countedCashMinor: number }
   const closes: Row[] = [];
   const entries: Row[] = [];
   const lines: Line[] = [];
-  const withLines = (entry: Row) => ({ ...entry, lines: lines.filter((l) => l.entryId === entry.id) });
+  const withLines = (entry: Row) => ({
+    ...entry,
+    lines: lines.filter((l) => l.entryId === entry.id),
+  });
   const matches = (row: Row, where: Record<string, unknown>) =>
     Object.entries(where).every(([key, value]) => (row[key] ?? null) === value);
 
   const db = {
     pharmacyAccountingPeriod: { findFirst: vi.fn().mockResolvedValue(null) },
     $queryRaw: vi.fn().mockResolvedValue([]),
+    // G85: the day-started check reads the branch clock.
+    organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
+    pharmacyBranch: { findFirst: vi.fn().mockResolvedValue({ businessDayEndsAtHistory: [] }) },
     // DEV-743: no card-terminal payment is open on the day.
     pharmacyCardTerminalAttempt: { count: vi.fn().mockResolvedValue(0) },
+    pharmacyProviderRefundAttempt: { count: vi.fn().mockResolvedValue(0) },
     pharmacyDrawerSession: {
       count: vi.fn().mockResolvedValue(0),
       findMany: vi.fn().mockResolvedValue([
@@ -80,7 +87,10 @@ function fixture(drawer: { openingFloatMinor: number; countedCashMinor: number }
   const net = (accountCode: string) =>
     lines
       .filter((line) => line.accountCode === accountCode)
-      .reduce((sum, line) => sum + (line.side === 'DEBIT' ? line.amountMinor : -line.amountMinor), 0);
+      .reduce(
+        (sum, line) => sum + (line.side === 'DEBIT' ? line.amountMinor : -line.amountMinor),
+        0
+      );
   return { db, closes, entries, net };
 }
 

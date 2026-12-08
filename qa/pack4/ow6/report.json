@@ -1,0 +1,1386 @@
+[
+  {
+    "person": "owner",
+    "screen": "branch-assignments",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/settings/branches",
+    "h1": ["Branch assignments"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 2205,
+    "files": [
+      {
+        "kind": "full",
+        "file": "owner/branch-assignments-375-light.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 4410,
+        "bytes": 147804
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "branch-assignments",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/settings/branches",
+    "h1": ["Branch assignments"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 2205,
+    "files": [
+      {
+        "kind": "full",
+        "file": "owner/branch-assignments-375-dark.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 4410,
+        "bytes": 145416
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "branch-assignments",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/settings/branches",
+    "h1": ["Branch assignments"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 1511,
+    "files": [
+      {
+        "kind": "full",
+        "file": "owner/branch-assignments-1440-light.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 1557,
+        "bytes": 80138
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "branch-assignments",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/settings/branches",
+    "h1": ["Branch assignments"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 1511,
+    "files": [
+      {
+        "kind": "full",
+        "file": "owner/branch-assignments-1440-dark.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 1557,
+        "bytes": 76585
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "team-converted-access",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/team",
+    "h1": ["Team"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 2846,
+    "files": [
+      {
+        "kind": "top",
+        "file": "owner/team-converted-access-375-light-top.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 1624,
+        "bytes": 72283
+      },
+      {
+        "kind": "section",
+        "file": "owner/team-converted-access-375-light-section.png",
+        "format": "png",
+        "pixelWidth": 686,
+        "pixelHeight": 1364,
+        "bytes": 64478
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "team-converted-access",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/team",
+    "h1": ["Team"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 2846,
+    "files": [
+      {
+        "kind": "top",
+        "file": "owner/team-converted-access-375-dark-top.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 1624,
+        "bytes": 71243
+      },
+      {
+        "kind": "section",
+        "file": "owner/team-converted-access-375-dark-section.png",
+        "format": "png",
+        "pixelWidth": 686,
+        "pixelHeight": 1364,
+        "bytes": 64076
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "team-converted-access",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/team",
+    "h1": ["Team"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 1601,
+    "files": [
+      {
+        "kind": "full",
+        "file": "owner/team-converted-access-1440-light.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 1647,
+        "bytes": 77001
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "team-converted-access",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/team",
+    "h1": ["Team"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 1601,
+    "files": [
+      {
+        "kind": "full",
+        "file": "owner/team-converted-access-1440-dark.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 1647,
+        "bytes": 73988
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "recall-screen",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/inventory/drap-recalls",
+    "h1": ["DRAP recall alerts"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 2439,
+    "files": [
+      {
+        "kind": "full",
+        "file": "owner/recall-screen-375-light.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 4878,
+        "bytes": 166331
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "recall-screen",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/inventory/drap-recalls",
+    "h1": ["DRAP recall alerts"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 2439,
+    "files": [
+      {
+        "kind": "full",
+        "file": "owner/recall-screen-375-dark.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 4878,
+        "bytes": 165159
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "recall-screen",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/inventory/drap-recalls",
+    "h1": ["DRAP recall alerts"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 1729,
+    "files": [
+      {
+        "kind": "full",
+        "file": "owner/recall-screen-1440-light.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 1775,
+        "bytes": 90840
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "recall-screen",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/inventory/drap-recalls",
+    "h1": ["DRAP recall alerts"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 1729,
+    "files": [
+      {
+        "kind": "full",
+        "file": "owner/recall-screen-1440-dark.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 1775,
+        "bytes": 88468
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "inventory-recalls",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/inventory",
+    "h1": ["Inventory"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 8383,
+    "files": [
+      {
+        "kind": "top",
+        "file": "owner/inventory-recalls-375-light-top.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 1624,
+        "bytes": 44500
+      },
+      {
+        "kind": "section",
+        "file": "owner/inventory-recalls-375-light-section.png",
+        "format": "png",
+        "pixelWidth": 602,
+        "pixelHeight": 1884,
+        "bytes": 74886
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "inventory-recalls",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/inventory",
+    "h1": ["Inventory"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 8383,
+    "files": [
+      {
+        "kind": "top",
+        "file": "owner/inventory-recalls-375-dark-top.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 1624,
+        "bytes": 44085
+      },
+      {
+        "kind": "section",
+        "file": "owner/inventory-recalls-375-dark-section.png",
+        "format": "png",
+        "pixelWidth": 602,
+        "pixelHeight": 1884,
+        "bytes": 73944
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "inventory-recalls",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/inventory",
+    "h1": ["Inventory"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 5417,
+    "files": [
+      {
+        "kind": "top",
+        "file": "owner/inventory-recalls-1440-light-top.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 900,
+        "bytes": 42372
+      },
+      {
+        "kind": "section",
+        "file": "owner/inventory-recalls-1440-light-section.png",
+        "format": "png",
+        "pixelWidth": 611,
+        "pixelHeight": 600,
+        "bytes": 30216
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "inventory-recalls",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/inventory",
+    "h1": ["Inventory"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 5417,
+    "files": [
+      {
+        "kind": "top",
+        "file": "owner/inventory-recalls-1440-dark-top.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 900,
+        "bytes": 40122
+      },
+      {
+        "kind": "section",
+        "file": "owner/inventory-recalls-1440-dark-section.png",
+        "format": "png",
+        "pixelWidth": 611,
+        "pixelHeight": 600,
+        "bytes": 29908
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "profit-and-loss",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/accounts/profit-loss",
+    "h1": ["Profit and loss"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 1366,
+    "files": [
+      {
+        "kind": "full",
+        "file": "owner/profit-and-loss-375-light.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 2732,
+        "bytes": 111383
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "profit-and-loss",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/accounts/profit-loss",
+    "h1": ["Profit and loss"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 1366,
+    "files": [
+      {
+        "kind": "full",
+        "file": "owner/profit-and-loss-375-dark.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 2732,
+        "bytes": 111263
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "profit-and-loss",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/accounts/profit-loss",
+    "h1": ["Profit and loss"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 900,
+    "files": [
+      {
+        "kind": "full",
+        "file": "owner/profit-and-loss-1440-light.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 924,
+        "bytes": 59769
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "profit-and-loss",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/accounts/profit-loss",
+    "h1": ["Profit and loss"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 900,
+    "files": [
+      {
+        "kind": "full",
+        "file": "owner/profit-and-loss-1440-dark.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 924,
+        "bytes": 57326
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "journal-export",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/accounts/journal-evidence-export",
+    "h1": ["Download account entries"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 981,
+    "files": [
+      {
+        "kind": "full",
+        "file": "owner/journal-export-375-light.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 1962,
+        "bytes": 55401
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "journal-export",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/accounts/journal-evidence-export",
+    "h1": ["Download account entries"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 981,
+    "files": [
+      {
+        "kind": "full",
+        "file": "owner/journal-export-375-dark.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 1962,
+        "bytes": 55129
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "journal-export",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/accounts/journal-evidence-export",
+    "h1": ["Download account entries"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 900,
+    "files": [
+      {
+        "kind": "full",
+        "file": "owner/journal-export-1440-light.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 900,
+        "bytes": 39781
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "journal-export",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/accounts/journal-evidence-export",
+    "h1": ["Download account entries"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 900,
+    "files": [
+      {
+        "kind": "full",
+        "file": "owner/journal-export-1440-dark.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 900,
+        "bytes": 37221
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "owner-digest",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/reports",
+    "h1": ["Reports"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 16265,
+    "files": [
+      {
+        "kind": "top",
+        "file": "owner/owner-digest-375-light-top.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 1624,
+        "bytes": 41211
+      },
+      {
+        "kind": "section",
+        "file": "owner/owner-digest-375-light-section.png",
+        "format": "png",
+        "pixelWidth": 686,
+        "pixelHeight": 1776,
+        "bytes": 71778
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "owner-digest",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/reports",
+    "h1": ["Reports"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 16265,
+    "files": [
+      {
+        "kind": "top",
+        "file": "owner/owner-digest-375-dark-top.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 1624,
+        "bytes": 41198
+      },
+      {
+        "kind": "section",
+        "file": "owner/owner-digest-375-dark-section.png",
+        "format": "png",
+        "pixelWidth": 686,
+        "pixelHeight": 1776,
+        "bytes": 70995
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "owner-digest",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/reports",
+    "h1": ["Reports"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 9258,
+    "files": [
+      {
+        "kind": "top",
+        "file": "owner/owner-digest-1440-light-top.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 900,
+        "bytes": 44075
+      },
+      {
+        "kind": "section",
+        "file": "owner/owner-digest-1440-light-section.png",
+        "format": "png",
+        "pixelWidth": 1330,
+        "pixelHeight": 490,
+        "bytes": 27504
+      }
+    ]
+  },
+  {
+    "person": "owner",
+    "screen": "owner-digest",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/reports",
+    "h1": ["Reports"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 9258,
+    "files": [
+      {
+        "kind": "top",
+        "file": "owner/owner-digest-1440-dark-top.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 900,
+        "bytes": 41647
+      },
+      {
+        "kind": "section",
+        "file": "owner/owner-digest-1440-dark-section.png",
+        "format": "png",
+        "pixelWidth": 1330,
+        "pixelHeight": 490,
+        "bytes": 27254
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "branch-assignments",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/settings/branches",
+    "h1": ["Branch assignments"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 1773,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/branch-assignments-375-light.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 3546,
+        "bytes": 119178
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "branch-assignments",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/settings/branches",
+    "h1": ["Branch assignments"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 1773,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/branch-assignments-375-dark.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 3546,
+        "bytes": 117990
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "branch-assignments",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/settings/branches",
+    "h1": ["Branch assignments"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 1243,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/branch-assignments-1440-light.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 1289,
+        "bytes": 68485
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "branch-assignments",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/settings/branches",
+    "h1": ["Branch assignments"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 1243,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/branch-assignments-1440-dark.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 1289,
+        "bytes": 65963
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "team-converted-access",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/team",
+    "h1": ["Team"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 2142,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/team-converted-access-375-light.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 4284,
+        "bytes": 96628
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "team-converted-access",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/team",
+    "h1": ["Team"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 2142,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/team-converted-access-375-dark.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 4284,
+        "bytes": 96746
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "team-converted-access",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/team",
+    "h1": ["Team"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 1127,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/team-converted-access-1440-light.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 1173,
+        "bytes": 49613
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "team-converted-access",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/team",
+    "h1": ["Team"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 1127,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/team-converted-access-1440-dark.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 1173,
+        "bytes": 47119
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "recall-screen",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/inventory/drap-recalls",
+    "h1": ["DRAP recall alerts"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 2182,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/recall-screen-375-light.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 4364,
+        "bytes": 157018
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "recall-screen",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/inventory/drap-recalls",
+    "h1": ["DRAP recall alerts"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 2182,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/recall-screen-375-dark.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 4364,
+        "bytes": 155789
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "recall-screen",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/inventory/drap-recalls",
+    "h1": ["DRAP recall alerts"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 1580,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/recall-screen-1440-light.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 1626,
+        "bytes": 86684
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "recall-screen",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/inventory/drap-recalls",
+    "h1": ["DRAP recall alerts"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 1580,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/recall-screen-1440-dark.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 1626,
+        "bytes": 83734
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "inventory-recalls",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/inventory",
+    "h1": ["Inventory"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 8495,
+    "files": [
+      {
+        "kind": "top",
+        "file": "one-branch/inventory-recalls-375-light-top.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 1624,
+        "bytes": 44525
+      },
+      {
+        "kind": "section",
+        "file": "one-branch/inventory-recalls-375-light-section.png",
+        "format": "png",
+        "pixelWidth": 602,
+        "pixelHeight": 2108,
+        "bytes": 88933
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "inventory-recalls",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/inventory",
+    "h1": ["Inventory"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 8495,
+    "files": [
+      {
+        "kind": "top",
+        "file": "one-branch/inventory-recalls-375-dark-top.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 1624,
+        "bytes": 44106
+      },
+      {
+        "kind": "section",
+        "file": "one-branch/inventory-recalls-375-dark-section.png",
+        "format": "png",
+        "pixelWidth": 602,
+        "pixelHeight": 2108,
+        "bytes": 88906
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "inventory-recalls",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/inventory",
+    "h1": ["Inventory"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 5497,
+    "files": [
+      {
+        "kind": "top",
+        "file": "one-branch/inventory-recalls-1440-light-top.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 900,
+        "bytes": 42684
+      },
+      {
+        "kind": "section",
+        "file": "one-branch/inventory-recalls-1440-light-section.png",
+        "format": "png",
+        "pixelWidth": 611,
+        "pixelHeight": 680,
+        "bytes": 36087
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "inventory-recalls",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/inventory",
+    "h1": ["Inventory"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 5497,
+    "files": [
+      {
+        "kind": "top",
+        "file": "one-branch/inventory-recalls-1440-dark-top.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 900,
+        "bytes": 40376
+      },
+      {
+        "kind": "section",
+        "file": "one-branch/inventory-recalls-1440-dark-section.png",
+        "format": "png",
+        "pixelWidth": 611,
+        "pixelHeight": 680,
+        "bytes": 35991
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "profit-and-loss",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/accounts/profit-loss",
+    "h1": ["Profit and loss"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 866,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/profit-and-loss-375-light.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 1732,
+        "bytes": 52399
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "profit-and-loss",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/accounts/profit-loss",
+    "h1": ["Profit and loss"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 866,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/profit-and-loss-375-dark.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 1732,
+        "bytes": 51867
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "profit-and-loss",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/accounts/profit-loss",
+    "h1": ["Profit and loss"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 900,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/profit-and-loss-1440-light.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 900,
+        "bytes": 38164
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "profit-and-loss",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/accounts/profit-loss",
+    "h1": ["Profit and loss"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 900,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/profit-and-loss-1440-dark.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 900,
+        "bytes": 35780
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "journal-export",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/accounts/journal-evidence-export",
+    "h1": ["Download account entries"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 981,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/journal-export-375-light.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 1962,
+        "bytes": 55566
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "journal-export",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/accounts/journal-evidence-export",
+    "h1": ["Download account entries"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 981,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/journal-export-375-dark.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 1962,
+        "bytes": 55122
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "journal-export",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/accounts/journal-evidence-export",
+    "h1": ["Download account entries"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 900,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/journal-export-1440-light.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 900,
+        "bytes": 40009
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "journal-export",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/accounts/journal-evidence-export",
+    "h1": ["Download account entries"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 900,
+    "files": [
+      {
+        "kind": "full",
+        "file": "one-branch/journal-export-1440-dark.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 900,
+        "bytes": 37548
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "owner-digest",
+    "width": 375,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/reports",
+    "h1": ["Reports"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 15242,
+    "files": [
+      {
+        "kind": "top",
+        "file": "one-branch/owner-digest-375-light-top.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 1624,
+        "bytes": 42218
+      },
+      {
+        "kind": "section",
+        "file": "one-branch/owner-digest-375-light-section.png",
+        "format": "png",
+        "pixelWidth": 686,
+        "pixelHeight": 1380,
+        "bytes": 59782
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "owner-digest",
+    "width": 375,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/reports",
+    "h1": ["Reports"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 15242,
+    "files": [
+      {
+        "kind": "top",
+        "file": "one-branch/owner-digest-375-dark-top.png",
+        "format": "png",
+        "pixelWidth": 750,
+        "pixelHeight": 1624,
+        "bytes": 42131
+      },
+      {
+        "kind": "section",
+        "file": "one-branch/owner-digest-375-dark-section.png",
+        "format": "png",
+        "pixelWidth": 686,
+        "pixelHeight": 1380,
+        "bytes": 59490
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "owner-digest",
+    "width": 1440,
+    "theme": "light",
+    "status": 200,
+    "url": "/pharmacy/reports",
+    "h1": ["Reports"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 8462,
+    "files": [
+      {
+        "kind": "top",
+        "file": "one-branch/owner-digest-1440-light-top.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 900,
+        "bytes": 45058
+      },
+      {
+        "kind": "section",
+        "file": "one-branch/owner-digest-1440-light-section.png",
+        "format": "png",
+        "pixelWidth": 1330,
+        "pixelHeight": 490,
+        "bytes": 26018
+      }
+    ]
+  },
+  {
+    "person": "one-branch",
+    "screen": "owner-digest",
+    "width": 1440,
+    "theme": "dark",
+    "status": 200,
+    "url": "/pharmacy/reports",
+    "h1": ["Reports"],
+    "overflowX": 0,
+    "problems": [],
+    "documentHeight": 8462,
+    "files": [
+      {
+        "kind": "top",
+        "file": "one-branch/owner-digest-1440-dark-top.png",
+        "format": "png",
+        "pixelWidth": 1440,
+        "pixelHeight": 900,
+        "bytes": 42585
+      },
+      {
+        "kind": "section",
+        "file": "one-branch/owner-digest-1440-dark-section.png",
+        "format": "png",
+        "pixelWidth": 1330,
+        "pixelHeight": 490,
+        "bytes": 25760
+      }
+    ]
+  },
+  {
+    "summary": {
+      "captures": 56,
+      "imageFiles": 74,
+      "imageBytes": 4932830,
+      "folderBytes": 4974776
+    }
+  }
+]

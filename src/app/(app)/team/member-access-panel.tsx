@@ -22,6 +22,7 @@ import { Input } from '@/components/ui/input';
 import { SelectField } from '@/components/ui/select-field';
 import { Skeleton } from '@/components/ui/skeleton';
 import { SIGNIN_ALLOWED_STATUSES } from '@/lib/auth/constants';
+import { ALL_BRANCHES_SUB_ROLE_KEY } from '@/lib/abac/pharmacy-sub-role-weight';
 import { trpc } from '@/lib/trpc';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@/server/routers/_app';
@@ -51,6 +52,10 @@ export const MEMBER_ACCESS_NOT_HELD_NOTE = 'You cannot change this: you cannot d
 export const MEMBER_ACCESS_OWNER_ONLY_NOTE =
   'Only the owner can change this: it carries extra weight.';
 
+/** OW1: an owner already works at every branch, so the box is shown ticked and fixed. */
+export const MEMBER_ACCESS_OWNER_ALL_BRANCHES_NOTE =
+  'Owners already work at every branch. This cannot be changed.';
+
 /** The outcome of a change: why it was refused, or a note about what else it changed. */
 export type MemberAccessOutcome = { error: string | null; note: string | null };
 
@@ -78,6 +83,8 @@ function noticeOf(outcome: MemberAccessOutcome): Notice {
  */
 function lockedNote(ticking: Ticking | undefined, subRole: SubRole): string | null {
   if (!ticking?.editing.allowed) return MEMBER_ACCESS_READ_ONLY_NOTE;
+  if (ticking.targetIsOwner && subRole.key === ALL_BRANCHES_SUB_ROLE_KEY)
+    return MEMBER_ACCESS_OWNER_ALL_BRANCHES_NOTE;
   if (ticking.viewerIsOwner) return null;
   if (ticking.weighty[subRole.key]) return MEMBER_ACCESS_OWNER_ONLY_NOTE;
   return ticking.viewerHolds.includes(subRole.key) ? null : MEMBER_ACCESS_NOT_HELD_NOTE;
@@ -457,7 +464,16 @@ export function MemberAccessView(access: {
     );
   }
 
-  const { member, groups, ticking } = access.data;
+  const { member, ticking } = access.data;
+  // An owner works at every branch without any grant, so that box reads as ticked.
+  const groups = ticking?.targetIsOwner
+    ? access.data.groups.map((group) => ({
+        ...group,
+        subRoles: group.subRoles.map((subRole) =>
+          subRole.key === ALL_BRANCHES_SUB_ROLE_KEY ? { ...subRole, state: 'on' as const } : subRole
+        ),
+      }))
+    : access.data.groups;
   const editor = ticking?.editing.allowed ? access.editor : undefined;
   return (
     <div className="space-y-4">

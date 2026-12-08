@@ -1760,7 +1760,10 @@ describeDatabase('pharmacy cash shifts on migrated PostgreSQL', { timeout: 60_00
   it("lets a Manager without the counter grant close a cashier's shift, read every report and close the day", async () => {
     const s = await shop('manager', { shifts: true, toleranceMinor: 1_000_000 });
     // The ready-made Manager role holds the manage grant, not the counter grant.
-    const manager = await addMember(s, `${s.owner.organizationId}_mgr_only`, ['pharmacy:manage']);
+    const manager = await addMember(s, `${s.owner.organizationId}_mgr_only`, [
+      'pharmacy:manage',
+      'pharmacy:shift-close',
+    ]);
     const elsewhere = `${s.owner.organizationId}_elsewhere`;
     await tenant(s.owner, (db) =>
       db.pharmacyBranch.create({

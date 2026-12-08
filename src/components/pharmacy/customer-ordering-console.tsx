@@ -50,7 +50,7 @@ export function customerOrderingErrorMessage(error: { message: string }) {
       'Reconcile the original provider payment at the counter before closing this order.',
     STAFF_ACCESS_REQUIRED: 'Only staff assigned to this branch can close this collection.',
     SALE_NOT_COMPLETED: 'Complete the linked counter sale before completing this order.',
-    IDEMPOTENCY_CONFLICT:
+    REQUEST_KEY_CONFLICT:
       'This basket changed after an earlier attempt was already placed. Check My orders before placing it again.',
   };
   return messages[error.message] ?? error.message;
@@ -133,7 +133,7 @@ function UncollectedForm({
   );
 }
 
-function OrderCard({
+export function OrderCard({
   order,
   staff,
   runnerUserId,
@@ -233,9 +233,12 @@ function OrderCard({
       {order.runner ? (
         <p className="mt-3 text-xs text-text-muted">Runner: {order.runner.name}</p>
       ) : null}
-      {['PROPOSED', 'ACCEPTED', 'PACKING'].includes(order.status) ? (
+      {['PROPOSED', 'ACCEPTED', 'PACKING', 'READY_FOR_COLLECTION'].includes(order.status) ? (
         <p className="mt-3 text-xs text-text-muted">
-          Reservation expires {formatOrderDateTime(order.reservationExpiresAt, timeZone)}
+          {order.status === 'READY_FOR_COLLECTION'
+            ? 'Original reservation deadline'
+            : 'Reservation expires'}{' '}
+          {formatOrderDateTime(order.reservationExpiresAt, timeZone)}
         </p>
       ) : null}
       {staff && next ? (
@@ -275,7 +278,8 @@ function OrderCard({
                       ? 'Start counter sale'
                       : 'Complete order'}
           </Button>
-          {['PROPOSED', 'ACCEPTED', 'PACKING'].includes(order.status) ? (
+          {['PROPOSED', 'ACCEPTED', 'PACKING', 'READY_FOR_COLLECTION'].includes(order.status) &&
+          !order.counterSaleId ? (
             <>
               <Button
                 variant="destructive"
@@ -325,7 +329,6 @@ export function PharmacyCustomerOrderingConsole() {
   const [runnerByOrder, setRunnerByOrder] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const placeAttempt = useRef<{ key: string; conflictedRequest?: string } | null>(null);
 
   const branchesQuery = trpc.pharmacyOrdering.branches.useQuery();
   const branches = branchesQuery.data?.branches ?? [];
@@ -348,6 +351,8 @@ export function PharmacyCustomerOrderingConsole() {
   const currency = branchesQuery.data?.currency ?? 'PKR';
 
   const place = trpc.pharmacyOrdering.place.useMutation();
+  // X11a: one key per distinct order payload, reused when the same submit is retried.
+  const placeKey = useRef<{ signature: string; key: string } | null>(null);
   const cancelMine = trpc.pharmacyOrdering.cancelMine.useMutation();
   const transition = trpc.pharmacyOrdering.transition.useMutation();
   const startCheckout = trpc.pharmacyOrdering.startCheckout.useMutation();
@@ -380,52 +385,41 @@ export function PharmacyCustomerOrderingConsole() {
   async function submitOrder() {
     setPending('place');
     setNotice(null);
-    const request = {
-      branchId,
-      ...(staff && actingCustomerId ? { customerId: actingCustomerId } : {}),
-      fulfillment,
-      intendedPaymentMethod: payment,
-      ...(fulfillment === 'DELIVER'
-        ? {
-            addressLine: addressLine.trim(),
-            city: city.trim(),
-            ...(deliveryInstructions ? { deliveryInstructions: deliveryInstructions.trim() } : {}),
-          }
-        : {}),
-      lines: cart.map((line) => ({
-        medicineId: line.medicineId,
-        presentationId: line.presentationId,
-        packLevelId: line.packLevelId,
-        saleUnit: 'PACK' as const,
-        quantity: line.quantity,
-      })),
-    };
-    const submitted = JSON.stringify(request);
-    // A lost response still retries the same key. Only a changed submission after a
-    // known conflict starts a new attempt, so editing after a network error stays safe.
-    if (
-      !placeAttempt.current ||
-      (placeAttempt.current.conflictedRequest !== undefined &&
-        placeAttempt.current.conflictedRequest !== submitted)
-    ) {
-      placeAttempt.current = { key: crypto.randomUUID() };
-    }
-    const attempt = placeAttempt.current;
     try {
-      await place.mutateAsync({ ...request, idempotencyKey: attempt.key });
-      placeAttempt.current = null;
+      const payload = {
+        branchId,
+        ...(staff && actingCustomerId ? { customerId: actingCustomerId } : {}),
+        fulfillment,
+        intendedPaymentMethod: payment,
+        ...(fulfillment === 'DELIVER'
+          ? {
+              addressLine,
+              city,
+              ...(deliveryInstructions ? { deliveryInstructions } : {}),
+            }
+          : {}),
+        lines: cart.map((line) => ({
+          medicineId: line.medicineId,
+          presentationId: line.presentationId,
+          packLevelId: line.packLevelId,
+          saleUnit: 'PACK' as const,
+          quantity: line.quantity,
+        })),
+      };
+      const signature = JSON.stringify(payload);
+      if (placeKey.current?.signature !== signature) {
+        placeKey.current = { signature, key: crypto.randomUUID() };
+      }
+      await place.mutateAsync({ ...payload, clientRequestKey: placeKey.current.key });
+      placeKey.current = null;
       setCart([]);
       setNotice({ tone: 'success', message: 'Order proposed and branch stock reserved.' });
       await refresh();
     } catch (error) {
-      const failure = error as { message: string; data?: { code?: string } };
-      if (
-        placeAttempt.current === attempt &&
-        (failure.data?.code === 'CONFLICT' || failure.message === 'IDEMPOTENCY_CONFLICT')
-      ) {
-        attempt.conflictedRequest = submitted;
-      }
-      setNotice({ tone: 'danger', message: customerOrderingErrorMessage(failure) });
+      setNotice({
+        tone: 'danger',
+        message: customerOrderingErrorMessage(error as { message: string }),
+      });
     } finally {
       setPending(null);
     }
@@ -469,11 +463,11 @@ export function PharmacyCustomerOrderingConsole() {
       <div className="min-w-0 space-y-6">
         <SectionCard
           eyebrow="Storefront"
-          title="Orderable pharmacy catalogue"
+          title="Orderable pharmacy catalog"
           titleLevel={2}
           actions={
             <label className="relative block min-w-52">
-              <span className="sr-only">Search catalogue</span>
+              <span className="sr-only">Search catalog</span>
               <Search aria-hidden className="absolute top-2.5 left-3 size-4 text-text-muted" />
               <Input
                 className="pl-9"
@@ -529,7 +523,7 @@ export function PharmacyCustomerOrderingConsole() {
               role="alert"
               className="rounded-md border border-destructive/30 bg-destructive/5 p-6"
             >
-              <p className="text-sm text-destructive">Catalogue could not be loaded.</p>
+              <p className="text-sm text-destructive">Catalog could not be loaded.</p>
               <Button
                 className="mt-3"
                 variant="outline"

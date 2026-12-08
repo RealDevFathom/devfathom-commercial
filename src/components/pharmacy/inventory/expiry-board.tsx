@@ -268,7 +268,16 @@ function PrintableList(props: ExpiryBoardProps) {
         {props.rows.length === 0 ? (
           <p className="text-sm text-text-muted">Nothing expires in this window.</p>
         ) : (
-          <Table aria-label="Near-expiry list">
+          <Table
+            aria-label="Near-expiry list"
+            containerProps={{
+              role: 'region',
+              'aria-label': 'Near-expiry medicines',
+              tabIndex: 0,
+              className:
+                'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+            }}
+          >
             <TableHeader>
               <TableRow>
                 <TableHead>Medicine / batch</TableHead>

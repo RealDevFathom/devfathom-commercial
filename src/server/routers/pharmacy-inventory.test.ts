@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => {
   const postInterbranchTransferLossEntry = vi.fn();
   const afterTenantTransaction = vi.fn<(work: () => void) => void>();
   const withTenantDb = vi.fn();
+  const annotateAudit = vi.fn();
   // DEV-628: a witness PIN matches the stored hash `hash:<pin>`; no bcrypt in unit tests.
   const verifyOperatorCredential = vi.fn(
     async (_type: string, secret: string, credentialHash: string) =>
@@ -29,6 +30,7 @@ const mocks = vi.hoisted(() => {
     postInterbranchTransferLossEntry,
     afterTenantTransaction,
     withTenantDb,
+    annotateAudit,
   };
 });
 // DEV-879: these fixtures model an approver with no approval authenticator, so the PIN is
@@ -62,6 +64,7 @@ vi.mock('@/lib/entitlements', () => ({
   resolveOrganizationEntitlements: vi.fn(async () => ({ enabledModules: [] })),
 }));
 vi.mock('@/server/audit', () => ({
+  annotateAudit: mocks.annotateAudit,
   ipFromHeaders: vi.fn(() => null),
   isAuditExcludedPath: vi.fn(() => true),
   recordTrpcAudit: vi.fn(),
@@ -75,7 +78,10 @@ import { Prisma } from '@/generated/prisma/client';
 import { FinancePostingError } from '@/lib/finance/journal';
 import { moduleForProcedure } from '@/lib/module-catalog';
 import { EXPIRY_CLAIM_MAX_POSITIONS } from '@/lib/pharmacy/expiry-claim';
+import { RECALL_ACKNOWLEDGE_REFUSAL } from '@/lib/pharmacy/recall-branch-reach';
+import { RECALL_NOTHING_HERE_REFUSAL } from '@/lib/pharmacy/recall-refusal';
 import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
+import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 
 import { admittedInventoryBranchIds, pharmacyInventoryRouter } from './pharmacy-inventory';
 import type { TRPCContext } from '../trpc';
@@ -117,6 +123,7 @@ function makeDb() {
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     }),
     pharmacyRecallNotice: model(),
+    pharmacyDrapIngest: model(),
     pharmacyInventoryLot: model(),
     pharmacySupplier: model(),
     pharmacySupplierClaim: model(),
@@ -493,6 +500,7 @@ describe('DEV-728 distributor expiry claim draft', () => {
   function prepare({
     open = new Set<string>(),
     reserved = {} as Record<string, number>,
+    lotSupplierName = 'Distributor',
     receivedFrom = { supplierId: 'supplier_1', supplier: { active: true } } as {
       supplierId: string;
       supplier: { active: boolean };
@@ -500,6 +508,7 @@ describe('DEV-728 distributor expiry claim draft', () => {
   }: {
     open?: Set<string>;
     reserved?: Record<string, number>;
+    lotSupplierName?: string;
     receivedFrom?: { supplierId: string; supplier: { active: boolean } } | null;
   } = {}) {
     grant([allow('pharmacy:inventory')]);
@@ -509,8 +518,17 @@ describe('DEV-728 distributor expiry claim draft', () => {
     Object.assign(db, { pharmacyGoodsReceiptLine: receiptLine });
     db.pharmacySupplier.findFirst.mockResolvedValue({ id: 'supplier_1', name: 'Distributor' });
     db.pharmacyInventoryLot.findFirst.mockImplementation(
-      async ({ where }: { where: { id: string } }) =>
-        lotRow(where.id, where.id === 'lot_2' ? 2_000 : 1_000)
+      async ({ where }: { where: { id: string } }) => ({
+        ...lotRow(where.id, where.id === 'lot_2' ? 2_000 : 1_000),
+        supplierName: lotSupplierName,
+      })
+    );
+    db.pharmacyInventoryLot.findMany.mockImplementation(
+      async ({ where }: { where: { id: { in: string[] } } }) =>
+        where.id.in.map(() => ({
+          supplierName: lotSupplierName,
+          receiptLines: receivedFrom ? [{ goodsReceipt: receivedFrom }] : [],
+        }))
     );
     db.pharmacyStockLocation.findFirst.mockResolvedValue({ id: 'location_1' });
     db.pharmacyStockBalance.findFirst.mockResolvedValue({ onHandUnits: 10 });
@@ -713,11 +731,7 @@ describe('DEV-728 distributor expiry claim draft', () => {
   });
 
   it('falls back to the supplier name on the lot without an active receipt supplier', async () => {
-    prepare({ receivedFrom: null });
-    db.pharmacyInventoryLot.findFirst.mockResolvedValue({
-      ...lotRow('lot_1'),
-      supplierName: '  distributor ',
-    });
+    prepare({ receivedFrom: null, lotSupplierName: '  distributor ' });
     await expect(claim(['lot_1'])).resolves.toMatchObject({ created: true });
 
     db = makeDb();
@@ -1028,6 +1042,54 @@ describe('PH-A5 expiry recovery integration', () => {
       expect(result).toMatchObject({ created: false, eventId: 'event_dear' });
       expect(result.draft).not.toHaveProperty('unitCostMinor');
       expect(db.pharmacyStockSignalEvent.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('UR1: undated and untracked lots refuse every expiry action', () => {
+    const lot = (untracked: boolean) => ({
+      printedMrpMinor: 5_000,
+      untracked,
+      batch: {
+        expiresAt: null,
+        batchNumber: null,
+        state: 'ACTIVE',
+        medicineId: 'medicine_1',
+        medicine: {
+          rx: false,
+          otc: true,
+          restricted: false,
+          controlled: false,
+          productFamily: 'PHARMACEUTICAL',
+        },
+      },
+    });
+    const position = {
+      branchId: 'branch_a',
+      inventoryLotId: 'lot_loose',
+      stockLocationId: 'location_1',
+    };
+
+    it('refuses a mark-down on an untracked lot with a plain message instead of throwing', async () => {
+      grant([allow('pharmacy:inventory')]);
+      db.pharmacyInventoryLot.findFirst.mockResolvedValue(lot(true));
+      await expect(
+        caller().draftExpiryMarkdown({ ...position, markdownPercent: 20, reason: 'Near expiry' })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('received without batch and expiry'),
+      });
+      expect(db.pharmacyStockSignalEvent.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses a mark-down on a DEV-853 undated lot with the record-it-first message', async () => {
+      grant([allow('pharmacy:inventory')]);
+      db.pharmacyInventoryLot.findFirst.mockResolvedValue(lot(false));
+      await expect(
+        caller().draftExpiryMarkdown({ ...position, markdownPercent: 20, reason: 'Near expiry' })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('Record its batch and expiry first'),
+      });
     });
   });
 
@@ -1379,7 +1441,10 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
   });
 
   it.each([
-    ['setBatchState', { manufacturingBatchId: 'batch_1', state: 'ACTIVE' }],
+    [
+      'setBatchState',
+      { manufacturingBatchId: 'batch_1', state: 'ACTIVE', reason: 'Recall closed and checked' },
+    ],
     ['acknowledgeRecall', { branchId: 'branch_a', recallNoticeId: 'recall_1' }],
     ['closeRecall', { recallNoticeId: 'recall_1' }],
   ] as const)('requires pharmacy:safety for %s', async (procedure, input) => {
@@ -1405,6 +1470,63 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
     expect(db.pharmacyInventoryLot.findFirst).not.toHaveBeenCalled();
     expect(db.pharmacyStockBalance.findFirst).not.toHaveBeenCalled();
     expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
+  });
+
+  describe('quarantinePart needs branch reach (OW5)', () => {
+    const quarantine = () =>
+      caller().quarantinePart({
+        branchId: 'branch_a',
+        inventoryLotId: 'lot_1',
+        stockLocationId: 'location_1',
+        units: 10,
+        reason: 'Suspected contamination',
+        idempotencyKeyPrefix: 'quarantine-1',
+      });
+    beforeEach(() => {
+      grant([allow('pharmacy:safety')]);
+      db.pharmacyInventoryLot.findFirst.mockResolvedValue({ id: 'lot_1', unitsPerPack: 10 });
+      db.pharmacyStockBalance.findFirst.mockResolvedValue({
+        onHandUnits: 20,
+        sealedPacks: 2,
+        looseUnits: 0,
+      });
+      db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+      db.pharmacyBranch.findMany.mockImplementation(
+        async ({ where }: { where: { id?: { in: string[] } } }) =>
+          (where.id?.in ?? ['branch_a']).map((id) => ({ id }))
+      );
+    });
+
+    it.each(['staff', 'admin'] as const)(
+      'refuses a safety holder (%s) at a branch they do not reach, before any stock access',
+      async (kind) => {
+        confirmReach(kind);
+        await expect(quarantine()).rejects.toMatchObject(OUTSIDE_SCOPE);
+        expect(db.pharmacyInventoryLot.findFirst).not.toHaveBeenCalled();
+        expect(db.pharmacyStockBalance.findFirst).not.toHaveBeenCalled();
+        expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
+        expect(db.auditLog.create).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(REACHES_EVERY_BRANCH)(
+      'admits the %s without an assignment, with no inventory permission, and audits it',
+      async (kind) => {
+        confirmReach(kind);
+        await quarantine();
+        expect(db.pharmacyStockMovement.create).toHaveBeenCalled();
+        expect(db.auditLog.create).toHaveBeenCalledExactlyOnceWith({ data: ADMIN_EXCEPTION_AUDIT });
+      }
+    );
+
+    it('admits an assigned safety holder on the assignment alone', async () => {
+      db.pharmacyBranchAssignment.findFirst.mockResolvedValue({ id: 'assignment_1' });
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_a' }]);
+      await quarantine();
+      expect(db.pharmacyStockMovement.create).toHaveBeenCalled();
+      expect(db.auditLog.create).not.toHaveBeenCalled();
+    });
   });
 
   it('runs quarantine through the real router with exact pharmacy:safety authority', async () => {
@@ -1468,7 +1590,11 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
       });
 
       await expect(
-        caller().setBatchState({ manufacturingBatchId: 'batch_1', state: 'ACTIVE' })
+        caller().setBatchState({
+          manufacturingBatchId: 'batch_1',
+          state: 'ACTIVE',
+          reason: 'Recall closed and checked',
+        })
       ).rejects.toMatchObject(CAPABILITY_REFUSAL);
 
       expect(db.pharmacyManufacturingBatch.findFirst).not.toHaveBeenCalled();
@@ -1476,29 +1602,85 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
     }
   );
 
-  it('does not let a safety user reactivate a batch covered by an open recall', async () => {
+  it.each([
+    ['a recall of the batch', [1]],
+    ['a medicine-wide recall', [0, 1]],
+  ] as const)(
+    'does not let a safety user reactivate a batch covered by %s',
+    async (_label, counts) => {
+      grant([allow('pharmacy:safety')]);
+      db.pharmacyManufacturingBatch.findFirst.mockResolvedValue({
+        id: 'batch_1',
+        medicineId: 'medicine_1',
+        state: 'RECALLED',
+      });
+      for (const count of counts) db.pharmacyRecallNotice.count.mockResolvedValueOnce(count);
+
+      await expect(
+        caller().setBatchState({
+          manufacturingBatchId: 'batch_1',
+          state: 'ACTIVE',
+          reason: 'Recall closed and checked',
+        })
+      ).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: 'Close the open recall before reactivating this batch.',
+      });
+
+      expect(db.pharmacyRecallNotice.count).toHaveBeenNthCalledWith(1, {
+        where: { organizationId: 'org_a', status: 'OPEN', batchId: 'batch_1' },
+      });
+      if (counts.length > 1)
+        expect(db.pharmacyRecallNotice.count).toHaveBeenNthCalledWith(2, {
+          where: { organizationId: 'org_a', status: 'OPEN', medicineId: 'medicine_1' },
+        });
+      expect(db.pharmacyManufacturingBatch.update).not.toHaveBeenCalled();
+    }
+  );
+
+  it('DEV-1070: keeps a batch received under an open one-batch DRAP notice root recalled', async () => {
     grant([allow('pharmacy:safety')]);
     db.pharmacyManufacturingBatch.findFirst.mockResolvedValue({
-      id: 'batch_1',
+      id: 'batch_c',
       medicineId: 'medicine_1',
       state: 'RECALLED',
     });
-    db.pharmacyRecallNotice.count.mockResolvedValue(1);
+    db.pharmacyRecallNotice.count.mockResolvedValue(0);
+    db.pharmacyDrapIngest.findMany.mockResolvedValue([
+      {
+        id: 'ingest_1',
+        matchDetails: { medicineId: 'medicine_1', batchesNamed: false },
+        recallPayload: { kind: 'RECALL' },
+        recallNotice: {
+          id: 'notice_1',
+          batchId: 'batch_a',
+          medicineId: null,
+          reference: 'DRAP-1',
+          reason: 'Synthetic quality investigation',
+        },
+      },
+    ]);
 
     await expect(
-      caller().setBatchState({ manufacturingBatchId: 'batch_1', state: 'ACTIVE' })
+      caller().setBatchState({
+        manufacturingBatchId: 'batch_c',
+        state: 'ACTIVE',
+        reason: 'Recall closed and checked',
+      })
     ).rejects.toMatchObject({
       code: 'CONFLICT',
       message: 'Close the open recall before reactivating this batch.',
     });
 
-    expect(db.pharmacyRecallNotice.count).toHaveBeenCalledWith({
-      where: {
-        organizationId: 'org_a',
-        status: 'OPEN',
-        OR: [{ batchId: 'batch_1' }, { medicineId: 'medicine_1' }],
-      },
-    });
+    expect(db.pharmacyDrapIngest.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          organizationId: 'org_a',
+          matchDetails: { path: ['medicineId'], equals: 'medicine_1' },
+          recallNotice: { organizationId: 'org_a', status: 'OPEN' },
+        }),
+      })
+    );
     expect(db.pharmacyManufacturingBatch.update).not.toHaveBeenCalled();
   });
 
@@ -1510,16 +1692,51 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
       state: 'QUARANTINED',
     });
     db.pharmacyRecallNotice.count.mockResolvedValue(0);
+    db.user.findFirst.mockResolvedValue({ name: 'Synthetic Pharmacist' });
 
-    await caller().setBatchState({ manufacturingBatchId: 'batch_1', state: 'ACTIVE' });
+    await caller().setBatchState({
+      manufacturingBatchId: 'batch_1',
+      state: 'ACTIVE',
+      reason: 'Recall closed and checked',
+    });
 
+    // The release audit row is written inside the release's own transaction.
+    expect(db.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        action: 'pharmacy.batch.release',
+        targetId: 'batch_1',
+        description: 'Released recalled batch. Reason: Recall closed and checked',
+        metadata: expect.objectContaining({
+          reason: 'Recall closed and checked',
+          releasedById: 'user_a',
+          releasedByName: 'Synthetic Pharmacist',
+        }),
+      }),
+    });
     expect(db.pharmacyManufacturingBatch.update).toHaveBeenCalledWith({
       where: { id: 'batch_1' },
-      data: { state: 'ACTIVE', stateReason: null, stateChangedAt: null },
+      data: {
+        state: 'ACTIVE',
+        stateReason: null,
+        stateChangedAt: null,
+        releasedById: 'user_a',
+        releasedByName: 'Synthetic Pharmacist',
+        releasedAt: expect.any(Date),
+      },
     });
   });
 
+  /** RC3: the live person the reach rule reads: an active member, assigned to `branch_a` below. */
+  const assignedMember = () =>
+    db.user.findFirst.mockResolvedValue({
+      status: 'ACTIVE',
+      role: 'EMPLOYEE',
+      organizationRole: { key: 'safety', isSystem: false, permissions: [] },
+      permissionOverrides: [],
+    });
+
   it('allows an exact pharmacy:safety grant to acknowledge a recall', async () => {
+    assignedMember();
     db.user.findUnique.mockResolvedValue({
       organizationRole: {
         permissions: [{ capability: 'pharmacy:safety', effect: 'ALLOW' }],
@@ -1544,6 +1761,83 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
         branchId: 'branch_a',
         actorId: 'user_a',
       },
+    });
+  });
+
+  it('refuses a safety holder acknowledging for a branch they are not assigned to', async () => {
+    assignedMember();
+    db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_other' }]);
+    db.user.findUnique.mockResolvedValue({
+      organizationRole: { permissions: [{ capability: 'pharmacy:safety', effect: 'ALLOW' }] },
+      permissionOverrides: [],
+    });
+    await expect(
+      caller().acknowledgeRecall({ branchId: 'branch_a', recallNoticeId: 'recall_1' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: RECALL_ACKNOWLEDGE_REFUSAL });
+    expect(db.pharmacyRecallAcknowledgement.create).not.toHaveBeenCalled();
+  });
+
+  describe('acknowledging a batch recall at a branch with only untracked stock', () => {
+    const safetyOnly = () => {
+      assignedMember();
+      return db.user.findUnique.mockResolvedValue({
+        organizationRole: { permissions: [{ capability: 'pharmacy:safety', effect: 'ALLOW' }] },
+        permissionOverrides: [],
+      });
+    };
+    const batchNotice = () => {
+      db.$queryRaw.mockResolvedValueOnce([{ id: 'recall_1' }] as never);
+      db.pharmacyRecallNotice.findFirst.mockResolvedValue({
+        id: 'recall_1',
+        batchId: 'batch_1',
+        medicineId: null,
+      });
+      db.pharmacyInventoryLot.findFirst.mockResolvedValue(null);
+      db.pharmacyManufacturingBatch.findFirst.mockResolvedValue({ medicineId: 'med_1' });
+    };
+
+    it('accepts it when the branch holds untracked stock of the medicine, in its own organisation only', async () => {
+      safetyOnly();
+      batchNotice();
+      db.pharmacyStockBalance.findMany.mockResolvedValue([
+        {
+          branchId: 'branch_a',
+          stockLocationId: 'shelf_1',
+          inventoryLotId: 'lot_u',
+          onHandUnits: 3,
+          location: { name: 'Counter shelf' },
+          lot: { branch: { name: 'A' }, batch: { medicineId: 'med_1' } },
+        },
+      ]);
+      await caller().acknowledgeRecall({ branchId: 'branch_a', recallNoticeId: 'recall_1' });
+      const where = db.pharmacyStockBalance.findMany.mock.calls[0]![0].where;
+      expect(where).toMatchObject({
+        organizationId: 'org_a',
+        branchId: { in: ['branch_a'] },
+        lot: { organizationId: 'org_a', untracked: true },
+      });
+      expect(db.pharmacyRecallAcknowledgement.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('still refuses a branch holding neither the batch nor untracked stock', async () => {
+      safetyOnly();
+      batchNotice();
+      db.pharmacyStockBalance.findMany.mockResolvedValue([]);
+      await expect(
+        caller().acknowledgeRecall({ branchId: 'branch_a', recallNoticeId: 'recall_1' })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: RECALL_NOTHING_HERE_REFUSAL });
+      expect(db.pharmacyRecallAcknowledgement.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses a role ADMIN without the safety capability', async () => {
+      db.user.findUnique.mockResolvedValue({
+        organizationRole: { permissions: [] },
+        permissionOverrides: [],
+      });
+      await expect(
+        caller().acknowledgeRecall({ branchId: 'branch_a', recallNoticeId: 'recall_1' })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(db.pharmacyRecallAcknowledgement.create).not.toHaveBeenCalled();
     });
   });
 
@@ -1573,8 +1867,8 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
         kind: 'STORE',
       })
     ).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: 'That record is not in this workspace.',
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(db.pharmacyStockLocation.create).not.toHaveBeenCalled();
   });
@@ -1594,7 +1888,8 @@ describe('pharmacy inventory entitlement and tenant boundaries', () => {
 
 // ── DEV-211 — an active assignment to the branch, not only tenant membership ──
 
-const OUTSIDE_SCOPE = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
+// One refusal for a branch the caller may not reach and one the workspace does not have.
+const OUTSIDE_SCOPE = { code: 'NOT_FOUND', message: 'NOT_FOUND' };
 
 /** The one assignment the session actor must hold for the requested branch. */
 const ASSIGNMENT_QUERY = {
@@ -1706,6 +2001,11 @@ const ASSIGNMENT_GATED: ReadonlyArray<{
     name: 'nearExpiryBoard',
     capability: 'pharmacy:inventory',
     invoke: () => caller().nearExpiryBoard({ branchId: 'branch_a' }),
+  },
+  {
+    name: 'inventoryLotPage',
+    capability: 'pharmacy:inventory',
+    invoke: () => caller().inventoryLotPage({ branchId: 'branch_a' }),
   },
   {
     name: 'onHand',
@@ -2067,12 +2367,6 @@ const ASSIGNMENT_GATED: ReadonlyArray<{
   },
 ];
 
-/** The user-record lookup that confirms a session ADMIN is a live ADMIN of this tenant. */
-const ADMIN_RECORD_QUERY = {
-  where: { id: 'user_a', organizationId: 'org_a', role: 'ADMIN', status: 'ACTIVE' },
-  select: { organizationRole: { select: { key: true, isSystem: true } } },
-};
-
 /** The dedicated, awaited audit row each use of the ADMIN exception writes. */
 const ADMIN_EXCEPTION_AUDIT = expect.objectContaining({
   id: expect.any(String),
@@ -2092,25 +2386,43 @@ const ADMIN_EXCEPTION_AUDIT = expect.objectContaining({
   },
 });
 
+/** OW3: the live-user read `branchReach` makes for everyone (status, role, role rules, overrides). */
+const REACH_RECORD_QUERY = expect.objectContaining({
+  where: { id: 'user_a', organizationId: 'org_a' },
+});
+
 /**
- * The user record the database holds for user_a. `confirmAdmin()` makes it an
- * ACTIVE ADMIN of `tenant`; any lookup asking for something else finds nothing.
+ * The user record the database holds for user_a, as `reachUserRow(kind)` describes it: the
+ * `owner` (system Owner role, role ADMIN), the `holder` (personal all-branches ALLOW, role
+ * EMPLOYEE) or a mere `admin` (role ADMIN, ordinary role, no grant). The record answers both
+ * lookups the router makes: the owner-kind check (asks for role ADMIN + ACTIVE and reads the
+ * role's key and isSystem) and the `branchReach` read (id + tenant only). Any other tenant finds
+ * nothing.
  */
-function confirmAdmin(tenant = 'org_a') {
+function confirmReach(kind: ReachKind, tenant = 'org_a') {
+  const row = reachUserRow(kind);
   db.user.findFirst.mockImplementation(
     async ({
       where,
     }: {
       where: { id?: string; organizationId?: string; role?: string; status?: string };
-    }) =>
-      where.id === 'user_a' &&
-      where.organizationId === tenant &&
-      where.role === 'ADMIN' &&
-      where.status === 'ACTIVE'
-        ? { organizationRole: { key: 'custom-inventory', isSystem: false } }
-        : null
+    }) => {
+      if (where.id !== 'user_a' || where.organizationId !== tenant) return null;
+      if (where.role === undefined) return row;
+      return where.role === row.role && where.status === row.status
+        ? {
+            organizationRole: {
+              key: row.organizationRole.key,
+              isSystem: row.organizationRole.isSystem,
+            },
+          }
+        : null;
+    }
   );
 }
+
+/** The true owner and the all-branches holder: the two who work at every branch (OW3). */
+const REACHES_EVERY_BRANCH = ['owner', 'holder'] as const;
 
 const asksForAdminRecord = () =>
   db.user.findFirst.mock.calls.some(
@@ -2142,20 +2454,9 @@ async function expectIdempotentReinsert() {
   });
 }
 
-/**
- * A reads procedure refuses at the branch rule today; PR #994 puts transferBoard
- * behind pharmacy:inventory, after which it refuses at the capability check.
- * Either is a refusal, so the read-side assertions accept both.
- */
-const READ_REFUSAL = {
-  code: 'FORBIDDEN',
-  message: expect.stringMatching(
-    /^(Branch is outside your scope\.|You do not have permission for this action\.)$/
-  ),
-};
-
 const READS = new Set([
   'nearExpiryBoard',
+  'inventoryLotPage',
   'onHand',
   'temperatureZoneStatuses',
   'expiryBoardLots',
@@ -2164,6 +2465,32 @@ const READS = new Set([
   'stockSignalDigest',
   'transferBoard',
 ]);
+
+/**
+ * The reads without a capability of their own refuse at the branch rule with the one NOT_FOUND
+ * refusal. transferBoard, shelfLabels and the stock reads the inventory page makes (J23) sit
+ * behind pharmacy:inventory (or pharmacy:safety), so a caller without it is refused at the capability check instead.
+ */
+const CAPABILITY_GATED_READS = new Set([
+  'transferBoard',
+  'shelfLabels',
+  'nearExpiryBoard',
+  'inventoryLotPage',
+  'expiryBoardLots',
+  'temperatureZoneStatuses',
+]);
+const refusalWithoutCapability = (name: string) =>
+  READS.has(name) && !CAPABILITY_GATED_READS.has(name) ? OUTSIDE_SCOPE : CAPABILITY_REFUSAL;
+
+/** Procedures that look up their own record and find none once the branch is admitted. */
+const ABSENT_RECORD_WHEN_ADMITTED = [
+  'acknowledgeSignal',
+  'dismissSignal',
+  'recordUnrecordedBatch',
+  'revokeColdChainSensor',
+  'rotateColdChainSensorSecret',
+  'transfer',
+];
 
 describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', () => {
   it.each(ASSIGNMENT_GATED)(
@@ -2176,31 +2503,56 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
 
       await expect(invoke()).rejects.toMatchObject(OUTSIDE_SCOPE);
       expect(db.pharmacyBranchAssignment.findFirst).toHaveBeenCalledWith(ASSIGNMENT_QUERY);
-      expect(asksForAdminRecord()).toBe(false);
+      // OW3: no session-role prefilter; the live user record is read for every caller who is
+      // not assigned, and finds no owner or all-branches holder here.
+      expect(db.user.findFirst).toHaveBeenCalledWith(REACH_RECORD_QUERY);
       expect(db.auditLog.create).not.toHaveBeenCalled();
       expect(dataAccess()).toEqual([]);
     }
   );
 
-  it.each(ASSIGNMENT_GATED)(
-    'admits a verified active tenant ADMIN to $name without an assignment, and audits it',
-    async ({ capability, invoke }) => {
+  it.each(
+    ASSIGNMENT_GATED.flatMap((gated) => REACHES_EVERY_BRANCH.map((kind) => ({ ...gated, kind })))
+  )(
+    'admits $name for the $kind of the tenant without an assignment, and audits it',
+    async ({ name, capability, invoke, kind }) => {
       grant([allow(capability)]);
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-      confirmAdmin();
+      confirmReach(kind);
 
       const outcome = await invoke().then(
         () => null,
         (error: { message?: string }) => error
       );
 
-      // Past the branch rule; whatever the mocked ledger answers next is not a refusal of scope.
-      expect(outcome?.message).not.toBe(OUTSIDE_SCOPE.message);
-      expect(db.user.findFirst).toHaveBeenCalledWith(ADMIN_RECORD_QUERY);
+      // Past the branch rule: the one NOT_FOUND refusal of scope is only what a procedure whose
+      // own record the mocked ledger does not hold answers, and never the capability refusal.
+      expect(outcome, name).not.toMatchObject(CAPABILITY_REFUSAL);
+      if ((outcome as { code?: string } | null)?.code === 'NOT_FOUND') {
+        expect(ABSENT_RECORD_WHEN_ADMITTED, name).toContain(name);
+      }
+      // The owner and the holder are both known by the one live `branchReach` read.
+      expect(db.user.findFirst).toHaveBeenCalledWith(REACH_RECORD_QUERY);
       // Written on the request's own client, awaited, exactly once per use ...
       expect(db.auditLog.create).toHaveBeenCalledExactlyOnceWith({ data: ADMIN_EXCEPTION_AUDIT });
       // ... and the same row is re-written idempotently after the transaction ends.
       await expectIdempotentReinsert();
+    }
+  );
+
+  it.each(ASSIGNMENT_GATED)(
+    'refuses $name for a mere ADMIN (custom role, no all-branches grant) at an unassigned branch',
+    async ({ capability, invoke }) => {
+      // OW3: role ADMIN, a custom administrator role and the inventory capability together
+      // admit no branch. Only assignment, the owner or the personal all-branches grant do.
+      grant([allow(capability)]);
+      db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+      confirmReach('admin');
+
+      await expect(invoke()).rejects.toMatchObject(OUTSIDE_SCOPE);
+      expect(db.user.findFirst).toHaveBeenCalledWith(REACH_RECORD_QUERY);
+      expect(db.auditLog.create).not.toHaveBeenCalled();
+      expect(dataAccess()).toEqual([]);
     }
   );
 
@@ -2213,7 +2565,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
 
       await expect(invoke()).rejects.toMatchObject(OUTSIDE_SCOPE);
-      expect(db.user.findFirst).toHaveBeenCalledWith(ADMIN_RECORD_QUERY);
+      expect(db.user.findFirst).toHaveBeenCalledWith(REACH_RECORD_QUERY);
       expect(db.auditLog.create).not.toHaveBeenCalled();
       expect(dataAccess()).toEqual([]);
     }
@@ -2224,7 +2576,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     async ({ capability, invoke }) => {
       grant([allow(capability)]);
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-      confirmAdmin('org_b');
+      confirmReach('owner', 'org_b');
 
       await expect(invoke()).rejects.toMatchObject(OUTSIDE_SCOPE);
       expect(db.auditLog.create).not.toHaveBeenCalled();
@@ -2244,7 +2596,9 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
 
       await expect(invoke()).rejects.toMatchObject(OUTSIDE_SCOPE);
-      expect(asksForAdminRecord()).toBe(false);
+      // OW3: the live record is read for everyone and decides; the role label and the grant
+      // read through can() do not admit a branch when it is not the owner's or holder's.
+      expect(db.user.findFirst).toHaveBeenCalledWith(REACH_RECORD_QUERY);
       expect(dataAccess()).toEqual([]);
     }
   );
@@ -2256,11 +2610,9 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
       // which carry no capability, refuse because the exception itself needs it.
       grant([allow(capability)], [deny(capability)]);
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-      confirmAdmin();
+      confirmReach('owner');
 
-      await expect(invoke()).rejects.toMatchObject(
-        READS.has(name) ? READ_REFUSAL : CAPABILITY_REFUSAL
-      );
+      await expect(invoke()).rejects.toMatchObject(refusalWithoutCapability(name));
       expect(db.auditLog.create).not.toHaveBeenCalled();
       expect(dataAccess()).toEqual([]);
     }
@@ -2268,12 +2620,12 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
 
   it.each(ASSIGNMENT_GATED.filter((gated) => READS.has(gated.name)))(
     'gives no exception on $name to a verified ADMIN without any inventory grant',
-    async ({ invoke }) => {
+    async ({ name, invoke }) => {
       grant([]);
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-      confirmAdmin();
+      confirmReach('owner');
 
-      await expect(invoke()).rejects.toMatchObject(READ_REFUSAL);
+      await expect(invoke()).rejects.toMatchObject(refusalWithoutCapability(name));
       expect(db.auditLog.create).not.toHaveBeenCalled();
       expect(dataAccess()).toEqual([]);
     }
@@ -2284,7 +2636,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     async ({ capability, invoke }) => {
       grant([allow(capability)]);
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-      confirmAdmin();
+      confirmReach('owner');
       db.auditLog.create.mockRejectedValue(new Error('audit store unavailable'));
 
       // The refusal is the audit failure itself, not whatever the ledger answers later.
@@ -2299,15 +2651,39 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     async ({ capability, invoke }) => {
       grant([allow(capability)]);
       db.pharmacyBranch.findMany.mockResolvedValue([]);
-      confirmAdmin();
+      confirmReach('owner');
 
       await expect(invoke()).rejects.toMatchObject({
-        code: 'BAD_REQUEST',
-        message: 'That record is not in this workspace.',
+        code: 'NOT_FOUND',
+        message: 'NOT_FOUND',
       });
       expect(db.pharmacyBranchAssignment.findFirst).not.toHaveBeenCalled();
       expect(asksForAdminRecord()).toBe(false);
       expect(dataAccess()).toEqual([]);
+    }
+  );
+
+  it.each(ASSIGNMENT_GATED)(
+    'refuses $name for a branch that is absent exactly as for one the caller is not assigned to',
+    async ({ capability, invoke }) => {
+      sessionRole = 'EMPLOYEE';
+      grant([allow(capability)]);
+      const refusal = async () =>
+        invoke().then(
+          () => null,
+          (error: { code?: string; message?: string }) => ({
+            code: error.code,
+            message: error.message,
+          })
+        );
+
+      db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+      const outOfBranch = await refusal();
+      db.pharmacyBranch.findMany.mockResolvedValue([]);
+      const absent = await refusal();
+
+      expect(absent).toEqual({ code: 'NOT_FOUND', message: 'NOT_FOUND' });
+      expect(outOfBranch).toEqual(absent);
     }
   );
 
@@ -2335,10 +2711,10 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     async (denied) => {
       grant([allow('pharmacy:inventory')], [deny(denied)]);
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-      confirmAdmin();
+      confirmReach('owner');
 
       await expect(caller().nearExpiryBoard({ branchId: 'branch_a' })).rejects.toMatchObject(
-        READ_REFUSAL
+        CAPABILITY_REFUSAL
       );
       await expect(
         caller().createLocation({ branchId: 'branch_a', code: 'X', name: 'X', kind: 'STORE' })
@@ -2353,7 +2729,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     try {
       grant([allow('pharmacy:inventory')]);
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-      confirmAdmin();
+      confirmReach('owner');
       mocks.withTenantDb.mockRejectedValue(new Error('pool exhausted'));
 
       await caller().nearExpiryBoard({ branchId: 'branch_a' });
@@ -2378,7 +2754,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     async (_label, profile, flagged) => {
       grant([allow('pharmacy:inventory')]);
       db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-      confirmAdmin();
+      confirmReach('owner');
       const findPlaceholder = vi.fn().mockResolvedValue(profile);
       Object.assign(db, { branchRegulatoryProfile: { findFirst: findPlaceholder } });
 
@@ -2406,7 +2782,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     };
     grant([allow('pharmacy:inventory')]);
     db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-    confirmAdmin();
+    confirmReach('owner');
 
     await caller().nearExpiryBoard({ branchId: 'branch_a' });
     expect(db.auditLog.create).toHaveBeenCalledExactlyOnceWith({
@@ -2425,7 +2801,7 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
 
   it('uses the assignment, not the exception, for an assigned ADMIN', async () => {
     grant([allow('pharmacy:inventory')]);
-    confirmAdmin();
+    confirmReach('admin');
 
     await expect(
       caller().createLocation({ branchId: 'branch_a', code: 'MAIN', name: 'Main', kind: 'STORE' })
@@ -2459,37 +2835,48 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     });
   });
 
-  it('lists every active branch of the tenant for a verified ADMIN', async () => {
-    grant([allow('pharmacy:inventory')]);
-    confirmAdmin();
-    db.pharmacyBranch.findMany.mockResolvedValue([{ id: 'branch_a' }, { id: 'branch_b' }]);
-    const ctx = {
-      db,
-      entitlements: { organizationId: 'org_a' },
-      session: { user: { id: 'user_a', role: 'ADMIN', status: 'ACTIVE' } },
-    } as unknown as TRPCContext;
+  it.each(REACHES_EVERY_BRANCH)(
+    'lists every active branch of the tenant for the %s of the tenant',
+    async (kind) => {
+      grant([allow('pharmacy:inventory')]);
+      confirmReach(kind);
+      db.pharmacyBranch.findMany.mockResolvedValue([{ id: 'branch_a' }, { id: 'branch_b' }]);
+      const ctx = {
+        db,
+        entitlements: { organizationId: 'org_a' },
+        session: { user: { id: 'user_a', role: 'ADMIN', status: 'ACTIVE' } },
+      } as unknown as TRPCContext;
 
-    await expect(admittedInventoryBranchIds(ctx)).resolves.toEqual(
-      new Set(['branch_a', 'branch_b'])
-    );
-    expect(db.user.findFirst).toHaveBeenCalledWith(ADMIN_RECORD_QUERY);
-    expect(db.pharmacyBranch.findMany).toHaveBeenCalledWith({
-      where: { organizationId: 'org_a', active: true },
-      select: { id: true },
-    });
-    expect(db.pharmacyBranchAssignment.findMany).not.toHaveBeenCalled();
-  });
+      await expect(admittedInventoryBranchIds(ctx)).resolves.toEqual(
+        new Set(['branch_a', 'branch_b'])
+      );
+      expect(db.user.findFirst).toHaveBeenCalledWith(REACH_RECORD_QUERY);
+      expect(db.pharmacyBranch.findMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org_a', active: true },
+        select: { id: true },
+      });
+      expect(db.pharmacyBranchAssignment.findMany).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([
-    ['without any inventory grant', [] as Rule[], [] as Rule[]],
+    ['owner without any inventory grant', [] as Rule[], [] as Rule[], 'owner' as ReachKind],
     [
-      'with an explicit inventory DENY',
+      'owner with an explicit inventory DENY',
       [allow('pharmacy:inventory')],
       [deny('pharmacy:inventory')],
+      'owner' as ReachKind,
     ],
-  ])('lists only assigned branches for a verified ADMIN %s', async (_label, role, overrides) => {
+    // OW3: a mere ADMIN holding the inventory capability is no longer admitted to every branch.
+    [
+      'mere ADMIN holding the inventory grant',
+      [allow('pharmacy:inventory')],
+      [],
+      'admin' as ReachKind,
+    ],
+  ])('lists only assigned branches for a verified %s', async (_label, role, overrides, kind) => {
     grant(role, overrides);
-    confirmAdmin();
+    confirmReach(kind);
     db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_a' }]);
     const ctx = {
       db,
@@ -2498,7 +2885,12 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
     } as unknown as TRPCContext;
 
     await expect(admittedInventoryBranchIds(ctx)).resolves.toEqual(new Set(['branch_a']));
-    expect(db.pharmacyBranch.findMany).not.toHaveBeenCalled();
+    // `branchReach` lists the active branches itself for an owner; the all-branches listing the
+    // exception makes is the one that must not run.
+    expect(db.pharmacyBranch.findMany).not.toHaveBeenCalledWith({
+      where: { organizationId: 'org_a', active: true },
+      select: { id: true },
+    });
   });
 
   it('lists only assigned branches for an ADMIN session the record does not confirm', async () => {
@@ -2541,20 +2933,20 @@ describe('DEV-211 / DEV-660 — branch assignment, or a verified tenant ADMIN', 
 });
 
 /**
- * DEV-660 residual: branch-scoped procedures still on the tenant-only branch
- * check. DEV-505 moved every `pharmacy:inventory` procedure into
- * ASSIGNMENT_GATED; only the `pharmacy:safety` ones remain here. A new procedure
- * that takes a branchId must be placed in one of the two lists, so none skips
- * the decision.
+ * DEV-660 residual: branch-scoped procedures that are not in ASSIGNMENT_GATED. DEV-505 moved every
+ * `pharmacy:inventory` procedure into it. `acknowledgeRecall` is `pharmacy:safety`: it takes the
+ * tenant-only scope lookup and then needs recall branch reach (`assertCanAcknowledgeRecallAt`, RC3).
+ * No procedure is left on the tenant-only branch check alone (`quarantinePart`, OW5, is below). A
+ * new procedure that takes a branchId must be placed in one of the lists, so none skips the decision.
  */
-const TENANT_ONLY_BRANCH_PROCEDURES = ['quarantinePart', 'acknowledgeRecall'];
+const RECALL_REACH_BRANCH_PROCEDURES = ['acknowledgeRecall'];
 /**
  * DEV-1052: `pharmacy:safety` procedures that do go through the branch assignment check
  * (`admittedScopeFor`). The tenant-ADMIN exception inside it still needs
  * `pharmacy:inventory`, so they are not in ASSIGNMENT_GATED, whose cases grant one capability;
  * "manual quarantine resolution authorization" below covers them.
  */
-const SAFETY_ASSIGNMENT_GATED = ['releaseSafetyQuarantine'];
+const SAFETY_ASSIGNMENT_GATED = ['releaseSafetyQuarantine', 'quarantinePart'];
 
 function takesBranchId(schema: unknown): boolean {
   const zod = schema as {
@@ -2578,13 +2970,13 @@ describe('DEV-660 — every branch-scoped procedure is classified', () => {
       .sort();
     const classified = [
       ...ASSIGNMENT_GATED.map((gated) => gated.name),
-      ...TENANT_ONLY_BRANCH_PROCEDURES,
+      ...RECALL_REACH_BRANCH_PROCEDURES,
       ...SAFETY_ASSIGNMENT_GATED,
     ].sort();
 
     expect(new Set(classified).size).toBe(classified.length);
     expect(branchScoped).toEqual(classified);
-    expect(ASSIGNMENT_GATED).toHaveLength(44);
+    expect(ASSIGNMENT_GATED).toHaveLength(45);
   });
 });
 
@@ -2773,8 +3165,8 @@ describe('manual quarantine resolution authorization', () => {
     db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
     heldBy({ SAFETY: 20 });
     await expect(caller().releaseSafetyQuarantine(input)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: 'Branch is outside your scope.',
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
   });
@@ -2783,11 +3175,11 @@ describe('manual quarantine resolution authorization', () => {
     // The tenant-ADMIN exception is an inventory privilege; safety alone does not carry it.
     grant([allow('pharmacy:safety')]);
     db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
-    confirmAdmin();
+    confirmReach('owner');
     heldBy({ SAFETY: 20 });
     await expect(caller().releaseSafetyQuarantine(input)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: 'Branch is outside your scope.',
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(db.auditLog.create).not.toHaveBeenCalled();
     expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
@@ -2802,6 +3194,40 @@ describe('manual quarantine resolution authorization', () => {
       code: 'FORBIDDEN',
     });
     expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
+  });
+
+  it('DEV-1070: refuses an inventory-only actor releasing held units of a recalled batch', async () => {
+    heldBy({ INVENTORY: 20 });
+    db.pharmacyInventoryLot.findFirst.mockResolvedValue({
+      id: 'lot_1',
+      unitsPerPack: 10,
+      manufacturingBatchId: 'batch_c',
+    });
+    db.pharmacyManufacturingBatch.findFirst.mockResolvedValue({ id: 'batch_c' });
+    await expect(caller().releaseQuarantinedPart(input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message:
+        'This stock belongs to a recalled batch. Only someone with the safety permission can release it.',
+    });
+    expect(db.pharmacyManufacturingBatch.findFirst).toHaveBeenCalledWith({
+      where: { organizationId: 'org_a', id: 'batch_c', state: 'RECALLED' },
+      select: { id: true },
+    });
+    expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
+    expect(db.pharmacyQuarantineHoldEntry.create).not.toHaveBeenCalled();
+  });
+
+  it('DEV-1070: lets someone with the safety permission release held units of a recalled batch', async () => {
+    grant([allow('pharmacy:inventory'), allow('pharmacy:safety')]);
+    heldBy({ INVENTORY: 20 });
+    db.pharmacyInventoryLot.findFirst.mockResolvedValue({
+      id: 'lot_1',
+      unitsPerPack: 10,
+      manufacturingBatchId: 'batch_c',
+    });
+    db.pharmacyManufacturingBatch.findFirst.mockResolvedValue({ id: 'batch_c' });
+    await caller().releaseQuarantinedPart(input);
+    expect(db.pharmacyStockMovement.create).toHaveBeenCalledTimes(2);
   });
 
   it('lets an inventory-only actor release an inventory hold with session attribution', async () => {
@@ -2977,8 +3403,8 @@ describe('manual quarantine resolution authorization', () => {
   it('rejects an out-of-tenant branch before looking up stock', async () => {
     db.pharmacyBranch.findMany.mockResolvedValue([]);
     await expect(caller().releaseQuarantinedPart(input)).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: 'That record is not in this workspace.',
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(db.pharmacyInventoryLot.findFirst).not.toHaveBeenCalled();
     expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
@@ -3575,7 +4001,7 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
 
     it('refuses an ADMIN whose safety permission is explicitly denied', async () => {
       grant([allow('pharmacy:safety'), allow('pharmacy:inventory')], [deny('pharmacy:safety')]);
-      confirmAdmin();
+      confirmReach('owner');
       notice();
       await expect(caller().recallTrace({ recallNoticeId: 'recall_1' })).rejects.toMatchObject(
         CAPABILITY_REFUSAL
@@ -3612,18 +4038,33 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
       expect(db.$queryRaw).not.toHaveBeenCalled();
     });
 
-    it('shows a head-office ADMIN with inventory reach every branch', async () => {
+    it.each(REACHES_EVERY_BRANCH)(
+      'shows the %s of the tenant with inventory reach every branch',
+      async (kind) => {
+        grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+        confirmReach(kind);
+        notice();
+        db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+        await caller().recallTrace({ recallNoticeId: 'recall_1' });
+        expect(lastRawRead().text).not.toContain('l."branchId" IN (');
+      }
+    );
+
+    it('keeps a mere ADMIN with inventory reach to their assigned branches', async () => {
+      // OW3: role ADMIN plus the inventory capability is no longer a head-office reach.
       grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
-      confirmAdmin();
+      confirmReach('admin');
       notice();
-      db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_b' }]);
       await caller().recallTrace({ recallNoticeId: 'recall_1' });
-      expect(lastRawRead().text).not.toContain('l."branchId" IN (');
+      const { text, values } = lastRawRead();
+      expect(text).toContain('l."branchId" IN (');
+      expect(values).toContain('branch_b');
     });
 
     it('keeps an ADMIN without inventory reach to their assigned branches', async () => {
       grant([allow('pharmacy:safety')]);
-      confirmAdmin();
+      confirmReach('owner');
       notice();
       db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_b' }]);
       await caller().recallTrace({ recallNoticeId: 'recall_1' });
@@ -3634,10 +4075,280 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
     });
   });
 
-  describe('nearExpiryBoard', () => {
-    it('withholds the cost-based value at risk without financial reports', async () => {
+  describe('UR1 recall untracked stock branch limit', () => {
+    const medicineNotice = () =>
+      db.pharmacyRecallNotice.findMany.mockResolvedValue([
+        {
+          id: 'recall_1',
+          batchId: null,
+          medicineId: 'med_1',
+          status: 'OPEN',
+          acknowledgements: [],
+        },
+      ]);
+
+    it('limits the recall untracked list to the safety holder assigned branches', async () => {
+      sessionRole = 'EMPLOYEE';
+      grant([allow('pharmacy:safety')]);
+      medicineNotice();
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_a' }]);
+      db.pharmacyStockBalance.findMany.mockResolvedValue([]);
+      await caller().drapRecallUntrackedStock({ recallNoticeIds: ['recall_1'] });
+      expect(db.pharmacyStockBalance.findMany.mock.calls[0]![0].where.branchId).toEqual({
+        in: ['branch_a'],
+      });
+    });
+
+    it('reads nothing for a safety holder with no branch assignment', async () => {
+      sessionRole = 'EMPLOYEE';
+      grant([allow('pharmacy:safety')]);
+      medicineNotice();
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+      await expect(
+        caller().drapRecallUntrackedStock({ recallNoticeIds: ['recall_1'] })
+      ).resolves.toEqual([]);
+      expect(db.pharmacyStockBalance.findMany).not.toHaveBeenCalled();
+    });
+
+    it.each(REACHES_EVERY_BRANCH)(
+      'shows the %s with inventory reach every branch',
+      async (kind) => {
+        grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+        confirmReach(kind);
+        medicineNotice();
+        db.pharmacyStockBalance.findMany.mockResolvedValue([]);
+        await caller().drapRecallUntrackedStock({ recallNoticeIds: ['recall_1'] });
+        expect(db.pharmacyStockBalance.findMany.mock.calls[0]![0].where).not.toHaveProperty(
+          'branchId'
+        );
+      }
+    );
+
+    it('shows a mere role ADMIN (safety + inventory, no grant) only their assigned branches', async () => {
+      grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+      confirmReach('admin');
+      medicineNotice();
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_a' }]);
+      db.pharmacyStockBalance.findMany.mockResolvedValue([]);
+      await caller().drapRecallUntrackedStock({ recallNoticeIds: ['recall_1'] });
+      expect(db.pharmacyStockBalance.findMany.mock.calls[0]![0].where.branchId).toEqual({
+        in: ['branch_a'],
+      });
+    });
+
+    it('shows a mere role ADMIN with no assignment nothing', async () => {
+      grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+      confirmReach('admin');
+      medicineNotice();
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+      await expect(
+        caller().drapRecallUntrackedStock({ recallNoticeIds: ['recall_1'] })
+      ).resolves.toEqual([]);
+      expect(db.pharmacyStockBalance.findMany).not.toHaveBeenCalled();
+    });
+
+    it('requires the safety permission', async () => {
+      sessionRole = 'EMPLOYEE';
+      grant([allow('pharmacy:inventory')]);
+      await expect(
+        caller().drapRecallUntrackedStock({ recallNoticeIds: ['recall_1'] })
+      ).rejects.toMatchObject(CAPABILITY_REFUSAL);
+    });
+
+    it('reads only the session organisation and finds no notice of another organisation', async () => {
+      grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+      confirmReach('owner');
+      medicineNotice();
+      db.pharmacyStockBalance.findMany.mockResolvedValue([]);
+      await caller().drapRecallUntrackedStock({ recallNoticeIds: ['recall_1'] });
+      expect(db.pharmacyRecallNotice.findMany.mock.calls[0]![0].where).toMatchObject({
+        id: { in: ['recall_1'] },
+        organizationId: 'org_a',
+      });
+      const read = db.pharmacyStockBalance.findMany.mock.calls[0]![0].where;
+      expect(read.organizationId).toBe('org_a');
+      expect(read.lot.organizationId).toBe('org_a');
+      // a notice id that belongs to another organisation is not found: nothing is read at all
+      db.pharmacyStockBalance.findMany.mockClear();
+      db.pharmacyRecallNotice.findMany.mockResolvedValue([]);
+      await expect(
+        caller().drapRecallUntrackedStock({ recallNoticeIds: ['recall_of_org_b'] })
+      ).resolves.toEqual([]);
+      expect(db.pharmacyStockBalance.findMany).not.toHaveBeenCalled();
+    });
+
+    it('says per row whether the branch has acknowledged and whether the recall is open', async () => {
+      grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+      confirmReach('owner');
+      db.pharmacyRecallNotice.findMany.mockResolvedValue([
+        {
+          id: 'recall_1',
+          medicineId: 'med_1',
+          batchId: null,
+          status: 'OPEN',
+          acknowledgements: [{ branchId: 'branch_a' }],
+        },
+      ]);
+      const balance = (branchId: string, onHandUnits: number) => ({
+        branchId,
+        stockLocationId: `shelf_${branchId}`,
+        inventoryLotId: `lot_${branchId}`,
+        onHandUnits,
+        location: { name: 'Counter shelf' },
+        lot: { branch: { name: branchId }, batch: { medicineId: 'med_1' } },
+      });
+      db.pharmacyStockBalance.findMany.mockResolvedValue([
+        balance('branch_a', 4),
+        balance('branch_b', 9),
+      ]);
+      const rows = await caller().drapRecallUntrackedStock({ recallNoticeIds: ['recall_1'] });
+      expect(rows.map((row) => [row.branchId, row.acknowledged, row.recallOpen])).toEqual([
+        ['branch_a', true, true],
+        ['branch_b', false, true],
+      ]);
+    });
+    it('answers several recalls with one read of notices and one of balances', async () => {
+      grant([allow('pharmacy:safety'), allow('pharmacy:inventory')]);
+      confirmReach('admin');
+      db.pharmacyBranchAssignment.findMany.mockClear();
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch_a' }]);
+      db.pharmacyRecallNotice.findMany.mockResolvedValue([
+        {
+          id: 'recall_1',
+          medicineId: 'med_1',
+          batchId: null,
+          status: 'OPEN',
+          acknowledgements: [],
+        },
+        {
+          id: 'recall_2',
+          medicineId: null,
+          batchId: 'batch_2',
+          status: 'CLOSED',
+          acknowledgements: [],
+        },
+      ]);
+      db.pharmacyManufacturingBatch.findMany.mockResolvedValue([
+        { id: 'batch_2', medicineId: 'med_2' },
+      ]);
+      const balance = (medicineId: string) => ({
+        branchId: 'branch_a',
+        stockLocationId: `shelf_${medicineId}`,
+        inventoryLotId: `lot_${medicineId}`,
+        onHandUnits: 1,
+        location: { name: 'Shelf' },
+        lot: { branch: { name: 'A' }, batch: { medicineId } },
+      });
+      db.pharmacyStockBalance.findMany.mockClear();
+      db.pharmacyStockBalance.findMany.mockResolvedValue([balance('med_1'), balance('med_2')]);
+      const rows = await caller().drapRecallUntrackedStock({
+        recallNoticeIds: ['recall_1', 'recall_2'],
+      });
+      expect(rows.map((row) => [row.recallNoticeId, row.medicineId, row.recallOpen])).toEqual([
+        ['recall_1', 'med_1', true],
+        ['recall_2', 'med_2', false],
+      ]);
+      expect(db.pharmacyRecallNotice.findMany).toHaveBeenCalledTimes(1);
+      expect(db.pharmacyStockBalance.findMany).toHaveBeenCalledTimes(1);
+      expect(db.pharmacyStockBalance.findMany.mock.calls[0]![0].where.branchId).toEqual({
+        in: ['branch_a'],
+      });
+    });
+
+    it('refuses an empty list and more than fifty recalls', async () => {
+      grant([allow('pharmacy:safety')]);
+      await expect(caller().drapRecallUntrackedStock({ recallNoticeIds: [] })).rejects.toBeTruthy();
+      await expect(
+        caller().drapRecallUntrackedStock({
+          recallNoticeIds: Array.from({ length: 51 }, (_, i) => `r${i}`),
+        })
+      ).rejects.toBeTruthy();
+    });
+  });
+  describe('inventoryLotPage', () => {
+    const rawCalls = () => db.$queryRaw.mock.calls.map(([sql]) => sql as Prisma.Sql);
+
+    it('J23: refuses a counter-only member before any lot read', async () => {
       sessionRole = 'EMPLOYEE';
       grant([allow('pharmacy:counter')]);
+      await expect(
+        caller().inventoryLotPage({ branchId: 'branch_a', status: 'held' })
+      ).rejects.toMatchObject(CAPABILITY_REFUSAL);
+      expect(db.$queryRaw).not.toHaveBeenCalled();
+      expect(db.pharmacyInventoryLot.findMany).not.toHaveBeenCalled();
+    });
+
+    it('pages the session organisation and the requested branch, never the payload', async () => {
+      sessionRole = 'EMPLOYEE';
+      grant([allow('pharmacy:inventory')]);
+      db.$queryRaw.mockResolvedValue([]);
+      await expect(
+        caller().inventoryLotPage({ branchId: 'branch_a', status: 'held', sort: 'medicine' })
+      ).resolves.toMatchObject({ rows: [], total: 0, hasMore: false, page: 1, pageSize: 50 });
+      const queries = rawCalls();
+      expect(queries.length).toBeGreaterThan(0);
+      for (const query of queries) expect(query.values.slice(0, 2)).toEqual(['org_a', 'branch_a']);
+      expect(db.pharmacyInventoryLot.findMany).not.toHaveBeenCalled();
+    });
+
+    it('hydrates only the page of lots the database selected, in its order', async () => {
+      grant([allow('pharmacy:inventory')]);
+      db.$queryRaw.mockResolvedValue([
+        { id: 'lot_2', total: 120 },
+        { id: 'lot_1', total: 120 },
+      ]);
+      db.pharmacyInventoryLot.findMany.mockResolvedValue([
+        { id: 'lot_1', organizationId: 'org_a', branchId: 'branch_a' },
+        { id: 'lot_2', organizationId: 'org_a', branchId: 'branch_a' },
+      ]);
+      const page = await caller().inventoryLotPage({
+        branchId: 'branch_a',
+        status: 'sellable',
+        page: 2,
+        pageSize: 2,
+      });
+      expect(page.rows.map((row) => row.id)).toEqual(['lot_2', 'lot_1']);
+      expect(page).toMatchObject({ total: 120, hasMore: true, page: 2, pageCount: 60 });
+      expect(db.pharmacyInventoryLot.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { organizationId: 'org_a', branchId: 'branch_a', id: { in: ['lot_2', 'lot_1'] } },
+        })
+      );
+    });
+
+    it('asks for no other organisation or branch and no oversized page', async () => {
+      grant([allow('pharmacy:inventory')]);
+      const bad = [
+        { branchId: 'branch_a', organizationId: 'org_b' },
+        { branchId: 'branch_a', pageSize: 101 },
+        { branchId: 'branch_a', page: 0 },
+        { branchId: 'branch_a', status: 'recalled' },
+        { branchId: 'branch_a', sort: 'price' },
+      ];
+      for (const input of bad) {
+        await expect(
+          caller().inventoryLotPage(
+            input as Parameters<ReturnType<typeof caller>['inventoryLotPage']>[0]
+          )
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+      expect(db.$queryRaw).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('nearExpiryBoard', () => {
+    it('J23: refuses a counter-only member before any stock read', async () => {
+      sessionRole = 'EMPLOYEE';
+      grant([allow('pharmacy:counter')]);
+      await expect(caller().nearExpiryBoard({ branchId: 'branch_a' })).rejects.toMatchObject(
+        CAPABILITY_REFUSAL
+      );
+      expect(db.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('withholds the cost-based value at risk without financial reports', async () => {
+      sessionRole = 'EMPLOYEE';
+      grant([allow('pharmacy:inventory')]);
       db.$queryRaw.mockResolvedValue([BUCKET]);
       await expect(caller().nearExpiryBoard({ branchId: 'branch_a' })).resolves.toEqual([
         { ...BUCKET, valueAtRiskMinor: null },
@@ -3654,7 +4365,7 @@ describe('DEV-965 — recall trace, near-expiry value at risk and the stock dige
 
     it('still shows it to a member holding financial reports', async () => {
       sessionRole = 'EMPLOYEE';
-      grant([allow('reports:financial')]);
+      grant([allow('pharmacy:inventory'), allow('reports:financial')]);
       db.$queryRaw.mockResolvedValue([BUCKET]);
       await expect(caller().nearExpiryBoard({ branchId: 'branch_a' })).resolves.toEqual([BUCKET]);
     });

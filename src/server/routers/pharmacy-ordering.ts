@@ -2,7 +2,6 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
 import { can, subjectFromSession } from '@/lib/abac';
-import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import {
   cancelMyCustomerOrder,
   completeCustomerOrder,
@@ -28,6 +27,7 @@ import {
   PharmacyPortalError,
   type PortalRequestKind,
 } from '@/lib/pharmacy/customer-portal';
+import { ORDERING_REACH, reachesAllBranches } from '@/lib/pharmacy/branch-admission';
 import { actorManagesBranchDrawers } from '@/lib/pharmacy/counter-capability';
 import { portalWhatsAppReady } from '@/lib/pharmacy/portal-delivery';
 import { FamilyKhataError } from '@/lib/pharmacy/family-khata';
@@ -85,37 +85,31 @@ const outsideScope = () =>
   new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
 
 /**
- * DEV-845: a live tenant admin or owner reaches every active branch without an
- * assignment. The user record decides, not the session role, and any explicit
- * DENY rule (override or role) withdraws the exception, as in owner-access.
+ * DEV-845 / OW3: whoever works at every branch reaches every active branch without an
+ * assignment: the owner, or a holder of the personal all-branches grant (`branchReach`), and only
+ * when no live DENY rule exists. Role ADMIN and `admin:access` do not cross branches.
  */
 async function hasTenantWideOrdersAccess(
   ctx: TRPCContext,
   organizationId: string,
   actorId: string
 ): Promise<boolean> {
+  // As before OW3: anyone with ANY live DENY rule (personal or role) is never organisation-wide
+  // here, a holder of the grant included.
   const member = await ctx.db.user.findFirst({
     where: { id: actorId, organizationId, status: 'ACTIVE' },
     select: {
-      role: true,
-      status: true,
-      organizationRole: {
-        select: {
-          key: true,
-          isSystem: true,
-          permissions: { select: { capability: true, effect: true } },
-        },
-      },
+      organizationRole: { select: { permissions: { select: { effect: true } } } },
       permissionOverrides: {
         where: { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
-        select: { capability: true, effect: true },
+        select: { effect: true },
       },
     },
   });
   if (!member) return false;
   const rules = [...member.permissionOverrides, ...(member.organizationRole?.permissions ?? [])];
   if (rules.some((rule) => rule.effect === 'DENY')) return false;
-  return member.role === 'ADMIN' || hasAllCapabilityAccess(member);
+  return reachesAllBranches(ctx.db, { organizationId, actorId }, ORDERING_REACH);
 }
 
 /** The session tenant and actor, or UNAUTHORIZED / FORBIDDEN. */
@@ -130,7 +124,7 @@ function staffActor(ctx: TRPCContext) {
 /**
  * DEV-845: `pharmacy:orders` says what a staff member may do; this says where.
  * A staff procedure acts only at a branch the session user holds an active
- * assignment to. A live tenant admin or owner keeps every active branch, and
+ * assignment to. The owner or an all-branches holder (with no live DENY rule) keeps every active branch, and
  * that exception is written to the audit entry. A solo owner assigned to the
  * branch passes on the assignment alone.
  */
@@ -232,9 +226,7 @@ function fail(error: unknown): never {
         ? 'NOT_FOUND'
         : error.reason === 'PHARMACIST_APPROVAL_REQUIRED'
           ? 'FORBIDDEN'
-          : error.reason === 'IDEMPOTENCY_CONFLICT'
-            ? 'CONFLICT'
-            : 'BAD_REQUEST';
+          : 'BAD_REQUEST';
     throw new TRPCError({ code, message: error.reason });
   }
   if (error instanceof PharmacyCustomerOrderError) {
@@ -243,7 +235,7 @@ function fail(error: unknown): never {
         ? 'NOT_FOUND'
         : error.reason === 'STAFF_ACCESS_REQUIRED'
           ? 'FORBIDDEN'
-          : error.reason === 'IDEMPOTENCY_CONFLICT'
+          : error.reason === 'REQUEST_KEY_CONFLICT'
             ? 'CONFLICT'
             : 'BAD_REQUEST';
     throw new TRPCError({ code, message: error.reason });
@@ -369,8 +361,7 @@ export const pharmacyOrderingRouter = router({
           addressLine: z.string().trim().min(1).max(300).optional(),
           city: z.string().trim().min(1).max(120).optional(),
           deliveryInstructions: z.string().trim().max(500).optional(),
-          // P37: one key per placement attempt; a retry sends the same key.
-          idempotencyKey: z.string().trim().min(1).max(160),
+          clientRequestKey: z.string().trim().min(8).max(128),
           lines: z.array(orderLine).min(1).max(30),
         })
         .strict()
@@ -431,7 +422,7 @@ export const pharmacyOrderingRouter = router({
     }),
 
   // DEV-845: customers seen at the caller's assigned branches (an order, a sale
-  // or a refill subscription there); every customer for a tenant admin or owner.
+  // or a refill subscription there); every customer for the owner or an all-branches holder.
   customers: staffProcedure.query(async ({ ctx }) => {
     const organizationId = ctx.entitlements.organizationId;
     const branchIds = await staffBranchIds(ctx);
@@ -685,8 +676,6 @@ export const pharmacyOrderingRouter = router({
           fulfillment: z.enum(['COLLECT', 'DELIVER']),
           paymentMode: z.enum(['PREPAY', 'KHATA']),
           firstDueAt: z.coerce.date(),
-          // P37: one key per subscribe attempt; a retry sends the same key.
-          idempotencyKey: z.string().trim().min(1).max(160),
         })
         .strict()
     )

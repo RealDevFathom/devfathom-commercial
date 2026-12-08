@@ -330,7 +330,7 @@ function pkr(minor: number | null) {
 }
 
 const PURCHASE_LABEL: Record<TopGapPurchaseStatus, string> = {
-  UNMATCHED: 'not linked to a catalogue item',
+  UNMATCHED: 'not linked to a catalog item',
   NONE: 'no purchase order yet',
   REQUISITION_DRAFT: 'requisition draft',
   REQUISITION_SUBMITTED: 'requisition submitted',
@@ -390,7 +390,7 @@ const WHATSAPP_BRIEFING_VOCABULARY = new Set(
     'top gap lost none recorded details in the app',
     'recovered from follow-ups',
     'expiry at risk days khata due not available',
-    'linked a catalogue item no purchase order yet requisition draft submitted approved',
+    'linked a catalog item no purchase order yet requisition draft submitted approved',
     'po awaiting approval sent receiving',
   ]
     .join(' ')

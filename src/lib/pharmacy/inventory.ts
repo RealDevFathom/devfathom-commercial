@@ -41,7 +41,9 @@ export class PharmacyInventoryError extends Error {
       /** DEV-957: the units are set aside for an offline counter; `userMessage` names it. */
       | 'HELD_FOR_COUNTER'
       /** DEV-1052: the caller may not release these quarantined units; `userMessage` says why. */
-      | 'QUARANTINE_RELEASE_REFUSED',
+      | 'QUARANTINE_RELEASE_REFUSED'
+      /** T3e: only a lot received at the wrong pack size could serve the line; `userMessage` says so. */
+      | 'MIS_SIZED_LOT',
     /** A plain sentence for the person, when the reason alone does not say enough. */
     readonly userMessage?: string
   ) {

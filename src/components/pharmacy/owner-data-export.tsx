@@ -227,7 +227,12 @@ export function OwnerDataExportConsole({
         </Button>
       </form>
 
-      <div className="overflow-x-auto rounded-lg border border-border">
+      <div
+        role="region"
+        aria-label="Data export history"
+        tabIndex={0}
+        className="overflow-x-auto rounded-lg border border-border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      >
         <table className="w-full min-w-[36rem] text-sm">
           <thead>
             <tr className="border-b border-border text-left font-mono text-xs uppercase text-text-muted">

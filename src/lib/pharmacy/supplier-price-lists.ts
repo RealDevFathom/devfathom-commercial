@@ -51,7 +51,7 @@ export function priceListColumns(headers: readonly string[]): Partial<Record<Col
     }
   });
   if (columns.product === undefined)
-    bad('Add a "Product" column naming each medicine as it appears in your catalogue.');
+    bad('Add a "Product" column naming each medicine as it appears in your catalog.');
   if (columns.tradePrice === undefined && columns.mrp === undefined)
     bad('Add a "TP" (trade price) or "MRP" column. Prices are per pack in PKR.');
   return columns;

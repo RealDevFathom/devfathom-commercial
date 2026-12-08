@@ -1,3 +1,4 @@
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import {
   isPharmacyActionForbidden,
   PHARMACY_FINANCE_ACCESS_DENIED_MESSAGE,
@@ -29,18 +30,30 @@ export default async function TaxProfileReviewPage({
   const ctx = await reviewContext();
   if (!ctx || !(await canReview(ctx))) return <Denied />;
   const organizationId = ctx.entitlements.organizationId;
-  const branches = await ctx.db.pharmacyBranch.findMany({
+  const reaches = await reachedBranchFilter(ctx.db, {
+    organizationId,
+    actorId: ctx.session!.user.id,
+  });
+  const activeBranches = await ctx.db.pharmacyBranch.findMany({
     where: { organizationId, active: true },
     orderBy: { name: 'asc' },
     select: { id: true, name: true },
   });
+  const branches = activeBranches.filter((branch) => reaches(branch.id));
   const branch = branches.find(({ id }) => id === query.branch) ?? branches[0];
   if (!branch)
     return (
       <Shell>
-        <SectionCard title="No active branch">
-          Create a branch before reviewing recorded tax configuration.
-        </SectionCard>
+        {activeBranches.length > 0 ? (
+          <SectionCard title="No branch assigned to you">
+            You are not assigned to any branch yet. Ask the owner to assign you to one in Settings{' '}
+            {'>'} Branches.
+          </SectionCard>
+        ) : (
+          <SectionCard title="No active branch">
+            Create a branch before reviewing recorded tax configuration.
+          </SectionCard>
+        )}
       </Shell>
     );
 
@@ -88,7 +101,7 @@ export default async function TaxProfileReviewPage({
 
   return (
     <Shell>
-      <SectionCard title="Compare recorded versions" eyebrow="PHARM-ACCOUNTS-TAX-PROFILE-REVIEW">
+      <SectionCard title="Compare recorded versions" eyebrow="Tax profile review">
         <p className="mb-5 text-sm text-text-muted">
           Recorded configuration evidence only. This does not validate statutory returns or rates,
           sale eligibility, or compliance.

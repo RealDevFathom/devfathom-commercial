@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // DEV-845: `pharmacy:orders` says what a staff member may do; the branch
 // assignment says where. Every branch-scoped staff procedure refuses a branch
 // the caller is not actively assigned to, before any ordering or refill
-// command runs. A tenant admin or owner keeps every active branch; a solo
-// owner assigned to the branch is unaffected.
+// command runs. OW3: only the owner or a holder of the personal all-branches grant keeps every
+// active branch (a role ADMIN does not); a solo owner assigned to the branch is unaffected.
 vi.mock('server-only', () => ({}));
 vi.mock('@/lib/tenancy/scoped-db', () => ({
   createTenantDb: vi.fn(),
@@ -86,6 +86,17 @@ import { pharmacyOrderingRouter } from './pharmacy-ordering';
 type Rule = { capability: string; effect: 'ALLOW' | 'DENY' };
 const app = router({ pharmacyOrdering: pharmacyOrderingRouter });
 const ORDERS: Rule = { capability: 'pharmacy:orders', effect: 'ALLOW' };
+const BRANCHES = ['branch-a', 'branch-b'];
+const STAR: Rule = { capability: '*', effect: 'ALLOW' };
+const ALL_BRANCHES: Rule = { capability: 'pharmacy:all-branches', effect: 'ALLOW' };
+// What a person who crosses into an unassigned branch leaves in the audit entry.
+const CROSSING_AUDIT = expect.objectContaining({
+  targetType: 'PharmacyBranch',
+  targetId: 'branch-a',
+  metadata: expect.objectContaining({
+    reason: 'tenant-admin-orders-access-without-branch-assignment',
+  }),
+});
 const OUTSIDE = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
 
 type Member = {
@@ -131,8 +142,10 @@ function fixture(member: Member) {
       ]),
     },
     pharmacyBranch: {
-      findMany: vi.fn(async (args: { where: { id: { in: string[] } } }) =>
-        args.where.id.in.map((id) => ({ id }))
+      // The named branches (existence checks), or, for `branchReach` (`{ organizationId, active }`),
+      // every active branch of the organization.
+      findMany: vi.fn(async (args: { where: { id?: { in: string[] } } }) =>
+        (args.where.id?.in ?? BRANCHES).map((id) => ({ id }))
       ),
     },
     pharmacyBranchAssignment: {
@@ -221,7 +234,6 @@ const staffPaths: StaffPath[] = [
     run: (caller, branchId) =>
       caller.createSubscription({
         branchId,
-        idempotencyKey: 'subscribe-1',
         customerId: 'customer-1',
         medicineId: 'medicine-1',
         presentationId: 'presentation-1',
@@ -309,32 +321,68 @@ describe('DEV-845 pharmacyOrdering staff procedures: branch assignment', () => {
     );
   });
 
-  it.each(staffPaths)('$name admits a tenant admin at any branch and audits it', async (path) => {
-    const { caller } = fixture({ role: 'ADMIN', rules: [ORDERS], assigned: [] });
-    await path.run(caller, 'branch-a');
-    expect(path.command()).toHaveBeenCalledOnce();
-    expect(annotateAudit).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        targetType: 'PharmacyBranch',
-        targetId: 'branch-a',
-        metadata: expect.objectContaining({
-          reason: 'tenant-admin-orders-access-without-branch-assignment',
-        }),
-      })
-    );
-  });
+  it.each(staffPaths)(
+    '$name refuses a mere tenant admin at a branch they are not assigned to',
+    async (path) => {
+      const { caller } = fixture({ role: 'ADMIN', rules: [ORDERS], assigned: [] });
+      await expect(path.run(caller, 'branch-a')).rejects.toMatchObject(OUTSIDE);
+      expect(path.command()).not.toHaveBeenCalled();
+      expect(annotateAudit).not.toHaveBeenCalled();
+    }
+  );
 
-  it.each(staffPaths)('$name admits the system owner at any branch', async (path) => {
+  it.each(staffPaths)(
+    '$name admits an ADMIN holding the * allow at any branch and audits it',
+    async (path) => {
+      const { caller } = fixture({ role: 'ADMIN', rules: [ORDERS, STAR], assigned: [] });
+      await path.run(caller, 'branch-a');
+      expect(path.command()).toHaveBeenCalledOnce();
+      expect(annotateAudit).toHaveBeenCalledWith(expect.anything(), CROSSING_AUDIT);
+    }
+  );
+
+  it.each(staffPaths)(
+    '$name admits a holder of the all-branches override at any branch and audits it',
+    async (path) => {
+      const { caller } = fixture({
+        role: 'EMPLOYEE',
+        rules: [ORDERS],
+        overrides: [ALL_BRANCHES],
+        assigned: [],
+      });
+      await path.run(caller, 'branch-a');
+      expect(path.command()).toHaveBeenCalledOnce();
+      expect(annotateAudit).toHaveBeenCalledWith(expect.anything(), CROSSING_AUDIT);
+    }
+  );
+
+  it.each(staffPaths)('$name admits the system owner (role ADMIN) at any branch', async (path) => {
     const { caller } = fixture({
-      role: 'EMPLOYEE',
+      role: 'ADMIN',
       rules: [{ capability: '*', effect: 'ALLOW' }],
       systemRole: { key: 'owner', isSystem: true },
       assigned: [],
     });
     await path.run(caller, 'branch-a');
     expect(path.command()).toHaveBeenCalledOnce();
+    expect(annotateAudit).toHaveBeenCalledWith(expect.anything(), CROSSING_AUDIT);
   });
+
+  // OW5: the owner is all-capability access AND role ADMIN. A non-ADMIN who holds the system
+  // Owner role template reaches only the branches they are assigned to.
+  it.each(staffPaths)(
+    '$name refuses a non-ADMIN holding the system Owner role at an unassigned branch',
+    async (path) => {
+      const { caller } = fixture({
+        role: 'EMPLOYEE',
+        rules: [{ capability: '*', effect: 'ALLOW' }],
+        systemRole: { key: 'owner', isSystem: true },
+        assigned: [],
+      });
+      await expect(path.run(caller, 'branch-a')).rejects.toMatchObject(OUTSIDE);
+      expect(path.command()).not.toHaveBeenCalled();
+    }
+  );
 
   it('admits a solo owner assigned to the branch on the assignment alone', async () => {
     const { caller, db } = fixture({
@@ -371,10 +419,10 @@ const ORDER_LINE = {
 const placeFor = (caller: Caller, customerId?: string) =>
   caller.place({
     branchId: 'branch-a',
-    idempotencyKey: 'place-1',
     ...(customerId ? { customerId } : {}),
     fulfillment: 'COLLECT',
     intendedPaymentMethod: 'CASH',
+    clientRequestKey: 'request-key-0001',
     lines: [ORDER_LINE],
   });
 
@@ -426,6 +474,37 @@ describe('DEV-845 tenant-wide access yields to an explicit DENY', () => {
     expect(annotateAudit).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {
+      label: 'a user override',
+      overrides: [ALL_BRANCHES, { capability: 'reports:financial', effect: 'DENY' as const }],
+      rules: [ORDERS],
+    },
+    {
+      label: 'a role rule',
+      overrides: [ALL_BRANCHES],
+      rules: [ORDERS, { capability: 'pharmacy:refund', effect: 'DENY' as const }],
+    },
+  ])(
+    'refuses a holder of the all-branches grant with any live DENY on $label (as before the grant)',
+    async ({ overrides, rules }) => {
+      const { caller } = fixture({ role: 'EMPLOYEE', rules, overrides, assigned: [] });
+      await expect(caller.staffQueue({ branchId: 'branch-a' })).rejects.toMatchObject(OUTSIDE);
+      expect(listStaffCustomerOrders).not.toHaveBeenCalled();
+    }
+  );
+
+  it('admits the same holder with no DENY anywhere', async () => {
+    const { caller } = fixture({
+      role: 'EMPLOYEE',
+      rules: [ORDERS],
+      overrides: [ALL_BRANCHES],
+      assigned: [],
+    });
+    await caller.staffQueue({ branchId: 'branch-a' });
+    expect(listStaffCustomerOrders).toHaveBeenCalledOnce();
+  });
+
   it('still admits a tenant admin with a DENY at a branch they are assigned to', async () => {
     const { caller } = fixture({
       role: 'ADMIN',
@@ -474,15 +553,27 @@ describe('DEV-845 runners and customers are scoped to assigned branches', () => 
   });
 
   it.each([
-    { label: 'a tenant admin', role: 'ADMIN' as const, rules: [ORDERS] },
     {
-      label: 'the system owner',
+      label: 'an ADMIN holding the * allow',
+      role: 'ADMIN' as const,
+      rules: [ORDERS, STAR],
+      overrides: [],
+    },
+    {
+      label: 'a holder of the all-branches override',
       role: 'EMPLOYEE' as const,
-      rules: [{ capability: '*', effect: 'ALLOW' as const }],
+      rules: [ORDERS],
+      overrides: [ALL_BRANCHES],
+    },
+    {
+      label: 'the system owner (role ADMIN)',
+      role: 'ADMIN' as const,
+      rules: [STAR],
+      overrides: [],
       systemRole: { key: 'owner', isSystem: true },
     },
-  ])('gives $label the whole organization', async ({ role, rules, systemRole }) => {
-    const { caller, db } = fixture({ role, rules, systemRole, assigned: [] });
+  ])('gives $label the whole organization', async ({ role, rules, overrides, systemRole }) => {
+    const { caller, db } = fixture({ role, rules, overrides, systemRole, assigned: [] });
     await caller.runners();
     await caller.customers();
     expect(db.user.findMany).toHaveBeenCalledWith(
@@ -493,6 +584,27 @@ describe('DEV-845 runners and customers are scoped to assigned branches', () => 
     expect(db.pharmacyCustomer.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { organizationId: 'org-a', active: true } })
     );
+  });
+
+  it('gives a non-ADMIN holding the system Owner role with no assignment nothing', async () => {
+    const { caller, db } = fixture({
+      role: 'EMPLOYEE',
+      rules: [STAR],
+      systemRole: { key: 'owner', isSystem: true },
+      assigned: [],
+    });
+    await expect(caller.runners()).resolves.toEqual([]);
+    await expect(caller.customers()).resolves.toEqual([]);
+    expect(db.user.findMany).not.toHaveBeenCalled();
+    expect(db.pharmacyCustomer.findMany).not.toHaveBeenCalled();
+  });
+
+  it('gives a mere tenant admin with no assignment nothing', async () => {
+    const { caller, db } = fixture({ role: 'ADMIN', rules: [ORDERS], assigned: [] });
+    await expect(caller.runners()).resolves.toEqual([]);
+    await expect(caller.customers()).resolves.toEqual([]);
+    expect(db.user.findMany).not.toHaveBeenCalled();
+    expect(db.pharmacyCustomer.findMany).not.toHaveBeenCalled();
   });
 
   it('scopes a tenant admin with an explicit DENY to their assigned branches', async () => {
@@ -550,31 +662,68 @@ describe('DEV-845 pharmacyOrdering portal staff procedures: branch assignment', 
     expect(path.command()).toHaveBeenCalledOnce();
   });
 
-  it.each(portalPaths)('$name admits a tenant admin at any branch and audits it', async (path) => {
-    const { caller } = fixture({ role: 'ADMIN', rules: PORTAL_STAFF, assigned: [] });
-    await path.run(caller, 'branch-a');
-    expect(path.command()).toHaveBeenCalledOnce();
-    expect(annotateAudit).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        targetId: 'branch-a',
-        metadata: expect.objectContaining({
-          reason: 'tenant-admin-orders-access-without-branch-assignment',
-        }),
-      })
-    );
-  });
+  it.each(portalPaths)(
+    '$name refuses a mere tenant admin at a branch they are not assigned to',
+    async (path) => {
+      const { caller } = fixture({ role: 'ADMIN', rules: PORTAL_STAFF, assigned: [] });
+      await expect(path.run(caller, 'branch-a')).rejects.toMatchObject(OUTSIDE);
+      expect(path.command()).not.toHaveBeenCalled();
+      expect(annotateAudit).not.toHaveBeenCalled();
+    }
+  );
 
-  it.each(portalPaths)('$name admits the system owner at any branch', async (path) => {
+  it.each(portalPaths)(
+    '$name admits an ADMIN holding the * allow at any branch and audits it',
+    async (path) => {
+      const { caller } = fixture({ role: 'ADMIN', rules: [...PORTAL_STAFF, STAR], assigned: [] });
+      await path.run(caller, 'branch-a');
+      expect(path.command()).toHaveBeenCalledOnce();
+      expect(annotateAudit).toHaveBeenCalledWith(expect.anything(), CROSSING_AUDIT);
+    }
+  );
+
+  it.each(portalPaths)(
+    '$name admits a holder of the all-branches override at any branch and audits it',
+    async (path) => {
+      const { caller } = fixture({
+        role: 'EMPLOYEE',
+        rules: PORTAL_STAFF,
+        overrides: [ALL_BRANCHES],
+        assigned: [],
+      });
+      await path.run(caller, 'branch-a');
+      expect(path.command()).toHaveBeenCalledOnce();
+      expect(annotateAudit).toHaveBeenCalledWith(expect.anything(), CROSSING_AUDIT);
+    }
+  );
+
+  it.each(portalPaths)('$name admits the system owner (role ADMIN) at any branch', async (path) => {
     const { caller } = fixture({
-      role: 'EMPLOYEE',
+      role: 'ADMIN',
       rules: [{ capability: '*', effect: 'ALLOW' }],
       systemRole: { key: 'owner', isSystem: true },
       assigned: [],
     });
     await path.run(caller, 'branch-a');
     expect(path.command()).toHaveBeenCalledOnce();
+    expect(annotateAudit).toHaveBeenCalledWith(expect.anything(), CROSSING_AUDIT);
   });
+
+  // OW5: the owner is all-capability access AND role ADMIN. A non-ADMIN who holds the system
+  // Owner role template reaches only the branches they are assigned to.
+  it.each(portalPaths)(
+    '$name refuses a non-ADMIN holding the system Owner role at an unassigned branch',
+    async (path) => {
+      const { caller } = fixture({
+        role: 'EMPLOYEE',
+        rules: [{ capability: '*', effect: 'ALLOW' }],
+        systemRole: { key: 'owner', isSystem: true },
+        assigned: [],
+      });
+      await expect(path.run(caller, 'branch-a')).rejects.toMatchObject(OUTSIDE);
+      expect(path.command()).not.toHaveBeenCalled();
+    }
+  );
 
   it.each(portalPaths)(
     '$name refuses an unassigned tenant admin with an explicit DENY',

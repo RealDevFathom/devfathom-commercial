@@ -1,3 +1,4 @@
+import { mayReachAllBranchesWhere } from '@/lib/pharmacy/branch-admission';
 import { can } from '@/lib/abac';
 import type { Action } from '@/lib/abac/policies';
 import type { PharmacyApproverRight } from '@/lib/approval-approver-rights';
@@ -516,8 +517,7 @@ async function identifyCounterApprover(
           organizationId: scope.organizationId,
           status: 'ACTIVE',
           OR: [
-            { role: 'ADMIN' },
-            { organizationRole: { key: 'owner', isSystem: true } },
+            mayReachAllBranchesWhere(scope.organizationId),
             {
               pharmacyBranchAssignments: {
                 some: {

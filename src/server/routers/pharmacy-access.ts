@@ -4,7 +4,7 @@ import { can, subjectFromSession } from '@/lib/abac';
 import type { Action } from '@/lib/abac/policies';
 import { protectedProcedure, router } from '../trpc';
 import { CATALOGUE_REVIEW_ACTION } from './pharmacy-medicine';
-import { pharmacyReportAccess } from './pharmacy-reports';
+import { pharmacyReportAccessDetail } from './pharmacy-reports';
 import { canAccessPharmacyCounter, canClosePharmacyDay } from './pharmacy-sales';
 
 /**
@@ -22,6 +22,8 @@ import { canAccessPharmacyCounter, canClosePharmacyDay } from './pharmacy-sales'
  *   `pharmacy:close`, or a manager actively assigned to a branch).
  * - `pharmacy:inventory` / `pharmacy:manage` — inventory, for stock staff and
  *   managers (DEV-240); administrators keep it as before.
+ * - `pharmacy:shift-close` — whether the counter offers Close shift (DEV-958); the server
+ *   still refuses a close without it.
  * - `pharmacy:safety` — with `pharmacy:dispense`, opens the substitution workspace
  *   (DEV-35), so the counter only links there for a holder of either.
  */
@@ -36,6 +38,7 @@ export const PHARMACY_NAVIGATION_CAPABILITIES = [
   'pharmacy:safety',
   'pharmacy:inventory',
   'pharmacy:manage',
+  'pharmacy:shift-close',
 ] as const satisfies readonly Action[];
 
 export type PharmacyNavigationCapability = (typeof PHARMACY_NAVIGATION_CAPABILITIES)[number];
@@ -73,9 +76,9 @@ export const pharmacyAccessRouter = router({
           else if (capability === 'pharmacy:close') allowed = await canClosePharmacyDay(ctx);
           else if (capability === 'reports:operational') {
             // DEV-505: the grant itself, or a Manager's reports for their assigned branches.
-            const reportBranches = await pharmacyReportAccess(ctx);
-            reportsGranted = reportBranches === 'ALL';
-            allowed = reportsGranted || reportBranches.length > 0;
+            const { granted, branches } = await pharmacyReportAccessDetail(ctx);
+            allowed = branches === 'ALL' || branches.length > 0;
+            reportsGranted = granted && allowed;
           } else allowed = await can(subject, capability, undefined, options);
           return allowed ? capability : null;
         })

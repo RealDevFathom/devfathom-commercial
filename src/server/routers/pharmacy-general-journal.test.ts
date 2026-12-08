@@ -48,18 +48,27 @@ import { PharmacyJournalVoucherError } from '@/lib/pharmacy/accounts/general-jou
 import { moduleForPath, moduleForProcedure } from '@/lib/module-catalog';
 import type { TRPCContext } from '../trpc';
 import { pharmacyGeneralJournalRouter } from './pharmacy-general-journal';
+import { withReach, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 // Loaded with the file (as restaurant-growth.test.ts does) so building the whole
 // root router is not timed against a single test's 5 s budget under a loaded run.
 import { appRouter } from './_app';
 
 const TX = { tx: true };
 
-function caller(context: Partial<TRPCContext> = {}) {
+/** OW4: by default a role ADMIN assigned to branch_1 only. */
+function caller(
+  context: Partial<TRPCContext> = {},
+  who: { kind?: ReachKind; assigned?: string[] } = {}
+) {
   return pharmacyGeneralJournalRouter.createCaller({
-    db: {
-      $transaction: mocks.transaction,
-      pharmacyBranch: { findFirst: mocks.branchFindFirst },
-    },
+    db: withReach(
+      {
+        $transaction: mocks.transaction,
+        pharmacyBranch: { findFirst: mocks.branchFindFirst },
+      } as never,
+      who.kind ?? 'admin',
+      { branches: ['branch_1', 'branch_2'], assigned: who.assigned ?? ['branch_1'] }
+    ),
     entitlements: { organizationId: 'org_1', enabledModules: ['pharmacy-finance'], modules: [] },
     session: {
       expires: 'later',
@@ -236,5 +245,52 @@ describe('pharmacyGeneralJournal router — error mapping', () => {
     mocks.post.mockRejectedValue(new PharmacyJournalVoucherError(reason));
     await expect(caller().post(postInput)).rejects.toMatchObject({ code, message: reason });
     expect(mocks.recordAudit).not.toHaveBeenCalled();
+  });
+});
+
+describe('pharmacyGeneralJournal router — branch reach (OW4)', () => {
+  const at = (branchId: string) => ({
+    post: (c: ReturnType<typeof caller>) => c.post({ ...postInput, branchId }),
+    reverse: (c: ReturnType<typeof caller>) => c.reverse({ ...reverseInput, branchId }),
+    createDraft: (c: ReturnType<typeof caller>) => c.createDraft({ ...draft, branchId }),
+    list: (c: ReturnType<typeof caller>) => c.list({ branchId }),
+    catalog: (c: ReturnType<typeof caller>) => c.catalog({ branchId }),
+  });
+
+  it.each(['post', 'reverse', 'createDraft', 'list', 'catalog'] as const)(
+    '%s refuses an administrator assigned only to another branch',
+    async (name) => {
+      await expect(at('branch_2')[name](caller())).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Branch is outside your finance scope.',
+      });
+      expect(mocks.branchFindFirst).not.toHaveBeenCalled();
+      expect(mocks.transaction).not.toHaveBeenCalled();
+    }
+  );
+
+  it('post refuses an administrator with no assignment at all', async () => {
+    await expect(at('branch_1').post(caller({}, { assigned: [] }))).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mocks.post).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'holder'] as const)(
+    'post is admitted for the %s at any branch',
+    async (kind) => {
+      mocks.branchFindFirst.mockResolvedValue({ id: 'branch_2' });
+      mocks.post.mockResolvedValue({ voucher: { id: 'v', journalEntryId: 'e' }, replayed: false });
+      await at('branch_2').post(caller({}, { kind, assigned: [] }));
+      expect(mocks.post).toHaveBeenCalled();
+    }
+  );
+
+  it('an assigned administrator posts at their own branch only', async () => {
+    mocks.post.mockResolvedValue({ voucher: { id: 'v', journalEntryId: 'e' }, replayed: false });
+    await at('branch_1').post(caller());
+    expect(mocks.post).toHaveBeenCalledTimes(1);
+    await expect(at('branch_2').post(caller())).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mocks.post).toHaveBeenCalledTimes(1);
   });
 });

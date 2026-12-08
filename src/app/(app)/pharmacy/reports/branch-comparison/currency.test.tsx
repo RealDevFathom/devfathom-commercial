@@ -57,7 +57,7 @@ describe('branch comparison currency', () => {
     for (const amount of ['1,234.56', '25.00', '12.00', '9.00', '4.00']) {
       expect(row.getByText(`${currency} ${amount}`, { exact: false })).toBeVisible();
     }
-    expect(row.getByText(`${currency} 12.00 (3 events)`)).toBeVisible();
+    expect(row.getByText(`${currency} 12.00 (3 requests)`)).toBeVisible();
     expect(screen.getByText(/Currency basis: current organization setting/)).toHaveTextContent(
       `Currency basis: current organization setting (${currency}); historical transaction currency is not verified.`
     );

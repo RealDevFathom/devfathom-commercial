@@ -62,6 +62,21 @@ const PKG_B_ID = `pkg_b_${suffix}`;
 const PKG_A_NAME = `Inheritance Package A ${suffix}`;
 const PKG_B_NAME = `Inheritance Package B ${suffix}`;
 
+// The always-on baseline modules (src/lib/module-catalog.ts). A real database gets
+// them from the seed's catalog sync; this suite must not depend on that having run,
+// so it creates whichever are missing and removes only the ones it created.
+const BASELINE_MODULES = [
+  { key: 'dashboard', name: 'Dashboard', category: 'Core', routePrefix: '/dashboard' },
+  { key: 'admin', name: 'Administration', category: 'Core', routePrefix: '/organization' },
+  {
+    key: 'notifications',
+    name: 'Notifications',
+    category: 'Communication',
+    routePrefix: '/notifications',
+  },
+] as const;
+const createdBaselineIds: string[] = [];
+
 const ORG_AB = `org_ab_${suffix}`; // switches A -> B (tests a, b)
 const ORG_OVR = `org_ovr_${suffix}`; // overrides survive a switch (test c)
 const ORG_LEG = `org_leg_${suffix}`; // legacy copied rows + migration (test d)
@@ -87,6 +102,14 @@ describeIfDatabase('package-module inheritance, against PostgreSQL', () => {
     };
 
     await deps.withPlatformDb(async (db) => {
+      for (const baseline of BASELINE_MODULES) {
+        const existing = await db.platformModule.findUnique({ where: { key: baseline.key } });
+        if (existing) continue;
+        const created = await db.platformModule.create({
+          data: { ...baseline, band: 'BASELINE', active: true },
+        });
+        createdBaselineIds.push(created.id);
+      }
       for (const name of MODULE_NAMES) {
         await db.platformModule.create({
           data: {
@@ -149,6 +172,7 @@ describeIfDatabase('package-module inheritance, against PostgreSQL', () => {
       await db.platformModule.deleteMany({
         where: { id: { in: MODULE_NAMES.map((name) => moduleId(name)) } },
       });
+      await db.platformModule.deleteMany({ where: { id: { in: createdBaselineIds } } });
     });
   }, 60_000);
 

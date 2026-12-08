@@ -47,11 +47,11 @@ export const OWNER_SELF_APPROVAL_COPY: Record<ApprovalSecretKind, OwnerSelfAppro
   CODE: {
     catalogueLabel: 'Your approval code (for self-approval)',
     catalogueIntro:
-      'Edits stay pending until a catalogue reviewer approves them. A solo owner may approve with the current code from their authenticator app. Every approval is audited.',
+      'Edits stay pending until a catalog reviewer approves them. A solo owner may approve with the current code from their authenticator app. Every approval is audited.',
     ownEditReason:
       'Nobody else can review, so you approve with the current 6-digit code from your authenticator app.',
     ownerFallbackReason:
-      'Nobody holds the catalogue review permission, so you approve as the owner with the current 6-digit code from your authenticator app.',
+      'Nobody holds the catalog review permission, so you approve as the owner with the current 6-digit code from your authenticator app.',
     referenceLabel: 'Your approval code for reference self-approval',
     referenceOwnRowsReason:
       'Nobody else can review, so you approve the rows you imported or edited yourself with the current 6-digit code from your authenticator app.',
@@ -59,10 +59,10 @@ export const OWNER_SELF_APPROVAL_COPY: Record<ApprovalSecretKind, OwnerSelfAppro
   PIN: {
     catalogueLabel: 'Solo owner PIN (for self-approval)',
     catalogueIntro:
-      'Edits stay pending until a catalogue reviewer approves them. A solo owner may approve by entering their own fresh PIN. Every approval is audited.',
+      'Edits stay pending until a catalog reviewer approves them. A solo owner may approve by entering their own fresh PIN. Every approval is audited.',
     ownEditReason: 'Nobody else can review, so you approve with your own PIN.',
     ownerFallbackReason:
-      'Nobody holds the catalogue review permission, so you approve as the owner with your own PIN.',
+      'Nobody holds the catalog review permission, so you approve as the owner with your own PIN.',
     referenceLabel: 'Solo owner PIN for reference self-approval',
     referenceOwnRowsReason:
       'Nobody else can review, so you approve the rows you imported or edited yourself with your own PIN.',

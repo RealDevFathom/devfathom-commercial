@@ -11,6 +11,8 @@ import { ControlledRestorationDenied } from '@/lib/pharmacy/controlled-restorati
 import { hasEffectiveConsent } from '@/lib/pharmacy/consent-writer';
 import { pharmacyPromotionInput, promotionCreatorMayManage } from '@/lib/pharmacy/promotions';
 import { counterLabel } from '@/lib/pharmacy/counter-label';
+import { PharmacyMedicineError } from '@/lib/pharmacy/medicine';
+import { ZERO_PRICE_UNIT_REASON } from '@/lib/pharmacy/counter-pricing';
 import { HostedReceiptError } from '@/lib/pharmacy/hosted-receipt';
 import { sendWhatsAppReceiptLink } from '@/lib/pharmacy/hosted-receipt-service';
 import {
@@ -31,7 +33,9 @@ import { pharmacistCheckOffSignature } from '@/lib/pharmacy/pharmacist-check';
 import { PharmacyDispensingError } from '@/lib/pharmacy/dispensing';
 import {
   PharmacyRxReferenceError,
+  activeFillUsage,
   attachPrescriptionReference,
+  nextFillSequence,
   resolvePrescriptionReference,
 } from '@/lib/pharmacy/rx-prescription-reference';
 import { hasModule } from '@/lib/entitlements';
@@ -275,6 +279,7 @@ import {
   refundPharmacyTender,
   requireCurrentPharmacyBusinessDate,
 } from '@/lib/pharmacy/settlement';
+import { providerRefundDepsFor, refundPharmacyTenderRouted } from '@/lib/pharmacy/refund-entry';
 import {
   actorMayRefund,
   authenticateRefundPin,
@@ -289,6 +294,7 @@ import {
 } from '@/lib/pharmacy/day-reopen-authorization';
 
 import { assertInOrganization } from '../org-refs';
+import { branchReach, reachesBranch, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import { managerBranchIds } from '../pharmacy-manager-branches';
 import {
   LOST_SALE_OUTCOMES,
@@ -490,75 +496,65 @@ async function marginScopeFor(
       message: 'Pharmacist or manager permission is required to view brand margins.',
     });
   }
-  // Branch stock, cost and margin stay inside the caller's active branch assignment.
-  // Only a session ADMIN of this organization may read any of its active branches.
-  if (user.role === 'ADMIN' && user.organizationId === scope.organizationId) return scope;
-  const assignment = await ctx.db.pharmacyBranchAssignment.findMany({
-    where: {
-      organizationId: scope.organizationId,
-      userId: user.id,
-      branchId: branch,
-      active: true,
-      branch: { organizationId: scope.organizationId, active: true },
-    },
-    select: { branchId: true },
-  });
-  if (!assignment.some((row) => row.branchId === branch)) {
+  // Branch stock, cost and margin stay inside the caller's branch reach (OW3): an active
+  // assignment, or the owner / holder of the all-branches grant. Role ADMIN does not cross.
+  return requireBranchReach(ctx, scope, branch);
+}
+
+/** OW3: the one branch-reach refusal for the helpers below (`branchReach`, never the role). */
+async function requireBranchReach(
+  ctx: TRPCContext,
+  scope: LedgerScope,
+  branch: string
+): Promise<LedgerScope> {
+  const user = ctx.session!.user;
+  if (
+    user.organizationId !== scope.organizationId ||
+    !(await reachesBranch(
+      ctx.db,
+      { organizationId: scope.organizationId, actorId: user.id },
+      branch,
+      SWITCHED_PATH_REACH
+    ))
+  )
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
-  }
   return scope;
 }
 
 /**
  * DEV-876: a counter read (stock, lots, substitutes, upsells, pack scans, the
  * drawer and the customer's loyalty and credit) stays inside the caller's active
- * branch assignment, as the counter's writes already do. A branch outside the
- * workspace keeps `scopeFor`'s refusal; only a session ADMIN of this organization
- * may read an active branch they are not assigned to.
+ * branch reach, as the counter's writes already do. A branch outside the
+ * workspace keeps `scopeFor`'s refusal; only the owner or a holder of the all-branches
+ * grant may read an active branch they are not assigned to.
  */
 async function assignedBranchScope(ctx: TRPCContext, branch: string): Promise<LedgerScope> {
   const scope = await scopeFor(ctx, branch);
   const user = ctx.session!.user;
   if (user.organizationId !== scope.organizationId)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
-  if (user.role === 'ADMIN') return scope;
-  const assignment = await ctx.db.pharmacyBranchAssignment.findMany({
-    where: {
-      organizationId: scope.organizationId,
-      userId: user.id,
-      branchId: branch,
-      active: true,
-      branch: { organizationId: scope.organizationId, active: true },
-    },
-    select: { branchId: true },
-  });
-  if (!assignment.some((row) => row.branchId === branch)) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
-  }
-  return scope;
+  return requireBranchReach(ctx, scope, branch);
 }
 
 /**
- * DEV-909: a customer's detailed points history is shown for every branch only to a session
- * ADMIN of the organization (the owner). Other staff, branch managers included, see it for the
- * active branches they are assigned to; the shared points balance is not limited.
+ * DEV-909 / OW3: a customer's detailed points history is shown for every branch only to someone
+ * who works at every branch (the owner or a holder of the all-branches grant). Other staff, branch
+ * managers and administrators included, see it for the active branches they are assigned to; the
+ * shared points balance is not limited.
  */
 async function visibleLoyaltyBranches(
   ctx: TRPCContext,
   scope: LedgerScope
 ): Promise<string[] | undefined> {
   const user = ctx.session!.user;
-  if (user.role === 'ADMIN' && user.organizationId === scope.organizationId) return undefined;
-  const rows = await ctx.db.pharmacyBranchAssignment.findMany({
-    where: {
-      organizationId: scope.organizationId,
-      userId: user.id,
-      active: true,
-      branch: { organizationId: scope.organizationId, active: true },
-    },
-    select: { branchId: true },
-  });
-  return [...new Set([scope.branchId, ...rows.map((row) => row.branchId)])];
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId: scope.organizationId, actorId: user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
+  if (reach.organisationWide) return undefined;
+  return [...new Set([scope.branchId, ...reach.branchIds])];
 }
 
 type SaleLineInput = Parameters<typeof addSaleLine>[2];
@@ -567,27 +563,13 @@ const COUNTER_LINE_PRICING = { applyCounterPromotions: true } as const;
 
 /**
  * #727: promotions are managed by a `pharmacy:manage` holder (capability checked by the
- * procedure) for a branch they are assigned to; an organization ADMIN may use any branch.
+ * procedure) for a branch they reach (assigned, or the owner / an all-branches holder).
  */
 async function promotionScope(ctx: TRPCContext, branch: string): Promise<LedgerScope> {
   const scope = await branchScopeOrForbidden(ctx, branch);
   if (ctx.organization?.vertical !== 'PHARMACY')
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Pharmacy workspace required.' });
-  const user = ctx.session!.user;
-  if (user.role === 'ADMIN' && user.organizationId === scope.organizationId) return scope;
-  const assignment = await ctx.db.pharmacyBranchAssignment.findFirst({
-    where: {
-      organizationId: scope.organizationId,
-      userId: user.id,
-      branchId: branch,
-      active: true,
-      branch: { organizationId: scope.organizationId, active: true },
-    },
-    select: { branchId: true },
-  });
-  if (assignment?.branchId !== branch)
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
-  return scope;
+  return requireBranchReach(ctx, scope, branch);
 }
 type CounterLineRequest = Omit<
   SaleLineInput,
@@ -812,7 +794,13 @@ async function refundTenderInTransaction(
   db: ScopedDb,
   scope: LedgerScope,
   refund: TenderRefund,
-  receiptAccess: boolean
+  receiptAccess: boolean,
+  /**
+   * Whether a certified provider's refund may run its own committed steps from here. False where
+   * the refund is booked in the same transaction as a stock return that must not be left
+   * half-done (DEV-1073): a provider tender is then refused as uncertified, never called here.
+   */
+  providerPath = false
 ) {
   const tender = await db.pharmacyTender.findFirst({
     where: {
@@ -832,12 +820,21 @@ async function refundTenderInTransaction(
     // owner with a fresh PIN (DEV-647), so any open till of the branch may pay the
     // refund out (DEV-821).
     const terminalPosting = tender && (await anyCardTerminalTender(db, scope, [tender]));
+    const providerRefunds = providerPath
+      ? await providerRefundDepsFor(scope, tender?.provider ?? null)
+      : null;
     const book = () =>
-      refundPharmacyTender(db, scope, refund, {
-        ...(terminalPosting ? { recordProviderRefundOwed: true } : {}),
-        requireCurrentBusinessDate: true,
-        drawerOperator: { kind: 'COUNTER', actorIsManager: true },
-      });
+      refundPharmacyTenderRouted(
+        db,
+        scope,
+        refund,
+        {
+          ...(terminalPosting ? { recordProviderRefundOwed: true } : {}),
+          requireCurrentBusinessDate: true,
+          drawerOperator: { kind: 'COUNTER', actorIsManager: true },
+        },
+        providerRefunds
+      );
     if (terminalPosting) {
       // This counter command also books a provider liability. Invoke the accounts write
       // procedure in this transaction, after the existing refund and branch controls.
@@ -860,9 +857,13 @@ async function refundTenderInTransaction(
       Prisma.sql`SELECT id FROM pharmacy_family_accounts WHERE id=${charge.familyAccountId} AND "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId} FOR UPDATE`
     );
   }
-  const result = await refundPharmacyTender(db, scope, refund, {
-    requireCurrentBusinessDate: true,
-  });
+  const result = await refundPharmacyTenderRouted(
+    db,
+    scope,
+    refund,
+    { requireCurrentBusinessDate: true },
+    null
+  );
   if (charge && 'refundId' in result && typeof result.refundId === 'string') {
     const id = `khata-refund:${result.refundId}`;
     const prior = await db.pharmacyKhataEvent.findFirst({
@@ -946,6 +947,27 @@ async function cashShiftScope(
 }
 
 /**
+ * DEV-958: closing a shift needs its own permission, on top of the cash-shift gate above (which
+ * still decides the branch and whose shift). It is checked through `can()`, so an explicit DENY
+ * wins and the owner's pharmacy-wide grant covers it. Day close keeps its own separate permission.
+ */
+async function requireShiftClosePermission(ctx: TRPCContext): Promise<void> {
+  const allowed = await can(
+    subjectFromSession(ctx.session!.user),
+    'pharmacy:shift-close',
+    undefined,
+    {
+      db: ctx.db,
+    }
+  );
+  if (!allowed)
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'You do not have permission to close a shift.',
+    });
+}
+
+/**
  * DEV-977B: the cash-shift gate of a line change, on the branch's current business day: the same
  * rule a payment meets (settlement.ts), plus a bill whose shift has closed.
  */
@@ -1003,6 +1025,13 @@ async function refuseUnusableRegisteredCounter(
 }
 
 function fail(error: unknown): never {
+  // A sale unit whose price cannot be derived (it would be zero) is a plain refusal for that
+  // one line, not a server fault.
+  if (error instanceof PharmacyMedicineError && error.reason === 'INVALID_PRICE')
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: error.message === error.reason ? ZERO_PRICE_UNIT_REASON : error.message,
+    });
   if (error instanceof PrepaidPinError)
     throw new TRPCError({ code: 'FORBIDDEN', message: error.message });
   if (error instanceof PrepaidError)
@@ -1075,7 +1104,9 @@ function fail(error: unknown): never {
     throw new TRPCError({
       code:
         error.reason === 'OPEN_DRAWER' ||
+        error.reason === 'IDEMPOTENCY_CONFLICT' ||
         error.reason === 'CARD_TERMINAL_PAYMENT_OPEN' ||
+        error.reason === 'PROVIDER_REFUND_OPEN' ||
         SHIFT_CONFLICTS.has(error.reason)
           ? 'CONFLICT'
           : error.reason === 'DRAWER_NOT_YOURS' || error.reason.startsWith('SHIFT_APPROVAL_')
@@ -1274,10 +1305,15 @@ async function counterReceiptGrant(
     select: { branchId: true },
   });
   const assigned = new Set(rows.map((row) => row.branchId));
-  // Session role only. An organization-role key is not an administrator grant.
-  // An assigned admin still reaches every other active branch of this organization.
-  const orgAdmin = user.role === 'ADMIN' && user.organizationId === scope.organizationId;
-  return { scope, assigned, orgAdmin };
+  // OW3: crossing branches is `branchReach` alone (the owner, or a holder of the personal
+  // all-branches grant). Role ADMIN, and an organization-role key, are not a branch grant.
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId: scope.organizationId, actorId: user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
+  return { scope, assigned, orgAdmin: reach.organisationWide };
 }
 
 function annotateOrgAdminReceiptAccess(ctx: TRPCContext, branch: string, assigned: Set<string>) {
@@ -1346,14 +1382,14 @@ export async function canAccessPharmacyCounter(ctx: TRPCContext): Promise<boolea
     return false;
   }
 
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId, actorId: user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
   const branch = await ctx.db.pharmacyBranch.findFirst({
-    where: {
-      organizationId,
-      active: true,
-      ...(user.role === 'ADMIN'
-        ? {}
-        : { branchAssignments: { some: { organizationId, userId: user.id, active: true } } }),
-    },
+    where: { organizationId, active: true, id: { in: reach.branchIds } },
     select: { id: true },
   });
   if (!branch) return false;
@@ -1408,15 +1444,27 @@ export function requireDrawerManagerAccess(ctx: TRPCContext, branch: string): Pr
 async function closeAccessDecision(ctx: TRPCContext, branch?: string): Promise<boolean> {
   const user = ctx.session?.user;
   if (!user) return false;
+  const organizationId = ctx.entitlements?.organizationId;
+  if (!organizationId || user.organizationId !== organizationId) return false;
+  // Closing the day is allowed only where the person reaches the branch: every active branch for the
+  // owner (or a holder of the all-branches grant), otherwise the branches they are assigned to.
+  // Role ADMIN and the close permission say what they may do, never where.
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId, actorId: user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
+  const reached =
+    branch === undefined ? reach.branchIds.length > 0 : reach.branchIds.includes(branch);
+  if (!reached) return false;
   if (user.role === 'ADMIN') return true;
   const subject = subjectFromSession(user);
   const options = { db: ctx.db, source: 'TRPC' as const };
   if (await can(subject, 'pharmacy:close', undefined, options)) return true;
-  // DEV-31: a manager may close the day too, but only on a branch they are
-  // actively assigned to. An explicit `pharmacy:close` DENY, from the role or a
-  // user override, still wins over the manager grant.
-  const organizationId = ctx.entitlements?.organizationId;
-  if (organizationId && (await can(subject, 'pharmacy:manage', undefined, options))) {
+  // DEV-31: a manager may close the day too, on a branch they reach. An explicit
+  // `pharmacy:close` DENY, from the role or a user override, still wins over the manager grant.
+  if (await can(subject, 'pharmacy:manage', undefined, options)) {
     const member = await ctx.db.user.findUnique({
       where: { id: user.id },
       select: {
@@ -1445,20 +1493,7 @@ async function closeAccessDecision(ctx: TRPCContext, branch?: string): Promise<b
       member?.organizationId === organizationId &&
       !!member.status &&
       ACTIVE_STATUSES.has(member.status);
-    const assignment =
-      closeDenied || !activeMember
-        ? null
-        : await ctx.db.pharmacyBranchAssignment.findFirst({
-            where: {
-              organizationId,
-              userId: user.id,
-              ...(branch === undefined ? {} : { branchId: branch }),
-              active: true,
-              branch: { organizationId, active: true },
-            },
-            select: { branchId: true },
-          });
-    if (member && assignment) return true;
+    return !closeDenied && activeMember;
   }
   return false;
 }
@@ -1501,9 +1536,10 @@ async function requireCloseAccess(ctx: TRPCContext, branch: string) {
  * DEV-505: the branches `requireCloseAccess` would let this actor close, so the
  * day-close screen offers only those (DEV-127's `canClosePharmacyDay` answers
  * the rail and the console gate from the same rule). An administrator or a
- * `pharmacy:close` holder reaches every active branch; a Manager
- * (`pharmacy:manage`) only the active branches they are assigned to, unless
- * `pharmacy:close` is explicitly denied. Everyone else gets none. Each close
+ * `pharmacy:close` holder reaches the branches they reach (every active branch for the owner or
+ * an all-branches holder, otherwise their assigned ones); a Manager (`pharmacy:manage`) only
+ * the active branches they are assigned to, unless `pharmacy:close` is explicitly denied.
+ * Everyone else gets none. Each close
  * still re-runs `requireCloseAccess` on its branch.
  */
 export async function dayCloseBranchIds(ctx: TRPCContext): Promise<'ALL' | string[]> {
@@ -1516,10 +1552,25 @@ export async function dayCloseBranchIds(ctx: TRPCContext): Promise<'ALL' | strin
     !hasModule(ctx.entitlements, 'pharmacy-counter')
   )
     return [];
-  if (user.role === 'ADMIN') return 'ALL';
+  // Day close is limited to the branches the person reaches: the owner and a holder of the
+  // all-branches grant every active branch, everyone else only their assigned active branches.
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId, actorId: user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
+  // An organisation-wide person who holds neither the close nor the manage permission cannot
+  // close anywhere, so list nothing: the list must agree with `requireCloseAccess`.
+  if (reach.organisationWide) return (await closeAccessDecision(ctx)) ? 'ALL' : [];
   const options = { db: ctx.db, source: 'TRPC' as const };
-  if (await can(subjectFromSession(user), 'pharmacy:close', undefined, options)) return 'ALL';
-  return managerBranchIds(ctx, 'pharmacy:close');
+  if (
+    user.role === 'ADMIN' ||
+    (await can(subjectFromSession(user), 'pharmacy:close', undefined, options))
+  )
+    return reach.branchIds;
+  const manager = await managerBranchIds(ctx, 'pharmacy:close');
+  return manager.filter((id) => reach.branchIds.includes(id));
 }
 
 /**
@@ -1663,8 +1714,16 @@ export const pharmacySalesRouter = router({
   manualPaymentSettings: protectedProcedure
     .input(z.object({ branchId }))
     .query(async ({ ctx, input }) => {
+      const user = ctx.session!.user;
       const scope =
-        ctx.session!.user.role === 'ADMIN'
+        user.organizationId &&
+        (await reachesBranch(
+          ctx.db,
+          { organizationId: user.organizationId, actorId: user.id },
+          input.branchId,
+          SWITCHED_PATH_REACH
+        )) &&
+        user.role === 'ADMIN'
           ? await branchScopeOrForbidden(ctx, input.branchId)
           : await requireCounterReceiptAccess(ctx, input.branchId, true);
       return readManualPaymentSettings(ctx.db, scope);
@@ -2342,6 +2401,8 @@ export const pharmacySalesRouter = router({
           kind: z.enum(['PAID_IN', 'PAID_OUT']),
           amountMinor: z.number().int().positive(),
           reason: z.string().trim().min(1),
+          // X1: one key per submission (generated once per dialog); a retry reuses it.
+          idempotencyKey: z.string().trim().min(8).max(128),
         })
         .strict()
     )
@@ -2448,6 +2509,7 @@ export const pharmacySalesRouter = router({
     .mutation(async ({ ctx, input }) => {
       try {
         const { scope, actorIsManager } = await cashShiftScope(ctx, input.branchId);
+        await requireShiftClosePermission(ctx);
         const approval = input.approval
           ? await authorizeCashShiftVariance(
               ctx.db,
@@ -3192,7 +3254,7 @@ export const pharmacySalesRouter = router({
         });
         if ('blocked' in pin) return pin;
         return await ctx.db.$transaction((tx) =>
-          refundTenderInTransaction(ctx, txDb(tx), scope, refund, receiptAccess)
+          refundTenderInTransaction(ctx, txDb(tx), scope, refund, receiptAccess, true)
         );
       } catch (error) {
         fail(error);
@@ -3270,6 +3332,8 @@ export const pharmacySalesRouter = router({
           quotation: z.boolean().default(false),
           // DEV-725: the counter device whose drawer will take this bill's cash.
           deviceId: z.string().min(1).optional(),
+          // X11b: generated once per attempt; a retry with the same key returns the first bill.
+          clientRequestKey: z.string().min(8).max(128).optional(),
         })
         .strict()
         .refine((value) => value.quotation || value.deviceId !== undefined, {
@@ -3295,7 +3359,7 @@ export const pharmacySalesRouter = router({
         // regulatory gate (which keeps its own refusal and audit), before the insert.
         return await ctx.db.$transaction(async (tx) => {
           const db = txDb(tx);
-          return createSale(db, scope, input.quotation, async () => {
+          const precondition = async () => {
             if (input.quotation) return;
             // DEV-631: no counter bill is opened while today's business day is closed.
             await requirePharmacyTodayOpenForTrading(db, scope);
@@ -3304,7 +3368,13 @@ export const pharmacySalesRouter = router({
             const drawer = await lockOpenPharmacyDrawer(db, scope, input.deviceId);
             // DEV-769: cash is refused on a drawer from an earlier day, so the bill is too.
             await requireTodaysPharmacyDrawer(db, scope, drawer);
-          });
+          };
+          return input.clientRequestKey
+            ? createSale(db, scope, input.quotation, precondition, {
+                key: input.clientRequestKey,
+                payload: { quotation: input.quotation, deviceId: input.deviceId ?? null },
+              })
+            : createSale(db, scope, input.quotation, precondition);
         });
       } catch (error) {
         fail(error);
@@ -3867,11 +3937,11 @@ export const pharmacySalesRouter = router({
           )
             return blocked();
           const units = input.quantity * input.canonicalUnitsPerSaleUnit;
+          const usage = activeFillUsage(rx.fills);
           if (
             !Number.isSafeInteger(units) ||
-            rx.fills.reduce((sum, fill) => sum + fill.quantityCanonicalUnits, 0) + units >
-              rx.authorizedCanonicalUnits ||
-            rx.fills.length > rx.prescription.authorizedRepeats
+            usage.filled + units > rx.authorizedCanonicalUnits ||
+            usage.events > rx.prescription.authorizedRepeats
           )
             return { blocked: 'Prescription quantity or repeat allowance is exhausted.' };
           if (
@@ -3892,7 +3962,9 @@ export const pharmacySalesRouter = router({
               // DEV-962: the dispensing branch, so only it records this fill's refill reminder.
               branchId: scope.branchId,
               prescriptionLineId: rx.id,
-              fillSequence: rx.fills.length + 1,
+              // Bound to this sale line, so voiding the sale gives the quantity back.
+              saleLineId: result.line.id,
+              fillSequence: nextFillSequence(rx.fills),
               quantityCanonicalUnits: units,
               dispensedByUserId: pharmacist.id,
               idempotencyKey: `controlled:${result.line.id}`,
@@ -5149,27 +5221,23 @@ export const pharmacySalesRouter = router({
 
   /**
    * The branches this counter may open a bill against, with the money format.
-   * DEV-830 (F04): the caller's active assignments, as the counter's gate admits them;
-   * a session ADMIN of this organization keeps every active branch.
+   * DEV-830 (F04) / OW3: the caller's branch reach, as the counter's gate admits it: their
+   * active assignments, or every active branch for the owner and an all-branches holder.
    */
   counterBranches: protectedProcedure.query(async ({ ctx }) => {
     const organizationId = ctx.entitlements?.organizationId;
     if (!organizationId) throw new TRPCError({ code: 'UNAUTHORIZED' });
     const user = ctx.session.user;
-    const orgAdmin = user.role === 'ADMIN' && user.organizationId === organizationId;
+    const reach = await branchReach(
+      ctx.db,
+      { organizationId, actorId: user.id },
+      undefined,
+      SWITCHED_PATH_REACH
+    );
+    const orgAdmin = reach.organisationWide;
     const [branches, organization] = await Promise.all([
       ctx.db.pharmacyBranch.findMany({
-        where: {
-          organizationId,
-          active: true,
-          ...(orgAdmin
-            ? {}
-            : {
-                branchAssignments: {
-                  some: { organizationId, userId: user.id, active: true },
-                },
-              }),
-        },
+        where: { organizationId, active: true, id: { in: reach.branchIds } },
         // DEV-958A: the hour each branch's business day ends at, so the counter stamps the
         // same day the server checks.
         select: {

@@ -1,4 +1,4 @@
-import { formatUtcInstant } from '@/lib/utc-instant';
+import { formatWorkspaceDateTime, pharmacyShopTimezone } from '@/lib/timezone';
 import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
 import { unstable_rethrow } from 'next/navigation';
@@ -10,6 +10,13 @@ import { pharmacyPrepaidRouter } from '../prepaid-router';
 import { prepaidTierSettings } from '@/lib/pharmacy/prepaid-tiers';
 import { TierSettingsForm, PrepaidPaymentForm, PrepaidPinForm } from './forms';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
+// Plain names for the prepaid ledger's entry kinds.
+const ENTRY_KIND_LABELS: Record<string, string> = {
+  PAYMENT: 'Upfront payment',
+  SPEND: 'Spent at the counter',
+  REFUND: 'Refund',
+};
+
 export default async function PrepaidPage({
   searchParams,
 }: {
@@ -35,6 +42,8 @@ export default async function PrepaidPage({
         </SectionCard>
       </div>
     );
+  // Times show on the organisation's clock (Asia/Karachi by default).
+  const shopTime = (value: Date | string) => formatWorkspaceDateTime(value, data.timeZone);
   const current = data.versions[0];
   const settings = current
     ? prepaidTierSettings.parse({ tiers: current.tiers, refundable: current.refundable })
@@ -59,7 +68,7 @@ export default async function PrepaidPage({
         <TierSettingsForm tiers={settings.tiers} refundable={settings.refundable} />
         {current && (
           <p className="mt-4 text-sm text-text-muted">
-            Version {current.version} · effective {formatUtcInstant(current.effectiveFrom)}
+            Version {current.version} · effective {shopTime(current.effectiveFrom)}
           </p>
         )}
         {data.versions.length > 1 && (
@@ -67,7 +76,7 @@ export default async function PrepaidPage({
             <summary className="cursor-pointer py-3">Dated settings history</summary>
             {data.versions.map((v) => (
               <p key={v.id} className="break-words py-2 text-sm">
-                Version {v.version} · {formatUtcInstant(v.effectiveFrom)} ·{' '}
+                Version {v.version} · {shopTime(v.effectiveFrom)} ·{' '}
                 {v.refundable ? 'Refundable' : 'Non-refundable'} ·{' '}
                 {prepaidTierSettings
                   .parse({ tiers: v.tiers, refundable: v.refundable })
@@ -92,6 +101,7 @@ export default async function PrepaidPage({
           }))}
           branches={data.branches}
           customerId={customerId}
+          timeZone={data.timeZone}
         />
       </SectionCard>
       <SectionCard title="Customer prepaid PIN" titleLevel={2}>
@@ -104,7 +114,12 @@ export default async function PrepaidPage({
         {!data.customers.length ? (
           <p>No matching active customer. Link a consenting customer at the counter first.</p>
         ) : (
-          <div className="overflow-x-auto">
+          <div
+            role="region"
+            aria-label="Customer prepaid balances"
+            tabIndex={0}
+            className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
             <table className="w-full text-sm">
               <thead className="font-mono text-xs uppercase">
                 <tr>
@@ -148,7 +163,8 @@ export default async function PrepaidPage({
             data.entries.map((e) => (
               <div key={e.id} className="break-words border-b border-border-subtle py-3 text-sm">
                 <p>
-                  {formatUtcInstant(e.createdAt)} · {e.kind} · PKR {formatMinor(e.amountMinor)}
+                  {shopTime(e.createdAt)} · {ENTRY_KIND_LABELS[e.kind] ?? 'Other entry'} · PKR{' '}
+                  {formatMinor(e.amountMinor)}
                 </p>
                 <p>
                   Balance: PKR {formatMinor(e.balanceAfterMinor)} · Tier: {e.tierBefore ?? 'None'} →{' '}
@@ -157,7 +173,7 @@ export default async function PrepaidPage({
                 {e.refundable !== null && (
                   <p>{e.refundable ? 'Refundable' : 'Non-refundable'} upfront payment</p>
                 )}
-                <p>Reference: {e.id}</p>
+                {Number.isInteger(e.sequence) && <p>Entry no. {e.sequence}</p>}
               </div>
             ))
           ) : (
@@ -170,8 +186,10 @@ export default async function PrepaidPage({
 }
 async function loadPrepaid(customerId?: string) {
   try {
-    const caller = pharmacyPrepaidRouter.createCaller(await createTRPCContext());
-    return await caller.overview({ customerId });
+    const ctx = await createTRPCContext();
+    const caller = pharmacyPrepaidRouter.createCaller(ctx);
+    const overview = await caller.overview({ customerId });
+    return { ...overview, timeZone: pharmacyShopTimezone(ctx.organization?.timezone) };
   } catch (error) {
     unstable_rethrow(error);
     return null;

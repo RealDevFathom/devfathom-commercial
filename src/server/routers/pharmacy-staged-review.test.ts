@@ -18,6 +18,7 @@ import { gzipSync } from 'node:zlib';
 import { pharmacyStagedReviewRouter } from './pharmacy-staged-review';
 import { syntheticLegacyCatalogue } from '@/lib/pharmacy/migration/fixtures/synthetic-legacy-catalogue';
 import type { TRPCContext } from '../trpc';
+import { reachUserRow } from '../../../tests/helpers/branch-reach-fakes';
 
 const scope = { branchId: 'branch_a', sourceId: 'source_a', batchId: 'batch_a' };
 function makeDb() {
@@ -42,8 +43,8 @@ function makeDb() {
     },
     user: {
       findUnique: vi.fn().mockResolvedValue({ organizationRole: null, permissionOverrides: [] }),
-      // The tenant owner (an ADMIN with no role yet) reaches every branch.
-      findFirst: vi.fn().mockResolvedValue({ organizationRole: null }),
+      // The owner by the one rule (system Owner role AND role ADMIN) reaches every branch.
+      findFirst: vi.fn().mockResolvedValue(reachUserRow('owner')),
     },
     pharmacyBranch: {
       findFirst: vi.fn().mockResolvedValue({ id: 'branch_a' }),
@@ -126,7 +127,7 @@ describe('staged review authorization and reads', () => {
     expect(db.pharmacyMigrationBatch.findFirst).not.toHaveBeenCalled();
     expect(db.pharmacyMigrationRow.findMany).not.toHaveBeenCalled();
   });
-  it('requires catalogue edit for both upload steps even for an administrator', async () => {
+  it('requires catalog edit for both upload steps even for an administrator', async () => {
     db.user.findUnique.mockResolvedValue({
       organizationRole: null,
       permissionOverrides: [{ capability: 'pharmacy:catalogue-edit', effect: 'DENY' }],
@@ -144,12 +145,37 @@ describe('staged review authorization and reads', () => {
   });
   it('rejects branch substitution before reading source or batch', async () => {
     db.pharmacyBranch.findFirst.mockResolvedValue(null);
-    await expect(caller().stagedRows(scope)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(caller().stagedRows(scope)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(db.pharmacyBranch.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { organizationId: 'org_a', id: 'branch_a', active: true } })
     );
     expect(db.pharmacyMigrationBatch.findFirst).not.toHaveBeenCalled();
   });
+  it.each([
+    ['stagedRows', () => caller().stagedRows(scope)],
+    ['stageBatch', () => caller().stageBatch(staging)],
+  ] as const)(
+    'refuses a branch id that is absent for %s exactly as one the person is not admitted to',
+    async (_name, call) => {
+      const refusal = () =>
+        call().then(
+          () => null,
+          (error: { code?: string; message?: string }) => ({
+            code: error.code,
+            message: error.message,
+          })
+        );
+
+      // The branch exists in the workspace, but this administrator reaches none of them.
+      db.pharmacyBranch.findMany.mockResolvedValue([]);
+      const outOfBranch = await refusal();
+      db.pharmacyBranch.findFirst.mockResolvedValue(null);
+      const absent = await refusal();
+
+      expect(absent).toEqual({ code: 'NOT_FOUND', message: 'Branch not found.' });
+      expect(outOfBranch).toEqual(absent);
+    }
+  );
   it('rejects wrong source/batch pairing before rows are read', async () => {
     db.pharmacyMigrationBatch.findFirst.mockResolvedValue(null);
     await expect(caller().stagedRows(scope)).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -198,7 +224,7 @@ describe('staged review authorization and reads', () => {
     );
   });
   it('DEV-1002: lists the rows a bulk creation could not create, each with its reason', async () => {
-    const reason = 'A value in this row is not accepted by the catalogue.';
+    const reason = 'A value in this row is not accepted by the catalog.';
     db.pharmacyStagedMedicineLink.findMany
       .mockResolvedValueOnce([{ sourceKey: 'key' }])
       .mockResolvedValueOnce([{ sourceKey: 'key', notCreatedReason: reason }]);
@@ -457,7 +483,7 @@ describe('production batch staging', () => {
   );
   it('rejects a foreign branch before any writes', async () => {
     db.pharmacyBranch.findFirst.mockResolvedValue(null);
-    await expect(caller().stageBatch(staging)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(caller().stageBatch(staging)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(db.pharmacyMigrationBatch.create).not.toHaveBeenCalled();
   });
   it.each([
@@ -471,15 +497,15 @@ describe('production batch staging', () => {
   });
 });
 
-describe('DEV-851 legacy catalogue staging', () => {
+describe('DEV-851 legacy catalog staging', () => {
   const legacy = readFileSync(
     join(process.cwd(), 'src/lib/pharmacy/migration/fixtures/legacy-catalogue-export-synthetic.csv')
   );
-  const catalogue = Buffer.from(syntheticLegacyCatalogue(18_933));
+  const catalog = Buffer.from(syntheticLegacyCatalogue(18_933));
   const legacyStaging = {
     branchId: 'branch_a',
     fileName: 'legacy-catalogue.csv',
-    content: gzipSync(catalogue).toString('base64'),
+    content: gzipSync(catalog).toString('base64'),
     encoding: 'gzip' as const,
     mapping: { product: 0, pack: 3, mrp: 4, cost: 5, quantity: 6 },
     quantityUnit: 'PACKS' as const,
@@ -537,7 +563,7 @@ describe('DEV-851 legacy catalogue staging', () => {
       id: 'source_prev',
       kind: 'EXCEL_CSV',
       fileName: 'legacy-catalogue.csv',
-      byteSize: BigInt(catalogue.length),
+      byteSize: BigInt(catalog.length),
       contentHash: 'b'.repeat(64),
     });
     db.pharmacyMigrationBatch.findMany.mockResolvedValue([

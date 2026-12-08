@@ -19,17 +19,28 @@
  *
  * Skipped unless TEST_DATABASE_URL names a disposable database.
  */
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { compare, hash } from 'bcryptjs';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-const mail = vi.hoisted(() => ({ send: vi.fn(), sync: vi.fn() }));
+const mail = vi.hoisted(() => ({ send: vi.fn(), sync: vi.fn(), providerSync: vi.fn() }));
 
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: vi.fn() }));
 // The mail provider is the outside world: sending and syncing are captured, never performed.
 vi.mock('@/lib/email/adapter', () => ({
-  adapterForMailbox: () => ({ sendMessage: mail.send, getMessage: vi.fn(async () => null) }),
+  adapterForMailbox: () => ({
+    sendMessage: mail.send,
+    sync: mail.providerSync,
+    getMessage: vi.fn(async () => null),
+  }),
+}));
+vi.mock('@/lib/email/oauth', () => ({
+  buildConsentUrl: () => 'https://fixture.invalid',
+  exchangeCode: async (_provider: string, code: string) => ({
+    emailAddress: code.endsWith('A') ? 'fixture@Example.invalid' : 'Fixture@example.invalid',
+    refreshToken: 'synthetic-refresh',
+  }),
 }));
 vi.mock('@/lib/email/sync', () => ({ syncMailbox: mail.sync }));
 vi.mock('@/lib/email', async (importOriginal) => ({
@@ -155,6 +166,14 @@ function context(db: ScopedDb, actor: Actor): TRPCContext {
 /** One request: its own tenant transaction, as the tRPC route runs it. */
 const as = <T>(actor: Actor, run: (caller: ReturnType<typeof app.createCaller>) => Promise<T>) =>
   withTenantDb(organizationId, (db) => run(app.createCaller(context(db, actor))));
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { resolve, promise };
+}
 
 async function count(table: string): Promise<number> {
   const result = await client.query(
@@ -397,6 +416,7 @@ describeIfDatabase('DEV-1053 a support session cannot create lasting access (Pos
         as('support', (caller) =>
           caller.email.sendMessage({
             mailboxId: MAILBOX,
+            idempotencyKey: randomUUID(),
             to: ['operator@test.invalid'],
             subject: 'Forwarded',
             html: '<p>reset link</p>',
@@ -453,6 +473,7 @@ describeIfDatabase('DEV-1053 a support session cannot create lasting access (Pos
       await as('owner', (caller) =>
         caller.email.sendMessage({
           mailboxId: MAILBOX,
+          idempotencyKey: randomUUID(),
           to: ['supplier@test.invalid'],
           subject: 'Order',
           html: '<p>Order attached</p>',
@@ -464,6 +485,117 @@ describeIfDatabase('DEV-1053 a support session cannot create lasting access (Pos
         RESET_MAIL,
       ]);
       expect(row.rows[0].isRead).toBe(true);
+    });
+
+    it('retains a local read when a refresh returns an unread provider snapshot', async () => {
+      const { syncMailbox } =
+        await vi.importActual<typeof import('@/lib/email/sync')>('@/lib/email/sync');
+      mail.providerSync.mockResolvedValueOnce({
+        messages: [
+          {
+            providerMessageId: 'provider-1',
+            fromAddr: 'fixture@example.invalid',
+            toAddrs: [],
+            ccAddrs: [],
+            subject: 'Fixture',
+            snippet: 'Fresh snippet',
+            isRead: false,
+            hasAttachments: false,
+            sentAt: new Date(),
+          },
+        ],
+      });
+      await as('owner', (caller) => caller.email.markRead({ id: RESET_MAIL }));
+      await withTenantDb(organizationId, (db) =>
+        syncMailbox(db, {
+          id: MAILBOX,
+          type: 'GMAIL',
+          emailAddress: 'owner@test.invalid',
+          credentials: 'synthetic',
+        })
+      );
+      const row = await client.query('SELECT snippet, "isRead" FROM email_messages WHERE id = $1', [
+        RESET_MAIL,
+      ]);
+      expect(row.rows).toEqual([{ snippet: 'Fresh snippet', isRead: true }]);
+    });
+
+    it('claims one send across concurrent calls and replays only confirmed matching mail', async () => {
+      const input = {
+        mailboxId: MAILBOX,
+        idempotencyKey: randomUUID(),
+        to: ['fixture@example.invalid'],
+        subject: 'Synthetic subject',
+        html: 'Synthetic text',
+      };
+      const send = () => as('owner', (caller) => caller.email.sendMessage(input));
+      const started = deferred();
+      const complete = deferred();
+      mail.send.mockClear().mockImplementationOnce(async () => {
+        started.resolve();
+        await complete.promise;
+      });
+      const first = send();
+      try {
+        await started.promise;
+        await expect(send()).rejects.toMatchObject({ code: 'CONFLICT' });
+      } finally {
+        complete.resolve();
+      }
+      await expect(first).resolves.toEqual({ success: true });
+      await expect(send()).resolves.toEqual({ success: true });
+      await expect(
+        as('owner', (caller) => caller.email.sendMessage({ ...input, subject: 'Changed' }))
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(mail.send).toHaveBeenCalledTimes(1);
+      await flushAuditWritesForTest();
+      const rows = await refusalAudits('email.sendMessage');
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.every((row) => row.input === '[skipped]')).toBe(true);
+    });
+
+    it('preserves the send claim after an uncertain provider outcome', async () => {
+      mail.send.mockClear().mockRejectedValueOnce(new Error('synthetic provider detail'));
+      const input = {
+        mailboxId: MAILBOX,
+        idempotencyKey: randomUUID(),
+        to: ['fixture@example.invalid'],
+        subject: 'Test',
+        html: 'Test',
+      };
+      const send = () => as('owner', (caller) => caller.email.sendMessage(input));
+      await expect(send()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(send()).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(mail.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('links simultaneous callbacks for the same account to one mailbox', async () => {
+      vi.stubEnv('EMAIL_TOKEN_ENC_KEY', 'synthetic-email-encryption-key');
+      try {
+        const start = () =>
+          as('owner', (caller) => caller.email.connectStart({ provider: 'GMAIL' }));
+        const [first, second] = await Promise.all([start(), start()]);
+        const connect = (state: string, code: string) =>
+          as('owner', (caller) => caller.email.connectCallback({ provider: 'GMAIL', state, code }));
+        const [one, two] = await Promise.all([
+          connect(first.state, 'fixture-A'),
+          connect(second.state, 'fixture-B'),
+        ]);
+        expect(one.mailboxId).toBe(two.mailboxId);
+        const rows = await client.query(
+          'SELECT id FROM mailboxes WHERE "userId" = $1 AND lower("emailAddress") = $2',
+          [OWNER, 'fixture@example.invalid']
+        );
+        expect(rows.rows).toEqual([{ id: one.mailboxId }]);
+        await expect(connect(second.state, 'fixture-B')).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+        });
+        const audits = await refusalAudits('email.connectCallback');
+        expect(audits).toHaveLength(3);
+        expect(audits.every((row) => row.input === '[skipped]')).toBe(true);
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     it('lets the owner and a visitor request a reset, and a visitor complete one', async () => {

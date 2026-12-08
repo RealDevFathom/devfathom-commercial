@@ -83,6 +83,7 @@ vi.mock('@/lib/pharmacy/accounts/ap-aging', async () => ({
 import { PharmacyApInvoiceError } from '@/lib/pharmacy/accounts/ap-invoices';
 import { moduleForPath, moduleForProcedure } from '@/lib/module-catalog';
 import type { TRPCContext } from '../trpc';
+import { withReach, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 import { pharmacyApInvoicesRouter } from './pharmacy-ap-invoices';
 
 const TX = { tx: true };
@@ -90,16 +91,27 @@ const TX = { tx: true };
 const withoutPin = (input: object) =>
   Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'pin'));
 
-function caller(context: Partial<TRPCContext> = {}) {
+/**
+ * OW4: by default the signed-in person is a role ADMIN assigned to branch_1 only. The owner and
+ * an all-branches holder reach every branch; an administrator reaches only the branches assigned.
+ */
+function caller(
+  context: Partial<TRPCContext> = {},
+  who: { kind?: ReachKind; assigned?: string[] } = {}
+) {
   return pharmacyApInvoicesRouter.createCaller({
-    db: {
-      $transaction: mocks.transaction,
-      pharmacyBranch: { findFirst: mocks.branchFindFirst },
-      pharmacySupplierCredit: { findMany: mocks.creditFindMany },
-      pharmacyApCreditSetOff: { groupBy: mocks.setOffGroupBy },
-      pharmacyApInvoiceSettlement: { findFirst: mocks.settlementFindFirst },
-      pharmacyApInvoice: { findFirst: mocks.invoiceFindFirst },
-    },
+    db: withReach(
+      {
+        $transaction: mocks.transaction,
+        pharmacyBranch: { findFirst: mocks.branchFindFirst },
+        pharmacySupplierCredit: { findMany: mocks.creditFindMany },
+        pharmacyApCreditSetOff: { groupBy: mocks.setOffGroupBy },
+        pharmacyApInvoiceSettlement: { findFirst: mocks.settlementFindFirst },
+        pharmacyApInvoice: { findFirst: mocks.invoiceFindFirst },
+      } as never,
+      who.kind ?? 'admin',
+      { branches: ['branch_1', 'branch_2', 'branch_x'], assigned: who.assigned ?? ['branch_1'] }
+    ),
     entitlements: { organizationId: 'org_1', enabledModules: ['pharmacy-finance'], modules: [] },
     session: {
       expires: 'later',
@@ -225,6 +237,60 @@ describe('pharmacyApInvoices router — registration', () => {
   }, 60_000);
 });
 
+describe('pharmacyApInvoices router — branch reach (OW4)', () => {
+  const calls = {
+    list: (c: ReturnType<typeof caller>, branchId: string) => c.list({ branchId }),
+    aging: (c: ReturnType<typeof caller>, branchId: string) =>
+      c.aging({ branchId, asOf: '2026-11-15' }),
+    creditSetOffs: (c: ReturnType<typeof caller>, branchId: string) =>
+      c.creditSetOffs({ branchId } as never),
+    record: (c: ReturnType<typeof caller>, branchId: string) =>
+      c.record({ ...recordInput, branchId }),
+    pay: (c: ReturnType<typeof caller>, branchId: string) => c.pay({ ...payInput, branchId }),
+    reverseSettlement: (c: ReturnType<typeof caller>, branchId: string) =>
+      c.reverseSettlement({ ...reverseSettlementInput, branchId }),
+    reverseInvoice: (c: ReturnType<typeof caller>, branchId: string) =>
+      c.reverseInvoice({ ...reverseInvoiceInput, branchId }),
+    reversalAccess: (c: ReturnType<typeof caller>, branchId: string) =>
+      c.reversalAccess({ branchId }),
+  } as const;
+  const names = Object.keys(calls) as (keyof typeof calls)[];
+
+  it.each(names)('%s refuses an administrator assigned only to another branch', async (name) => {
+    const refusal = { code: 'FORBIDDEN', message: 'Branch is outside your finance scope.' };
+    await expect(calls[name](caller(), 'branch_2')).rejects.toMatchObject(refusal);
+    expect(mocks.branchFindFirst).not.toHaveBeenCalled();
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it.each(names)('%s refuses an administrator with no assignment', async (name) => {
+    await expect(calls[name](caller({}, { assigned: [] }), 'branch_1')).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'holder'] as const)(
+    'the %s reaches a branch they are not assigned to',
+    async (kind) => {
+      mocks.branchFindFirst.mockResolvedValue({ id: 'branch_2' });
+      await expect(
+        calls.list(caller({}, { kind, assigned: [] }), 'branch_2')
+      ).resolves.toBeDefined();
+      expect(mocks.list).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ branchId: 'branch_2' }),
+        expect.anything()
+      );
+    }
+  );
+
+  it('an administrator reaches their own assigned branch only', async () => {
+    await expect(calls.list(caller(), 'branch_1')).resolves.toBeDefined();
+    await expect(calls.list(caller(), 'branch_2')).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});
+
 describe('pharmacyApInvoices router — authorization before access', () => {
   it.each([
     ['record', () => caller().record(recordInput), mocks.record],
@@ -267,7 +333,7 @@ describe('pharmacyApInvoices router — authorization before access', () => {
   it('refuses an inactive or foreign branch', async () => {
     mocks.branchFindFirst.mockResolvedValue(null);
     await expect(
-      caller().aging({ branchId: 'branch_x', asOf: '2026-11-15' })
+      caller({}, { kind: 'owner' }).aging({ branchId: 'branch_x', asOf: '2026-11-15' })
     ).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });

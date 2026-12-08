@@ -12,6 +12,7 @@ import {
   type CounterRuntimeState,
   type StoredCounterSnapshot,
 } from './counter-offline-runtime';
+import { MIS_SIZED_LOT_REASON } from './counter-pricing';
 
 const scope = {
   organizationId: 'synthetic-org',
@@ -153,8 +154,17 @@ describe('offline counter catalogue rows', () => {
     expect(
       offlineSaleRows(state({ prices: [{ ...lot, unitsPerPack: 7 }] }), now)[0]?.saleUnits
     ).toEqual([
+      // T3e: the setup sizes the box at 10, so a lot frozen at 7 is mis-sized and sells
+      // only as its own sealed box of 7; the loose unit is listed but refused.
       { kind: 'PACK', packLevelId: 'box', levelLabel: 'BOX', canonicalUnitsPerSaleUnit: 7 },
-      { kind: 'UNIT', packLevelId: 'box', levelLabel: 'UNIT', canonicalUnitsPerSaleUnit: 1 },
+      {
+        kind: 'UNIT',
+        packLevelId: 'box',
+        levelLabel: 'UNIT',
+        canonicalUnitsPerSaleUnit: 1,
+        notSellableReason: MIS_SIZED_LOT_REASON,
+        notSellableCode: 'MIS_SIZED_LOT',
+      },
     ]);
   });
 
@@ -408,6 +418,22 @@ describe('offline counter catalogue rows', () => {
       expect(
         offlineSaleRows(state({ prices: [{ ...lot, roundingIncrementMinor }] }), now)[0]
       ).toMatchObject({ roundingIncrementMinor: null, packPriceMinor: 103 });
+    }
+  );
+
+  it.each([undefined, 0])(
+    'marks a unit not sellable when its price is zero and the increment is %s',
+    (roundingIncrementMinor) => {
+      // 5 paisa over 10 units: a loose unit rounds to zero even with no rounding increment.
+      const [row] = offlineSaleRows(
+        state({ prices: [{ ...lot, printedMrpMinor: 5, roundingIncrementMinor }] }),
+        now
+      );
+      expect(row!.roundingIncrementMinor).toBeNull();
+      const loose = row!.saleUnits.find((unit) => unit.canonicalUnitsPerSaleUnit === 1);
+      expect(loose?.notSellableReason).toBeTruthy();
+      const pack = row!.saleUnits.find((unit) => unit.canonicalUnitsPerSaleUnit === 10);
+      expect(pack?.notSellableReason).toBeUndefined();
     }
   );
 

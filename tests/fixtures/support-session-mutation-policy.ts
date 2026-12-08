@@ -39,6 +39,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
     mutations: [
       'organizationAdmin.applyMemberRoleTemplate',
       'organizationAdmin.setMemberSubRole',
+      'organizationAdmin.keepConvertedBranchAccess',
       'organizationAdmin.setRoleSubRole',
       'organizationAdmin.upsertRole',
       'organizationAdmin.removeRole',
@@ -144,6 +145,11 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
       'pharmacyCameras.issueViewerGrant',
       'pharmacyCameras.revokeViewerGrant',
     ],
+  },
+  {
+    reason:
+      'Money: settling a refund to the payment company. Both can end in a booked refund, so a support session never runs them.',
+    mutations: ['pharmacyProviderRefunds.recheck', 'pharmacyProviderRefunds.resolve'],
   },
   {
     reason: 'Access links handed to people outside the business.',

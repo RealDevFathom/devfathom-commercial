@@ -1,3 +1,4 @@
+import { reachesBranch, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import { z } from 'zod';
 import type { PharmacyPromotion } from '@/generated/prisma/client';
 import { can, subjectFromSession } from '@/lib/abac';
@@ -129,6 +130,7 @@ export function evaluatePharmacyPromotion(input: {
   regulated: boolean;
   grossMinor: number;
   costMinor: number;
+  maxDiscountBps?: number;
   at: Date;
   promotions: readonly PharmacyPromotionRule[];
 }): PharmacyPromotionResult | null {
@@ -147,6 +149,13 @@ export function evaluatePharmacyPromotion(input: {
     )
     .sort((a, b) => b.priority - a.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   for (const promotion of candidates) {
+    // Different rates can round to the same paisa on a low-priced line.
+    if (
+      promotion.benefitBasisPoints !== null &&
+      input.maxDiscountBps !== undefined &&
+      promotion.benefitBasisPoints > input.maxDiscountBps
+    )
+      continue;
     const result = evaluatePromotions({
       context: {
         evaluatedAt: input.at,
@@ -186,7 +195,14 @@ export function evaluatePharmacyPromotion(input: {
 export async function priceCounterPromotion(
   db: ScopedDb,
   scope: LedgerScope,
-  input: { medicineId: string; regulated: boolean; grossMinor: number; costMinor: number; at: Date }
+  input: {
+    medicineId: string;
+    regulated: boolean;
+    grossMinor: number;
+    costMinor: number;
+    maxDiscountBps?: number;
+    at: Date;
+  }
 ): Promise<PharmacyPromotionResult | null> {
   if (input.regulated) return null;
   const promotions = await db.pharmacyPromotion.findMany({
@@ -226,8 +242,8 @@ export async function priceCounterPromotion(
 
 /**
  * QA-8: the creator must still satisfy what creating a promotion required: an active member
- * holding `pharmacy:manage` (a custom deny wins) and, unless an organization ADMIN, an active
- * assignment to the promotion's branch. Any lookup failure fails closed: the discount is not
+ * holding `pharmacy:manage` (a custom deny wins) and, and branch reach of the promotion's branch
+ * (`branchReach`: assigned, or the owner / an all-branches holder). Any lookup failure fails closed: the discount is not
  * applied, but the sale line is never blocked.
  */
 export async function promotionCreatorMayManage(
@@ -244,18 +260,7 @@ export async function promotionCreatorMayManage(
     });
     if (!user || user.organizationId !== organizationId || user.status !== 'ACTIVE') return false;
     if (!(await can(subjectFromSession(user), 'pharmacy:manage', undefined, { db }))) return false;
-    if (user.role === 'ADMIN') return true;
-    const assignment = await db.pharmacyBranchAssignment.findFirst({
-      where: {
-        organizationId,
-        userId,
-        branchId,
-        active: true,
-        branch: { organizationId, active: true },
-      },
-      select: { branchId: true },
-    });
-    return assignment?.branchId === branchId;
+    return reachesBranch(db, { organizationId, actorId: userId }, branchId, SWITCHED_PATH_REACH);
   } catch {
     return false;
   }

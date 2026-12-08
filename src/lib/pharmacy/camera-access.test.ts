@@ -1,20 +1,24 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import { hasPharmacyCameraBranchAccess } from './camera-access';
+import { reachFakes, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
+import { hasPharmacyCameraBranchAccess, pharmacyCameraBranchFilter } from './camera-access';
 
 const user = { id: 'camera-user', role: 'EMPLOYEE', organizationId: 'org-a' };
 const scope = { organizationId: 'org-a', branchId: 'branch-a', user };
 type Db = Parameters<typeof hasPharmacyCameraBranchAccess>[0];
 
-function fixture({ branch = true, assignment = true } = {}) {
-  const findBranch = vi.fn().mockResolvedValue(branch ? { id: scope.branchId } : null);
-  const findAssignment = vi.fn().mockResolvedValue(assignment ? { id: 'assignment-a' } : null);
-  const db = {
-    pharmacyBranch: { findFirst: findBranch },
-    pharmacyBranchAssignment: { findFirst: findAssignment },
-  } as unknown as Db;
-  return { db, findBranch, findAssignment };
+/** OW3: the fake database `branchReach` reads (live user, active branches, assignments). */
+function fixture(
+  kind: ReachKind,
+  options: { assigned?: string[]; branches?: string[]; status?: string } = {}
+) {
+  const reach = reachFakes(kind, {
+    branches: options.branches ?? ['branch-a', 'branch-b'],
+    assigned: options.assigned ?? [],
+    status: options.status,
+  });
+  return { db: reach as unknown as Db, reach };
 }
 
 describe('hasPharmacyCameraBranchAccess', () => {
@@ -26,54 +30,115 @@ describe('hasPharmacyCameraBranchAccess', () => {
     ['null user organization', { ...scope, user: { ...user, organizationId: null } }],
     ['foreign admin', { ...scope, user: { ...user, role: 'ADMIN', organizationId: 'org-b' } }],
   ])('refuses %s without making any lookup', async (_label, invalid) => {
-    const { db, findBranch, findAssignment } = fixture();
+    const { db, reach } = fixture('owner');
     await expect(hasPharmacyCameraBranchAccess(db, invalid)).resolves.toBe(false);
-    expect(findBranch).not.toHaveBeenCalled();
-    expect(findAssignment).not.toHaveBeenCalled();
+    expect(reach.user.findFirst).not.toHaveBeenCalled();
+    expect(reach.pharmacyBranch.findMany).not.toHaveBeenCalled();
+    expect(reach.pharmacyBranchAssignment.findMany).not.toHaveBeenCalled();
   });
 
   it.each(['ADMIN', 'EMPLOYEE'])('refuses a missing active branch for %s', async (role) => {
-    const { db, findBranch, findAssignment } = fixture({ branch: false });
+    const { db } = fixture('staff', { assigned: [] });
     await expect(
       hasPharmacyCameraBranchAccess(db, { ...scope, user: { ...user, role } })
     ).resolves.toBe(false);
-    expect(findBranch).toHaveBeenCalledExactlyOnceWith({
-      where: { organizationId: scope.organizationId, id: scope.branchId, active: true },
-      select: { id: true },
-    });
-    expect(findAssignment).not.toHaveBeenCalled();
   });
 
-  it('allows a same-organization ADMIN without a branch assignment', async () => {
-    const { db, findBranch, findAssignment } = fixture({ assignment: false });
+  it('refuses a same-organization ADMIN without a branch assignment (OW3: role ADMIN does not cross branches)', async () => {
+    const { db, reach } = fixture('admin', { assigned: [] });
+    await expect(
+      hasPharmacyCameraBranchAccess(db, { ...scope, user: { ...user, role: 'ADMIN' } })
+    ).resolves.toBe(false);
+    expect(reach.user.findFirst).toHaveBeenCalledOnce();
+    expect(reach.pharmacyBranchAssignment.findMany).toHaveBeenCalledOnce();
+    expect(reach.pharmacyBranch.findMany).not.toHaveBeenCalled();
+  });
+
+  it('allows an ADMIN assigned to the branch', async () => {
+    const { db } = fixture('admin', { assigned: ['branch-a'] });
     await expect(
       hasPharmacyCameraBranchAccess(db, { ...scope, user: { ...user, role: 'ADMIN' } })
     ).resolves.toBe(true);
-    expect(findBranch).toHaveBeenCalledOnce();
-    expect(findAssignment).not.toHaveBeenCalled();
   });
 
   it.each(['EMPLOYEE', 'admin', undefined, null])(
     'requires an exact active assignment for role %s',
     async (role) => {
-      const { db, findAssignment } = fixture({ assignment: false });
+      const { db, reach } = fixture('staff', { assigned: ['branch-b'] });
       await expect(
         hasPharmacyCameraBranchAccess(db, { ...scope, user: { ...user, role } })
       ).resolves.toBe(false);
-      expect(findAssignment).toHaveBeenCalledExactlyOnceWith({
+      expect(reach.pharmacyBranchAssignment.findMany).toHaveBeenCalledExactlyOnceWith({
         where: {
           organizationId: scope.organizationId,
-          branchId: scope.branchId,
           userId: user.id,
           active: true,
+          branch: { organizationId: scope.organizationId, active: true },
         },
-        select: { id: true },
+        select: { branchId: true },
+        orderBy: { branchId: 'asc' },
       });
     }
   );
 
   it('allows a non-admin when the active branch assignment is found', async () => {
-    const { db } = fixture();
+    const { db } = fixture('staff', { assigned: ['branch-a'] });
     await expect(hasPharmacyCameraBranchAccess(db, scope)).resolves.toBe(true);
+  });
+
+  it.each<[string, ReachKind]>([
+    ['the owner', 'owner'],
+    ['a non-owner holding the personal all-branches grant', 'holder'],
+  ])('allows %s at a branch they are not assigned to', async (_label, kind) => {
+    const { db, reach } = fixture(kind, { assigned: [] });
+    await expect(hasPharmacyCameraBranchAccess(db, scope)).resolves.toBe(true);
+    expect(reach.pharmacyBranchAssignment.findMany).not.toHaveBeenCalled();
+  });
+
+  it('refuses an inactive branch for the owner (not among the active branches)', async () => {
+    const { db } = fixture('owner', { branches: ['branch-b'] });
+    await expect(hasPharmacyCameraBranchAccess(db, scope)).resolves.toBe(false);
+  });
+
+  it('refuses an inactive user row whatever the kind', async () => {
+    const { db } = fixture('owner', { status: 'SUSPENDED' });
+    await expect(hasPharmacyCameraBranchAccess(db, scope)).resolves.toBe(false);
+  });
+});
+
+describe('pharmacyCameraBranchFilter', () => {
+  it('lists only the active assignments of a mere ADMIN', async () => {
+    const { db } = fixture('admin', { assigned: ['branch-b'] });
+    await expect(
+      pharmacyCameraBranchFilter(db, { organizationId: 'org-a', user: { ...user, role: 'ADMIN' } })
+    ).resolves.toEqual({ organizationId: 'org-a', active: true, id: { in: ['branch-b'] } });
+  });
+
+  it.each<[string, ReachKind]>([
+    ['the owner', 'owner'],
+    ['a holder of the all-branches grant', 'holder'],
+  ])('lists every active branch for %s', async (_label, kind) => {
+    const { db } = fixture(kind, { assigned: [] });
+    await expect(
+      pharmacyCameraBranchFilter(db, { organizationId: 'org-a', user })
+    ).resolves.toEqual({
+      organizationId: 'org-a',
+      active: true,
+      id: { in: ['branch-a', 'branch-b'] },
+    });
+  });
+
+  it('matches nothing for a foreign organization user or an empty id, without a lookup', async () => {
+    const { db, reach } = fixture('owner');
+    await expect(
+      pharmacyCameraBranchFilter(db, {
+        organizationId: 'org-a',
+        user: { ...user, organizationId: 'org-b' },
+      })
+    ).resolves.toMatchObject({ id: { in: [] } });
+    await expect(
+      pharmacyCameraBranchFilter(db, { organizationId: 'org-a', user: { ...user, id: '' } })
+    ).resolves.toMatchObject({ id: { in: [] } });
+    expect(reach.user.findFirst).not.toHaveBeenCalled();
   });
 });

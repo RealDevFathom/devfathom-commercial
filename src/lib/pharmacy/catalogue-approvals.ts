@@ -37,7 +37,7 @@ export const catalogueChanges = z
   .strict()
   .refine(
     (value) => Object.values(value).some((field) => field !== undefined),
-    'Supply at least one catalogue edit.'
+    'Supply at least one catalog edit.'
   );
 
 type Scope = {
@@ -209,7 +209,7 @@ function validatedChanges(
   if (!parsed.success)
     throw new TRPCError({
       code: 'BAD_REQUEST',
-      message: parsed.error.issues[0]?.message ?? 'Invalid catalogue edit.',
+      message: parsed.error.issues[0]?.message ?? 'Invalid catalog edit.',
     });
   const changes = parsed.data;
   try {
@@ -241,7 +241,7 @@ function validatedChanges(
 }
 
 export const STALE_EDIT_MESSAGE =
-  'This edit is out of date: the catalogue item changed after it was submitted. Reject it and submit a new edit.';
+  'This edit is out of date: the catalog item changed after it was submitted. Reject it and submit a new edit.';
 
 /**
  * Pending edits, each marked `stale` when the item has changed since the edit was
@@ -355,7 +355,7 @@ export async function submitCatalogueEdit(
   if (!medicine)
     throw new TRPCError({
       code: 'NOT_FOUND',
-      message: 'Catalogue item not found.',
+      message: 'Catalog item not found.',
     });
   const changes = validatedChanges(medicine, rawChanges);
   return db.pharmacyCatalogueEdit.create({
@@ -413,12 +413,12 @@ export async function decideCatalogueEdit(
     if (!proposal)
       throw new TRPCError({
         code: 'NOT_FOUND',
-        message: 'Catalogue edit not found.',
+        message: 'Catalog edit not found.',
       });
     if (proposal.status !== 'PENDING')
       throw new TRPCError({
         code: 'CONFLICT',
-        message: 'Catalogue edit already reviewed.',
+        message: 'Catalog edit already reviewed.',
       });
     const solo =
       input.decision === 'APPROVE' &&
@@ -454,7 +454,7 @@ export async function decideCatalogueEdit(
     if (claimed.count !== 1)
       throw new TRPCError({
         code: 'CONFLICT',
-        message: 'Catalogue edit already reviewed.',
+        message: 'Catalog edit already reviewed.',
       });
     let staleEdits = 0;
     const medicineId = proposal.medicineId;
@@ -467,7 +467,7 @@ export async function decideCatalogueEdit(
       )
         throw new TRPCError({
           code: 'BAD_REQUEST',
-          message: 'Unsupported catalogue edit.',
+          message: 'Unsupported catalog edit.',
         });
       await applyCommand(scoped, proposal.operation, proposal.changes, proposal.editorId);
       await recordCatalogueApproval(
@@ -485,7 +485,7 @@ export async function decideCatalogueEdit(
       if (!medicine)
         throw new TRPCError({
           code: 'NOT_FOUND',
-          message: 'Catalogue item not found.',
+          message: 'Catalog item not found.',
         });
       const changes =
         proposal.operation === 'UPDATE_MEDICINE'
@@ -505,7 +505,7 @@ export async function decideCatalogueEdit(
         if (!applyCommand)
           throw new TRPCError({
             code: 'BAD_REQUEST',
-            message: 'Unsupported catalogue edit.',
+            message: 'Unsupported catalog edit.',
           });
         await applyCommand(scoped, proposal.operation, proposal.changes, proposal.editorId);
       }

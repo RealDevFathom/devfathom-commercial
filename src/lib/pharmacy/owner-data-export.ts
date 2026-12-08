@@ -9,6 +9,7 @@ import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import { deleteUpload, getUploadStream, putUploadFile } from '@/lib/storage';
 import { withPlatformDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import { workspaceTimezone } from '@/lib/timezone';
+import { basePackUnitsDownChain, effectivePackLevels } from '@/lib/pharmacy/pack-conversion';
 import { pharmacyCalendarDayRange } from '@/lib/pharmacy/business-day';
 import { ZipFileWriter, ZipSizeLimitError } from '@/lib/zip';
 import {
@@ -362,43 +363,52 @@ const unitsLabel = (units: number | null | undefined) =>
 
 type PackNode = {
   id: string;
+  level: string;
   parentPackLevelId: string | null;
   unitsPerParent: number;
   effectiveTo: Date | null;
+  effectiveFrom?: Date;
+  versionGroupId?: string;
 };
 
 /**
- * Base units in one pack at each level, by the same rule as the counter's pack
- * setup: a lone top level counts its own `unitsPerParent`; otherwise a leaf is
- * one base unit and each level holds its current child's `unitsPerParent` of it.
- * A level whose chain cannot be resolved is left blank, never guessed.
+ * Base units in one pack at each level, by the one rule receiving and the counter
+ * use (`basePackUnitsDownChain`), down each level's current children. A child of a
+ * revised level is linked to that level's effective version, as receiving and the
+ * counter link it (`effectivePackLevels`), so BOX1 > STRIP(10 -> 12) > UNIT10 exports
+ * a box of 120. A level whose chain cannot be resolved is left blank, never guessed.
  */
-export function basePackUnits(levels: readonly PackNode[]): Map<string, number | null> {
+export function basePackUnits(
+  levels: readonly PackNode[],
+  at: Date = new Date()
+): Map<string, number | null> {
+  const effective = new Map(effectivePackLevels(levels, at).map((level) => [level.id, level]));
   const children = new Map<string, PackNode[]>();
-  for (const level of levels) {
-    if (!level.parentPackLevelId) continue;
-    children.set(level.parentPackLevelId, [
-      ...(children.get(level.parentPackLevelId) ?? []),
-      level,
-    ]);
-  }
-  const memo = new Map<string, number | null>();
-  const units = (level: PackNode, depth: number): number | null => {
-    if (memo.has(level.id)) return memo.get(level.id)!;
-    if (depth > 16) return null;
-    const current = (children.get(level.id) ?? []).filter((child) => child.effectiveTo === null);
-    let result: number | null;
-    if (current.length === 0) result = level.parentPackLevelId ? 1 : level.unitsPerParent;
-    else if (current.length > 1) result = null;
-    else {
-      const child = units(current[0]!, depth + 1);
-      result = child === null ? null : current[0]!.unitsPerParent * child;
-    }
-    if (result !== null && (!Number.isSafeInteger(result) || result <= 0)) result = null;
-    memo.set(level.id, result);
-    return result;
+  const addChild = (parentId: string, child: PackNode) => {
+    const siblings = children.get(parentId) ?? [];
+    if (!siblings.includes(child)) children.set(parentId, [...siblings, child]);
   };
-  return new Map(levels.map((level) => [level.id, units(level, 0)]));
+  for (const level of levels) {
+    if (!level.parentPackLevelId || level.effectiveTo !== null) continue;
+    addChild(level.parentPackLevelId, level);
+    const linked = effective.get(level.id)?.parentPackLevelId;
+    if (linked && linked !== level.parentPackLevelId) addChild(linked, level);
+  }
+  const units = (level: PackNode): number | null => {
+    const chain: PackNode[] = [level];
+    for (;;) {
+      const current = children.get(chain[chain.length - 1]!.id) ?? [];
+      if (current.length === 0) break;
+      if (current.length > 1 || chain.length > 16 || chain.includes(current[0]!)) return null;
+      chain.push(current[0]!);
+    }
+    try {
+      return basePackUnitsDownChain(chain, level.parentPackLevelId !== null)[0]!;
+    } catch {
+      return null;
+    }
+  };
+  return new Map(levels.map((level) => [level.id, units(level)]));
 }
 
 const sumBy = <T>(items: readonly T[], value: (item: T) => number) =>
@@ -506,7 +516,9 @@ export function ownerDataExportSources(
             level: true,
             parentPackLevelId: true,
             unitsPerParent: true,
+            effectiveFrom: true,
             effectiveTo: true,
+            versionGroupId: true,
             presentation: { select: { presentation: true } },
           },
           ...page,
@@ -514,9 +526,12 @@ export function ownerDataExportSources(
       (pack) => {
         levels.push({
           id: pack.id,
+          level: pack.level,
           parentPackLevelId: pack.parentPackLevelId,
           unitsPerParent: pack.unitsPerParent,
           effectiveTo: pack.effectiveTo,
+          effectiveFrom: pack.effectiveFrom,
+          versionGroupId: pack.versionGroupId,
         });
         label.set(pack.id, `${pack.level} · ${pack.presentation.presentation}`);
       }

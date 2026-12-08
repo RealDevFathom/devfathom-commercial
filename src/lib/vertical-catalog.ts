@@ -300,8 +300,7 @@ const INVITE_COPY_BY_VERTICAL: Record<OrganizationVertical, InviteCopy> = {
   },
   PHARMACY: {
     staffRoleLabel: 'Pharmacy staff role',
-    staffRoleHelp:
-      'Choose the pharmacy role that controls dispensing, catalogue and counter access.',
+    staffRoleHelp: 'Choose the pharmacy role that controls dispensing, catalog and counter access.',
     noRoleOption: 'No pharmacy role',
     namePlaceholder: 'Ali Raza',
     emailPlaceholder: 'ali@pharmacy.pk',
@@ -908,6 +907,7 @@ export const PHARMACY_CAPABILITIES: readonly string[] = [
   'pharmacy:manage',
   'pharmacy:counter',
   'pharmacy:close',
+  'pharmacy:shift-close',
   'pharmacy:procurement',
   'pharmacy:procurement-approve',
   'pharmacy:inventory',
@@ -932,6 +932,7 @@ export const PHARMACY_CHECKED_CAPABILITIES = [
   'finance:manage',
   'pharmacy:counter',
   'pharmacy:close',
+  'pharmacy:shift-close',
   'pharmacy:manage',
   'pharmacy:procurement',
   'pharmacy:procurement-approve',
@@ -994,6 +995,7 @@ const PHARMACY_BASE_ROLE_TEMPLATES: readonly RoleTemplate[] = [
       'pharmacy:inventory',
       'pharmacy:counter',
       'pharmacy:close',
+      'pharmacy:shift-close',
       'pharmacy:manage',
       // PUR-02: the proprietor approves and sends purchase orders and authorizes
       // suppliers; self-approval stays refused outside the solo-owner exception.
@@ -1022,6 +1024,7 @@ const PHARMACY_BASE_ROLE_TEMPLATES: readonly RoleTemplate[] = [
     // branch of the tenant.
     capabilities: [
       'pharmacy:manage',
+      'pharmacy:shift-close',
       'pharmacy:orders',
       'pharmacy:procurement',
       // PUR-02: managers approve and send purchase orders others raised.
@@ -1033,7 +1036,7 @@ const PHARMACY_BASE_ROLE_TEMPLATES: readonly RoleTemplate[] = [
     key: 'cashier',
     name: 'Cashier',
     isSystem: true,
-    capabilities: ['pharmacy:counter', 'pharmacy:orders'],
+    capabilities: ['pharmacy:counter', 'pharmacy:shift-close', 'pharmacy:orders'],
   },
   {
     // DEV-622 (#1241, owner decision 15 Nov): many pharmacies are run by one person.
@@ -1050,6 +1053,7 @@ const PHARMACY_BASE_ROLE_TEMPLATES: readonly RoleTemplate[] = [
       'pharmacy:catalogue-review',
       'pharmacy:close',
       'pharmacy:counter',
+      'pharmacy:shift-close',
       'pharmacy:orders',
     ],
     description: PHARMACIST_CASHIER_DESCRIPTION,

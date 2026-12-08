@@ -127,6 +127,12 @@ suite('legacy NARCOTICS identity and controlled flags on PostgreSQL', () => {
        VALUES ($1, $2, $3, $4, now())`,
       [id('assignment'), org, branchId, reviewerId]
     );
+    // The editor works at the branch too: an administrator reaches only assigned branches.
+    await owner.query(
+      `INSERT INTO pharmacy_branch_assignments (id, "organizationId", "branchId", "userId", "updatedAt")
+       VALUES ($1, $2, $3, $4, now())`,
+      [id('editor_assignment'), org, branchId, editorId]
+    );
     await owner.query(
       `INSERT INTO user_permission_overrides (id, "organizationId", "userId", capability, effect, reason, "updatedAt")
        VALUES ($1, $2, $3, 'pharmacy:catalogue-review', 'ALLOW', 'fixture', now())`,

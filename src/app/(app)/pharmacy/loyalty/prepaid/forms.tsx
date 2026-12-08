@@ -1,7 +1,7 @@
 'use client';
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
-import { formatUtcInstant } from '@/lib/utc-instant';
+import { formatWorkspaceDateTime } from '@/lib/timezone';
 import { useActionState, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -166,8 +166,11 @@ export function PrepaidPaymentForm({
   drawers,
   customerId,
   paymentReference,
+  timeZone,
 }: {
   paymentReference: string;
+  /** Organisation IANA zone: the receipt time shows on the shop's clock. */
+  timeZone?: string | null;
   drawers: { branchId: string; deviceId: string; label: string }[];
   customers: { id: string; displayName: string; pinSet: boolean }[];
   branches: { id: string; name: string }[];
@@ -347,8 +350,8 @@ export function PrepaidPaymentForm({
         <SectionCard className="prepaid-receipt" title="Prepaid receipt" titleLevel={3}>
           <style>{`@media print { body * { visibility: hidden; } .prepaid-receipt, .prepaid-receipt * { visibility: visible; } .prepaid-receipt { position: absolute; left: 0; top: 0; width: 100%; } }`}</style>
           <div className="space-y-2 break-words text-sm">
-            <p>Reference: {receipt.id}</p>
-            <p>{formatUtcInstant(new Date(receipt.createdAt))}</p>
+            {receipt.sequence != null && <p>Entry no. {receipt.sequence}</p>}
+            <p>{formatWorkspaceDateTime(new Date(receipt.createdAt), timeZone)}</p>
             <p>
               {receipt.amountMinor > 0 ? 'Upfront payment' : 'Refund'}: PKR{' '}
               {formatMinor(Math.abs(receipt.amountMinor))}

@@ -219,6 +219,15 @@ describe('persisted capture workflow', () => {
     });
     expect(captures).toHaveLength(1);
   });
+  it('excludes a customer who opts out after the preview', async () => {
+    expect(await previewMarketingCampaign(db, scope, row.id, now)).toMatchObject({ prepared: 1 });
+    optIn = false;
+    expect(await captureMarketingCampaign(db, scope, row.id, now)).toMatchObject({
+      prepared: 0,
+      exclusions: { OPTED_OUT: 1 },
+    });
+    expect(captures).toEqual([]);
+  });
   it('uses completed receipts without returns and selects no clinical lines', async () => {
     await previewMarketingCampaign(db, scope, row.id, now);
     expect(mock.pharmacySale.groupBy).toHaveBeenCalledWith(

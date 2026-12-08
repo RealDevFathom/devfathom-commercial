@@ -157,7 +157,9 @@ async function stockLot(db: ScopedDb, fixture: Scenario, units: number, label: s
     packLevelId: fixture.packLevelId,
     stockLocationId: fixture.locationId,
     unitsPerPack: 10,
-    supplierName: 'Distributor Ltd',
+    supplierName: (
+      await db.pharmacySupplier.findUniqueOrThrow({ where: { id: fixture.supplierId } })
+    ).name,
     supplierInvoiceRef: `INV-${tag(label)}`,
     unitCostMinor: 1200,
     printedMrpMinor: 2000,
@@ -382,7 +384,7 @@ describeIfDatabase('PUR-06 — a claimed quantity leaves saleable stock', () => 
       inOrg(ORG_A, (db) =>
         deps.returns.submitPurchaseReturn(db, scopeOf(fixture), {
           purchaseReturnId: created.id,
-          at: new Date(WINDOW_OPEN.getTime() + 1),
+          at: new Date('2026-10-16T00:00:00Z'),
         })
       )
     ).rejects.toMatchObject({ reason: 'RETURN_WINDOW_CLOSED' });

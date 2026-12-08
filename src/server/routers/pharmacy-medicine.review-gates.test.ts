@@ -23,6 +23,12 @@ vi.mock('@/lib/entitlements', () => ({
   hasModule: () => true,
   resolveOrganizationEntitlements: vi.fn(async () => ({ enabledModules: [] })),
 }));
+// Branch admission is covered against PostgreSQL in pharmacy-branch-admission-x10.db.test.ts.
+vi.mock('../pharmacy-access', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../pharmacy-access')>()),
+  requireAdmittedBranch: vi.fn(async () => undefined),
+  admittedBranchIdsFor: vi.fn(async () => new Set<string>()),
+}));
 vi.mock('@/server/audit', () => ({
   annotateAudit: vi.fn(),
   ipFromHeaders: vi.fn(() => null),
@@ -213,7 +219,7 @@ beforeEach(() => {
   guards.pin.mockReset().mockResolvedValue('OK');
 });
 
-describe('DEV-923: a pack price is a reviewed catalogue edit', () => {
+describe('DEV-923: a pack price is a reviewed catalog edit', () => {
   it('queues an owner’s pack price and writes no price', async () => {
     shop({ owner_a: owner(), pharmacist_b: pharmacist() });
     const edit = await caller('owner_a').setPackPrice(PRICE);
@@ -384,7 +390,7 @@ describe('DEV-923: a pack price is a reviewed catalogue edit', () => {
   });
 });
 
-describe('DEV-923: reviewing and publishing need the catalogue review permission', () => {
+describe('DEV-923: reviewing and publishing need the catalog review permission', () => {
   const unreviewed = (editorId: string) => ({
     id: 'assertion',
     medicineId: 'medicine_a',
@@ -523,7 +529,7 @@ describe('DEV-923: reviewing and publishing need the catalogue review permission
     expect(db.medicinePublicationBatch.create).not.toHaveBeenCalled();
   });
 
-  it('audits every acceptance by a different reviewer as a catalogue approval', async () => {
+  it('audits every acceptance by a different reviewer as a catalog approval', async () => {
     shop({ owner_a: owner(), pharmacist_b: pharmacist() });
     db.medicineProvenance.findMany.mockResolvedValue([unreviewed('owner_a')]);
     await caller('pharmacist_b').recordReviewDecision(review);

@@ -16,6 +16,9 @@ import {
   isStale,
   PharmacyStockSignalError,
 } from './stock-signals';
+import { counterAlertsFor } from './counter-alerts';
+import { expiryInstant } from './stock-ledger';
+import { hasKnownExpiryPassed } from './unrecorded-batch';
 import type { LotFact, SignalFacts, SignalPolicy } from './stock-signals';
 
 const AT = new Date('2026-09-02T09:00:00.000Z');
@@ -385,5 +388,77 @@ describe('PUR-07 — freshness and snooze predicates', () => {
     expect(isSnoozeExpired(snoozed, new Date(AT.getTime() - 1))).toBe(false);
     expect(isSnoozeExpired(snoozed, AT)).toBe(true);
     expect(isSnoozeExpired({ status: 'OPEN', snoozedUntil: AT }, AT)).toBe(false);
+  });
+});
+
+describe('near-expiry signal counts calendar days, like the counter', () => {
+  const stored = (printed: string) => expiryInstant(new Date(`${printed}T00:00:00.000Z`), 'DAY');
+  const expiring = (expiresAt: Date, timeZone?: string, at = AT) =>
+    evaluateStockSignals(facts({ at, timeZone, lots: [lot({ expiresAt })] })).filter(
+      (signal) => signal.kind === 'NEAR_EXPIRY'
+    );
+
+  it('raises the signal for a lot printed to expire today (0 days) while it can be sold', () => {
+    const expiry = stored('2026-09-02'); // 2026-09-02T19:00Z
+    for (const now of [
+      '2026-09-01T19:00:00.000Z',
+      '2026-09-02T07:00:00.000Z',
+      '2026-09-02T18:59:59.999Z',
+    ]) {
+      expect(hasKnownExpiryPassed(expiry, new Date(now))).toBe(false);
+      const [signal] = expiring(expiry, 'Asia/Karachi', new Date(now));
+      expect(signal?.explanation).toContain('expire in 0 days');
+    }
+  });
+
+  it('does not raise it for a lot that is expired and sale-blocked', () => {
+    const at = new Date('2026-09-02T07:00:00.000Z');
+    expect(hasKnownExpiryPassed(stored('2026-09-01'), at)).toBe(true);
+    expect(expiring(stored('2026-09-01'), 'Asia/Karachi', at)).toEqual([]);
+    const boundary = new Date('2026-09-02T19:00:00.000Z');
+    expect(expiring(stored('2026-09-02'), 'Asia/Karachi', boundary)).toEqual([]);
+  });
+
+  it('follows the same rule in a negative-offset zone and a half-hour zone', () => {
+    const expiry = stored('2026-09-02');
+    for (const zone of ['America/Los_Angeles', 'Asia/Kolkata']) {
+      expect(expiring(expiry, zone, new Date('2026-09-02T18:59:59.999Z')), zone).toHaveLength(1);
+      expect(expiring(expiry, zone, new Date('2026-09-02T19:00:00.000Z')), zone).toHaveLength(0);
+    }
+  });
+
+  it('agrees with the counter notice for the same lot and instant', () => {
+    const now = new Date('2026-09-02T12:00:00.000Z');
+    for (const printed of ['2026-09-01', '2026-09-02', '2026-12-01', '2026-12-02']) {
+      const iso = printed;
+      for (const zone of ['Asia/Karachi', 'America/Los_Angeles', 'Asia/Kolkata']) {
+        const expiry = stored(printed);
+        const signal = expiring(expiry, zone, now).length > 0;
+        const notice = counterAlertsFor(
+          [
+            {
+              ref: 'line-1',
+              medicine: {
+                medicineId: MEDICINE,
+                displayName: 'Panadol',
+                rx: false,
+                controlled: false,
+                restricted: false,
+                highAlert: false,
+                lasa: false,
+                coldChain: false,
+              },
+              blocked: [],
+              prescription: null,
+              requestedCanonicalUnits: 10,
+              nearestSafeExpiry: expiry,
+              discountMinor: 0,
+            },
+          ],
+          { at: now, timeZone: zone }
+        ).some((alert) => alert.code === 'NEAR_EXPIRY_BATCH');
+        expect(signal, `${iso} ${zone}`).toBe(notice);
+      }
+    }
   });
 });

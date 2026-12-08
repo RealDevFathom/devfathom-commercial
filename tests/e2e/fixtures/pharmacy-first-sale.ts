@@ -440,7 +440,7 @@ export async function freshPharmacyFirstSale(
           has: grantor.getByRole('heading', { name: ownerName, exact: true }),
         })
       );
-      const reviewLabel = 'Approve medicine catalogue changes';
+      const reviewLabel = 'Approve medicine catalog changes';
       const tick = grantor.getByRole('checkbox', { name: new RegExp(`^${reviewLabel}`) });
       await click(tick);
       const confirmation = grantor.getByRole('form', { name: `Give ${reviewLabel}?` });
@@ -572,7 +572,13 @@ export async function freshPharmacyFirstSale(
     await fill(location, { name: 'Opening stock store', code: 'OPENING' });
     await choose(location.locator('[name="kind"]'), 'Store');
     await click(location.getByRole('button', { name: 'Create location' }));
-    await expect(page.getByText('Opening stock store', { exact: true }).first()).toBeVisible();
+    // The lot search filter above the Locations card also lists this name as an <option>, which
+    // is never "visible"; prove the new location is shown in the Locations card itself.
+    const locationsCard = page
+      .locator('[data-slot="section-card"]')
+      .filter({ has: page.getByRole('heading', { name: 'Locations', exact: true }) });
+    await expect(locationsCard.getByText('Opening stock store', { exact: true })).toBeVisible();
+    await expect(locationsCard.getByText('code OPENING', { exact: false })).toBeVisible();
     await setup(page);
 
     await follow(page, 'Premises and licences', 'Open regulatory profile');

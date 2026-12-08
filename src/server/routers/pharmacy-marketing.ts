@@ -19,6 +19,12 @@ import {
 } from '@/lib/pharmacy/growth-insights';
 import { generateMarketingAttribution } from '@/lib/pharmacy/marketing-attribution';
 import { TRPCError } from '@trpc/server';
+import {
+  branchReach,
+  reachesAllBranches,
+  reachesBranch,
+  SWITCHED_PATH_REACH,
+} from '@/lib/pharmacy/branch-admission';
 import { z } from 'zod';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { readAskFathomSettings } from '@/lib/ai/ask-fathom-settings';
@@ -72,11 +78,14 @@ import {
   voucherIssueInput,
   voucherRevokeInput,
 } from '@/lib/pharmacy/vouchers';
+import { mayIssueVoucher } from '@/lib/pharmacy/voucher-controls';
 import { listCounterApprovers } from '@/lib/pharmacy/counter-line-approval';
+import { rateLimit } from '@/lib/rate-limit';
 import { protectedProcedure, router, type TRPCContext } from '../trpc';
 
 type MarketingAccessContext = Pick<TRPCContext, 'session' | 'entitlements' | 'audit'> & {
-  db: Pick<ScopedDb, 'organization' | 'pharmacyBranch'> & AuthzDb;
+  db: Pick<ScopedDb, 'organization' | 'pharmacyBranch' | 'user' | 'pharmacyBranchAssignment'> &
+    AuthzDb;
 };
 
 /**
@@ -125,7 +134,17 @@ async function scope(ctx: MarketingAccessContext, branchId: string): Promise<Mar
     where: { organizationId: organization.id, id: branchId, active: true },
     select: { id: true },
   });
-  if (!branch)
+  // OW4: `admin:access` says who may open Marketing; the branch must also be one the person
+  // reaches (assigned, the owner, or an all-branches holder). Same refusal as a missing branch.
+  if (
+    !branch ||
+    !(await reachesBranch(
+      ctx.db as ScopedDb,
+      { organizationId: organization.id, actorId: ctx.session!.user.id },
+      branchId,
+      SWITCHED_PATH_REACH
+    ))
+  )
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'An active pharmacy branch is required. Activate a branch or ask for access to one.',
@@ -138,6 +157,26 @@ async function scope(ctx: MarketingAccessContext, branchId: string): Promise<Mar
     // Intl refuses is UTC for both, never a RangeError.
     timezone: workspaceTimezone(organization.timezone),
   };
+}
+
+/**
+ * The send policy (weekly and monthly caps, quiet hours, the pause) is one setting for the whole
+ * organisation, not per branch. Changing it needs reach to every branch (the owner or a holder of
+ * the all-branches grant), not only the one branch the request names.
+ */
+async function requireOrganisationWideReach(db: ScopedDb, scope: MarketingScope) {
+  if (
+    !(await reachesAllBranches(
+      db,
+      { organizationId: scope.organizationId, actorId: scope.actorId },
+      SWITCHED_PATH_REACH
+    ))
+  )
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message:
+        'These send limits apply to every branch. Ask the owner to change them or to give you access to all branches.',
+    });
 }
 
 /**
@@ -220,6 +259,30 @@ function sandboxTransaction(ctx: TRPCContext, branchId: string): MarketingTransa
       },
       { userId: userId }
     );
+}
+
+/** Per-user and per-organisation ceilings on provider-backed marketing calls. */
+export const MARKETING_AI_PER_USER_PER_MINUTE = 6;
+export const MARKETING_AI_PER_ORG_PER_MINUTE = 20;
+
+async function limitMarketingAi(kind: string, organizationId: string, actorId: string) {
+  const user = await rateLimit(
+    `pharmacy-marketing-ai:${kind}:${organizationId}:${actorId}`,
+    MARKETING_AI_PER_USER_PER_MINUTE,
+    60_000
+  );
+  const org = user.ok
+    ? await rateLimit(
+        `pharmacy-marketing-ai:org:${organizationId}`,
+        MARKETING_AI_PER_ORG_PER_MINUTE,
+        60_000
+      )
+    : user;
+  if (!org.ok)
+    throw new TRPCError({
+      code: 'TOO_MANY_REQUESTS',
+      message: 'Too many AI drafts in a minute. Wait a moment, then try again.',
+    });
 }
 
 // Growth mutations re-resolve current entitlements and actor, including after provider latency.
@@ -317,7 +380,9 @@ export const pharmacyMarketingRouter = router({
     .input(marketingScopeInput)
     .query(({ ctx, input }) => growthExecute(ctx, input.branchId, listGrowthInsights)),
   generateGrowth: protectedProcedure.input(growthPeriodInput).mutation(async ({ ctx, input }) => {
+    let growthBranchId: string | undefined;
     const facts = await growthExecute(ctx, input.branchId, async (db, resolved) => {
+      growthBranchId = resolved.branchId;
       const settings = await readAskFathomSettings(db, resolved.organizationId);
       if (!settings?.askFathomEnabled)
         throw new TRPCError({
@@ -325,9 +390,13 @@ export const pharmacyMarketingRouter = router({
           message:
             'AI insights are turned off for this company. Turn on Ask Fathom in Organization settings, then try again. Manual campaigns remain available.',
         });
+      await limitMarketingAi('growth', resolved.organizationId, resolved.actorId);
       return buildPharmacyGrowthInput(db, resolved, input.from, input.cutoff);
     });
-    const result = await generateGrowthRecommendations(facts);
+    const result = await generateGrowthRecommendations(facts, {
+      organizationId: ctx.entitlements.organizationId,
+      branchId: growthBranchId,
+    });
     return growthExecute(ctx, input.branchId, (db, resolved) =>
       saveGrowthInsight(db, resolved, result)
     );
@@ -339,8 +408,14 @@ export const pharmacyMarketingRouter = router({
     ),
   branches: protectedProcedure.query(async ({ ctx }) => {
     const organization = await owner(ctx);
+    const reach = await branchReach(
+      ctx.db,
+      { organizationId: organization.id, actorId: ctx.session!.user.id },
+      undefined,
+      SWITCHED_PATH_REACH
+    );
     return ctx.db.pharmacyBranch.findMany({
-      where: { organizationId: organization.id, active: true },
+      where: { organizationId: organization.id, active: true, id: { in: reach.branchIds } },
       select: { id: true, name: true },
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
     });
@@ -357,17 +432,17 @@ export const pharmacyMarketingRouter = router({
     .input(marketingSendPolicyInput)
     .mutation(({ ctx, input }) => {
       const { branchId, ...settings } = input;
-      return execute(ctx, branchId, (db, scope) =>
-        updateMarketingSendPolicy(db, scope.organizationId, scope.actorId, settings)
-      );
+      return execute(ctx, branchId, async (db, scope) => {
+        await requireOrganisationWideReach(db, scope);
+        return updateMarketingSendPolicy(db, scope.organizationId, scope.actorId, settings);
+      });
     }),
-  resumeSending: protectedProcedure
-    .input(marketingScopeInput)
-    .mutation(({ ctx, input }) =>
-      execute(ctx, input.branchId, (db, scope) =>
-        resumeMarketingSending(db, scope.organizationId, scope.actorId)
-      )
-    ),
+  resumeSending: protectedProcedure.input(marketingScopeInput).mutation(({ ctx, input }) =>
+    execute(ctx, input.branchId, async (db, scope) => {
+      await requireOrganisationWideReach(db, scope);
+      return resumeMarketingSending(db, scope.organizationId, scope.actorId);
+    })
+  ),
   approveTemplate: protectedProcedure
     .input(marketingTemplateInput)
     .mutation(({ ctx, input }) =>
@@ -391,7 +466,14 @@ export const pharmacyMarketingRouter = router({
     return execute(
       ctx,
       input.branchId,
-      (db, scope) => issueVoucher(db, scope, input, approval),
+      async (db, scope) => {
+        if (!(await mayIssueVoucher(db, scope.organizationId, scope.branchId, scope.actorId)))
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'An active workspace owner is required to issue vouchers.',
+          });
+        return issueVoucher(db, scope, input, approval);
+      },
       async (scope) => {
         approval = await authorizeVoucherIssue(ctx.db as unknown as ScopedDb, scope, input);
       }
@@ -467,6 +549,7 @@ export const pharmacyMarketingRouter = router({
       const settings = await readAskFathomSettings(ctx.db, resolved.organizationId);
       if (!settings?.askFathomEnabled)
         return { available: false as const, body: null, approved: false as const };
+      await limitMarketingAi('assist', resolved.organizationId, resolved.actorId);
       // The language is the workspace's stored preference, never free text from the client.
       const org = await ctx.db.organization.findUnique({
         where: { id: resolved.organizationId },
@@ -495,6 +578,8 @@ export const pharmacyMarketingRouter = router({
     .mutation(async ({ ctx, input }) => {
       const resolved = await scope(ctx, input.branchId);
       const settings = await readAskFathomSettings(ctx.db, resolved.organizationId);
+      if (settings?.askFathomEnabled)
+        await limitMarketingAi('review-reply', resolved.organizationId, resolved.actorId);
       return draftReviewReply(
         {
           rating: input.rating,

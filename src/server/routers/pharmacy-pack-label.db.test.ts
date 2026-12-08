@@ -131,7 +131,13 @@ async function storeAt(db: ScopedDb, organizationId: string, branchId: string, l
 }
 
 /** One SENT order for 10 packs of 10, built through the tenant path so RLS applies. */
-async function fixture(organizationId: string, branchId: string, label: string): Promise<Fixture> {
+async function fixture(
+  organizationId: string,
+  branchId: string,
+  label: string,
+  /** T3e: order the strip of a BOX1 > STRIP10 > UNIT10 hierarchy instead of a standalone strip. */
+  layout: 'standalone' | 'box1-strip10-unit10' = 'standalone'
+): Promise<Fixture> {
   return withTenantDb(organizationId, async (db) => {
     await branch(db, organizationId, branchId);
     const medicine = await db.medicine.create({
@@ -144,17 +150,22 @@ async function fixture(organizationId: string, branchId: string, label: string):
       },
       include: { presentations: true },
     });
-    const packLevel = await db.packLevel.create({
-      data: {
-        organizationId,
-        presentationId: medicine.presentations[0]!.id,
-        versionGroupId: `strip-${tag(label)}`,
-        version: 1,
-        level: 'STRIP',
-        unitsPerParent: 10,
-        effectiveFrom: new Date('2026-01-01T00:00:00.000Z'),
-      },
-    });
+    const level = (name: string, unitsPerParent: number, parentPackLevelId: string | null) =>
+      db.packLevel.create({
+        data: {
+          organizationId,
+          presentationId: medicine.presentations[0]!.id,
+          versionGroupId: `${name.toLowerCase()}-${tag(label)}`,
+          version: 1,
+          level: name,
+          unitsPerParent,
+          parentPackLevelId,
+          effectiveFrom: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      });
+    const box = layout === 'standalone' ? null : await level('BOX', 1, null);
+    const packLevel = await level('STRIP', 10, box?.id ?? null);
+    if (box) await level('UNIT', 10, packLevel.id);
     const store = await storeAt(db, organizationId, branchId, label);
     const supplier = await db.pharmacySupplier.create({
       data: {
@@ -400,6 +411,55 @@ describeIfDatabase('DEV-752 pack-photo receiving against PostgreSQL', () => {
     expect(await withTenantDb(ORG_A, counts)).toEqual(before.map((count) => count + 1));
   });
 
+  it('T3e: receives a strip of BOX1 > STRIP10 > UNIT10 only at the one-rule size of 10', async () => {
+    const f = await fixture(ORG_A, BRANCH_A, 't3e-size', 'box1-strip10-unit10');
+    const counts = (db: ScopedDb) =>
+      Promise.all([db.pharmacyGoodsReceipt.count(), db.pharmacyInventoryLot.count()]);
+    const before = await withTenantDb(ORG_A, counts);
+    // The old 100-unit reading of the strip is refused before anything is written.
+    await expect(
+      withTenantDb(ORG_A, (db) =>
+        purchasingCaller(db, ORG_A).createGoodsReceipt(
+          receipt(f, 't3e-refuse', [
+            { ...lot(f, `SYN-T3E-${suffix}-R`, 1, '2030-06-01'), canonicalUnitsPerPack: 100 },
+          ])
+        )
+      )
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'PACK_CONVERSION_MISMATCH' });
+    expect(await withTenantDb(ORG_A, counts)).toEqual(before);
+
+    // The one-rule size is accepted, posted, and frozen on the lot as 10 units a strip.
+    const drafted = await withTenantDb(ORG_A, (db) =>
+      purchasingCaller(db, ORG_A).createGoodsReceipt(
+        receipt(f, 't3e-accept', [lot(f, `SYN-T3E-${suffix}-A`, 2, '2030-06-01')])
+      )
+    );
+    assertDrafted(drafted);
+    await withTenantDb(ORG_A, (db) =>
+      purchasingCaller(db, ORG_A).postGoodsReceipt({
+        branchId: f.branchId,
+        goodsReceiptId: drafted.id,
+      })
+    );
+    const posted = await withTenantDb(ORG_A, (db) =>
+      db.pharmacyGoodsReceiptLine.findMany({
+        where: { goodsReceiptId: drafted.id },
+        select: { receivedPacks: true, acceptedCanonicalUnits: true, inventoryLotId: true },
+      })
+    );
+    expect(posted).toEqual([
+      { receivedPacks: 2, acceptedCanonicalUnits: 20, inventoryLotId: expect.any(String) },
+    ]);
+    const received = await withTenantDb(ORG_A, (db) =>
+      db.pharmacyInventoryLot.findFirst({
+        where: { id: posted[0]!.inventoryLotId! },
+        select: { unitsPerPack: true, packLevelId: true },
+      })
+    );
+    expect(received).toEqual({ unitsPerPack: 10, packLevelId: f.packLevelId });
+    expect(await withTenantDb(ORG_A, counts)).toEqual(before.map((count) => count + 1));
+  });
+
   it('cannot read another tenant’s order line, even with its exact ids', async () => {
     const f = await fixture(ORG_A, BRANCH_A, 'xtenant-read');
     await withTenantDb(ORG_B, (db) => branch(db, ORG_B, BRANCH_A));
@@ -412,7 +472,7 @@ describeIfDatabase('DEV-752 pack-photo receiving against PostgreSQL', () => {
           photo: await photo(),
         })
       )
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   it('cannot read an order line out for another branch of the same tenant', async () => {

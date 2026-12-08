@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __setRouterDependenciesForTests } from '@/lib/ai/router';
 
 const mocks = vi.hoisted(() => ({
   findUnique: vi.fn(),
@@ -69,6 +70,8 @@ function context(organizationId = 'org_a', role = 'ADMIN'): TRPCContext {
 }
 
 beforeEach(() => {
+  // No platform Force: the legacy provider's availability reads the shared policy.
+  __setRouterDependenciesForTests({ storedSettings: async () => null });
   vi.resetAllMocks();
   states.clear();
   states.set('org_a', true);
@@ -85,7 +88,10 @@ beforeEach(() => {
   mocks.user.mockResolvedValue({ organizationRole: null, permissionOverrides: [] });
   for (const [name, value] of Object.entries(configured)) vi.stubEnv(name, value);
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  __setRouterDependenciesForTests(null);
+});
 
 describe('organizationAdmin AskFathom contract (mock database, real authorization)', () => {
   it.each(['ADMIN', 'EMPLOYEE', 'HR'])(
@@ -97,7 +103,7 @@ describe('organizationAdmin AskFathom contract (mock database, real authorizatio
       );
       expect(mocks.findUnique).toHaveBeenCalledWith({
         where: { id: 'org_b' },
-        select: { id: true, askFathomEnabled: true },
+        select: { id: true, askFathomEnabled: true, isDemo: true },
       });
     }
   );

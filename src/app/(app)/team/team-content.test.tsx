@@ -61,6 +61,7 @@ vi.mock('@/lib/trpc', () => ({
       organizationAdmin: {
         overview: { invalidate: state.invalidateOverview },
         memberAccess: { invalidate: vi.fn() },
+        convertedBranchAccess: { invalidate: vi.fn() },
       },
     }),
     organizationAdmin: {
@@ -68,6 +69,12 @@ vi.mock('@/lib/trpc', () => ({
       departments: { useQuery: () => state.departments },
       roles: { useQuery: () => state.roles },
       memberAccess: { useQuery: state.memberAccess },
+      convertedBranchAccess: {
+        useQuery: () => ({ data: { converted: [], notConverted: [], withoutBranchLimit: [] } }),
+      },
+      keepConvertedBranchAccess: {
+        useMutation: () => ({ mutate: vi.fn(), isPending: false, error: null }),
+      },
       setMemberSubRole: { useMutation: () => ({ mutateAsync: vi.fn(), isPending: false }) },
       applyMemberRoleTemplate: {
         useMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),

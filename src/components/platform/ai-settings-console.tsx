@@ -48,17 +48,17 @@ const MODE_OPTIONS: ReadonlyArray<{ value: Mode; label: string; hint: string }> 
   {
     value: 'ForceAnthropic',
     label: 'Anthropic',
-    hint: 'Always try Anthropic first, then the order if fallback is on.',
+    hint: 'Only this provider. Requests fail if it is unavailable.',
   },
   {
     value: 'ForceOpenAI',
     label: 'OpenAI',
-    hint: 'Always try OpenAI first, then the order if fallback is on.',
+    hint: 'Only this provider. Requests fail if it is unavailable.',
   },
   {
     value: 'ForceBedrock',
     label: 'Bedrock',
-    hint: 'Always try Bedrock first, then the order if fallback is on.',
+    hint: 'Only this provider. Requests fail if it is unavailable.',
   },
   { value: 'Disabled', label: 'Disabled', hint: 'Turn AI off for every organization.' },
 ];

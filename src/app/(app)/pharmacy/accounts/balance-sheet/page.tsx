@@ -1,3 +1,4 @@
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import type { Metadata } from 'next';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
@@ -43,17 +44,21 @@ export default async function PharmacyBalanceSheetPage({
     );
   }
 
-  const branches = await ctx.db.pharmacyBranch.findMany({
+  const reaches = await reachedBranchFilter(ctx.db, {
+    organizationId: ctx.entitlements.organizationId,
+    actorId: ctx.session!.user.id,
+  });
+  const activeBranches = await ctx.db.pharmacyBranch.findMany({
     where: { organizationId: ctx.entitlements.organizationId, active: true },
     orderBy: { name: 'asc' },
     select: { id: true },
   });
+  const branches = activeBranches.filter((branch) => reaches(branch.id));
+  const unassigned = activeBranches.length > 0 && branches.length === 0;
   // Only an omitted branch may use the default. An explicit invalid scope must
   // never return another branch's financial balances.
   const branch =
-    query.branch === undefined
-      ? branches[0]
-      : branches.find(({ id }) => id === query.branch);
+    query.branch === undefined ? branches[0] : branches.find(({ id }) => id === query.branch);
   if (!branch) {
     return (
       <div className="min-w-0 space-y-6">
@@ -62,11 +67,21 @@ export default async function PharmacyBalanceSheetPage({
           heading="Balance sheet"
           description="Classified posted balances and explicit accounting-equation gaps."
         />
-        <SectionCard title={query.branch === undefined ? 'No active branch' : 'Branch unavailable'}>
+        <SectionCard
+          title={
+            unassigned
+              ? 'No branch assigned to you'
+              : query.branch === undefined
+                ? 'No active branch'
+                : 'Branch unavailable'
+          }
+        >
           <p role="alert" className="text-sm text-text-muted">
-            {query.branch === undefined
-              ? 'An active in-tenant pharmacy branch is required.'
-              : 'The requested branch is not an active branch in your tenant. No financial rows are shown.'}
+            {unassigned
+              ? 'You are not assigned to any branch yet. Ask the owner to assign you to one in Settings > Branches.'
+              : query.branch === undefined
+                ? 'An active in-tenant pharmacy branch is required.'
+                : 'The requested branch is not an active branch in your tenant. No financial rows are shown.'}
           </p>
         </SectionCard>
       </div>

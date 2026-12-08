@@ -9,6 +9,8 @@ import 'server-only';
 import { TRPCError } from '@trpc/server';
 import {
   admittedBranchIds,
+  CONVERTED_ACCESS_AWAITING_OWNER_REFUSAL,
+  hasUnkeptConvertedAccess,
   isAdmittedBranch,
   type BranchActor,
 } from '@/lib/pharmacy/branch-admission';
@@ -121,8 +123,15 @@ export async function requireAdmittedBranch(
   branchId: string,
   db: ScopedDb = ctx.db
 ): Promise<void> {
-  if (!(await isAdmittedBranch(db, branchActor(ctx), branchId)))
-    throw new TRPCError({ code: 'FORBIDDEN', message: BRANCH_REFUSAL });
+  const actor = branchActor(ctx);
+  if (await isAdmittedBranch(db, actor, branchId)) return;
+  // Text only: say who can confirm access that is waiting for the owner. The decision is the same.
+  throw new TRPCError({
+    code: 'FORBIDDEN',
+    message: (await hasUnkeptConvertedAccess(db, actor, branchId))
+      ? CONVERTED_ACCESS_AWAITING_OWNER_REFUSAL
+      : BRANCH_REFUSAL,
+  });
 }
 
 /** Of the tenant's active branches, the ids the session's person is admitted to. */

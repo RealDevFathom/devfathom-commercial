@@ -3,8 +3,44 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   customerOrderingErrorMessage,
+  OrderCard,
   PharmacyCustomerOrderingConsole,
 } from './customer-ordering-console';
+
+vi.mock('@/components/entitlements-provider', () => ({
+  useWorkspaceTimeZone: () => 'UTC',
+}));
+vi.mock('./delivery-evidence-form', () => ({ DeliveryEvidenceForm: () => null }));
+
+function renderCard(overrides: Record<string, unknown>) {
+  const order = {
+    id: 'order-12345678',
+    branchId: 'branch-1',
+    branch: { name: 'Main branch' },
+    customer: { displayName: 'Customer' },
+    status: 'READY_FOR_COLLECTION',
+    fulfillment: 'COLLECT',
+    counterSaleId: null,
+    runner: null,
+    lines: [],
+    events: [],
+    deliveryEvidence: [],
+    reservationExpiresAt: new Date('2026-12-01T10:00:00.000Z'),
+    ...overrides,
+  };
+  render(
+    <OrderCard
+      order={order as never}
+      staff
+      runnerUserId=""
+      onRunnerChange={() => {}}
+      onAction={() => {}}
+      pending={null}
+      runners={[]}
+      currency="PKR"
+    />
+  );
+}
 
 describe('customer-ordering console messages', () => {
   it('DEV-631: explains a checkout refused because the business day is closed', () => {
@@ -77,7 +113,7 @@ vi.mock('@/lib/trpc', () => {
 });
 
 describe('order placement key after a conflict', () => {
-  const conflict = Object.assign(new Error('IDEMPOTENCY_CONFLICT'), { data: { code: 'CONFLICT' } });
+  const conflict = Object.assign(new Error('REQUEST_KEY_CONFLICT'), { data: { code: 'CONFLICT' } });
   beforeEach(() => {
     mocks.place.mockReset().mockRejectedValue(conflict);
   });
@@ -106,7 +142,7 @@ describe('order placement key after a conflict', () => {
     expect(mocks.place).toHaveBeenCalledTimes(2);
     const [first, second] = mocks.place.mock.calls.map(([input]) => input);
     expect(second.lines[0].quantity).toBe(2);
-    expect(second.idempotencyKey).not.toBe(first.idempotencyKey);
+    expect(second.clientRequestKey).not.toBe(first.clientRequestKey);
   });
 });
 
@@ -154,5 +190,34 @@ describe('ready collection orders', () => {
     expect(customerOrderingErrorMessage({ message: 'INVALID_FULFILLMENT' })).toMatch(
       /collection|delivery/i
     );
+  });
+});
+
+describe('ready order past its original reservation deadline', () => {
+  it('offers Cancel and labels the date as the original deadline while no sale is linked', () => {
+    renderCard({});
+    expect(screen.getByText(/Original reservation deadline/)).toBeTruthy();
+    expect(screen.queryByText(/Reservation expires/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Expire if due' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Start counter sale' })).toBeTruthy();
+  });
+
+  it('hides Cancel and Expire once a counter sale is linked', () => {
+    renderCard({ counterSaleId: 'sale-1' });
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Expire if due' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Complete order' })).toBeTruthy();
+  });
+
+  it('keeps the plain wording and Cancel for an order still being prepared', () => {
+    renderCard({ status: 'PACKING' });
+    expect(screen.getByText(/Reservation expires/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+  });
+
+  it('offers no Cancel for an order already out for delivery', () => {
+    renderCard({ status: 'OUT_FOR_DELIVERY', fulfillment: 'DELIVER', addressLine: 'x', city: 'y' });
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
   });
 });

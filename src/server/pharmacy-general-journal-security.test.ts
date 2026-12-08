@@ -10,6 +10,7 @@ vi.mock('@/lib/entitlements', () => ({ hasModule: mocks.hasModule }));
 vi.mock('./audit', () => ({ recordAudit: mocks.recordAudit }));
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { withReach, type ReachKind } from '../../tests/helpers/branch-reach-fakes';
 import {
   authorizeGeneralJournal,
   recordGeneralJournalExecuteAudit,
@@ -17,9 +18,17 @@ import {
 
 const branchFindFirst = vi.fn();
 
-function ctx(overrides: Record<string, unknown> = {}) {
+function ctx(
+  overrides: Record<string, unknown> = {},
+  who: ReachKind = 'admin',
+  assigned = ['branch_1']
+) {
   return {
-    db: { pharmacyBranch: { findFirst: branchFindFirst } },
+    // OW4: a role ADMIN reaches only the branch they are assigned to.
+    db: withReach({ pharmacyBranch: { findFirst: branchFindFirst } }, who, {
+      branches: ['branch_1', 'branch_2'],
+      assigned,
+    }),
     entitlements: { organizationId: 'org_1', enabledModules: ['pharmacy-finance'], modules: [] },
     organization: { id: 'org_1' },
     requestMeta: { ip: '10.0.0.1', userAgent: 'test' },
@@ -113,6 +122,32 @@ describe('authorizeGeneralJournal', () => {
     await expect(authorizeGeneralJournal(ctx(), 'branch_9')).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
+  });
+
+  // OW4: the branch must be one the person reaches. admin:access and role ADMIN never reach one.
+  describe('branch reach', () => {
+    const refusal = { code: 'FORBIDDEN', message: 'Branch is outside your finance scope.' };
+
+    it('refuses an administrator assigned to another branch, before reading any branch', async () => {
+      await expect(authorizeGeneralJournal(ctx(), 'branch_2')).rejects.toMatchObject(refusal);
+      expect(branchFindFirst).not.toHaveBeenCalled();
+    });
+
+    it('refuses an administrator with no assignment at all', async () => {
+      await expect(authorizeGeneralJournal(ctx({}, 'admin', []), 'branch_1')).rejects.toMatchObject(
+        refusal
+      );
+      expect(branchFindFirst).not.toHaveBeenCalled();
+    });
+
+    it.each(['owner', 'holder'] as const)(
+      'admits the %s at a branch they are not assigned to',
+      async (who) => {
+        await expect(authorizeGeneralJournal(ctx({}, who, []), 'branch_2')).resolves.toMatchObject({
+          branchId: 'branch_1',
+        });
+      }
+    );
   });
 });
 

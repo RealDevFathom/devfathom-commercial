@@ -18,6 +18,7 @@ import {
   counterSetupReason,
   type CounterSetupReason,
 } from './counter-setup';
+import { MIS_SIZED_LOT_REASON } from './counter-pricing';
 
 /** The refusal the server sends when the actor may not sell a prescription-only line. */
 const RX_SALE_DENIED_SERVER_MESSAGE =
@@ -93,6 +94,8 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
   INVALID_ARRANGEMENT:
     'This quantity does not match how the batch sits on the shelf. Sell the open loose units first, or break a pack in Inventory before selling strips or loose units.',
   INSUFFICIENT_STOCK: 'There is not enough safe stock on hand for this quantity.',
+  // T3e: only a batch received at the wrong pack size could have served this line.
+  MIS_SIZED_LOT: MIS_SIZED_LOT_REASON,
   LABEL_LOT_MISMATCH:
     "This shelf label's batch can no longer cover this line. Rescan the label or choose another batch.",
   BLOCKED_STOCK:
@@ -195,6 +198,7 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
   // DEV-630: the server books money on today in the workspace zone only.
   BUSINESS_DATE_NOT_CURRENT:
     'Payments, refunds and drawers use today’s business date only. Refresh the counter and try again.',
+  BUSINESS_DAY_NOT_STARTED: 'You cannot close a day that has not started yet.',
   // #1338: only cash needs the drawer. Shared by cash payments, cash refunds
   // and drawer counts/close, so it names cash in or out, not one operation.
   DRAWER_NOT_OPEN:
@@ -206,6 +210,9 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
   // DEV-743: the day cannot close while a terminal payment on it may have charged the customer.
   CARD_TERMINAL_PAYMENT_OPEN:
     'A card terminal payment on this day is still open. Check its status on the counter, or have a manager review it, before closing the day.',
+  // DEV-1073: a refund sent to the payment company is not settled, so nothing can close over it.
+  PROVIDER_REFUND_OPEN:
+    'A card or wallet refund is not settled yet. A manager must check it and settle it before the shift, day or period closes.',
   // DEV-743: a terminal charge goes back through the card provider, never as cash.
   CARD_TERMINAL_REFUND_VIA_PROVIDER:
     'Do not give cash. Record the amount owed without a cash fallback, refund it through the card provider’s own refund process, and keep the refund slip with this bill.',

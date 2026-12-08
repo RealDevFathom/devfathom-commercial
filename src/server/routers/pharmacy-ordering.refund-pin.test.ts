@@ -52,10 +52,20 @@ function fixture(rules: Rule[], overrides: Rule[] = []) {
         organizationRole: { permissions: rules },
         permissionOverrides: overrides,
       }),
+      // Branch reach (assigned branches) reads the same member.
+      findFirst: vi.fn().mockResolvedValue({
+        status: 'ACTIVE',
+        role: 'EMPLOYEE',
+        organizationRole: { key: 'custom', isSystem: false, permissions: rules },
+        permissionOverrides: overrides,
+      }),
     },
     pharmacyBranch: { findMany: vi.fn().mockResolvedValue([{ id: 'branch-a' }]) },
     // DEV-845: the staff member is assigned to the branch.
-    pharmacyBranchAssignment: { findFirst: vi.fn().mockResolvedValue({ id: 'assignment-a' }) },
+    pharmacyBranchAssignment: {
+      findFirst: vi.fn().mockResolvedValue({ id: 'assignment-a' }),
+      findMany: vi.fn().mockResolvedValue([{ branchId: 'branch-a' }]),
+    },
     $transaction: vi.fn(async (callback: (tx: unknown) => unknown): Promise<unknown> =>
       callback(db)
     ),

@@ -210,7 +210,12 @@ export default async function KhataPage({
 
       <SectionCard title={`Who owes what · ${branchName}`} titleLevel={2}>
         {accounts.length ? (
-          <div className="overflow-x-auto" role="region" aria-label="Khata accounts" tabIndex={0}>
+          <div
+            className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            role="region"
+            aria-label="Khata accounts"
+            tabIndex={0}
+          >
             <table className="w-full text-sm">
               <caption className="sr-only">
                 Khata balances at {branchName}, largest balance first

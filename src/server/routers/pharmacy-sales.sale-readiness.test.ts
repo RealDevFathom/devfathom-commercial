@@ -32,6 +32,8 @@ import { readPharmacyApprovalStatus } from '@/lib/pharmacy/onboarding';
 import { RefusalReason } from '@/server/refusal-reason';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 
@@ -43,11 +45,14 @@ function fixture({
   permissions = COUNTER,
   assigned = ['branch-1'],
   role = 'EMPLOYEE',
+  reach,
   branchInOrganization = true,
 }: {
   permissions?: Rule[];
   assigned?: string[];
   role?: 'EMPLOYEE' | 'ADMIN';
+  /** OW3: who reaches which branch is decided by `branchReach`; role ADMIN alone reaches none. */
+  reach?: ReachKind;
   branchInOrganization?: boolean;
 } = {}) {
   const db = {
@@ -55,17 +60,20 @@ function fixture({
     // DEV-631: a counter bill is refused while today's business day is closed.
     organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'UTC' }) },
     pharmacyDailyClose: { findFirst: vi.fn().mockResolvedValue(null) },
-    user: {
-      findUnique: vi.fn().mockResolvedValue({
-        status: 'ACTIVE',
-        organizationId: 'org-1',
-        organizationRole: { permissions },
-        permissionOverrides: [],
-      }),
-    },
+    user: withReachUser(
+      {
+        findUnique: vi.fn().mockResolvedValue({
+          status: 'ACTIVE',
+          organizationId: 'org-1',
+          organizationRole: { permissions },
+          permissionOverrides: [],
+        }),
+      },
+      reach
+    ),
     pharmacyBranch: {
-      findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
-        branchInOrganization ? where.id.in.map((id) => ({ id })) : []
+      findMany: vi.fn(async ({ where }: { where: { id?: { in: string[] } } }) =>
+        branchInOrganization ? (where.id?.in ?? ['branch-1']).map((id) => ({ id })) : []
       ),
       findFirst: vi.fn(async () => (branchInOrganization ? { id: 'branch-1' } : null)),
     },
@@ -177,11 +185,23 @@ describe('sale refusals name their reason (DEV-860)', () => {
     expect(error.cause).not.toBeInstanceOf(RefusalReason);
   });
 
-  it('still lets an organization administrator open a bill at any active branch', async () => {
-    const f = fixture({ assigned: [], role: 'ADMIN' });
-    await expect(createBill(f)).resolves.toMatchObject({ id: 'sale-new' });
-    expect(assertStoredPharmacyMayOperate).toHaveBeenCalledOnce();
+  // OW3: role ADMIN alone no longer reaches an unassigned branch.
+  it('refuses a mere organization administrator at a branch they are not assigned to', async () => {
+    const f = fixture({ assigned: [], role: 'ADMIN', reach: 'admin' });
+    const error = await refusal(createBill(f));
+    expect(error).toMatchObject(NOT_ASSIGNED);
+    expect(error.cause).toBeInstanceOf(RefusalReason);
+    expect(f.db.pharmacySale.create).not.toHaveBeenCalled();
   });
+
+  it.each(['owner', 'holder'] as const)(
+    'lets the %s open a bill at any active branch they are not assigned to',
+    async (reach) => {
+      const f = fixture({ assigned: [], role: reach === 'owner' ? 'ADMIN' : 'EMPLOYEE', reach });
+      await expect(createBill(f)).resolves.toMatchObject({ id: 'sale-new' });
+      expect(assertStoredPharmacyMayOperate).toHaveBeenCalledOnce();
+    }
+  );
 
   it('opens the bill for an assigned operator', async () => {
     await expect(createBill(fixture())).resolves.toMatchObject({ id: 'sale-new' });
@@ -235,11 +255,23 @@ describe('pharmacySales.saleReadiness (DEV-860)', () => {
     );
   });
 
-  it('tells the counter an organization administrator may fix setup', async () => {
-    const f = fixture({ assigned: [], role: 'ADMIN' });
+  it.each(['owner', 'holder'] as const)('tells the counter the %s may fix setup', async (reach) => {
+    const f = fixture({ assigned: [], role: reach === 'owner' ? 'ADMIN' : 'EMPLOYEE', reach });
     await expect(f.caller.saleReadiness({ branchId: 'branch-1' })).resolves.toMatchObject({
       canFixSetup: true,
     });
+  });
+
+  // OW3: a mere administrator with no assignment is a member with a missing assignment.
+  it('reports a missing assignment for a mere organization administrator', async () => {
+    const f = fixture({ assigned: [], role: 'ADMIN', reach: 'admin' });
+    await expect(f.caller.saleReadiness({ branchId: 'branch-1' })).resolves.toEqual({
+      ready: false,
+      blockers: ['BRANCH_NOT_ASSIGNED'],
+      warnings: [],
+      canFixSetup: false,
+    });
+    expect(evaluateCounterSaleReadiness).not.toHaveBeenCalled();
   });
 
   it('keeps the counter gate: no readiness for a branch outside the organization', async () => {
@@ -268,7 +300,7 @@ describe('pharmacySales.saleReadiness approval answer (DEV-905)', () => {
   it('says the pharmacy is waiting for approval', async () => {
     vi.mocked(evaluateCounterSaleReadiness).mockResolvedValueOnce(NOT_ACTIVE as never);
     vi.mocked(readPharmacyApprovalStatus).mockResolvedValueOnce({ state: 'AWAITING_APPROVAL' });
-    const f = fixture({ role: 'ADMIN' });
+    const f = fixture({ role: 'ADMIN', reach: 'owner' });
     await expect(f.caller.saleReadiness({ branchId: 'branch-1' })).resolves.toEqual({
       ...NOT_ACTIVE,
       canFixSetup: true,

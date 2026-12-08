@@ -102,8 +102,9 @@ describe('pharmacy sub-role catalogue', () => {
     }
   });
 
-  it('marks the five sensitive actions as carrying extra weight, and nothing else', () => {
+  it('marks the six sensitive actions as carrying extra weight, and nothing else', () => {
     expect([...EXACT_GRANT_ONLY_ACTIONS].sort()).toEqual([
+      'pharmacy:all-branches',
       'pharmacy:catalogue-review',
       'pharmacy:discount',
       'pharmacy:dispense',
@@ -176,7 +177,7 @@ describe('ready-made roles are reproduced exactly by their sub-roles', () => {
 
   it('ticks the Cashier sub-roles and leaves the rest unticked', () => {
     expect(pharmacyTemplateSubRoleKeys('cashier').sort()).toEqual(
-      ['customer-orders', 'do-procedures', 'take-payment'].sort()
+      ['close-cash-shift', 'customer-orders', 'do-procedures', 'take-payment'].sort()
     );
   });
 

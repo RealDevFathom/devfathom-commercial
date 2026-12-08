@@ -91,7 +91,7 @@ beforeEach(() => {
     },
   ];
 });
-describe('DEV-19 catalogue queue permissions', () => {
+describe('DEV-19 catalog queue permissions', () => {
   it('hides the decision controls from an editor without the review permission and says why', () => {
     m.access.data = { canEdit: true, canDecide: false, ownerPinApproval: false, isOwner: false };
     render(<CatalogueApprovalQueue />);
@@ -99,14 +99,14 @@ describe('DEV-19 catalogue queue permissions', () => {
     expect(screen.queryByRole('button', { name: 'Approve edit' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Reject edit' })).toBeNull();
     expect(screen.queryByLabelText('Solo owner PIN (for self-approval)')).toBeNull();
-    expect(screen.getByRole('note')).toHaveTextContent('needs the catalogue review permission');
+    expect(screen.getByRole('note')).toHaveTextContent('needs the catalog review permission');
     expect(screen.getByRole('button', { name: 'Submit edit for review' })).toBeVisible();
   });
   it('does not tell the owner to ask the owner when another member reviews', () => {
     m.access.data = { canEdit: true, canDecide: false, ownerPinApproval: false, isOwner: true };
     render(<CatalogueApprovalQueue />);
     const note = screen.getByRole('note');
-    expect(note).toHaveTextContent('Another member holds the catalogue review permission');
+    expect(note).toHaveTextContent('Another member holds the catalog review permission');
     expect(note).not.toHaveTextContent('Ask the owner');
     expect(screen.queryByRole('button', { name: 'Approve edit' })).toBeNull();
   });
@@ -125,7 +125,7 @@ describe('DEV-19 catalogue queue permissions', () => {
     expect(screen.queryByRole('button', { name: 'Submit edit for review' })).toBeNull();
   });
 });
-describe('DEV-766 catalogue approval queue', () => {
+describe('DEV-766 catalog approval queue', () => {
   it('shows the item, editor and proposed changes with a visible pending status', () => {
     render(<CatalogueApprovalQueue />);
     expect(screen.getByRole('heading', { name: 'Fixture lotion' })).toBeVisible();
@@ -139,7 +139,7 @@ describe('DEV-766 catalogue approval queue', () => {
     expect(screen.getByRole('button', { name: 'Submit edit for review' })).toBeDisabled();
     fireEvent.change(
       selectFieldControl(
-        screen.getByLabelText('Catalogue item', {
+        screen.getByLabelText('Catalog item', {
           selector: ':not([data-select-field-native][aria-hidden="true"])',
         })
       ),
@@ -260,7 +260,7 @@ describe('DEV-766 catalogue approval queue', () => {
     expect(screen.getByText('All branches')).toBeVisible();
     expect(screen.queryByText('pack_strip')).not.toBeInTheDocument();
   });
-  it('shows every queued catalogue price in rupees with two decimals, never paisa (DEV-722)', () => {
+  it('shows every queued catalog price in rupees with two decimals, never paisa (DEV-722)', () => {
     m.queue.data = [
       {
         id: 'retail-edit',
@@ -357,19 +357,19 @@ describe('DEV-766 catalogue approval queue', () => {
     m.queue.data = [];
     m.queue.isPending = true;
     const view = render(<CatalogueApprovalQueue />);
-    expect(screen.getByRole('status')).toHaveTextContent('Loading catalogue edits');
-    expect(screen.queryByText('No catalogue edits are awaiting review.')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Loading catalog edits');
+    expect(screen.queryByText('No catalog edits are awaiting review.')).not.toBeInTheDocument();
     m.queue.isPending = false;
     view.rerender(<CatalogueApprovalQueue />);
-    expect(screen.getByText('No catalogue edits are awaiting review.')).toBeVisible();
+    expect(screen.getByText('No catalog edits are awaiting review.')).toBeVisible();
     m.queue.error = {
-      message: 'Catalogue administration permission required.',
+      message: 'Catalog administration permission required.',
     };
     view.rerender(<CatalogueApprovalQueue />);
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'Catalogue administration permission required.'
+      'Catalog administration permission required.'
     );
-    expect(screen.queryByText('No catalogue edits are awaiting review.')).not.toBeInTheDocument();
+    expect(screen.queryByText('No catalog edits are awaiting review.')).not.toBeInTheDocument();
   });
 });
 
@@ -455,7 +455,7 @@ describe('DEV-976 who can approve an edit the approver submitted', () => {
     m.selfApproval.data = { canSelfApprove: false, reviewers: [] };
     render(<CatalogueApprovalQueue />);
     expect(screen.getByRole('note')).toHaveTextContent(
-      'Nobody else can approve it yet. Give another member the catalogue review permission'
+      'Nobody else can approve it yet. Give another member the catalog review permission'
     );
     expect(screen.queryByLabelText('Solo owner PIN (for self-approval)')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Approve edit' })).toBeNull();
@@ -498,7 +498,7 @@ describe('DEV-976 who can approve an edit the approver submitted', () => {
     m.access.data = { canEdit: true, canDecide: true, ownerPinApproval: true, isOwner: true };
     render(<CatalogueApprovalQueue />);
     expect(screen.getByLabelText('Solo owner PIN (for self-approval)')).toHaveAccessibleDescription(
-      'Nobody holds the catalogue review permission, so you approve as the owner with your own PIN.'
+      'Nobody holds the catalog review permission, so you approve as the owner with your own PIN.'
     );
   });
 
@@ -511,11 +511,11 @@ describe('DEV-976 who can approve an edit the approver submitted', () => {
     expect(screen.queryByRole('button', { name: 'Approve edit' })).toBeNull();
     expect(screen.queryByLabelText('Solo owner PIN (for self-approval)')).toBeNull();
     m.selfApproval.error = {
-      message: 'Approving catalogue edits needs the catalogue review permission.',
+      message: 'Approving catalog edits needs the catalog review permission.',
     };
     view.rerender(<CatalogueApprovalQueue />);
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'Approving catalogue edits needs the catalogue review permission.'
+      'Approving catalog edits needs the catalog review permission.'
     );
     expect(screen.queryByRole('button', { name: 'Approve edit' })).toBeNull();
   });
@@ -575,7 +575,7 @@ describe('DEV-976 who can approve an edit the approver submitted', () => {
     render(<CatalogueApprovalQueue />);
     expect(
       screen.getByText(
-        'Edits stay pending until a catalogue reviewer approves them. A solo owner may approve with the current code from their authenticator app. Every approval is audited.'
+        'Edits stay pending until a catalog reviewer approves them. A solo owner may approve with the current code from their authenticator app. Every approval is audited.'
       )
     ).toBeVisible();
     const code = screen.getByLabelText('Your approval code (for self-approval)');
@@ -600,7 +600,7 @@ describe('DEV-976 who can approve an edit the approver submitted', () => {
     expect(
       screen.getByLabelText('Your approval code (for self-approval)')
     ).toHaveAccessibleDescription(
-      'Nobody holds the catalogue review permission, so you approve as the owner with the current 6-digit code from your authenticator app.'
+      'Nobody holds the catalog review permission, so you approve as the owner with the current 6-digit code from your authenticator app.'
     );
   });
 

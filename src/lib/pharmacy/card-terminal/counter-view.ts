@@ -43,6 +43,7 @@ export type CardTerminalCounterView = {
    * recorded as "nothing was charged".
    */
   chargeReported: boolean;
+  needsVerifiedAmount?: boolean;
 };
 
 /**
@@ -67,6 +68,7 @@ const PHASES: Record<PharmacyCardTerminalAttemptStatus, CardTerminalCounterPhase
   DECLINED: 'DECLINED',
   ABANDONED: 'NOT_SENT',
   MANUAL_REVIEW: 'MANUAL_REVIEW',
+  LATE_APPROVAL_REVIEW: 'MANUAL_REVIEW',
   REVERSED: 'REVERSED',
 };
 
@@ -76,6 +78,7 @@ const OPEN: readonly PharmacyCardTerminalAttemptStatus[] = [
   'UNKNOWN',
   'APPROVED',
   'MANUAL_REVIEW',
+  'LATE_APPROVAL_REVIEW',
 ];
 /** The states `recoverCardTerminalAttempt` acts on. Manual review waits for a person. */
 const CHECKABLE: readonly PharmacyCardTerminalAttemptStatus[] = [
@@ -84,6 +87,22 @@ const CHECKABLE: readonly PharmacyCardTerminalAttemptStatus[] = [
   'UNKNOWN',
   'APPROVED',
 ];
+
+export const LATE_APPROVAL_WARNING = 'Late approval: customer may have been charged twice';
+export const CLAIMED_APPROVAL_WARNING =
+  'Terminal approval reference is already claimed by another payment';
+
+export function needsStatementAmount(attempt: {
+  approvedAmountMinor?: number | null;
+  reviewReason: string | null;
+}) {
+  return (
+    attempt.approvedAmountMinor === null &&
+    (attempt.reviewReason === 'Terminal approved a different amount' ||
+      attempt.reviewReason === LATE_APPROVAL_WARNING ||
+      attempt.reviewReason === CLAIMED_APPROVAL_WARNING)
+  );
+}
 
 export function cardTerminalCounterView(attempt: {
   attemptKey: string;
@@ -96,6 +115,7 @@ export function cardTerminalCounterView(attempt: {
   declineCode: string | null;
   reviewReason: string | null;
   providerRef: string | null;
+  approvedAmountMinor?: number | null;
 }): CardTerminalCounterView {
   return {
     attemptKey: attempt.attemptKey,
@@ -109,9 +129,10 @@ export function cardTerminalCounterView(attempt: {
     cardLast4: maskCardDigitRuns(attempt.cardLast4, true),
     declineCode: attempt.declineCode === null ? null : maskCardDigitRuns(attempt.declineCode),
     reviewReason:
-      attempt.status === 'MANUAL_REVIEW' && attempt.reviewReason !== null
+      PHASES[attempt.status] === 'MANUAL_REVIEW' && attempt.reviewReason !== null
         ? maskCardDigitRuns(attempt.reviewReason)
         : null,
     chargeReported: attempt.providerRef !== null,
+    ...(needsStatementAmount(attempt) ? { needsVerifiedAmount: true } : {}),
   };
 }

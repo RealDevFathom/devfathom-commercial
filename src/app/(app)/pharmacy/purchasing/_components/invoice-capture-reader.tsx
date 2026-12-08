@@ -99,9 +99,7 @@ function selectPack(form: HTMLFormElement, name: string, line: InvoiceProposalLi
   return option ? fill(form, name, option.value) : false;
 }
 
-async function preparedDocument(
-  file: File
-): Promise<{
+async function preparedDocument(file: File): Promise<{
   contentType: 'image/jpeg' | 'image/png' | 'image/webp' | 'application/pdf';
   dataBase64: string;
 }> {
@@ -390,7 +388,12 @@ function ProposalReview({ proposal }: { proposal: InvoiceCaptureProposal }) {
       ) : null}
 
       {proposal.lines.length ? (
-        <div className="max-w-full overflow-x-auto rounded-[var(--radius-sm)] border border-border-subtle bg-surface-raised">
+        <div
+          role="region"
+          aria-label="Lines read from the invoice"
+          tabIndex={0}
+          className="max-w-full overflow-x-auto rounded-[var(--radius-sm)] border border-border-subtle bg-surface-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
           <table className="w-full min-w-[44rem] text-sm">
             <caption className="sr-only">Lines read from the invoice</caption>
             <thead>

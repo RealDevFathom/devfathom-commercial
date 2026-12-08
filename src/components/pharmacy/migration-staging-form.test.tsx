@@ -116,7 +116,7 @@ describe('staging column mapping', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Stage for review' }));
     expect(
       await screen.findByText(
-        /3 set as controlled from legacy class NARCOTICS \(1 catalogue medicine flagged\)/
+        /3 set as controlled from legacy class NARCOTICS \(1 catalog medicine flagged\)/
       )
     ).toBeInTheDocument();
     expect(
@@ -222,7 +222,7 @@ describe('staging column mapping', () => {
     ).toHaveValue('2');
     expect(mocks.push).not.toHaveBeenCalled();
   });
-  it('accepts a catalogue-sized file and reports a replayed batch without a duplicate', async () => {
+  it('accepts a catalog-sized file and reports a replayed batch without a duplicate', async () => {
     mocks.stage.mockResolvedValue({
       data: {
         sourceId: 'source_a',
@@ -236,7 +236,7 @@ describe('staging column mapping', () => {
     });
     render(<MigrationStagingForm branchId="branch_a" route="/pharmacy/medicines/staged" />);
     const text = `Product,Pack,Qty\n${'Example,30,29\n'.repeat(80_000)}`;
-    const file = new File([text], 'catalogue.csv', { type: 'text/csv' });
+    const file = new File([text], 'catalog.csv', { type: 'text/csv' });
     expect(file.size).toBeGreaterThan(1024 * 1024);
     Object.defineProperty(file, 'arrayBuffer', {
       value: async () => new TextEncoder().encode(text).buffer,
@@ -246,7 +246,7 @@ describe('staging column mapping', () => {
       selector: ':not([data-select-field-native][aria-hidden="true"])',
     });
     expect(mocks.read).toHaveBeenCalledWith(
-      expect.objectContaining({ fileName: 'catalogue.csv', branchId: 'branch_a' })
+      expect.objectContaining({ fileName: 'catalog.csv', branchId: 'branch_a' })
     );
     fireEvent.change(
       selectFieldControl(

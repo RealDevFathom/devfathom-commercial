@@ -11,6 +11,7 @@ import {
   journalEntryLookupRouter,
   type JournalEntryLookupResult,
 } from '@/lib/pharmacy/accounts/journal-entry-lookup';
+import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { BranchSelect, loadBranchOptions } from '../branch-picker';
 import { createTRPCContext } from '@/server/trpc';
@@ -249,6 +250,13 @@ function EntryDetail({
   timeZone: string | null | undefined;
 }) {
   const { entry } = result;
+  const currencyLabel = entry.currency === 'PKR' ? 'Rs' : entry.currency;
+  // The lookup caps the slice at 200 signed 32-bit line amounts, so even the totals are safe integers.
+  const money = (minor: string) => {
+    const amount = Number(minor);
+    if (!/^-?\d+$/.test(minor) || !Number.isSafeInteger(amount)) return '—';
+    return `${amount < 0 ? '-' : ''}${currencyLabel} ${formatMinor(Math.abs(amount))}`;
+  };
   return (
     <SectionCard title="Authorized branch slice" titleLevel={2}>
       <ReportDetails>
@@ -289,14 +297,19 @@ function EntryDetail({
           <dd>{entry.currency}</dd>
         </div>
       </dl>
-      <div className="overflow-x-auto">
+      <div
+        role="region"
+        aria-label="Journal entry lines"
+        tabIndex={0}
+        className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      >
         <table className="w-full min-w-2xl text-sm">
           <thead>
             <tr className="border-b border-border-default font-mono text-xs uppercase text-text-muted">
               <th className="p-3 text-left">Line</th>
               <th className="p-3 text-left">Account</th>
               <th className="p-3 text-left">Side</th>
-              <th className="p-3 text-right">Amount (minor)</th>
+              <th className="p-3 text-right">Amount</th>
             </tr>
           </thead>
           <tbody>
@@ -305,7 +318,7 @@ function EntryDetail({
                 <td className="p-3 break-all">{line.id}</td>
                 <td className="p-3">{line.accountCode}</td>
                 <td className="p-3">{line.side}</td>
-                <td className="p-3 text-right tabular-nums">{line.amountMinor}</td>
+                <td className="p-3 text-right tabular-nums">{money(line.amountMinor)}</td>
               </tr>
             ))}
           </tbody>
@@ -315,7 +328,8 @@ function EntryDetail({
                 Branch-slice debit / credit / signed difference
               </td>
               <td className="p-3 text-right tabular-nums">
-                {entry.debitMinor} / {entry.creditMinor} / {entry.differenceMinor}
+                {money(entry.debitMinor)} / {money(entry.creditMinor)} /{' '}
+                {money(entry.differenceMinor)}
               </td>
             </tr>
           </tfoot>
