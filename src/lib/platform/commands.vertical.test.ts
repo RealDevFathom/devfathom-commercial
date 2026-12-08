@@ -500,6 +500,7 @@ describe('organization.create vertical + package compatibility', () => {
             'pharmacy:inventory',
             'pharmacy:counter',
             'pharmacy:close',
+            'pharmacy:shift-close',
             'pharmacy:manage',
             'pharmacy:procurement-approve',
             'pharmacy:catalogue-edit',

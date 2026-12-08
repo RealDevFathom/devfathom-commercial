@@ -22,7 +22,7 @@ if (runtimeUrl) process.env.DATABASE_URL = runtimeUrl;
 const suffix = randomBytes(5).toString('hex');
 const org = `org_sc_${suffix}`;
 const otherOrg = `org_sc_other_${suffix}`;
-const restaurantOrg = `org_sc_rest_${suffix}`;
+const otherVerticalOrg = `org_sc_agency_${suffix}`;
 const role = (name: string) => `role_sc_${name}_${suffix}`;
 const user = (name: string) => `user_sc_${name}_${suffix}`;
 const MIGRATION = readFileSync(
@@ -48,10 +48,10 @@ async function asPlatform(sql: string, values: unknown[] = []) {
   }
 }
 
-async function addOrganization(id: string, vertical: 'PHARMACY' | 'RESTAURANT') {
+async function addOrganization(id: string, vertical: 'PHARMACY' | 'AGENCY') {
   await asPlatform(
     `INSERT INTO organizations (id, slug, "legalName", "displayName", vertical, "updatedAt")
-     VALUES ($1, $1, $1, $1, $2::"OrganizationVertical", now())`,
+     VALUES ($1, $1, $1, $1, $2, now())`,
     [id, vertical]
   );
   await asPlatform(
@@ -120,7 +120,7 @@ describeIfDatabase('DEV-958 shift-close permission backfill', () => {
 
     await addOrganization(org, 'PHARMACY');
     await addOrganization(otherOrg, 'PHARMACY');
-    await addOrganization(restaurantOrg, 'RESTAURANT');
+    await addOrganization(otherVerticalOrg, 'AGENCY');
     // Roles as they exist today: none holds the new action.
     await addRole(role('cashier'), org, [['pharmacy:counter', 'ALLOW']]);
     await addRole(role('manager'), org, [['pharmacy:manage', 'ALLOW']]);
@@ -140,7 +140,7 @@ describeIfDatabase('DEV-958 shift-close permission backfill', () => {
       ['pharmacy:manage', 'DENY'],
     ]);
     await addRole(role('other-org-cashier'), otherOrg, [['pharmacy:counter', 'ALLOW']]);
-    await addRole(role('restaurant'), restaurantOrg, [['pharmacy:counter', 'ALLOW']]);
+    await addRole(role('agency'), otherVerticalOrg, [['pharmacy:counter', 'ALLOW']]);
 
     for (const name of ['cashier', 'manager', 'both', 'pharmacist', 'inventory', 'empty', 'owner'])
       await addUser(user(name), org, role(name));
@@ -167,7 +167,7 @@ describeIfDatabase('DEV-958 shift-close permission backfill', () => {
 
   afterAll(async () => {
     if (owner) {
-      for (const id of [org, otherOrg, restaurantOrg]) {
+      for (const id of [org, otherOrg, otherVerticalOrg]) {
         await asPlatform('DELETE FROM user_permission_overrides WHERE "organizationId"=$1', [id]);
         await asPlatform('DELETE FROM users WHERE "organizationId"=$1', [id]);
         await asPlatform('DELETE FROM organization_role_permissions WHERE "organizationId"=$1', [
@@ -217,19 +217,19 @@ describeIfDatabase('DEV-958 shift-close permission backfill', () => {
     expect(byUser[user('override-manage-dated')].expiresAt).toBeNull();
     expect(byUser[user('override-counter')].expiresAt).toBeNull();
     expect(byUser[user('override-counter')].createdById).toBeNull();
-    // A role in another pharmacy is handled in its own tenant; a restaurant tenant is untouched.
+    // A role in another pharmacy is handled in its own tenant; a tenant of another business type is untouched.
     const other = await asPlatform(
       `SELECT count(*)::int AS n FROM organization_role_permissions
        WHERE capability='pharmacy:shift-close' AND "organizationId"=$1`,
       [otherOrg]
     );
     expect(other.rows[0].n).toBe(1);
-    const restaurant = await asPlatform(
+    const otherVertical = await asPlatform(
       `SELECT count(*)::int AS n FROM organization_role_permissions
        WHERE capability='pharmacy:shift-close' AND "organizationId"=$1`,
-      [restaurantOrg]
+      [otherVerticalOrg]
     );
-    expect(restaurant.rows[0].n).toBe(0);
+    expect(otherVertical.rows[0].n).toBe(0);
   });
 
   it('can be run again without changing anything', async () => {
