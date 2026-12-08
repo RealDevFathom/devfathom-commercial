@@ -73,6 +73,7 @@ import {
 import type { LedgerScope, ReservedSaleAllocation } from './stock-ledger';
 import { recordQuarantineHold } from './quarantine-holds';
 import { postSaleReturnEntry, postUnidentifiedSaleReturnEntry } from './finance-postings';
+import { reverseSaleFills } from './rx-prescription-reference';
 import { releaseVoidedSaleRedemptions } from './loyalty-void-release';
 import { anyCardTerminalTender } from './card-terminal/open-attempts';
 import {
@@ -1826,6 +1827,9 @@ export async function changeSaleStatus(
   }
 
   await event(db, scope, saleId, kind, reason, eventPayload);
+  // A voided sale gives back the prescription quantity its fills used. This runs after the VOIDED
+  // event: the database accepts a reversal only for a void sale, by the actor on that event.
+  if (action === 'void') await reverseSaleFills(db, scope, saleId);
   return saleInScope(db, scope, saleId);
 }
 

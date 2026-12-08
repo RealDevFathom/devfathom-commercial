@@ -233,6 +233,27 @@ describe('DEV-958B counter cash shift panel', () => {
     ).toBeInTheDocument();
   });
 
+  it('DEV-958: turns Close shift off, with the reason in words, without the permission', () => {
+    render(
+      <CounterCashShiftPanel
+        branchId="branch-a"
+        drawerSessionId="drawer-1"
+        status={{ openShift, lastClosedShift: null, currency: 'PKR' }}
+        currency="PKR"
+        timeZone="Asia/Karachi"
+        actorIsManager={false}
+        canCloseShift={false}
+        currentUserId="cashier-a"
+        onChanged={vi.fn()}
+      />
+    );
+    const button = screen.getByRole('button', { name: 'Close shift' });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription(/You do not have permission to close a shift/);
+    fireEvent.click(button);
+    expect(screen.queryByRole('form', { name: /Close shift/ })).not.toBeInTheDocument();
+  });
+
   it('opens the next shift, with a note when the count differs from what was left', () => {
     panel({
       openShift: null,

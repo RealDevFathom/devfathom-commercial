@@ -177,7 +177,7 @@ describe('ready-made roles are reproduced exactly by their sub-roles', () => {
 
   it('ticks the Cashier sub-roles and leaves the rest unticked', () => {
     expect(pharmacyTemplateSubRoleKeys('cashier').sort()).toEqual(
-      ['customer-orders', 'do-procedures', 'take-payment'].sort()
+      ['close-cash-shift', 'customer-orders', 'do-procedures', 'take-payment'].sort()
     );
   });
 

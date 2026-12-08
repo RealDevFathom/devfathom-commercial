@@ -7,7 +7,7 @@ import { redirect } from 'next/navigation';
 import { PharmacyOnboardingConsole } from '@/components/pharmacy/onboarding-console';
 import { FbrTier1Summary } from '@/components/pharmacy/fbr-tier1-summary';
 import { LicenceRenewalBanner } from '@/components/pharmacy/licence-renewal-banner';
-import { BranchCashMode } from '@/components/pharmacy/branch-cash-mode';
+import { OnboardingCashClosing } from '@/components/pharmacy/onboarding-cash-closing';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { buttonVariants } from '@/components/ui/button';
@@ -135,7 +135,7 @@ export default async function PharmacyOnboardingPage() {
         }
       />
       <LicenceRenewalBanner reminders={renewals} />
-      {owner ? <BranchCashMode /> : null}
+      {owner ? <OnboardingCashClosing /> : null}
       {askPin ? (
         <SectionCard
           eyebrow="Before you continue"

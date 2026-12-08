@@ -165,9 +165,10 @@ export async function readFamilyMemberDispensing(
     actorId: scope.actorId,
     patientId: input.patientId,
   });
+  // A fill reversed by a voided sale was never dispensed, so it is not listed.
   return db.prescription.findMany({
     where: { organizationId: scope.organizationId, patientId: input.patientId },
-    include: { lines: { include: { fills: true } } },
+    include: { lines: { include: { fills: { where: { reversedAt: null } } } } },
     orderBy: { capturedAt: 'desc' },
   });
 }

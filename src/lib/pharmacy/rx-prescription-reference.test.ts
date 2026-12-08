@@ -3,10 +3,13 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import {
+  activeFillUsage,
   assertRxLinesPrescribed,
+  nextFillSequence,
   PharmacyRxReferenceError,
   recordCompletedPrescriptionReference,
   resolvePrescriptionReference,
+  reverseSaleFills,
 } from './rx-prescription-reference';
 
 const SCOPE = { organizationId: 'org_a', branchId: 'branch_a', actorId: 'user_a' };
@@ -161,5 +164,96 @@ describe('assertRxLinesPrescribed (DEV-629)', () => {
       ])
     ).resolves.toBeUndefined();
     expect(findFirst).toHaveBeenCalledOnce();
+  });
+});
+
+describe('fills reversed by a voided sale', () => {
+  const reversed = new Date('2026-10-22T00:00:00.000Z');
+
+  it('count only the fills that still stand', () => {
+    expect(
+      activeFillUsage([
+        { quantityCanonicalUnits: 10, reversedAt: reversed },
+        { quantityCanonicalUnits: 4, reversedAt: null },
+        { quantityCanonicalUnits: 6 },
+      ])
+    ).toEqual({ filled: 10, events: 2 });
+    expect(activeFillUsage([])).toEqual({ filled: 0, events: 0 });
+    expect(activeFillUsage([{ quantityCanonicalUnits: 10, reversedAt: reversed }])).toEqual({
+      filled: 0,
+      events: 0,
+    });
+  });
+
+  it('never give a fill number back', () => {
+    expect(nextFillSequence([])).toBe(1);
+    expect(nextFillSequence([{ fillSequence: 1 }, { fillSequence: 2 }])).toBe(3);
+    // The highest number was reversed: the next one is still above it.
+    expect(nextFillSequence([{ fillSequence: 2 }, { fillSequence: 1 }])).toBe(3);
+  });
+
+  it('are released through one update bound to the sale, branch and organisation', async () => {
+    const executeRaw = vi.fn().mockResolvedValue(1);
+    const db = { $executeRaw: executeRaw } as unknown as ScopedDb;
+    await expect(reverseSaleFills(db, SCOPE, 'sale_a')).resolves.toBe(1);
+    const query = executeRaw.mock.calls[0]![0] as { sql: string; values: unknown[] };
+    expect(query.sql).toContain('"reversedAt" IS NULL');
+    expect(query.values).toEqual(expect.arrayContaining(['user_a', 'org_a', 'branch_a', 'sale_a']));
+  });
+
+  it('let a reversed fill free its quantity and repeat when a sale line is added', async () => {
+    const { db, scoped } = referenceDb(null);
+    db.prescriptionLine.findFirst.mockResolvedValue({
+      id: 'rx_line',
+      authorizedCanonicalUnits: 10,
+      prescription: {
+        patientId: 'patient-a',
+        validFrom: new Date('2026-10-01T00:00:00.000Z'),
+        validUntil: new Date('2026-12-31T00:00:00.000Z'),
+        authorizedRepeats: 0,
+      },
+      fills: [{ quantityCanonicalUnits: 10, fillSequence: 1, reversedAt: reversed }],
+    });
+    await expect(
+      resolvePrescriptionReference(
+        scoped,
+        SCOPE,
+        {
+          prescriptionLineId: 'rx_line',
+          patientId: 'patient-a',
+          medicineId: 'med',
+          presentationId: 'pres',
+          saleId: 'sale_a',
+          units: 10,
+        },
+        new Date('2026-11-01T00:00:00.000Z')
+      )
+    ).resolves.toMatchObject({ prescriptionLineId: 'rx_line' });
+    db.prescriptionLine.findFirst.mockResolvedValue({
+      id: 'rx_line',
+      authorizedCanonicalUnits: 10,
+      prescription: {
+        patientId: 'patient-a',
+        validFrom: new Date('2026-10-01T00:00:00.000Z'),
+        validUntil: new Date('2026-12-31T00:00:00.000Z'),
+        authorizedRepeats: 0,
+      },
+      fills: [{ quantityCanonicalUnits: 10, fillSequence: 1, reversedAt: null }],
+    });
+    await expect(
+      resolvePrescriptionReference(
+        scoped,
+        SCOPE,
+        {
+          prescriptionLineId: 'rx_line',
+          patientId: 'patient-a',
+          medicineId: 'med',
+          presentationId: 'pres',
+          saleId: 'sale_a',
+          units: 10,
+        },
+        new Date('2026-11-01T00:00:00.000Z')
+      )
+    ).rejects.toMatchObject({ reason: 'PRESCRIPTION_EXHAUSTED' });
   });
 });

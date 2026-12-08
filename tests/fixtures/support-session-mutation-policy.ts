@@ -147,6 +147,11 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
     ],
   },
   {
+    reason:
+      'Money: settling a refund to the payment company. Both can end in a booked refund, so a support session never runs them.',
+    mutations: ['pharmacyProviderRefunds.recheck', 'pharmacyProviderRefunds.resolve'],
+  },
+  {
     reason: 'Access links handed to people outside the business.',
     mutations: [
       'meetings.createGuestInvitation',

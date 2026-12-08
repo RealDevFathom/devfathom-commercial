@@ -37,6 +37,7 @@ export const mounted = router({ pharmacySales: pharmacySalesRouter });
 const capabilities = [
   'pharmacy:counter',
   'pharmacy:manage',
+  'pharmacy:shift-close',
   'pharmacy:dispense',
   'reports:financial',
   'admin:access',
