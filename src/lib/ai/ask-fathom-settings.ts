@@ -12,15 +12,17 @@ type Env = Record<string, string | undefined>;
 export type AskFathomSettings = {
   organizationId: string;
   askFathomEnabled: boolean;
+  /** A demo workspace never gets chat: an isolation and cost rule, not a setting. */
+  isDemo?: boolean;
 };
 
 /**
- * Company switch first: an administrator can act on it; provider setup is an operator task.
+ * Company switch first, then the demo rule (not something an administrator can change): an administrator can act on it; provider setup is an operator task.
  * AI_UNAVAILABLE: the routed chain is configured but cannot answer now (SuperAdmin switch
  * set to Disabled, or every candidate provider at its monthly cap).
  */
 export type AskFathomUnavailableReason =
-  'COMPANY_DISABLED' | 'AI_NOT_CONFIGURED' | 'AI_UNAVAILABLE';
+  'COMPANY_DISABLED' | 'DEMO_WORKSPACE' | 'AI_NOT_CONFIGURED' | 'AI_UNAVAILABLE';
 
 export type RoutedAvailability = { available: true } | { available: false; reason: string };
 
@@ -37,12 +39,16 @@ export async function readAskFathomSettings(
   if (!organizationId) return null;
   const organization = await db.organization.findUnique({
     where: { id: organizationId },
-    select: { id: true, askFathomEnabled: true },
+    select: { id: true, askFathomEnabled: true, isDemo: true },
   });
   if (organization?.id !== organizationId || typeof organization.askFathomEnabled !== 'boolean') {
     return null;
   }
-  return { organizationId, askFathomEnabled: organization.askFathomEnabled };
+  return {
+    organizationId,
+    askFathomEnabled: organization.askFathomEnabled,
+    isDemo: organization.isDemo === true,
+  };
 }
 
 /** Combine company policy with provider readiness. Every Ask Fathom gate derives from this. */
@@ -53,11 +59,13 @@ export function askFathomAvailability(
 ): AskFathomAvailability {
   const unavailableReason: AskFathomUnavailableReason | null = !settings.askFathomEnabled
     ? 'COMPANY_DISABLED'
-    : !provider.ready
-      ? 'AI_NOT_CONFIGURED'
-      : routed && !routed.available
-        ? 'AI_UNAVAILABLE'
-        : null;
+    : settings.isDemo === true
+      ? 'DEMO_WORKSPACE'
+      : !provider.ready
+        ? 'AI_NOT_CONFIGURED'
+        : routed && !routed.available
+          ? 'AI_UNAVAILABLE'
+          : null;
   return {
     organizationId: settings.organizationId,
     askFathomEnabled: settings.askFathomEnabled,

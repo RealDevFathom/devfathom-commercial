@@ -7,7 +7,7 @@ const ATTEMPTS = '20261118120100_pharmacy_card_terminal_attempts';
 const COUNTER = '20261118123600_pharmacy_card_terminal_counter';
 const sql = readFileSync(`prisma/migrations/${NAME}/migration.sql`, 'utf8');
 /** P29 reopens a status check's "not charged" for a late terminal approval; nothing else. */
-const P29 = '20261207000600_pharmacy_card_terminal_refund_integrity';
+const P29 = '20261207000700_pharmacy_card_terminal_refund_integrity';
 const P29_ANCHOR = `(OLD."status" = 'MANUAL_REVIEW' AND NEW."status" IN ('DECLINED', 'REVERSED'))`;
 const P29_CLAUSE = ` OR
     -- P29: a terminal approval that arrives after a status check recorded "not charged" sends
@@ -58,7 +58,7 @@ describe('DEV-743 card-terminal review resolution migration contract', () => {
         expect(guardBody(text)).toBe(guardBody(sql).replace(P29_ANCHOR, P29_ANCHOR + P29_CLAUSE));
         continue;
       }
-      if (later === '20261207000700_pharmacy_terminal_late_review') {
+      if (later === '20261207000800_pharmacy_terminal_late_review') {
         const originalGuard = guardBody(
           readFileSync(`prisma/migrations/${P29}/migration.sql`, 'utf8')
         );

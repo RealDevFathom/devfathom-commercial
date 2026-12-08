@@ -16,7 +16,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { permissionDisplayName } from '@/lib/abac/permission-labels';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
-import { useAssistant } from '@/lib/assistant-store';
+import { DEMO_WORKSPACE_MESSAGE, useAssistant } from '@/lib/assistant-store';
 import { verticalForModuleKey } from '@/lib/module-catalog';
 import { inviteCopyForVertical, type BaseRole } from '@/lib/team/invite-copy';
 import { AddMemberModal } from '../team/team-content';
@@ -220,6 +220,10 @@ function AskFathomSettingsForm({ organizationId }: { organizationId: string }) {
               ? 'Chat availability has not been confirmed.'
               : `Saved setting: chat ${confirmed ? 'on' : 'off'}.${draft !== null ? ' Unsaved change.' : ''}`}
       </p>
+      {settings.data?.organizationId === organizationId &&
+        settings.data.unavailableReason === 'DEMO_WORKSPACE' && (
+          <p className="mt-2 text-sm text-text-muted">{DEMO_WORKSPACE_MESSAGE}</p>
+        )}
       {error && (
         <p role="alert" className="mt-2 text-sm text-destructive">
           {error} Your selection is kept. Retry save.
