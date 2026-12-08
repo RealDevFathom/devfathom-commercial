@@ -6,7 +6,9 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { StatusPill } from '@/components/ui/status-pill';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
+import { formatShopTime } from '@/lib/pharmacy/plain-language';
 import type { SaleVoidReason } from '@/lib/pharmacy/sale-void-reasons';
+import { workspaceTimezone } from '@/lib/timezone';
 import { CounterVoidDialog } from './counter-void-dialog';
 
 export type CounterOpenBill = {
@@ -31,16 +33,19 @@ type Props = {
   onRefresh: () => void;
   onResume: (bill: CounterOpenBill) => Promise<boolean>;
   onVoid: (bill: CounterOpenBill, reason: SaleVoidReason) => Promise<boolean>;
+  /** The shop's (workspace) time zone; times show in it, not the browser's. */
+  timeZone?: string | null;
 };
 
-function openedLabel(bill: CounterOpenBill): string {
-  const time = new Date(bill.createdAt).toLocaleString('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+function openedLabel(bill: CounterOpenBill, timeZone?: string | null): string {
+  const time = formatShopTime(bill.createdAt, workspaceTimezone(timeZone));
   return bill.openedBy ? `Opened ${time} by ${bill.openedBy}` : `Opened ${time}`;
+}
+
+/** "opened Dec 8, 10:30 AM PKT, 3 lines, PKR 120.00": names one bill to a screen reader and in the void dialog. */
+export function billIdentity(bill: CounterOpenBill, timeZone?: string | null): string {
+  const time = formatShopTime(bill.createdAt, workspaceTimezone(timeZone));
+  return `opened ${time}, ${bill.lineCount} ${bill.lineCount === 1 ? 'line' : 'lines'}, ${formatMinor(bill.netMinor)}`;
 }
 
 /**
@@ -57,6 +62,7 @@ export function CounterOpenBills({
   onRefresh,
   onResume,
   onVoid,
+  timeZone,
 }: Props) {
   const [open, setOpen] = useState(false);
   // DEV-508: the bill whose void is being confirmed, with a reason, in the void dialog.
@@ -125,7 +131,7 @@ export function CounterOpenBills({
                         <StatusPill status="order" tone="neutral" label="Customer order" />
                       ) : null}
                     </div>
-                    <p className="text-sm text-text-body">{openedLabel(bill)}</p>
+                    <p className="text-sm text-text-body">{openedLabel(bill, timeZone)}</p>
                     <p className="text-sm text-text-body">
                       {bill.lineCount} {bill.lineCount === 1 ? 'line' : 'lines'} ·{' '}
                       {bill.reservedUnits} {bill.reservedUnits === 1 ? 'unit' : 'units'} held ·{' '}
@@ -144,6 +150,7 @@ export function CounterOpenBills({
                       <Button
                         className="h-11"
                         disabled={disabled || current}
+                        aria-label={`${current ? 'On this counter' : 'Resume'}: bill ${billIdentity(bill, timeZone)}`}
                         aria-describedby={
                           disabled ? busyReason : current ? currentReason : undefined
                         }
@@ -159,6 +166,7 @@ export function CounterOpenBills({
                         variant="outline"
                         className="h-11"
                         disabled={disabled || paid}
+                        aria-label={`Void bill ${billIdentity(bill, timeZone)}`}
                         aria-describedby={
                           [disabled ? busyReason : '', paid ? paidReason : '']
                             .filter(Boolean)
@@ -197,6 +205,7 @@ export function CounterOpenBills({
               if (!next) setConfirmVoid(null);
             }}
             busy={disabled}
+            billSummary={confirmVoid ? billIdentity(confirmVoid, timeZone) : undefined}
             onConfirm={(reason) => {
               const bill = confirmVoid;
               if (!bill) return;

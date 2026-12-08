@@ -115,6 +115,15 @@ describe('nearExpiryDays', () => {
 });
 
 describe('CounterCartPanel', () => {
+  it('QA 07.10: a one-unit batch reads "1 unit", not "1 units"', () => {
+    const value = cart([inDays(400)]);
+    value.lines[0]!.allocations[0]!.canonicalUnits = 1;
+    render(<CounterCartPanel cart={value} state="ready" onRetry={vi.fn()} now={NOW} />);
+    const list = within(screen.getByRole('table', { name: 'Cart lines' })).getByRole('list');
+    expect(list).toHaveTextContent(/1 unit(?!s)/);
+    expect(list).not.toHaveTextContent('1 units');
+  });
+
   it('renders five table columns with the actual selling unit, quantity, price, and net amount', () => {
     const value = cart([inDays(400)]);
     value.lines[0] = {

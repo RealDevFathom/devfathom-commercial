@@ -228,6 +228,7 @@ import {
   type PharmacyDayClock,
 } from '@/lib/pharmacy/business-day';
 import { counterLabel } from '@/lib/pharmacy/counter-label';
+import { formatWorkspaceDateTime } from '@/lib/timezone';
 import { trpc } from '@/lib/trpc';
 
 type Notice = {
@@ -263,6 +264,27 @@ function useHydrated(): boolean {
  * day the day close opens on, whatever zone this device is set to. A missing or refused
  * zone reads as UTC, as the close does.
  */
+/** QA 07.03: ledger kinds in shop words; anything new falls back to plain sentence case. */
+const LEDGER_KIND_LABEL: Record<string, string> = {
+  CHARGE: 'Khata sale',
+  PAYMENT: 'Khata payment',
+  DISHONOURED_CHEQUE: 'Cheque bounced',
+  EARN: 'Points earned',
+  KHATA_EARN: 'Points earned on khata',
+  EARN_REVERSAL: 'Points taken back',
+  REDEEM: 'Points used',
+  REFUND: 'Points returned',
+  ADJUSTMENT: 'Points corrected',
+  EXPIRY: 'Points expired',
+  REDEMPTION_RELEASE: 'Points returned',
+};
+function ledgerKindLabel(kind: string): string {
+  const known = LEDGER_KIND_LABEL[kind];
+  if (known) return known;
+  const words = kind.replace(/_/g, ' ').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 function businessDate(clock: PharmacyDayClock): Date {
   return pharmacyBusinessDate(clock);
 }
@@ -1533,7 +1555,7 @@ function ScopedPharmacyCounterConsole({
   const blocked = hasBlockingAlert(alerts) || packBlocked;
   const safetyLabel = blocked
     ? `${alerts.filter((alert) => alert.severity === 'SAFETY_BLOCK').length} safety block · payment locked`
-    : `No safety blocks · ${alerts.length} notes to pass on`;
+    : `No safety blocks · ${alerts.length} ${alerts.length === 1 ? 'note' : 'notes'} to pass on`;
   const loyaltyLabel = customerQuery.data
     ? `${customerQuery.data.pointsBalance} loyalty points${customerQuery.data.customer.creditLimitMinor > 0 || customerQuery.data.creditBalanceMinor > 0 ? ' · Khata' : ''}`
     : 'Loyalty and khata · not linked';
@@ -2047,16 +2069,34 @@ function ScopedPharmacyCounterConsole({
   }, [busy, clearBill, focusSearch]);
 
   const openChecks = useCallback(() => setChecksOpen(true), []);
-  // DEV-977: the More menu closes on Escape (focus returns to its button) and on a press
-  // outside it, as the workspace menus do. Its panels stay mounted while it is closed.
+  // DEV-977: the More menu closes on Escape (focus returns to its button), on focus leaving it
+  // and on a press outside it, as the workspace menus do. Its panels stay mounted while it is closed.
   useEffect(() => {
     if (!actionsOpen) return;
+    // The panel comes before More in the page, so a keyboard user opening More would otherwise
+    // Tab straight out of it: move focus to the panel's first control.
+    actionsPanelRef.current
+      ?.querySelector<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled])'
+      )
+      ?.focus({ preventScroll: true });
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
-      const focus = document.activeElement;
-      if (!actionsPanelRef.current?.contains(focus) && focus !== actionsButtonRef.current) return;
+      // A dialog opened from the menu takes its own Escape.
+      if (document.activeElement?.closest('[role="dialog"]')) return;
       setActionsOpen(false);
       actionsButtonRef.current?.focus();
+    };
+    // Tabbing away closes the menu and leaves focus where it went.
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target as Node | null;
+      if (
+        target &&
+        !actionsPanelRef.current?.contains(target) &&
+        !actionsButtonRef.current?.contains(target) &&
+        !(target instanceof Element && target.closest('[role="dialog"]'))
+      )
+        setActionsOpen(false);
     };
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
@@ -2070,9 +2110,11 @@ function ScopedPharmacyCounterConsole({
         setActionsOpen(false);
     };
     document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('focusin', onFocusIn);
     document.addEventListener('pointerdown', onPointerDown);
     return () => {
       document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('focusin', onFocusIn);
       document.removeEventListener('pointerdown', onPointerDown);
     };
   }, [actionsOpen]);
@@ -3244,7 +3286,7 @@ function ScopedPharmacyCounterConsole({
         pre.textContent = [
           'Family Khata statement',
           statement.account.displayName,
-          `As of ${statement.generatedAt.toISOString()}`,
+          `As of ${formatWorkspaceDateTime(statement.generatedAt, workspaceZone)}`,
           `Balance PKR ${(statement.account.balanceMinor / 100).toFixed(2)}`,
           `Limit PKR ${(statement.account.creditLimitMinor / 100).toFixed(2)}`,
           statement.truncated
@@ -3252,7 +3294,7 @@ function ScopedPharmacyCounterConsole({
             : 'All ledger entries shown.',
           ...statement.entries.map(
             (row) =>
-              `${row.occurredAt.toISOString()}  ${row.kind}  PKR ${(row.amountMinor / 100).toFixed(2)}`
+              `${formatWorkspaceDateTime(row.occurredAt, workspaceZone)}  ${ledgerKindLabel(row.kind)}  PKR ${(row.amountMinor / 100).toFixed(2)}`
           ),
         ].join('\n');
         doc.body.replaceChildren(pre);
@@ -3265,7 +3307,7 @@ function ScopedPharmacyCounterConsole({
         throw error;
       }
     },
-    [branchId, saleId, utils]
+    [branchId, saleId, utils, workspaceZone]
   );
 
   const takePayment = useCallback(
@@ -3696,7 +3738,7 @@ function ScopedPharmacyCounterConsole({
       await Promise.all([refreshCart(), customerQuery.refetch()]);
       setNotice({
         tone: 'success',
-        message: `${result.points} points added as a loyalty tender.`,
+        message: `${result.points} points taken off the bill.`,
       });
     } catch (error) {
       setNotice({ tone: 'warning', message: messageFrom(error) });
@@ -4409,18 +4451,6 @@ function ScopedPharmacyCounterConsole({
           className="shrink-0"
         />
       </div>
-      <Button
-        ref={actionsButtonRef}
-        type="button"
-        variant="ghost"
-        className="order-last h-11 shrink-0 gap-2 px-3 xl:px-2"
-        aria-expanded={actionsOpen}
-        aria-controls="counter-actions"
-        onClick={() => setActionsOpen(!actionsOpen)}
-      >
-        <Ellipsis aria-hidden="true" />
-        More
-      </Button>
       {/* DEV-977: below 1280px every action sits in More; from 1280px the everyday ones sit
           in the row and the rest stay in More. One copy of each, so no panel loses state. */}
       <div
@@ -4438,6 +4468,7 @@ function ScopedPharmacyCounterConsole({
             onRefresh={() => void refetchOpenBills()}
             onResume={resumeOpenBill}
             onVoid={voidOpenBill}
+            timeZone={workspaceZone}
           />
         ) : null}
         <CounterReturnPanel
@@ -4446,6 +4477,7 @@ function ScopedPharmacyCounterConsole({
           accountId={accountId}
           deviceId={currentCounterDeviceId}
           businessDate={todayBusinessDate}
+          timeZone={workspaceZone}
         />
         <Link
           className={buttonVariants({
@@ -4512,6 +4544,18 @@ function ScopedPharmacyCounterConsole({
           )}
         </div>
       </div>
+      <Button
+        ref={actionsButtonRef}
+        type="button"
+        variant="ghost"
+        className="h-11 shrink-0 gap-2 px-3 xl:px-2"
+        aria-expanded={actionsOpen}
+        aria-controls="counter-actions"
+        onClick={() => setActionsOpen(!actionsOpen)}
+      >
+        <Ellipsis aria-hidden="true" />
+        More
+      </Button>
     </CounterActionBar>
   );
   const counterBody = (
@@ -5145,6 +5189,7 @@ function ScopedPharmacyCounterConsole({
                     (searchState === 'ready' ? (searchRows[0]?.medicineId ?? null) : null)
                   }
                   error={searchQuery.error ? messageFrom(searchQuery.error) : null}
+                  errorCode={searchQuery.error?.data?.code ?? null}
                   onSelect={stageRow}
                   onAdd={addRowNow}
                   slow={slowSearch}
@@ -6168,7 +6213,6 @@ function ScopedPharmacyCounterConsole({
       >
         <SectionCard
           compact
-          title="Customer loyalty and khata"
           actions={
             <Button
               type="button"
@@ -6268,16 +6312,16 @@ function ScopedPharmacyCounterConsole({
               </div>
               <div>
                 <p className="font-mono text-xs uppercase tracking-wide text-text-muted">
-                  Points ledger · latest 25 entries
+                  Points history · latest 25
                 </p>
-                <ul className="mt-2 space-y-2" aria-label="Points ledger">
+                <ul className="mt-2 space-y-2" aria-label="Points history">
                   {customerQuery.data.pointsHistory?.map((entry) => (
                     <li
                       key={entry.id}
                       className="flex flex-wrap justify-between gap-2 border-b border-border-subtle pb-2"
                     >
                       <span>
-                        {entry.kind} · Receipt {entry.sale?.receiptNumber ?? '—'} ·{' '}
+                        {ledgerKindLabel(entry.kind)} · Receipt {entry.sale?.receiptNumber ?? '—'} ·{' '}
                         {pharmacyCalendarDay(workspaceZone, new Date(entry.occurredAt))}
                       </span>
                       <span className="font-mono tabular-nums">

@@ -257,6 +257,15 @@ describe('#710 Raast / wallet counter controls', () => {
       );
     }
   );
+  it('QA 07.12: explains the missing payer details in shop words', () => {
+    setup({
+      manualSettings: { RAAST: { destination: 'Till 123', allowReferenceSkip: false } },
+    });
+    chooseTender('RAAST');
+    const button = screen.getByRole('button', { name: 'Take payment' });
+    expect(button).toHaveAccessibleDescription(/4–6 digits of the transaction number/);
+    expect(button).not.toHaveAccessibleDescription(/reference skip|transaction ID digits/);
+  });
   it('shows an explicit skip only when branch policy allows it', async () => {
     const { props } = setup({
       manualSettings: { RAAST: { destination: 'Till 123', allowReferenceSkip: true } },

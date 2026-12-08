@@ -9,7 +9,12 @@ import {
 import type { ReactElement, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalSecretKindContext } from './counter-approval-copy';
-import { CounterReturnPanel, parseReceiptNumber, ReturnForm } from './counter-return-panel';
+import {
+  CounterReturnPanel,
+  parseReceiptNumber,
+  returnsAppendixText,
+  ReturnForm,
+} from './counter-return-panel';
 import { MESSAGES, ROWS, type Shared } from './counter-amount-input.fixtures';
 
 // DEV-961: these returns are approved with the manager's permanent PIN (the owner turned the
@@ -415,7 +420,7 @@ describe('DEV-732 explicit return choices', () => {
       expect(button).toHaveAttribute('aria-pressed', 'false');
     }
     chooseRefundReason('Damaged');
-    fireEvent.change(screen.getByLabelText('Original tender'), { target: { value: 'cash' } });
+    fireEvent.change(screen.getByLabelText('Paid with'), { target: { value: 'cash' } });
     fireEvent.change(screen.getByLabelText('Refund amount (PKR)'), { target: { value: '2.00' } });
     enterManagerPin();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm refund' }));
@@ -558,7 +563,7 @@ describe('counter returns', () => {
     expect(line).toHaveTextContent('Medicine · 1 strip of 10 · 8 units returnable');
     expect(line).not.toHaveTextContent(/box/i);
     fireEvent.change(screen.getByLabelText('Sold line'), { target: { value: 'line' } });
-    expect(screen.getByText(/One sold strip contains 10 base units/)).toBeVisible();
+    expect(screen.getByText(/One sold strip contains 10 units/)).toBeVisible();
     expect(screen.queryByText(/box/i)).not.toBeInTheDocument();
     const lot = screen.getByRole('option', { name: /QA-B2/ });
     expect(lot).toHaveTextContent('Batch QA-B2 · expires 2027-05-31 · 8 units remaining');
@@ -633,7 +638,7 @@ describe('counter returns', () => {
     render(<ReturnForm {...props} />);
     chooseReceipt();
     chooseRefundReason();
-    fireEvent.change(screen.getByLabelText('Original tender'), { target: { value: 'cash' } });
+    fireEvent.change(screen.getByLabelText('Paid with'), { target: { value: 'cash' } });
     fireEvent.change(screen.getByLabelText('Refund amount (PKR)'), { target: { value: '2.00' } });
     enterManagerPin();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm refund' }));
@@ -688,12 +693,12 @@ describe('counter returns', () => {
     fireEvent.change(screen.getByLabelText('Sold line'), { target: { value: 'line' } });
     chooseReturnReason();
     enterManagerPin();
-    // 1 strip (10 base units) exceeds the 8 still returnable.
+    // 1 strip (10 units) exceeds the 8 still returnable.
     fireEvent.change(screen.getByLabelText('Return quantity (strips)'), {
       target: { value: '1' },
     });
     expect(submit).toBeDisabled();
-    expect(screen.getByText(/Enter between 1 and 8 base units/)).toBeVisible();
+    expect(screen.getByText(/Enter between 1 and 8 units/)).toBeVisible();
     setLooseUnits('0');
     expect(submit).toBeDisabled();
     setLooseUnits('1');
@@ -721,7 +726,7 @@ describe('counter returns', () => {
     render(<ReturnForm {...props} />);
     chooseReceipt();
     chooseRefundReason();
-    fireEvent.change(screen.getByLabelText('Original tender'), { target: { value: 'card' } });
+    fireEvent.change(screen.getByLabelText('Paid with'), { target: { value: 'card' } });
     enterManagerPin();
     fireEvent.change(screen.getByLabelText('Refund amount (PKR)'), { target: { value: '6.00' } });
     const submit = screen.getByRole('button', { name: 'Confirm refund' });
@@ -735,7 +740,7 @@ describe('counter returns', () => {
     render(<ReturnForm {...props} />);
     chooseReceipt();
     chooseRefundReason();
-    fireEvent.change(screen.getByLabelText('Original tender'), { target: { value: 'card' } });
+    fireEvent.change(screen.getByLabelText('Paid with'), { target: { value: 'card' } });
     const label = screen.getByLabelText(/No provider refund adapter/);
     expect(label.closest('label')).toHaveTextContent('Issue Cash from this drawer');
     expect(label.closest('label')).not.toHaveTextContent('CASH');
@@ -756,7 +761,7 @@ describe('counter returns', () => {
     render(<ReturnForm {...props} />);
     chooseReceipt();
     chooseRefundReason();
-    fireEvent.change(screen.getByLabelText('Original tender'), { target: { value: 'prepaid' } });
+    fireEvent.change(screen.getByLabelText('Paid with'), { target: { value: 'prepaid' } });
     expect(
       screen.getAllByRole('option', { name: /Prepaid balance · PKR 10\.00 remaining/ }).length
     ).toBeGreaterThan(0);
@@ -781,7 +786,7 @@ describe('counter returns', () => {
       const view = render(<ReturnForm {...props} />);
       chooseReceipt();
       chooseRefundReason();
-      fireEvent.change(screen.getByLabelText('Original tender'), { target: { value: 'cash' } });
+      fireEvent.change(screen.getByLabelText('Paid with'), { target: { value: 'cash' } });
       fireEvent.change(screen.getByLabelText('Refund amount (PKR)'), { target: { value: '2.00' } });
       enterManagerPin();
       fireEvent.click(screen.getByRole('button', { name: 'Confirm refund' }));
@@ -811,7 +816,7 @@ describe('counter returns', () => {
     const view = render(<ReturnForm {...props} />);
     chooseReceipt();
     chooseRefundReason();
-    fireEvent.change(screen.getByLabelText('Original tender'), { target: { value: 'cash' } });
+    fireEvent.change(screen.getByLabelText('Paid with'), { target: { value: 'cash' } });
     fireEvent.change(screen.getByLabelText('Refund amount (PKR)'), { target: { value: '2.00' } });
     enterManagerPin();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm refund' }));
@@ -1024,7 +1029,7 @@ describe('DEV-647 refund access', () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Sold line')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Confirm refund' })).not.toBeInTheDocument();
-    expect(screen.queryByLabelText('Original tender')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Paid with')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Your manager or owner PIN')).not.toBeInTheDocument();
     expect(screen.getByText(/Returns and refunds need a manager or owner/)).toBeVisible();
     expect(mocks.returnLine).not.toHaveBeenCalled();
@@ -1050,6 +1055,55 @@ describe('DEV-647 refund access', () => {
     expect(screen.queryByLabelText('Your manager or owner PIN')).not.toBeInTheDocument();
     expect(screen.getByText(/This saved return is kept for reconciliation/)).toBeVisible();
     expect(mocks.returnLine).not.toHaveBeenCalled();
+  });
+  it('QA 07.03: the return screen has no "tender" or "base units" wording', () => {
+    const { container } = render(<ReturnForm {...base} />);
+    chooseReceipt();
+    expect(container.textContent).not.toMatch(/tender|base units/i);
+  });
+  it('QA 07.02: history shows picker labels, not stored codes', () => {
+    const history = mocks.history as {
+      data: { returns: unknown[]; tenders: Array<{ refunds: unknown[] }> };
+    };
+    history.data.returns = [
+      {
+        id: 'r1',
+        reason: 'WRONG_ITEM',
+        createdAt: new Date('2026-09-29T19:30:00Z'),
+        lines: [{ saleLineId: 'line', canonicalUnits: 1, integrityDecision: 'Sealed strip' }],
+      },
+    ];
+    history.data.tenders[0].refunds = [
+      { id: 'f1', amountMinor: 100, reason: 'WRONG_ITEM', manualReversalRequired: false },
+    ];
+    history.data.tenders.push({
+      id: 'bank',
+      type: 'BANK_TRANSFER',
+      amountMinor: 500,
+      refundedMinor: 100,
+      refunds: [{ id: 'f2', amountMinor: 100, reason: 'OTHER', manualReversalRequired: false }],
+    } as never);
+    render(<ReturnForm {...base} />);
+    chooseReceipt();
+    const section = screen.getByRole('region', { name: 'Return and refund history' });
+    expect(section).toHaveTextContent('Wrong item / strip: 1 unit · Sealed strip');
+    expect(section).not.toHaveTextContent(/WRONG_ITEM|BANK_TRANSFER|CASH refund/);
+    expect(section).toHaveTextContent('Bank transfer refund');
+  });
+  it('shows reprint times in the shop zone passed in, not the default or the browser zone', () => {
+    const data = {
+      lines: [{ id: 'line', name: 'Panadol' }],
+      returns: [
+        {
+          createdAt: new Date('2020-01-01T05:30:00Z'),
+          reason: 'WRONG_ITEM',
+          lines: [{ saleLineId: 'line', canonicalUnits: 1, integrityDecision: 'Sealed' }],
+        },
+      ],
+      tenders: [],
+    };
+    expect(returnsAppendixText(data, 'Pacific/Auckland')).toContain('1 Jan 2020, 6:30 PM');
+    expect(returnsAppendixText(data, 'Asia/Karachi')).toContain('1 Jan 2020, 10:30 AM PKT');
   });
   it('fails closed to the cashier view when refund access is not granted', () => {
     render(<ReturnForm {...base} />);
@@ -1078,7 +1132,7 @@ describe('DEV-647 refund access', () => {
     render(<ReturnForm {...props} />);
     chooseReceipt();
     chooseRefundReason();
-    fireEvent.change(screen.getByLabelText('Original tender'), { target: { value: 'cash' } });
+    fireEvent.change(screen.getByLabelText('Paid with'), { target: { value: 'cash' } });
     fireEvent.change(screen.getByLabelText('Refund amount (PKR)'), { target: { value: '2.00' } });
     const submit = screen.getByRole('button', { name: 'Confirm refund' });
     expect(submit).toBeDisabled();
@@ -1097,7 +1151,7 @@ describe('DEV-647 refund access', () => {
     const view = render(<ReturnForm {...props} />);
     chooseReceipt();
     chooseRefundReason();
-    fireEvent.change(screen.getByLabelText('Original tender'), { target: { value: 'cash' } });
+    fireEvent.change(screen.getByLabelText('Paid with'), { target: { value: 'cash' } });
     fireEvent.change(screen.getByLabelText('Refund amount (PKR)'), { target: { value: '2.00' } });
     enterManagerPin();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm refund' }));
@@ -1118,7 +1172,7 @@ describe('DEV-647 refund access', () => {
     render(<ReturnForm {...props} />);
     chooseReceipt();
     chooseRefundReason();
-    fireEvent.change(screen.getByLabelText('Original tender'), { target: { value: 'cash' } });
+    fireEvent.change(screen.getByLabelText('Paid with'), { target: { value: 'cash' } });
     fireEvent.change(screen.getByLabelText('Refund amount (PKR)'), { target: { value: '2.00' } });
     enterManagerPin();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm refund' }));
@@ -1297,9 +1351,9 @@ describe('DEV-501 returns in six steps or fewer', () => {
     chooseReceipt();
     expect(screen.getByLabelText('Return quantity (strips)')).toHaveValue(1);
     expect(screen.getByLabelText('Plus loose units')).toHaveValue(0);
-    expect(screen.getByText(/Returning 10 base units \(1 strip\)/)).toBeVisible();
+    expect(screen.getByText(/Returning 10 units \(1 strip\)/)).toBeVisible();
     fireEvent.change(screen.getByLabelText('Plus loose units'), { target: { value: '5' } });
-    expect(screen.getByText(/Returning 15 base units \(1 strip \+ 5 loose\)/)).toBeVisible();
+    expect(screen.getByText(/Returning 15 units \(1 strip \+ 5 loose\)/)).toBeVisible();
     expect(screen.getByLabelText('Refund for this return (PKR)')).toHaveValue('18.00');
     fireEvent.change(screen.getByLabelText('Return quantity (strips)'), {
       target: { value: '3' },
@@ -1565,7 +1619,7 @@ describe('DEV-939 typed refund amounts use the shared reader', () => {
       render(<ReturnForm {...props} />);
       chooseReceipt();
       chooseRefundReason();
-      fireEvent.change(screen.getByLabelText('Original tender'), { target: { value: 'cash' } });
+      fireEvent.change(screen.getByLabelText('Paid with'), { target: { value: 'cash' } });
       enterManagerPin();
       const field = screen.getByLabelText('Refund amount (PKR)');
       fireEvent.change(field, { target: { value: input } });
