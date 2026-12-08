@@ -1185,7 +1185,10 @@ describeDatabase('DEV-743 card-terminal counter flow on PostgreSQL', () => {
       const terminal = gatedTerminal();
       const deps = { ...depsFor(terminal), timeoutMs: 60000 };
       const input = chargeInput(saleId);
-      const ref = 'RRN-' + randomUUID();
+      // Not a random UUID: about 2% of those hold a digit run that passes the card number check,
+      // and the terminal seam then discards the approval as card data instead of recording it.
+      // `run` is ten hex characters, so this reference can never look like a card number.
+      const ref = `RRN-${run}-${race === 'tenth check' ? 'tenth' : 'replaced'}`;
       const { attempt } = await service.beginCardTerminalCharge(deps, scope(), input);
       const sent = await deps.store.transition(scope(), attempt, {
         status: 'SENT',
