@@ -5,13 +5,15 @@ PostgreSQL 16 database holding synthetic data only. Nothing in the product, its 
 configuration was changed. The pass started on 1 December and, after two machine restarts and a
 usage limit, was finished on 4 December on the same build and data.
 
+> **DEEP PASS IN PROGRESS (8 December).** New sections whose titles start with "Deep pass" are being added below and their findings are still being re-checked. Until this note is removed, the summary and the top ten on this page describe the first pass only, and the totals in the next section include unchecked deep-pass findings.
+
 This report has three companion files in the same folder: [REPORT-across-screens.md](REPORT-across-screens.md)
 (the full parts of the findings that repeat on many screens), [REPORT-code-audit.md](REPORT-code-audit.md)
 (findings from reading the code) and [lanes/](lanes/) (each tester's working notes, tables and ledgers).
 
 ## Summary
 
-**115 findings reproduced in the running app:** BLOCKS A SALE OR A LEGAL DUTY: 10 / WRONG MONEY OR STOCK: 7 / CONFUSES: 86 / COSMETIC: 12.
+**179 findings reproduced in the running app:** BLOCKS A SALE OR A LEGAL DUTY: 22 / WRONG MONEY OR STOCK: 18 / CONFUSES: 122 / COSMETIC: 17.
 A further 40 were found by reading the code and are listed apart (BLOCKS A SALE OR A LEGAL DUTY: 2 / WRONG MONEY OR STOCK: 5 / CONFUSES: 23 / COSMETIC: 10).
 
 ### What works
@@ -116,16 +118,28 @@ then refused (F-093).
 
 | No. | Severity | Finding |
 |---|---|---|
-| F-001 | BLOCKS A SALE OR A LEGAL DUTY | A shop with one Pharmacist and one Cashier cannot sell a prescription medicine at all |
-| F-002 | BLOCKS A SALE OR A LEGAL DUTY | The pharmacist who rings up a prescription cannot sign it, and cannot reach the "sign it myself" option either |
 | F-003 | BLOCKS A SALE OR A LEGAL DUTY | A patient added today can never be given a controlled medicine: nothing in the product records "dispensing consent" |
-| F-004 | BLOCKS A SALE OR A LEGAL DUTY | Controlled medicine is refused with one catch-all sentence that hides the real reason (missing CNIC, wrong PIN, wrong prescription) |
-| F-005 | BLOCKS A SALE OR A LEGAL DUTY | A signed prescription bill tells the cashier "requires a prescription" again after it is resumed or the page is reloaded |
 | F-025 | BLOCKS A SALE OR A LEGAL DUTY | A new approver can do no work at all until an authenticator app is set up, and the screen offers nothing to someone without a smartphone |
 | F-026 | BLOCKS A SALE OR A LEGAL DUTY | Five password entries in 15 minutes lock the person out of their whole account, with "Too many attempts. Try later." and no time given |
 | F-036 | BLOCKS A SALE OR A LEGAL DUTY | A controlled medicine cannot be put into stock by Procurement or a Manager: the screen says no qualified person exists when five do, and a draft filed without one can never be posted |
-| F-060 | BLOCKS A SALE OR A LEGAL DUTY | A second Punjab branch cannot be made able to sell by its owner; 187,650 units sit at a branch that can neither sell nor send stock out |
 | F-091 | BLOCKS A SALE OR A LEGAL DUTY | A cashier who works only at the second branch cannot open the Refill program at all |
+| F-116 | BLOCKS A SALE OR A LEGAL DUTY | Most imported tablets and capsules cannot be sold at all, not even as a sealed box: the counter thinks a box holds 10 while the stock sits in boxes of 30 or 100 |
+| F-119 | BLOCKS A SALE OR A LEGAL DUTY | The prescription for an emergency supply of a controlled medicine can never be filed: no screen offers it, and the patient is barred from another emergency supply of that medicine for good |
+| F-138 | BLOCKS A SALE OR A LEGAL DUTY | G-01 A cash-on-delivery order can only be finished by typing a 44-character internal "device ID" that no screen shows; the delivery form also asks for an "operation key" and a "quarantine location ID", and answers in code words |
+| F-139 | BLOCKS A SALE OR A LEGAL DUTY | G-02 Customer orders can only ever sell the two demo medicines: every medicine the owner adds or imports is left out, and no screen can change that |
+| F-140 | BLOCKS A SALE OR A LEGAL DUTY | G-03 Refill program: an ordinary medicine can be subscribed and its stock is held, but "Send to counter" always fails with "Something went wrong on our side" |
+| F-142 | BLOCKS A SALE OR A LEGAL DUTY | G-05 The Pharmacist cannot open the Refill program, so a prescription refill waits for a signature that the Pharmacist role can never give |
+| F-143 | BLOCKS A SALE OR A LEGAL DUTY | G-06 In the Pharmacist queue "Refuse" refuses nothing: the refused line stays "In review", the same pharmacist can press "Sign" a minute later and the medicine is sold; "Clarify" notes never reach the counter |
+| F-145 | BLOCKS A SALE OR A LEGAL DUTY | G-08 A substitution can never be recorded: the only "Supplied presentation" the form offers is the one that was prescribed, and saving it answers "Something went wrong on our side" |
+| F-146 | BLOCKS A SALE OR A LEGAL DUTY | G-09 An order that is packed and "ready for collection" can no longer be sold 30 minutes after it was placed, cannot be cancelled either, and keeps its stock locked for good |
+| F-149 | BLOCKS A SALE OR A LEGAL DUTY | G-12 No new customer can join loyalty or khata at the counter: "Loyalty consent is required" and nothing in the product records it |
+| F-152 | BLOCKS A SALE OR A LEGAL DUTY | G-15 A voucher cannot be used on anything this pharmacy sells: it only works on "non-medicine items", every product is a medicine, and no screen can add any other kind |
+| F-154 | BLOCKS A SALE OR A LEGAL DUTY | I-01 An emergency supply of a controlled medicine can never be completed with its prescription, and the patient is then refused any later emergency supply |
+| F-163 | BLOCKS A SALE OR A LEGAL DUTY | A cashier (even one assigned only to another branch) can read any patient's full prescription — drug name, directions, prescriber and consent |
+| F-164 | BLOCKS A SALE OR A LEGAL DUTY | The owner cannot add a single member of staff: "Seat limit reached (16/10). Increase the organization license before inviting another member." |
+| F-165 | BLOCKS A SALE OR A LEGAL DUTY | A person invited as "Procedures Manager" can never start work: Procedures says "ask an administrator to assign you to a branch", and the owner's Branch assignments screen does not list them |
+| F-167 | BLOCKS A SALE OR A LEGAL DUTY | FR-1. Onboarding step 8 "Medicine catalog readiness" never turns Done for an owner who adds medicines the way the screen tells them to |
+| F-173 | BLOCKS A SALE OR A LEGAL DUTY | FR-7. The first scan at the counter is refused: a box of tablets brought in by the opening-stock file cannot be sold, and the counter shows "70 boxes" where there are 7 |
 | F-006 | WRONG MONEY OR STOCK | Day close reports ordinary quantity changes as "voided sales" and raises an URGENT warning about staff |
 | F-037 | WRONG MONEY OR STOCK | "Close after reconciliation" on a recall puts the recalled stock straight back on sale; while recalled, the stock is still shown and counted as "Available" |
 | F-038 | WRONG MONEY OR STOCK | Goods-in: the expiry box asks for a full date but defaults to "Month printed", so a pack printed "08-Dec-2026" is kept on sale until 31-Dec-2026, while the receipt still reads "expires 08-Dec-2026 (month precision)" |
@@ -133,6 +147,21 @@ then refused (F-093).
 | F-066 | WRONG MONEY OR STOCK | The books record a different amount owed for a delivery than the supplier's invoice, because cost is rounded to whole paisa per tablet before it is multiplied back up |
 | F-067 | WRONG MONEY OR STOCK | The Dashboard says "No data recorded yet" for what the shop owes suppliers while the books show PKR 228,178.68 owed, and the aging screen says "Nothing outstanding" |
 | F-069 | WRONG MONEY OR STOCK | Loyalty: the "How points are earned" choice always starts on "1% of spend", so saving any other loyalty setting quietly changes the earning rate |
+| F-117 | WRONG MONEY OR STOCK | The "Loyalty and khata" panel shows the customer's lifetime khata purchases as the khata figure, a limit of 0.00 and "Available credit 0.00", while the payment sheet beside it shows the real balance and limit |
+| F-118 | WRONG MONEY OR STOCK | A customer who paid part cash, part JazzCash and returns everything is told "Return recorded and refunded" for only one part; the rest waits unseen lower down the panel |
+| F-125 | WRONG MONEY OR STOCK | A cash refund can be paid from a drawer the system believes is empty, leaving "Expected: PKR -6.00" |
+| F-126 | WRONG MONEY OR STOCK | After one transfer between branches, each branch's Balance sheet stops balancing ("POSTED EQUATION GAP") |
+| F-128 | WRONG MONEY OR STOCK | The person who sent a transfer can also receive it at the other branch, alone |
+| F-130 | WRONG MONEY OR STOCK | Two counts of the same batch take the shortage off twice, and leave an impossible box/loose split (298 units as "8 sealed + 58 loose" in boxes of 30) |
+| F-132 | WRONG MONEY OR STOCK | A supplier's credit note never reaches the books: Returns says PKR 250.00 received and PKR 55.25 still owed, Finance still says the supplier owes PKR 305.00 |
+| F-148 | WRONG MONEY OR STOCK | G-11 The counter tells the cashier a customer owes khata they have already paid: "Khata 25.00 / 0.00, Available credit 0.00" while the Khata page says balance PKR 0.00, limit PKR 25.00 |
+| F-151 | WRONG MONEY OR STOCK | G-14 Refill "Open next cycle" opens next month's cycle today and holds the stock for a month; a skipped cycle cannot be reopened |
+| F-155 | WRONG MONEY OR STOCK | I-02 After the first stock transfer between branches, each branch's balance sheet and trial balance stop balancing |
+| F-156 | WRONG MONEY OR STOCK | I-03 Controlled medicines brought in by the opening stock import never appear in the controlled register |
+| F-001 | CONFUSES | A shop with one Pharmacist and one Cashier cannot sell a prescription medicine at all |
+| F-002 | CONFUSES | The pharmacist who rings up a prescription cannot sign it, and cannot reach the "sign it myself" option either |
+| F-004 | CONFUSES | Controlled medicine is refused with one catch-all sentence that hides the real reason (missing CNIC, wrong PIN, wrong prescription) |
+| F-005 | CONFUSES | A signed prescription bill tells the cashier "requires a prescription" again after it is resumed or the page is reloaded |
 | F-007 | CONFUSES | Day close shows an "Expected cash" figure that cannot be worked out from the lines on the screen |
 | F-008 | CONFUSES | "Take payment" goes grey after about 30 seconds if the bill is left untouched |
 | F-009 | CONFUSES | The Pack / Strip / Unit switch on a bill line disappears when the search box is cleared or the page is reloaded |
@@ -153,9 +182,7 @@ then refused (F-093).
 | F-028 | CONFUSES | Every refused code gets the same message, so a phone with the wrong time can never find out why |
 | F-029 | CONFUSES | The recovery codes are lost for good if the tab is closed on the last step, and there is no way to see them again or get new ones |
 | F-030 | CONFUSES | Settings offers an administrator a "Reset" button for their own authenticator, takes the password, then refuses: "Ask the owner to reset your approval authenticator." |
-| F-031 | CONFUSES | Screens still say "PIN" while they need the 6-digit app code (grouped; likely covered by PR 2442/2377) |
 | F-032 | CONFUSES | On the direct purchase form the approver's code is asked for in the middle of a long form, so it has usually expired by the time the form is sent |
-| F-033 | CONFUSES | Two different "authenticator" set-ups sit side by side in Settings and nothing says they are separate |
 | F-034 | CONFUSES | Setting up on the phone itself: the QR code cannot be scanned and the 32-letter key has no Copy button |
 | F-035 | CONFUSES | After a direct purchase is saved, the form stays filled in with the purchase just saved, the approver's code included |
 | F-040 | CONFUSES | Opening stock cannot be imported for a branch that has already made even one sale, and the screen only says so after the whole file has been uploaded and mapped |
@@ -219,8 +246,43 @@ then refused (F-093).
 | F-109 | CONFUSES | Cameras: the owner is told "an administrator" must set up "a supported gateway" and is given nothing to press |
 | F-110 | CONFUSES | Notifications panel does not close with Escape or by clicking the page |
 | F-111 | CONFUSES | Times are shown in UTC on two screens, five hours off the shop's clock |
+| F-120 | CONFUSES | The controlled register prints a web address in the "Drug" column instead of a prescription reference |
+| F-121 | CONFUSES | The controlled-medicine panel marks the patient step "done" and says "Ready" when the patient has no address on file, then refuses and wipes the PIN |
+| F-122 | CONFUSES | The owner's "Who runs this till" list offers staff who cannot take payments |
+| F-123 | CONFUSES | Khata payment offers Raast and Easypaisa although the branch only takes JazzCash, and the More menu stays on screen behind the dialog |
+| F-127 | CONFUSES | Dispatching a transfer whose quantity is not whole packs shows staff a raw database error, and the transfer can never be removed |
+| F-129 | CONFUSES | Recording Johar Town's licence turns "Premises and licences" back to "NEEDS YOU" for the whole pharmacy and tells the owner to do what was just done |
+| F-131 | CONFUSES | A purchase order can never be finished: fully received, it stays "RECEIVING", is still counted under "Orders to receive", and its old shortage note still says "short by 5" |
+| F-133 | CONFUSES | The owner who raised a supplier return is refused at the very last step with words about "demand" and "order", and only an Owner / Operator can finish it |
+| F-134 | CONFUSES | While a supplier return is "submitted", the screen says the stock "can no longer be sold" but Inventory and the counter search still show all of it as available |
+| F-135 | CONFUSES | Approving a new shelf price changes the Prices screen but not what the counter charges |
+| F-136 | CONFUSES | Medicines bought by direct purchase never get a reorder draft: "NO DISTRIBUTOR" although every unit came from the same distributor |
+| F-137 | CONFUSES | "Draft requisition" in the Stock action centre fails for the owner and for the inventory user with "The inventory action could not be completed" |
+| F-141 | CONFUSES | G-04 A bill made from a customer order tells the cashier "Walk-in customer, No customer on this bill" although the records tie it to the customer |
+| F-144 | CONFUSES | G-07 "Add patient" accepts anything as a phone number or CNIC and makes a second patient with the same name without a word |
+| F-147 | CONFUSES | G-10 A Cashier cannot let a customer spend loyalty points: "Redeem" answers "Only a pharmacist can sell a prescription-only or restricted medicine" on a bill of paracetamol |
+| F-150 | CONFUSES | G-13 A prescription refill is signed twice and the patient is chosen twice; after it is paid the refill row still says "AT THE COUNTER" |
+| F-157 | CONFUSES | I-04 A part payment is booked the moment it is taken, so Day close lists more money received than it reports as sales, and "Sales clearing" never returns to zero |
+| F-158 | CONFUSES | I-05 A transfer breakage is written off the sending branch's stock but charged to the receiving branch's profit and loss |
+| F-159 | CONFUSES | I-06 Medicines on an unpaid bill leave the stock list, and enter the controlled register, the moment they are rung up; the stock account only catches up when the bill is paid |
+| F-160 | CONFUSES | I-07 A day that was reopened and never locked again stays "Reopened for trading" for good, and a drawer left open at a branch stays open; nothing reminds the owner |
+| F-161 | CONFUSES | I-08 A cash refund can be paid from a drawer that has no cash in it; the drawer's expected cash goes below zero |
+| F-162 | CONFUSES | I-09 The audit log has a row for every money and stock action, but approvals and payments do not say which bill they belong to |
+| F-166 | CONFUSES | Branch assignment does not limit the Dashboard or Reports: a person with no branch, or with only Johar Town, sees Gulberg's stock alerts and stock value |
+| F-168 | CONFUSES | FR-2. Signing out, changing the first password and accepting an invitation all throw the person out to a different web address, where their password is refused |
+| F-169 | CONFUSES | FR-3. The owner must set up BOTH an authenticator app and a PIN on day one; the PIN is demanded but never typed |
+| F-170 | CONFUSES | FR-4. Six of the twelve onboarding steps are a text box "Where is the evidence recorded?" that accepts anything, and the questions are not ones a shop owner can answer |
+| F-171 | CONFUSES | FR-5. Step 2 sends the owner to "confirm the registered legal name" on a page that does not show the legal name |
+| F-172 | CONFUSES | FR-6. The owner is told "nobody can wave it through", while DevFathom's screen offers "Approve without these checks"; and DevFathom staff see only "PASSED", not what the owner typed or uploaded |
+| F-174 | CONFUSES | FR-8. The Onboarding screen opens on a day-close setting, the steps start below the first screenful, and it does not say what to do first |
+| F-175 | CONFUSES | FR-9. After "Ask to create medicines" the owner is told to go to "Catalogue review", which does not exist; the approval is lower down the same page under another name |
+| F-176 | CONFUSES | FR-10. The person who owns the pharmacy is not given the "Owner" role, and "Owner" cannot be chosen for anyone |
+| F-178 | CONFUSES | FR-12. DevFathom's side: four things on the operator's screens that are wrong for a pharmacy |
+| F-179 | CONFUSES | Wide tables and two whole pages cannot be scrolled with the keyboard |
+| F-181 | CONFUSES | Counter computers: when this computer cannot save the counter's key, the screen blames the server |
 | F-022 | COSMETIC | Keyboard and touch notes on the counter (design contract sections 6 and 9) |
 | F-023 | COSMETIC | Small wording and layout slips |
+| F-033 | COSMETIC | Two different "authenticator" set-ups sit side by side in Settings and nothing says they are separate |
 | F-085 | COSMETIC | Finance's "Balance sheet" button does not look like a button |
 | F-086 | COSMETIC | On a phone the money columns of the statements are off-screen |
 | F-087 | COSMETIC | The cash coverage CSV gives amounts in paisa under technical column names |
@@ -231,13 +293,17 @@ then refused (F-093).
 | F-113 | COSMETIC | The same screen has different names in the menu, the path line and the page title; some path lines show raw address words |
 | F-114 | COSMETIC | Many buttons and boxes are smaller than the 44 px the Studio contract asks for (section 6) |
 | F-115 | COSMETIC | Small layout slips against the Studio contract |
+| F-124 | COSMETIC | The discount sheet always opens on "Next item", even when the item to discount is already on the bill |
+| F-153 | COSMETIC | G-16 Prepaid: small wording and clock slips on a flow that otherwise works |
+| F-177 | COSMETIC | FR-11. "Invite a colleague" opens a panel whose title is hidden behind the top bar, under three different names |
+| F-180 | COSMETIC | Pharmacist queue: the list of waiting lines is marked up as a list with no list items |
 
 ## Findings: selling at the counter (the trading day)
 
 Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and owner. Approvals here used a staff PIN.
 
 ### F-001. A shop with one Pharmacist and one Cashier cannot sell a prescription medicine at all
-- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Severity: CONFUSES (the first tester rated it BLOCKS A SALE OR A LEGAL DUTY; changed on re-check)
 - Role, screen, size, theme: Cashier, Pharmacist, Pharmacist and cashier; Counter (/pharmacy/counter) and Pharmacist queue (/pharmacy/pharmacist-queue); 1440x900; light
 - Steps:
   1. Sign in as the Cashier, open the drawer, type "fathomcillin" in the scan box and press Enter.
@@ -249,10 +315,10 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-cashier-refused-payment-on-signed-rx-1440-light.png and trade-cashier-rx-refused-leaves-empty-bill-1440-light.png
 - Likely file and line: src/lib/vertical-catalog.ts:1006-1056 (Pharmacist has no counter/payment right, Cashier has no dispensing right; the comment at 1045-1050 says this is on purpose) (CONFIRMED by reading the code); the payment gate in src/server/routers/pharmacy-sales.ts (GUESS for the exact line)
 - Reproduced twice: yes (payment refused on two separate attempts; first-line refusal seen twice)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. All four written steps happen exactly as described, every time (8 Dec, fresh loads). Cashier adds Fathomcillin E2E: "Only a pharmacist can sell a prescription-only or restricted medicine. Someone with the “Owner / Operator” or “Pharmacist and cashier” role can complete this sale." Pharmacist: Take payment grey, "Payments are taken by counter staff.", F9 does nothing. After a second pharmacist signed the line, the Cashier resumed the bill, chose the patient again (panel then said "PHARMACIST SIGNED" and the block cleared), pressed Take payment: "Payment was not accepted. Only a pharmacist can sell a prescription-only or restricted medicine. Someone with the “Owner / Operator” or “Pharmacist and cashier” role can complete this sale." (the quoted wording in trade.md leaves out "Payment was not accepted."). The "Pharmacist and cashier" user then took the money (receipt 828). Correction, title and severity: "cannot sell at all" is too strong, because the owner has two ways out that the first tester did not try, and I completed a sale with each. (1) Give the pharmacist the built-in "Pharmacist and cashier" role and turn on Settings > One pharmacist per shift for the branch: that one person rang up Fathomcillin for Ayesha Karim E2E, opened Take payment, ticked "I am the only pharmacist on duty now.", typed their PIN, pressed "Sign with my PIN" and took cash, alone (receipt 831, 19:35). (2) Turn off Settings > Pharmacist check at each sale (owner PIN): the plain Cashier then added and sold Fathomcillin with no patient and no pharmacist (receipt 834, 19:37; the line carried "Pharmacist check is switched off by the owner."); I turned it back on within a minute. What remains true and worth fixing: with the two default roles named "Pharmacist" and "Cashier" nobody can finish a prescription sale, a cashier can never take money for a line a pharmacist has signed, and the refusal names role titles instead of telling the cashier or the owner what to do (it never mentions the setting or that the owner must change the pharmacist's role). So this is a set-up trap that stops prescription sales until the owner changes a role or a setting, not a dead end. Code: role rights src/lib/vertical-catalog.ts:1006-1056 (comment at 1040-1045 says the split is on purpose and "Pharmacist and cashier" is the answer); message src/lib/pharmacy/counter-messages.ts:50; check-off path src/server/routers/pharmacy-sales.ts:3434.
 
 ### F-002. The pharmacist who rings up a prescription cannot sign it, and cannot reach the "sign it myself" option either
-- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Severity: CONFUSES (the first tester rated it BLOCKS A SALE OR A LEGAL DUTY; changed on re-check)
 - Role, screen, size, theme: Pharmacist; Pharmacist queue and Counter; 1440x900; light
 - Steps:
   1. As the Pharmacist, choose the patient, add Fathomcillin E2E at the Counter.
@@ -263,7 +329,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-pharmacist-cannot-sign-own-rx-line-1440-light.png
 - Likely file and line: src/components/pharmacy/counter/counter-rx-self-sign.tsx:13-24 (self sign-off is only offered at payment) (CONFIRMED by reading the code); the queue message is in the pharmacist queue page (GUESS)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. As the Pharmacist I chose Ayesha Karim E2E, added Fathomcillin E2E, opened the Pharmacist queue and selected my line (#2, IN REVIEW): no buttons, only "Segregation of duties: the cashier who requested this review cannot approve or sign it." (exact; src/components/pharmacy/dispensing/queue-actions.tsx:68, shown to whoever rang the line up, pharmacist or not). Back on the Counter F9 did nothing and Take payment was grey with "Payments are taken by counter staff." Seen on two bills. I then had the owner turn "One pharmacist per shift" ON for Gulberg: the self sign-off is still only drawn inside the Take payment sheet (src/components/pharmacy/counter/counter-console.tsx:5749-5763, the sheet is `enabled={canSettlePayments}`), which the "Pharmacist" role cannot open, so for that role the setting changes nothing. Correction: the finding is true for the role called "Pharmacist" only. A "Pharmacist and cashier" user with the setting on reached the sign-off and completed the sale alone (receipt 831); the sheet said "You rang up this line. This branch runs one pharmacist per shift: if you are the only pharmacist on duty now, sign it yourself with your PIN. ... Otherwise ask Counter Gate Admin to sign it in the pharmacist queue." So the legal duty can be met once the owner gives the pharmacist the combined role; the defect is that the plain Pharmacist is told nothing useful (a message about "the cashier") and the owner's setting silently does nothing for that role. I could not ring up a third line as the Pharmacist with the setting on to watch the screen (the patient's prescription ran out of repeats, see "State left behind"); that part rests on the code read and on F9 doing nothing for the Pharmacist on the two earlier bills. May overlap PR 2395 (second-pharmacist warning) as far as the queue wording goes.
 
 ### F-003. A patient added today can never be given a controlled medicine: nothing in the product records "dispensing consent"
 - Severity: BLOCKS A SALE OR A LEGAL DUTY
@@ -276,11 +342,11 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-new-patient-no-consent-on-file-1440-light.png
 - Likely file and line: src/server/routers/pharmacy-prescriptions.ts:361 (`recordConsent` exists on the server; a search of src/components and src/app finds no screen that calls it) (CONFIRMED by reading the code); consent checks at src/server/routers/pharmacy-sales.ts:3695-3705 and 3789-3798 (CONFIRMED)
 - Reproduced twice: yes (the "no consent" state and the missing control, on two visits; the consent refusal itself was not reached because the next finding stopped the sale first)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. As the Pharmacist and cashier: Counter, "fathomadol", Enter, Find the patient, QA Patient Four: panel shows "NO CONSENT ON FILE" (the patient chip is the only place consent is mentioned) and its only controls are Authorise, Capture prescription, Detach patient, Photograph prescription. The Prescriptions page has "NEW PATIENT: Patient name, Phone (optional), CNIC (optional), Add patient" and the capture form; nothing there records consent, and an existing patient cannot be edited at all. I went one step further than the first tester and reached the refusal itself: I added a patient with a CNIC ("QA Patient Verify Five", 0300-0000005) on the Prescriptions page, then at the Counter typed an address, ticked "Emergency supply, no prescription", typed a prescriber, chose QA Pharmacist with the right PIN: refused with exactly "Patient dispensing consent is required." and nothing on the screen to give it. Code: `recordConsent` at src/server/routers/pharmacy-prescriptions.ts:361 has no caller under src/components or src/app (grep); the only other consent writers are SMS/WhatsApp opt-outs and a LOYALTY consent in family khata; checks at src/server/routers/pharmacy-sales.ts:3695-3704 (emergency) and 3789-3798 (prescription). The only route I found is the owner turning off "Pharmacist check at each sale", which removes the pharmacist and prescription steps for every medicine in the whole pharmacy, so it is not an answer for a shop that wants to stay within the rules. Not on the known list (PR 2395 is about the second pharmacist, not consent). Screenshot: screenshots/verify-trade-consent-required-refusal-1440-light.png and verify-trade-new-patient-no-consent-control-1440-light.png.
 - Lead check: the lead searched the code: the server procedure that records consent (src/server/routers/pharmacy-prescriptions.ts:361, recordConsent) is not called from any screen or component.
 
 ### F-004. Controlled medicine is refused with one catch-all sentence that hides the real reason (missing CNIC, wrong PIN, wrong prescription)
-- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Severity: CONFUSES (the first tester rated it BLOCKS A SALE OR A LEGAL DUTY; changed on re-check)
 - Role, screen, size, theme: Pharmacist and cashier; Counter, "Authorise Fathomadol E2E" panel; 1440x900; light
 - Steps:
   1. Counter: type "fathomadol", Enter. Find the patient, choose "QA Patient Four" (added with name and phone only; the form says "CNIC (optional)").
@@ -292,10 +358,10 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-controlled-generic-refusal-1440-light.png and trade-controlled-offers-other-medicine-prescription-1440-light.png
 - Likely file and line: src/server/routers/pharmacy-sales.ts:3483 (the one message) and 3632 (`if (!patient?.cnic?.trim() || !authorization.prescriberName) return blocked;`) (CONFIRMED by reading the code)
 - Reproduced twice: yes (three refusals with the same sentence for three different causes)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. All three cases reproduced on 8 Dec as the Pharmacist and cashier, wording exact: "Controlled medicine requires the patient address, an independent pharmacist PIN, and either a valid prescription or an emergency supply with the prescriber name." (a) QA Patient Four (no CNIC) with address, emergency tick, prescriber name, QA Pharmacist and the right PIN 4444; the footer said "Ready. The pharmacist's PIN is checked when the line is added." (b) the same form with PIN 0000. (c) Ayesha Karim E2E: the "Prescription line" list offered only "Fathomcillin E2E · Dr Imran Shah E2E · 77 units" for a Fathomadol sale, the footer said "Ready.", and choosing it with the right PIN gave the same sentence. Code confirmed: one `blocked` message at src/server/routers/pharmacy-sales.ts:3481-3484 returned for a missing authorisation, a failed PIN, and at 3632 for a missing CNIC or prescriber name. Correction on severity: this finding is the wording and the wrong list; it does not by itself stop a lawful sale (a mistyped PIN can be typed again, and the missing-CNIC rule is a rule). What does stop the sale is that an existing patient's CNIC cannot be added anywhere (the Prescriptions page has no edit) and the consent gap in the finding above, which keeps its top rating. I made one wrong-PIN attempt only, to avoid locking QA Pharmacist's PIN. Screenshot: screenshots/verify-trade-controlled-generic-refusal-1440-light.png and verify-trade-controlled-offers-other-medicine-1440-light.png.
 
 ### F-005. A signed prescription bill tells the cashier "requires a prescription" again after it is resumed or the page is reloaded
-- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Severity: CONFUSES (the first tester rated it BLOCKS A SALE OR A LEGAL DUTY; changed on re-check)
 - Role, screen, size, theme: Cashier, Pharmacist and cashier; Counter; 1440x900; light
 - Steps:
   1. Have a pharmacist add Fathomcillin E2E for patient Ayesha Karim E2E and have a second pharmacist sign it.
@@ -305,7 +371,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-signed-rx-bill-still-blocked-for-cashier-1440-light.png
 - Likely file and line: src/components/pharmacy/counter/counter-console.tsx (the chosen patient is kept only in the page, not on the bill) (GUESS); message text at src/lib/pharmacy/counter-alerts.ts:185 (CONFIRMED)
 - Reproduced twice: yes (three times: Cashier resume, Cashier reload, Pharmacist and cashier resume)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. Happened four times out of four on 8 Dec: Pharmacist reloading their own counter, Cashier resuming the signed bill, Pharmacist and cashier resuming it, and Pharmacist and cashier reloading after signing their own line. Each time the Patient chip went back to "Patient + prescription · Shift+F2", the customer card said "Walk-in customer", the line showed "SAFETY BLOCK Fathomcillin E2E requires a prescription before it can be dispensed. Attach a captured prescription and have a pharmacist verify it.", the chip beside it "1 safety block · payment locked", and under the grey button "Resolve the safety block in the prescription panel before taking payment." Choosing the same patient again cleared it at once and the panel showed "PHARMACIST SIGNED". Wording exact. Correction on severity: it does not block the sale. Every time, finding the patient again (about ten seconds) released payment, and the screen does point at the prescription panel; the Pharmacist and cashier then took the money (receipts 828 and 831). It is a false statement on screen and a step done twice, so CONFUSES. File guess not checked beyond the message text.
 
 ### F-006. Day close reports ordinary quantity changes as "voided sales" and raises an URGENT warning about staff
 - Severity: WRONG MONEY OR STOCK
@@ -318,7 +384,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-close-check-counts-quantity-edits-as-voids-1440-light.png
 - Likely file and line: src/lib/pharmacy/cash-close-check-operations.ts:163-167 (every VOIDED event is passed in, whatever its cause) and src/lib/pharmacy/cash-close-check.ts:244-266 (GUESS for the query, CONFIRMED for the wording at line 266)
 - Reproduced twice: yes (same figures on two loads of the page; cause checked against the database)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. I could not close a day (not allowed in this pass), so I read the locked day of 1 December as the Owner (Day close, Business date 2026-12-01, two loads). The Cash-close check card says, word for word, "Gross sales PKR 1317.00 across 21 sales; 4 refunds (PKR 43.00); 10 voids (PKR 937.50). 1 item to review, 1 urgent:" and "URGENT 10 sales worth PKR 937.50 were voided against 21 completed (32.26% of sale attempts)." My own read-only query of the sale events for that day at Gulberg gives 10 events of kind VOIDED: 3 "Duplicate bill", 1 "QA: empty bill left by a refused line" (4 real voids of whole bills) and 3 "Line quantity or unit changed at the counter" plus 3 "Line removed from the bill at the counter" (6 line edits on bills that carried on). So the card counts line edits as voided sales; figures in trade.md are exact. Code: src/lib/pharmacy/cash-close-check-operations.ts:163-167 passes every VOIDED event; rule and wording at src/lib/pharmacy/cash-close-check.ts:244-266 (URGENT at 10 or more). Today (8 Dec) one more such event exists from my own line removal (payload cause "LINE_REMOVED", PKR 5.00) and will be counted the same way when the day is closed. Screenshot: screenshots/verify-trade-close-check-2026-12-01-1440-light.png.
 
 ### F-007. Day close shows an "Expected cash" figure that cannot be worked out from the lines on the screen
 - Severity: CONFUSES
@@ -331,7 +397,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-day-close-short-50-needs-note-1440-light.png (bottom of the same card)
 - Likely file and line: src/components/pharmacy/counter/day-close-console.tsx (GUESS)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. Locked day 1 December as the Owner: "Expected cash · PKR 2208.00", and the only cash line is "CASH · Received 1201.00 · Refunds 43.00 · Net 1158.00 PKR"; the Rs 1,050 between them (opening float 1,000 on the Owner's drawer plus Rs 50 of khata repayments taken in cash) is not shown anywhere, and on a locked day the drawers are only listed by name in the Shift handover picker, with no amounts. Correction: on a day that is still open the card does list every drawer with its own "Expected: PKR ..." (8 December: nine drawers; I added them up and they come to the 3542.75 shown at the top), so on an open day the total can be worked out from the drawer lines. What is missing on both is why a drawer's expected figure is what it is: no line for the opening float and none for khata cash (today: float 1,000.00 and "paid in" 50.00 in the database, neither on the card). The Z-report has the same gap.
 
 ### F-008. "Take payment" goes grey after about 30 seconds if the bill is left untouched
 - Severity: CONFUSES
@@ -344,7 +410,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-pay-greyed-after-30s-1440-light.png and trade-bill-stuck-refresh-1440-light.png
 - Likely file and line: src/components/pharmacy/counter/counter-console.tsx:1187-1190 (bill data is treated as out of date after 30,000 ms) and 1552-1558 (out-of-date data switches payment off) (CONFIRMED by reading the code)
 - Reproduced twice: yes (five times)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. Cashier, two separate fresh loads with one Fathomol tablet on the bill, left alone for 36 seconds each time. Both times the button under the total went grey, the line under it changed from "Cash, card, bank transfer, wallet or khata." to "Refresh the bill to check the balance before taking payment.", and "Review payment status" appeared. F9 still opened the sheet, which said "Refresh this bill to verify the balance before taking payment." with a "Refresh bill" button, Take payment disabled and "BALANCE DUE Unavailable". Wording exact. Code confirmed: src/components/pharmacy/counter/counter-console.tsx:1187-1190 (`staleTime: 30_000`) and 1548-1558 (stale data gives the bill state 'stale', which switches payment off). It also showed up on its own in three other of my runs (a sale interrupted by a barcode scan, a resumed bill, a bill after signing). Screenshot: screenshots/verify-trade-pay-greyed-after-30s-1440-light.png.
 
 ### F-009. The Pack / Strip / Unit switch on a bill line disappears when the search box is cleared or the page is reloaded
 - Severity: CONFUSES
@@ -358,7 +424,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-unit-switch-missing-after-reload-1440-light.png
 - Likely file and line: src/components/pharmacy/counter/counter-cart.tsx / counter-console.tsx (line units are taken from the current search results) (GUESS)
 - Reproduced twice: yes (three times)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. Cashier, Fathomol E2E added by name. Correction to the steps: on a line that has just been added the Pack / Strip / Unit switch stays when the search box is cleared (checked: box emptied, switch still on the line). It is the reload (or resuming the bill from Open bills, seen on the Fathomcillin bill on three counters) that removes it: after a reload the line had only the "−", quantity and "+" controls and Remove. From then on it behaves as written: typing "fathomol" brought the switch back, typing the barcode 8964000111222 did not, clearing the box removed it again. So a reloaded or resumed bill cannot have a line's unit changed unless the cashier searches for the same medicine by name. The first tester already flagged a possible overlap with the new-counter work (PR 2392 / 2424); I cannot see those pull requests from here, so the lead should check before counting it. Screenshot: screenshots/verify-trade-unit-switch-missing-after-reload-1440-light.png.
 
 ### F-010. A cashier cannot open the drawer with any cash in it, and the "manager" the screen sends them to cannot do it either
 - Severity: CONFUSES
@@ -372,7 +438,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-cashier-float-refused-1440-light.png and trade-manager-counter-no-drawer-step-1440-light.png
 - Likely file and line: src/lib/pharmacy/counter-messages.ts:463-479 (message) and src/components/pharmacy/counter/counter-console.tsx:1212 (the drawer step is hidden from anyone who cannot take payments) (CONFIRMED by reading the code); Manager rights at src/lib/vertical-catalog.ts:1012-1031 (CONFIRMED)
 - Reproduced twice: yes (Manager screen on three loads; cashier refusal once by hand and it is also what the repo's own test expects)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. Cashier on a new counter computer ("Counter 9EBB"), Opening cash 500, Open drawer: "Only a manager or owner can open with a float. Open with 0 if the drawer is empty, or ask a manager." (exact); the step has only the Opening cash box and the Open drawer button, no place for an approver's PIN; 0 opened it at once. Manager: Counter shows no drawer step and no "DRAWER" chip at all, Take payment grey with "Payments are taken by counter staff." Owner: drawer step with "Empty (0) / PKR 1,000 / PKR 2,000 / PKR 5,000" and a "Who runs this till" list, so the float can only be declared by the Owner (or Owner / Operator) signed in on that computer. Database for today agrees: of nine drawers opened at Gulberg, the only one with a float is one opened by QA Owner (1,000.00). Code: message src/lib/pharmacy/counter-messages.ts:475; Manager rights src/lib/vertical-catalog.ts:1012-1031.
 
 ### F-011. The Manager is shown a working-looking Counter and a "Returns & refunds" button, and is refused on both
 - Severity: CONFUSES
@@ -386,7 +452,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-manager-refused-on-returns-1440-light.png and trade-manager-counter-looks-usable-but-refuses-1440-light.png
 - Likely file and line: src/lib/vertical-catalog.ts:1012-1031 (Manager has no counter right) (CONFIRMED); the return lookup gate in src/server/routers/pharmacy-sales.ts (GUESS)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. Cashier, Returns, receipt 834 (mine): "Ask a manager or owner to record this return. Returns and refunds need a manager or owner. Ask one to record this return and refund it with their PIN. Who can: Managers and the owner". Manager, Counter, typed "fathomol": the full selling screen is drawn, then "You do not have permission for this action." with "Retry search" and "Capture as unfulfilled demand". Manager, Returns & refunds, 616, Find receipt: "You do not have permission for this action. Retry lookup". The Owner recorded a return on receipt 839 with PIN 1111. So the person the cashier is sent to is refused, every time. The same Counter-for-people-who-cannot-sell point is also listed separately in the first report as F-024; the lead may want to merge the two. Screenshot: screenshots/verify-trade-manager-refused-on-returns-1440-light.png and verify-trade-manager-counter-refused-1440-light.png.
 
 ### F-012. A cashier cannot end their own shift; Day close turns them away with words about "workspace administrator"
 - Severity: CONFUSES
@@ -399,7 +465,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-cashier-day-close-unavailable-1440-light.png
 - Likely file and line: src/components/pharmacy/counter/day-close-console.tsx (GUESS); a per-shift panel exists at src/components/pharmacy/counter/counter-cash-shift-panel.tsx but is not shown at this branch (GUESS)
 - Reproduced twice: yes (1 December and 4 December)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. Cashier with an open drawer: the More menu has exactly "Pack check, Customer asked for it, Khata payment, Shortcuts"; /pharmacy/counter/close says "Day close unavailable. This day-close screen requires day-close permission. Ask your workspace administrator to review your day-close permission." (exact; src/components/pharmacy/counter/day-close-console.tsx:122). Correction: this is how the branch behaves in its default "Single day" setting. The owner has a choice the first tester did not find: Settings > Branch assignments > "How each branch closes: Single day / Cash shifts", described on screen as "have each cashier count their shift before day close" (also on the Pharmacy home page for the owner). I saw the choice on screen but did not switch it, because changing how the branch closes while two other testers had drawers open would have disturbed them, so whether the cashier's own count works in "Cash shifts" mode is not tested by either of us. What stands as written is the wording of the refusal and that nothing on the cashier's screen says the shop is in single-count mode or who closes the drawer.
 
 ### F-013. Pharmacist queue: six buttons with no guidance, "Sign" works with nothing checked, and a signed line stays under "Waiting"
 - Severity: CONFUSES
@@ -413,7 +479,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-queue-six-buttons-1440-light.png and trade-queue-signed-line-still-waiting-1440-light.png
 - Likely file and line: src/app/(app)/pharmacy/pharmacist-queue (page component) and src/server/routers/pharmacy-dispensing.ts:257-270 `decideReview` (GUESS)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. As the Pharmacist and cashier I opened the queue, selected the new line (#2, status IN REVIEW), saw Verify, Clarify, Refuse, Override, Counsel, Sign with no guidance, pressed Sign then Confirm sign without Verify: accepted with no PIN and no success message; status became SIGNED, the row stayed under "Waiting" and all six buttons stayed live. The line signed by the first tester on 1 December (#1, showing "SIGN Signed release / VERIFY Recorded / SIGN Signed release") is still listed under "Waiting" seven days later, after its sale was paid (receipt 617). The card shows medicine name, patient, prescriber and directions only: no quantity, strength, bill or who rang it up. Heading text exact: "Triage in request order, leave an explicit clinical decision, then sign to release." Screenshot: screenshots/verify-trade-queue-six-buttons-1440-light.png.
 
 ### F-014. If the medicine is added before the patient is chosen, the prescription block never clears
 - Severity: CONFUSES
@@ -426,7 +492,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-rx-line-added-before-patient-stays-blocked-1440-light.png
 - Likely file and line: src/server/routers/pharmacy-sales.ts:3387 (`if (!prescription) return addSaleLine(...)`: the link and the queue entry are only made when the patient is known at the moment the line is added) (CONFIRMED by reading the code)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. As the Pharmacist on a new bill I added Fathomcillin E2E first (red block "Fathomcillin E2E requires a prescription before it can be dispensed. Attach a captured prescription and have a pharmacist verify it."), then chose Ayesha Karim E2E through the Patient chip. Her prescription for the same medicine was listed in the panel ("79 of 80 units left", status "PHARMACIST SIGNED" today, not "AWAITING PHARMACIST", because it was signed on 1 Dec) but the line kept the block, both in the panel and on the cart, and nothing in the panel offers to use the prescription for the line. Removing the line and adding it again with the patient chosen linked it (new block: "The prescription attached to Fathomcillin E2E has not been verified by a pharmacist. A pharmacist must verify this prescription; a cashier cannot self-approve it.") and a second entry appeared in the Pharmacist queue. Code read: src/server/routers/pharmacy-sales.ts:3387 `if (!prescription) return addSaleLine(...)` (link and queue entry are only made when the line is added). One correction: the wording of the second block calls the person "a cashier" although it is shown to the Pharmacist.
 
 ### F-015. A refused prescription or controlled line leaves an empty bill open, and Day close counts it as "unpaid and holding stock"
 - Severity: CONFUSES
@@ -439,7 +505,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-cashier-rx-refused-leaves-empty-bill-1440-light.png
 - Likely file and line: src/components/pharmacy/counter/counter-console.tsx (the bill is created before the line is accepted) (GUESS)
 - Reproduced twice: yes (Cashier with a prescription line, Cashier with a controlled line, Pharmacist and cashier with a controlled line)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. Three times today: Cashier with Fathomcillin (refused), Pharmacist with Fathomcillin for a patient whose prescription had run out ("That prescription has no remaining quantity or repeats for this line."), Pharmacist and cashier with a refused Fathomadol authorisation. Each left "BILL OPEN · 0 LINES", a grey Take payment with "Add an item to this bill before taking payment." and a "Review payment status" button, and a row "0 lines · 0 units held · 0.00" in Open bills. (Small wording correction: on a fresh empty bill the line under the button is "Add an item to this bill before taking payment."; "Refresh the bill to check the balance..." replaces it after the 30 seconds of the finding above.) Day close as the Owner said "12 open bills are still unpaid and holding stock"; the database had exactly 12 open bills at Gulberg at that moment, 6 of them with no lines. I voided my three empty bills at the end.
 
 ### F-016. "Open and held bills" does not say what is on each bill
 - Severity: CONFUSES
@@ -450,7 +516,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-open-bills-no-medicine-names-1440-light.png
 - Likely file and line: src/components/pharmacy/counter/counter-console.tsx (open bills dialog) (GUESS)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. As the Cashier, Open bills listed 7 then 9 rows of the form "Opened 30 Nov, 23:47 by Counter Gate Admin / 1 line · 1 unit held · 15.00", two of them identical; no medicine, patient, customer or counter name. To find the Pharmacist's bill I had to pick it by opening time and name. Times are in the browser's time zone: my own bill, opened at 19:27 Karachi time on 8 Dec, is listed as "Opened 08 Dec, 14:27" (the test browser runs on UTC) while the drawer step on the same screen says "Business day 08 Dec 2026". On a shop computer set to Karachi time the two would agree, so the time-zone half is a real defect only when the computer's clock zone differs from the shop's; the missing-content half is seen on every load.
 
 ### F-017. A khata sale made a minute ago is already shown as "OVERDUE"
 - Severity: CONFUSES
@@ -464,7 +530,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-khata-new-credit-shown-overdue-same-day-1440-light.png
 - Likely file and line: src/app/(app)/pharmacy/khata (page) and the khata due-date rule (GUESS)
 - Reproduced twice: yes (two loads)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. Not seen on the Khata screen today, because no account owed anything when I looked (both accounts "CLEAR"; QA Customer Three even shows "PKR -20.00", another tester's work), and I did not charge another tester's khata account to make one owe. Confirmed instead from the rule and from today's data: the charge is saved with its due time set to the business date (src/server/routers/pharmacy-sales.ts:2801 `dueAt: input.businessDate`), the list marks a charge overdue as soon as that time is not in the future (src/lib/pharmacy/family-khata.ts:740-742), and the page prints "Overdue since <date>" and counts it under "Overdue accounts" (src/app/(app)/pharmacy/khata/page.tsx:174, 274-277). The three khata charges another tester made today at 19:39, 19:42 and 19:47 Karachi time are stored with due time 2026-12-08 00:00, that is, already past when they were made. The payment sheet text "Due on this bill’s business date." is at src/components/pharmacy/counter/counter-tender-panel.tsx:1258. Correction: file and line now known (were a guess).
 - Lead check: the lead read the cause: src/server/routers/pharmacy-sales.ts:2801 sets the due date to the sale's own business date, and src/lib/pharmacy/family-khata.ts:740 calls a charge overdue once that moment has passed. The code audit found the same independently.
 
 ### F-018. A wrong approval PIN is never called wrong
@@ -478,7 +544,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-discount-wrong-pin-message-1440-light.png
 - Likely file and line: src/lib/pharmacy/counter-messages.ts (GUESS)
 - Reproduced twice: yes (discount on 1 and 4 December; return on 1 and 4 December)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. Cashier, Discount, Bill line, 10%, approver QA Manager, PIN 9999, Apply to selected line: "A discount needs a manager to approve it with their PIN." and the PIN box was emptied (src/lib/pharmacy/counter-messages.ts:70). Owner, Returns & refunds on receipt 839, PIN 9999: "Return not recorded. Enter your manager or owner PIN." (src/lib/pharmacy/refund-authorization.ts:22 with the "Return not recorded." prefix); the right PIN then went through. Controlled panel with PIN 0000: the catch-all sentence of the controlled finding. One wrong attempt each, to stay clear of PIN lockout. Screenshot: screenshots/verify-trade-return-wrong-pin-message-1440-light.png.
 
 ### F-019. The Owner cannot void an abandoned bill that holds a controlled medicine, and is not told who can
 - Severity: CONFUSES
@@ -491,7 +557,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-4dec-owner-cannot-void-controlled-bill-1440-light.png
 - Likely file and line: void procedure in src/server/routers/pharmacy-sales.ts (GUESS)
 - Reproduced twice: yes (both bills)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Could not be checked. I did not press Void: the two bills are not mine and my task allows changes to my own new bills only (and I could not make a controlled bill of my own, see the consent finding). What I could check agrees with the finding: both bills are still in Open bills on 8 December ("Opened 30 Nov, 23:47 by Counter Gate Admin · 1 line · 1 unit held · 15.00", twice), a week after the first tester tried; the message text is in src/lib/pharmacy/controlled-restoration-authorization.ts:46 and is thrown at line 120-121 when the person lacks the dispensing right, which the Owner role does not have (src/lib/vertical-catalog.ts:959-967, comment "deliberately does NOT receive pharmacy:dispense"). So the refusal is by design; whether the screen names who can void was not re-seen.
 
 ### F-020. The Z-report and Day close show one net cash difference, so a short drawer is hidden by another drawer, and a drawer Rs 50 short raises no flag
 - Severity: CONFUSES
@@ -504,7 +570,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-z-report-1440-light.png and trade-4dec-drawer-expected-minus-6-1440-light.png
 - Likely file and line: Z-report in src/components/pharmacy/counter/day-close-console.tsx (GUESS); thresholds in src/lib/pharmacy/cash-close-check.ts:16 and following (GUESS)
 - Reproduced twice: yes (1 December and 4 December)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. Z-report for 1 December printed again as the Owner; its whole text is "Z-report | Gulberg Counter E2E | Business date: 2026-12-01 | #2 · cmx40dea607fpbv7dl1fns19b | PKR | Gross sales: 1317.00 | Refunds: 43.00 | Net sales: 1274.00 | Expected cash: 2208.00 | Counted cash: 2157.00 | Variance: -51.00 | CASH ... | Variance note: ... | Final". No drawer, no cashier name, one net variance, and the internal code after "#2". The locked Day close screen shows the same three totals and no drawer amounts. Corrections: (1) while a day is open or reopened the screen does list each drawer with Expected and Counted (4 December, still "REOPENED FOR TRADING": "Drawer 1 · Opened 19:56 by QA Cashier · Closed · Expected: PKR 66.75 · Counted: PKR 16.75" and "Drawer 2 · ... Expected: PKR -6.00 · Counted: PKR 0.00"); the per-drawer view is lost once the day is locked and on the printed report. (2) The "no flag for a drawer Rs 50 short" part is a rule, not a slip, and looks worse than it is because the test amounts are tiny: the check only speaks up when a drawer is out by at least Rs 1,000 or 1% of its expected cash, whichever is larger (src/lib/pharmacy/anomaly-signals.ts:7, used at src/lib/pharmacy/cash-close-check.ts:170-172). Whether a Rs 1,000 floor is right for a small pharmacy is a question for the owner, not a defect. I could not see the 4 December Z-report or its "NO FLAGS" card because that day is reopened and I may not close it. Screenshot: screenshots/verify-trade-z-report-1dec-1440-light.png.
 
 ### F-021. Words on the counter that a shop worker would not understand, and code words shown to staff
 - Severity: CONFUSES
@@ -525,7 +591,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-return-history-code-words-1440-light.png and trade-khata-receipt-says-credit-1440-light.png
 - Likely file and line: src/components/pharmacy/counter/counter-return-panel.tsx, counter-receipt-view.tsx, counter-search-results.tsx, counter-discount.tsx, counter-tender-panel.tsx (GUESS)
 - Reproduced twice: yes (each seen on at least two visits except the wallet and discount wording, seen once)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. Seen on screen by me on 8 Dec, wording exact: receipts print "Payments · CASH 5.00" and Day close lists "CASH", "CREDIT" (khata), "JAZZCASH", "LOYALTY"; Returns history "CUSTOMER_CHANGED_MIND: 1 units · RESTOCK: Inspected at the counter: Customer changed mind" and "CASH refund: PKR 3.00" (receipt 839); "Capture as unfulfilled demand" on a failed search while the More menu says "Customer asked for it"; "Use my own discount right" in the discount approver list; "Enter the payer’s name and 4–6 transaction ID digits, or use the allowed reference skip." on the JazzCash panel, with no skip control on it; Pharmacist queue "Triage in request order..." and "Segregation of duties: ..."; every receipt line "Load a settled receipt and sourced Rx directions before printing labels."; Day close refusal "Ask your workspace administrator..."; Cash-close check "(policy CC01-2026-11-01), not findings of misconduct. Nothing is posted, reopened or sent."; controlled panel "Register serial written on the prescription" and "Earlier register serial". Corrections: (1) the Manager's refusal on this build has no "DANGER" tag: it is plain red text "You do not have permission for this action." with the two buttons (a "DANGER" tag does appear elsewhere, on "That prescription has no remaining quantity or repeats for this line."). (2) I did not see "Shared browser receipt preview (not queued)" or "Review records link prescription lines to sale lines" on the screens I opened; both strings exist in the code (src/components/pharmacy/counter/counter-receipt-view.tsx:697, src/components/pharmacy/dispensing/pharmacist-queue-console.tsx:97), so they are shown in some state I did not reach. (3) One to add: a pharmacist is told "A pharmacist must verify this prescription; a cashier cannot self-approve it." about their own line.
 
 ### F-022. Keyboard and touch notes on the counter (design contract sections 6 and 9)
 - Severity: COSMETIC
@@ -539,7 +605,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-payment-sheet-focus-on-container-1440-light.png and trade-payment-sheet-375-light.png
 - Likely file and line: src/components/pharmacy/counter/counter-tender-panel.tsx and counter-receipt-view.tsx (GUESS)
 - Reproduced twice: yes (1440 and 375)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. Checked at 1440x900 only, as the Cashier. Item 1: on F9 the focused element is the whole payment-method block of the sheet (a 958 x 401 box with a ring), not "Cash received"; I did not count the Tab presses to reach it. Item 2: the "Cart" section (1013 x 402) is a Tab stop between the Unit button and the first line's "−" button. Item 3: after payment (receipts 839 and 843) focus was in "Scan or search" behind the Receipt preview and Tab walked Patient, safety, Loyalty, Pack, Strip, Unit on the page behind it. Item 4: the tick box "Automatically open print dialog after payment" measures 16 x 16 px. Not re-checked: the 375 px run, the "Skip to content" height, and the first tester's "no unlabelled input" sweep. Two keyboard cash sales did complete.
 
 ### F-023. Small wording and layout slips
 - Severity: COSMETIC
@@ -548,7 +614,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshot: screenshots/trade-receipt-preview-rx-label-hint-1440-light.png
 - Likely file and line: src/components/pharmacy/counter/counter-receipt-view.tsx, counter-cart.tsx, counter-open-drawer-step.tsx (GUESS)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. Seen on at least two loads each: "Rack STORE-1 1 units"; the chip "No safety blocks · 1 notes to pass on"; "Tablet · tablet · 1 tablet @ 2.50" (and "Capsule · capsule · 1 capsule @ 5.00"); receipt "unit: 1 × 2.50" for a tablet; receipt 839 prints "Tendered 100.00" and "Cash received 100.00" on two lines while the bill panel says "Tendered 5.50"; "Print Rx labels · 50 × 30 mm" with its hint under the over-the-counter Fathomol and Fathomcof lines of a paid receipt; the labels "Opening cash" and "Find account" touch the top border of their fields (looked at both screenshots).
 
 ### F-024. The counter opens as a working till for people who cannot sell
 - Severity: CONFUSES
@@ -559,7 +625,7 @@ Branch Gulberg, roles cashier, pharmacist, pharmacist and cashier, manager and o
 - Screenshots: perm-procurement-counter-opens-without-counter-access-1440-light.png, perm-auditor-counter-by-address-1440-light.png
 - Likely file and line: src/components/pharmacy/counter/counter-console.tsx:1790 (the hint line); the page has no access gate, src/app/(app)/pharmacy/counter/page.tsx (GUESS)
 - Reproduced twice: yes (procurement twice, inventory once)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. As qa.procurement and qa.auditor (neither has Counter in the menu), typing /pharmacy/counter draws the full till: branch picker, "Start a bill", Open bills, Returns, Customer orders, Voucher, Discount, Hold, Resume, Void, a greyed "Take payment" and the small line "Payments are taken by counter staff." Typing "Fathom" as procurement gives the red line "You do not have permission for this action." with "Retry search" and "Capture as unfulfilled demand" (server answered 403). Code read: counter-console.tsx:1790 is the hint line. Two notes for the lead: this is reached only by typing the address for these roles (their menus do not offer Counter; the Manager case is F-011), and the counter is being rebuilt (PR 2392, 2424), so check whether the new counter adds an arrival gate before filing separately. It is the same item as F-024.
 
 ## Findings: approvals with authenticator codes (the default for a new pharmacy)
 
@@ -575,7 +641,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Screenshot: screenshots/authcode-setup-first-screen-375-dark.png
 - Likely file and line: src/app/approval-authenticator-setup/page.tsx:31-51; the rule is src/lib/approval-authenticator-gate.ts:118-142 (CONFIRMED by reading the code)
 - Reproduced twice: yes (receiver and approver, two separate browsers)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. After Rabia reset Adnan at 14:58:55 UTC, Adnan signed in and landed on /approval-authenticator-setup. I then typed 15 addresses one after another: /dashboard, /pharmacy/counter, /pharmacy/purchasing, /pharmacy/purchasing/receiving, /pharmacy/inventory, /pharmacy/reports, /pharmacy/settings/pin, /settings, /team, /organization, /audit-logs, /change-password, /pharmacy and / all came back to "Set up your authenticator app" (three made-up addresses gave the 404 page, nothing usable). Direct data calls were refused with "Set up your authenticator app for approvals before continuing." (403). So yes, it is true for every screen. The screen text is exactly as quoted ("...Your account opens once the app is set up."), the only controls are "Your current password", "Continue" and "Sign out", and there is no name, email, pharmacy name, help line or word about people without a phone. Corrections: (a) WHO is caught: by the code (src/lib/approval-approver-rights.ts:23-28, approval-authenticator-gate.ts:77-83) it is everyone who holds "Manage their branches", "Dispense prescriptions" or "Approve purchase orders", plus the owner and any workspace Admin; so every pharmacist and manager, but NOT a plain cashier, procurement, inventory, finance or auditor user. (b) The way out for someone without a smartphone: there is exactly one, and it is not theirs to take. The OWNER (the built-in Owner role) gets an extra block on this same screen, "You are the owner. You can use permanent PINs for approvals instead." with the button "Use permanent PINs instead" (setup-form.tsx:111, :229-241; I read it in the code, it cannot be shown in this workspace), and the owner can flip the same switch in Settings. That changes the WHOLE pharmacy to PINs; there is no per-person exception. An administrator reset and a recovery code both lead straight back to this same set-up screen, so neither helps a person with no phone. Any authenticator program works, including one on a computer (my codes came from a script), but the screen says "on your phone" and does not say so. (c) "Nobody here can switch it off" is special to this test workspace: its two users were written into the database with personal permissions and no Owner role (SELECT), so no one is the owner; a real pharmacy has an owner. The design is deliberate (code comment "DEV-961: authenticator by default"), so the finding is about the missing help text and the missing per-person fallback, not a bug in the gate. Severity kept: a pharmacist without a smartphone cannot dispense until the owner moves the whole shop to PINs.
 - Lead check: the lead saw this screen independently: it is what stopped the repository's own purchasing browser test (see "What was run").
 
 ### F-026. Five password entries in 15 minutes lock the person out of their whole account, with "Too many attempts. Try later." and no time given
@@ -587,7 +653,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Screenshot: screenshots/authcode-setup-too-many-attempts-1440-light.png
 - Likely file and line: src/lib/password-reauthentication.ts:24-25 (limit of 5 per 15 minutes counted before the password is checked) and src/server/routers/approval-authenticator.ts:87-89 (the message) (CONFIRMED by reading the code)
 - Reproduced twice: yes (three separate page loads over four minutes all refused)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: not done. The first tester reproduced it twice.
 
 ### F-027. Refreshing the page during set-up quietly changes the key, so the code from the phone is refused with no explanation
 - Severity: CONFUSES
@@ -598,7 +664,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Screenshot: screenshots/authcode-setup-old-key-refused-375-dark.png
 - Likely file and line: src/app/approval-authenticator-setup/setup-form.tsx:30 (the step is kept only in the page's memory) and src/server/routers/approval-authenticator.ts:240-290 (GUESS for the exact line that makes a new key each time)
 - Reproduced twice: yes (receiver, then approver)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. Adnan, 375x812 dark. 14:59:57 password, Continue: QR and a 32-character "SETUP KEY" shown. Reloaded the page at 15:00:00: back at "Your current password" with no note. 15:00:03 password again: a different key (compared in the script). 15:00:06 typed the current code of the FIRST key: "That code is incorrect. Try again." Nothing on the screen says the key changed. Code read: approval-authenticator.ts:243-284, beginEnrollment always mints a new secret ("Restarting replaces any unconfirmed secret"), and the step lives only in the page's memory. Each reload also spends one of the five password entries of finding 2.
 
 ### F-028. Every refused code gets the same message, so a phone with the wrong time can never find out why
 - Severity: CONFUSES
@@ -609,7 +675,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Screenshot: screenshots/authcode-setup-old-key-refused-375-dark.png (same message)
 - Likely file and line: src/server/routers/approval-authenticator.ts:323 (CONFIRMED by reading the code)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. Same session, 15:00:06 to 15:00:13: code from the old key, 000000, a code 5 minutes old and a code 90 seconds ahead each gave exactly "That code is incorrect. Try again."; the current code at 15:00:16 was accepted. The screen never mentions the phone's clock. The "one code works once" part (direct purchase straight after set-up) was not re-run. The PIN wording on the purchase form is the known item (finding 7).
 
 ### F-029. The recovery codes are lost for good if the tab is closed on the last step, and there is no way to see them again or get new ones
 - Severity: CONFUSES
@@ -620,7 +686,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Screenshot: screenshots/authcode-setup-recovery-codes-375-dark.png and authcode-settings-no-way-to-see-recovery-codes-1440-light.png
 - Likely file and line: src/app/approval-authenticator-setup/setup-form.tsx:170-211 and src/app/(app)/settings/approval-authenticator-section.tsx:449-484 (CONFIRMED by reading the code)
 - Reproduced twice: yes (receiver, then approver)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. On "Save your recovery codes" (10 codes, shape 9999a-9999a) the only controls are the tick box "I have saved my recovery codes" and a greyed "Continue to the workspace": no Copy, Print or Download. Without ticking, I typed /settings at 15:00:20: the workspace opened. Settings shows "10 recovery codes left." and the single button "Lost your phone? Use a recovery code"; no way to show or remake the codes. Correction: the last step does warn, in the tester's own unquoted sentence, "They are shown only now, so write them down or store them somewhere safe." So the person is told once; what is missing is the remake button and Copy/Print. One more way out exists than the tester listed: an administrator reset followed by a fresh set-up issues ten new codes (I did this twice today), but an administrator cannot do that for themselves (finding 6).
 
 ### F-030. Settings offers an administrator a "Reset" button for their own authenticator, takes the password, then refuses: "Ask the owner to reset your approval authenticator."
 - Severity: CONFUSES
@@ -631,23 +697,11 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Screenshot: screenshots/authcode-settings-reset-self-refused-1440-light.png
 - Likely file and line: src/app/(app)/settings/approval-authenticator-section.tsx:533-620 and src/lib/approval-authenticator.ts:298 (CONFIRMED by reading the code)
 - Reproduced twice: yes (two separate visits to Settings)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. As Rabia (Admin), Settings > "Reset a member's authenticator" lists "Adnan Approver / Reset" and "Rabia Receiver / Reset". Pressed Reset on her own name at 15:02:00, entered the password, "Confirm reset" at 15:02:03: exactly "Ask the owner to reset your approval authenticator." (server 403). The password entry is counted by the limiter. In this workspace there is no owner to ask, but that part is the test workspace's make-up (see finding 1c); in a real pharmacy the message is true and only the offered button is wrong.
 
-### F-031. Screens still say "PIN" while they need the 6-digit app code (grouped; likely covered by PR 2442/2377)
-- Severity: CONFUSES
-- Role, screen: Rabia Receiver, 1440x900 light. Seen on screen in this authenticator pharmacy:
-  - /pharmacy/purchasing/receiving, "Direct purchase — no purchase order": field label "Approver PIN" and hint "The approver must enter their PIN." Typing the approver's current 6-digit app code in this field WORKS; a real PIN cannot exist here.
-  - Same form, a code that had rolled over (95 seconds old), and the same code used a second time: "An authorized approver must enter a valid PIN." Nothing says the code expired or that each code works once.
-  - Same page, draft direct purchase panel: field "Direct purchase approver PIN (existing drafts)" with hint "Required if this draft predates verified approval. The recorded approver must enter their PIN." It is shown on a draft that was approved a minute earlier, and posting works with the field left empty; the receiver cannot tell whether it is needed.
-  - /pharmacy/inventory, "Adjustments and write-off custody": label "Witness PIN" and "The witness enters their own PIN here. Only colleagues assigned to this branch with a PIN can witness." (Adnan is listed as a witness although he has no PIN and, at that moment, no app either.)
-  - /settings, card "Authenticator for approvals", after set-up: "Your PIN is no longer accepted for approvals." shown to people who never had a PIN.
-  - /team, "What Adnan Approver can do": the phrase "authenticator code (or PIN, if the owner turned the authenticator off)" is repeated about 45 times in one panel of 27,000 characters; three lines still say PIN only: "an over or short above the owner's limit needs the PIN of another manager or owner", "approve another person's shift's over or short above the owner's limit with their PIN", "authorize or withdraw a supplier and set their purchase-approval PIN".
-  - Not seen on screen, read in the code: /pharmacy/purchasing/orders "Owner PIN" with hint "Sole active owners may approve with PIN reauthentication." (orders/page.tsx:1361-1368); "A controlled medicine needs the qualified person named on the receipt to enter their PIN" (purchasing/_lib/console.ts:141); "Witness PIN" on the branch transfer receive form (src/components/pharmacy/inventory/transfers/transfer-receive-form.tsx:81).
-- What should have happened: each label and message should name the thing this pharmacy uses ("Approver's 6-digit code from their app"), as /pharmacy/purchasing/returns already does (it picks "approval code" or "PIN" from the pharmacy's setting).
-- Screenshot: screenshots/authcode-direct-purchase-approver-pin-label-1440-light.png, authcode-direct-purchase-stale-code-message-1440-light.png, authcode-direct-purchase-draft-pin-field-1440-light.png, authcode-inventory-witness-pin-1440-light.png
-- Likely file and line: src/app/(app)/pharmacy/purchasing/receiving/page.tsx:1276, 1287, 1876-1882; src/lib/pharmacy/purchase-approval.ts:21; src/app/(app)/pharmacy/inventory/page.tsx:1263; src/app/(app)/settings/approval-authenticator-section.tsx:151; src/lib/abac/pharmacy-sub-roles.ts (CONFIRMED by reading the code)
-- Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+### F-031. WITHDRAWN: Screens still say "PIN" while they need the 6-digit app code (grouped; likely covered by PR 2442/2377)
+- Status: withdrawn after the re-check (already known); not counted. Kept here so the numbering of the first report still holds.
+- Re-check by a second tester: Already known. Known per the brief: PR 2442 and PR 2377 (PIN/code wording). Seen on screen today as Rabia so the PR owner can tick them off: Goods in > direct purchase, hint "A second approver is required unless you are the sole active owner at this branch. The approver must enter their PIN." and label "Approver PIN" (receiving/page.tsx:1276, :1287); Inventory > write-off, "Witness PIN" and "The witness enters their own PIN here. Only colleagues assigned to this branch with a PIN can witness." (inventory/page.tsx:1263; Adnan is offered as the only witness although at that moment he had no app set up and no PIN); Settings, "Your PIN is no longer accepted for approvals." shown to people who never had a PIN. The refusal "An authorized approver must enter a valid PIN." is src/lib/pharmacy/purchase-approval.ts:21. I did not check that the two pull requests cover every one of these labels.
 
 ### F-032. On the direct purchase form the approver's code is asked for in the middle of a long form, so it has usually expired by the time the form is sent
 - Severity: CONFUSES
@@ -658,10 +712,10 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Screenshot: screenshots/authcode-direct-purchase-stale-code-1440-light.png (the jump to the red box, no message in view) and authcode-direct-purchase-stale-code-message-1440-light.png (where the message is)
 - Likely file and line: src/app/(app)/pharmacy/purchasing/receiving/page.tsx:1286-1294 (field placed before the line capture) (CONFIRMED by reading the code)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: not done. The first tester reproduced it twice.
 
 ### F-033. Two different "authenticator" set-ups sit side by side in Settings and nothing says they are separate
-- Severity: CONFUSES
+- Severity: COSMETIC (the first tester rated it CONFUSES; changed on re-check)
 - Role, screen: receiver and approver, /settings, 1440x900 light
 - Steps: 1. Finish the forced set-up. 2. Open Settings.
 - What happened: the card "Two-Factor Authentication" ("enter a code from an app on your phone along with your password") shows a button "Enable two-factor authentication" as if nothing had been set up, right beside "Authenticator for approvals: SET UP". A person who has just scanned a QR code is asked to do what looks like the same thing again. If they do, their app holds two entries for the same pharmacy and they must know which code goes where.
@@ -669,7 +723,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Screenshot: screenshots/authcode-settings-two-authenticators-1440-light.png
 - Likely file and line: src/app/(app)/settings/approval-authenticator-section.tsx:111-125 and the two-factor card on the same page (GUESS for the second file)
 - Reproduced twice: yes (both people)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. Settings shows the card "Two-Factor Authentication" with "Enable two-factor authentication" next to "Authenticator for approvals" marked SET UP, as described. Correction: each card does say what it is for. The first reads "Add an extra sign-in check: enter a code from an app on your phone along with your password." and the second "Approve refunds, discounts and other manager or owner actions with a code that changes every 30 seconds, instead of a fixed PIN...". That is the very sentence the tester asked for ("for signing in" / "for approving"). What is missing is only a line that the two are separate app entries. I would lower this to COSMETIC.
 
 ### F-034. Setting up on the phone itself: the QR code cannot be scanned and the 32-letter key has no Copy button
 - Severity: CONFUSES
@@ -680,7 +734,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Screenshot: screenshots/authcode-setup-scan-step-375-dark.png (QR and key blurred by me)
 - Likely file and line: src/app/approval-authenticator-setup/setup-form.tsx:131-141 (CONFIRMED by reading the code)
 - Reproduced twice: yes (receiver at 1440, approver at 375)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. Adnan at 375x812 dark, step 2: instructions "Open an authenticator app on your phone, such as Google Authenticator or Microsoft Authenticator. / Scan this QR code, or add an account with the setup key below. / Enter the 6-digit code the app shows."; the key is 32 characters in 12px type on one line (343px wide box); the only buttons are "Check code and turn on" and "Sign out"; no Copy button and no link that opens an authenticator app (0 otpauth links). No sideways scroll. Real for a shop where the phone is the only device.
 
 ### F-035. After a direct purchase is saved, the form stays filled in with the purchase just saved, the approver's code included
 - Severity: CONFUSES
@@ -691,7 +745,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Screenshot: none in docs (the values were read from the boxes by the script)
 - Likely file and line: src/app/(app)/pharmacy/purchasing/receiving/page.tsx:1200-1300 (GUESS)
 - Reproduced twice: yes (DP-QA-AUTH-1 and DP-QA-AUTH-2)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: not done. The first tester reproduced it twice.
 
 ## Findings: stock (opening stock, goods-in, counts, recalls, expiry, transfers, second branch)
 
@@ -784,7 +838,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Screenshot: screenshots/F-import-not-supplied-as-text-1440-light.png (lead's)
 - Likely file and line: src/components/pharmacy/staged-medicine-catalogue.tsx:475 and src/components/pharmacy/staged-review-display.ts:7 and :36 (CONFIRMED the strings; cause is a GUESS)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: not done. The first tester reproduced it twice.
 - Lead check: the lead saw the same on three loads when first importing the 300 medicines: screenshots/F-import-not-supplied-as-text-1440-light.png
 
 ### F-044. "Imported stock" page says "Unknown" for every quantity the owner supplied and prints database IDs
@@ -831,7 +885,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Screenshot: screenshots/stock-goods-in-blank-batch-could-not-confirm-1440-light.png
 - Likely file and line: src/app/(app)/pharmacy/purchasing/_components/action-outcomes.tsx:138-142 (GUESS for why the refusal is treated as "uncertain")
 - Reproduced twice: yes (blank batch twice, blank expiry twice)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: not done. The first tester reproduced it twice.
 
 ### F-048. The Inventory screen answers every action with the same two sentences, so staff never learn why something was refused
 - Severity: CONFUSES
@@ -963,16 +1017,9 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Reproduced twice: yes (375 dark and 1440 light, separate loads; the list was short before the stock import and long after it)
 - Re-check by a second tester: Confirmed, with a correction. Fresh load as owner, 1440 light only (375 not re-measured). The advisor now shows 189 entries with "Insufficient history..." and "Supplier: OPENING" (the tester counted 212; other testers have sold since). The scrolling area is 36,330 px tall at 1440 (tester: 35,685); the advisor starts about 4,760 px down and "Available reports" about 33,620 px down; no "Show all", "Next" or paging button on the page. Database: 219 stock lots in the workspace (190 Johar Town, 29 Gulberg), so the list is close to one entry per lot and a real shop with a few hundred lots gets the same. Line for the report: src/app/(app)/pharmacy/reports/page.tsx about :863-865 (expiryAdvice.map with no limit). Overlaps the reports rebuild (PR 2402) only in part, as the tester says.
 
-### F-060. A second Punjab branch cannot be made able to sell by its owner; 187,650 units sit at a branch that can neither sell nor send stock out
-- Severity: BLOCKS A SALE OR A LEGAL DUTY
-- Role, screen, size, theme: owner, /pharmacy/regulatory (branch Johar Town) and cashier2, /pharmacy/counter; 1440x900 light
-- Steps: 1. As owner open Settings > Regulatory profile, choose "Johar Town QA Branch — Lahore". 2. Read the form. 3. As cashier2 open the counter.
-- What happened: the province box has one option, "Punjab (rules provisional)", with "These rules are still provisional, so this branch cannot operate on them yet." Licence category has one option, "Provisional — awaiting DevFathom rule review". Permitted schedules: "Nothing to choose yet". A yellow note says "Recording a profile does not approve them for production use." The counter says "This counter cannot sell yet ... This branch has no regulatory profile in force". Meanwhile the opening stock import was accepted for this branch: 189 lots, 187,650 units, PKR 3,129,564.78 at cost (figures from the money tester and the database). That stock cannot be sold (sale gate) and cannot be moved to Gulberg (transfer needs a licence at both branches).
-- What should have happened: either the owner can record the real licence and start selling, or the product stops the owner earlier (before importing three million rupees of stock into a branch that cannot trade) and says in one place who must do what.
-- Screenshot: screenshots/branch2-counter-cashier2-cannot-sell-1440-light.png , screenshots/branch2-counter-owner-cannot-sell-1440-light.png
-- Likely file and line: src/lib/pharmacy/regulatory.ts:246-254 (provisional rules refuse), src/server/routers/pharmacy-onboarding.ts:223-253 (which rule set a profile is saved on), src/lib/pharmacy/branch-transfer-policy.ts:77-87 (CONFIRMED by reading the code)
-- Reproduced twice: yes (screens loaded fresh four times)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+### F-060. WITHDRAWN: A second Punjab branch cannot be made able to sell by its owner; 187,650 units sit at a branch that can neither sell nor send stock out
+- Status: withdrawn after the re-check (already known); not counted. Kept here so the numbering of the first report still holds.
+- Re-check by a second tester: Already known. Known, PR 1920 (Punjab rule set), as the tester says in the first line. Seen today: Johar Town's counter still shows "This counter cannot sell yet / BLOCKS SALES" to cashier2 and to the owner, and the regulatory screen still offers only "Punjab (rules provisional)", "Provisional — awaiting DevFathom rule review" and "Nothing to choose yet" for schedules. Code read: regulatory.ts:247-254 refuses any branch whose rules are provisional. Changed now that uploads work: (a) the reason on the counter is no longer "no regulatory profile in force" but "The province rules for this branch are still provisional, so sales stay blocked until they are confirmed."; (b) the "cannot send stock out" half is no longer true: with a licence version saved, the other tester moved stock from Johar Town to Gulberg and back today (Stock transfers shows "Branch transfers ON", "VARIANCE UNITS 4"), exactly as this tester predicted from branch-transfer-policy.ts:77-87. So the stock is no longer stranded; it still cannot be sold at Johar Town. The 187,650 figure is out of date.
 - Lead check: known cause, PR 1920 (Punjab rule set). Listed because of what it does to an owner today: stock can be imported into a branch that can then neither sell it nor send it out.
 
 ### F-061. Pressing "Save this version" with no licence evidence looks as if nothing happened
@@ -984,7 +1031,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Screenshot: screenshots/branch2-regulatory-save-missing-evidence-no-visible-error-1440-light.png
 - Likely file and line: src/components/pharmacy/regulatory-profile-form.tsx:237-241 (focus looks for `[name="licenceEvidenceFileRef"]`, which is the hidden input at :709) (CONFIRMED by reading the code)
 - Reproduced twice: yes (three fresh loads)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. Re-run on the same form in the PH-PUR workspace as its Admin (not at Johar Town). Filled every box, attached no file, pressed "Save this version" at 15:05:54 UTC. The window stayed at the bottom of the form with nothing new in view (screenshot looked at: Save button, retention boxes, coverage card, no message). The only message, "Upload a scan or photograph of the licence as evidence.", was 115 px above the top of the window beside the file box; keyboard focus was on nothing. Code read: regulatory-profile-form.tsx:236-241 tries to focus `[name="licenceEvidenceFileRef"]`, which is the hidden input at :708. Does not depend on uploads being on or off.
 
 ### F-062. When the licence file fails to upload, the real reason is hidden behind an older message
 - Severity: CONFUSES
@@ -996,7 +1043,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Likely file and line: src/components/pharmacy/regulatory-profile-form.tsx:693 (`errors.licenceEvidenceFileRef ?? uploadError`), :276-300 (the old message is cleared only on success); wording at src/app/api/upload/route.ts:110 (CONFIRMED by reading the code)
 - Reproduced twice: yes
 - Note: the upload failing at all is this test server's setup, not a product fault.
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. Changed now that uploads work: "Uploads are unavailable." no longer appears. But the fault itself is still there for any refused file. In the PH-PUR workspace I pressed Save without a file (message "Upload a scan or photograph of the licence as evidence."), then chose a file the server refuses (a .zip; the server answered 415). The box still read "No evidence attached yet." and "Upload a scan or photograph of the licence as evidence."; the true reason never showed. On a fresh page the same file gives "Unsupported file type (images, PDF, text, or audio only)". Code read: regulatory-profile-form.tsx:693 `errors.licenceEvidenceFileRef ?? uploadError`, and the older message is cleared only on a successful upload (:290-294). Correction: describe it with a wrong file type or a file that is too large rather than with the test server's missing storage.
 
 ### F-063. The counter tells the cashier to ask "your owner or manager", but a manager cannot open that screen and the owner cannot finish it
 - Severity: CONFUSES
@@ -1007,7 +1054,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Screenshot: screenshots/branch2-counter-cashier2-cannot-sell-1440-light.png , screenshots/branch2-counter-owner-cannot-sell-1440-light.png
 - Likely file and line: src/lib/pharmacy/counter-setup.ts:56-59 and the "Ask your owner or manager" line in the counter banner component (GUESS for the second); src/server/routers/pharmacy-onboarding.ts:427 (`adminProcedure`) (CONFIRMED)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. As qa.cashier2 today the banner reads "This counter cannot sell yet / BLOCKS SALES / The province rules for this branch are still provisional, so sales stay blocked until they are confirmed. / Ask your owner or manager to set this up." As qa.owner the last line is "Contact DevFathom support to confirm the province rules." and there is no link. So the cashier is still sent to two people who cannot do it (only DevFathom can), which is the heart of the finding and is now plainer than before. Changed now that uploads work: the reason line changed (a licence version exists), and the part about the owner filling in the long form before learning that DevFathom must act no longer shows on this branch, because the owner's banner names DevFathom at once; it would still happen at any branch with no profile yet. Code read: counter-setup.ts:56-59 and :69-74 (messages), :112 `ASK_OWNER_OR_MANAGER` is one fixed sentence for every reason. The root cause is the known PR 1920.
 
 ### F-064. The owner's screens do not agree about Johar Town: two say it cannot trade, the home page says the pharmacy "can sell now", the rest say nothing
 - Severity: CONFUSES
@@ -1030,7 +1077,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Likely file and line: src/lib/pharmacy/onboarding.ts:272-283 and :303-305 (Step 4 is "at least one branch"); src/components/pharmacy/onboarding-console.tsx:194 (CONFIRMED by reading the code)
 - Reproduced twice: yes
 - Not repeated here: "BLOCKED" beside "It can sell now" on the same card (lane v3), "IN FORCE" beside "cannot operate" for Gulberg (lane v2, finding 9), the transfer refusal wording (lane stock).
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. Still true in substance; the table needs these updates (changed now that uploads work and a licence version is saved). Counter: reason is now "province rules ... still provisional" (finding 4). Regulatory profile: pill "NOT IN FORCE" (was "NO PROFILE"), "PENDING LEGAL REVIEW ..." unchanged, and "Version 1 is not in force. Dispensing and activation are refused until a valid version is recorded."; the form under it is still headed "Record the first version" although Version 1 is listed in the table below. Settings > Onboarding: still "BLOCKED ... Activation is refused until these 8 steps are done" beside "DevFathom has approved Fathom Pharmacy E2E. It can sell now."; Step 4 "Premises and licences" has flipped from DONE to "NEEDS YOU / Add a branch regulatory profile with a valid licence and a qualified person whose cover is in date." and the count is "4/12 done", although Gulberg is unchanged and still selling (this is the tester's own "code reading only" prediction come true; the other tester reports it today). Stock transfers: "Branch transfers ON", still "Moves stock between this pharmacy's own licensed branches", no word that Johar Town is recorded but not in force; transfers from it now go through. Branch assignments and Day close for Johar Town: still nothing about the licence. Dashboard, Inventory and Goods in were not re-read. Code read: onboarding.ts:275-283 picks the branch with the newest profile in force, :303-305.
 
 ### F-065. Questions on the licence form that an owner cannot answer with confidence
 - Severity: CONFUSES
@@ -1046,7 +1093,7 @@ Tested in a second synthetic workspace that keeps the default setting, because t
 - Screenshot: screenshots/branch2-regulatory-johar-provisional-1440-light.png (top of the form)
 - Likely file and line: src/components/pharmacy/regulatory-profile-form.tsx:152-160 and :518-533 (two province boxes), :775-788 (roster), :794-821, :855-910; src/lib/pharmacy/regulatory-profile-form.ts:158-161 (CONFIRMED by reading the code)
 - Reproduced twice: yes (text identical on three fresh loads). Technical words on this screen were already listed by lane v2.
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. Read on screen as qa.owner at Johar Town (nothing pressed). 1: two province boxes, "PROVINCE THIS BRANCH OPERATES IN" (7 choices, "Save province") and "PROVINCE" with the single choice "Punjab (rules provisional)": confirmed. 2: "COVERAGE ROSTER" is a text box with the hint "Where the roster showing their hours at this branch is kept."; the separate card "Pharmacist coverage hours" says "These hours are kept as your record and refuse no sale.": confirmed. 3: "REGISTERED FROM" / "REGISTERED TO" under "Qualified person": confirmed; in the versions table the same date shows as "to Dec 31, 2030" under QUALIFIED PERSON (I did not see the words "covered to"). 4: the three retention boxes arrive as 5, 6 and 10 with labels only and no source: confirmed. 5: "LICENCE CATEGORY" offers only "Provisional — awaiting DevFathom rule review": confirmed, but the screen does explain it underneath ("DevFathom's licence category list for this province is unreviewed or unavailable, so the profile records a provisional one. Ask DevFathom support ..."), and it is part of the known PR 1920, so drop item 5. Items 1 to 4 are real questions for an owner, not style, and do not depend on uploads.
 
 ## Findings: money, reports and accounts
 
@@ -1289,7 +1336,7 @@ The core figures agreed: over six back-to-back readings, sales, refunds, cash, k
 - Should happen: put the amount next to the name on narrow screens (drop "Normal side" first), or stack rows as cards.
 - Screenshot: `v1-balance-sheet-amounts-offscreen-375-dark.png`
 - Reproduced twice: yes (light and dark)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: not done. The first tester reproduced it twice.
 
 ### F-087. The cash coverage CSV gives amounts in paisa under technical column names
 - Severity: COSMETIC
@@ -1350,6 +1397,8 @@ What each built-in role is shown against what the server allows. The full role-b
 - Likely file and line: src/components/pharmacy/refill-program-console.tsx:104 (default is `branches[0]`) and :148 (the refusal replaces the picker) (CONFIRMED by reading the code)
 - Reproduced twice: yes
 - Re-check by a second tester: Confirmed. As qa.cashier2, fresh load of /pharmacy/orders/refills, ?branch=branch_qa_second and ?branchId=branch_qa_second all show only the card "Refill subscriptions" with the exact sentence "Your role cannot manage refill subscriptions at this branch. Ask the owner for the customer orders permission and a branch assignment." No picker (0 comboboxes). SELECT confirms cashier2 has an active assignment to branch_qa_second only and the Cashier role holds pharmacy:orders, so the message is false for this person. Second part also reproduced as qa.cashier: picker offers both branches; choosing "Johar Town QA Branch" (a selection, no save) replaces the whole card with the same sentence, picker gone, server 403. Code read: src/components/pharmacy/refill-program-console.tsx:104 (`branchChoice || branches[0]`) and :148-157 (FORBIDDEN returns early without the picker); the branch list is every active branch ordered by name (src/server/routers/pharmacy-ordering.ts:307-313), so this hits any single-branch member whose branch is not alphabetically first. Not a test-data artefact.
+
+<!-- verify2 lane: second verifier, 8 Dec 2026 from 14:45 UTC, production build, 1440x900 light unless stated. Findings 2 to 20 below. -->
 - Lead check: seen again by the lead on two fresh loads as the second-branch cashier: the Refill program shows only "Your role cannot manage refill subscriptions at this branch" and no branch picker.
 
 ### F-092. Customer orders opens on another branch and shows that branch's stock and prices
@@ -1363,7 +1412,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Likely file and line: src/components/pharmacy/customer-ordering-console.tsx:224 (`selectedBranchId || branches[0]`) (CONFIRMED by reading the code)
 - Reproduced twice: yes
 - Not tested: whether "Place order" for the other branch is accepted (that would change data).
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. As qa.cashier2 (Johar Town only), menu Counter, then the counter's own "Customer orders" button: /pharmacy/orders opens with "Fulfilling branch" = "Gulberg Counter E2E · Lahore" (both branches offered), the Gulberg catalogue ("Fathomol, Tablet · BOX, 0 PACKS, PKR 250.00"), the queue titled "Your orders / You have not placed an order yet.", and no "Customer app requests" card and no "Ordering for customer" picker. After choosing Johar Town in the picker, "Ordering for customer" and "Branch fulfilment queue" appear. Correction (data, not substance): today only Fathomol is listed (the tester also saw "Fathomcof E2E, 3 PACKS, PKR 180.00"; stock has moved since 1 Dec). What leaks is one or two over-the-counter product names, shelf price and a pack count of another branch of the same pharmacy, so CONFUSES is right and the "other-branch data" part is minor; the real harm is that a second-branch cashier lands on a customer-looking page and must know to switch branch. Code read: customer-ordering-console.tsx:224 `selectedBranchId || branches[0]?.id` as cited. I did not press "Place order". The Gulberg-cashier half (picking Johar Town in the "Customer app requests" Branch picker) was re-checked in the cashier run below.
 - Lead check: seen again by the lead on two fresh loads: the second-branch cashier's Customer orders opens on Gulberg and lists Gulberg's packs and prices.
 
 ### F-093. Manager is shown "Reports & Insights" in the menu, is told managers get reports, and is then refused
@@ -1375,7 +1424,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Screenshots: perm-manager-reports-menu-entry-refused-1440-light.png, perm-manager-dashboard-says-reports-for-managers-1440-light.png, perm-owner-role-panel-manager-reads-reports-centre-1440-light.png
 - Likely file and line: src/app/(app)/pharmacy/reports/page.tsx:113-121 (page lock asks only for `reports:operational`) (CONFIRMED by reading the code); menu entry src/components/layout/sidebar.tsx:409-417; description src/lib/abac/pharmacy-sub-roles.ts:546; dashboard sentence src/app/(app)/dashboard/pharmacy-staff-home.tsx:32
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. As qa.manager, fresh load of /dashboard: the top menu reads Dashboard; Day close; Procedures; Inventory; Purchasing; Reports & Insights; Settings; Team. The dashboard sentence is exact: "Start from the tools your role allows. Owner reports stay with the owner and managers." Clicking "Reports & Insights" lands on /pharmacy/reports with exactly "Reports unavailable / You need the operational reports permission to view pharmacy reports. Ask your workspace administrator to grant it." Code read: reports/page.tsx:113-121 (the lock), sidebar.tsx:409-417 (menu entry), pharmacy-sub-roles.ts:546 (role description text), pharmacy-staff-home.tsx:32 (sentence): all as cited. Correction: the tester wrote that "the only link to [the Replenishment report] is on the refused page". The refused page has no links at all (0 links in the page body); the Replenishment report opens for the manager only by typing /pharmacy/reports/replenishment. So the manager has no path to the one report they are allowed. Phone drawer at 375x812 checked too: "REPORTS / Reports & Insights" is listed and tapping it gives the same refusal. Not a known item (PR 2413 is about the Finance role, not Manager). Not a test-data artefact.
 - Lead check: seen again by the lead on two fresh loads: the manager's menu shows "Reports & Insights" and the page answers "Reports unavailable. You need the operational reports permission".
 
 ### F-094. Purchasing tab "Returns & claims" is always shown but refuses Manager and Procurement
@@ -1387,7 +1436,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Screenshots: perm-procurement-returns-tab-refused-1440-light.png, perm-manager-returns-tab-refused-1440-light.png
 - Likely file and line: src/app/(app)/pharmacy/purchasing/_lib/console.ts:31 (tab listed for everyone) (CONFIRMED); src/app/(app)/pharmacy/purchasing/returns/page.tsx:111-121 (GUESS, from the code-reading note)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. As qa.manager, Purchasing shows the seven tabs including "Returns & claims" and the overview card of the same name. Clicking the tab gives, word for word, "You do not have purchasing access" / "Supplier returns, debit notes and supplier credit need both the procurement capability and financial report access. Ask a workspace administrator to add financial report access to your role." / "Nothing on this page has been hidden because of missing data — the surface itself is closed to your role." Re-checked as qa.procurement (see finding 9 run): same panel. Code read: purchasing/_lib/console.ts:25-33 lists the tab for everyone (the Returns row is :31, as cited), returns/page.tsx:110-124 is the financial-report check (so the tester's GUESS is right). Real for staff: the title says they lack purchasing access while they are standing on a purchasing tab.
 
 ### F-095. Inventory page shows links and forms that the server refuses for the role looking at it
 - Severity: CONFUSES
@@ -1398,7 +1447,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Screenshots: perm-manager-inventory-links-to-refusals-1440-light.png, perm-manager-import-link-refused-1440-light.png, perm-manager-recall-link-refused-1440-light.png
 - Likely file and line: src/app/(app)/pharmacy/inventory/page.tsx:670 and :740 (import link), :1492 (DRAP link) (CONFIRMED); src/server/routers/pharmacy-inventory.ts:2013 (`createRecall: regulatory`) (CONFIRMED)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. As qa.manager from the menu entry Inventory: "Import opening stock" (top of the page) leads to exactly "Owner access required / A workspace administrator with Pharmacy Inventory enabled must import opening stock."; "Review DRAP recall alerts" leads to exactly "Recall review permission required / Ask your administrator for pharmacy safety access."; the form "Issue recall and block stock" (batch picker, Recall reference, Reason) is enabled. I did what the tester could not: pressed the filled recall form as qa.cashier (who holds neither the stock nor the safety right). The server refused and nothing was created (recall count unchanged at 3 by SELECT), but the message was the catch-all "The inventory action could not be completed. Review the fields and try again.", which tells the person to fix the fields instead of saying they are not allowed (that wording is already F-048). Code read: the link addresses are at inventory/page.tsx:667, :737 and :1491 (the tester's :670, :740, :1492 fall inside the same link elements); pharmacy-inventory.ts:2013 `createRecall: regulatory`, :147 `regulatory = capabilityProcedure('pharmacy:safety')`; the Manager role holds no pharmacy:safety grant (SELECT).
 
 ### F-096. Reports button "Repeat purchasing" is shown to Finance, Auditor and Owner / Operator and refuses all three
 - Severity: CONFUSES
@@ -1409,7 +1458,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Screenshots: perm-auditor-repeat-purchasing-link-refused-1440-light.png, perm-finance-repeat-purchasing-link-refused-1440-light.png
 - Likely file and line: src/app/(app)/pharmacy/reports/page.tsx:526-531 (button for every reader); src/server/routers/pharmacy-reports.ts:291-292 ("Owner access is required.") (CONFIRMED)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. As qa.auditor: menu "Reports & Insights" opens the Reports centre; the top row has "Print / Save as PDF", "Export CSV", "Replenishment", "Repeat purchasing". Clicking "Repeat purchasing" draws the heading, the three date boxes, the branch picker and "Apply cohort window", then exactly "Repeat report unavailable / Owner financial-report access, an enabled pharmacy reports module and an authorized active branch are required. Contact your workspace administrator." Code read: reports/page.tsx:526-531 (button unconditional, while the next link at :533 IS hidden without financial access) and pharmacy-reports.ts:288-291 ("Owner access is required." for anyone who is not workspace Admin). Correction: I ran the Auditor only; Finance and Owner / Operator follow from the same code (role is not ADMIN) and for Finance overlap the known Finance-role item (PR 2413), so count this as Auditor and Owner / Operator.
 
 ### F-097. The Auditor has no audit log
 - Severity: CONFUSES
@@ -1420,7 +1469,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Screenshot: perm-auditor-audit-log-sends-to-dashboard-1440-light.png
 - Likely file and line: src/app/(app)/audit-logs/page.tsx:18 (`redirect('/dashboard')`) (CONFIRMED)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. As qa.auditor the menu is Dashboard; Reports & Insights; Settings; Team (no audit log entry). Typing /audit-logs, /hr and /team/stats each lands on /dashboard with no message, banner or toast (0 alerts). Code read: audit-logs/page.tsx:17-18 redirects anyone who is not workspace Admin. Whether an Auditor should read the audit log is a product decision (the role holds only reports:operational by SELECT), so half of this is opinion; the part that is a plain defect is the silent bounce with no "you cannot open this" (already folded into F-106). I would not rate it higher.
 - Lead check: seen again by the lead on two fresh loads: the auditor opening /audit-logs is sent to the dashboard with no message.
 
 ### F-098. Any member with a branch can open Inventory and the Expiry board by typing the address, with every stock form switched on
@@ -1432,7 +1481,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Screenshots: perm-cashier-inventory-by-address-1440-light.png, perm-cashier-inventory-write-forms-offered-1440-light.png, perm-auditor-inventory-by-address-write-forms-1440-light.png, perm-auditor-expiry-board-by-address-1440-light.png, perm-procurement-inventory-by-address-1440-light.png
 - Likely file and line: src/app/(app)/pharmacy/inventory/page.tsx:211-266 (only the module and a branch assignment are checked; only two blocks use `canControlInventory`, :893 and :1121) (CONFIRMED); server gates src/server/routers/pharmacy-inventory.ts:150, :1499, :1700, :1784, :3177 (CONFIRMED)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. As qa.cashier (menu: Dashboard, Counter, Procedures, Settings, Team; no Inventory), typing /pharmacy/inventory draws the whole page for Gulberg: "AVAILABLE UNITS 16,578", every lot with batch, supplier, expiry and location, and enabled buttons: 29 "Break pack" (2 more greyed), "Freeze count scope", "Co-authorize variance", "Approve count", "Record write-off", "Allocate transfer" (to "Johar Town QA Branch · Front store"), "Issue recall and block stock", "Refresh signals", and 50 each of Acknowledge / Snooze / Dismiss plus "Draft requisition". The Expiry board for the cashier has 7 "Draft supplier return", 7 "Quarantine units" and 1 "Draft return claim", all enabled. Labels and Transfers do refuse the cashier with exactly "Permission required / Ask a workspace administrator for pharmacy inventory access." I pressed the harmless "Refresh signals" as the cashier: server refused with "You don’t have inventory access — ask an owner." (clear), so the server holds and the problem is the screen only. Small correction: the count of Break pack buttons is now 29 (was 26) because more stock has been received since; "Create location" and "Submit counted stock" are hidden for the cashier, so two blocks are correctly gated (inventory/page.tsx:893 and :1121, as the tester said). Severity CONFUSES is right: no data is changed, but a cashier sees supplier names and all stock, which the role's menu hides. Not the known PR 2419 item (that is clinical data).
 - Lead check: seen again by the lead on two fresh loads as cashier (whose menu has only Dashboard, Counter and Procedures): the full Inventory page opens by address with Break pack, Record write-off, Allocate transfer and "Issue recall and block stock" all enabled. The lead pressed one of them: "Confirm break pack" was refused by the server ("Pack break rejected. You do not have permission for this action."), and nothing changed in the database. So the server does protect the action; the fault is that the screen and all its stock figures are open to roles the menu hides it from, and the forms look usable. Screenshots: screenshots/lead-cashier-break-pack-refused-1440-light.png, screenshots/lead-cashier-break-pack-result-1440-light.png
 
 ### F-099. Goods in offers Procurement a branch they are not assigned to, then shows a load failure
@@ -1444,7 +1493,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Screenshots: perm-procurement-goods-in-offers-unassigned-branch-1440-light.png, perm-procurement-goods-in-other-branch-error-1440-light.png
 - Likely file and line: src/app/(app)/pharmacy/purchasing/receiving/page.tsx (branch chooser lists every active branch) (GUESS); message in src/app/(app)/pharmacy/purchasing/_components/console-chrome.tsx:144
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. As qa.procurement (Gulberg only): Purchasing > Goods in shows "Choose a branch ... this workspace has 2" with two cards, "Gulberg Counter E2E PCE-1 · Lahore" and "Johar Town QA Branch PCE-2 · Lahore". Clicking Johar Town gives "Receiving into Johar Town QA Branch." and then, word for word, "This surface could not load / Receipts for this branch could not be read. This read failure does not confirm or undo earlier changes. Check their outcomes before retrying. / No data was changed. / [Try again]". The Reorder tab says "Reordering for Gulberg Counter E2E — the only branch you are assigned to." exactly as quoted. Code read: console-chrome.tsx:144 is the "This surface could not load" card. Real for staff: it reads like a fault and "Try again" can never work.
 
 ### F-100. "Imported stock" lists the whole workspace's import rows to any signed-in member
 - Severity: CONFUSES
@@ -1455,7 +1504,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Screenshot: perm-cashier-imported-stock-internal-ids-1440-light.png
 - Likely file and line: src/app/(app)/pharmacy/inventory/imports/page.tsx; src/…/imported-stock.ts:31-57 (GUESS, from the code-reading note)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. As qa.cashier, /pharmacy/inventory/imports opens: "IMPORTED MEDICINE ROWS 300 / All retained import reference rows in this workspace", with search and a column "SOURCE ROW IDENTITY". The link "Imported stock references" is on the Inventory page the cashier reaches by address. The sister page /pharmacy/inventory/import refuses the cashier with "Owner access required". What is exposed is the list of medicine names from the owner's import file with "Unknown" quantities (no prices, no stock figures), so the harm is small; the internal ids are already F-044. Code read: imports/page.tsx checks only sign-in and the Inventory package (line 46), no role or branch check.
 
 ### F-101. Manager holds "Handle customer orders" but has no way to reach Customer orders
 - Severity: CONFUSES
@@ -1465,7 +1514,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Screenshot: none (it is an absence; the manager's menu is in the table in section 1)
 - Likely file and line: src/components/layout/sidebar.tsx:373-380 (Customer orders is only an `activePrefixes` of Counter) (CONFIRMED)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. As qa.manager the menu has no Counter and no Customer orders entry (0 links to /pharmacy/orders anywhere in the top bar or menu). Typing /pharmacy/orders opens the full order desk ("Customer app requests", Branch picker offering both branches, customer picker). Code read: sidebar.tsx:373-381, Customer orders exists only as `activePrefixes: ['/pharmacy/orders']` on the Counter entry, which needs the counter right. The only on-screen way in is the Counter's own "Customer orders" button, and the manager's Counter is refused (known, F-011). Mild in practice: a manager who never sells may not need the order desk every day, but the grant is unreachable.
 
 ### F-102. Role access panel says one thing, the screens another
 - Severity: CONFUSES
@@ -1477,7 +1526,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Screenshots: perm-owner-role-panel-manager-reads-reports-centre-1440-light.png, perm-owner-prescriptions-1440-light.png, perm-cashier-khata-refusal-dead-end-1440-light.png
 - Likely file and line: src/lib/abac/pharmacy-sub-roles.ts (descriptions), src/app/(app)/team/role-access-panel.tsx (GUESS)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. As qa.owner, Team > Role access. Manager: "Manage their branches (cash, refunds and approvals)" is ticked and lists "Read the Reports centre, replenishment report, daily work pack and supplier list for their branches" and "Save their Reports centre dashboard layout", while "Use operational reports" is not ticked and the Reports centre refuses the manager (finding 3). Owner: "Give discounts", "Dispense prescriptions", "Record prescriptions" (also "Approve medicine catalogue changes", "See accounts", "Manage account transactions") are not ticked, yet the owner opens the full Prescriptions workspace (capture form, New patient, New prescriber) and Finance; the panel does not say what being workspace Admin adds. Cashier: under "Take payment" the line "View khata accounts and statements, sign customers up for khata, record repayments and charge sales to khata at their branches ..." is exact, and /pharmacy/khata refuses the cashier. The khata line may be true inside a counter bill (not tested, no sale made), so that one is a wording gap rather than a proven contradiction.
 
 ### F-103. "Pharmacist and cashier" (the one-person-shop role) has no Procedures
 - Severity: CONFUSES
@@ -1486,7 +1535,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Screenshot: perm-pharmacist-cashier-procedures-by-address-1440-light.png
 - Likely file and line: src/lib/vertical-catalog.ts:1088-1096 (the role is missing from the procedure grants list) (CONFIRMED)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. As qa.pharmacist-cashier the menu is Dashboard; Sell [Counter, Day close]; Dispense [Pharmacist queue, Prescriptions, Substitution]; Medicine catalog; Settings; Team: no Procedures. /pharmacy/sop gives exactly "Procedures are not available to you / Your workspace or your role does not include pharmacy procedures. Ask a pharmacy administrator if you need them." The Role access panel shows "Do procedure checklists" not ticked for this role; SELECT confirms the role has no sop grant. Code read: vertical-catalog.ts:1088-1096, the role is missing from the procedure grants while pharmacist and cashier are both present, which reads as an oversight rather than a decision. Not test data (the roles come from the product template).
 
 ### F-104. Staff profile pages in a pharmacy show agency words
 - Severity: COSMETIC
@@ -1496,7 +1545,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Screenshots: perm-cashier-team-profile-agency-words-1440-light.png, perm-cashier-team-other-member-1440-light.png
 - Likely file and line: src/app/(app)/team/[id]/member-detail-content.tsx:191 ("FIRM") and following; src/app/(app)/team/team-content.tsx (GUESS for the counters)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. As qa.cashier: /team says "28 team members across 1 departments." (the tester saw 16; more test users exist now; "1 departments" is the wording slip). Each card has two icon counters "0 0" with no label, title or accessible name. A colleague's page (QA Manager) shows "FIRM", "Shared projects (0) / No projects you share", "Tasks you can see", "ROLE Employee" (top bar says "Staff"). The cashier's own page shows "FIRM", "Personal stats · this week", "OPEN TASKS", "COMPLETED", "OVERDUE", "AVG CYCLE", "MEETINGS". Non-owners have no "Role access" or "Add Member" buttons (0 found), and a colleague's page shows no email or phone. Code read: member-detail-content.tsx:191 eyebrow "FIRM". Correction is the count only.
 
 ## Findings: across many screens
 
@@ -1563,7 +1612,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Screenshot: v3-cameras-no-next-step-1440-light.png, v3-cameras-under-reports-1440-light.png
 - Likely file and line: src/components/pharmacy/cameras/pharmacy-cameras-console.tsx:352-361; src/components/layout/sidebar.tsx:727 (Cameras listed in the Reports menu) (CONFIRMED by reading the code)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: not done. The first tester reproduced it twice.
 
 ### F-110. Notifications panel does not close with Escape or by clicking the page
 - Severity: CONFUSES
@@ -1574,7 +1623,7 @@ What each built-in role is shown against what the server allows. The full role-b
 - Screenshots: perm-owner-notifications-stay-open-1440-light.png, perm-cashier-notifications-stay-open-375-light.png
 - Likely file and line: src/components/layout/topbar.tsx:719-734 (hand-built toggle; the click-catcher `fixed inset-0` measures only the 75px top bar, 1394x75 at 1440 and 375x75 on the phone, because it sits inside the blurred top bar; no Escape handler) (CONFIRMED by reading the code and by measuring)
 - Reproduced twice: yes (owner and cashier, both sizes)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. As qa.owner at 1440x900 and 375x812 (light), fresh /dashboard load each time: clicked the bell (36x36; neighbours 44x44; logo link 40x40 at 375), the 320-wide "Notifications / No notifications" panel opened. Escape: still open. Click in the middle of the page (70% down): still open. Click inside the top bar: closed. The panel element has no role and no accessible name; focus stays on the bell. At 1440 the open panel covers the right end of the menu row (Finance, Settings, More). Code read: topbar.tsx:716-734, a hand-built toggle with a `fixed inset-0` click-catcher and no key handler, as cited. Same item as C-25 in the code-audit list. Annoying more than harmful: the bell button itself always closes it.
 
 ### F-111. Times are shown in UTC on two screens, five hours off the shop's clock
 - Severity: CONFUSES
@@ -1624,11 +1673,933 @@ What each built-in role is shown against what the server allows. The full role-b
   - Selling, dispensing and settings screens: Small layout and grammar slips
 - Steps, exact words, screenshots, file references and re-checks for every part: [REPORT-across-screens.md](REPORT-across-screens.md), under F-115.
 
+## Deep pass: selling at the counter (money, refunds, edge cases)
+
+Added on 8 December. Sales, refunds, khata and day close tried for real, including the faults the first pass had only read in the code.
+
+### F-116. Most imported tablets and capsules cannot be sold at all, not even as a sealed box: the counter thinks a box holds 10 while the stock sits in boxes of 30 or 100
+- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Role, screen: Cashier (same for every selling role), /pharmacy/counter, 1440x900, light
+- Steps to reproduce:
+  1. Cashier, Counter, drawer open. Type "Qavex Tablet 10mg" in Scan or search. The row reads "Pack MRP 77.00 · Pack: 100 units · Stock: 70 boxes (700 units)". The shelf (and Inventory) has 7 sealed boxes of 100.
+  2. Leave "Adds as" on Pack and press Enter. Repeat with Strip, and with Unit.
+  3. Repeat step 2 (Pack) with "Zentro Capsule 25mg" (row says "117 boxes (1,170 units)", really 39 boxes of 30), "Kestra Tablet 10mg" ("100 boxes (1,000 units)", really 10), "Qavex Capsule 25mg" ("36 boxes (360 units)", really 12), and Strip of "Mirola Tablet 10mg".
+- What happened: every one is refused with "This quantity does not match how the batch sits on the shelf. Sell the open loose units first, or break a pack in Inventory before selling strips or loose units." There is no loose stock and the customer asked for a sealed box. Nothing is added to the bill. Boxes with no strips inside sell normally (Mirola Sachet 100mg box of 20, Kestra Syrup). Database: for these medicines the catalogue has only two pack sizes, "BOX" and "STRIP 10 per box", and no tablet level, so the counter counts a box as 10; the goods-in batch says 100 (or 30) per pack with 7 sealed and 0 loose. Asking for "1 box" therefore asks for 10 out of a sealed pack of 100 and is refused. 16 of the 24 QA medicines received at Gulberg are tablets or capsules built this way (every Qavex / Zentro / Mirola / Kestra / Dolvin tablet and capsule).
+- What should have happened: one box on the shelf should be one box at the counter. The medicine import (or goods-in) should not be able to leave a medicine with a box size that disagrees with its stock, and the counter message should say what is wrong.
+- Screenshot: screenshots/cmoney-imported-box-cannot-be-sold-1440-light.png
+- Likely file and line: src/lib/pharmacy/stock-ledger.ts:856-860 (refusal, CONFIRMED by reading the code); the medicine import that creates BOX + STRIP levels with no unit level (GUESS: src/lib/pharmacy medicine import / publication code); src/lib/pharmacy/counter.ts:943 (boxes counted as units / 10) (GUESS)
+- Reproduced twice: yes (Qavex Tablet at 19:28 and 19:30 as Pack, Strip and Unit; four more medicines at 19:31)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-117. The "Loyalty and khata" panel shows the customer's lifetime khata purchases as the khata figure, a limit of 0.00 and "Available credit 0.00", while the payment sheet beside it shows the real balance and limit
+- Severity: WRONG MONEY OR STOCK
+- Role, screen: Cashier, /pharmacy/counter, "Loyalty and khata" panel (after "Link selected patient"), 1440x900, light
+- Steps to reproduce:
+  1. Cashier: start a bill, Shift+F2, find patient "QA Customer Three", then open "Loyalty and khata" and press "Link selected patient".
+  2. Read the line under the customer's name. Then press Take payment > Khata and choose the account.
+- What happened: with a real balance of 0.00 and a limit of 60.00 the panel said "12 points · Khata 60.00 / 0.00 · Available credit 0.00"; the payment sheet said "Ledger balance 0.00 · Limit 60.00 · Used 0.00 · Available 60.00". After one more khata bill of 60.00 the panel said "Khata 120.00 / 0.00" (the customer owed 60.00). After repayments of 60.00 and a refund of 60.00 (real balance minus 50.00) it said "Khata 70.00 / 0.00 · Available credit 0.00" while the sheet said "Ledger balance -50.00 · Used -50.00 · Available 120.00". The panel adds up every khata bill ever made minus refunds and ignores what the customer has paid back; its limit is a different, unused limit that is always 0.00. A cashier reading the panel would tell a customer who owes nothing that they owe Rs 60 or Rs 120 and have no credit left.
+- What should have happened: one khata balance, one limit and one "available" figure, the same in the panel, the payment sheet, the repayment box and /pharmacy/khata.
+- Screenshot: screenshots/cmoney-khata-panel-available-credit-1440-light.png and cmoney-khata-sheet-available-1440-light.png
+- Likely file and line: src/lib/pharmacy/customer-loyalty.ts:508-531 (sum of khata tenders minus refunds, never the repayments; limit taken from the customer record, not the khata account) (CONFIRMED by reading the code); src/components/pharmacy/counter/counter-console.tsx:6163-6168
+- Reproduced twice: yes (19:38, 19:41, 19:47, three different wrong figures)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-118. A customer who paid part cash, part JazzCash and returns everything is told "Return recorded and refunded" for only one part; the rest waits unseen lower down the panel
+- Severity: WRONG MONEY OR STOCK
+- Role, screen: Owner, /pharmacy/counter > Returns & refunds, 1440x900, light
+- Steps to reproduce:
+  1. Cashier sells Fathomcof E2E 1 bottle, Rs 180.00, takes Cash 10.00 then JazzCash 170.00 (receipt 830).
+  2. Owner: Returns & refunds, receipt 830, return the whole line. "Refund to" offers one payment only: pick "JAZZCASH · PKR 170.00 remaining". The refund box fills itself with 170.00. PIN, Keep aside.
+  3. Second time: receipt 618 of 1 December (Rs 45.00 = cash 20.00 + JazzCash 25.00), return both strips, pick JAZZCASH.
+- What happened: the green message says "Return recorded and refunded: PKR 170.00." (second time "PKR 25.00"). The goods returned were worth 180.00 (45.00). Nothing in the message says Rs 10.00 (Rs 20.00) is still owed to the customer. Only after scrolling down does a second form appear: "Refund returned value awaiting refund · Returned value awaiting refund: PKR 10.00", which needs the reason chosen again, the other payment picked, the amount typed and the PIN typed in the box of the form above (its "Confirm refund" stays grey until then). An owner who closes the panel after the green message has short-paid the customer; nothing later reminds anyone (see the day-close entry below for whether Day close mentions it).
+- What should have happened: one return should refund its full value in one go, split across the original payments, or the message should say in the same place "PKR 10.00 still to refund from CASH" and keep the panel on that step.
+- Screenshot: screenshots/cmoney-mixed-return-10-not-refunded-1440-light.png, cmoney-mixed-return-done-618-1440-light.png
+- Likely file and line: src/components/pharmacy/counter/counter-return-panel.tsx (refund capped at the one chosen payment; success text) (GUESS)
+- Reproduced twice: yes (receipts 830 and 618)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-119. The prescription for an emergency supply of a controlled medicine can never be filed: no screen offers it, and the patient is barred from another emergency supply of that medicine for good
+- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Role, screen: Pharmacist, /pharmacy/prescriptions; Owner, /pharmacy/controlled-register; 1440x900, light
+- Steps to reproduce:
+  1. Patient "Ayesha Karim E2E" has an emergency supply of Fathomadol E2E on record (register entry 1, 1 Dec, "Emergency sale", no prescription).
+  2. As pharmacist open /pharmacy/prescriptions and look for a way to attach the doctor's prescription to that supply. Capture a new prescription for Fathomadol E2E for the same patient and doctor (done 8 Dec, 20:00).
+  3. As owner open /pharmacy/controlled-register.
+- What happened: the Prescriptions screen has no list of emergency supplies waiting for a prescription and no way to link one. After the new prescription was captured, and after a sale against it, register entry 1 still reads "Emergency sale" with no prescription and no "prescription received" mark, and the follow-up is still open (SQL: pharmacy_emergency_rx_follow_ups, both rows status OPEN since 30 Nov). The counter refuses another emergency supply of the same medicine to the same patient while a follow-up is open, and nothing in the product ever closes one: in the code the follow-up record is only created and read, never updated. The register also has no way to show that the legal follow-up prescription arrived.
+- What should have happened: a "Prescriptions still owed" list for the pharmacist, where the prescription that arrives later is attached to the emergency entry; the register should then show it and the block should lift.
+- Screenshot: screenshots/cmoney-controlled-register-1440-light.png
+- Likely file and line: src/server/routers/pharmacy-sales.ts:3678-3686 and 3732-3743 (follow-up read and created; there is no update anywhere in src) (CONFIRMED by reading the code); src/lib/pharmacy/controlled-register.ts:65; src/app/(app)/pharmacy/prescriptions (no emergency section)
+- Reproduced twice: yes (screen read on two loads; database checked before and after the new prescription and the sale)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-120. The controlled register prints a web address in the "Drug" column instead of a prescription reference
+- Severity: CONFUSES
+- Role, screen: Owner, /pharmacy/controlled-register, 1440x900, light
+- Steps to reproduce: 1. Sell a controlled medicine against a captured prescription that has a picture. 2. Open the Controlled register.
+- What happened: entry 4 shows under the medicine name "Rx /api/pharmacy/prescription-files?id=29017d96-9fc2-47e4-a054-a6e42fd201a6 · serial written on Rx". That is a technical address, not a prescription number or date an inspector could use; it is also what "Print register" will print.
+- What should have happened: the prescription's date and doctor, or a short reference, with the picture behind a "View prescription" link.
+- Screenshot: screenshots/cmoney-controlled-register-1440-light.png
+- Likely file and line: src/app/(app)/pharmacy/controlled-register (register row rendering of the prescription file reference) (GUESS)
+- Reproduced twice: yes (two loads)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-121. The controlled-medicine panel marks the patient step "done" and says "Ready" when the patient has no address on file, then refuses and wipes the PIN
+- Severity: CONFUSES
+- Role, screen: Pharmacist and cashier, /pharmacy/counter, panel "Authorise Fathomadol E2E", 1440x900, light
+- Steps to reproduce: 1. Pick patient Ayesha Karim E2E, add Fathomadol E2E as Unit. 2. In the panel choose the prescription, tick "Register serial written on the prescription", choose QA Pharmacist, type PIN 4444. Leave "Patient address" as it is ("Use the address on file"). 3. Press "Authorise line".
+- What happened: before pressing, step 1 was shown as done and the foot of the panel said "Ready. The pharmacist's PIN is checked when the line is added." After pressing: "Enter the patient address for this supply. The address on file is missing or incomplete." The second pharmacist's PIN was cleared and had to be typed again. (The message itself is clear, which is better than the catch-all in F-004.)
+- What should have happened: the panel knows the patient; it should show the address on file, or show the step as "to do" when there is none, before the second pharmacist is asked for a PIN.
+- Screenshot: screenshots/cmoney-controlled-authorise-panel-1440-light.png
+- Likely file and line: src/components/pharmacy/counter (controlled authorisation panel, step status) (GUESS)
+- Reproduced twice: no (seen once; the second attempt was made with an address). Listed here for completeness; treat as "seen once".
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-122. The owner's "Who runs this till" list offers staff who cannot take payments
+- Severity: CONFUSES
+- Role, screen (route), size, theme: Owner; Counter (/pharmacy/counter), "Open the cash drawer to start the shift"; 1440x900; light
+- Steps to reproduce: 1. Sign in as the Owner on a computer with no open drawer. 2. Open Counter. 3. Open the "Who runs this till" list.
+- What happened: the list is "Counter Gate Cashier, Demo Pharmacist, Procedures Manager E2E, Procedures Pharmacist E2E, QA Auditor, QA Cashier, QA Finance, QA Inventory, QA Manager, QA Owner (you), QA Owner / Operator, QA Pharmacist, QA Pharmacist and cashier, QA Procurement". Eight of the fourteen (the pharmacists, the manager, auditor, finance, inventory, procurement) have no right to take payments, so a till opened in their name cannot be used by them. Under the float buttons the Owner is also told "An opening cash above 0 needs a manager or owner. Enter 0 when the drawer is empty.", which is a rule the Owner already meets. I did not open a drawer in an auditor's name to see what follows.
+- What should have happened: list only the people who can run a till at this branch; drop the float hint for someone who may declare a float.
+- Screenshot: screenshots/verify-trade-who-runs-this-till-list-1440-light.png (the list itself is a native drop-down, so the picture shows the step and the hint; the names were read from the control on two loads)
+- Likely file and line: src/server/routers/pharmacy-sales.ts:2482-2499 `drawerCashiers` returns every active member assigned to the branch, with no check of the counter right (CONFIRMED by reading the code); hint at src/components/pharmacy/counter/counter-open-drawer-step.tsx:240-243 (CONFIRMED)
+- Reproduced twice: yes
+- Found by the re-check tester while re-checking earlier findings; reproduced twice by that tester.
+
+### F-123. Khata payment offers Raast and Easypaisa although the branch only takes JazzCash, and the More menu stays on screen behind the dialog
+- Severity: CONFUSES
+- Role, screen (route), size, theme: Cashier; Counter, More > Khata payment; 1440x900; light
+- Steps to reproduce: 1. As the Cashier with an open drawer press More, then Khata payment. 2. Open the "Tender" list. 3. Compare with the payment methods on Take payment.
+- What happened: Tender offers "Cash, Bank transfer, Raast, JazzCash, Easypaisa". Take payment on the same counter offers Cash, Card, Bank transfer, Khata and one wallet, JazzCash (the only one with merchant details at this branch). The four More menu items (Pack check, Customer asked for it, Khata payment, Shortcuts) stay visible, blurred, behind the dialog. I did not record a khata payment by Raast or Easypaisa (it would move money on another tester's khata account), so whether it is accepted is not known.
+- What should have happened: the khata payment list should offer the same ways of paying the branch has set up for sales; the menu should close when the dialog opens.
+- Screenshot: screenshots/verify-trade-khata-payment-dialog-1440-light.png
+- Likely file and line: src/components/pharmacy/counter/counter-khata-payment-panel.tsx:32 (`const TENDERS = ['CASH', 'BANK_TRANSFER', 'RAAST', 'JAZZCASH', 'EASYPAISA']`, a fixed list) (CONFIRMED by reading the code)
+- Reproduced twice: yes
+- Found by the re-check tester while re-checking earlier findings; reproduced twice by that tester.
+
+### F-124. The discount sheet always opens on "Next item", even when the item to discount is already on the bill
+- Severity: COSMETIC
+- Role, screen (route), size, theme: Cashier; Counter, Discount; 1440x900; light
+- Steps to reproduce: 1. Add Fathomol E2E to a bill. 2. Press Discount.
+- What happened: the sheet is titled "Discount on the next item" with "Apply to: Next item" selected and "Bill line" not; the cashier has to press "Bill line" before the discount can go on the line that is already there. Same on a second bill with two lines. One extra press per discount; nothing is lost.
+- What should have happened: when the bill already has lines, start on "Bill line" (or ask), since that is the usual case at the till.
+- Screenshot: screenshots/verify-trade-discount-opens-on-next-item-1440-light.png
+- Likely file and line: src/components/pharmacy/counter/counter-discount.tsx:300-320 (the "Apply to" choice; the starting value is "ITEM") (GUESS for the exact line of the default)
+- Reproduced twice: yes
+- Found by the re-check tester while re-checking earlier findings; reproduced twice by that tester.
+
+### F-125. A cash refund can be paid from a drawer the system believes is empty, leaving "Expected: PKR -6.00"
+- Severity: WRONG MONEY OR STOCK
+- Role, screen, size, theme: Owner; Counter Returns & refunds, then Day close; 1440x900; light (4 December)
+- Steps:
+  1. As the Owner open the drawer with "Empty (0)".
+  2. Returns & refunds: receipt 616, return 2 units of Fathomcof E2E, refund to CASH, owner PIN, Keep aside.
+  3. Open Day close.
+- What happened: the refund of PKR 6.00 was accepted with no warning. Day close lists "Drawer 2 · Opened 19:58 by QA Owner · Expected: PKR -6.00". A drawer cannot hold minus six rupees; the count box refuses a negative number ("Enter an amount of 0 or more."), so the drawer can only be closed with a difference and a note. In the shop the six rupees must have come out of another drawer, which will then be short. (Without any open drawer the refund is refused, correctly, but with the words "an unknown outcome must use the saved retry", which nobody at a counter will understand.)
+- What should have happened: warn before paying out more cash than the drawer holds, or ask which drawer the cash is leaving.
+- Screenshot: screenshots/trade-4dec-drawer-expected-minus-6-1440-light.png
+- Likely file and line: refund procedure in src/server/routers/pharmacy-sales.ts (no check of drawer cash before a cash refund) (GUESS)
+- Reproduced twice: no for the refund itself (done once, on purpose not repeated because it moves money); the minus figure was seen on three loads of Day close
+- Re-check by a second tester: Confirmed. The first tester did this once; I did it a second time, in full. Cashier sold 1 Fathomol tablet and 1 Fathomcof unit for cash (receipt 839, PKR 5.50, drawer "Counter 9EBB"). As the Owner on another computer I opened a drawer with "Empty (0)", pressed Returns & refunds, receipt 839, Fathomcof 1 unit, "Customer changed mind", refund to CASH, owner PIN, "Restock". Accepted at once with no warning: "Return recorded and refunded: PKR 3.00." Day close then lists "Drawer 9 · Opened 19:48 by QA Owner · Open · Expected: PKR -3.00", and the count box refuses a negative number ("Enter an amount of 0 or more." appears when -3 is typed). Stock went back (checked on screen history: "RESTOCK"). So it happens every time: the refund is taken from whichever drawer the approver's own computer has open, not the drawer that took the money, and that drawer can go below zero. The 4 December drawer of the first tester is still shown as "Expected: PKR -6.00 · Counted: PKR 0.00". Screenshot: screenshots/verify-trade-drawer-expected-minus-3-1440-light.png.
+
+## Deep pass: cash shifts, approvals by authenticator code, and the tablet that could not be sold
+
+Added on 8 December, in the new pharmacy created during the first-day test.
+
+## Deep pass: stock (transfers, recalls, counts, write-offs, returns to suppliers, prices, reorder)
+
+Added on 8 December. File uploads were working for this pass, so the second branch's licence could be saved and transfers could be tested.
+
+### F-126. After one transfer between branches, each branch's Balance sheet stops balancing ("POSTED EQUATION GAP")
+- Severity: WRONG MONEY OR STOCK
+- Role, screen, size, theme: owner, /pharmacy/accounts/balance-sheet (As of 9 Dec 2026), 1440x900 light
+- Steps:
+  1. Owner switches "Branch transfers" on (Stock transfers screen).
+  2. Send 50 Imexa Injection + 10 Javro Drops from Johar Town to Gulberg (cost PKR 11,534.00) and receive them at Gulberg.
+  3. Send 10 Zentro Syrup from Gulberg to Johar Town (cost PKR 2,788.00), receive 8, 2 written off.
+  4. Open Accounts > Balance sheet, set "As of" to 9 Dec 2026, press "Read balance sheet". Do the same with the address ending `?branch=branch_qa_second&cutoff=2026-12-09` for Johar Town (the screen has no branch box, F-076).
+- What happened: Gulberg shows the amber pill "POSTED EQUATION GAP", "Assets − liabilities − equity = PKR 8746.00" and "Reconciliation gap PKR 8746.00". Johar Town shows the same with "PKR -8746.00". 8,746 is exactly 11,534 received minus 2,788 sent. Before the transfers the same screen said "POSTED EQUATION BALANCED ... PKR 0.00". The stock itself is right (see Stock ledger); what is missing is any "owed to / owed by the other branch" line, so every transfer leaves both branches' statements out of balance for good, and there is no all-branches balance sheet where the two would cancel.
+- What should have happened: a transfer should leave each branch's balance sheet balanced (an inter-branch account), or the balance sheet should be offered for the whole pharmacy.
+- Screenshot: screenshots/sdeep-balance-sheet-gap-after-transfer-gulberg-1440-light.png , screenshots/sdeep-balance-sheet-gap-after-transfer-johar-1440-light.png
+- Likely file and line: src/lib/pharmacy/finance-postings.ts (transfer dispatch and receipt postings: stock leaves one branch's INVENTORY and enters the other's with nothing on the other side in the same branch) (GUESS from the journal lines read in the database)
+- Reproduced twice: yes (Gulberg read twice, Johar Town twice; journal lines checked by SQL; after two more transfers the gap read PKR 10,843.61, again exactly the net cost moved)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-127. Dispatching a transfer whose quantity is not whole packs shows staff a raw database error, and the transfer can never be removed
+- Severity: CONFUSES
+- Role, screen, size, theme: inventory user and manager, /pharmacy/inventory/transfers?branch=branch_qa_second , 1440x900 light
+- Steps:
+  1. As inventory at Johar Town, "Send stock": Imexa Injection 5mg batch QC0175 (boxes of 5, all 35 boxes sealed), Units 7, "Allocate transfer". It is accepted; the card shows "7 · 1 sealed + 2 loose" although the shelf has no loose units.
+  2. As manager press "Approve TR-129DS220". Accepted: "Transfer approved. Print the packing slip and dispatch it."
+  3. Press "Dispatch TR-129DS220" (tried as inventory, then again as manager).
+- What happened: a red box with: "Invalid `prisma.pharmacyStockMovement.create()` invocation: Database error. Code: `23514`. Message: `new row for relation "pharmacy_stock_balances" violates check constraint "pharmacy_stock_balances_non_negative_check"`". No stock moved (checked by SQL). The card stays "READY TO DISPATCH" with a working-looking Dispatch button. There is no Cancel, Edit or Reject button on a transfer at any stage (awaiting approval, approved, in transit), so this card and its count in the "READY TO DISPATCH" tile stay for ever.
+- What should have happened: refuse the odd quantity when it is typed ("Imexa Injection comes in boxes of 5 and no box is open: send 5 or 10, or break a pack first"), never show a database message, and give the sender a way to cancel a transfer that has not left.
+- Screenshot: screenshots/sdeep-transfer-dispatch-odd-quantity-1440-light.png , screenshots/sdeep-transfer-no-cancel-and-sender-received-1440-light.png
+- Likely file and line: src/components/pharmacy/inventory/transfers/transfer-presentation.ts:101-134 (unknown messages are passed through as they are); src/components/pharmacy/inventory/transfers/transfer-card.tsx:136-207 (no cancel action); prisma/schema.prisma:1054-1066 (the transfer status list has no "cancelled") (CONFIRMED by reading the code)
+- Reproduced twice: yes
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-128. The person who sent a transfer can also receive it at the other branch, alone
+- Severity: WRONG MONEY OR STOCK
+- Role, screen, size, theme: inventory user (assigned to both branches), /pharmacy/inventory/transfers , 1440x900 light
+- Steps:
+  1. As inventory at Johar Town allocate TR-I4VNEB7V (50 Imexa Injection, 10 Javro Drops). Manager approves. Inventory presses "Dispatch".
+  2. Still as inventory, change the working branch to Gulberg and press "Receive TR-I4VNEB7V" with the pre-filled quantities.
+- What happened: "Transfer received and closed." The card reads "Allocated by QA Inventory · approved by QA Manager · dispatched · closed 08-Dec-2026 by QA Inventory". The same person packed, sent and confirmed arrival of PKR 11,534 of stock. Approval by a second person is enforced before dispatch, and a short receipt needs a witness, but a full receipt by the sender needs nobody else.
+- What should have happened: the person who allocated or dispatched a transfer should not be the one who confirms it arrived (or the owner should be told this is allowed).
+- Screenshot: screenshots/sdeep-transfer-no-cancel-and-sender-received-1440-light.png (card TR-I4VNEB7V)
+- Likely file and line: src/lib/pharmacy/stock-ledger.ts (receiveTransfer: no check of the receiver against allocatedById / dispatchedById) (GUESS)
+- Reproduced twice: yes (TR-I4VNEB7V, then TR-48QEWPSW with 3 Vexor Cream: allocated, dispatched and received by QA Inventory; the database rows show allocatedById = dispatchedById = receivedById = user_qa_inventory)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-129. Recording Johar Town's licence turns "Premises and licences" back to "NEEDS YOU" for the whole pharmacy and tells the owner to do what was just done
+- Severity: CONFUSES
+- Role, screen, size, theme: owner, /pharmacy/regulatory?branch=branch_qa_second then /pharmacy (Onboarding), 1440x900 light
+- Steps: 1. Regulatory profile, branch Johar Town: fill the form, attach a PNG as licence evidence, "Save this version". 2. Read the message. 3. Open Settings > Onboarding.
+- What happened: the save works ("Version 1 saved. Premises and licences is still outstanding — the reason is on your setup steps."). The pill changes from "NO PROFILE" to "NOT IN FORCE" and the line under it says "Version 1 is not in force. Dispensing and activation are refused until a valid version is recorded." Onboarding now shows Step 4 "Premises and licences: NEEDS YOU. Add a branch regulatory profile with a valid licence and a qualified person whose cover is in date." and "4/12 done" (it was "DONE" before, on the strength of Gulberg). Gulberg's licence did not change and Gulberg kept selling (sales by the counter testers continued after the save). Nothing an owner can record is "a valid version" for a Punjab branch (known, PR 1920), so both sentences send the owner round in a circle.
+- What should have happened: the step should say which branch is covered and which is not ("Gulberg: in force. Johar Town: recorded, waiting for DevFathom to confirm Punjab rules"), and not ask for a profile that already exists.
+- Screenshot: screenshots/sdeep-onboarding-step4-needs-you-after-johar-licence-1440-light.png
+- Likely file and line: src/lib/pharmacy/onboarding.ts:272-283 and :303-305 (looks only at the branch with the newest profile) (CONFIRMED by reading the code)
+- Reproduced twice: yes (onboarding page read twice)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-130. Two counts of the same batch take the shortage off twice, and leave an impossible box/loose split (298 units as "8 sealed + 58 loose" in boxes of 30)
+- Severity: WRONG MONEY OR STOCK
+- Role, screen, size, theme: inventory user counts, manager approves, /pharmacy/inventory?branch=branch_pharmacy_counter_e2e , "Physical count", 1440x900 light
+- Steps:
+  1. Dolvin Capsule 25mg batch DC-PO-01 holds 300 capsules (10 sealed boxes of 30). The shelf "really" has 299.
+  2. As inventory: "Physical count", choose the lot, Counted sealed packs 9, Counted loose units 29, "Freeze count scope".
+  3. Do step 2 again (for example a colleague counts the same shelf, or the first count looked lost: the two cards are identical, "AWAITING COAUTH · 1 frozen line · 08-Dec-2026 · variance 1 units", and neither names the medicine, F-049).
+  4. As manager: type a reason and press "Co-authorize variance" on the first card, then on the second.
+- What happened: after the first approval the lot is 299 (9 sealed + 29 loose): correct. After the second it is 298 units, shown as "298 units · 8 sealed + 58 loose". Both counts said "299 on the shelf"; the second one was applied as "one more missing". The books took Rs 4.31 shrinkage twice. Nothing warned that another count of the same lot was open, and a count cannot be cancelled (no button; "Approve" is the only action).
+- What should have happened: approving a count should set the stock to what was counted (299, 9 + 29), or refuse a count whose "expected" figure is out of date, and an unwanted count should be cancellable.
+- Put right afterwards with a third count (9 sealed, 29 loose, approved by the manager): 299, 9 + 29.
+- Screenshot: screenshots/sdeep-two-counts-shortage-taken-twice-1440-light.png
+- Likely file and line: src/lib/pharmacy/inventory-operations.ts (approve count applies the frozen difference as an adjustment instead of comparing with the stock at approval time) (GUESS; movements read in the database: two ADJUSTMENT rows of -1 unit, -1 sealed, +29 loose)
+- Reproduced twice: yes (the second approval is the reproduction; SQL after each step)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-131. A purchase order can never be finished: fully received, it stays "RECEIVING", is still counted under "Orders to receive", and its old shortage note still says "short by 5"
+- Severity: CONFUSES
+- Role, screen, size, theme: procurement, /pharmacy/purchasing/receiving and /pharmacy/purchasing/orders (Gulberg), 1440x900 light
+- Steps:
+  1. PO-QA-0001 had 5 Kestra Syrup outstanding and an open "SHORTAGE" exception.
+  2. Goods in > "Receive against a purchase order" > PO-QA-0001 > fill the Kestra Syrup line (5 packs are pre-filled) > "File receipt (draft)" > open GRN-QA-0002 > "Post into stock".
+  3. Reload Goods in and Requisitions & orders.
+- What happened: the 5 bottles are in stock, every line of the order is now received in full, but: the tile "ORDERS TO RECEIVE" still says 1, the order still carries the pill "RECEIVING" and the button "Receive against this order", and the exception card still reads "Ordered 20 canonical units; 15 received so far, short by 5." The order has no "close" or "complete" action. The list of order states in the product has no "received" or "closed" state at all, so a shop's order list can only grow.
+- What should have happened: an order whose lines are all received should move to "Received" and drop out of "Orders to receive"; a shortage note should show the present position (or say "since received on GRN-QA-0002").
+- Screenshot: screenshots/sdeep-shortage-exception-stale-after-balance-received-1440-light.png
+- Likely file and line: prisma/schema.prisma:13378-13385 (order states: DRAFT, SUBMITTED, APPROVED, SENT, RECEIVING, CANCELLED) (CONFIRMED by reading the code); exception text is the stored text from the day it was raised (GUESS)
+- Reproduced twice: yes (two reloads of each screen; order status RECEIVING in the database after the posting)
+- Note: I then reversed GRN-QA-0002 (see "What worked"), so the order is back to 5 outstanding, and resolved the shortage exception with a note.
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-132. A supplier's credit note never reaches the books: Returns says PKR 250.00 received and PKR 55.25 still owed, Finance still says the supplier owes PKR 305.00
+- Severity: WRONG MONEY OR STOCK
+- Role, screen, size, theme: owner and owner/operator, /pharmacy/purchasing/returns (Gulberg) and /pharmacy/finance, 1440x900 light
+- Steps:
+  1. Owner: Returns & claims > "Raise a return or expiry claim": PR-QA-0001, QA South Distributors, Purchase return, Kestra Tablet 10mg batch KT-PO-01, 100 units, expected credit 305.25 > "Draft return" > open it > "Submit and reserve the stock" > "Dispatch to supplier" > Debit note reference DN-QA-0001 > "Issue debit note".
+  2. Owner: "Supplier credit": CN-QA-0001, Amount 250 > "Record credit".
+  3. Owner/Operator (the owner is refused, see next finding): "Allocate to" DN-QA-0001, Amount 250 > "Allocate".
+  4. Open Finance (branch Gulberg) and read "Supplier claims receivable".
+- What happened: Returns & claims shows "EXPECTED CREDIT PKR 305.25 · RECEIVED CREDIT PKR 250.00 · VARIANCE PKR 55.25". Finance shows "Supplier claims receivable PKR 305.00" before and after the credit (trial balance: debits 305.00, credits 0.00). Recording and allocating the credit note made no entry in the books at all (checked in the database: the only entry is the one made at "Submit": claim receivable 305.00 against stock). So the books say the supplier still owes the full claim, and by a different figure (305.00) from the debit note (305.25, cost is rounded to whole paisa per tablet as in F-066). The stock side is right: 100 tablets left "Available" at dispatch (1,000 to 900, with 100 under "return to supplier").
+- What should have happened: an allocated credit note should reduce the supplier claim (or what is owed to that supplier) in the books, and both screens should show the same expected amount.
+- Screenshot: screenshots/sdeep-supplier-credit-received-not-in-books-1440-light.png (Returns & claims) , screenshots/sdeep-finance-supplier-claim-still-305-1440-light.png
+- Likely file and line: src/lib/pharmacy/supplier-returns-operations.ts (record credit / allocate credit: no finance posting) (GUESS)
+- Reproduced twice: yes (Finance read before and after allocation; journal checked by SQL twice)
+- After the rest (CN-QA-0002, PKR 55.25) was allocated the return shows "SETTLED" and variance PKR 0.00, and the books still hold "Supplier claims receivable PKR 305.00".
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-133. The owner who raised a supplier return is refused at the very last step with words about "demand" and "order", and only an Owner / Operator can finish it
+- Severity: CONFUSES
+- Role, screen, size, theme: owner, /pharmacy/purchasing/returns (Gulberg), 1440x900 light
+- Steps: as above; the owner drafts, submits, dispatches, issues the debit note and records the credit note alone, then chooses DN-QA-0001 under "Allocate to", types 250 and presses "Allocate".
+- What happened: "Whoever raised the demand or drafted the order cannot approve it. Ask a second person to decide." Nothing on the screen is called a demand, an order or an approval. The "second person" must be able to open this tab; Manager, Procurement and Finance cannot (F-094), so in this workspace only the Owner / Operator could finish it. A shop with one owner cannot settle a supplier credit at all.
+- Also: typing 300 (more than the PKR 250.00 credit note holds, less than the PKR 305.25 the debit note is owed) answers "That would allocate more credit than the debit note is owed." The true reason is the other way round.
+- Also: after "Return dispatched. The stock has left and the reservation is released." the return card still says "Reserved: this quantity cannot be sold or claimed a second time."; "WINDOW 22D LEFT" for a window ending 31 Dec read on 8 Dec (23 days; same family as C-15/C-19).
+- What should have happened: say at the start who may do which step; use the words on the screen ("You raised this return, so someone else must allocate the credit"); name the real limit.
+- Screenshot: screenshots/sdeep-supplier-credit-owner-refused-1440-light.png
+- Likely file and line: src/app/(app)/pharmacy/purchasing/_lib/console.ts:127 (wording of the limit) and the shared "segregation of duties" message used for orders (CONFIRMED for :127; GUESS for the other)
+- Reproduced twice: yes (owner refused with 300 and with 250)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-134. While a supplier return is "submitted", the screen says the stock "can no longer be sold" but Inventory and the counter search still show all of it as available
+- Severity: CONFUSES
+- Role, screen, size, theme: owner, /pharmacy/purchasing/returns , /pharmacy/inventory , counter search (read only), 1440x900 light
+- Steps: submit PR-QA-0001 (100 of 1,000 Kestra Tablet), do not dispatch yet; open Inventory and search "Kestra Tablet" as the counter does.
+- What happened: Returns says "Return submitted. The quantity is reserved and can no longer be sold." Inventory row: "AVAILABLE 1,000 units · 10 sealed + 0 loose". Counter search: 1,000 on hand. Only a hidden reservation record holds the 100 back (the sale itself would be refused for the last 100, by the code; not sold here). Until dispatch, staff see 100 tablets that are not theirs to sell. The same pattern as recalled stock (F-037).
+- What should have happened: reserved units should come off "Available" (or be shown as "reserved for return") wherever stock is shown.
+- Screenshot: none taken (text and SQL only)
+- Likely file and line: src/lib/pharmacy/supplier-returns-operations.ts:208-250 (reservation is a claim record; the stock balance and the search do not subtract it) (CONFIRMED by reading the code for the reservation; GUESS for the screens)
+- Reproduced twice: yes (Inventory row and counter search read after submit; stock balance row 1,000 AVAILABLE in SQL)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-135. Approving a new shelf price changes the Prices screen but not what the counter charges
+- Severity: CONFUSES
+- Role, screen, size, theme: owner, /pharmacy/purchasing/price-lists , /pharmacy/medicines/prices , counter search (read only), 1440x900 light
+- Steps: 1. Purchasing > Price lists > "Review" on pricelist.csv. Row 2, Qavex Tablet 10mg BOX: "LIST MRP PKR 80.00 (+PKR 3.00)", "DRAFT SHELF PRICE MRP PKR 80.00 · Sell at MRP". Press "Approve". 2. Open Medicines > Prices. 3. Search "Qavex Tablet" as the counter does.
+- What happened: "Shelf price approved and saved." Prices shows Qavex Tablet BOX "Rs 80.00" dated 2026-12-08. The counter search still returns the box at PKR 77.00 (700 tablets of batch QB0001), before and after. By the code the counter takes its price only from the MRP typed when each delivery was received; the approved shelf price is read only by the label printer and the price-list comparison. So the approval changes nothing at the till, now or for stock already on the shelf, and no screen says so. (Old deliveries keeping their printed price is right; the surprise is that "Approve shelf price" has no selling effect at all and the two screens show two prices.)
+- What should have happened: either the approved price applies from its date (with a clear rule for old packs printed at the old MRP), or the approval screen says "applies to new deliveries only; stock on the shelf stays at PKR 77.00".
+- Screenshot: screenshots/sdeep-price-approved-80-prices-screen-1440-light.png
+- Likely file and line: src/lib/pharmacy/counter.ts:718, :852 (price from the lot's printed MRP); src/lib/pharmacy/pricing.ts:48-59 (shelf price is read only by src/server/routers/pharmacy-pack-label.ts:221-228 and the price-list comparison) (CONFIRMED by reading the code)
+- Reproduced twice: yes (counter search read before approval and twice after; price rows read in the database: 77.00 from 30 Nov, 80.00 from 8 Dec)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-136. Medicines bought by direct purchase never get a reorder draft: "NO DISTRIBUTOR" although every unit came from the same distributor
+- Severity: CONFUSES
+- Role, screen, size, theme: procurement, /pharmacy/purchasing/reorder?branch=branch_pharmacy_counter_e2e , 1440x900 light
+- Steps: 1. Open Purchasing > Reorder. 2. Set "Days of sales history" 7 and "Days of cover after delivery" 90, "Recalculate".
+- What happened: one draft appears for QA South Distributors with Kestra Syrup 50mg (bought on purchase order PO-QA-0001), with a clear sentence: "Sold 3 units in 7 days. Lead time 7 days (default; no lead time on record) plus 90 days of cover needs 42 units. Available 14, on order 5: short 23 units". Zentro Cream 250mg, which is also short and was received from the same QA South Distributors on direct purchase DP-QA-0001, is listed under "NEEDS A DISTRIBUTOR · NO DISTRIBUTOR" with "Draft an ad-hoc order for them once", and so are the seeded Fathom medicines. So what puts a medicine on the Reorder list is: (a) it was sold at this branch inside the chosen days, (b) sales ÷ days × (lead time + cover) is more than stock plus open orders, and (c) it was on an approved purchase order to an active distributor. A reorder level, zero stock (F-051) or a direct purchase do not count. A small shop that buys by phone or WhatsApp ("direct purchase", which the Goods in screen itself describes) will never see a draft.
+- Also: "Days of cover" accepts 90 at most; typing 365 and pressing "Recalculate" does nothing and shows no message (the browser blocks it silently).
+- What should have happened: the distributor a medicine was last received from (order or direct purchase) should count as "on record"; medicines below their reorder level should be listed even without recent sales.
+- Screenshot: none (text read twice from the screen; quoted above)
+- Likely file and line: src/lib/pharmacy/purchasing-console.ts (reorder suggestions use only approved order lines for the distributor and price) (GUESS)
+- Reproduced twice: yes (two loads with days=7, cover=90; with the default 28/14 the list is empty)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-137. "Draft requisition" in the Stock action centre fails for the owner and for the inventory user with "The inventory action could not be completed"
+- Severity: CONFUSES
+- Role, screen, size, theme: owner, inventory user, /pharmacy/inventory?branch=branch_pharmacy_counter_e2e , "Stock action centre", 1440x900 light
+- Steps: 1. Find the signal "Imexa Injection 5mg" (a stock-out signal from 1 Dec; the button "Draft requisition" is offered on it because the medicine now has a lot at this branch; the other stock-out signals have no such button). 2. Press "Draft requisition".
+- What happened: "The inventory action could not be completed. Review the fields and try again." There are no fields: the form is one button. No requisition was created (0 rows). The other signals offer only Acknowledge / Snooze / Dismiss, so nobody can raise a requisition from the stock-out signals.
+- What should have happened: create the draft requisition, or say why not (for example "this signal is out of date: Imexa Injection now has 55 units").
+- Screenshot: none
+- Likely file and line: src/app/(app)/pharmacy/inventory/page.tsx:623-650 (every refusal becomes the same sentence, F-048), :1664-1690 (button shown only when a lot exists); src/lib/pharmacy/stock-signals-operations.ts:977-978 (assertDraftEligible) (GUESS for the cause)
+- Reproduced twice: yes (inventory user, then owner)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+## Deep pass: customer orders, refills, prescriptions, loyalty, prepaid, vouchers, marketing, procedures
+
+Added on 8 December. Features the first pass looked at but did not use.
+
+### F-138. G-01 A cash-on-delivery order can only be finished by typing a 44-character internal "device ID" that no screen shows; the delivery form also asks for an "operation key" and a "quarantine location ID", and answers in code words
+- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Role, screen: Owner and Cashier, Customer orders (/pharmacy/orders) > an order card > "Delivery custody and reconciliation", 1440x900 light
+- Steps to reproduce:
+  1. As Owner place an order for "QA Customer Three", Deliver, address "House 3, Street 3, QA Block", city Lahore, "Cash at fulfilment". Accept proposal, Start packing, choose runner "QA Cashier", Send with runner, Start counter sale.
+  2. Open "Delivery custody and reconciliation". The form has: "Evidence action" (Runner collected COD / Cashier received remittance / Record current cash variance / Customer refused / Delivery failed / Runner returned cash to customer / Branch received physical goods), "Actual amount", "Evidence reference", "Operation key (reuse for retry)" and, for two of the actions, "Open drawer device ID (required for cash refunds)" and "Quarantine location ID (sold goods)".
+  3. As Owner choose "Runner collected COD", 180.00, fill the two text boxes, press "Record custody evidence". Answer on screen: `RUNNER_REQUIRED`.
+  4. Sign in as the runner (QA Cashier), record the same: "Recorded; collected PKR 180.00, remitted PKR 0.00, cash still with runner PKR 180.00."
+  5. Still as the runner choose "Cashier received remittance": answer `INDEPENDENT_RECEIVER_REQUIRED`.
+  6. As Owner choose "Cashier received remittance", 180.00, and in "Open drawer device ID" type what the counter calls itself, "06F5" (the till header says "Counter 06F5"): answer `DRAWER_NOT_OPEN`.
+  7. Only the internal identifier read out of the database, `counter-d4d870c2-4f3d-4b29-9801-5db141d506f5`, is accepted: "Recorded; collected PKR 180.00, remitted PKR 180.00, cash still with runner PKR 0.00." Then "Complete order" works.
+- What happened: the order cannot be completed, and the cash cannot be booked into a drawer, unless someone knows an identifier that the Counter, Settings > Counter computers and the order screen never display. The "operation key" is a programmer's retry token that staff must invent. Every refusal is a code word (`RUNNER_REQUIRED`, `INDEPENDENT_RECEIVER_REQUIRED`, `DRAWER_NOT_OPEN`).
+- What should have happened: the form should offer the open drawers by their counter name ("Counter 06F5, QA Cashier"), the quarantine shelf by name ("Quarantine shelf QUAR-1"), need no "operation key", and say in words who must record each step ("Only the runner, QA Cashier, can record cash collected").
+- Screenshot: screenshots/growth-delivery-cash-form-1440-light.png
+- Likely file and line: src/components/pharmacy/delivery-evidence-form.tsx:139-212 (free-text boxes for requestKey, deviceId, quarantineLocationId; error.message shown raw at line 108) (CONFIRMED by reading the code)
+- Reproduced twice: yes (steps 3, 5, 6 each on a fresh page load; the full path repeated on a second order, see G-04)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-139. G-02 Customer orders can only ever sell the two demo medicines: every medicine the owner adds or imports is left out, and no screen can change that
+- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Role, screen: Owner, Customer orders (/pharmacy/orders) "Orderable pharmacy catalogue"
+- Steps to reproduce:
+  1. Open Customer orders, branch Gulberg. The catalogue lists "Fathomcof E2E" and "Fathomol" only.
+  2. Type "Kestra" in "Search OTC products" (Kestra Tablet 10mg has 1,000 tablets in stock at Gulberg, is not prescription-only and not controlled).
+  3. Result: "No non-prescription, saleable item with available stock matches this branch and search."
+- What happened: 300 of the 302 saleable medicines can never be put in a customer order, although 24 of them are in stock. In the database only the two seeded medicines carry the "over the counter" mark; the 296 ordinary imported medicines are marked neither prescription-only nor over-the-counter. Nothing in the product ever sets that mark: the Add medicine form, the medicine import and the catalogue edit do not have the field (search of the code finds no place that writes it; the column defaults to "no"). The same mark is used by voucher rules and by "suggested add-ons".
+- What should have happened: a medicine that is not prescription-only, restricted or controlled should be orderable, or the medicine form/import should ask "Can be sold without a prescription?".
+- Screenshot: screenshots/growth-orders-storefront-kestra-1440-light.png
+- Likely file and line: src/lib/pharmacy/customer-ordering.ts:79-93 and :158 (requires medicine.otc), prisma/schema.prisma:667 (otc default false, no writer anywhere in src) (CONFIRMED by reading the code)
+- Reproduced twice: yes
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-140. G-03 Refill program: an ordinary medicine can be subscribed and its stock is held, but "Send to counter" always fails with "Something went wrong on our side"
+- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Role, screen: Owner, Refill program (/pharmacy/orders/refills), 1440x900 light
+- Steps to reproduce:
+  1. New refill subscription: customer "QA Customer Three", find "Kestra Tab", item "Kestra Tablet 10mg · 100 · BOX", 1 pack, first due 08-Dec-2026, every 30 days, Customer collects, Prepay at the counter. "Create subscription": "Refill subscription created."
+  2. Press "Open due cycles now": the row shows "STOCK HELD, Due 08-Dec-2026" (database: 100 tablets reserved for this cycle).
+  3. Press "Send to counter".
+- What happened: red line "Something went wrong on our side. Please try again." every time (3 tries, the server answers with an internal error; its log says BLOCKED_STOCK). No counter bill is made. The 100 tablets stay held, so the counter and customer orders have 100 fewer Kestra tablets to sell until someone presses "Skip cycle".
+- Why: the step that turns a held cycle into a counter bill only accepts medicines carrying the "over the counter" mark (or a pharmacist-approved prescription medicine). 296 of the 302 medicines here carry neither mark (see G-02), yet the subscription form offers all of them.
+- What should have happened: the bill should be opened at the counter; or, if the medicine truly cannot be on a refill, the form should not offer it and the message should say why.
+- Screenshot: screenshots/growth-refill-send-to-counter-fails-1440-light.png
+- Likely file and line: src/lib/pharmacy/stock-ledger.ts:709-716 (reserved line requires medicine.otc or an approved Rx; no matching row then raises BLOCKED_STOCK at :753-762), reached from src/lib/pharmacy/refill-subscriptions.ts:832; the error is not translated so the screen shows the catch-all (CONFIRMED by reading the code and the server log)
+- Reproduced twice: yes
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-141. G-04 A bill made from a customer order tells the cashier "Walk-in customer, No customer on this bill" although the records tie it to the customer
+- Severity: CONFUSES
+- Role, screen: Cashier, Counter opened from "Open linked counter sale" on an order (/pharmacy/counter?orderSaleId=...), 1440x900 light
+- Steps: 1. Owner places a collection order for "Ayesha Karim E2E" (1 x Fathomcof E2E, PKR 180.00), Accept, Start packing, Mark ready, Start counter sale. 2. Cashier opens "Open linked counter sale".
+- What happened: the bill shows "Walk-in customer / No customer on this bill / Link customer" and "Loyalty and khata · not linked". After cash payment (receipt 625) the database has the sale against Ayesha Karim and gives her 9 loyalty points (5% of 180). So the till says nobody, the books say Ayesha: the cashier cannot see or redeem her points, cannot tell whose order it is (the bill does not show the order number either), and may link a different customer on top. Same on the second order (QA Customer Three, receipt 829: 9 points earned, screen said walk-in).
+- What should have happened: the bill should open with the order's customer shown and say "Customer order 2BZ21NHH".
+- Screenshot: none kept (text captured from the screen in both runs)
+- Likely file and line: src/lib/pharmacy/customer-ordering.ts:857-861 (sets sale.customerId directly; the counter's customer panel reads a different link) (GUESS)
+- Reproduced twice: yes (orders 2BZ21NHH and NCU2TK1V)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-142. G-05 The Pharmacist cannot open the Refill program, so a prescription refill waits for a signature that the Pharmacist role can never give
+- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Role, screen: Pharmacist, Refill program (/pharmacy/orders/refills)
+- Steps: 1. Owner creates a refill for "Fathomcillin E2E · Capsule · BOX · prescription only" and presses "Open due cycles now": row says "HELD FOR PHARMACIST" with a "Pharmacist sign-off" button. 2. Sign in as QA Pharmacist and open the Refill program.
+- What happened: "Your role cannot manage refill subscriptions at this branch. Ask the owner for the customer orders permission and a branch assignment." (the Pharmacist is assigned to this branch). The Owner, Manager and Cashier all see the "Pharmacist sign-off" button; when the Owner presses it the dialog says "Only a pharmacist can read and sign prescriptions for refill cycles." and everything is greyed out. Only the "Pharmacist and cashier" and "Owner / Operator" roles can open the page and sign. A shop with an Owner, a Pharmacist and a Cashier cannot release any prescription refill; the stock stays held.
+- What should have happened: the Pharmacist should reach the sign-off (from the Refill program or from the Pharmacist queue); people who cannot sign should not be shown the button.
+- Screenshot: none (text captured)
+- Likely file and line: src/components/pharmacy/refill-program-console.tsx:868-904 (sign-off dialog), page gate on the customer-orders permission in the pharmacyOrdering router (GUESS)
+- Reproduced twice: yes
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-143. G-06 In the Pharmacist queue "Refuse" refuses nothing: the refused line stays "In review", the same pharmacist can press "Sign" a minute later and the medicine is sold; "Clarify" notes never reach the counter
+- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Role, screen: Pharmacist, Pharmacist queue (/pharmacy/pharmacist-queue); Pharmacist and cashier, Counter
+- Steps:
+  1. Pharmacist captures a prescription for new patient "QA Patient Growth Six" (Fathomcillin E2E, 30 capsules, image attached). "Pharmacist and cashier" rings up 1 capsule for that patient: bill is blocked, item #4 appears in the queue.
+  2. Pharmacist, on item #4: Clarify with note "QA: please confirm the patient's weight with the customer", then Verify, Counsel (3 ticks), Override (reason), Refuse with reason "QA refusal: prescription looks altered, do not dispense". No message confirms any of them; each just adds a line to the card.
+  3. After Refuse the card still says "IN REVIEW" and still offers all six buttons. At the counter the patient panel shows "AWAITING SIGN · REFUSE" and the block text "The prescription ... has not been verified by a pharmacist" (it was verified, then refused). The refusal reason and the Clarify note are not shown anywhere on the counter; the strip above the cart says "0 notes to pass on".
+  4. Pharmacist presses Sign, Confirm sign: card says "SIGNED". Counter: "No safety blocks", payment taken, receipt 841, one capsule recorded as dispensed against the prescription.
+- What each button records (database): every button only adds one row (kind, who, reason, time). Only "Sign" has any effect on the bill. Verify, Counsel and Override change nothing, are not needed before Sign, and Override's "second authorized signature" line is only text. Refuse does not close the item, does not stop a later Sign by anyone, does not tell the counter, and does not remove the line from the bill (F-015).
+- What should have happened: Refuse should end the review (no Sign after it without a fresh request), remove or lock the line and show the reason at the counter; a Clarify note should appear on the counter bill.
+- Screenshots: screenshots/growth-queue-refused-still-open-1440-light.png, growth-queue-signed-after-refuse-1440-light.png
+- Likely file and line: src/server/routers/pharmacy-dispensing.ts:255-300 (decideReview only inserts a row; no state check), every reader filters on kind 'SIGN' only (src/lib/pharmacy/dispensing.ts:17, counter-prescriptions.ts:211) (CONFIRMED by reading the code)
+- Reproduced twice: yes for "decision changes nothing and no message" (5 decisions, each on a fresh page load); the refuse-then-sign-then-sell path was run once end to end
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-144. G-07 "Add patient" accepts anything as a phone number or CNIC and makes a second patient with the same name without a word
+- Severity: CONFUSES
+- Role, screen: Pharmacist, Prescriptions (/pharmacy/prescriptions) "New patient"
+- Steps: 1. Name "QA Patient Growth Six", phone "abc", CNIC "123", Add patient: "QA Patient Growth Six added and selected for capture." 2. Same name again with phone 0300-0000006, CNIC 35202-0000006-1: added again.
+- What happened: two patients called "QA Patient Growth Six" now exist; one has phone "abc" (shown unmasked in every patient list and to the cashier at the counter as "QA Patient Growth Six · abc") and CNIC "123". The counter search for "Growth Six" lists both and the cashier picked the wrong one, which has no prescription. There is no screen to correct or remove a patient. Phone numbers are stored as typed (one patient "+923000000003", another "0300-0000006"), so the same person typed two ways is two records.
+- What should have happened: check the CNIC is 13 digits and the phone is a phone number, warn when the name/phone/CNIC already exists, and allow a correction.
+- Screenshot: none (text captured)
+- Likely file and line: src/server/routers/pharmacy-prescriptions.ts (createPatient input schema) (GUESS)
+- Reproduced twice: duplicate name yes; the bad phone/CNIC was entered once only (not repeated, to avoid making more junk patients); the database confirms phone "abc" and CNIC "123" were stored
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-145. G-08 A substitution can never be recorded: the only "Supplied presentation" the form offers is the one that was prescribed, and saving it answers "Something went wrong on our side"
+- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Role, screen: Pharmacist, Substitution (/pharmacy/substitution), 1440x900 light
+- Steps: 1. "Prescription line": choose "QA Patient Growth Six · Fathomcillin E2E · Capsule". 2. "Prescribed presentation" shows "Capsule"; "Supplied presentation" offers exactly one choice, "Capsule". Choose it. 3. Fill "Equivalence basis", "Governing rule reference" (QA-RULE-1), "Patient communication", tick "Patient communication was acknowledged". 4. Press "Record substitution".
+- What happened: "Something went wrong on our side. Please try again." Nothing is saved (database: no substitution rows). The form lists only other forms of the same medicine, every medicine in this workspace has one form, and the database refuses a record whose supplied form equals the prescribed one. So a pharmacist who hands over a different brand (the usual meaning of a substitution) has no way to choose it, and the one thing the form does offer always fails.
+- Also on this screen: three entries read "Ayesha Karim E2E · Fathomcillin E2E · Capsule" with nothing to tell them apart (no date, bill or quantity); "Governing rule reference" is a required box with no hint of what to type. (Carried-over evidence text is DEV-1069: known.)
+- What should have happened: let the pharmacist pick the medicine actually supplied (another brand with the same ingredient), and explain a refusal in words.
+- Screenshot: screenshots/growth-substitution-same-item-only-1440-light.png
+- Likely file and line: src/server/routers/pharmacy-dispensing.ts:218-232 (options are the prescribed medicine's own presentations) and :463-482 (no check before insert; database constraint pharmacy_substitution_records_check then fails as an internal error) (CONFIRMED by reading the code and the server log)
+- Reproduced twice: yes
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-146. G-09 An order that is packed and "ready for collection" can no longer be sold 30 minutes after it was placed, cannot be cancelled either, and keeps its stock locked for good
+- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Role, screen: Owner, Customer orders (/pharmacy/orders), 1440x900 light
+- Steps:
+  1. 7:27 pm: place a collection order for "QA Customer Three", 1 x Fathomcof E2E (order VIY9HXZU). The card says "Reservation expires 8 Dec 2026, 7:57 pm".
+  2. 7:28-7:29 pm: Accept proposal, Start packing, Mark ready. The "Reservation expires" line disappears from the card; status READY_FOR_COLLECTION; the only button is "Start counter sale".
+  3. 7:57 pm or later (the customer arrives): press "Start counter sale".
+- What happened: red text `RESERVATION_UNAVAILABLE`. No bill is made. The card has no Cancel and no "Expire if due" button in this state, so the order sits in the queue for ever. In the database the 60 units are still reserved for it; the storefront now shows no Fathomcof at all. Nothing on the ready card warned that a clock was running. The same 30 minutes, counted from when the order was placed and never extended, also applies to "Mark ready", "Send with runner" and to "Start counter sale" on a delivery that is already out with the runner.
+- What should have happened: accepting or packing an order should keep its stock until it is collected, delivered or cancelled; a ready order must always be cancellable; the message should be in words.
+- Screenshots: screenshots/growth-order-ready-cannot-sell-after-30min-1440-light.png, growth-order-ready-stuck-card-1440-light.png
+- Likely file and line: src/lib/pharmacy/customer-ordering.ts:388-390 (30-minute expiry set once), :799-805 and :850-854 (refusal after expiry), :752-757 (cancel/expire only allowed while PROPOSED/ACCEPTED/PACKING); src/components/pharmacy/customer-ordering-console.tsx:30-37 (no wording for RESERVATION_UNAVAILABLE) (CONFIRMED by reading the code)
+- Reproduced twice: yes (two fresh page loads after 7:57 pm, one order)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-147. G-10 A Cashier cannot let a customer spend loyalty points: "Redeem" answers "Only a pharmacist can sell a prescription-only or restricted medicine" on a bill of paracetamol
+- Severity: CONFUSES
+- Role, screen: Cashier, Counter > "Link customer" panel (Customer loyalty and khata), 1440x900 light
+- Steps: 1. New bill, add 20 tablets of Fathomol E2E (over the counter), total 50.00. 2. Link customer, type loyalty card code of Ayesha Karim E2E, "Link card": "Loyalty card: Ayesha Karim E2E linked to this bill.", 21 points shown. 3. "Points to redeem" 5, press "Redeem".
+- What happened: yellow WARNING "Only a pharmacist can sell a prescription-only or restricted medicine. Someone with the “Owner / Operator” or “Pharmacist and cashier” role can complete this sale." No points are taken. There is no prescription medicine on the bill. The same steps as "Pharmacist and cashier" work ("2 points added as a loyalty tender").
+- What should have happened: the cashier, who is the person at the till, should be able to redeem; if the owner really wants a pharmacist for it, the box should not be offered and the message should say so.
+- Screenshot: none (text captured in both runs)
+- Likely file and line: src/server/routers/pharmacy-sales.ts:2133-2135 (redeemPoints requires the dispensing permission) (CONFIRMED by reading the code)
+- Reproduced twice: yes
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-148. G-11 The counter tells the cashier a customer owes khata they have already paid: "Khata 25.00 / 0.00, Available credit 0.00" while the Khata page says balance PKR 0.00, limit PKR 25.00
+- Severity: WRONG MONEY OR STOCK
+- Role, screen: Cashier, Counter > "Link customer" panel; Owner, Khata (/pharmacy/khata)
+- Steps: 1. On a counter bill link Ayesha Karim E2E by loyalty card. The panel reads "21 points · Khata 25.00 / 0.00" and "Available credit 0.00". 2. Open Khata as Owner: account "Counter test family, Payer: Ayesha Karim E2E", Balance PKR 0.00, Limit PKR 25.00, status CLEAR.
+- Ground truth (database): khata charges 24.00 + 1.00, payments 24.00 + 1.00, balance 0.00; account limit 25.00.
+- What happened: the counter adds up the customer's last ten khata sales and never takes off what they paid, and it shows the limit stored on the customer (0.00) instead of the limit on the khata account (25.00). So a customer who has cleared their khata is shown as owing, with no credit left.
+- What should have happened: the same balance and limit as the Khata page.
+- Screenshot: none (text captured, seen on three bills)
+- Likely file and line: src/lib/pharmacy/customer-loyalty.ts:508-531 (creditBalanceMinor = sum of CREDIT tenders of the last 10 sales, payments not deducted; limit from customer.creditLimitMinor) (CONFIRMED by reading the code)
+- Reproduced twice: yes
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-149. G-12 No new customer can join loyalty or khata at the counter: "Loyalty consent is required" and nothing in the product records it
+- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Role, screen: Cashier, Counter > Link customer
+- Steps: 1. New bill, Patient (Shift+F2), find "0300-0000006", choose "QA Patient Growth Six" (panel: "NO CONSENT ON FILE"). 2. Link customer > "Link selected patient".
+- What happened: WARNING "Loyalty consent is required before linking this customer or redeeming loyalty points." There is no button, tick box or screen to record that consent (the Loyalty page has no "add customer" either; its list holds only the two seeded customers). So the loyalty program, loyalty cards, refills, customer orders and khata can only ever be used with the two customers that came with the demo data.
+- What should have happened: a "Customer agrees to join" step at the counter that records the consent.
+- Screenshot: screenshots/growth-counter-loyalty-consent-required-1440-light.png
+- Likely file and line: the only writer of consent is src/server/routers/pharmacy-prescriptions.ts:361 (recordConsent), which no screen calls (CONFIRMED by searching src/components and src/app)
+- Reproduced twice: yes
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-150. G-13 A prescription refill is signed twice and the patient is chosen twice; after it is paid the refill row still says "AT THE COUNTER"
+- Severity: CONFUSES
+- Role, screen: Pharmacist and cashier + Pharmacist, Refill program, Counter and Pharmacist queue
+- Steps: 1. Refill for Ayesha Karim E2E, Fathomcillin E2E BOX; "Open due cycles now" (HELD FOR PHARMACIST). 2. "Pharmacist sign-off": choose the covering prescription (Dr QA Growth Six, 480 units), signing pharmacist QA Pharmacist, PIN: "Cycle signed by the pharmacist. It can now go to the counter." 3. "Send to counter": Owner and Cashier are refused ("Selling a prescription-only or restricted medicine needs the pharmacist dispensing permission."); as "Pharmacist and cashier" it works: "Cycle sent to the counter as an open bill. Go to the counter". 4. The link opens the plain counter, not the bill; the bill has to be found under "Open bills". 5. The bill shows "Walk-in customer", no patient, and "SAFETY BLOCK: Fathomcillin E2E requires a prescription before it can be dispensed. Attach a captured prescription and have a pharmacist verify it." 6. Choose the patient again (Shift+F2): block changes to "has not been verified by a pharmacist". 7. A pharmacist must open the Pharmacist queue and Sign the same medicine a second time. 8. Reload the counter, choose the patient a third time (F-005), take payment: receipt 848, PKR 400.00.
+- What happened: one refill needed two pharmacist signatures (one with a PIN on the refill, one in the queue), three patient look-ups, and a hunt for the bill. After payment the Refill program still shows the cycle as "AT THE COUNTER" (database status CHECKOUT_STARTED, bill COMPLETED) and offers "Open next cycle"; nothing ever says the cycle was collected.
+- Records were right: 80 capsules taken off the prescription (480 authorised), 20 loyalty points for PKR 400 (5%), stock hold consumed.
+- What should have happened: the signature given on the refill should carry to the bill; the bill should open with the customer and patient on it; the row should say "Collected, receipt 848".
+- Screenshot: none (text captured)
+- Likely file and line: src/lib/pharmacy/refill-subscriptions.ts:855-865 (a new review item is created for the sale line after the cycle was already signed); src/components/pharmacy/refill-program-console.tsx:64-69 (no "collected" state), :208 (link goes to /pharmacy/counter) (CONFIRMED by reading the code)
+- Reproduced twice: no (one full run; each step's message captured)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-151. G-14 Refill "Open next cycle" opens next month's cycle today and holds the stock for a month; a skipped cycle cannot be reopened
+- Severity: WRONG MONEY OR STOCK
+- Role, screen: Owner, Refill program
+- Steps: 1. Kestra Tablet 10mg refill, first due 08-Dec-2026, cycle opened (STOCK HELD, Due 08-Dec-2026). 2. Press "Skip cycle" (acts at once, no question: C-09): "Cycle skipped. Its stock is back on the shelf." 3. The row now offers "Open next cycle". Press it.
+- What happened: "Cycle opened and its stock reserved." The row shows "STOCK HELD, Due 07-Jan-2027" and Next due jumps to 06-Feb-2027. 100 tablets are now held (database: reserved) for a cycle that is 30 days away, taken off what the counter can sell today. There is no way to get the skipped December cycle back (a mis-click on Skip loses the month), and each further press of Skip then Open walks the schedule another month forward.
+- What should have happened: "Open next cycle" should not open a cycle before its reminder window (3 days before due), or should ask first; a skipped cycle should be re-openable the same day.
+- Screenshot: none (text captured)
+- Likely file and line: src/lib/pharmacy/refill-subscriptions.ts:357-393 (opens the cycle at nextDueAt with no date check) (GUESS)
+- Reproduced twice: no (seen once; database rows confirm the hold dated 07-Jan-2027)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-152. G-15 A voucher cannot be used on anything this pharmacy sells: it only works on "non-medicine items", every product is a medicine, and no screen can add any other kind
+- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Role, screen: Owner, Marketing (/pharmacy/marketing) "Vouchers"; Pharmacist and cashier, Counter "Voucher"
+- Steps: 1. Owner issues voucher QAGROW50, "QA Growth voucher", Rs 50, 2 uses, last day 6 Jan 2027: "Voucher QAGROW50 issued. It can be used 2 times." 2. Counter: Voucher, code QAGROW50, "Check voucher": "QA Growth voucher: Rs 50.00 off one non-drug item. 2 of 2 uses left." Type own PIN, "Use on next item": "Voucher QAGROW50 will be used on the next item you add" and "Voucher QAGROW50 applied: Rs 50.00 off". 3. Add Fathomol E2E (paracetamol, over the counter).
+- What happened: WARNING "Vouchers apply to non-medicine items only. Remove the voucher from this line." The tablet is not added to the bill at all (the cart stays empty), so there is no "line" to remove the voucher from, and the screen had just said the voucher was "applied". All 304 products in the workspace are of the kind "pharmaceutical"; the Add medicine form and the import have no way to add shop goods (soap, baby food). So "use it twice" and "used after its last day" could not be tried: used count stays 0 of 2.
+- Smaller points on the issue form: (a) the first try was refused with "Include STOP opt-out instructions in the template." although the form says "The required footer is added for print and WhatsApp" and has no "template"; the text has to contain "Reply STOP to opt out." (b) "Cashiers ... confirm with their own PIN": the seeded Cashier has no PIN and the voucher panel does not say where to get one. (c) A past "Last day" and an over-cap value are refused clearly (worked).
+- What should have happened: say at issue time what the voucher can be used on, allow shop goods to exist, and when a voucher does not fit an item add the item without the voucher.
+- Screenshot: screenshots/growth-voucher-refused-on-medicine-1440-light.png
+- Likely file and line: src/lib/pharmacy/voucher-scope.ts:43-49 (only productFamily FRONT_SHOP without the OTC mark counts as non-drug), vouchers issued with eligibleCategories {NON_DRUG} only (CONFIRMED by reading the code and the database)
+- Reproduced twice: yes (refusal seen as Cashier-side check and as Pharmacist and cashier; item-not-added seen once)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-153. G-16 Prepaid: small wording and clock slips on a flow that otherwise works
+- Severity: COSMETIC
+- Role, screen: Owner, Prepaid tiers (/pharmacy/loyalty/prepaid)
+- What was seen (each on two page loads): (a) After "Refund prepaid cash" the green line says "Payment recorded. Print the receipt for the customer." for a refund. (b) The prepaid receipt and the tier version line show the time in UTC ("8 Dec 2026, 3:02 PM UTC") while the shop clock is 8:02 PM (adds a screen to F-111), and the receipt "Reference" is a database id (cmxetw8ns07zi707dte8f2d05). (c) "Future upfront payments are refundable" starts unticked, so money taken before the owner notices is non-refundable for good ("This amount is not refundable under the payment receipt terms."). (d) "Open cash drawer" lists ten drawers as "Counter 7249 ... Counter 06F5" with no cashier name, and the owner can put cash into or take it out of another person's drawer from this page. (e) A wrong prepaid PIN at the counter answers "Payment was not accepted. Prepaid balance not used. The customer must enter their prepaid PIN." and "Refresh this bill to verify its current state." without saying the PIN was wrong (same family as F-018).
+- Screenshot: none (text captured)
+- Likely file and line: src/app/(app)/pharmacy/loyalty/prepaid/page.tsx (GUESS)
+- Reproduced twice: yes for (a), (b), (d); (c), (e) once
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+## Deep pass: do the books and the stock records hang together
+
+Added on 8 December. A read-only audit of everything the testers had put through the app: about 60 sales, returns, khata, two branches of stock, goods-in, counts, transfers, day closes and their postings.
+
+### F-154. I-01 An emergency supply of a controlled medicine can never be completed with its prescription, and the patient is then refused any later emergency supply
+- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Role, screen: Pharmacist / Owner, Controlled register (`/pharmacy/controlled-register`), Counter (controlled medicine panel, "Emergency supply, no prescription"), Day close "Shift handover" note. 1440x900 light.
+- What the data shows (read 14:34 and again 14:41 UTC, same rows):
+  ```sql
+  select id, status, "createdAt", "saleLineId" from pharmacy_emergency_rx_follow_ups
+  where "organizationId"='org_pharmacy_counter_e2e';
+  -- cmx3x4cm800jw1b7dcb2nvxe5  OPEN  2026-11-30 23:47:36  (patient Ayesha Karim E2E, Fathomadol 1 tablet)
+  -- cmx3x4l3t00ki1b7dpj1mnadm  OPEN  2026-11-30 23:47:47  (Synthetic Patient 0c421fbe, Fathomadol 1 tablet)
+  select pg_get_constraintdef(oid) from pg_constraint
+  where conrelid='pharmacy_emergency_rx_follow_ups'::regclass and contype='c';
+  -- CHECK ((status = 'OPEN'::text))
+  ```
+  Both "prescription still to come" markers are eight days old. The database only allows the value OPEN, and no code anywhere changes it: the marker is created and read, never closed.
+- What happens to staff:
+  1. Counter: sell a controlled medicine as "Emergency supply, no prescription" (pharmacist PIN). The register gets a row "Emergency sale".
+  2. The patient brings the prescription next day. There is no screen, button or register action to record it. The Controlled register only offers "Add correction" (a quantity correction).
+  3. Shift handover keeps saying "Pending Rx: 2 emergency supplies awaiting their prescription", and the number can only grow.
+  4. Any later emergency supply of the same medicine to the same patient is refused for ever with "This patient already has an emergency supply of this medicine. File the missing prescription before another supply." (the check treats an open marker as a block, and the marker cannot be closed).
+- What should happen: the pharmacist can file the prescription against the emergency entry (prescriber, prescription number, date), the marker closes, the register shows it, and the patient is no longer blocked.
+- Screenshot: screenshots/integrity-register-emergency-rows-1440-light.png (two "Emergency sale" rows, nothing says a prescription is outstanding and nothing lets you file one)
+- Likely file and line: prisma/migrations/20261021140000_controlled_register_sellable_balance/migration.sql:82 (`CHECK ("status" IN ('OPEN'))`); src/server/routers/pharmacy-sales.ts:3678-3691 (open marker blocks the next supply) and :3732 (only place a marker is written); src/lib/pharmacy/controlled-register.ts:65-67 (the refusal text); src/lib/pharmacy/shift-handover-operations.ts:54 (the count). No `update` of this table exists in `src/`. (CONFIRMED by reading the code)
+- Product fault or test artefact: product fault. The two rows were made by the repo's own counter test through the app.
+- Reproduced twice: the rows and the database rule, yes (two reads). The refusal in step 4 was not exercised in the app because this lane is read-only; it is confirmed from the code.
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-155. I-02 After the first stock transfer between branches, each branch's balance sheet and trial balance stop balancing
+- Severity: WRONG MONEY OR STOCK
+- Role, screen: Owner, Finance > Balance sheet (`/pharmacy/accounts/balance-sheet?branch=...&cutoff=2026-12-09`) and Trial-balance control (`/pharmacy/accounts/trial-balance-control?branch=...&from=2026-11-30&to=2026-12-09`). 1440x900 light.
+- Steps: 1. Transfer stock from Johar Town to Gulberg and receive it (another tester did this at 14:31 to 14:33 UTC: transfer `...i4vneb7v` PKR 11,534.00 in, transfer `...cxt99os0` PKR 2,788.00 out). 2. Open Balance sheet for Gulberg with the cutoff set to tomorrow. 3. Open it for Johar Town.
+- What happened: Gulberg shows the orange badge "POSTED EQUATION GAP", "Assets − liabilities − equity = PKR 8746.00", "Reconciliation gap PKR 8746.00". Johar Town shows the same with PKR -8746.00. Trial-balance control for Gulberg shows "CLOSING DIFFERENCE 8746.00" (Johar -8746.00). Before the transfers both branches read "POSTED EQUATION BALANCED".
+- The query:
+  ```sql
+  select l."branchId", sum(case when side='DEBIT' then "amountMinor" else -"amountMinor" end)
+  from finance_journal_lines l where l."organizationId"='org_pharmacy_counter_e2e' group by 1;
+  -- branch_pharmacy_counter_e2e  +874600     branch_qa_second  -874600   (should be 0 and 0)
+  ```
+  Every single entry balances (121 of 121 at 14:44), but a transfer entry puts its credit in the sending branch and its debit in the receiving branch, with nothing in between: e.g. entry for line `...b3qu1ebt`: CREDIT Inventory 6,022.50 (Johar) / DEBIT Inventory in transit 6,022.50 (Gulberg). 8,746.00 = 11,534.00 in − 2,788.00 out.
+- What should have happened: each branch's own books still balance after a transfer (an "owed to / owed by other branch" account on each side), or the per-branch balance sheet is not offered.
+- Screenshots: screenshots/integrity-branch-balance-sheet-gap-gulberg-1440-light.png, integrity-branch-balance-sheet-gap-johar-1440-light.png, integrity-branch-trial-balance-difference-1440-light.png
+- Likely file and line: src/lib/pharmacy/finance-postings.ts:596-625 (`postTransferDispatch`: debit line `branchId: line.transfer.toBranchId`, credit line `branchId: line.sourceBranchId`, no inter-branch account in `FinanceAccountCode`, prisma/schema.prisma:3426) (CONFIRMED by reading the code)
+- Product fault. Reproduced twice: yes (two page loads, two query runs; the gap stayed 8,746.00).
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-156. I-03 Controlled medicines brought in by the opening stock import never appear in the controlled register
+- Severity: WRONG MONEY OR STOCK
+- Role, screen: Owner, Controlled register (`/pharmacy/controlled-register`, branch "Johar Town QA Branch"). 1440x900 light.
+- Steps: 1. Import opening stock that includes controlled medicines (done on 1 Dec for Johar Town: file opening-b2-a-2dp.csv). 2. Open the Controlled register and choose Johar Town.
+- What happened: "No rows yet. A sale or purchase of a controlled medicine adds the first one." while the branch holds 857 units of controlled medicine:
+  ```sql
+  select md."productName", sum(b."onHandUnits") units,
+   (select count(*) from pharmacy_controlled_register_entries r where r."medicineId"=md.id and r."branchId"=b."branchId") register_rows
+  from pharmacy_stock_balances b join pharmacy_inventory_lots l on l.id=b."inventoryLotId"
+  join pharmacy_manufacturing_batches mb on mb.id=l."manufacturingBatchId" join pharmacy_medicines md on md.id=mb."medicineId"
+  where b."organizationId"='org_pharmacy_counter_e2e' and md.controlled group by md.id, md."productName", b."branchId";
+  -- Hytra Drops 500mg   Johar  47   0 rows
+  -- Vexor Capsule 25mg  Johar  810  0 rows
+  -- Qavex Injection 5mg Gulberg 20  1 row (Purchase, balance 20)   <- goods-in does write the row
+  -- Fathomadol E2E      Gulberg 98  2 rows (balance 98)
+  ```
+  The first sale will simply start the register at whatever the stock is, with no "brought forward" line.
+- What should have happened: posting opening stock writes an opening ("brought forward") row per controlled batch, witnessed like a purchase.
+- By reading the code only (no such rows exist to test, GUESS): a write-off or an approved stock count of a controlled medicine also writes no register row. The only writers of the register are sales, goods-in, supplier returns, corrections and voids. Transfers of controlled medicines are refused outright, which is consistent.
+- Screenshot: screenshots/integrity-register-johar-empty-1440-light.png
+- Likely file and line: src/lib/pharmacy/migration/opening-stock.ts (no register call anywhere in the file; compare src/lib/pharmacy/goods-receipt.ts:737 `appendControlledPurchaseEntries`); src/lib/pharmacy/controlled-register.ts:127-155 (first entry of a lot takes its balance from stock) (CONFIRMED by reading the code)
+- Product fault (the Johar stock came through the app's own opening import). For Fathomadol at Gulberg the missing "purchase of 100" row is a test-seed artefact, not a fault.
+- Reproduced twice: yes.
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-157. I-04 A part payment is booked the moment it is taken, so Day close lists more money received than it reports as sales, and "Sales clearing" never returns to zero
+- Severity: CONFUSES
+- Role, screen: Owner, Day close (`/pharmacy/counter/close?branch=branch_pharmacy_counter_e2e&date=2026-12-01`), Finance > Balance sheet. 1440x900 light.
+- What the data shows: bill `cmx3x1wpl00bj1b7dr5e217wi` (Fathomol, PKR 25.00, customer Ayesha Karim E2E) was opened on 1 Dec, 1 loyalty point (PKR 1.00) was redeemed on it, and it was then left unpaid. It is still OPEN today. The redemption was committed at once: tender `...z3gqn8hs` LOYALTY 1.00 with business date 1 Dec, a journal entry (Loyalty redemptions 1.00 / Sales clearing 1.00), and the customer's point taken away (`pharmacy_loyalty_points_entries` REDEEM -1).
+  ```sql
+  select s.status, t.type, t."amountMinor", t."businessDate" from pharmacy_tenders t join pharmacy_sales s on s.id=t."saleId"
+  where t."organizationId"='org_pharmacy_counter_e2e' and s.status<>'COMPLETED';     -- OPEN | LOYALTY | 100 | 2026-12-01
+  ```
+- What staff see:
+  1. Day close for 1 Dec: payment lines "CASH Received 1201.00 · CREDIT 85.00 · JAZZCASH 31.00 · LOYALTY 1.00" = 1,318.00, while the cash-close check on the same screen says "Gross sales PKR 1317.00 across 21 sales". The two cannot be tied together and nothing says why.
+  2. Balance sheet: "SALES_CLEARING -1.00" every day until someone finds and voids or completes that one bill.
+  3. Profit and loss for 1 Dec: "LOYALTY REDEMPTION 1.00" for a sale that never happened.
+  4. The customer has lost a point for goods she never received (only a void gives it back).
+  The same would happen with a cash or khata part payment: bill `...m3kh2sgs` shows two khata charges written 7 seconds apart (PKR 1.00 at 23:45:30, PKR 24.00 at 23:45:37), the first before the bill was complete.
+- What should have happened: either part payments are only committed when the bill is fully paid, or Day close shows "payments taken on bills not yet finished: 1.00 (1 bill)" so the lines add up, and the open-bills warning names bills that already hold money or points.
+- Screenshots: screenshots/integrity-dayclose-payments-exceed-sales-1440-light.png (payment lines), integrity-dayclose-gross-sales-line-1440-light.png (the "Gross sales PKR 1317.00" line)
+- Likely file and line: src/lib/pharmacy/settlement.ts:893-954 (tender, journal entry and drawer movement are written before the bill is settled); src/lib/pharmacy/settlement.ts:1702-1736 (Day close takes sales by status COMPLETED but payments by date, whatever the bill's state) (CONFIRMED by reading the code)
+- Product behaviour (the bill was left by the repo's own counter test, through the app). Possibly the root of C-38.
+- Reproduced twice: yes.
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-158. I-05 A transfer breakage is written off the sending branch's stock but charged to the receiving branch's profit and loss
+- Severity: CONFUSES
+- Role, screen: Owner, Finance > Profit and loss (`/pharmacy/accounts/profit-loss?branch=branch_qa_second&from=2026-12-08&to=2026-12-09`); Inventory stock history. 1440x900 light.
+- Steps (done by another tester, 14:32 to 14:33 UTC): transfer 10 bottles Zentro Syrup 50mg Gulberg to Johar Town, receive 8 with the reason "two bottles broken in the van".
+- What happened: the stock movement for the two lost bottles is a WRITE_OFF at Gulberg (`pharmacy_stock_movements` id `cmxesu87002pp707dsbdde2wz`, branch Gulberg, lot QB0010, -2 units, PKR 557.60 at cost). The expense is posted to Johar Town: Profit and loss for Johar Town shows "INVENTORY WRITE OFF 557.60 · NET LOSS -557.60", Gulberg's shows nothing for it. It is also filed under the transfer line, not as a stock write-off, so a search for write-off postings finds one posting for two write-off movements.
+- What should have happened: stock and money agree on which branch lost the goods, and the write-off is findable as a write-off.
+- Screenshot: screenshots/integrity-transfer-loss-on-receiving-branch-1440-light.png
+- Likely file and line: src/lib/pharmacy/finance-postings.ts:723-785 (`postInterbranchTransferLossEntry`: requires the movement to be at the source branch, posts with `branchId: scope.branchId` = receiving branch, source kind PHARMACY_INTERBRANCH_TRANSFER_LINE) (CONFIRMED by reading the code)
+- Product fault (or an unstated rule that the receiver bears transit loss; then the stock movement is on the wrong branch). Reproduced twice: yes.
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-159. I-06 Medicines on an unpaid bill leave the stock list, and enter the controlled register, the moment they are rung up; the stock account only catches up when the bill is paid
+- Severity: CONFUSES
+- Role, screen: Owner, Inventory (stock value) against Finance > Balance sheet (Inventory); Controlled register.
+- What the data shows (14:41 UTC; the figure moves as testers open and pay bills): 5 unpaid bills hold 116 units worth PKR 157.50 at cost. Those units are already taken out of `pharmacy_stock_balances` (a SALE stock movement is written when the line is added), but no cost-of-sale entry exists until payment. So "units x cost" is lower than the Inventory account by exactly the cost of everything sitting on open bills, for as long as the bills stay open (four of them since 1 Dec).
+  ```sql
+  select sum(a."canonicalUnits"), sum(a."canonicalUnits"*l."unitCostMinor"), count(distinct s.id)
+  from pharmacy_sale_line_allocations a join pharmacy_sale_lines sl on sl.id=a."saleLineId" join pharmacy_sales s on s.id=sl."saleId"
+  join pharmacy_inventory_lots l on l.id=a."inventoryLotId"
+  where a."organizationId"='org_pharmacy_counter_e2e' and s.status in ('OPEN','HELD','QUOTATION');   -- 116 | 15750 | 5
+  ```
+  Same root for the controlled register: rows 1 and 2 ("Emergency sale", Fathomadol, 1 Dec 4:47 AM, balance 99 then 98) belong to bills `...scwj1o12` and `...rbswq5vf`, which were never paid and are still open. The register says two tablets were supplied; the till says they were not sold.
+- What should have happened: stock on unpaid bills is shown as "reserved on open bills" (still in the shop, still in the stock value), and the register row is written when the supply is actually made.
+- Screenshot: screenshots/integrity-register-emergency-rows-1440-light.png
+- Likely file and line: src/lib/pharmacy/sales.ts (`addSaleLine` writes the SALE movement) and src/server/routers/pharmacy-sales.ts:3712 (register row written in the add-line step); src/lib/pharmacy/finance-postings.ts:168 (`postSaleLineEntry`, called only at completion) (GUESS for the exact add-line line; the timing is CONFIRMED by the data: 53 lines on unpaid or voided bills have stock movements and no posting)
+- Product behaviour. Related to F-015 and F-019 (same old bills) but a different effect. Reproduced twice: yes.
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-160. I-07 A day that was reopened and never locked again stays "Reopened for trading" for good, and a drawer left open at a branch stays open; nothing reminds the owner
+- Severity: CONFUSES
+- Role, screen: Owner, Day close for 4 Dec at Gulberg and for 1 Dec at Johar Town. 1440x900 light.
+- What the data shows:
+  - Gulberg, 4 Dec: closed at 20:02 PKT (close `...5p454zqu`, short PKR 44.00), reopened at 20:03 with a PIN, never closed again. On 8 Dec the screen still says "REOPENED FOR TRADING ... Close and lock the day again when trading ends", while the books keep the first close's PKR 44.00 "Cash over or short" entry and Reports treat it as final (see F-072). 8 Dec trading started without anyone being told that 4 Dec is still unlocked.
+  - Johar Town, 1 Dec: drawer `...9g49wgst` opened 05:58 PKT on 1 Dec by "QA Cashier Branch Two" is still OPEN (`pharmacy_drawer_sessions.status='OPEN'`, business date 2026-12-01). No day close exists for Johar Town at all. Day close for that date says "OPEN DAY ... Drawer 1 · Open".
+- What should have happened: the Dashboard / Day close for today says "4 Dec is still unlocked" and "a drawer from 1 Dec is still open at Johar Town", with a link to finish them.
+- Screenshot: screenshots/integrity-dayclose-4dec-still-reopened-1440-light.png
+- Likely file and line: src/lib/pharmacy/settlement.ts:1676-1701 (a close is only ever cut when someone opens that date; nothing looks back at earlier dates) (GUESS)
+- Product behaviour; the state itself was left by first-pass testers. Reproduced twice: yes.
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-161. I-08 A cash refund can be paid from a drawer that has no cash in it; the drawer's expected cash goes below zero
+- Severity: CONFUSES
+- Role, screen: Owner, Day close for 4 Dec (`/pharmacy/counter/close?branch=branch_pharmacy_counter_e2e&date=2026-12-04`).
+- What the data shows: drawer `...ro511qmp` (QA Owner, 4 Dec) was opened with PKR 0.00, took no sale, and paid refund `...bvb4xksw` of PKR 6.00 in cash. The screen prints "Drawer 2 ... Expected: PKR -6.00 · Counted: PKR 0.00". The +6.00 "over" of that drawer is then added to the other drawer's -50.00 to give the day's -44.00 (the netting is F-020).
+- What should have happened: the till refuses or warns ("this drawer has only PKR 0.00; take the cash from another drawer and record it"), so the drawer that really paid is the one that shows it.
+- Screenshot: screenshots/integrity-drawer-expected-below-zero-1440-light.png
+- Likely file and line: src/lib/pharmacy/settlement.ts:983-1216 (`refundPharmacyTender` writes the CASH_REFUND movement without looking at what the drawer holds); src/lib/pharmacy/settlement.ts:1268 (`foldExpectedCash`) (GUESS)
+- Reproduced twice: yes (data and screen).
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-162. I-09 The audit log has a row for every money and stock action, but approvals and payments do not say which bill they belong to
+- Severity: CONFUSES
+- Role, screen: Owner, "Audit log: who did what" (`/audit-logs`). (The Auditor has no such screen: F-097, confirmed again today: the Auditor's menu has no "Audit log" link.)
+- What the data shows (14:40 UTC, `audit_logs` for this workspace):
+  - PIN approvals are recorded with approver and requester, but against the approver's own user record, with no bill, line or amount: `pharmacy.counterApproval.DISCOUNT` 6 of 6, `pharmacy.counterApproval.KHATA_OVER_LIMIT` 1 of 1, `pharmacy.refund` 2 of 2, `pharmacySales.controlledAuthorization` 8 of 8 have no sale, line, tender or amount anywhere in the row. "Who approved the 10% off on which bill" can only be answered by matching clock times against the bill.
+  - `pharmacySales.tender` (taking a payment): 39 rows, none names a bill as its subject, 4 have their details replaced by "[skipped]". `pharmacySales.create` (new bill): 47 rows, none carries the bill it created. `pharmacySales.openDrawer` 36 rows, no drawer.
+  - 11,799 of 14,936 rows (79%) are page views ("Daily cycle count list", "Temperature zone statuses" ...); the 578 successful changes are buried unless the reader knows to filter. The category filter lists run-together code words ("Acknowledgerecall", "Allocatetransfer", "Dailycyclecountlist", "Financialstatements").
+- What should have happened: each approval and payment row names the receipt number (or bill), the amount and what was approved.
+- Likely file and line: the tRPC audit middleware that writes `input: "[skipped]"` and no `targetId` for these procedures; the approval writer that sets `targetType: 'User'` (not located in the time box) (GUESS)
+- Reproduced twice: yes (two query runs).
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+## Deep pass: what the server allows each role
+
+Added on 8 December. Every read endpoint called directly as every role at both branches (236 procedures x 9 roles x 2 branches), every write gate read, and both workspaces tried against each other.
+
+### F-163. A cashier (even one assigned only to another branch) can read any patient's full prescription — drug name, directions, prescriber and consent
+- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Role: cashier (Gulberg-only) and cashier2 (Johar Town-only); screen/endpoint:
+  `pharmacyPrescriptions.counterPatientPanel` and `pharmacyPrescriptions.counterPatients` (the counter
+  "find patient" box), tRPC GET, any size/theme (API-level)
+- Steps to reproduce (exact):
+  1. Sign in as `qa.cashier2@...` (a cashier assigned ONLY to Johar Town, branch_qa_second).
+  2. GET `/api/trpc/pharmacyPrescriptions.counterPatients?input={"json":{"query":"Ayesha"}}` with the
+     cashier2 cookie → 200, returns patient "Ayesha Karim E2E" (a Gulberg patient; patient_pharmacy_counter_e2e).
+  3. GET `/api/trpc/pharmacyPrescriptions.counterPatientPanel?input={"json":{"patientId":"patient_pharmacy_counter_e2e"}}`
+     → 200. Response includes: prescription line medicineName "Fathomcillin E2E" (a prescription-only
+     medicine), directions "One capsule twice daily for five days.", prescriberName "Dr Imran Shah E2E",
+     dispensingConsent true, authorizedRepeats, plus CNIC and phone (both masked: `*********5678`,
+     `*******4567`).
+- What happened: a counter cashier — a role whose template is `pharmacy:counter, pharmacy:orders,
+  sop:complete` and which cannot dispense — reads a patient's full clinical prescription detail. Worse,
+  the two procedures take NO branchId and patients/prescriptions have no branch column
+  (`pharmacy_patients` and `pharmacy_prescriptions` have no branchId; confirmed by SELECT), so a
+  cashier assigned only to a *different* branch reads the other branch's patient records. The same
+  cashier2 is correctly refused that branch's STOCK (`pharmacyInventory.onHand` → 403 "Branch is
+  outside your scope"), so the clinical path is the outlier.
+- What should have happened: counter patient lookup should be scoped to the caller's assigned branches
+  (or to patients with activity at those branches), and a counter-only cashier arguably should see only
+  what a sale needs (that an Rx exists / is in date), not the drug name, directions and prescriber.
+- Note: this MATCHES the declared gate — `requireCounterPatientAccess` allows `pharmacy:counter OR
+  pharmacy:dispense`, and the sub-role line `take-payment/search-patients-open-patients`
+  (pharmacy-sub-roles.ts) does grant counter staff "search patients, open patients". So this is a
+  question of whether the declared gate is too broad / mis-scoped, not a code bug against the catalogue.
+  Flagged because the brief asks to flag patient/prescription data (medicines) reaching non-dispensing
+  roles and other-branch data reaching a single-branch user. The non-dispensing roles WITHOUT counter
+  (auditor, finance, inventory, procurement) are all correctly refused (403 FORBIDDEN).
+- Likely file and line: `src/server/routers/pharmacy-prescriptions.ts` — `counterPatients` /
+  `counterPatientPanel` resolvers behind `requireCounterPatientAccess` (CONFIRMED: no branchId input,
+  no branch filter; gate = pharmacy:counter OR pharmacy:dispense per
+  `src/lib/abac/pharmacy-procedure-gates.ts:1458-1469`). Patient tables lack a branch column (CONFIRMED by SELECT).
+- Reproduced twice: yes (both cashier and cashier2, two passes each).
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+## Deep pass: staff and settings
+
+Added on 8 December. Inviting, changing and removing staff, PINs and passwords, a third branch, and the settings screens saved for real.
+
+### F-164. The owner cannot add a single member of staff: "Seat limit reached (16/10). Increase the organization license before inviting another member."
+- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Role, screen: owner, Team (/team) > Add Member, 1440x900 light
+- Steps: 1. Sign in as the owner. 2. Team > Add Member. 3. Fill name "QA Staff Cashier", email staff.cashier@qa-staff.invalid, job title, department Leadership, role Cashier. 4. Send Invite. (Second time: role Manager, with the owner PIN 1111 in "Your PIN".)
+- What happened: a red box at the top of the form: "Seat limit reached (16/10). Increase the organization license before inviting another member." Nothing else. The form stays filled in. The same on both tries.
+- What is wrong for the owner:
+  - "Seat", "organization license" are software-seller words. A shop owner needs "Your plan allows 10 staff sign-ins and you have 16. Call <support number> to add more, or switch off a person who has left."
+  - The owner cannot "increase the organization license" anywhere. Organization (/organization) says "Your platform operator controls package, contract, seat ceiling, and expiry." with no name, phone, email or button.
+  - The screen does not offer the one thing the owner CAN do: switch off someone who has left to free a place.
+  - Nothing warns before the form is filled in. Team says "16 team members across 1 departments." and offers "Add Member" as normal; only Organization shows "SEATS 16/10" and "16 of 10 licensed seats are currently occupied", with no warning colour or sentence that the shop is over.
+  - While the workspace sat at 16 of 10 (the overrun itself came from the test set-up, not from the product, so it is not the fault reported here), no screen gave any notice: no banner on the Dashboard or Team, no warning colour on Organization, nothing in Notifications. The first the owner hears of it is the refusal after filling in the form.
+  - (The QA lead then raised the limit to 40 in the test set-up so the rest of this lane could run.)
+- Should have happened: a plain sentence saying how many people the plan allows, who to call, and a link to the list of people to switch one off; and the Add Member button should say so before the form is filled in.
+- Screenshot: screenshots/staff-invite-seat-limit-1440-light.png
+- Likely file and line: src/lib/member-invitation.ts:122 (message), src/app/(app)/team/team-content.tsx:116-124 (no warning before the form), src/app/(app)/organization/organization-admin-content.tsx:548 (CONFIRMED by reading the code)
+- Reproduced twice: yes
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-165. A person invited as "Procedures Manager" can never start work: Procedures says "ask an administrator to assign you to a branch", and the owner's Branch assignments screen does not list them
+- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Role, screen: new "Procedures Manager" (staff.procedures-manager@qa-staff.invalid), /dashboard and /pharmacy/sop; owner, /pharmacy/settings/branches; 1440x900 light
+- Steps: 1. Owner: Team > Add Member, role "Procedures Manager" (offered in the list, no PIN needed). 2. The new person opens the link, sets a password and lands on "Your work today". 3. They open Procedures. 4. Owner opens Settings > Branch assignments > Member.
+- What happened: the new person's home page says "No pharmacy tools assigned. No counter, purchasing or inventory work is available to your role in this workspace yet. Ask your owner or manager to update your role." Procedures says "You are not assigned to a pharmacy branch. Procedures are run per branch. Ask an administrator to assign you to a branch in Branch assignments, then come back." The owner's Member list on Branch assignments has 25 names; "QA Staff Procedures Manager" (and the person invited with "No pharmacy role") are not in it, with no note saying why. So the owner cannot do what the screen tells the member to ask for. The same for the role "No pharmacy role".
+- The seeded "Procedures Manager E2E" works only because the set-up script gave it a branch directly; it is also missing from the owner's list of who works where.
+- Should have happened: anyone the owner can invite should be assignable to a branch, or the role should not be offered.
+- Screenshot: screenshots/staff-procedures-manager-no-branch-1440-light.png
+- Likely file and line: src/server/routers/pharmacy-branch-assignments.ts:51-58 (only roles holding a "pharmacy:" right are listed; Procedures Manager holds only procedure rights) (CONFIRMED by reading the code)
+- Reproduced twice: yes (new Procedures Manager and new no-role person; owner list checked twice)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-166. Branch assignment does not limit the Dashboard or Reports: a person with no branch, or with only Johar Town, sees Gulberg's stock alerts and stock value
+- Severity: CONFUSES
+- Role, screen: new Auditor, new Finance, new Administrator (none assigned to any branch), /dashboard; new Cashier assigned only to Johar Town after the owner ticked "Use operational reports" for her, /pharmacy/reports; 1440x900 light
+- Steps: 1. Owner invites an Auditor and assigns no branch. 2. The auditor signs in. 3. Second case: owner ticks "Use operational reports" on a cashier who is assigned only to Johar Town; the cashier opens Reports, chooses Branch "Gulberg Counter E2E", Apply filters.
+- What happened: the unassigned auditor lands on "Owner command centre" with Branch "All available / Gulberg Counter E2E / Johar Town QA Branch" and figures such as "EXPIRY VALUE 90 DAYS PKR 508,500", "QUARANTINED UNITS 63". The Johar-only cashier sees for Gulberg "STOCK ALERTS 286 · EXPIRING IN 30 DAYS PKR 1,328.60 · EXPIRING IN 90 DAYS PKR 21,926.25". (Sales, margin and cash show "—" for her with no explanation.) On Inventory the same unassigned people are told "Branch assignment required".
+- Should have happened: either reports follow the branch list, or Branch assignments and the "Use operational reports" line say plainly "reports cover every branch".
+- Screenshots: screenshots/staff-new-auditor-no-branch-sees-all-1440-light.png, staff-johar-cashier-sees-gulberg-report-1440-light.png
+- Likely file and line: src/lib/pharmacy/reports.ts (branch scope for report readers) (GUESS)
+- Reproduced twice: yes
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+## Deep pass: a new pharmacy's first day
+
+Added on 8 December. A pharmacy created through the platform console and taken by its owner through onboarding to a first paid sale.
+
+### F-167. FR-1. Onboarding step 8 "Medicine catalog readiness" never turns Done for an owner who adds medicines the way the screen tells them to
+- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Role, screen: new owner, /pharmacy (Onboarding) and /pharmacy/medicines, 1440x900 light
+- Steps: 1. New pharmacy, owner signed in. 2. Onboarding, step 8, press "Set up medicines and packs". 3. On Medicine catalogue use the first thing offered, "Medicine import template": upload a 10-row file made from the template (names, pack sizes, MRP, barcodes). 4. Choose "Packs", "Stage for review", "Ask to create 10 medicines", approve it, "Create medicines". The screen says "10 medicines in this file · 10 created · 0 still to create · ALL MEDICINES CREATED". 5. Go back to Onboarding.
+- What happened: step 8 still says "NEEDS YOU: Publish a medicine, then attach the barcode printed on its pack so opening stock can be imported by barcode." There is no "Publish" button anywhere the owner has been. The database has the 10 medicines, all marked saleable, each with its barcode. The step only counts a medicine that came through a different, hidden route: the collapsed "Medicine reference connectors" panel at the very bottom of the page, which wants a different file (columns productName, brandName, manufacturer, drapRegistrationNumber, strength, dosageForm, pack, barcode, alias, rx, restricted, controlled, rowSourceKey), then "Preview normalized rows", "Run 1 rows now", "Confirm reference proposal", "Publish assertions". The repository's own first-sale test has to use that route, and to get through it the test owner must first invite a SECOND administrator whose only job is to tick "Approve medicine catalogue changes" on the owner, because an owner cannot be given that right by themselves.
+- Tried the hidden route as the owner: after uploading one row and pressing "Run 1 rows now", the panel says "Confirming connector proposals needs the pharmacy:catalogue-review permission granted to your role by name. Wildcard grants such as * or pharmacy:* do not include it." There is nothing to press. So an owner working alone cannot finish step 8 at all, and is shown a permission code instead of a reason. Step 9 (opening stock, imported by barcode) turned DONE while step 8 still said a barcode was needed "so opening stock can be imported by barcode".
+- How the journey got past it: DevFathom staff ticked "Approve without these 2 checks" (see FR-6). After that the owner's Onboarding still shows step 8 open under "BLOCKED" (earlier finding F-108).
+- What should have happened: medicines created from the import template (the route the page puts first and describes as enough to sell) should complete step 8; or step 8 should say in plain words what else is needed and link to it.
+- Screenshot: screenshots/firstrun-step8-still-needs-you-1440-light.png, firstrun-medicines-all-created-1440-light.png, firstrun-connector-permission-key-shown-1440-light.png
+- Likely file and line: src/lib/pharmacy/onboarding.ts:324-354 (medicineCatalogReady counts only pharmacy_medicine_publication_entries in a PUBLISHED batch; the import creates none) (CONFIRMED by reading the code and by SQL: 10 saleable medicines, 10 barcodes, 0 publication entries)
+- Reproduced twice: yes (state checked after creation and again after later steps and a fresh sign-in)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-168. FR-2. Signing out, changing the first password and accepting an invitation all throw the person out to a different web address, where their password is refused
+- Severity: CONFUSES
+- Role, screen: new owner (/change-password), invited Cashier and Pharmacist (/invite/...), any signed-in worker (account menu, "Sign out"), 1440x900 light
+- Steps (three ways in, one result): A. Owner signs in at the pharmacy's own address http://qa-first-run.localhost:3100/login with the temporary password, fills "Change your password", presses "Change password". B. Owner invites a Cashier; the "Invite link" shown starts with http://devfathom.localhost:3100/invite/ (not the pharmacy's address); the cashier opens it, sets a password, presses "Create account". C. A signed-in cashier opens the account menu and presses "Sign out".
+- What happened: in all three the browser lands on http://devfathom.localhost:3100/login. That page is dressed as "AGENCY WORKSPACE - Sign in to continue your client and project work", says nothing about a pharmacy, and does not say "password changed" or "account created". Typing the correct email and password there gives "Invalid email or password. Please try again." (tried by the owner with the new password and by the cashier with the password set a moment before). The invitation page itself never names the pharmacy either: "Welcome, QA - Set a password to activate your DevFathom account", so an invited cashier has no way to learn the address http://qa-first-run.localhost:3100. At that address the same email and password work.
+- What should have happened: stay on the pharmacy's own address (invitation link, after "Create account", after a password change, after "Sign out"), with a one-line confirmation.
+- Note for the developer: the links use one global address (AUTH_URL / NEXT_PUBLIC_APP_URL). On this server that address is itself another company's workspace, which is why the password is refused; on a live server the main address may be able to find the right workspace, but the person is still moved off their pharmacy's address and shown a non-pharmacy face. The repository's first-sale test steps around it ("Password rotation may return to the runtime's canonical host").
+- Screenshot: screenshots/firstrun-after-password-change-other-address-1440-light.png, firstrun-invite-page-no-pharmacy-name-1440-light.png, firstrun-after-invite-accept-other-address-1440-light.png
+- Likely file and line: src/lib/auth/sign-out.ts:49 (signOut with a relative '/login'); src/app/change-password/change-password-form.tsx:17; src/server/routers/team.ts:392 (invite link built from appUrl(), not the workspace's address) (CONFIRMED by reading the code)
+- Reproduced twice: yes (owner after password change; cashier and pharmacist after accepting; cashier on Sign out)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-169. FR-3. The owner must set up BOTH an authenticator app and a PIN on day one; the PIN is demanded but never typed
+- Severity: CONFUSES
+- Role, screen: new owner, /approval-authenticator-setup, /pharmacy, /pharmacy/medicines, /pharmacy/settings/pin, 1440x900 light
+- Steps: 1. First sign-in: forced to "Set up your authenticator app" before any screen opens (done). 2. Onboarding then shows a card "BEFORE YOU CONTINUE - Create your PIN ... Several steps ask you to approve with your own PIN, starting with confirming your medicine import." 3. Skip it (the pharmacy uses app codes, so a PIN looks unnecessary). 4. Import medicines, "Ask to create 10 medicines". 5. In "Catalogue edits awaiting approval" type the current 6-digit app code in "Your approval code (for self-approval)" and press "Approve edit".
+- What happened: "You have not set up your PIN yet. Create it in Settings, Your PIN, then try again." The owner goes to "Your PIN", types the account password and a PIN twice (first choice 1234 is refused as too easy), comes back, and approves with the APP CODE again. The PIN just created is never asked for. The "Your PIN" page says "Approvals ask for your own PIN: confirming your medicine import, approving catalogue edits, discounts and refunds ..." which is not true in a pharmacy that uses the app. The waiting notice on the import says "the owner approves it with their own PIN" while the box under it asks for "the current 6-digit code from your authenticator app".
+- What should have happened: one secret for approvals. If the PIN record is needed behind the scenes, do not make the owner create and remember a PIN that no screen will accept.
+- Screenshot: screenshots/firstrun-app-code-refused-no-pin-1440-light.png
+- Likely file and line: tests/e2e/fixtures/pharmacy-first-sale.ts:553-561 describes the rule ("The approval verifier tracks lockout on this credential in both modes"); wording in src/app/(app)/pharmacy/settings/pin (GUESS for the page file)
+- Reproduced twice: yes (approve refused before the PIN existed, accepted with an app code after)
+- Related: F-031, F-033 (wording); this entry is about the owner being made to do two set-ups.
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-170. FR-4. Six of the twelve onboarding steps are a text box "Where is the evidence recorded?" that accepts anything, and the questions are not ones a shop owner can answer
+- Severity: CONFUSES
+- Role, screen: new owner, /pharmacy (Onboarding), 1440x900 light
+- Steps: 1. Step 1 "Organization type: Confirm this workspace operates as a pharmacy, and record where that decision is written down." Press "Confirm this step". 2. A box appears: "WHERE IS THE EVIDENCE RECORDED? A step you confirm yourself is only counted when it names its evidence - an inspection reads this." Hint inside the box: "e.g. Board minute 2026-09-02, or a link to the signed document". 3. Type "yes it is a pharmacy", press "Mark as done".
+- What happened: the step turns DONE ("Recorded as a pharmacy workspace."). The same box is the whole of steps 1, 2, 3, 5, 11 and 12. Step 3 "Launch jurisdiction" asks the owner to "record the decision" about the province although DevFathom staff chose the province when the pharmacy was created and the licence form already shows it (asked twice). Step 12 asks for "the parallel-run result"; step 11 for where "counters, printers and document templates" are "listed". A one-shop owner has no board minutes and does not know what a parallel run is. Because any words pass, the six steps check nothing, yet they hold up approval.
+- What should have happened: drop the steps the product already knows (pharmacy type, province), turn the others into plain yes/no questions with an example a shopkeeper would recognise, or tick them from what the owner has actually done (a printer set up, a counter computer added, a test sale made).
+- Screenshot: screenshots/firstrun-step1-evidence-box-1440-light.png
+- Likely file and line: src/lib/pharmacy/onboarding.ts (attested steps) and src/lib/pharmacy/onboarding-checklist.ts:112-135 (step wording) (CONFIRMED the wording; the rule by use)
+- Reproduced twice: yes (steps 1, 2, 3 and 5 all took free text)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-171. FR-5. Step 2 sends the owner to "confirm the registered legal name" on a page that does not show the legal name
+- Severity: CONFUSES
+- Role, screen: new owner, /pharmacy step 2 -> /organization, 1440x900 light
+- Steps: 1. Onboarding step 2 "Legal business: Confirm the registered legal name and business details on the organization page, then record the reference." 2. Press "Open organization".
+- What happened: the Organization page shows display name, timezone, locale, contact, invoice address and tax ID. The legal name DevFathom staff typed ("QA First Run Pharmacy (Synthetic) Pvt Ltd") is nowhere on the page, so it cannot be confirmed or corrected. The page is long and mostly not for a shop owner: "Custom roles ... ALLOW pharmacy:counter · ALLOW pharmacy:orders · ALLOW sop:complete", "ROLE KEY", "Identity and SCIM", "Publish the TXT record exactly", "PROVIDER CONFIGURATION JSON". There is no link back to Onboarding; the owner must find "Onboarding" in the menu and then press "Confirm this step" there.
+- What should have happened: show the legal name (read-only, with "ask DevFathom to correct it") and a "Back to your setup steps" link, as the licence page has.
+- Screenshot: screenshots/firstrun-organization-no-legal-name-1440-light.png
+- Likely file and line: src/app/(app)/organization/page.tsx (GUESS)
+- Reproduced twice: yes
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-172. FR-6. The owner is told "nobody can wave it through", while DevFathom's screen offers "Approve without these checks"; and DevFathom staff see only "PASSED", not what the owner typed or uploaded
+- Severity: CONFUSES
+- Role, screen: owner /pharmacy (Activation status); platform operator /platform/approvals and /platform/organizations/<id>, 1440x900 light
+- Steps: 1. As the owner finish eleven steps (see the journey log; four of them with throw-away evidence text such as "yes it is a pharmacy" and "No parallel run done: new shop, nothing to run beside"). 2. Read the owner's "Activation status" card. 3. As the platform operator open "Pharmacy approvals" and the organization page.
+- What happened: (a) the owner's card says "DevFathom approves a pharmacy by hand once every step below is done - nobody can wave it through." The operator's page says "You can approve this pharmacy past the checks it does not meet" with a tick box "Approve without these 2 checks", and that is what I had to use (see FR-1). (b) The operator's list shows each step only as PASSED or NOT STARTED. The words the owner typed as evidence, the licence number, the qualified person and the uploaded licence photo are not on the approvals queue or on the organization page (searched the page: none present). The only "Review" link for a step jumps to the same PASSED / NOT STARTED list. (c) The operator has one more unmet line, "Add a ready production deployment", which is DevFathom's own job; the owner's screen never mentions it, so the two screens disagree on how many things are outstanding (owner: 1, operator: 2). (d) The owner is never told that the request has reached DevFathom, who to call, or how long it takes: after the last step the page still only says BLOCKED.
+- What should have happened: the owner's wording should match what DevFathom can really do; the operator should see, beside each step, the evidence text, who confirmed it and when, and a link to the licence file; the owner should see "Sent to DevFathom for approval on <date>" once their steps are done.
+- Screenshot: screenshots/firstrun-owner-activation-status-1440-light.png, firstrun-operator-readiness-passed-no-evidence-1440-light.png, firstrun-operator-approve-without-checks-1440-light.png
+- Likely file and line: owner wording in src/lib/pharmacy/approval-status.ts or the Onboarding page component (GUESS); operator list in the platform organization page "Pharmacy readiness" section (GUESS)
+- Reproduced twice: yes (owner card read on two visits; operator pages loaded twice)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-173. FR-7. The first scan at the counter is refused: a box of tablets brought in by the opening-stock file cannot be sold, and the counter shows "70 boxes" where there are 7
+- Severity: BLOCKS A SALE OR A LEGAL DUTY
+- Role, screen: owner, /pharmacy/counter, 1440x900 light
+- Steps: 1. New pharmacy. Medicine created from the import template row "Qavex Tablet 10mg, Units per pack 100, Strips per box 10, Pack type Box, MRP 77.00, barcode 8964000007919". 2. Opening stock file: 700 single units of it (7 boxes), committed ("6589 single units posted"). 3. Pharmacy approved. Counter: opening cash 0, "Open drawer". 4. Scan 8964000007919 and press Enter (what a scanner does).
+- What happened: no line is added. A warning appears: "This quantity does not match how the batch sits on the shelf. Sell the open loose units first, or break a pack in Inventory before selling strips or loose units." The result row reads "Qavex Tablet 10mg - Form: 100 - Pack: 100 units - Stock: 70 boxes (700 units)". The books hold 7 sealed boxes and 0 loose tablets (read-only SQL on pharmacy_stock_balances: onHandUnits 700, sealedPacks 7, looseUnits 0), so "70 boxes" is wrong and "Form: 100" is not a form. The counter appears to treat the box as 10 units (the number of strips in it) and then refuses because 10 tablets cannot be taken from sealed boxes. A bill was opened and left empty ("BILL OPEN - 0 LINES", "Open bills (1)").
+- What should have happened: one box at PKR 77.00 on the bill.
+- Screenshot: screenshots/firstrun-first-scan-refused-1440-light.png
+- Likely file and line: src/lib/pharmacy/migration/staged-creation.ts:205-219 (the import writes BOX = number of strips, STRIP = tablets per strip) against the counter's reading of a box as 10 units (src/lib/pharmacy/stock-breakdown.ts:59-77 prints what it is given) (GUESS; the database rows are CONFIRMED: BOX 10 over STRIP 10, lot unitsPerPack 100)
+- More: the same medicine is refused as a strip (F4) and as a single tablet (F5) with the same sentence (server answer INVALID_ARRANGEMENT on pharmacySales.addLine each time). Medicines with no strips sell normally: "Qavex Sachet 100mg" (box of 20) and "Qavex Syrup 50mg" went on the bill and were paid (Receipt 1). In the 10-row file 4 of 10 medicines (the tablets and capsules) were given the same box-over-strip set-up; I tried one of them. If the others behave the same, every tablet and capsule from a template import is unsellable.
+- Reproduced twice: yes (two separate page loads; pack, strip and unit all refused)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-174. FR-8. The Onboarding screen opens on a day-close setting, the steps start below the first screenful, and it does not say what to do first
+- Severity: CONFUSES
+- Role, screen: new owner, /pharmacy, 1440x900 light and 375x812 dark
+- Steps: 1. New owner, first visit to Onboarding.
+- What happened: the first card is "How each branch closes" (a choice between "Single day" and "Cash shifts", with advice about offline counters and open card payments), which a new owner cannot judge and does not need before the first sale. The second card is "Create your PIN" (see FR-3). The third, "Activation status - BLOCKED", lists the ten open steps. Only then comes "Your setup steps", which lists all twelve again. On a 1440x900 screen the step list starts 798 px down a 721 px view (2,647 px page; 3,567 px on day one); on a phone it starts 1,158 px down. Nothing marks one step as "start here"; step 1 is a text box (FR-4) and the first step with real work is step 4. The step list also does not say that the owner will need a second person or DevFathom at any point.
+- Words on this screen a shop owner would not follow: "Launch jurisdiction", "Commercial package", "Owner and role templates", "Parties and balances ... so purchasing and returns have a counterparty", "review the dry-run diff, and commit it so the ledger starts from a counted position", "Readiness and parallel run", "record where that decision is written down".
+- What should have happened: steps first, in the order they must be done, with the next one marked; the day-close choice belongs in Settings (it is already on Branch assignments).
+- Screenshot: screenshots/firstrun-onboarding-first-screen-1440-light.png
+- Likely file and line: src/app/(app)/pharmacy/page.tsx (GUESS); step wording src/lib/pharmacy/onboarding-checklist.ts:60-140 (CONFIRMED for the wording)
+- Reproduced twice: yes (every visit)
+- Related: F-105 (words in general). New screens to add to that list, all on the owner's first day: Organization ("ALLOW pharmacy:counter", "ROLE KEY", "SCIM", "PROVIDER CONFIGURATION JSON"), Medicine catalogue ("Staged means unverified source evidence", "SHA256 e014... manual-columns/3;barcode=9,batch=12", "Preview normalized rows", "MED-06 / CONTROLLED INTAKE"), Printer settings ("ESC/POS", "queue:///name", "tcp://address:9100", "/dev/ path", "print bridge"), Counter computers ("credential is rotated", "signed price list"), opening stock result ("Session: owner_9a615929c887..." 70 characters long).
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-175. FR-9. After "Ask to create medicines" the owner is told to go to "Catalogue review", which does not exist; the approval is lower down the same page under another name
+- Severity: CONFUSES
+- Role, screen: new owner, /pharmacy/medicines, 1440x900 light
+- Steps: 1. Stage a medicine file. 2. Press "Ask to create 10 medicines".
+- What happened: the card changes to "WAITING FOR APPROVAL - A different reviewer approves this request in Catalogue review. When nobody else can review, the owner approves it with their own PIN." No link. There is no screen or menu entry called "Catalogue review". The place to approve is further down the same page, in a card called "Catalogue edits awaiting approval", with a box "Your approval code (for self-approval)" and a button "Approve edit" (it is not an edit, it is the new file). After approving, nothing is created yet: the owner must scroll back up and press "Create medicines". Five presses and two scrolls for one file: Stage for review, Ask to create, type code, Approve edit, Create medicines.
+- What should have happened: for a single owner, one confirmation in place ("Create these 10 medicines? Type your code"), or at least a link "Approve it below" that jumps to the box.
+- Screenshot: screenshots/firstrun-app-code-refused-no-pin-1440-light.png (shows the card and box)
+- Likely file and line: the medicines page components under src/components/pharmacy/ (GUESS)
+- Reproduced twice: yes
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-176. FR-10. The person who owns the pharmacy is not given the "Owner" role, and "Owner" cannot be chosen for anyone
+- Severity: CONFUSES
+- Role, screen: owner, /organization ("Custom roles") and /team ("Invite a colleague"), 1440x900 light
+- Steps: 1. New pharmacy created by DevFathom with one administrator. 2. Open Organization, "Custom roles". 3. Open Team, "Invite a colleague", open the Role list.
+- What happened: the list shows "Owner - 0 members" and "Owner / Operator - 0 members"; the owner sits under "Organization administrator - 1 members". The Role list for an invitation offers Auditor, Cashier, Finance, Inventory, Manager, Organization administrator, Pharmacist, Pharmacist and cashier, Procurement: not Owner, not Owner / Operator. So the built-in Owner role is never held by anyone in a new pharmacy, and the real owner's rights are "everything" except the one right needed for step 8 (see FR-1). Screens then say "Only the owner can give one" and "the owner approves it", meaning a role nobody has.
+- What should have happened: the first administrator of a pharmacy should hold the Owner role (or the Owner role should be removed and the screens should say "administrator").
+- Screenshot: none; the role list was read from the Organization page text, the invitation Role list and read-only SQL (see "What worked")
+- Likely file and line: src/lib/vertical-catalog.ts:951-963 (bootstrap admin gets "*" plus pharmacy:safety; Owner is a separate template) (CONFIRMED by reading the code and by SQL)
+- Reproduced twice: yes (page and SQL)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-177. FR-11. "Invite a colleague" opens a panel whose title is hidden behind the top bar, under three different names
+- Severity: COSMETIC
+- Role, screen: owner, /team, 1440x900 light
+- Steps: 1. Team, press "Invite a colleague".
+- What happened: the panel's heading "Add Team Member" sits at 64 px from the top, behind the 76 px top bar, so the panel starts at "Full Name" with no title. The button says "Invite a colleague", the hidden title "Add Team Member", the confirm button "Send Invite". The panel is not announced as a dialog to a screen reader (no dialog role; design contract section 9). After a refused send (no approval code for a Pharmacist) the reason appears at the very top of the panel, partly under the same bar.
+- Screenshot: screenshots/firstrun-invite-dialog-title-hidden-1440-light.png
+- Likely file and line: the Team invite component (GUESS)
+- Reproduced twice: yes
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-178. FR-12. DevFathom's side: four things on the operator's screens that are wrong for a pharmacy
+- Severity: CONFUSES
+- Role, screen: platform operator, /platform/organizations/new and /platform/organizations/<id>, 1440x900 light
+- What happened: (a) "Onboard an organization" for a Pharmacy pre-selects "Pharmacy Chain · 2500 default seats"; an operator who does not change it gives a one-shop pharmacy the chain package. (b) The new pharmacy's page shows a red notice "SOP ENTITLEMENT CONFIGURATION - Configuration fault: neither sop.templates.max nor restaurant-core.sop.templates.max is set. Set an explicit non-negative value; zero deliberately disables new templates." It names a restaurant setting on a pharmacy and gives the operator nothing to press. (c) Before approval the page offered "EARLY ONBOARDING CORRECTION - This organization ... owns no branches ... so the type may still be corrected to Agency", with a button "Correct type to Agency", although the pharmacy had a branch from the moment it was created and by then had medicines and stock (button not pressed). (d) Open steps are shown with code names, "Medicine catalog readiness (MEDICINE_CATALOG_READINESS)".
+- Screenshot: screenshots/firstrun-operator-sop-config-fault-1440-light.png, firstrun-operator-approve-without-checks-1440-light.png
+- Likely file and line: platform organization page (GUESS)
+- Reproduced twice: yes for (a), (b), (d) (two page loads each); (c) seen on two loads before approval, button not pressed
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+## Deep pass: accessibility scan, offline counter, reduced motion
+
+Added on 8 December by the lead.
+
+### F-179. Wide tables and two whole pages cannot be scrolled with the keyboard
+- Severity: CONFUSES
+- Role, screen, size, theme: owner; at 375x812 (both themes) on Finance, Reports, Inventory > Transfers, Imported stock, Accounts > Balance sheet, General journal, Account activity, Account codes, Settings > Download my data, One pharmacist per shift and Camera privacy; at 1440x900 also on Account codes and Camera privacy
+- Steps to reproduce:
+  1. Sign in as the owner on a phone-width screen (375x812) and open /pharmacy/finance.
+  2. Using only the keyboard, press Tab to move through the page and try to reach the right-hand columns of a wide table (for example the amounts).
+- What happened: the tables sit in boxes that scroll sideways, but those boxes cannot take keyboard focus, so a person who cannot use touch or a mouse cannot bring the hidden columns into view. On Account codes and Camera privacy the same is true of the page's own scrolling area at every size. An automated accessibility scan (axe, WCAG 2.1 A and AA rules) of all 67 pharmacy addresses at 1440x900 and 375x812, light and dark (268 page scans as owner, 12 as pharmacist), reported this on 11 addresses (46 places) and nothing else for the owner: no contrast failures, no unnamed buttons, no unlabeled fields.
+- What should have happened: a scrolling region that holds content must be reachable by keyboard (Studio contract section 9: every actionable control is keyboard reachable; section 6: tables scroll inside their own container).
+- Screenshot: none (the scan output lists each place: the scrolling boxes are the elements with class "overflow-x-auto", the shared table container, and the page canvas "#main-content")
+- Likely file and line: the shared table wrapper in src/components/ui/table.tsx (data-slot "table-container") and the hand-built "overflow-x-auto" wrappers on those pages; the page canvas in src/components/layout/app-shell.tsx (id "main-content", tabindex -1) (GUESS)
+- Reproduced twice: yes (same result in light and dark scans, run separately)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-180. Pharmacist queue: the list of waiting lines is marked up as a list with no list items
+- Severity: COSMETIC
+- Role, screen, size, theme: pharmacist; /pharmacy/pharmacist-queue; 1440x900 and 375x812; light and dark
+- Steps to reproduce:
+  1. Sign in as the pharmacist and open Dispense > Pharmacist queue with at least one line waiting.
+  2. Run an accessibility checker, or move through the page with a screen reader.
+- What happened: the block that holds the waiting lines says it is a list (role "list") but its children are not list items, so a screen reader announces a list and then cannot count or step through its entries. The automated scan rates this "critical"; it was the only problem it found on the three pharmacist-only screens.
+- What should have happened: each waiting line is a list item, or the block is not called a list.
+- Screenshot: none
+- Likely file and line: src/components/pharmacy/dispensing/pharmacist-queue-console.tsx (the element `div class="grid gap-2" role="list"`) (GUESS for the line)
+- Reproduced twice: yes (four scans: two sizes, two themes)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
+### F-181. Counter computers: when this computer cannot save the counter's key, the screen blames the server
+- Severity: CONFUSES
+- Role, screen, size, theme: owner; Settings > Counter computers (/pharmacy/settings/counters); 1440x900; light
+- Steps to reproduce:
+  1. Use a browser whose local storage for sites is not working (here: a browser profile whose site database could not be opened; a full disk or a locked-down browser does the same).
+  2. Sign in as the owner, open Settings > Counter computers, type a counter name and press "Enrol this computer".
+- What happened: the server accepted the enrolment (it answered success twice), the browser then failed to save the counter's key on this computer, and the screen said: "The server did not accept the request. Nothing was changed on this computer. Enrolment did not finish on this computer, so the new counter was revoked." The first sentence is untrue and sends the owner to the wrong place. Each try also leaves one more revoked counter in the list below (four after four tries).
+- What should have happened: say that this browser could not store the counter's key (and what to check: private window, storage blocked, disk full), not that the server refused.
+- Screenshot: screenshots/lead-counter-enrol-storage-failure-blames-server-1440-light.png
+- Likely file and line: src/components/pharmacy/counter-computers.tsx:163-171 (any failure while adopting the key is passed to counterSetupMessage) and src/lib/pharmacy/counter-offline-transport.ts:160-161 (the catch-all sentence) (CONFIRMED by reading the code and by tracing the requests: enrol 200, bind 200, then revoke)
+- Reproduced twice: yes (four tries on two runs)
+- Re-check by a second tester: not done for deep-pass findings. The tester reproduced it twice.
+
 ## Not counted as findings
 
 Already known (an open pull request or ticket covers it), merged into another finding, or not upheld on re-check:
 
-- A cash refund can be paid from a drawer the system believes is empty, leaving "Expected: PKR -6.00" (Counter): listed under "Seen once": the refund itself was made a single time (the minus figure it left was then seen on three loads of Day close)
 - Goods-in rounds the cost of one tablet to whole paisa, so stock value no longer equals the supplier's invoice (Stock): merged into F-066 (same fault: cost per tablet rounded to whole paisa)
 - Roles are stopped in places their job needs (Stock): merged into F-094 and F-095 (links and tabs offered to roles the server refuses)
 - Purchasing forms use the browser's plain dropdowns (Stock): already known, PR 2417 (plain browser dropdowns)
@@ -1760,19 +2731,29 @@ Seen a single time, or found only by reading the code, so not counted above. Eac
 - Likely file and line: (GUESS) the counter page under src/app/(app)/pharmacy/counter
 - Reproduced twice: no (one visit; the other lanes may have this from the other workspace)
 
-### Counter: done once
-**A cash refund can be paid from a drawer the system believes is empty, leaving "Expected: PKR -6.00"**
-- Severity: WRONG MONEY OR STOCK
-- Role, screen, size, theme: Owner; Counter Returns & refunds, then Day close; 1440x900; light (4 December)
-- Steps:
-  1. As the Owner open the drawer with "Empty (0)".
-  2. Returns & refunds: receipt 616, return 2 units of Fathomcof E2E, refund to CASH, owner PIN, Keep aside.
-  3. Open Day close.
-- What happened: the refund of PKR 6.00 was accepted with no warning. Day close lists "Drawer 2 · Opened 19:58 by QA Owner · Expected: PKR -6.00". A drawer cannot hold minus six rupees; the count box refuses a negative number ("Enter an amount of 0 or more."), so the drawer can only be closed with a difference and a note. In the shop the six rupees must have come out of another drawer, which will then be short. (Without any open drawer the refund is refused, correctly, but with the words "an unknown outcome must use the saved retry", which nobody at a counter will understand.)
-- What should have happened: warn before paying out more cash than the drawer holds, or ask which drawer the cash is leaving.
-- Screenshot: screenshots/trade-4dec-drawer-expected-minus-6-1440-light.png
-- Likely file and line: refund procedure in src/server/routers/pharmacy-sales.ts (no check of drawer cash before a cash refund) (GUESS)
-- Reproduced twice: no for the refund itself (done once, on purpose not repeated because it moves money); the minus figure was seen on three loads of Day close
+### Stock (deep pass): seen once (or small; not full findings)
+- Stock transfers, phone (375x812 dark): the "Send stock" boxes run off the right edge of their card and the screen can be dragged sideways. Same fault as F-054 on a third form. Screenshot: screenshots/sdeep-transfers-send-form-off-screen-375-dark.png . No sideways scroll at 375, 768 and 1024 on Returns & claims, Reorder and the regulatory profile.
+- Each transfer received at a branch makes a new lot row for the same batch: Gulberg now lists "Imexa Injection 5mg · batch QC0175" twice (50 units and 5 units).
+- Stock in transit is counted in the tile "HELD UNITS ... Quarantine, damage, transit" at the sending branch but is not listed anywhere in "Lots by earliest expiry"; only the Stock transfers screen shows it.
+- Transfer card for an odd quantity shows "7 · 1 sealed + 2 loose" while the shelf had 35 sealed boxes and nothing loose: the split is worked out from the number, not from the shelf.
+- After breaking one box of 25 the lot row reads "25 boxes (125 units) · 24 sealed + 5 loose".
+- Stock count cards: "5 frozen line"; a surplus and a shortage both read "variance 1 units" with no sign (adds to F-049).
+- Expiry board hold: the reason I typed ("QA: seal looks tampered, hold for check") is not shown under "Held stock"; it shows "Inventory hold · 5 units · QA Inventory, 2026-12-08 (expiry check)". The same person who placed the hold released it alone.
+- Write-off form has no choice of kind (damaged / expired / theft): only a free "Reason" box. A wrong witness PIN gives "The inventory action could not be completed. Review the fields and try again." (F-018, F-048).
+- Goods in: exceptions say "Ordered 20 canonical units". Returns & claims: "As of 8 Dec 2026, 2:53 PM UTC" (shop time was 7:53 PM; adds a screen to F-111). Purchase order: "APPROVED (SUBMITTED → APPROVED) under PUR-02:SEGREGATION_OF_DUTIES" (C-07).
+- Returns & claims has two boxes with the same internal id "field-supplierId" (the return form and the credit form): a screen reader's "Supplier" label may point at the wrong one (design contract section 9).
+- Kestra Syrup batch KS-PO-01 (pack of 1) at Gulberg now reads "14 units · 12 sealed + 2 loose" after someone else's sale and return today: a returned bottle comes back as "loose" (same family as C-39). Not my action.
+- Gulberg's Inventory screen offered a "Dispatch" button for transfer TR-129DS220 whose sender is Johar Town (the old transfer block on Inventory, F-057). Not pressed.
+
+### Data integrity audit (deep pass): seen once
+- None kept. (One observation not turned into a finding: at 14:31:27 UTC the audit log shows `dispatchTransfer` failing with INTERNAL_SERVER_ERROR for transfer `...129ds220`, 7 units of a pack of 5; the transfer is stuck at APPROVED. That is C-40.)
+
+### New pharmacy first day (deep pass): seen once
+- A newly invited Cashier cannot sell until the owner goes to a different screen (Settings, Branch assignments) and assigns the pharmacy's only branch. The invitation panel does not ask for a branch and Team says nothing afterwards; only the small print on Organization does. Until then the cashier's home shows a button "Open Counter", no "Counter" in the menu, and "You are not assigned to a branch yet. Ask your owner or manager". Seen for one cashier.
+- The counter's own name changed between visits ("Counter F859", "Counter UC6B", "Counter 79C4") although the owner enrolled the computer as "Counter 1"; the receipt says "Counter 1". Most likely my test browser losing part of its storage between scripts, not the product.
+- The on-screen receipt for an over-the-counter sale shows, under every line, "Print Rx labels · 50 × 30 mm - Load a settled receipt and sourced Rx directions before printing labels."
+- The pharmacy sign-in page greets a first-time owner with "Welcome back".
+- "Invite email failed for cashier@qa-firstrun.invalid - The invitation was created, but the email could not be sent. Copy the link ..." (expected here: no mail server; the message is clear).
 
 ## Found by reading the code
 

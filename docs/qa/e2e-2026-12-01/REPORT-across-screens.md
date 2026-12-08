@@ -166,7 +166,7 @@ This file belongs to [REPORT.md](REPORT.md). Each heading below is one finding f
 - Screenshot: v3-provider-refund-bare-1440-light.png, v3-day-close-payment-codes-1440-light.png
 - Likely file and line: the PageHeader description of each page under src/app/(app)/pharmacy/ and src/components/pharmacy/dispensing/*.tsx, src/components/pharmacy/customer-ordering-console.tsx, src/components/pharmacy/counter/day-close-console.tsx (GUESS for lines)
 - Reproduced twice: yes (text read from the page at 1440 and seen again in the 375 screenshots)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: not done. The first tester reproduced it twice.
 
 ### Roles: Refusal messages use permission keys, role codes and system words
 - Screens and exact wording (role that saw it):
@@ -182,7 +182,7 @@ This file belongs to [REPORT.md](REPORT.md). Each heading below is one finding f
 - Screenshots: perm-cashier-fiscal-exceptions-technical-1440-light.png, perm-owner-finance-shows-permission-key-1440-light.png, perm-manager-replenishment-redacted-word-1440-light.png, perm-cashier-khata-refusal-dead-end-1440-light.png, perm-owner-pharmacist-queue-refused-for-owner-1440-light.png, perm-cashier-imported-stock-internal-ids-1440-light.png
 - Likely file and line: src/app/(app)/pharmacy/accounts/fiscal-exceptions/query.ts:48 (CONFIRMED); src/app/(app)/pharmacy/khata/page.tsx:145-154 (CONFIRMED); src/app/(app)/pharmacy/purchasing/_components/console-chrome.tsx (the "surface" sentence) (CONFIRMED); the rest (GUESS: each page's own file)
 - Reproduced twice: yes (sweep plus a second load of each)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. Every quoted line I re-read on screen was exact. As qa.cashier: fiscal-exceptions shows the field "Active branch ID", "Use the branch ID from your workspace administrator", "OFF disables integration; SANDBOX is non-production." and "Evidence unavailable / Access denied. An active pharmacy workspace, ADMIN role, Reports module, both operational and financial report capabilities, and an active branch in this organization are required."; Khata "An authorized owner and the Pharmacy counter package are required." with "Reset selection and retry" (clicked: lands on the same refusal); Loyalty "An authorized owner and Pharmacy CRM package are required."; Medicines "...A workspace administrator must upload source files, inspect provenance, and publish reference assertions. No connector data has been exposed or changed."; Imported stock row 1 prints "Source: cmx3x... | Import batch: cmx3x... | Source row: 1 | Row ID: cmx3x...". As qa.manager and qa.auditor: Replenishment shows the chip "REDACTED" over "Operational evidence is available. Planning requires financial report access; monetary results are withheld." As qa.owner: /pharmacy/pharmacist-queue says "You do not have pharmacist review access ... Ask a workspace administrator to add it to your role. Nothing here failed to load — the surface itself is closed to your role." (the owner IS the administrator; the Role access panel tells the owner "Another owner must edit this role because you hold it yourself."), and Finance prints "(pharmacy:discount)" (code: src/components/pharmacy/counter/discount-maximum-panel.tsx:75). Overlaps F-105, F-078 and F-044 in the existing report; the owner-refused-on-Pharmacist-queue item is the strongest part and is not a wording matter only: a sole owner-pharmacist is told to ask themselves.
 
 ## F-106. "You cannot open this" is said about thirty different ways; some refused screens show a normal form and say nothing; none offers a way back
 - Severity: CONFUSES
@@ -252,7 +252,7 @@ This file belongs to [REPORT.md](REPORT.md). Each heading below is one finding f
 - Screenshots: perm-cashier-accounts-hub-links-all-refuse-1440-light.png, perm-cashier-journal-lookup-form-no-refusal-1440-light.png, perm-cashier-cash-flow-lists-other-branch-1440-light.png
 - Likely file and line: src/app/(app)/pharmacy/accounts/cash-flow/page.tsx:60 (branch names read before the access check; from the code-reading note) (GUESS for the others)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. As qa.cashier: /pharmacy/accounts lists all 15 report links under "Each page checks your access when it opens." Journal entry lookup draws its whole form (Branch "Choose a branch" with no options, Journal entry ID, dates, "Look up exact entry") and says only "Choose the branch, then enter the journal entry ID and the dates and times to search."; no refusal. Cash flow lists "Gulberg Counter E2E" and "Johar Town QA Branch" in "Active branch" to a cashier assigned to Gulberg only, then "Projection unavailable / Choose an active branch to authorize and read its projection. No financial data is shown." Balance sheet, by contrast, says "Permission required / Administrator financial-report access is required." No figures are shown anywhere, and none of these pages is in a non-owner's menu (reached by typing or from the Accounts list, itself reached by typing), so CONFUSES is the ceiling; the leak is one branch name. Partly overlaps PR 2413 for the Finance role only.
 
 ### Roles: The no-permission state is worded about thirty different ways
 - Titles seen on refusal panels: "Permission required" (9 screens, with 8 different sentences under it); "You do not have purchasing access" (7 screens, also used for the financial-access refusal in finding 4); "You do not have controlled-register / pharmacist review / prescription / substitution access"; "This page is not available to you" (3); "Financial report access required" (2); "Reports unavailable"; "Report unavailable"; "Repeat report unavailable"; "Replenishment reports unavailable"; "Comparison unavailable"; "Projection unavailable"; "Evidence unavailable"; "Cameras unavailable"; "Day close unavailable"; "Counter unavailable"; "Prepaid console unavailable"; "Khata access required"; "Loyalty access required"; "Marketing access required"; "Owner access required"; "Recall review permission required"; "Price review permission required"; "Review permission required"; "Catalog administration permission required"; "Only the pharmacy owner can export all data"; "Only the pharmacy owner can open this"; "Procedures are not available to you"; "Access unavailable" (/organization); and three screens with a sentence and no title (Counter computers, Refill program, Provider refund account).
@@ -262,7 +262,7 @@ This file belongs to [REPORT.md](REPORT.md). Each heading below is one finding f
 - Screenshot: the refusals above; no extra file.
 - Likely file and line: each page's own file; shared wording lives in src/lib/pharmacy/plain-language.ts (GUESS)
 - Reproduced twice: yes (text captured from all 670 loads)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed. I did not recount to thirty. In my own runs today I met 15 different titles for "you may not open this": "Permission required", "You do not have purchasing access", "You do not have pharmacist review access", "You do not have prescription access", "Reports unavailable", "Repeat report unavailable", "Replenishment reports unavailable", "Projection unavailable", "Evidence unavailable", "Khata access required", "Loyalty access required", "Owner access required", "Recall review permission required", "Catalog administration permission required", "Procedures are not available to you"; and six different people to ask ("a workspace administrator", "your workspace administrator", "your administrator", "an owner", "a pharmacy administrator", "a pharmacist with catalogue review permission"). "Replenishment reports unavailable ... Retry" with a "Retry report access" button is shown to a cashier who can never get in (seen). Already in the report as F-106; COSMETIC is fair for the variety itself.
 
 ## F-111. Times are shown in UTC on two screens, five hours off the shop's clock
 - Severity: CONFUSES
@@ -391,7 +391,7 @@ This file belongs to [REPORT.md](REPORT.md). Each heading below is one finding f
 - Screenshot: v3-marketing-test-wording-1440-light.png (title "Marketing" under trail "Marketing & growth")
 - Likely file and line: src/components/layout/sidebar.tsx:410,444 against the PageHeader headings; src/app/(app)/pharmacy/loyalty/prepaid/page.tsx (no page title set) (CONFIRMED for prepaid by reading the code; others by looking)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: not done. The first tester reproduced it twice.
 
 ## F-114. Many buttons and boxes are smaller than the 44 px the Studio contract asks for (section 6)
 - Severity: COSMETIC
@@ -430,7 +430,7 @@ This file belongs to [REPORT.md](REPORT.md). Each heading below is one finding f
 - Screenshot: v3-controlled-register-phone-375-dark.png
 - Likely file and line: src/components/pharmacy/dispensing/controlled-register-console.tsx (correction form); src/components/pharmacy/customer-ordering-console.tsx; src/components/pharmacy/refill-program-console.tsx; src/app/(app)/pharmacy/reports/page.tsx (GUESS for lines)
 - Reproduced twice: yes (same numbers at 1440 and 375)
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: not done. The first tester reproduced it twice.
 
 ### Roles: Small touch targets in the shell and on the dashboard at phone width
 - Role, screen: owner and cashier, /dashboard, 375x812 light
@@ -438,7 +438,7 @@ This file belongs to [REPORT.md](REPORT.md). Each heading below is one finding f
 - Screenshot: perm-owner-dashboard-small-targets-375-light.png
 - Likely file and line: src/components/layout/topbar.tsx (bell `h-9 w-9`) (CONFIRMED for the bell); dashboard cards (GUESS)
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: Confirmed, with a correction. As qa.owner, /dashboard at 375x812 light: Notifications 36x36, logo link 40x40, the rest of the top bar 44x44; on the dashboard "Open report" 79x20 (7 of them today, the tester counted 8), "Edit dashboard" 142x32, "Draft POs per distributor" 204x32. Code read: topbar.tsx:720, the bell is `h-9 w-9` unless a `touchTarget` flag is passed. Correction: the dashboard half sits inside the known dashboard rebuild (PR 2390, 2437), as the tester said, and the shell half is the same as C-26 in the code-audit list (noted there as possibly covered by PR 1551); only the bell and logo sizes are new information.
 
 ## F-115. Small layout slips against the Studio contract
 - Severity: COSMETIC
@@ -474,5 +474,5 @@ This file belongs to [REPORT.md](REPORT.md). Each heading below is one finding f
   - Branch comparison: "— (1 events)". File: src/app/(app)/pharmacy/reports/branch-comparison/page.tsx:156 (CONFIRMED).
   - Marketing at 375: the branch name in the dropdown is cut ("Gulberg Counter E2").
 - Reproduced twice: yes
-- Re-check by a second tester: not done (the re-check run was cut short by a usage limit). The first tester reproduced it twice.
+- Re-check by a second tester: not done. The first tester reproduced it twice.
 
