@@ -324,7 +324,9 @@ export const pharmacyPrescriptionsRouter = router({
             // X12: a fill is branch-owned; only the caller's visible branches' fills are
             // returned (none visible, none returned). The remaining balance below still
             // counts every fill, so hiding one never offers units already dispensed.
+            // A fill reversed by a voided sale is not a dispensing: it is left out here.
             fills: line.fills
+              .filter((fill) => fill.reversedAt == null)
               .filter((fill) => fill.branchId !== null && visibleBranchIds.has(fill.branchId))
               .map((fill) => ({
                 ...fill,
@@ -336,7 +338,9 @@ export const pharmacyPrescriptionsRouter = router({
             remainingAuthorizedUnits: Math.max(
               0,
               line.authorizedCanonicalUnits * (prescription.authorizedRepeats + 1) -
-                line.fills.reduce((total, fill) => total + fill.quantityCanonicalUnits, 0)
+                line.fills
+                  .filter((fill) => fill.reversedAt == null)
+                  .reduce((total, fill) => total + fill.quantityCanonicalUnits, 0)
             ),
           })),
         })),
