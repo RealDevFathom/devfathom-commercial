@@ -1,0 +1,13 @@
+
+RULES (all binding):
+- Repo RealDevFathom/devfathom-commercial. Read AGENTS.md first (Next.js docs under node_modules/next/dist/docs; docs/design-system/DEVFATHOM-STUDIO.md before any UI). Pharmacy vertical only.
+- Never weaken or delete an assertion, security check, row-level security policy or permission check. Never skip, disable or quarantine a test. Never drop or rename an existing permission action; adding one is allowed. Never grow an allowlist or raise a pinned count just to get green: if a pinned count must change because you legitimately added something, say exactly which and why in the PR body.
+- Do not edit AGENTS.md, CLAUDE.md, .codex, .cursor, .github or any CI file. No force-push, no rebase of a pushed branch, no history rewrite. Do not comment on GitHub. Do not merge.
+- Commits and PR text: plain English, no AI or model names, no Co-Authored-By lines, no session links, no "Generated with" footer.
+- New migration folder names must sort AFTER 20261208004000 (use the stamp your task gives you). Migrations must be safe under forced row-level security and include policies for every new tenant table, matching neighbouring tables.
+- Verify first: before writing code, confirm on the current branch that the gap still exists; cite file:line. If it is already fixed, stop and end with `RESULT: NOT_REPRODUCED` plus the evidence.
+- Search existing tests (tests/, tests/pack4/, tests/e2e/) for ones that pin the old behaviour; update them only where the intended behaviour changed, and list each in the PR body with the reason.
+- Database tests: start your own PostgreSQL 16 cluster under /var/tmp on a port other than 5432; database names start `devfathom_test_` and end `_test`; roles NOSUPERUSER NOBYPASSRLS as scripts/run-pharmacy-db-tests.sh expects; `GRANT devfathom_test TO devfathom_test_owner WITH SET TRUE, INHERIT FALSE`. Run every db test file you added or whose subject you touched, then `bash scripts/run-pharmacy-db-tests.sh --testTimeout=60000` in full.
+- After the LAST code change run all of: `bunx prisma validate`, `bunx prisma generate`, `bunx tsc --noEmit`, `bun run lint`, `bunx prettier --check` on changed files, and the FULL unit suite: `env -u DATABASE_URL -u MIGRATION_DATABASE_URL SKIP_ENV_VALIDATION=1 NODE_OPTIONS=--max-old-space-size=12288 bunx vitest run --maxWorkers=4 --exclude tests/pharmacy-offline-command-fifo-migration.test.ts`, then `bun run build`. Report real numbers. A failure that also fails on untouched origin/develop is reported as such, not fixed by weakening.
+- User-facing words: plain, short, no jargon, no raw keys or codes shown to staff.
+- Evidence wording: "Automated checks, not a human QA sign-off".
