@@ -39,11 +39,18 @@ export function PurchasingHeader({
  * ring, and says it is current with `aria-current` — rendering it as inert text
  * is what made a working selection look dead twice before.
  */
-export function PurchasingTabs({ active }: { active: string }) {
+export function PurchasingTabs({
+  active,
+  brandMix = false,
+}: {
+  active: string;
+  /** The person may open Brand mix (`readBrandMixAccess`); without it the tab is not offered. */
+  brandMix?: boolean;
+}) {
   return (
     <TabRail label="Purchasing surfaces">
       <ul className="flex min-w-max items-center gap-1 px-1">
-        {PURCHASING_TABS.map((tab) => {
+        {PURCHASING_TABS.filter((tab) => tab.onlyWith !== 'brandMix' || brandMix).map((tab) => {
           const current = tab.href === active;
           return (
             <li key={tab.href}>

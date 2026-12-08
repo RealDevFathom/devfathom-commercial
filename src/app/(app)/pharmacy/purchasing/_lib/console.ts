@@ -23,7 +23,11 @@ import { createTRPCContext } from '@/server/trpc';
 
 export const PURCHASING_ROUTE = '/pharmacy/purchasing';
 
-export const PURCHASING_TABS = [
+/**
+ * `onlyWith` marks a tab that is not for everyone who can open Purchasing. The Brand mix tab
+ * follows `pharmacySales.higherMarginBrandMix`, which accepts procurement, dispense or manage.
+ */
+export const PURCHASING_TABS: readonly { href: string; label: string; onlyWith?: 'brandMix' }[] = [
   { href: PURCHASING_ROUTE, label: 'Overview' },
   { href: `${PURCHASING_ROUTE}/suppliers`, label: 'Suppliers' },
   { href: `${PURCHASING_ROUTE}/orders`, label: 'Requisitions & orders' },
@@ -31,7 +35,8 @@ export const PURCHASING_TABS = [
   { href: `${PURCHASING_ROUTE}/receiving`, label: 'Goods in' },
   { href: `${PURCHASING_ROUTE}/returns`, label: 'Returns & claims' },
   { href: `${PURCHASING_ROUTE}/price-lists`, label: 'Price lists' },
-] as const;
+  { href: `${PURCHASING_ROUTE}/brand-mix`, label: 'Brand mix', onlyWith: 'brandMix' },
+];
 
 /**
  * Resolve the tenant actor first, then hand the resolved session and

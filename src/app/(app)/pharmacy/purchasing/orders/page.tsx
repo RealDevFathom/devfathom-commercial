@@ -14,6 +14,7 @@ import { Stat } from '@/components/ui/stat';
 import { StatusPill } from '@/components/ui/status-pill';
 import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule } from '@/lib/entitlements';
+import { readBrandMixAccess } from '@/lib/pharmacy/brand-mix-access';
 import { actorCanProcure } from '@/lib/pharmacy/procurement-access';
 import { isSoloPharmacyOwner } from '@/lib/pharmacy/solo-owner';
 import type { QuoteComparisonRow } from '@/lib/pharmacy/purchasing';
@@ -99,6 +100,7 @@ export default async function PharmacyOrdersPage({
   const query = await searchParams;
   const notice = noticeFrom(query);
   const ctx = await tenantContext();
+  const brandMix = await readBrandMixAccess(ctx);
   if (!ctx)
     return <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled={false} />;
   const moduleEnabled = hasModule(ctx.entitlements, 'pharmacy-procurement');
@@ -487,7 +489,7 @@ export default async function PharmacyOrdersPage({
     return (
       <PurchasingOutcomeScope>
         <PurchasingHeader heading={HEADING} description={DESCRIPTION} />
-        <PurchasingTabs active={ROUTE} />
+        <PurchasingTabs active={ROUTE} brandMix={brandMix} />
         <NoticeBanner notice={notice} />
         <PurchasingOutcomes />
         <LoadFailure
@@ -530,7 +532,7 @@ export default async function PharmacyOrdersPage({
   return (
     <PurchasingOutcomeScope>
       <PurchasingHeader heading={HEADING} description={description} />
-      <PurchasingTabs active={ROUTE} />
+      <PurchasingTabs active={ROUTE} brandMix={brandMix} />
       <NoticeBanner notice={notice} />
       <PurchasingOutcomes />
 

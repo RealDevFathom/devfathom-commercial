@@ -8,6 +8,7 @@ import { SectionCard } from '@/components/ui/section-card';
 import { Stat } from '@/components/ui/stat';
 import { StatusPill } from '@/components/ui/status-pill';
 import { hasModule } from '@/lib/entitlements';
+import { readBrandMixAccess } from '@/lib/pharmacy/brand-mix-access';
 import { actorCanProcure } from '@/lib/pharmacy/procurement-access';
 import type { PurchasingWorkspace } from '@/lib/pharmacy/purchasing-console';
 import {
@@ -92,6 +93,7 @@ export default async function PharmacyReorderPage({
   const query = await searchParams;
   const notice = noticeFrom(query);
   const ctx = await tenantContext();
+  const brandMix = await readBrandMixAccess(ctx);
   if (!ctx)
     return <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled={false} />;
   const moduleEnabled = hasModule(ctx.entitlements, 'pharmacy-procurement');
@@ -113,7 +115,7 @@ export default async function PharmacyReorderPage({
     workspace = await caller.workspace();
   } catch {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <LoadFailure detail="The reorder board could not load its pickers." retryHref={ROUTE} />
       </Frame>
     );
@@ -124,7 +126,7 @@ export default async function PharmacyReorderPage({
     : workspace.branches;
   if (workspace.branches.length > 0 && branches.length === 0) {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <UnassignedBranchState surface="Reorder" />
       </Frame>
     );
@@ -132,14 +134,14 @@ export default async function PharmacyReorderPage({
   const scope = resolveBranch(branches, param(query, 'branch'));
   if (scope.kind === 'none') {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <NoBranchState surface="Reorder" />
       </Frame>
     );
   }
   if (scope.kind === 'unchosen') {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <ChooseBranchState branches={scope.branches} route={ROUTE} surface="Reorder" />
       </Frame>
     );
@@ -156,7 +158,7 @@ export default async function PharmacyReorderPage({
     plan = await caller.reorderDrafts({ branchId, windowDays, coverDays });
   } catch {
     return (
-      <Frame assignedOnly={assignedOnly} branch={scope} notice={notice}>
+      <Frame brandMix={brandMix} assignedOnly={assignedOnly} branch={scope} notice={notice}>
         <LoadFailure
           detail="Reorder suggestions for this branch could not be read. Nothing was ordered."
           retryHref={`${ROUTE}?${new URLSearchParams(keep)}`}
@@ -245,7 +247,13 @@ export default async function PharmacyReorderPage({
   const now = new Date();
 
   return (
-    <Frame assignedOnly={assignedOnly} branch={scope} keep={keep} notice={notice}>
+    <Frame
+      brandMix={brandMix}
+      assignedOnly={assignedOnly}
+      branch={scope}
+      keep={keep}
+      notice={notice}
+    >
       <SectionCard eyebrow="How it is worked out" title="Reorder settings" titleLevel={2}>
         <form action={ROUTE} className="flex flex-wrap items-end gap-3" method="get">
           <input name="branch" type="hidden" value={branchId} />
@@ -491,12 +499,14 @@ export default async function PharmacyReorderPage({
 }
 
 function Frame({
+  brandMix = false,
   assignedOnly = false,
   branch,
   keep,
   notice,
   children,
 }: {
+  brandMix?: boolean;
   assignedOnly?: boolean;
   branch?: ReturnType<typeof resolveBranch>;
   keep?: Record<string, string | undefined>;
@@ -506,7 +516,7 @@ function Frame({
   return (
     <PurchasingOutcomeScope>
       <PurchasingHeader heading={HEADING} description={DESCRIPTION} />
-      <PurchasingTabs active={ROUTE} />
+      <PurchasingTabs active={ROUTE} brandMix={brandMix} />
       {branch?.kind === 'resolved' ? (
         <div className="flex flex-wrap items-end justify-between gap-3">
           <p className="text-sm text-text-muted">
