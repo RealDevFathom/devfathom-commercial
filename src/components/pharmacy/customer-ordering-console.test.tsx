@@ -52,6 +52,30 @@ describe('customer-ordering console messages', () => {
 
   it('keeps an unmapped server message as it is', () => {
     expect(customerOrderingErrorMessage({ message: 'Something else' })).toBe('Something else');
+    expect(customerOrderingErrorMessage({ message: 'NEW_UNMAPPED_CODE' })).toBe(
+      'That could not be done. Nothing was changed. Try again.'
+    );
+    for (const code of [
+      'CUSTOMER_ACCOUNT_REQUIRED',
+      'CUSTOMER_NOT_FOUND',
+      'STAFF_ACCESS_REQUIRED',
+      'ITEM_NOT_ORDERABLE',
+      'INSUFFICIENT_STOCK',
+      'INVALID_FULFILLMENT',
+      'INVALID_STATE',
+      'ORDER_NOT_FOUND',
+      'RUNNER_REQUIRED',
+      'SALE_NOT_COMPLETED',
+      'RESERVATION_UNAVAILABLE',
+      'INVALID_DELIVERY_DISTANCE',
+      'REQUEST_KEY_CONFLICT',
+      'DAY_CLOSED',
+    ]) {
+      const text = customerOrderingErrorMessage({ message: code });
+      expect(text).not.toBe(code);
+      expect(text).not.toMatch(/^[A-Z_]+$/);
+      expect(text).not.toBe('That could not be done. Nothing was changed. Try again.');
+    }
   });
 });
 

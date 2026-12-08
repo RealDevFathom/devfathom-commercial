@@ -277,6 +277,22 @@ it('offers a corrected upload after an upload failure', async () => {
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
+it('tells staff on step 1 that a trading branch uses Goods in, and links it from the blocker', async () => {
+  const preview = await mocks.preview.mutateAsync();
+  preview.canCommit = false;
+  preview.blockers = [
+    'This branch has started trading, so an opening file can no longer be loaded.',
+  ];
+  mocks.preview.mutateAsync.mockResolvedValue(preview);
+  render(<OwnerImportWizard />);
+  const links = screen.getAllByRole('link', { name: 'Goods in' });
+  expect(links[0]).toHaveAttribute('href', '/pharmacy/purchasing/receiving');
+  await uploadAndPreview();
+  expect(screen.getByRole('link', { name: 'Go to Goods in' })).toHaveAttribute(
+    'href',
+    '/pharmacy/purchasing/receiving'
+  );
+});
 it('explains how to correct a blocked preview while keeping commit disabled', async () => {
   const preview = await mocks.preview.mutateAsync();
   preview.canCommit = false;

@@ -138,6 +138,7 @@ describe('owner opening import dry run', () => {
     );
     expect(preview.canCommit).toBe(false);
     expect(preview.lines[0]!.errors.join(' ')).toContain('future expiry');
+    expect(preview.lines[0]!.errors.join(' ')).not.toContain('leave it blank');
   });
   it('maps batch and expiry as optional columns', async () => {
     const { batch, expiry, ...required } = mapping;
@@ -231,6 +232,22 @@ describe('owner opening import dry run', () => {
     db.packLevel.findMany.mockResolvedValueOnce([]);
     expect((await previewOwnerImport(scoped(), scope, input())).canCommit).toBe(false);
   });
+  it('gives the MRP and cost amount errors separate sentences', async () => {
+    const mrpOnly = await previewOwnerImport(
+      scoped(),
+      scope,
+      input('SRC-1,00123,B1,2099-06,25.123,1.25,10,10,')
+    );
+    expect(mrpOnly.lines[0]!.errors.filter((e) => e.startsWith('MRP'))).toHaveLength(1);
+    expect(mrpOnly.lines[0]!.errors.some((e) => e.startsWith('Cost'))).toBe(false);
+    const costOnly = await previewOwnerImport(
+      scoped(),
+      scope,
+      input('SRC-1,00123,B1,2099-06,25,1.255,10,10,')
+    );
+    expect(costOnly.lines[0]!.errors.filter((e) => e.startsWith('Cost'))).toHaveLength(1);
+    expect(costOnly.lines[0]!.errors.some((e) => e.startsWith('MRP'))).toBe(false);
+  });
   it('blocks a source reference already used for the same batch by another branch opening import', async () => {
     db.pharmacyManufacturingBatch.findFirst.mockResolvedValue({
       id: 'batch',
@@ -291,7 +308,10 @@ describe('owner opening import dry run', () => {
   });
   it('rejects adding opening stock to an operating branch', async () => {
     db.pharmacyStockMovement.count.mockResolvedValue(1);
-    expect((await previewOwnerImport(scoped(), scope, input())).canCommit).toBe(false);
+    const preview = await previewOwnerImport(scoped(), scope, input());
+    expect(preview.canCommit).toBe(false);
+    expect(preview.blockers.join(' ')).toContain('This branch has started trading');
+    expect(preview.blockers.join(' ')).toContain('Goods in');
   });
   it('requires cold-chain storage for a cold-chain medicine', async () => {
     const packs = await db.packLevel.findMany();
