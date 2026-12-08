@@ -6,11 +6,16 @@ import { Prisma } from '@/generated/prisma/client';
 import {
   askFathomAvailability,
   readAskFathomAvailability,
+  readProviderReadiness,
   readRoutedAvailabilityFor,
   readAskFathomSettings,
 } from '@/lib/ai/ask-fathom-settings';
 import { readDeepStrategySettings } from '@/lib/ai/deep-strategy-settings';
-import { readAIProviderReadiness } from '@/lib/ai/provider';
+import {
+  allowedCapabilities,
+  assertCanSetRole,
+  assertHoldsCapabilities,
+} from '@/lib/team/role-grant-authority';
 import { passwordSchema } from '@/lib/password-policy';
 import { adminPasswordResetData, passwordResetDenial } from '@/lib/auth/admin-password-reset';
 import { organizationRolePermissionsSchema, replaceRolePermissions } from '@/lib/organization-role';
@@ -29,12 +34,20 @@ import { adminProcedure, protectedProcedure, router } from '@/server/trpc';
 import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { readUploadRegistryReport } from '@/lib/uploads/registry-report';
 import { readPharmacyRoleAccess, setPharmacyRoleSubRole } from '@/lib/team/role-sub-role-edit';
+import {
+  assertCanKeepConvertedBranchAccess,
+  keepConvertedBranchAccess,
+  listConvertedBranchAccess,
+  reportOrganisationWithoutOwner,
+} from '@/lib/team/converted-branch-access';
 import { readPharmacyMemberAccess } from '@/lib/team/member-access';
 import {
   applyPharmacyMemberRoleTemplate,
   readPharmacyMemberTicking,
+  refuseSupportSessionPin,
   rethrowAccessChange,
   setPharmacyMemberSubRole,
+  verifyAccessPin,
 } from '@/lib/team/member-sub-role-edit';
 
 import { organizationPharmacySettingsRouter } from './organization-pharmacy-settings';
@@ -129,6 +142,26 @@ function organizationId(ctx: { session: { user: { organizationId?: string } } })
   return id;
 }
 
+// Assigning a custom role hands out everything it allows: the assigner must hold
+// every capability the role grants, on top of `team:setRole`.
+// A pharmacy runs the stricter access guard (guardMemberEdit), which states its own
+// reason, so it is left to that guard.
+async function assertMayAssignRole(
+  ctx: Parameters<typeof isPharmacyContext>[0] & {
+    session: { user: Parameters<typeof assertCanSetRole>[0] };
+    db: ScopedDb;
+  },
+  organizationId: string,
+  roleId: string
+) {
+  if (isPharmacyContext(ctx)) return;
+  const permissions = await ctx.db.organizationRolePermission.findMany({
+    where: { organizationId, organizationRoleId: roleId },
+    select: { capability: true, effect: true },
+  });
+  await assertHoldsCapabilities(ctx.session.user, ctx.db, allowedCapabilities(permissions));
+}
+
 export const organizationAdminRouter = router({
   pharmacySettings: organizationPharmacySettingsRouter,
   // Shares POST /api/assistant's availability check: the launcher is enabled only when
@@ -160,7 +193,7 @@ export const organizationAdminRouter = router({
         operation: 'UPDATE',
         description: `${saved.askFathomEnabled ? 'Enabled' : 'Disabled'} company Ask Fathom chat`,
       });
-      const provider = readAIProviderReadiness();
+      const provider = await readProviderReadiness();
       return askFathomAvailability(
         { organizationId: saved.id, askFathomEnabled: saved.askFathomEnabled },
         provider,
@@ -280,6 +313,82 @@ export const organizationAdminRouter = router({
       return { ...access, ticking };
     }),
 
+  /** OW2: members whose all-branches access came from the administrator conversion; owner only. */
+  convertedBranchAccess: adminProcedure.query(async ({ ctx }) => {
+    assertPharmacySubRoles(ctx);
+    const orgId = organizationId(ctx);
+    const review = await listConvertedBranchAccess(ctx.db, {
+      organizationId: orgId,
+      actorId: ctx.session.user.id,
+      supportSession: supportSession(ctx),
+    });
+    // An organisation with no owner has nobody to review: tell platform support once.
+    if (!supportSession(ctx))
+      await withPlatformDb((platformDb) =>
+        reportOrganisationWithoutOwner(ctx.db, platformDb, orgId)
+      ).catch((error: unknown) => {
+        // Never swallowed: nobody can review the conversion and support has not been told.
+        console.error('[organization-admin] could not report an organisation with no owner', {
+          organizationId: orgId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return false;
+      });
+    return review;
+  }),
+
+  /** OW3: the owner keeps a converted administrator's all-branches access; it leaves the review. */
+  keepConvertedBranchAccess: adminProcedure
+    .meta(refuseSupportSession)
+    .input(
+      z
+        .object({
+          userId: z.string().trim().min(1).max(128),
+          pin: z.string().min(1).max(64).optional(),
+        })
+        .strict()
+    )
+    .mutation(async ({ ctx, input }) => {
+      assertPharmacySubRoles(ctx);
+      // Giving every-branch reach is as weighty as a weighty sub-role: the owner's fresh PIN, on
+      // the same shared verifier, checked in its own transaction before the change and never
+      // written to the request audit row.
+      annotateAudit(ctx, { skipInput: true, targetType: 'User', targetId: input.userId });
+      refuseSupportSessionPin({ supportSession: supportSession(ctx) });
+      // OW4: the owner check runs BEFORE the PIN is verified, so a person who is not the owner
+      // is refused without touching the owner's PIN attempts or lockout.
+      await assertCanKeepConvertedBranchAccess(ctx.db, {
+        organizationId: organizationId(ctx),
+        actorId: ctx.session.user.id,
+      });
+      if (
+        !(await verifyAccessPin({
+          organizationId: organizationId(ctx),
+          actorId: ctx.session.user.id,
+          pin: input.pin,
+          action: 'organizationAdmin.keepConvertedBranchAccess',
+        }))
+      )
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Enter your own PIN to keep this access.',
+        });
+      const kept = await ctx.db.$transaction((tx) =>
+        keepConvertedBranchAccess(tx as unknown as ScopedDb, {
+          organizationId: organizationId(ctx),
+          actorId: ctx.session.user.id,
+          userId: input.userId,
+          supportSession: supportSession(ctx),
+        })
+      );
+      if (!kept)
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'There is no converted access to keep.',
+        });
+      return { kept: true };
+    }),
+
   /**
    * DEV-959B: tick or untick one sub-role for one pharmacy member. Stored as a personal
    * exception on top of their role; see `member-sub-role-edit.ts` for every rule enforced.
@@ -298,6 +407,7 @@ export const organizationAdminRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       // The PIN never reaches the request audit row; the change writes its own.
+      await assertCanSetRole(ctx.session.user, ctx.db, { type: 'User', id: input.userId });
       annotateAudit(ctx, { skipInput: true, targetType: 'User', targetId: input.userId });
       assertPharmacySubRoles(ctx);
       return setPharmacyMemberSubRole(ctx.db, {
@@ -324,6 +434,7 @@ export const organizationAdminRouter = router({
         .strict()
     )
     .mutation(async ({ ctx, input }) => {
+      await assertCanSetRole(ctx.session.user, ctx.db, { type: 'User', id: input.userId });
       annotateAudit(ctx, { skipInput: true, targetType: 'User', targetId: input.userId });
       assertPharmacySubRoles(ctx);
       return applyPharmacyMemberRoleTemplate(ctx.db, {
@@ -634,6 +745,7 @@ export const organizationAdminRouter = router({
     .mutation(async ({ ctx, input }) => {
       const id = organizationId(ctx);
       const { id: roleId, permissions, pin, ...values } = input;
+      await assertCanSetRole(ctx.session.user, ctx.db, { type: 'User' });
       const pinVerified = await verifyMemberEditPin(ctx, id, pin, 'organizationAdmin.upsertRole');
       const role = await ctx.db.$transaction(async (tx) => {
         // DEV-959B: in a pharmacy, everyone who holds the role passes the access rules.
@@ -719,6 +831,13 @@ export const organizationAdminRouter = router({
               });
           }
         }
+        // Nobody may add a permission they do not hold themselves.
+        const held = new Set(allowedCapabilities(existingPermissions));
+        await assertHoldsCapabilities(
+          ctx.session.user,
+          tx as unknown as ScopedDb,
+          allowedCapabilities(permissions).filter((capability) => !held.has(capability))
+        );
         const saved = roleId
           ? await tx.organizationRole.update({ where: { id: roleId }, data: values })
           : await tx.organizationRole.create({ data: { organizationId: id, ...values } });
@@ -786,7 +905,7 @@ export const organizationAdminRouter = router({
       const id = organizationId(ctx);
       const before = await ctx.db.user.findFirst({
         where: { id: input.id, organizationId: id },
-        select: { id: true, status: true, role: true, email: true },
+        select: { id: true, status: true, role: true, email: true, organizationRoleId: true },
       });
       if (!before) throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found.' });
       const department = await ctx.db.organizationDepartment.findFirst({
@@ -794,13 +913,24 @@ export const organizationAdminRouter = router({
         select: { id: true },
       });
       if (!department) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid department.' });
-      const activating = !occupiesSeat(before.status) && occupiesSeat(input.status);
       if (input.organizationRoleId) {
         const role = await ctx.db.organizationRole.findFirst({
           where: { id: input.organizationRoleId, organizationId: id },
           select: { id: true },
         });
         if (!role) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid custom role.' });
+      }
+      // The edit form always resends the current roles; only an actual grant,
+      // change or revoke needs `team:setRole` (same rule as team.adminUpdateMember).
+      if (input.role !== before.role || input.organizationRoleId !== before.organizationRoleId) {
+        await assertCanSetRole(ctx.session.user, ctx.db, {
+          type: 'User',
+          id: before.id,
+          targetRole: input.role,
+        });
+        if (input.organizationRoleId && input.organizationRoleId !== before.organizationRoleId) {
+          await assertMayAssignRole(ctx, id, input.organizationRoleId);
+        }
       }
       if (before.id === ctx.session.user.id && input.status === 'INACTIVE') {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'You cannot deactivate yourself.' });
@@ -818,25 +948,40 @@ export const organizationAdminRouter = router({
             describe: (name) => `Changed the role or status of ${name}`,
           },
           async () => {
-            const value = await updateMemberRow(transaction, before);
+            const value = await updateMemberRow(transaction);
             return { targetId: value.id, value };
           }
         )
       );
-      async function updateMemberRow(
-        tx: Prisma.TransactionClient,
-        member: NonNullable<typeof before>
-      ) {
+      async function updateMemberRow(tx: Prisma.TransactionClient) {
+        // Serialize member edits per organization, then re-read the member under that lock
+        // (as team.ts does): the pre-transaction read can be stale by now, so the role gate
+        // and the last-admin rules run against what is actually stored.
+        await tx.$queryRaw`SELECT "id" FROM "organizations" WHERE "id" = ${id} FOR UPDATE`;
+        const member = await tx.user.findFirst({
+          where: { id: input.id, organizationId: id },
+          select: { id: true, status: true, role: true, email: true, organizationRoleId: true },
+        });
+        if (!member) throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found.' });
+        if (input.role !== member.role || input.organizationRoleId !== member.organizationRoleId) {
+          await assertCanSetRole(ctx.session.user, tx, {
+            type: 'User',
+            id: member.id,
+            targetRole: input.role,
+          });
+          if (input.organizationRoleId && input.organizationRoleId !== member.organizationRoleId) {
+            await assertMayAssignRole(ctx, id, input.organizationRoleId);
+          }
+        }
+        const activating = !occupiesSeat(member.status) && occupiesSeat(input.status);
         const removesActiveAdmin =
           member.role === 'ADMIN' &&
           member.status === 'ACTIVE' &&
           (input.role !== 'ADMIN' || input.status !== 'ACTIVE');
 
-        // Serialize every transition that can remove an active admin. Reading the
-        // count before taking this lock would let two concurrent demotions both
-        // observe the other admin and leave the organization with none.
+        // Every transition that can remove an active admin runs under the organization
+        // lock taken above, so two concurrent demotions cannot both observe the other admin.
         if (removesActiveAdmin) {
-          await tx.$queryRaw`SELECT "id" FROM "organizations" WHERE "id" = ${id} FOR UPDATE`;
           const activeAdmins = await tx.user.count({
             where: { organizationId: id, role: 'ADMIN', status: 'ACTIVE' },
           });
@@ -896,6 +1041,7 @@ export const organizationAdminRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const id = organizationId(ctx);
+      await assertCanSetRole(ctx.session.user, ctx.db, { type: 'User', targetRole: input.role });
       const department = await ctx.db.organizationDepartment.findFirst({
         where: { organizationId: id, key: input.department, active: true },
         select: { id: true },
@@ -907,6 +1053,7 @@ export const organizationAdminRouter = router({
           select: { id: true },
         });
         if (!role) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid custom role.' });
+        await assertMayAssignRole(ctx, id, input.organizationRoleId);
       }
       const existing = await ctx.db.user.findFirst({
         where: { organizationId: id, email: input.email },

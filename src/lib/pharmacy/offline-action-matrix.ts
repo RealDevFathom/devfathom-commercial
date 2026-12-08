@@ -76,14 +76,14 @@ export const OFFLINE_ACTION_MATRIX: readonly OfflineActionRule[] = [
     allowedOffline: true,
     requiresSnapshots: ['CATALOG'],
     requires: [],
-    rationale: 'Search reads the cached catalogue and changes nothing.',
+    rationale: 'Search reads the cached catalog and changes nothing.',
   },
   {
     action: 'SCAN_BARCODE',
     allowedOffline: true,
     requiresSnapshots: ['CATALOG'],
     requires: [],
-    rationale: 'A scan resolves a barcode in the cached catalogue and changes nothing.',
+    rationale: 'A scan resolves a barcode in the cached catalog and changes nothing.',
   },
   {
     action: 'CASH_OTC_SALE',

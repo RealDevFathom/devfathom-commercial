@@ -104,6 +104,10 @@ it('allows retry after a refused approval PIN without claiming an unknown write'
 });
 
 it('explains a receipt reversal refused because the stock moved on (DEV-610)', async () => {
+  await expect(fail(new Error('REVERSAL_RECALL_HOLD'), true)).resolves.toMatchObject({
+    message: expect.stringContaining('A recall holds stock from this receipt'),
+    outcome: 'rejected',
+  });
   await expect(fail(new Error('REVERSAL_STOCK_MOVED'), true)).resolves.toMatchObject({
     message: expect.stringContaining('sold, transferred'),
     outcome: 'rejected',

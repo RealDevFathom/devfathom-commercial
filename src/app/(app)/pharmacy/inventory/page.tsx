@@ -1,10 +1,16 @@
+import { approvalSecretKindFor } from '@/lib/approval-authenticator';
+import { OWN_APPROVAL_INPUT } from '@/lib/approval-secret-input';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { browserUuid } from '@/lib/browser-uuid';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 
+import { BlockedBatches } from '@/components/pharmacy/inventory/blocked-batches';
 import { BranchAssignmentRequired } from '@/components/pharmacy/inventory/branch-assignment-required';
+import { LotPager } from '@/components/pharmacy/inventory/lot-pager';
+import { LotPicker } from '@/components/pharmacy/inventory/lot-picker';
+import { LotSearch } from '@/components/pharmacy/inventory/lot-search';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
@@ -30,9 +36,38 @@ import {
   PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE,
   pharmacyActionErrorMessage,
 } from '@/lib/pharmacy/action-error-message';
+import { releaseBatchRefusal } from '@/lib/pharmacy/batch-release';
+import { readBlockedBatches } from '@/lib/pharmacy/blocked-batches';
 import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
 import { PharmacyInventoryError } from '@/lib/pharmacy/inventory';
+import {
+  readDraftLotsByMedicine,
+  readInventoryStockTotals,
+  type InventoryLotRow,
+} from '@/lib/pharmacy/inventory-lot-page';
+import {
+  inventoryPickerOptions,
+  inventoryPickerQuery,
+  INVENTORY_PICKER_KINDS,
+  type InventoryPickerKind,
+} from '@/lib/pharmacy/inventory-lot-picker';
 import { formatLotExpiry } from '@/lib/pharmacy/product-class';
+import {
+  recallBranchesToAcknowledgeFor,
+  untrackedStockForMedicines,
+} from '@/lib/pharmacy/untracked-stock';
+import {
+  recallActorReach,
+  recallNoticeBranchIdsFor,
+  RECALL_ACKNOWLEDGE_REFUSAL,
+  RECALL_ALL_BRANCHES_REFUSAL,
+} from '@/lib/pharmacy/recall-branch-reach';
+import {
+  RECALL_NOTHING_HERE_REFUSAL,
+  recallReachRefusal,
+  recallStateRefusal,
+} from '@/lib/pharmacy/recall-refusal';
+import { UntrackedStockNotice } from '@/components/pharmacy/untracked-stock-notice';
 import {
   listQuarantineHolds,
   QUARANTINE_SAFETY_RELEASE_REFUSED,
@@ -41,6 +76,7 @@ import {
 import { lotStockBreakdown } from '@/lib/pharmacy/stock-breakdown';
 import { writeOffWitnessOptions } from '@/lib/pharmacy/write-off-witness';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
+import { workspaceTimezone } from '@/lib/timezone';
 import {
   admittedInventoryBranchIds,
   pharmacyInventoryRouter,
@@ -49,7 +85,12 @@ import { renderStockComposition } from '@/lib/pharmacy/counter';
 import { createTRPCContext } from '@/server/trpc';
 import { TRPCError } from '@trpc/server';
 
-import { BATCH_NOT_RECORDED, batchNumberLabel, batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
+import {
+  BATCH_NOT_RECORDED,
+  batchNumberLabel,
+  batchPhrase,
+  hasKnownExpiryPassed,
+} from '@/lib/pharmacy/unrecorded-batch';
 
 import { BreakPackForm } from './break-pack-form';
 
@@ -80,7 +121,15 @@ const tone = (value: string): 'neutral' | 'success' | 'warning' | 'danger' =>
         : 'neutral';
 // These recall procedures are gated by `regulatory` (pharmacy:safety), not pharmacy:inventory,
 // so a refusal on them must not be explained as missing inventory access.
-const SAFETY_GATED_ACTIONS = new Set(['create-recall', 'ack-recall', 'close-recall']);
+/** Recall actions whose branch-reach refusal the page repeats word for word. */
+const RECALL_REFUSAL_ACTIONS = new Set(['create-recall', 'ack-recall', 'close-recall']);
+
+const SAFETY_GATED_ACTIONS = new Set([
+  'create-recall',
+  'ack-recall',
+  'close-recall',
+  'release-batch',
+]);
 
 async function tenantContext() {
   const actor = await resolveTenantActor();
@@ -117,6 +166,12 @@ function lotProductLabel(lot: {
     : lot.batch.medicine.productName;
 }
 
+/** A page number from the URL: a positive whole number, otherwise the first page. */
+function pageNumber(value: string | undefined) {
+  const page = Number(value);
+  return Number.isInteger(page) && page >= 1 ? page : 1;
+}
+
 function Empty({ children }: { children: React.ReactNode }) {
   return (
     <p className="rounded-[var(--radius-sm)] bg-surface-sunken p-5 text-sm text-text-muted">
@@ -128,12 +183,19 @@ function Empty({ children }: { children: React.ReactNode }) {
 function Submit({
   children,
   destructive = false,
+  disabled = false,
 }: {
   children: React.ReactNode;
   destructive?: boolean;
+  disabled?: boolean;
 }) {
   return (
-    <Button size="sm" type="submit" variant={destructive ? 'destructive' : 'secondary'}>
+    <Button
+      disabled={disabled}
+      size="sm"
+      type="submit"
+      variant={destructive ? 'destructive' : 'secondary'}
+    >
       {children}
     </Button>
   );
@@ -204,7 +266,17 @@ async function inventoryControlAllowed(ctx: InventoryContext): Promise<boolean> 
 export default async function PharmacyInventoryPage({
   searchParams,
 }: {
-  searchParams: Promise<{ branch?: string; notice?: string; kind?: string }>;
+  searchParams: Promise<{
+    branch?: string;
+    notice?: string;
+    kind?: string;
+    page?: string;
+    q?: string;
+    loc?: string;
+    expiredPage?: string;
+    heldPage?: string;
+    release?: string;
+  }>;
 }) {
   const query = await searchParams;
   const ctx = await tenantContext();
@@ -240,6 +312,24 @@ export default async function PharmacyInventoryPage({
   // #979: `createLocation` is an inventory-control write; a counter-only role
   // is not offered a form the server would refuse.
   const canControlInventory = await inventoryControlAllowed(ctx);
+  // Server-side refusal before any stock, count, transfer, recall or signal read: a signed-in
+  // member with neither inventory nor safety permission (e.g. a cashier assigned to the branch)
+  // gets no data. Safety staff keep the page: it is where they release safety quarantine and
+  // acknowledge safety recalls.
+  if (!canControlInventory && !(await safetyReleaseAllowed(ctx))) {
+    return (
+      <div className="min-w-0 space-y-6">
+        <PageHeader
+          eyebrow="Pharmacy operations"
+          heading="Inventory"
+          description="Lots, counts, transfers, recalls, and ranked stock actions."
+        />
+        <SectionCard title="Permission required">
+          <p className="text-sm text-text-muted">{PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE}</p>
+        </SectionCard>
+      </div>
+    );
+  }
   const viewerId = ctx.session.user.id;
   // DEV-594: offer the expiry advisor where the owner reviews expiring stock.
   const advice = await readPharmacyAdviceAccess(ctx);
@@ -292,63 +382,59 @@ export default async function PharmacyInventoryPage({
   }
 
   const caller = pharmacyInventoryRouter.createCaller(ctx);
+  // The search box and location filter live in the URL and narrow all three stock lists. The
+  // reader searches medicine name, brand, batch number and supplier, and only this branch's lots.
+  const searchTerm = (query.q ?? '').trim().slice(0, 100);
+  const locationFilter = (query.loc ?? '').trim().slice(0, 128);
+  const lotFilter = {
+    ...(searchTerm ? { search: searchTerm } : {}),
+    ...(locationFilter ? { locationId: locationFilter } : {}),
+  };
   // DEV-660: the gated read admits the branch (and, for a tenant ADMIN without an
   // assignment, writes the exception's audit row) before any direct stock read.
   const nearExpiry = await caller.nearExpiryBoard({ branchId: branch.id });
   const [
     organizationLocations,
-    lots,
+    sellablePage,
+    expiredPage,
+    heldPage,
+    recallLotPage,
+    totals,
     counts,
     transfers,
     recalls,
     signals,
     writeOffWitnesses,
     temperatureLogs,
+    approvalKind,
   ] = await Promise.all([
     ctx.db.pharmacyStockLocation.findMany({
       where: { organizationId, active: true },
       orderBy: { name: 'asc' },
     }),
-    ctx.db.pharmacyInventoryLot.findMany({
-      where: { organizationId, branchId: branch.id },
-      orderBy: [{ batch: { expiresAt: 'asc' } }, { createdAt: 'asc' }],
-      include: {
-        batch: {
-          include: {
-            medicine: {
-              select: {
-                productName: true,
-                brandName: true,
-                strengths: {
-                  orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-                  select: { value: true, unit: true, ingredient: { select: { name: true } } },
-                },
-              },
-            },
-          },
-        },
-        balances: { include: { location: true } },
-        // DEV-727: the received pack hierarchy, so stock reads as boxes + strips.
-        packLevel: {
-          select: {
-            presentation: {
-              select: {
-                dosageForm: true,
-                packLevels: {
-                  where: { organizationId },
-                  select: {
-                    id: true,
-                    level: true,
-                    parentPackLevelId: true,
-                    unitsPerParent: true,
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
+    // One page of each stock list, filtered and ordered in the database, plus unit totals for the
+    // whole branch from one aggregate query. Nothing here reads every lot.
+    caller.inventoryLotPage({
+      branchId: branch.id,
+      status: 'sellable',
+      page: pageNumber(query.page),
+      ...lotFilter,
     }),
+    caller.inventoryLotPage({
+      branchId: branch.id,
+      status: 'expired',
+      page: pageNumber(query.expiredPage),
+      ...lotFilter,
+    }),
+    caller.inventoryLotPage({
+      branchId: branch.id,
+      status: 'held',
+      page: pageNumber(query.heldPage),
+      ...lotFilter,
+    }),
+    // The recall picker opens with the first batches, stock or not, as it did before paging.
+    caller.inventoryLotPage({ branchId: branch.id, ...inventoryPickerQuery('recall', '') }),
+    readInventoryStockTotals(ctx.db, { organizationId, branchId: branch.id }, new Date(observedAt)),
     ctx.db.pharmacyInventoryCount.findMany({
       where: { organizationId, branchId: branch.id },
       orderBy: { createdAt: 'desc' },
@@ -401,7 +487,24 @@ export default async function PharmacyInventoryPage({
       take: 20,
       include: { location: { select: { name: true } } },
     }),
+    approvalSecretKindFor(ctx.db, organizationId),
   ]);
+  const approval = OWN_APPROVAL_INPUT[approvalKind];
+  const approvalName = approvalKind === 'CODE' ? approval.secret : 'PIN';
+  // Each list keeps its own page in the URL; the other lists stay where they were.
+  const pagerHref = (change: { page?: number; expiredPage?: number; heldPage?: number }) => {
+    const pages = {
+      page: sellablePage.page,
+      expiredPage: expiredPage.page,
+      heldPage: heldPage.page,
+      ...change,
+    };
+    const params = new URLSearchParams({ branch: branch.id });
+    if (searchTerm) params.set('q', searchTerm);
+    if (locationFilter) params.set('loc', locationFilter);
+    for (const [key, value] of Object.entries(pages)) if (value > 1) params.set(key, String(value));
+    return `${route}?${params}`;
+  };
   const branchNames = new Map(branches.map((item) => [item.id, item.name]));
   const locations = organizationLocations.filter((item) => item.branchId === branch.id);
   const destinationLocations = organizationLocations.filter((item) => item.branchId !== branch.id);
@@ -419,25 +522,48 @@ export default async function PharmacyInventoryPage({
   const cycleCount = canControlInventory
     ? await caller.dailyCycleCountList({ branchId: branch.id })
     : [];
-  const available = lots.flatMap((lot) =>
-    lot.balances
-      .filter((balance) => balance.disposition === 'AVAILABLE' && balance.onHandUnits > 0)
-      .map((balance) => ({ lot, balance }))
+  const positionsOf = (rows: InventoryLotRow[], disposition: string) =>
+    rows.flatMap((lot) =>
+      lot.balances
+        .filter((balance) => balance.disposition === disposition && balance.onHandUnits > 0)
+        .map((balance) => ({ lot, balance }))
+    );
+  // The lots on the pages in view; the pickers below offer these lots.
+  const lots = [
+    ...new Map(
+      [...sellablePage.rows, ...expiredPage.rows, ...heldPage.rows].map((lot) => [lot.id, lot])
+    ).values(),
+  ];
+  // P08: a lot whose known expiry has passed is refused at the counter, so it is neither counted
+  // as available nor placed in the sell order; it is listed for quarantine instead. An
+  // unrecorded expiry is never treated as expired. The database already split the two lists.
+  const expiryCutoff = new Date(observedAt);
+  const sellable = positionsOf(sellablePage.rows, 'AVAILABLE').filter(
+    ({ lot }) => !hasKnownExpiryPassed(lot.batch.expiresAt, expiryCutoff)
   );
-  const quarantined = lots.flatMap((lot) =>
-    lot.balances
-      .filter((balance) => balance.disposition === 'QUARANTINE' && balance.onHandUnits > 0)
-      .map((balance) => ({ lot, balance }))
+  const expiredAvailable = positionsOf(expiredPage.rows, 'AVAILABLE').filter(({ lot }) =>
+    hasKnownExpiryPassed(lot.batch.expiresAt, expiryCutoff)
   );
-  // Damaged holds can only leave inventory; they are never released back to sale.
-  const damaged = lots.flatMap((lot) =>
-    lot.balances
-      .filter((balance) => balance.disposition === 'DAMAGED' && balance.onHandUnits > 0)
-      .map((balance) => ({ lot, balance }))
+  // The sell order is the lot's place in earliest-expiry order across all pages, so a later page
+  // continues the numbering.
+  const sellRank = new Map(
+    sellablePage.rows.map(
+      (lot, index) => [lot.id, (sellablePage.page - 1) * sellablePage.pageSize + index + 1] as const
+    )
   );
+  const quarantined = positionsOf(heldPage.rows, 'QUARANTINE');
   // DEV-1052: who placed each hold, and which of them this person may release. A hold the
   // read cannot account for is shown, and treated, as a safety hold.
   const canReleaseSafety = await safetyReleaseAllowed(ctx);
+  const recalledBatches = await readBlockedBatches(ctx.db, {
+    organizationId,
+    branchId: branch.id,
+  });
+  const releasedAtFormat = new Intl.DateTimeFormat('en-PK', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+    timeZone: workspaceTimezone(ctx.organization?.timezone),
+  });
   const quarantineHolds = quarantined.length
     ? await listQuarantineHolds(ctx.db, { organizationId, branchId: branch.id })
     : new Map<string, QuarantineHoldView>();
@@ -455,18 +581,92 @@ export default async function PharmacyInventoryPage({
       return { lot, balance, hold, releasableUnits };
     });
   const releasableQuarantined = heldPositions.filter((row) => row.releasableUnits > 0);
-  const writeOffPositions = [...available, ...quarantined, ...damaged];
-  const totalUnits = available.reduce((sum, row) => sum + row.balance.onHandUnits, 0);
-  const draftLotByMedicine = new Map(
-    available.map(({ lot }) => [lot.batch.medicineId, lot] as const)
+  // P09: the expiry quarantine admits Manage stock or pharmacy safety, the same two checks
+  // as `canControlInventory` and `canReleaseSafety` above.
+  const canQuarantineExpired = canControlInventory || canReleaseSafety;
+  // Branch-level facts, so a search that matches nothing in view never hides a picker.
+  const hasAvailableStock = totals.sellableUnits + totals.expiredUnits > 0;
+  const hasWriteOffStock = hasAvailableStock || totals.heldUnits > 0;
+  const totalUnits = totals.sellableUnits;
+  const expiredUnits = totals.expiredUnits;
+  const draftLotByMedicine = await readDraftLotsByMedicine(
+    ctx.db,
+    { organizationId, branchId: branch.id },
+    [...new Set(signals.map((signal) => signal.medicineId))]
   );
   const compositionByLotId = new Map(
     lots.map((lot) => [lot.id, renderStockComposition(lot.batch.medicine.strengths)] as const)
   );
-  const heldUnits = lots
-    .flatMap((lot) => lot.balances)
-    .filter((b) => b.disposition !== 'AVAILABLE')
-    .reduce((sum, b) => sum + b.onHandUnits, 0);
+  const heldUnits = totals.heldUnits;
+
+  // Typing in a lot picker asks for up to 20 matches in this branch. The branch is bound here on
+  // the server; the browser sends only the picker and the typed text. The read is the gated
+  // `inventoryLotPage`, so a lot outside the branch the caller may use is never returned.
+  const pickerBranchId = branch.id;
+  async function lookupLots(kind: InventoryPickerKind, term: string) {
+    'use server';
+    if (!INVENTORY_PICKER_KINDS.includes(kind) || typeof term !== 'string') return [];
+    const actionCtx = await tenantContext();
+    if (!actionCtx?.session?.user) return [];
+    const page = await pharmacyInventoryRouter
+      .createCaller(actionCtx)
+      .inventoryLotPage({ branchId: pickerBranchId, ...inventoryPickerQuery(kind, term) });
+    return inventoryPickerOptions(kind, page.rows);
+  }
+  const lookupFor = (kind: InventoryPickerKind) => lookupLots.bind(null, kind);
+  const countOptions = inventoryPickerOptions('count', [...sellablePage.rows, ...expiredPage.rows]);
+  const transferOptions = inventoryPickerOptions('transfer', [
+    ...sellablePage.rows,
+    ...expiredPage.rows,
+  ]);
+  const writeOffOptions = inventoryPickerOptions('writeOff', lots);
+  const recallOptions = inventoryPickerOptions('recall', recallLotPage.rows);
+  // UR1: an open recall for a medicine that has untracked stock on this branch says so, with the
+  // shelf, so staff check it by hand. Informational only; nothing is blocked because of it.
+  const openRecalls = recalls.filter((recall) => recall.status === 'OPEN');
+  const recallBatchIds = recalls.flatMap((recall) => (recall.batchId ? [recall.batchId] : []));
+  const recallBatchMedicines = recallBatchIds.length
+    ? await ctx.db.pharmacyManufacturingBatch.findMany({
+        where: { organizationId, id: { in: recallBatchIds } },
+        select: { id: true, medicineId: true },
+      })
+    : [];
+  const medicineOfRecall = (recall: { medicineId: string | null; batchId: string | null }) =>
+    recall.medicineId ??
+    recallBatchMedicines.find((batch) => batch.id === recall.batchId)?.medicineId ??
+    null;
+  const untrackedByMedicine = await untrackedStockForMedicines(
+    ctx.db,
+    organizationId,
+    [...new Set(openRecalls.flatMap((recall) => medicineOfRecall(recall) ?? []))],
+    [branch.id],
+    // A medicine recall that quarantined this stock must not make the notice vanish.
+    { includeQuarantined: true }
+  );
+  // RC3: what this person may do, from the same reach the server checks. A button the server
+  // would refuse is disabled, with the reason in plain words beside it.
+  const recallReach = await recallActorReach(ctx.db, {
+    organizationId,
+    actorId: ctx.session.user.id,
+  });
+  const canAcknowledgeHere = recallReach.branchIds.has(branch.id);
+  // One read of the touched branches serves every open recall.
+  const touchedByRecall = await recallNoticeBranchIdsFor(ctx.db, organizationId, openRecalls);
+  const recallsCloseable = new Map<string, boolean>(
+    openRecalls.map((recall) => [
+      recall.id,
+      recallReach.all ||
+        [...(touchedByRecall.get(recall.id) ?? [])].every((id) => recallReach.branchIds.has(id)),
+    ])
+  );
+  // The "n/m branches acknowledged" count: m is the ACTIVE branches the recall touches, from the
+  // same list the close rule and the recall screen use. Numbers only; no other branch is named.
+  const toAcknowledge = await recallBranchesToAcknowledgeFor(
+    ctx.db,
+    organizationId,
+    recalls,
+    (recall) => medicineOfRecall(recall) ?? undefined
+  );
 
   async function perform(data: FormData) {
     'use server';
@@ -560,7 +760,17 @@ export default async function PharmacyInventoryPage({
         };
         if (await hasInventoryAccess(actionCtx)) await actionCaller.releaseQuarantinedPart(release);
         else await actionCaller.releaseSafetyQuarantine(release);
-      } else if (action === 'allocate-transfer')
+      } else if (action === 'quarantine-expired')
+        // P08: the whole expired position, through the expiry quarantine (P09 gate).
+        await actionCaller.quarantineExpiring({
+          branchId,
+          inventoryLotId: field(data, 'position').split(':')[0]!,
+          stockLocationId: field(data, 'position').split(':')[1]!,
+          units: number(data, 'units'),
+          reason: field(data, 'reason'),
+          requestKey: field(data, 'requestKey'),
+        });
+      else if (action === 'allocate-transfer')
         await actionCaller.allocateTransfer({
           branchId,
           toBranchId: field(data, 'destination').split(':')[0]!,
@@ -602,6 +812,14 @@ export default async function PharmacyInventoryPage({
         });
       else if (action === 'close-recall')
         await actionCaller.closeRecall({ recallNoticeId: field(data, 'noticeId') });
+      else if (action === 'release-batch')
+        // The server decides: open recalls, permission and an already released batch are
+        // refused there, and the reason (5-500 characters) is audited with the release.
+        await actionCaller.setBatchState({
+          manufacturingBatchId: field(data, 'batchId'),
+          state: 'ACTIVE',
+          reason: field(data, 'reason'),
+        });
       else if (action === 'ack-signal')
         await actionCaller.acknowledgeSignal({ branchId, signalId: field(data, 'signalId') });
       else if (action === 'snooze-signal') {
@@ -632,7 +850,12 @@ export default async function PharmacyInventoryPage({
           quantityPacks: number(data, 'quantityPacks'),
         });
       else throw new Error('Choose a supported inventory action.');
-      destination = url(branchId, 'Inventory action completed.');
+      destination = url(
+        branchId,
+        action === 'release-batch'
+          ? 'Batch released. It is back on sale.'
+          : 'Inventory action completed.'
+      );
     } catch (error) {
       // Keep the thrown value out of the URL entirely: it can contain database, provider,
       // authorization, or validation details that are not safe to return to the browser.
@@ -642,10 +865,16 @@ export default async function PharmacyInventoryPage({
       const accessDenied =
         !SAFETY_GATED_ACTIONS.has(action) &&
         isPharmacyActionForbidden(error) &&
-        !(await hasInventoryAccess(actionCtx));
+        !(await hasInventoryAccess(actionCtx)) &&
+        // The expiry quarantine also admits pharmacy safety: holding it is not missing access.
+        !(action === 'quarantine-expired' && actionCtx && (await safetyReleaseAllowed(actionCtx)));
       destination = url(
         branchId,
-        (action === 'release-quarantine' ? quarantineReleaseRefusal(error) : null) ??
+        (action === 'release-batch' ? releaseBatchRefusal(error) : null) ??
+          // RC3: the server's own plain sentence when a recall action is refused for branch reach.
+          (RECALL_REFUSAL_ACTIONS.has(action) ? recallReachRefusal(error) : null) ??
+          (action === 'ack-recall' ? recallStateRefusal(error) : null) ??
+          (action === 'release-quarantine' ? quarantineReleaseRefusal(error) : null) ??
           (accessDenied
             ? PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE
             : pharmacyActionErrorMessage('inventory')),
@@ -710,7 +939,15 @@ export default async function PharmacyInventoryPage({
         </form>
       </SectionCard>
       <section aria-label="Inventory summary" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Stat label="Available units" value={totalUnits.toLocaleString()} sub="Ledger projection" />
+        <Stat
+          label="Available units"
+          value={totalUnits.toLocaleString()}
+          sub={
+            expiredUnits > 0
+              ? `${expiredUnits.toLocaleString()} expired units not counted`
+              : 'Ledger projection'
+          }
+        />
         <Stat
           label="Held units"
           value={heldUnits.toLocaleString()}
@@ -725,7 +962,19 @@ export default async function PharmacyInventoryPage({
       </section>
 
       <SectionCard title="Lots by earliest expiry" eyebrow="Stock on hand">
-        {available.length === 0 ? (
+        <div className="mb-4">
+          <LotSearch
+            inputClassName={inputClass}
+            locationId={locationFilter}
+            locations={locations.map((item) => ({ id: item.id, name: item.name }))}
+            search={searchTerm}
+          />
+        </div>
+        {sellablePage.total === 0 && (searchTerm || locationFilter) ? (
+          <Empty>
+            No sellable lots match this search. Clear the search or location to see every lot.
+          </Empty>
+        ) : sellablePage.total + expiredPage.total === 0 ? (
           <Empty>
             No available lots yet. Set up a medicine and its pack, then import your opening count or
             receive a supplier delivery.
@@ -750,6 +999,10 @@ export default async function PharmacyInventoryPage({
               </Link>
             </span>
           </Empty>
+        ) : sellablePage.total === 0 ? (
+          <Empty>
+            Nothing here can be sold: every available lot has expired. Quarantine it below.
+          </Empty>
         ) : (
           <Table
             containerProps={{
@@ -772,11 +1025,11 @@ export default async function PharmacyInventoryPage({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {available.map(({ lot, balance }, index) => {
+              {sellable.map(({ lot, balance }) => {
                 const composition = renderStockComposition(lot.batch.medicine.strengths);
                 return (
                   <TableRow key={`${lot.id}:${balance.stockLocationId}:${balance.disposition}`}>
-                    <TableCell className="font-mono">#{index + 1}</TableCell>
+                    <TableCell className="font-mono">#{sellRank.get(lot.id)}</TableCell>
                     <TableCell>
                       <span className="font-medium text-text-strong">
                         {lot.batch.medicine.brandName ?? lot.batch.medicine.productName}
@@ -801,7 +1054,9 @@ export default async function PharmacyInventoryPage({
                       </Link>
                     </TableCell>
                     <TableCell>{formatLotExpiry(lot.batch.expiresAt, when)}</TableCell>
-                    <TableCell>{balance.location.name}</TableCell>
+                    <TableCell className="[overflow-wrap:anywhere]">
+                      {balance.location.name}
+                    </TableCell>
                     <TableCell>
                       <StatusPill
                         status={label(balance.disposition)}
@@ -854,7 +1109,117 @@ export default async function PharmacyInventoryPage({
             </TableBody>
           </Table>
         )}
+        <LotPager
+          label="Inventory lot pages"
+          page={sellablePage.page}
+          pageCount={sellablePage.pageCount}
+          total={sellablePage.total}
+          hrefFor={(page) => pagerHref({ page })}
+        />
       </SectionCard>
+
+      {expiredPage.total > 0 ? (
+        <SectionCard title="Expired — quarantine" eyebrow="Not sellable">
+          <p className="mb-4 text-sm text-text-muted">
+            These lots have passed their expiry. The counter refuses them, so they are not counted
+            as available or placed in the sell order. Quarantine them to take them off the shelf
+            record.
+          </p>
+          <Table
+            containerProps={{
+              role: 'region',
+              'aria-label': 'Expired stock awaiting quarantine',
+              tabIndex: 0,
+              className:
+                'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+            }}
+          >
+            <TableHeader>
+              <TableRow>
+                <TableHead>Medicine / batch</TableHead>
+                <TableHead>Expiry</TableHead>
+                <TableHead>Location</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="text-right">Units</TableHead>
+                <TableHead className="text-right">Action</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {expiredAvailable.map(({ lot, balance }) => {
+                const name = lot.batch.medicine.brandName ?? lot.batch.medicine.productName;
+                return (
+                  <TableRow key={`${lot.id}:${balance.stockLocationId}:expired`}>
+                    <TableCell>
+                      <span className="font-medium text-text-strong">{name}</span>
+                      <span className="block text-xs text-text-muted">
+                        {lot.batch.batchNumber === null
+                          ? BATCH_NOT_RECORDED
+                          : batchPhrase(lot.batch.batchNumber)}{' '}
+                        · {lot.supplierName}
+                      </span>
+                    </TableCell>
+                    <TableCell>{formatLotExpiry(lot.batch.expiresAt, when)}</TableCell>
+                    <TableCell className="[overflow-wrap:anywhere]">
+                      {balance.location.name}
+                    </TableCell>
+                    <TableCell>
+                      <StatusPill status="Expired" tone="danger" />
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {balance.onHandUnits.toLocaleString()}
+                    </TableCell>
+                    <TableCell className="whitespace-normal align-top text-right">
+                      {canQuarantineExpired ? (
+                        <form
+                          action={perform}
+                          className="ml-auto flex max-w-72 flex-col items-end gap-2"
+                        >
+                          <input name="action" type="hidden" value="quarantine-expired" />
+                          <input name="branchId" type="hidden" value={branch.id} />
+                          <input
+                            name="position"
+                            type="hidden"
+                            value={`${lot.id}:${balance.stockLocationId}`}
+                          />
+                          <input name="units" type="hidden" value={balance.onHandUnits} />
+                          <input
+                            name="requestKey"
+                            type="hidden"
+                            value={`ui-expired-quarantine:${browserUuid()}`}
+                          />
+                          <label className="w-full text-left text-xs text-text-body">
+                            Reason for {name}
+                            <Input
+                              className="mt-1"
+                              defaultValue="Expired: pulled from sale"
+                              maxLength={500}
+                              name="reason"
+                              required
+                            />
+                          </label>
+                          <Submit destructive>Quarantine expired stock</Submit>
+                        </form>
+                      ) : (
+                        <p className="text-xs text-text-muted">
+                          Quarantining expired stock needs Manage stock or Controlled medicines and
+                          safety — ask an owner.
+                        </p>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+          <LotPager
+            label="Expired lot pages"
+            page={expiredPage.page}
+            pageCount={expiredPage.pageCount}
+            total={expiredPage.total}
+            hrefFor={(page) => pagerHref({ expiredPage: page })}
+          />
+        </SectionCard>
+      ) : null}
 
       <div className="grid gap-6 xl:grid-cols-2">
         <SectionCard title="Locations" eyebrow="Storage">
@@ -871,12 +1236,14 @@ export default async function PharmacyInventoryPage({
           <div className="space-y-2">
             {locations.map((location) => (
               <div
-                className="flex items-center justify-between rounded-[var(--radius-sm)] border border-border-subtle p-3"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-border-subtle p-3"
                 key={location.id}
               >
-                <div>
-                  <p className="font-medium text-text-strong">{location.name}</p>
-                  <p className="text-xs text-text-muted">
+                <div className="min-w-0 flex-1 basis-48">
+                  <p className="font-medium text-text-strong [overflow-wrap:anywhere]">
+                    {location.name}
+                  </p>
+                  <p className="text-xs text-text-muted [overflow-wrap:anywhere]">
                     {label(location.kind)} · code {location.code}
                     {location.coldChain
                       ? ` · ${location.minimumTemperatureC}–${location.maximumTemperatureC} °C`
@@ -975,7 +1342,7 @@ export default async function PharmacyInventoryPage({
                   className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] bg-surface-sunken p-3 text-sm"
                   key={log.id}
                 >
-                  <span>
+                  <span className="min-w-0 [overflow-wrap:anywhere]">
                     {log.location.name} · {log.temperatureC} °C · {when(log.recordedAt)}
                   </span>
                   <StatusPill
@@ -1001,24 +1368,21 @@ export default async function PharmacyInventoryPage({
           </div>
         </SectionCard>
         <SectionCard title="Physical count" eyebrow="Stock count · frozen snapshot">
-          {available.length && locations.length ? (
-            <form action={perform} className="grid gap-3 sm:grid-cols-2">
+          {hasAvailableStock && locations.length ? (
+            <form
+              action={perform}
+              className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 [&>*]:min-w-0"
+            >
               <input name="action" type="hidden" value="create-count" />
               <input name="branchId" type="hidden" value={branch.id} />
-              <label className="text-sm sm:col-span-2">
-                Lot and location
-                <StudioSelect className={inputClass} name="position">
-                  {available.map(({ lot, balance }) => (
-                    <option
-                      key={`${lot.id}:${balance.stockLocationId}`}
-                      value={`${lot.id}:${balance.stockLocationId}`}
-                    >
-                      {lotProductLabel(lot)} · {batchPhrase(lot.batch.batchNumber, 'batch')} ·{' '}
-                      {balance.location.name}
-                    </option>
-                  ))}
-                </StudioSelect>
-              </label>
+              <LotPicker
+                className={inputClass}
+                initialOptions={countOptions}
+                label="Lot and location"
+                lookup={lookupFor('count')}
+                name="position"
+                searchLabel="Search lots to count"
+              />
               <label className="text-sm">
                 Variance threshold
                 <Input
@@ -1093,14 +1457,14 @@ export default async function PharmacyInventoryPage({
                     ) : null}
                     {count.status === 'AWAITING_COAUTH' && count.createdById === viewerId ? (
                       <label className="text-sm">
-                        Your PIN, if you work alone
+                        Your {approvalName}, if you work alone
                         <Input
                           autoComplete="off"
                           className="mt-1 w-32"
                           inputMode="numeric"
-                          maxLength={8}
+                          maxLength={approval.maxLength}
                           name="soloPin"
-                          pattern="[0-9]{4,8}"
+                          pattern={approval.pattern}
                           type="password"
                         />
                       </label>
@@ -1221,25 +1585,22 @@ export default async function PharmacyInventoryPage({
       ) : null}
 
       <SectionCard title="Adjustments and write-off custody" eyebrow="Stock corrections">
-        {writeOffPositions.length &&
+        {hasWriteOffStock &&
         (writeOffWitnesses.witnesses.length || writeOffWitnesses.soloSelfWitness) ? (
-          <form action={perform} className="grid gap-3 md:grid-cols-3">
+          <form
+            action={perform}
+            className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3 [&>*]:min-w-0"
+          >
             <input name="action" type="hidden" value="write-off" />
             <input name="branchId" type="hidden" value={branch.id} />
-            <label className="text-sm md:col-span-2">
-              Lot
-              <StudioSelect className={inputClass} name="position">
-                {writeOffPositions.map(({ lot, balance }) => (
-                  <option
-                    key={`${lot.id}:${balance.stockLocationId}:${balance.disposition}`}
-                    value={`${lot.id}:${balance.stockLocationId}:${balance.disposition}`}
-                  >
-                    {lotProductLabel(lot)} · {batchNumberLabel(lot.batch.batchNumber)} ·{' '}
-                    {balance.location.name} · {label(balance.disposition)}
-                  </option>
-                ))}
-              </StudioSelect>
-            </label>
+            <LotPicker
+              className={inputClass}
+              initialOptions={writeOffOptions}
+              label="Lot"
+              lookup={lookupFor('writeOff')}
+              name="position"
+              searchLabel="Search lots to write off"
+            />
             <label className="text-sm">
               Units
               <Input className="mt-1" min="1" name="units" required type="number" />
@@ -1260,21 +1621,24 @@ export default async function PharmacyInventoryPage({
               </StudioSelect>
             </label>
             <label className="text-sm">
-              Witness PIN
+              Witness {approvalName}
               <Input
                 autoComplete="off"
                 className="mt-1"
                 inputMode="numeric"
-                maxLength={8}
+                maxLength={approval.maxLength}
                 name="witnessPin"
-                pattern="[0-9]{4,8}"
+                pattern={approval.pattern}
                 required
                 type="password"
               />
               <span className="mt-1 block text-xs text-text-muted">
                 {writeOffWitnesses.soloSelfWitness
-                  ? 'Nobody else is assigned to this branch. Confirm with your own PIN; the self-witness is audited.'
-                  : 'The witness enters their own PIN here. Only colleagues assigned to this branch with a PIN can witness.'}
+                  ? `Nobody else is assigned to this branch. Confirm with your own ${approvalName}; the self-witness is audited.`
+                  : `The witness enters their own ${approvalName} here. Only colleagues assigned to this branch can witness.`}
+                {approvalKind === 'CODE'
+                  ? ' Use the current 6-digit code from the authenticator app.'
+                  : null}
               </span>
             </label>
             <label className="text-sm">
@@ -1306,7 +1670,7 @@ export default async function PharmacyInventoryPage({
             <ul className="mt-2 divide-y divide-border-subtle rounded-[var(--radius-sm)] border border-border-subtle">
               {heldPositions.map(({ lot, balance, hold, releasableUnits }) => (
                 <li className="p-3 text-sm" key={`${lot.id}:${balance.stockLocationId}`}>
-                  <p className="font-medium text-text-strong">
+                  <p className="font-medium text-text-strong [overflow-wrap:anywhere]">
                     {lotProductLabel(lot)} · {batchNumberLabel(lot.batch.batchNumber)} ·{' '}
                     {balance.location.name}
                   </p>
@@ -1344,6 +1708,13 @@ export default async function PharmacyInventoryPage({
             </ul>
           </div>
         ) : null}
+        <LotPager
+          label="Held lot pages"
+          page={heldPage.page}
+          pageCount={heldPage.pageCount}
+          total={heldPage.total}
+          hrefFor={(page) => pagerHref({ heldPage: page })}
+        />
         {releasableQuarantined.length ? (
           <form action={perform} className="mt-6 grid gap-3 md:grid-cols-3">
             <input name="action" type="hidden" value="release-quarantine" />
@@ -1384,24 +1755,21 @@ export default async function PharmacyInventoryPage({
         title="Inter-branch transfers"
         eyebrow="Branch transfers · allocate → approve → dispatch → receive"
       >
-        {available.length && destinationLocations.length ? (
-          <form action={perform} className="grid gap-3 md:grid-cols-3">
+        {hasAvailableStock && destinationLocations.length ? (
+          <form
+            action={perform}
+            className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3 [&>*]:min-w-0"
+          >
             <input name="action" type="hidden" value="allocate-transfer" />
             <input name="branchId" type="hidden" value={branch.id} />
-            <label className="text-sm md:col-span-2">
-              Stock
-              <StudioSelect className={inputClass} name="position">
-                {available.map(({ lot, balance }) => (
-                  <option
-                    key={`${lot.id}:${balance.stockLocationId}`}
-                    value={`${lot.id}:${balance.stockLocationId}`}
-                  >
-                    {lotProductLabel(lot)} · {batchNumberLabel(lot.batch.batchNumber)} ·{' '}
-                    {balance.location.name}
-                  </option>
-                ))}
-              </StudioSelect>
-            </label>
+            <LotPicker
+              className={inputClass}
+              initialOptions={transferOptions}
+              label="Stock"
+              lookup={lookupFor('transfer')}
+              name="position"
+              searchLabel="Search stock to transfer"
+            />
             <label className="text-sm">
               Destination branch and location
               <StudioSelect className={inputClass} name="destination">
@@ -1492,20 +1860,21 @@ export default async function PharmacyInventoryPage({
               Review DRAP recall alerts
             </Link>
           </p>
-          {lots.length ? (
-            <form action={perform} className="grid gap-3 sm:grid-cols-2">
+          {recallLotPage.total > 0 ? (
+            <form
+              action={perform}
+              className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 [&>*]:min-w-0"
+            >
               <input name="action" type="hidden" value="create-recall" />
               <input name="branchId" type="hidden" value={branch.id} />
-              <label className="text-sm sm:col-span-2">
-                Manufacturing batch
-                <StudioSelect className={inputClass} name="batchId">
-                  {lots.map((lot) => (
-                    <option key={lot.batch.id} value={lot.batch.id}>
-                      {lotProductLabel(lot)} · {batchPhrase(lot.batch.batchNumber, 'batch')}
-                    </option>
-                  ))}
-                </StudioSelect>
-              </label>
+              <LotPicker
+                className={inputClass}
+                initialOptions={recallOptions}
+                label="Manufacturing batch"
+                lookup={lookupFor('recall')}
+                name="batchId"
+                searchLabel="Search batches to recall"
+              />
               <label className="text-sm">
                 Recall reference
                 <Input className="mt-1" name="reference" required />
@@ -1526,6 +1895,9 @@ export default async function PharmacyInventoryPage({
               const acknowledged = recall.acknowledgements.some(
                 (ack) => ack.branchId === branch.id
               );
+              // The same list the "n branches acknowledged" count uses: offer the button only
+              // when this branch is one that still has something to acknowledge.
+              const holdsRecalled = toAcknowledge.get(recall.id)?.has(branch.id) ?? false;
               return (
                 <div
                   className="rounded-[var(--radius-sm)] border border-border-subtle p-3"
@@ -1535,29 +1907,61 @@ export default async function PharmacyInventoryPage({
                     <div>
                       <p className="font-medium text-text-strong">{recall.reference}</p>
                       <p className="text-xs text-text-muted">
-                        {recall.reason} · {recall.acknowledgements.length}/{branches.length}{' '}
-                        branches acknowledged
+                        {recall.reason} ·{' '}
+                        {(toAcknowledge.get(recall.id)?.size ?? 0) === 0 ? (
+                          'No branch to acknowledge'
+                        ) : (
+                          <>
+                            {
+                              recall.acknowledgements.filter((ack) =>
+                                toAcknowledge.get(recall.id)?.has(ack.branchId)
+                              ).length
+                            }
+                            /{toAcknowledge.get(recall.id)?.size} branches acknowledged
+                          </>
+                        )}
                       </p>
                     </div>
                     <StatusPill status={label(recall.status)} tone={tone(recall.status)} />
                   </div>
                   {recall.status === 'OPEN' ? (
-                    <div className="mt-3 flex gap-2">
-                      {!acknowledged ? (
+                    <div className="mt-3">
+                      <UntrackedStockNotice
+                        rows={untrackedByMedicine.get(medicineOfRecall(recall) ?? '') ?? []}
+                      />
+                    </div>
+                  ) : null}
+                  {recall.status === 'OPEN' ? (
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {!acknowledged && holdsRecalled ? (
                         <form action={perform}>
                           <input name="action" type="hidden" value="ack-recall" />
                           <input name="branchId" type="hidden" value={branch.id} />
                           <input name="noticeId" type="hidden" value={recall.id} />
-                          <Submit>Acknowledge branch</Submit>
+                          <Submit disabled={!canAcknowledgeHere}>Acknowledge branch</Submit>
                         </form>
                       ) : null}
                       <form action={perform}>
                         <input name="action" type="hidden" value="close-recall" />
                         <input name="branchId" type="hidden" value={branch.id} />
                         <input name="noticeId" type="hidden" value={recall.id} />
-                        <Submit>Close after reconciliation</Submit>
+                        <Submit disabled={!recallsCloseable.get(recall.id)}>
+                          Close after reconciliation
+                        </Submit>
                       </form>
                     </div>
+                  ) : null}
+                  {recall.status === 'OPEN' &&
+                  !acknowledged &&
+                  holdsRecalled &&
+                  !canAcknowledgeHere ? (
+                    <p className="mt-2 text-xs text-text-muted">{RECALL_ACKNOWLEDGE_REFUSAL}</p>
+                  ) : null}
+                  {recall.status === 'OPEN' && !acknowledged && !holdsRecalled ? (
+                    <p className="mt-2 text-xs text-text-muted">{RECALL_NOTHING_HERE_REFUSAL}</p>
+                  ) : null}
+                  {recall.status === 'OPEN' && !recallsCloseable.get(recall.id) ? (
+                    <p className="mt-2 text-xs text-text-muted">{RECALL_ALL_BRANCHES_REFUSAL}</p>
                   ) : null}
                 </div>
               );
@@ -1613,6 +2017,22 @@ export default async function PharmacyInventoryPage({
         </SectionCard>
       </div>
 
+      <BlockedBatches
+        action={perform}
+        blocked={recalledBatches.blocked}
+        branchId={branch.id}
+        branchName={branch.name}
+        canRelease={canReleaseSafety}
+        released={recalledBatches.released.map((row) => ({
+          batchId: row.batchId,
+          medicineName: row.medicineName,
+          batchNumber: row.batchNumber,
+          releasedByName: row.releasedByName,
+          releasedAtLabel: releasedAtFormat.format(row.releasedAt),
+        }))}
+        releasingBatchId={query.release ?? null}
+      />
+
       <SectionCard title="Stock action centre" eyebrow="Ranked by due time">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-text-muted">
@@ -1641,7 +2061,7 @@ export default async function PharmacyInventoryPage({
                     <p className="font-mono text-xs uppercase text-text-muted">
                       #{index + 1} · {label(signal.kind)} · due {when(signal.dueAt)}
                     </p>
-                    <h3 className="mt-1 font-semibold text-text-strong">
+                    <h3 className="mt-1 font-semibold text-text-strong [overflow-wrap:anywhere]">
                       {signal.medicine.productName}
                       {signal.location ? ` · ${signal.location.name}` : ''}
                     </h3>

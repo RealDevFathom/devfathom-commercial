@@ -46,7 +46,8 @@ export async function syncMailbox(
       },
       update: {
         snippet: m.snippet,
-        isRead: m.isRead,
+        // markRead is local-only. A provider can promote a row to read, never clear it.
+        ...(m.isRead ? { isRead: true } : {}),
         hasAttachments: m.hasAttachments,
       },
     });

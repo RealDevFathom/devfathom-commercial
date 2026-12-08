@@ -4,7 +4,7 @@ import { can, subjectFromSession } from '@/lib/abac';
 import type { Action } from '@/lib/abac/policies';
 import { protectedProcedure, router } from '../trpc';
 import { CATALOGUE_REVIEW_ACTION } from './pharmacy-medicine';
-import { pharmacyReportAccess } from './pharmacy-reports';
+import { pharmacyReportAccessDetail } from './pharmacy-reports';
 import { canAccessPharmacyCounter, canClosePharmacyDay } from './pharmacy-sales';
 
 /**
@@ -73,9 +73,9 @@ export const pharmacyAccessRouter = router({
           else if (capability === 'pharmacy:close') allowed = await canClosePharmacyDay(ctx);
           else if (capability === 'reports:operational') {
             // DEV-505: the grant itself, or a Manager's reports for their assigned branches.
-            const reportBranches = await pharmacyReportAccess(ctx);
-            reportsGranted = reportBranches === 'ALL';
-            allowed = reportsGranted || reportBranches.length > 0;
+            const { granted, branches } = await pharmacyReportAccessDetail(ctx);
+            allowed = branches === 'ALL' || branches.length > 0;
+            reportsGranted = granted && allowed;
           } else allowed = await can(subject, capability, undefined, options);
           return allowed ? capability : null;
         })

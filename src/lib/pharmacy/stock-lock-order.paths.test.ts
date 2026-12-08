@@ -406,7 +406,15 @@ describe('supplier claims and returns take stock locks in the global order', () 
         })),
         update: vi.fn(async () => ({ id: 'return' })),
       },
-      pharmacyInventoryLot: { findFirst: vi.fn(async () => ({ unitsPerPack: 1 })) },
+      pharmacyInventoryLot: {
+        findFirst: vi.fn(async () => ({ unitsPerPack: 1 })),
+        findMany: vi.fn(async () =>
+          ['lot-b', 'lot-a'].map(() => ({
+            supplierName: 'Supplier',
+            receiptLines: [{ goodsReceipt: { supplierId: 'supplier' } }],
+          }))
+        ),
+      },
       pharmacyStockBalance: {
         findFirst: vi.fn(async () => ({ onHandUnits: 5, sealedPacks: 0, looseUnits: 5 })),
       },
@@ -423,7 +431,11 @@ describe('supplier claims and returns take stock locks in the global order', () 
   }
 
   it('locks every returned lot up front; the per-line claim checks only re-enter it', async () => {
-    const trace = recorder(() => [{ onHandUnits: 5, unitsPerPack: 1 }]);
+    const trace = recorder((sql) =>
+      sql.includes('JOIN pharmacy_suppliers')
+        ? [{ id: 'supplier', name: 'Supplier' }]
+        : [{ onHandUnits: 5, unitsPerPack: 1 }]
+    );
     await submitPurchaseReturn(purchaseReturnDb(trace, 'DRAFT') as never, scope, {
       purchaseReturnId: 'return',
       at: new Date(),
@@ -500,7 +512,9 @@ describe('recall quarantine reversal takes stock locks in the global order', () 
       pharmacyRecallNotice: {
         findFirstOrThrow: vi.fn(async () => ({ id: 'recall', batchId: 'batch', medicineId: null })),
         update: vi.fn(async () => ({})),
+        count: vi.fn(async () => 0),
       },
+      pharmacyDrapIngest: { findMany: vi.fn(async () => []) },
       pharmacyStockMovement: {
         findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
           Object.values(movements)
@@ -523,7 +537,7 @@ describe('recall quarantine reversal takes stock locks in the global order', () 
       'lot-b/shelf/AVAILABLE',
       'lot-b/shelf/QUARANTINE',
     ]);
-    // The batch release re-enters the batch lock it already holds; no new class follows a write.
+    // The explicit reversal still takes every stock lock before its first write.
     const firstWrite = trace.firstWrite();
     const newLocksAfterWrites = trace.events
       .slice(firstWrite)

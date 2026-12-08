@@ -301,7 +301,6 @@ const REVIEWED_ROW_READS: Record<string, Record<string, number>> = {
   'src/lib/pharmacy/refund-authorization.ts': { RestaurantOperatorCredential: 1 },
   'src/lib/pharmacy/sop-adapter.ts': { User: 1 },
   'src/lib/pharmacy/supplier-action-links.ts': { PharmacySupplierActionLink: 2 },
-  'src/lib/pharmacy/voucher-controls.ts': { User: 1 },
   'src/lib/pharmacy/write-off-witness.ts': { RestaurantOperatorCredential: 1, User: 1 },
   'src/lib/platform/auth.ts': { PlatformSession: 3, PlatformUser: 1 },
   'src/lib/platform/commands.ts': {

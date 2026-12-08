@@ -1,38 +1,23 @@
 import { TRPCError } from '@trpc/server';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { packConversions, salePackUnits, type PackLevelNode } from './pack-conversion';
 
 export type PriceScope = { organizationId: string; actorId: string };
 const invalid = (message: string): never => {
   throw new TRPCError({ code: 'BAD_REQUEST', message });
 };
 
-/** Canonical units are derived only from an unambiguous BOX/STRIP/UNIT chain. */
 export function packUnits(
-  nodes: readonly {
-    id: string;
-    parentPackLevelId: string | null;
-    unitsPerParent: number;
-    level: string;
-  }[],
-  id: string
+  nodes: readonly Pick<PackLevelNode, 'id' | 'level' | 'parentPackLevelId' | 'unitsPerParent'>[],
+  id: string,
+  at = new Date()
 ): number {
-  let node = nodes.find((n) => n.id === id);
-  const seen = new Set<string>();
-  let units = 1;
-  while (node) {
-    if (seen.has(node.id)) return invalid('Cyclic pack conversion');
-    seen.add(node.id);
-    const children = nodes.filter((n) => n.parentPackLevelId === node!.id);
-    if (node.level === 'UNIT' && children.length === 0) return units;
-    if (children.length !== 1) return invalid('Missing or ambiguous pack conversion');
-    node = children[0];
-    if (!Number.isSafeInteger(node.unitsPerParent) || node.unitsPerParent <= 0)
-      return invalid('Invalid pack conversion');
-    units *= node.unitsPerParent;
-    if (!Number.isSafeInteger(units)) return invalid('Invalid pack conversion');
+  try {
+    return salePackUnits(nodes, id, at);
+  } catch {
+    return invalid('Missing or ambiguous pack conversion');
   }
-  return invalid('Missing pack conversion');
 }
 
 export function priceVariance(selling: number | null, mrp: number | null, units: number) {
@@ -40,9 +25,54 @@ export function priceVariance(selling: number | null, mrp: number | null, units:
   return {
     amountMinor,
     percent: amountMinor === null || mrp === 0 ? null : (amountMinor / mrp!) * 100,
-    sellingUnitMinor: selling === null ? null : selling / units,
-    mrpUnitMinor: mrp === null ? null : mrp / units,
+    sellingUnitMinor: selling === null || selling < units ? null : Math.floor(selling / units),
+    mrpUnitMinor: mrp === null || mrp < units ? null : Math.floor(mrp / units),
   };
+}
+
+function pricedPackConversion(
+  levels: readonly PackLevelNode[],
+  id: string,
+  dosageForm: string | null,
+  at: Date
+) {
+  const conversion = packConversions(levels, at).find((pack) => pack.packLevelId === id);
+  if (!conversion) return;
+  const { chain } = conversion;
+  const last = chain.at(-1)!;
+  // The receiving helper picks a path even at a branch point. Don't use a guessed
+  // path for a price preview, or treat a stopped cycle as a complete chain.
+  if (
+    chain.some(
+      (level, index) =>
+        levels.filter((node) => node.parentPackLevelId === level.packLevelId).length !==
+        (index === chain.length - 1 ? 0 : 1)
+    )
+  )
+    return;
+
+  // A chain ending in an explicit UNIT node is also checked as a complete sale
+  // hierarchy; both paths size packs by the same rule.
+  const explicitUnit = last.level === 'UNIT';
+  const units = explicitUnit ? packUnits(levels, id, at) : conversion.canonicalUnitsPerPack;
+  if (!Number.isSafeInteger(units) || units < 1 || (!explicitUnit && units === 1)) return;
+  const form = dosageForm
+    ?.trim()
+    .toLowerCase()
+    .match(/\b(tablet|capsule|sachet|vial|ampoule)s?\b/);
+  const item = form?.[1] ?? 'item';
+  const count = (quantity: number, name: string) =>
+    `${quantity} ${name}${quantity === 1 ? '' : name === 'box' ? 'es' : 's'}`;
+  if (conversion.level === 'UNIT') return { units, item, label: count(units, item) };
+
+  const steps = [count(1, conversion.level.toLowerCase())];
+  for (const step of chain.slice(1)) {
+    if (step.level === 'UNIT') break;
+    const quantity = conversion.canonicalUnitsPerPack / step.canonicalUnitsPerPack;
+    steps.push(count(quantity, step.level.toLowerCase()));
+  }
+  steps.push(count(units, item));
+  return { units, item, label: steps.join(' = ') };
 }
 
 export async function currentPackPrice(
@@ -88,7 +118,7 @@ export async function resolveNoticePack(
     },
   });
   try {
-    packUnits(nodes, pack.id);
+    packUnits(nodes, pack.id, at);
   } catch {
     return null;
   }
@@ -260,7 +290,7 @@ export async function priceIntelligence(db: ScopedDb, scope: PriceScope) {
           },
         })
       : [];
-    const units = mapped ? packUnits(nodes, pack!.id) : null;
+    const units = mapped ? packUnits(nodes, pack!.id, proposal!.effectiveDate) : null;
     rows.push({
       id: ingest.id,
       proposalId: proposal?.id ?? null,
@@ -304,18 +334,27 @@ export async function priceIntelligence(db: ScopedDb, scope: PriceScope) {
   for (const policy of policies) {
     if (!currentPolicies.has(policy.packLevelId)) currentPolicies.set(policy.packLevelId, policy);
   }
+  const levelsByPresentation = new Map<string, PackLevelNode[]>();
+  for (const pack of packs) {
+    const levels = levelsByPresentation.get(pack.presentationId) ?? [];
+    levels.push(pack);
+    levelsByPresentation.set(pack.presentationId, levels);
+  }
   const packRows = packs.flatMap((pack) => {
     const policy = currentPolicies.get(pack.id);
     if (!policy) return [];
-    let units: number | null = null;
+    let conversion: ReturnType<typeof pricedPackConversion>;
     try {
-      units = packUnits(
-        packs.filter((p) => p.presentationId === pack.presentationId),
-        pack.id
+      conversion = pricedPackConversion(
+        levelsByPresentation.get(pack.presentationId) ?? [],
+        pack.id,
+        pack.presentation.dosageForm,
+        now
       );
     } catch {
       // Keep same-pack variance available; ambiguous conversions have no unit preview.
     }
+    const units = conversion?.units ?? null;
     const variance = priceVariance(policy.sellingPriceMinor, policy.mrpMinor, units ?? 1);
     return [
       {
@@ -326,6 +365,7 @@ export async function priceIntelligence(db: ScopedDb, scope: PriceScope) {
         presentation: pack.presentation.presentation,
         packLevel: pack.level,
         units,
+        ...(conversion && { packConversion: { label: conversion.label, item: conversion.item } }),
         effectiveDate: policy.effectiveFrom,
         source: policy.source,
         confirmedMrpMinor: policy.mrpMinor,
@@ -339,11 +379,17 @@ export async function priceIntelligence(db: ScopedDb, scope: PriceScope) {
   return { asOf: now, rows, packRows };
 }
 
-export async function priceOverrides(db: ScopedDb, scope: PriceScope, branchId?: string) {
+export async function priceOverrides(
+  db: ScopedDb,
+  scope: PriceScope,
+  branchId?: string,
+  /** Limit to these branches; omitted means every branch. */
+  branchIds?: readonly string[]
+) {
   const prices = await db.pharmacyPackPrice.findMany({
     where: {
       organizationId: scope.organizationId,
-      branchId: branchId ?? { not: null },
+      branchId: branchId ?? (branchIds ? { in: [...branchIds] } : { not: null }),
       isOverride: true,
     },
     orderBy: { effectiveFrom: 'desc' },

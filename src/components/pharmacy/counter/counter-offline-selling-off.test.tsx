@@ -13,7 +13,11 @@ import { CounterOfflineBannerDetail } from './counter-offline-panel';
 describe('the Offline banner under its heading', () => {
   it('never offers offline bills while offline cash selling is off', () => {
     const { container } = render(
-      <CounterOfflineBannerDetail paymentQueued={false} tenderPending={false} offlineSelling={false} />
+      <CounterOfflineBannerDetail
+        paymentQueued={false}
+        tenderPending={false}
+        offlineSelling={false}
+      />
     );
     expect(container).toHaveTextContent(
       'Search, bill changes and payments wait until the connection returns.'
@@ -41,20 +45,26 @@ describe('the Offline banner under its heading', () => {
       )
     ).toBeInTheDocument();
     rerender(<CounterOfflineBannerDetail paymentQueued tenderPending={false} offlineSelling />);
-    expect(screen.getByText(/Do not ring the same items up again as an offline sale/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Do not ring the same items up again as an offline sale/)
+    ).toBeInTheDocument();
   });
 });
 
 describe('Prepare this counter for offline', () => {
   it('says no stock is set aside, and never that the counter may sell units, while selling is off', () => {
     const { container } = render(<PrepareIntro settingAside={false} />);
-    expect(container).toHaveTextContent('No stock is set aside for a counter while offline cash selling is off');
+    expect(container).toHaveTextContent(
+      'No stock is set aside for a counter while offline cash selling is off'
+    );
     expect(container).not.toHaveTextContent(/may sell|earmarks/);
   });
 
   it('describes the units the counter may sell only while stock is set aside', () => {
     const { container } = render(<PrepareIntro settingAside />);
-    expect(container).toHaveTextContent('the units this counter may sell while the connection is down');
+    expect(container).toHaveTextContent(
+      'the units this counter may sell while the connection is down'
+    );
   });
 });
 
@@ -84,6 +94,8 @@ describe('Take payment sub-role line (review round 3)', () => {
     );
     expect(line?.text).toContain('check prices on it while offline');
     expect(line?.text).toContain("also needs the owner's offline cash selling switch");
-    expect(line?.text).not.toMatch(/download stock|take cash sales of over-the-counter medicines on it while offline/);
+    expect(line?.text).not.toMatch(
+      /download stock|take cash sales of over-the-counter medicines on it while offline/
+    );
   });
 });

@@ -217,6 +217,29 @@ describe('AI settings authorization', () => {
     }
   );
 
+  const tenantSessions: Array<[string, Record<string, unknown>]> = [
+    ['tenant OWNER', { session: { user: { id: 'u1', role: 'OWNER' } } }],
+    ['tenant ADMIN', { session: { user: { id: 'u2', role: 'ADMIN' } } }],
+    ['tenant MEMBER', { session: { user: { id: 'u3', role: 'MEMBER' } } }],
+    [
+      'support session acting as a tenant',
+      { session: { user: { id: 'u4', role: 'OWNER', supportSessionId: 'support_1' } } },
+    ],
+  ];
+  it.each(
+    tenantSessions.flatMap(([label, ctx]) =>
+      [...queries, ...mutations].map(([name, call]) => [label, name, call, ctx] as const)
+    )
+  )('refuses %s on %s', async (_label, _name, call, ctx) => {
+    mocks.requirePlatformSession.mockRejectedValue(
+      new PlatformSecurityError('Platform authentication is required.', 401)
+    );
+    await expect(call(caller(ctx))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mocks.withPlatformDb).not.toHaveBeenCalled();
+    expect(mocks.settingsUpsert).not.toHaveBeenCalled();
+    expect(mocks.auditCreate).not.toHaveBeenCalled();
+  });
+
   it('asks an anonymous caller to sign in', async () => {
     mocks.requirePlatformSession.mockRejectedValue(
       new PlatformSecurityError('Platform authentication is required.', 401)

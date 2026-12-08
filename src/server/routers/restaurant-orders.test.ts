@@ -383,7 +383,12 @@ describe('read model (C10)', () => {
     // on no bill and still carry 10% of 4.00.
     mocks.orderFindUnique.mockResolvedValueOnce(
       order([
-        { serviceChargeTotal: D('0.90'), splitKind: 'BY_ITEM', lines: [{ orderItemId: 'burger' }] },
+        {
+          taxTotal: D('0'),
+          serviceChargeTotal: D('0.90'),
+          splitKind: 'BY_ITEM',
+          lines: [{ orderItemId: 'burger' }],
+        },
       ])
     );
     expect((await caller().getOrder({ orderId: 'o1' })).totals.serviceCharge).toBe('1.3');

@@ -13,7 +13,7 @@ New to a word? Check the [glossary](glossary.md).
 1. [Getting started](#1-getting-started)
 2. [Counter sales and daily close](#2-counter-sales-and-daily-close)
 3. [Customers: khata, family and loyalty](#3-customers-khata-family-and-loyalty)
-4. [Medicine list (catalogue)](#4-medicine-list-catalogue)
+4. [Medicine list (catalog)](#4-medicine-list-catalog)
 5. [Stock](#5-stock)
 6. [Buying from suppliers](#6-buying-from-suppliers)
 7. [Prescriptions and the pharmacist queue](#7-prescriptions-and-the-pharmacist-queue)
@@ -90,7 +90,7 @@ The system can produce fiscal (tax) documents for sales. TODO(confirm): what pri
 
 ---
 
-## 4. Medicine list (catalogue)
+## 4. Medicine list (catalog)
 
 Your **medicine list** holds each medicine with:
 
@@ -102,9 +102,9 @@ Your **medicine list** holds each medicine with:
 
 ### Regulated changes are reviewed before they go live
 
-When a connected source proposes a regulated change to the medicine list, the change waits for review. A person with the **catalogue review** job confirms or rejects it. Confirmed changes are then published to the list. TODO(confirm): which kinds of edits made directly by staff also go through review.
+When a connected source proposes a regulated change to the medicine list, the change waits for review. A person with the **catalog review** job confirms or rejects it. Confirmed changes are then published to the list. TODO(confirm): which kinds of edits made directly by staff also go through review.
 
-Catalogue review is one of the [three protected jobs](#the-three-protected-jobs).
+Catalog review is one of the [three protected jobs](#the-three-protected-jobs).
 
 ---
 
@@ -214,7 +214,7 @@ On top of that, there are ready-made **pharmacy roles** that owners can pick:
 | ---------------- | -------------------------------------------------------------------------------------------------------- |
 | Owner            | All everyday pharmacy permissions and reports, but **not** the three protected jobs                      |
 | Owner / Operator | Optional, given on purpose: all everyday pharmacy permissions, reports, and **all three protected jobs** |
-| Pharmacist       | Dispensing, catalogue review and daily close                                                             |
+| Pharmacist       | Dispensing, catalog review and daily close                                                             |
 | Manager          | Pharmacy management, customer orders and buying from suppliers                                           |
 | Cashier          | The counter and customer orders                                                                          |
 | Procurement      | Buying from suppliers                                                                                    |
@@ -246,16 +246,16 @@ audit trail. TODO(confirm): the complete list of audited actions and who can vie
 
 Three pharmacy jobs carry extra risk, so DevFathom treats them differently from everything else:
 
-| Job                  | What it means                                                                                                                                                          | Where it happens                                                   |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| **Dispensing**       | Handing over medicines against a prescription                                                                                                                          | Prescriptions and pharmacist queue                                 |
-| **Safety**           | Working on the controlled-drugs register: corrections, register incidents, inspection packs, record holds; some controlled actions also require an independent witness | Controlled-drugs register and protected controlled-stock workflows |
-| **Catalogue review** | Confirming or rejecting regulated medicine-list changes before they go live                                                                                            | Medicine list                                                      |
+| Job                | What it means                                                                                                                                                          | Where it happens                                                   |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| **Dispensing**     | Handing over medicines against a prescription                                                                                                                          | Prescriptions and pharmacist queue                                 |
+| **Safety**         | Working on the controlled-drugs register: corrections, register incidents, inspection packs, record holds; some controlled actions also require an independent witness | Controlled-drugs register and protected controlled-stock workflows |
+| **Catalog review** | Confirming or rejecting regulated medicine-list changes before they go live                                                                                            | Medicine list                                                      |
 
 ### The rules in plain words
 
 1. **Nobody gets these jobs automatically.** Being an admin does not include them, and neither does the ready-made Owner role. A person only gets one if they are given a role or permission that names it.
-2. **"Give them everything" does not include these jobs.** If you give someone all permissions, or all pharmacy permissions, they still will **not** be able to dispense, work on the controlled-drugs register or review the catalogue. You must give each of the three by name.
+2. **"Give them everything" does not include these jobs.** If you give someone all permissions, or all pharmacy permissions, they still will **not** be able to dispense, work on the controlled-drugs register or review the catalog. You must give each of the three by name.
 3. **Each job is checked on its own.** Having one of them does not give you the others.
 4. **One person may hold all three.** In a shop with a single pharmacist, that pharmacist can be given all three jobs.
 5. **Capability is not the same as independent approval.** The Owner / Operator role lets one person start any of the three protected jobs, but it does not let that person witness their own controlled purchase or controlled-stock restoration. Those actions require a different qualified user to enter an active, fresh PIN. DevFathom records both the actor and witness in the audit trail.
@@ -267,7 +267,7 @@ Keeping these jobs separate means a mistake or misuse in one place is less likel
 
 ### Which ready-made roles include them
 
-- **Pharmacist** includes dispensing and catalogue review. Safety must be given separately.
+- **Pharmacist** includes dispensing and catalog review. Safety must be given separately.
 - **Owner / Operator** includes all three. It is optional and is only given on purpose, for example to an owner who is also the pharmacist.
 - No other ready-made role includes any of the three, including **Owner**.
 
@@ -275,7 +275,7 @@ These ready-made roles are still provisional and may change.
 
 ### Setting it up in your shop
 
-- **Several pharmacists:** give dispensing to each pharmacist, and safety to those who keep the controlled-drugs register. Consider giving catalogue review to only one or two trusted people.
+- **Several pharmacists:** give dispensing to each pharmacist, and safety to those who keep the controlled-drugs register. Consider giving catalog review to only one or two trusted people.
 - **One pharmacist:** that pharmacist may hold all three jobs (for example with the Owner / Operator role) and can complete workflows that do not require an independent witness. Controlled purchasing and controlled-stock restoration still need a different qualified user's active, fresh PIN; the owner cannot witness their own action. Arrange qualified cover for those steps rather than sharing a PIN or bypassing the audit trail.
 - **Counter staff who are not pharmacists:** usually give none of the three. TODO(confirm): what counter staff can do with a prescription without these jobs.
 

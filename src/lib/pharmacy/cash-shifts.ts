@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { mayReachAllBranchesWhere } from '@/lib/pharmacy/branch-admission';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
@@ -368,7 +369,7 @@ async function branchApprovers(
       organizationId: scope.organizationId,
       status: 'ACTIVE',
       OR: [
-        { role: 'ADMIN' },
+        mayReachAllBranchesWhere(scope.organizationId),
         {
           pharmacyBranchAssignments: {
             some: { organizationId: scope.organizationId, branchId: scope.branchId, active: true },

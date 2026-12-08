@@ -53,9 +53,30 @@ function codeAt(secretB32: string, step: number): string {
 const SECRET = generateTotpSecret();
 const currentCode = () => codeAt(SECRET, Math.floor(Date.now() / 30_000));
 const scope = { organizationId: 'org', branchId: 'branch', actorId: 'cashier' };
-const cashier = { id: 'cashier', organizationId: 'org', status: 'ACTIVE', role: 'EMPLOYEE' };
-const manager = { id: 'manager', organizationId: 'org', status: 'ACTIVE', role: 'EMPLOYEE' };
-const owner = { id: 'owner', organizationId: 'org', status: 'ACTIVE', role: 'EMPLOYEE' };
+const cashier = {
+  id: 'cashier',
+  organizationId: 'org',
+  status: 'ACTIVE',
+  role: 'EMPLOYEE',
+  organizationRole: null,
+  permissionOverrides: [] as unknown[],
+};
+const manager = {
+  id: 'manager',
+  organizationId: 'org',
+  status: 'ACTIVE',
+  role: 'EMPLOYEE',
+  organizationRole: null,
+  permissionOverrides: [] as unknown[],
+};
+const owner = {
+  id: 'owner',
+  organizationId: 'org',
+  status: 'ACTIVE',
+  role: 'EMPLOYEE',
+  organizationRole: null,
+  permissionOverrides: [] as unknown[],
+};
 
 function fixture(options: {
   actor?: typeof cashier;
@@ -77,8 +98,10 @@ function fixture(options: {
   const enrolled = new Set(options.enrolled ?? []);
   const db = {
     $queryRaw: vi.fn(),
+    pharmacyBranch: { findMany: vi.fn().mockResolvedValue([{ id: scope.branchId }]) },
     pharmacyBranchAssignment: {
       findFirst: vi.fn().mockResolvedValue({ branchId: scope.branchId }),
+      findMany: vi.fn().mockResolvedValue([{ branchId: scope.branchId }]),
     },
     user: { findFirst: vi.fn().mockResolvedValue(options.actor ?? cashier) },
     organization: {

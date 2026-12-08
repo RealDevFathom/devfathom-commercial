@@ -39,6 +39,7 @@ import {
   PHARMACY_FINANCE_READ,
 } from '@/lib/abac/pharmacy-finance-actions';
 import { canManagePharmacyAccounts } from '@/lib/pharmacy/finance-access';
+import { requireFinanceBranchReach } from '@/lib/pharmacy/finance-branch-reach';
 import { pharmacyFinanceGate } from '../pharmacy-finance-gate';
 import { assertInOrganization } from '../org-refs';
 import { adminProcedure, router, type TRPCContext } from '../trpc';
@@ -100,9 +101,11 @@ const cashFlowForecastInput = z.object({
   payables: z.array(forecastPayable).max(10_000),
 });
 
-const ledgerReportProcedure = adminProcedure
+type ReportScope = { organizationId: string; branchId: string };
+
+const ledgerReportAccess = adminProcedure
   .input(z.object({ branchId: id }))
-  .use(async ({ ctx, input, next }) => {
+  .use(async ({ ctx, next }) => {
     if (ctx.session.user.role !== 'ADMIN' || !hasModule(ctx.entitlements, 'pharmacy-reports')) {
       throw new TRPCError({
         code: 'FORBIDDEN',
@@ -123,21 +126,35 @@ const ledgerReportProcedure = adminProcedure
         });
       }
     }
-    const organizationId = ctx.entitlements.organizationId;
-    if (!organizationId || organizationId !== ctx.organization?.id) {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message: 'Organization is outside your report scope.',
-      });
-    }
-    const branch = await ctx.db.pharmacyBranch.findFirst({
-      where: { organizationId, id: input.branchId, active: true },
-      select: { id: true },
-    });
-    if (!branch)
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
-    return next({ ctx: { ...ctx, reportScope: { organizationId, branchId: branch.id } } });
+    return next();
   });
+
+async function resolveReportScope(ctx: TRPCContext, branchId: string): Promise<ReportScope> {
+  const organizationId = ctx.entitlements.organizationId;
+  if (!organizationId || organizationId !== ctx.organization?.id) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization is outside your report scope.',
+    });
+  }
+  await requireFinanceBranchReach(
+    ctx.db,
+    { organizationId, actorId: ctx.session?.user?.id ?? '' },
+    branchId,
+    { code: 'FORBIDDEN', message: 'Branch is outside your report scope.' }
+  );
+  const branch = await ctx.db.pharmacyBranch.findFirst({
+    where: { organizationId, id: branchId, active: true },
+    select: { id: true },
+  });
+  if (!branch)
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
+  return { organizationId, branchId: branch.id };
+}
+
+const ledgerReportProcedure = ledgerReportAccess.use(async ({ ctx, input, next }) =>
+  next({ ctx: { ...ctx, reportScope: await resolveReportScope(ctx, input.branchId) } })
+);
 
 type ReportCurrency = {
   currency: string | null;
@@ -201,6 +218,10 @@ async function scope(ctx: TRPCContext, branchId: string) {
   const organizationId = ctx.entitlements.organizationId;
   const actorId = ctx.session?.user?.id;
   if (!actorId) throw new TRPCError({ code: 'UNAUTHORIZED' });
+  await requireFinanceBranchReach(ctx.db, { organizationId, actorId }, branchId, {
+    code: 'BAD_REQUEST',
+    message: 'That record is not in this workspace.',
+  });
   await assertInOrganization(ctx.db.pharmacyBranch, organizationId, [branchId], { active: true });
   return { organizationId, branchId, actorId };
 }
@@ -208,7 +229,12 @@ async function scope(ctx: TRPCContext, branchId: string) {
 function fail(error: unknown): never {
   if (error instanceof PharmacyBookkeepingError || error instanceof PharmacyTaxProfileError) {
     throw new TRPCError({
-      code: error.reason === 'NOT_FOUND' ? 'NOT_FOUND' : 'BAD_REQUEST',
+      code:
+        error.reason === 'NOT_FOUND'
+          ? 'NOT_FOUND'
+          : error.reason === 'IDEMPOTENCY_CONFLICT'
+            ? 'CONFLICT'
+            : 'BAD_REQUEST',
       message: error.reason,
     });
   }
@@ -233,8 +259,13 @@ export const pharmacyFinanceRouter = router({
       throw error;
     }
   }),
-  financialStatements: ledgerReportProcedure
+  // finance:read is checked before the branch lookup so a caller without it
+  // learns nothing about which branches exist.
+  financialStatements: ledgerReportAccess
     .use(pharmacyFinanceGate(PHARMACY_FINANCE_READ))
+    .use(async ({ ctx, input, next }) =>
+      next({ ctx: { ...ctx, reportScope: await resolveReportScope(ctx, input.branchId) } })
+    )
     .input(reportPeriod.safeExtend({ page: z.number().int().min(1).max(10000).default(1) }))
     .query(async ({ ctx, input }) => ({
       ...ledgerMetadata(
@@ -452,6 +483,12 @@ export const pharmacyFinanceRouter = router({
         }
       }
       const organizationId = ctx.entitlements.organizationId;
+      await requireFinanceBranchReach(
+        ctx.db,
+        { organizationId, actorId: ctx.session!.user.id },
+        input.branchId,
+        { code: 'FORBIDDEN', message: 'Branch is outside your report scope.' }
+      );
       const branch = await ctx.db.pharmacyBranch.findFirst({
         where: { organizationId, id: input.branchId, active: true },
         select: { id: true },
@@ -473,6 +510,12 @@ export const pharmacyFinanceRouter = router({
     .input(z.object({ branchId: id }))
     .query(async ({ ctx, input }) => {
       const organizationId = ctx.entitlements.organizationId;
+      await requireFinanceBranchReach(
+        ctx.db,
+        { organizationId, actorId: ctx.session.user.id },
+        input.branchId,
+        { code: 'NOT_FOUND', message: 'Branch not found.' }
+      );
       const branch = await ctx.db.pharmacyBranch.findFirst({
         where: { organizationId, id: input.branchId, active: true },
         select: { id: true, name: true },

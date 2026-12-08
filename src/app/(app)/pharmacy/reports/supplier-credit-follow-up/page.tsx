@@ -13,7 +13,7 @@ import {
   type PurchasingReadPage,
 } from '@/lib/pharmacy/purchasing-console';
 import { supplierCreditFollowUp } from '@/lib/pharmacy/supplier-credit-follow-up';
-import { workspaceZoneLabel } from '@/lib/timezone';
+import { formatWorkspaceDate, workspaceTimezone, workspaceZoneLabel } from '@/lib/timezone';
 import { pharmacyCalendarDay, pharmacyCalendarDayRange } from '@/lib/pharmacy/business-day';
 import { pharmacyPurchasingRouter } from '@/server/routers/pharmacy-purchasing';
 import { pharmacyReportsRouter } from '@/server/routers/pharmacy-reports';
@@ -80,15 +80,23 @@ function SourceCoveragePanel({
   returnsAfter,
   creditsAfter,
   branchId,
+  timeZone,
   from,
   to,
 }: SourcePages & {
   returnsAfter?: PurchasingReadCursor;
   creditsAfter?: PurchasingReadCursor;
   branchId: string;
+  timeZone: string | null | undefined;
   from: string;
   to: string;
 }) {
+  const clock = new Intl.DateTimeFormat('en-GB', {
+    timeZone: workspaceTimezone(timeZone),
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
   const nextHref = (key: 'returnsAfter' | 'creditsAfter', cursor: PurchasingReadCursor) => {
     const params = new URLSearchParams({ branch: branchId, from, to });
     if (returnsAfter) params.set('returnsAfter', JSON.stringify(returnsAfter));
@@ -120,7 +128,11 @@ function SourceCoveragePanel({
               </p>
               <p className="break-words text-sm text-text-muted">
                 {page.rows.length} records on this page. Page limit: {page.cap?.limit ?? 'unknown'}.
-                Observed: {observedAt ?? 'unknown'}.
+                Observed:{' '}
+                {observedAt
+                  ? `${formatWorkspaceDate(observedAt, timeZone)}, ${clock.format(new Date(observedAt))}`
+                  : 'unknown'}
+                .
               </p>
               {page.truncated === true && next ? (
                 <a
@@ -354,7 +366,7 @@ export default async function SupplierCreditFollowUpPage({
           {(['from', 'to'] as const).map((key) => (
             <div key={key} className="min-w-0 flex-1 basis-40">
               <label htmlFor={`follow-up-${key}`} className="mb-1 block text-sm">
-                {key === 'from' ? 'From' : 'To'}
+                {key === 'from' ? 'From' : 'To (included)'}
               </label>
               <Input
                 id={`follow-up-${key}`}
@@ -392,6 +404,7 @@ export default async function SupplierCreditFollowUpPage({
           returnsAfter={returnsAfter ?? undefined}
           creditsAfter={creditsAfter ?? undefined}
           branchId={branchId}
+          timeZone={timeZone}
           from={from}
           to={to}
         />

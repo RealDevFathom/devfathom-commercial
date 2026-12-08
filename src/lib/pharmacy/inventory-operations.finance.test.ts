@@ -76,6 +76,8 @@ describe('approveCount journals each variance', () => {
           .mockResolvedValue({ id: 'count_1', status: 'APPROVED', approvedAt: APPROVED_AT }),
       },
       pharmacyStockMovement: { create: vi.fn().mockResolvedValue({ id: 'movement' }) },
+      // DEV-1070: none of the counted lots belongs to a recalled batch.
+      pharmacyInventoryLot: { findFirst: vi.fn().mockResolvedValue(null) },
     };
     return db;
   }
@@ -88,6 +90,16 @@ describe('approveCount journals each variance', () => {
       [db, scope, { countLineId: 'line_short', at: APPROVED_AT }],
       [db, scope, { countLineId: 'line_over', at: APPROVED_AT }],
     ]);
+    // DEV-1070: only the line that adds units is checked for a recalled batch.
+    expect(db.pharmacyInventoryLot.findFirst).toHaveBeenCalledExactlyOnceWith({
+      where: {
+        organizationId: 'org_a',
+        branchId: 'branch_a',
+        id: { in: ['lot_3'] },
+        batch: { state: 'RECALLED' },
+      },
+      select: { id: true },
+    });
     // The adapter refuses a count that is not APPROVED, so it runs after the write.
     expect(finance.postCountAdjustmentEntry.mock.invocationCallOrder[0]).toBeGreaterThan(
       db.pharmacyInventoryCount.update.mock.invocationCallOrder[0]!

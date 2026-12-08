@@ -1,6 +1,12 @@
 import { TRPCError } from '@trpc/server';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+// OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
+// the person reaches every branch the page lists.
+vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
+  reachedBranchFilter: async () => () => true,
+}));
 
 const mocks = vi.hoisted(() => ({
   lookup: vi.fn(),
@@ -160,7 +166,7 @@ describe('journal lookup page', () => {
     expect(output).toContain('&lt;source&gt;');
     expect(output).not.toContain('href="&lt;source&gt;"');
     expect(output).toContain('not a complete journal or global-balance assertion');
-    expect(output).toContain('10 / 0 / 10');
+    expect(output).toContain('Rs 0.10 / Rs 0.00 / Rs 0.10');
   });
 
   it('renders the canonical IDs used by the lookup rather than padded query values', async () => {

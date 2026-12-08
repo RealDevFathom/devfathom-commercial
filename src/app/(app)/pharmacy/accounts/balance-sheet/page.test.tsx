@@ -1,5 +1,12 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
+// the person reaches every branch the page lists.
+const reachMock = vi.hoisted(() => ({ reaches: (_id: string): boolean => true }));
+vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
+  reachedBranchFilter: async () => (id: string) => reachMock.reaches(id),
+}));
 import PharmacyBalanceSheetPage from './page';
 
 const mocks = vi.hoisted(() => ({
@@ -26,6 +33,7 @@ vi.mock('./balance-sheet-report', () => ({
 }));
 
 beforeEach(() => {
+  reachMock.reaches = () => true;
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-10-29T12:00:00.000Z'));
   vi.clearAllMocks();
@@ -116,6 +124,18 @@ describe('PharmacyBalanceSheetPage', () => {
     );
 
     expect(html).toContain('No active branch');
+    expect(html).not.toContain('data-testid="balance-sheet"');
+    expect(mocks.createCaller).not.toHaveBeenCalled();
+  });
+
+  it('tells a person who reaches no branch to ask the owner, not to create one', async () => {
+    reachMock.reaches = () => false;
+    const html = renderToStaticMarkup(
+      await PharmacyBalanceSheetPage({ searchParams: Promise.resolve({}) })
+    );
+    expect(html).toContain('No branch assigned to you');
+    expect(html).toContain('You are not assigned to any branch yet.');
+    expect(html).not.toContain('No active branch');
     expect(html).not.toContain('data-testid="balance-sheet"');
     expect(mocks.createCaller).not.toHaveBeenCalled();
   });

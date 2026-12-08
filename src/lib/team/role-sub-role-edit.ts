@@ -20,6 +20,10 @@ import {
   verifyAccessPin,
 } from './member-sub-role-edit';
 import {
+  ALL_BRANCHES_ACTION,
+  ALL_BRANCHES_ROLE_REFUSAL,
+} from '@/lib/abac/pharmacy-sub-role-weight';
+import {
   guardPharmacyAccessChanges,
   isAccessOwner,
   loadAccessParty,
@@ -102,6 +106,7 @@ function roleChange(
       ? `Included with ${parents.map((parent) => parent.label).join(' and ')}. Untick that first.`
       : null;
   let reason = refusal ?? included;
+  if (!reason && ticked && action === ALL_BRANCHES_ACTION) reason = ALL_BRANCHES_ROLE_REFUSAL;
   if (!reason && after.has(action) !== ticked) reason = 'Another role rule refuses this sub-role.';
   if (!reason && role.isSystem && role.key === 'owner' && !ticked)
     reason = 'A refusal on the Owner role would remove ownership.';

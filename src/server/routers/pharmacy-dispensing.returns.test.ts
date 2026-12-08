@@ -21,22 +21,36 @@ const app = router({ pharmacyDispensing: pharmacyDispensingRouter });
 function fixture(
   allow = true,
   capabilities: readonly string[] = ['pharmacy:dispense'],
-  user: { role?: string; organizationId?: string } = {}
+  user: { role?: string; organizationId?: string } = {},
+  // OW3: the personal overrides on the live user row (the all-branches grant is one).
+  permissionOverrides: { capability: string; effect: string }[] = []
 ) {
+  const permissions = capabilities.map((capability) => ({
+    capability,
+    effect: allow ? 'ALLOW' : 'DENY',
+  }));
   const db = {
     user: {
       findUnique: vi.fn().mockResolvedValue({
-        organizationRole: {
-          permissions: capabilities.map((capability) => ({
-            capability,
-            effect: allow ? 'ALLOW' : 'DENY',
-          })),
-        },
-        permissionOverrides: [],
+        organizationRole: { permissions },
+        permissionOverrides,
+      }),
+      // OW3: `branchReach` reads the live row: status, role, role rules and overrides.
+      findFirst: vi.fn().mockResolvedValue({
+        status: 'ACTIVE',
+        role: user.role ?? 'EMPLOYEE',
+        organizationRole: { key: 'staff', isSystem: false, permissions },
+        permissionOverrides,
       }),
     },
-    pharmacyBranch: { findFirst: vi.fn().mockResolvedValue({ id: 'b' }) },
-    pharmacyBranchAssignment: { findFirst: vi.fn().mockResolvedValue({ branchId: 'b' }) },
+    pharmacyBranch: {
+      findFirst: vi.fn().mockResolvedValue({ id: 'b' }),
+      findMany: vi.fn().mockResolvedValue([{ id: 'b' }]),
+    },
+    pharmacyBranchAssignment: {
+      findFirst: vi.fn().mockResolvedValue({ branchId: 'b' }),
+      findMany: vi.fn().mockResolvedValue([{ branchId: 'b' }]),
+    },
     pharmacyReturnVerificationTask: {
       findMany: vi.fn().mockResolvedValue([{ id: 'task-1' }, { id: 'task-2' }]),
     },
@@ -95,12 +109,11 @@ describe('return verification queue branch assignment (DEV-897)', () => {
   it('checks an active assignment for this caller, branch and organization', async () => {
     const f = fixture();
     await expect(f.caller.returnVerificationQueue({ branchId: 'b' })).resolves.toHaveLength(2);
-    expect(f.db.pharmacyBranchAssignment.findFirst).toHaveBeenCalledWith(
+    expect(f.db.pharmacyBranchAssignment.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
           organizationId: 'org',
           userId: 'u',
-          branchId: 'b',
           active: true,
           branch: { organizationId: 'org', active: true },
         },
@@ -110,7 +123,7 @@ describe('return verification queue branch assignment (DEV-897)', () => {
 
   it('refuses a pharmacist not assigned to the branch, exactly as an unknown branch', async () => {
     const unassigned = fixture();
-    unassigned.db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+    unassigned.db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
     const unknown = fixture();
     unknown.db.pharmacyBranch.findFirst.mockResolvedValue(null);
     const forUnassigned = await refusal(
@@ -125,23 +138,46 @@ describe('return verification queue branch assignment (DEV-897)', () => {
 
   it('refuses an assignment row for a different branch', async () => {
     const f = fixture();
-    f.db.pharmacyBranchAssignment.findFirst.mockResolvedValue({ branchId: 'other' });
+    f.db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'other' }]);
     await expect(f.caller.returnVerificationQueue({ branchId: 'b' })).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });
     expect(f.db.pharmacyReturnVerificationTask.findMany).not.toHaveBeenCalled();
   });
 
-  it('lets a session ADMIN of this organization open any of its branches', async () => {
+  it('refuses a mere session ADMIN of this organization at a branch they are not assigned to', async () => {
     const f = fixture(true, ['pharmacy:dispense'], { role: 'ADMIN' });
-    f.db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+    f.db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+    await expect(f.caller.returnVerificationQueue({ branchId: 'b' })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(f.db.pharmacyReturnVerificationTask.findMany).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an ADMIN holding the * allow', 'ADMIN', [{ capability: '*', effect: 'ALLOW' }], []],
+    [
+      'a non-owner holding the all-branches override',
+      'EMPLOYEE',
+      [],
+      [{ capability: 'pharmacy:all-branches', effect: 'ALLOW' }],
+    ],
+  ])('lets %s open any branch without an assignment', async (_name, role, extra, overrides) => {
+    const f = fixture(
+      true,
+      ['pharmacy:dispense', ...extra.map((r) => r.capability)],
+      { role },
+      overrides
+    );
+    f.db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
     await expect(f.caller.returnVerificationQueue({ branchId: 'b' })).resolves.toHaveLength(2);
-    expect(f.db.pharmacyBranchAssignment.findFirst).not.toHaveBeenCalled();
+    expect(f.db.pharmacyBranchAssignment.findMany).not.toHaveBeenCalled();
   });
 
   it('does not treat an ADMIN of another organization as an organization ADMIN', async () => {
     const f = fixture(true, ['pharmacy:dispense'], { role: 'ADMIN', organizationId: 'elsewhere' });
     f.db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+    f.db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
     await expect(f.caller.returnVerificationQueue({ branchId: 'b' })).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });

@@ -10,6 +10,7 @@ import {
   preferredSaleUnitOption,
   previewSaleLine,
   resolveCounterSaleUnits,
+  MIS_SIZED_LOT_REASON,
   saleUnitLabel,
   saleUnitOptions,
   type PackLevelNode,
@@ -390,16 +391,18 @@ describe('resolveCounterSaleUnits (DEV-724 pack mismatch fallback)', () => {
       at,
     });
     expect(resolved.packMismatch).toBeNull();
-    // Anchored at the strip, the outermost level that divides the lot: one PACK, one UNIT.
-    expect(
-      resolved.saleUnits.map((option) => [
-        option.kind,
-        option.levelLabel,
-        option.canonicalUnitsPerSaleUnit,
-      ])
-    ).toEqual([
-      ['PACK', 'STRIP', 10],
-      ['UNIT', 'UNIT', 1],
+    // T3e: the setup sizes this box at 100, so a lot frozen at 120 is mis-sized. It sells
+    // only as its own sealed box of 120 until corrected; no strip or tablet is cut from it.
+    expect(resolved.saleUnits).toEqual([
+      { kind: 'PACK', packLevelId: 'box', levelLabel: 'BOX', canonicalUnitsPerSaleUnit: 120 },
+      {
+        kind: 'UNIT',
+        packLevelId: 'box',
+        levelLabel: 'UNIT',
+        canonicalUnitsPerSaleUnit: 1,
+        notSellableReason: MIS_SIZED_LOT_REASON,
+        notSellableCode: 'MIS_SIZED_LOT',
+      },
     ]);
     for (const option of resolved.saleUnits) {
       expect(() =>
@@ -580,9 +583,17 @@ describe('resolveCounterSaleUnits (DEV-724 pack mismatch fallback)', () => {
         at,
       })
     ).toEqual({
+      // T3e: the strip is sized 10 today, so a lot frozen at 15 is mis-sized: sealed only.
       saleUnits: [
         { kind: 'PACK', packLevelId: 'strip', levelLabel: 'STRIP', canonicalUnitsPerSaleUnit: 15 },
-        { kind: 'UNIT', packLevelId: 'strip', levelLabel: 'UNIT', canonicalUnitsPerSaleUnit: 1 },
+        {
+          kind: 'UNIT',
+          packLevelId: 'strip',
+          levelLabel: 'UNIT',
+          canonicalUnitsPerSaleUnit: 1,
+          notSellableReason: MIS_SIZED_LOT_REASON,
+          notSellableCode: 'MIS_SIZED_LOT',
+        },
       ],
       packMismatch: null,
     });

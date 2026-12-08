@@ -113,7 +113,8 @@ function fixture(
     $transaction: vi.fn(),
     user: {
       findUnique: vi.fn(async () => member),
-      findFirst: vi.fn().mockResolvedValue({ ...member, role }),
+      // OW3: `branchReach` reads this live row; `role` is the database role.
+      findFirst: vi.fn(async () => ({ ...member, role })),
     },
     pharmacyBranchAssignment: {
       findMany: vi.fn(async () => [{ branchId: 'branch-a' }]),
@@ -122,8 +123,9 @@ function fixture(
     },
     pharmacyBranch: {
       findFirst: vi.fn().mockResolvedValue({ id: 'branch-a' }),
-      findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
-        where.id.in.map((id) => ({ id }))
+      // `branchReach` lists the active branches of the organization for an owner or a holder.
+      findMany: vi.fn(async ({ where }: { where: { id?: { in: string[] } } }) =>
+        (where.id?.in ?? ['branch-a']).map((id) => ({ id }))
       ),
     },
     pharmacyTender: { findFirst: vi.fn().mockResolvedValue({ type: 'CREDIT' }) },
@@ -486,19 +488,40 @@ describe.each(khataPaths)('Khata $name authorization', ({ run }) => {
     expect(refundPharmacyTender).not.toHaveBeenCalled();
   });
 
+  // OW3: role ADMIN alone no longer reaches an unassigned branch (it used to succeed and be audited).
   it.each([{ assignments: [] }, { assignments: [{ branchId: 'branch-b' }] }])(
-    'preserves and audits tenant-admin access with assignments $assignments',
+    'refuses a mere tenant administrator with assignments $assignments',
     async ({ assignments }) => {
       const f = fixture();
       f.db.pharmacyBranchAssignment.findMany.mockResolvedValue(assignments);
-      await expect(run(f.caller(), 'branch-a')).resolves.toBeDefined();
-      expect(f.context.audit.detail).toMatchObject({
-        targetType: 'PharmacyBranch',
-        targetId: 'branch-a',
-        metadata: { branchId: 'branch-a' },
+      await expect(run(f.caller(), 'branch-a')).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Branch is outside your scope.',
       });
+      expect(f.context.audit.detail).not.toHaveProperty('targetType');
     }
   );
+
+  it.each([
+    { who: 'owner', assignments: [] },
+    { who: 'owner', assignments: [{ branchId: 'branch-b' }] },
+    { who: 'holder', assignments: [] },
+    { who: 'holder', assignments: [{ branchId: 'branch-b' }] },
+  ])('preserves and audits $who access with assignments $assignments', async (c) => {
+    const f =
+      c.who === 'owner'
+        ? fixture([{ capability: '*', effect: 'ALLOW' }], 'ADMIN')
+        : fixture(undefined, 'EMPLOYEE', [
+            { capability: 'pharmacy:all-branches', effect: 'ALLOW' },
+          ]);
+    f.db.pharmacyBranchAssignment.findMany.mockResolvedValue(c.assignments);
+    await expect(run(f.caller(), 'branch-a')).resolves.toBeDefined();
+    expect(f.context.audit.detail).toMatchObject({
+      targetType: 'PharmacyBranch',
+      targetId: 'branch-a',
+      metadata: { branchId: 'branch-a' },
+    });
+  });
 });
 
 describe.each(
@@ -1364,6 +1387,11 @@ describe('DEV-716 khataSignup', () => {
     let consented = false;
     db.patientConsent = {
       findFirst: vi.fn(async () => (consented ? { granted: true, revokedAt: null } : null)),
+      findMany: vi.fn(async () =>
+        consented
+          ? [{ granted: true, revokedAt: null, recordedAt: new Date('2026-01-01T00:00:00.000Z') }]
+          : []
+      ),
       create: vi.fn(async () => {
         consented = true;
         return { id: 'consent-a' };

@@ -37,6 +37,7 @@ import { refundPharmacyTender } from '@/lib/pharmacy/settlement';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 const scope = { organizationId: 'org-1', branchId: 'branch-1', actorId: 'actor-1' };
@@ -53,7 +54,7 @@ const input = {
 function fixture(returnedUnits: number, priorRefunds: number[] = []) {
   let payloadHash = '';
   const db = {
-    user: {
+    user: withReachUser({
       findUnique: vi.fn().mockResolvedValue({
         status: 'ACTIVE',
         organizationId: 'org-1',
@@ -62,7 +63,7 @@ function fixture(returnedUnits: number, priorRefunds: number[] = []) {
         },
         permissionOverrides: [],
       }),
-    },
+    }),
     pharmacyBranch: {
       findFirst: vi.fn().mockResolvedValue({ id: 'branch-1' }),
       findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
@@ -115,13 +116,11 @@ function fixture(returnedUnits: number, priorRefunds: number[] = []) {
     },
     // DEV-821: the refunding actor runs this till.
     pharmacyDrawerSession: {
-      findFirst: vi
-        .fn()
-        .mockResolvedValue({
-          id: 'drawer-1',
-          openedByActorId: 'actor-1',
-          operatingCashierId: 'actor-1',
-        }),
+      findFirst: vi.fn().mockResolvedValue({
+        id: 'drawer-1',
+        openedByActorId: 'actor-1',
+        operatingCashierId: 'actor-1',
+      }),
     },
     // F3: the business day is open.
     pharmacyDailyClose: { findFirst: vi.fn().mockResolvedValue(null) },

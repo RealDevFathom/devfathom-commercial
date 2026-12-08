@@ -1,6 +1,13 @@
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { TRPCError } from '@trpc/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
+// the person reaches every branch the page lists.
+const reachMock = vi.hoisted(() => ({ reaches: (_id: string): boolean => true }));
+vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
+  reachedBranchFilter: async () => (id: string) => reachMock.reaches(id),
+}));
 import type { TaxProfileReviewDto } from '@/lib/pharmacy/accounts/tax-profile-review';
 
 const mocks = vi.hoisted(() => ({
@@ -78,6 +85,7 @@ const noDownload = () =>
 
 beforeEach(() => {
   vi.resetAllMocks();
+  reachMock.reaches = () => true;
   ctx = context();
   profiles = [profile('v1'), profile('v2')];
   mocks.actor.mockImplementation(async () => ({
@@ -170,6 +178,15 @@ describe('tax profile review page', () => {
     await show();
     expect(screen.getByText('No active branch')).toBeInTheDocument();
     noDownload();
+    expect(mocks.workspace).not.toHaveBeenCalled();
+  });
+
+  it('tells a person who reaches no branch to ask the owner, not to create one', async () => {
+    reachMock.reaches = () => false;
+    await show();
+    expect(screen.getByText('No branch assigned to you')).toBeInTheDocument();
+    expect(screen.getByText(/You are not assigned to any branch yet\./)).toBeInTheDocument();
+    expect(screen.queryByText('No active branch')).toBeNull();
     expect(mocks.workspace).not.toHaveBeenCalled();
   });
 

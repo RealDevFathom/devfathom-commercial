@@ -1380,6 +1380,9 @@ model PharmacySale {
   offlineReceiptReference   Int?
   businessDate              DateTime?                    @db.Date
   customerId                String?
+  /// X11b: client request key and payload fingerprint of the request that opened this bill.
+  clientRequestKey          String?
+  clientRequestHash         String?
   createdAt                 DateTime                     @default(now())
   updatedAt                 DateTime                     @updatedAt
   originalSale              PharmacySale?                @relation("PharmacySaleOriginal", fields: [organizationId, branchId, originalSaleId], references: [organizationId, branchId, id], onDelete: Restrict)
@@ -1400,6 +1403,7 @@ model PharmacySale {
 
   @@unique([organizationId, id])
   @@unique([organizationId, branchId, id])
+  @@unique([organizationId, branchId, createdByUserId, clientRequestKey], map: "pharmacy_sales_client_request_key")
   @@index([organizationId, branchId, status, createdAt])
   @@map("pharmacy_sales")
 }
@@ -1925,12 +1929,16 @@ model PharmacyDrawerMovement {
   /// the drawer's closing count).
   shiftId            String?
   lateArrivalShiftId String?
+  /// X1: the client's key for a paid-in or paid-out, unique within its drawer (so within its
+  /// organisation, branch and shift). Null on movements the system wrote itself.
+  idempotencyKey     String?
   createdAt       DateTime                   @default(now())
   drawerSession   PharmacyDrawerSession      @relation(fields: [organizationId, drawerSessionId], references: [organizationId, id], onDelete: Restrict)
   shift              PharmacyCashShift?         @relation("PharmacyDrawerMovementShift", fields: [organizationId, shiftId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "pharmacy_drawer_movements_shift_fkey")
   lateArrivalShift   PharmacyCashShift?         @relation("PharmacyDrawerMovementLateShift", fields: [organizationId, lateArrivalShiftId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "pharmacy_drawer_movements_late_shift_fkey")
 
   @@unique([organizationId, id])
+  @@unique([organizationId, drawerSessionId, idempotencyKey], map: "pharmacy_drawer_movements_idempotency_key")
   @@index([organizationId, drawerSessionId, createdAt])
   @@index([organizationId, shiftId])
   @@map("pharmacy_drawer_movements")
@@ -2617,6 +2625,10 @@ model PharmacyCustomerOrder {
   completedAt            DateTime?
   cancelledAt            DateTime?
   expiredAt              DateTime?
+  /// X11a: client-generated key making a retried placement return the first order.
+  clientRequestKey       String?
+  /// X11a: SHA-256 of the canonical placement payload, to refuse a reused key with other content.
+  requestFingerprint     String?
   createdAt              DateTime                         @default(now())
   updatedAt              DateTime                         @updatedAt
 
@@ -2633,6 +2645,7 @@ model PharmacyCustomerOrder {
   @@unique([organizationId, id])
   @@unique([organizationId, branchId, id])
   @@unique([organizationId, branchId, counterSaleId])
+  @@unique([organizationId, customerId, clientRequestKey], map: "pharmacy_customer_orders_org_customer_request_key")
   @@index([organizationId, customerId, createdAt])
   @@index([organizationId, branchId, status, createdAt])
   @@index([organizationId, reservationExpiresAt, status])
@@ -2881,6 +2894,10 @@ model PharmacyManufacturingBatch {
   state           PharmacyBatchState      @default(ACTIVE)
   stateReason     String?
   stateChangedAt  DateTime?
+  /// Snapshot of the last explicit release. A later block or a member rename does not erase it.
+  releasedById    String?
+  releasedByName  String?
+  releasedAt      DateTime?
   createdAt       DateTime                @default(now())
   updatedAt       DateTime                @updatedAt
 
@@ -2914,6 +2931,9 @@ model PharmacyInventoryLot {
   receivedExpiresAt       DateTime?
   receivedExpiryPrecision PharmacyExpiryPrecision?
   receivedAt              DateTime?
+  /// UR1: received below box level with no batch or expiry by design (never to be recorded
+  /// later), as opposed to DEV-853 stock whose batch and expiry are simply not yet recorded.
+  untracked               Boolean                 @default(false)
   /// DEV-90: immutable numeric alias encoded in the internal shelf-label Code128.
   shelfLabelNumber        Int                     @unique @default(autoincrement())
   createdAt               DateTime                @default(now())
@@ -13971,6 +13991,9 @@ model PharmacyPharmacovigilanceReport {
   externalFailureReason   String?
   createdByUserId         String
   reviewedByUserId        String?
+  /// X11b: client request key and payload fingerprint of the filing request.
+  clientRequestKey        String?
+  clientRequestHash       String?
   createdAt               DateTime                        @default(now())
   updatedAt               DateTime                        @updatedAt
 
@@ -13981,6 +14004,7 @@ model PharmacyPharmacovigilanceReport {
   prescriber PharmacyPrescriber?   @relation(fields: [organizationId, prescriberId], references: [organizationId, id], onDelete: Restrict)
 
   @@unique([organizationId, branchId, id])
+  @@unique([organizationId, branchId, createdByUserId, clientRequestKey], map: "pharmacy_pv_client_request_key")
   @@index([organizationId, branchId, occurredAt])
   @@map("pharmacy_pharmacovigilance_reports")
 }
@@ -14370,9 +14394,15 @@ model PharmacyGoodsReceiptLine {
   purchaseOrderLineId       String?
   medicineId                String
   packLevelId               String
-  batchNumber               String
-  printedExpiry             DateTime
-  expiryPrecision           PharmacyExpiryPrecision
+  /// UR1: null only on an `untracked` line (stock received below box level with no batch and
+  /// no expiry recorded). A tracked line keeps all three, enforced by pharmacy_grl_batch_check.
+  batchNumber               String?
+  printedExpiry             DateTime?
+  expiryPrecision           PharmacyExpiryPrecision?
+  /// UR1: an explicit, acknowledged choice, never inferred from a blank batch.
+  untracked                 Boolean                 @default(false)
+  untrackedAcknowledgedById String?
+  untrackedAcknowledgedAt   DateTime?
   printedMrpMinor           Int
   canonicalUnitsPerPack     Int
   receivedPacks             Int

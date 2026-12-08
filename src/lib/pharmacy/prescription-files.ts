@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import sharp from 'sharp';
 import { z } from 'zod';
-import { getUpload, putUpload } from '@/lib/storage';
+import { deleteUpload, getUpload, putUpload } from '@/lib/storage';
 
 export const MAX_PRESCRIPTION_FILE_BYTES = 5 * 1024 * 1024;
 const maxBase64Length = 4 * Math.ceil(MAX_PRESCRIPTION_FILE_BYTES / 3);
@@ -122,6 +122,14 @@ export async function persistPrescriptionFile(
   }
   const url = `/api/pharmacy/prescription-files?id=${id}`;
   return { sourceFileRef: url, url, size: bytes.length, contentType: parsed.contentType };
+}
+
+/**
+ * Best-effort removal of a stored prescription photo no row points at (the
+ * transaction that should have referenced it failed). Idempotent.
+ */
+export async function discardPrescriptionFile(organizationId: string, sourceFileRef: string) {
+  await deleteUpload(namespace(organizationId), `${prescriptionFileId(sourceFileRef)}.json`);
 }
 
 export async function loadPrescriptionFile(organizationId: string, sourceFileRef: string) {

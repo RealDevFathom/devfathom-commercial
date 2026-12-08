@@ -40,6 +40,7 @@ import { hasModule } from '@/lib/entitlements';
 import { PharmacyPrintQueueError } from '@/lib/pharmacy/receipt-print-queue';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacyPrintingRouter } from './pharmacy-printing';
+import { withReach, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 
 const app = router({ pharmacyPrinting: pharmacyPrintingRouter });
 const scope = { organizationId: 'org-a', branchId: 'branch-a', actorId: 'user-a' };
@@ -52,12 +53,19 @@ const storage = {
   pharmacyBranch: { findFirst: vi.fn() },
 };
 
-function caller(role: 'EMPLOYEE' | 'ADMIN' = 'EMPLOYEE') {
+/**
+ * OW4: a role ADMIN is assigned to branch-a only unless `who` says otherwise, so being an
+ * administrator never reaches a branch on its own.
+ */
+function caller(
+  role: 'EMPLOYEE' | 'ADMIN' = 'EMPLOYEE',
+  who: { kind?: ReachKind; assigned?: string[] } = {}
+) {
   const permissions =
     role === 'ADMIN' ? [{ capability: 'admin:access', effect: 'ALLOW' as const }] : [];
-  const db = {
+  const base = {
     ...storage,
-    $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
+    $transaction: vi.fn(),
     user: {
       findUnique: vi.fn(async () => ({
         status: 'ACTIVE',
@@ -68,6 +76,12 @@ function caller(role: 'EMPLOYEE' | 'ADMIN' = 'EMPLOYEE') {
       })),
     },
   };
+  const db = withReach(base as never, who.kind ?? (role === 'ADMIN' ? 'admin' : 'staff'), {
+    branches: ['branch-a', 'branch-b'],
+    assigned: who.assigned ?? ['branch-a'],
+  }) as typeof base;
+  base.$transaction = vi.fn(async (fn: (tx: unknown) => unknown) => fn(db));
+  (db as typeof base).$transaction = base.$transaction;
   const context = {
     db,
     entitlements: { organizationId: 'org-a', enabledModules: ['pharmacy-counter'], modules: [] },
@@ -465,5 +479,62 @@ describe('DEV-904 bridge administration is admin-only and branch-scoped on the s
       'bridge-1',
       expect.any(Date)
     );
+  });
+});
+
+describe('OW4 bridge administration needs branch reach', () => {
+  const enrol = { name: 'Front', printerId: 'queue:///Receipt_Printer' };
+  const refusal = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
+  const calls = {
+    bridges: (c: ReturnType<typeof caller>, branchId: string) => c.bridges({ branchId }),
+    enrollBridge: (c: ReturnType<typeof caller>, branchId: string) =>
+      c.enrollBridge({ branchId, ...enrol }),
+    revokeBridge: (c: ReturnType<typeof caller>, branchId: string) =>
+      c.revokeBridge({ branchId, bridgeId: 'bridge-1' }),
+  } as const;
+  const names = Object.keys(calls) as (keyof typeof calls)[];
+
+  beforeEach(() => {
+    sales.branchScopeOrForbidden.mockImplementation(async (_ctx: unknown, branchId: string) => ({
+      ...scope,
+      branchId,
+    }));
+    queue.listPharmacyPrintBridges.mockResolvedValue([]);
+    queue.revokePharmacyPrintBridge.mockResolvedValue({ id: 'bridge-1', status: 'REVOKED' });
+    queue.enrollPharmacyPrintBridge.mockResolvedValue({
+      bridge: {
+        id: 'bridge-1',
+        name: 'Front',
+        status: 'ACTIVE',
+        revokedAt: null,
+        lastSeenAt: null,
+        printerId: enrol.printerId,
+      },
+      credential: 'ppb_secret.b3JnLWE',
+    });
+  });
+
+  it.each(names)('%s refuses an administrator assigned only to another branch', async (name) => {
+    await expect(calls[name](caller('ADMIN'), 'branch-b')).rejects.toMatchObject(refusal);
+    expect(queue.listPharmacyPrintBridges).not.toHaveBeenCalled();
+    expect(queue.enrollPharmacyPrintBridge).not.toHaveBeenCalled();
+    expect(queue.revokePharmacyPrintBridge).not.toHaveBeenCalled();
+  });
+
+  it.each(names)('%s refuses an administrator with no assignment', async (name) => {
+    await expect(calls[name](caller('ADMIN', { assigned: [] }), 'branch-a')).rejects.toMatchObject(
+      refusal
+    );
+  });
+
+  it.each(names)('%s admits the owner and an all-branches holder anywhere', async (name) => {
+    for (const kind of ['owner', 'holder'] as const)
+      await expect(
+        calls[name](caller('ADMIN', { kind, assigned: [] }), 'branch-b')
+      ).resolves.toBeDefined();
+  });
+
+  it.each(names)('%s admits an assigned administrator at their own branch', async (name) => {
+    await expect(calls[name](caller('ADMIN'), 'branch-a')).resolves.toBeDefined();
   });
 });

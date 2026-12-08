@@ -80,6 +80,7 @@ beforeEach(() => {
   });
   mocks.commit.mutateAsync.mockResolvedValue({
     sessionId: 'opening_session',
+    recallHolds: [{ sourceRef: 'SRC', reference: 'SYNTH-RECALL', units: 10 }],
     totalUnits: 10,
     totalValueMinor: '1250',
     replayed: false,
@@ -134,6 +135,9 @@ describe('owner importer wizard', () => {
       })
     );
     expect(screen.getByText(/10 single units posted/)).toBeVisible();
+    expect(
+      screen.getByText(/SRC · 10 units quarantined at posting under recall SYNTH-RECALL/)
+    ).toBeVisible();
   });
   it('invalidates the dry run and confirmation after a mapping edit', async () => {
     render(<OwnerImportWizard />);
