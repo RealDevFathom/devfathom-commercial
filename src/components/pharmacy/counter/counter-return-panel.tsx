@@ -20,6 +20,7 @@ import { browserUuid } from '@/lib/browser-uuid';
 import { counterErrorMessage } from '@/lib/pharmacy/counter-messages';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { tenderTypeLabel } from '@/lib/pharmacy/finance-labels';
+import { formatShopTime } from '@/lib/pharmacy/plain-language';
 import { amountInputError, amountInputToMinor } from '@/lib/money-input';
 import { formatLotExpiry } from '@/lib/pharmacy/product-class';
 import {
@@ -155,6 +156,15 @@ const REASONS = [
   ['CUSTOMER_CHANGED_MIND', 'Customer changed mind'],
   ['OTHER', 'Other — explain in inspection'],
 ] as const;
+
+/** The picker's wording for a stored reason code; free text passes through. */
+function reasonText(code: string): string {
+  return REASONS.find(([value]) => value === code)?.[1] ?? code;
+}
+/** "1 unit", "10 units": no raw count words like "base units" at the counter. */
+function unitCount(count: number): string {
+  return `${count} ${count === 1 ? 'unit' : 'units'}`;
+}
 
 type Props = {
   branchId: string;
@@ -603,10 +613,10 @@ export function ReturnForm({
             ? 'Selected returns recorded. No refund issued.'
             : `Selected returns recorded and refunded: PKR ${formatMinor(refundedMinor)}.`
           : next.kind === 'return'
-            ? 'Return recorded. Enter your PIN again and choose an original tender to refund.'
+            ? 'Return recorded. Enter your PIN again and choose how it was paid to refund.'
             : next.kind === 'returnRefund'
-              ? `Return recorded and refunded${refundedMinor === undefined ? '' : `: PKR ${formatMinor(refundedMinor)}`}. Loyalty tender refunds restore redeemed points. Reprint the receipt below.`
-              : 'Refund recorded. Loyalty tender refunds restore redeemed points. Reprint the receipt below.'
+              ? `Return recorded and refunded${refundedMinor === undefined ? '' : `: PKR ${formatMinor(refundedMinor)}`}. Refunds of points payments give the points back. Reprint the receipt below.`
+              : 'Refund recorded. Refunds of points payments give the points back. Reprint the receipt below.'
       );
     } catch (cause) {
       const code = (cause as { data?: { code?: string } })?.data?.code;
@@ -762,14 +772,15 @@ export function ReturnForm({
         data.returns
           .map(
             (row) =>
-              `${row.createdAt.toISOString()} ${row.reason}\n${row.lines.map((item) => `${data.lines.find((l) => l.id === item.saleLineId)?.name ?? 'Item'}: ${item.canonicalUnits} units · ${item.integrityDecision}`).join('\n')}`
+              `${formatShopTime(row.createdAt)} ${reasonText(row.reason)}\n${row.lines.map((item) => `${data.lines.find((l) => l.id === item.saleLineId)?.name ?? 'Item'}: ${unitCount(item.canonicalUnits)} · ${item.integrityDecision}`).join('\n')}`
           )
           .join('\n') +
         '\n' +
         data.tenders
           .flatMap((row) =>
             row.refunds.map(
-              (item) => `${row.type}: PKR ${formatMinor(item.amountMinor)} · ${item.reason}`
+              (item) =>
+                `${tenderTypeLabel(row.type)}: PKR ${formatMinor(item.amountMinor)} · ${reasonText(item.reason)}`
             )
           )
           .join('\n');
@@ -787,7 +798,7 @@ export function ReturnForm({
 
   const quantitySummary = line
     ? perSold > 1
-      ? `${units} base units (${Math.floor(units / perSold)} ${Math.floor(units / perSold) === 1 ? soldNoun : soldPlural}${units % perSold ? ` + ${units % perSold} loose` : ''})`
+      ? `${unitCount(units)} (${Math.floor(units / perSold)} ${Math.floor(units / perSold) === 1 ? soldNoun : soldPlural}${units % perSold ? ` + ${units % perSold} loose` : ''})`
       : `${units} ${units === 1 ? soldNoun : soldPlural}`
     : '';
 
@@ -1093,10 +1104,10 @@ export function ReturnForm({
                     ? 'Choose the sold line to return.'
                     : unitsValid
                       ? `Returning ${quantitySummary}.`
-                      : `Enter between 1 and ${maximumUnits} base units.`}{' '}
+                      : `Enter between 1 and ${unitCount(maximumUnits)}.`}{' '}
                   {line &&
                     perSold > 1 &&
-                    `One sold ${soldNoun} contains ${line.canonicalUnitsPerSaleUnit} base units.`}
+                    `One sold ${soldNoun} contains ${unitCount(line.canonicalUnitsPerSaleUnit)}.`}
                 </p>
                 <Label htmlFor="return-lot">Returned lot / batch</Label>
                 <select
@@ -1195,14 +1206,14 @@ export function ReturnForm({
                     setReturnManual(false);
                   }}
                 >
-                  <option value="">Choose tender</option>
+                  <option value="">Choose how it was paid</option>
                   {data.tenders.map((row) => (
                     <option
                       key={row.id}
                       value={row.id}
                       disabled={row.refundedMinor >= row.amountMinor}
                     >
-                      {row.prepaid ? 'Prepaid balance' : row.type} · PKR{' '}
+                      {row.prepaid ? 'Prepaid balance' : tenderTypeLabel(row.type)} · PKR{' '}
                       {formatMinor(row.amountMinor - row.refundedMinor)} remaining
                     </option>
                   ))}
@@ -1324,7 +1335,7 @@ export function ReturnForm({
                 options={REASONS.map(([value, label]) => ({ value, label }))}
                 onChange={setRefundReason}
               />
-              <Label htmlFor="refund-tender">Original tender</Label>
+              <Label htmlFor="refund-tender">Paid with</Label>
               <select
                 id="refund-tender"
                 className={selectClass}
@@ -1334,14 +1345,14 @@ export function ReturnForm({
                   setManual(false);
                 }}
               >
-                <option value="">Choose tender</option>
+                <option value="">Choose how it was paid</option>
                 {data.tenders.map((row) => (
                   <option
                     key={row.id}
                     value={row.id}
                     disabled={row.refundedMinor >= row.amountMinor}
                   >
-                    {row.prepaid ? 'Prepaid balance' : row.type} · PKR{' '}
+                    {row.prepaid ? 'Prepaid balance' : tenderTypeLabel(row.type)} · PKR{' '}
                     {formatMinor(row.amountMinor - row.refundedMinor)} remaining
                   </option>
                 ))}
@@ -1362,8 +1373,8 @@ export function ReturnForm({
                 </p>
               ) : null}
               <p className="text-sm text-text-muted">
-                Refund up to PKR {formatMinor(available)} on this tender. Repeat with another
-                original tender for a mixed payment. Loyalty refunds restore redeemed points.
+                Refund up to PKR {formatMinor(available)} on this payment. Repeat with another
+                payment for a mixed payment. Points refunds give the points back.
               </p>
               {tender?.prepaid && <p className="text-sm">{PREPAID_REFUND_NOTE}</p>}
               {manualRequired && (
@@ -1419,16 +1430,16 @@ export function ReturnForm({
             {data.returns.length === 0 && <p>No returns recorded.</p>}
             {data.returns.map((row) => (
               <p key={row.id}>
-                {row.reason}:{' '}
+                {reasonText(row.reason)}:{' '}
                 {row.lines
-                  .map((item) => `${item.canonicalUnits} units · ${item.integrityDecision}`)
+                  .map((item) => `${unitCount(item.canonicalUnits)} · ${item.integrityDecision}`)
                   .join(', ')}
               </p>
             ))}
             {data.tenders.flatMap((row) =>
               row.refunds.map((item) => (
                 <p key={item.id}>
-                  {row.type} refund: PKR {formatMinor(item.amountMinor)}
+                  {tenderTypeLabel(row.type)} refund: PKR {formatMinor(item.amountMinor)}
                   {item.manualReversalRequired ? ` · ${CASH_LABEL} — manual reversal required` : ''}
                 </p>
               ))

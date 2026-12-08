@@ -366,6 +366,24 @@ describe('CounterSearchResults safety flags', () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  it('QA 07.01 maps a permission refusal to plain words', () => {
+    render(
+      <CounterSearchResults
+        rows={[]}
+        state="error"
+        query="para"
+        activeMedicineId={null}
+        error="DANGER: You do not have permission for this action."
+        onSelect={vi.fn()}
+        onCaptureDemand={vi.fn()}
+        onRetry={vi.fn()}
+      />
+    );
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Ask the owner for the Take payment right');
+    expect(alert).not.toHaveTextContent('DANGER');
+  });
+
   it.each([null, undefined])('uses the search error fallback for %j', (error) => {
     render(
       <CounterSearchResults
@@ -400,12 +418,12 @@ describe('CounterSearchResults safety flags', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Search unavailable');
     fireEvent.click(screen.getByRole('button', { name: 'Retry search' }));
     expect(onRetry).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole('button', { name: 'Capture as unfulfilled demand' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Note a missed sale' }));
     expect(onCaptureDemand).toHaveBeenCalledOnce();
 
     rerender(<CounterSearchResults {...props} state="ready" />);
     expect(screen.getByText(/Nothing in this catalog matches/)).toHaveTextContent('missing');
-    fireEvent.click(screen.getByRole('button', { name: 'Capture as unfulfilled demand' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Note a missed sale' }));
     expect(onCaptureDemand).toHaveBeenCalledTimes(2);
   });
 });

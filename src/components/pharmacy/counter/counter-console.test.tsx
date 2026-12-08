@@ -878,8 +878,8 @@ describe('PharmacyCounterConsole authoritative bill state', () => {
     });
     renderPayment(<PharmacyCounterConsole />);
     fireEvent.click(screen.getByRole('button', { name: '35 loyalty points', hidden: true }));
-    const ledger = screen.getByRole('list', { name: 'Points ledger', hidden: true });
-    expect(ledger).toHaveTextContent(`EARN · Receipt 7 · ${day}`);
+    const ledger = screen.getByRole('list', { name: 'Points history', hidden: true });
+    expect(ledger).toHaveTextContent(`Points earned · Receipt 7 · ${day}`);
   });
 
   it('does not settle an idle counter', () => {
@@ -2196,6 +2196,9 @@ describe('PharmacyCounterConsole Khata wiring', () => {
     expect(body.textContent).toContain('<script>family</script>');
     expect(body.querySelector('script')).toBeNull();
     expect(body.textContent).not.toContain('private note');
+    // QA 07.03: shop words and shop time, not the raw kind or an ISO stamp.
+    expect(body.textContent).toContain('Khata sale');
+    expect(body.textContent).not.toMatch(/CHARGE|T\d\d:\d\d:\d\d/);
     expect(mocks.khataStatement).toHaveBeenCalledWith({
       branchId: 'branch-a',
       saleId: 'sale-a',
@@ -3568,6 +3571,8 @@ describe('PharmacyCounterConsole barcode safety', () => {
       ]);
       render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
       fireEvent.click(screen.getByRole('button', { name: 'Discount' }));
+      // QA 07.11: a bill with lines opens on its line; these tests give the next item's.
+      fireEvent.click(screen.getByRole('button', { name: 'Next item' }));
       const sheet = screen.getByRole('dialog', { name: 'Discount on the next item' });
       // The supervisor block names who can approve, from the same approvers read.
       const block = within(sheet).getByRole('region', { name: 'Supervisor approval' });
@@ -3612,6 +3617,8 @@ describe('PharmacyCounterConsole barcode safety', () => {
       });
       render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
       fireEvent.click(screen.getByRole('button', { name: 'Discount' }));
+      // QA 07.11: a bill with lines opens on its line; these tests give the next item's.
+      fireEvent.click(screen.getByRole('button', { name: 'Next item' }));
       const sheet = screen.getByRole('dialog', { name: 'Discount on the next item' });
       fireEvent.click(within(sheet).getByRole('button', { name: 'Whole bill' }));
       fireEvent.change(within(sheet).getByLabelText('Discount (%)'), { target: { value: '10' } });
@@ -3668,8 +3675,11 @@ describe('PharmacyCounterConsole barcode safety', () => {
   describe('DEV-929 manual discount at the counter', () => {
     // DEV-972: the discount panel opens from the bill side's "Discount" button.
     function openDiscount() {
-      if (!screen.queryByRole('button', { name: 'Apply to next item' }))
+      if (!screen.queryByRole('button', { name: 'Apply to next item' })) {
         fireEvent.click(screen.getByRole('button', { name: 'Discount' }));
+        // QA 07.11: a bill with lines opens on its line; these tests give the next item's.
+        fireEvent.click(screen.getByRole('button', { name: 'Next item' }));
+      }
     }
 
     function giveDiscount(
@@ -3961,6 +3971,7 @@ describe('PharmacyCounterConsole barcode safety', () => {
     it('shows a held discount as one short line with its remove action on the bill side', async () => {
       render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
       fireEvent.click(within(nextItemControls()).getByRole('button', { name: 'Discount' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Next item' }));
       fireEvent.change(screen.getByLabelText('Discount (%)'), { target: { value: '10' } });
       fireEvent.click(screen.getByRole('button', { name: 'Apply to next item' }));
       const line = await within(nextItemControls()).findByRole('status');
@@ -7279,8 +7290,10 @@ describe('PharmacyCounterConsole open bills (DEV-623)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open bills (1)' }));
     const list = await screen.findByRole('list', { name: 'Open and held bills' });
     expect(within(list).getByText(/20 units held/)).toBeInTheDocument();
-    await waitFor(() => expect(within(list).getByRole('button', { name: 'Resume' })).toBeEnabled());
-    fireEvent.click(within(list).getByRole('button', { name: 'Resume' }));
+    await waitFor(() =>
+      expect(within(list).getByRole('button', { name: /^Resume/ })).toBeEnabled()
+    );
+    fireEvent.click(within(list).getByRole('button', { name: /^Resume/ }));
 
     await waitFor(() =>
       expect(mocks.mutations.transition).toHaveBeenCalledWith({
@@ -7299,7 +7312,7 @@ describe('PharmacyCounterConsole open bills (DEV-623)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open bills (1)' }));
     const list = await screen.findByRole('list', { name: 'Open and held bills' });
 
-    const voidButton = within(list).getByRole('button', { name: 'Void' });
+    const voidButton = within(list).getByRole('button', { name: /^Void bill/ });
     expect(voidButton).toBeDisabled();
     expect(voidButton).toHaveAccessibleDescription(
       'Payment was taken on this bill. A manager or owner must refund it before the bill can be voided.'
@@ -7316,8 +7329,10 @@ describe('PharmacyCounterConsole open bills (DEV-623)', () => {
     render(<PharmacyCounterConsole initialBranchId="branch-a" />);
     fireEvent.click(screen.getByRole('button', { name: 'Open bills (1)' }));
     const list = await screen.findByRole('list', { name: 'Open and held bills' });
-    await waitFor(() => expect(within(list).getByRole('button', { name: 'Void' })).toBeEnabled());
-    fireEvent.click(within(list).getByRole('button', { name: 'Void' }));
+    await waitFor(() =>
+      expect(within(list).getByRole('button', { name: /^Void bill/ })).toBeEnabled()
+    );
+    fireEvent.click(within(list).getByRole('button', { name: /^Void bill/ }));
     expect(mocks.mutations.transition).not.toHaveBeenCalled();
     // DEV-508: the void needs a reason and an explicit confirm here too.
     const voidDialog = await screen.findByRole('dialog', { name: 'Void this bill?' });
@@ -7463,6 +7478,10 @@ describe('DEV-41 cashier actions', () => {
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
     fireEvent.click(screen.getByRole('button', { name: 'Loyalty and khata · not linked' }));
     expect(screen.getByRole('dialog', { name: 'Customer loyalty and khata' })).toBeVisible();
+    // QA 07.07: the overlay title is the only heading with that text.
+    expect(
+      screen.getAllByRole('heading', { name: 'Customer loyalty and khata', hidden: true })
+    ).toHaveLength(1);
     expect(document.body).not.toHaveTextContent(/\b(?:AI|RX|CRM|POS)-[A-Z]?\d{2}(?!\d)/);
   });
 });
@@ -8561,6 +8580,41 @@ describe('DEV-977 Counter v2 sale screen (phase 1: frame, search, bill, totals)'
     fireEvent.click(more);
     fireEvent.pointerDown(screen.getByLabelText('Scan or search'));
     expect(more).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('QA 07.05: Escape closes More from anywhere and focus leaving closes it', () => {
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const more = screen.getByRole('button', { name: 'More' });
+    const search = screen.getByLabelText('Scan or search');
+    fireEvent.click(more);
+    // Focus moves to the page, outside the menu: that closes it.
+    act(() => more.focus());
+    act(() => search.focus());
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    // Escape closes it even with focus outside the menu, and focus returns to its button.
+    fireEvent.click(more);
+    act(() => more.focus());
+    act(() => search.focus());
+    fireEvent.click(more);
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    expect(more).toHaveFocus();
+    // Tabbing away from the menu closes it and leaves focus where it went.
+    fireEvent.click(more);
+    expect(more).toHaveAttribute('aria-expanded', 'true');
+    act(() => more.focus());
+    act(() => search.focus());
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    expect(search).toHaveFocus();
+  });
+
+  it('QA 07.06: More is the last control in the bar and is not pushed there with order-last', () => {
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const more = screen.getByRole('button', { name: 'More' });
+    const panel = document.getElementById('counter-actions')!;
+    expect(more).not.toHaveClass('order-last');
+    expect(panel.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(more.parentElement!.lastElementChild).toBe(more);
   });
 
   it('keeps every counter action reachable from the bar', () => {

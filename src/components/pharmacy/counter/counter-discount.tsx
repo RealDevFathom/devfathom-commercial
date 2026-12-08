@@ -176,6 +176,8 @@ export function CounterDiscountEntry({
       onOpenChange={(next) => {
         setOpen(next);
         onOpenChange?.(next);
+        // QA 07.11: a bill that already has lines opens on its line, not on "Next item".
+        if (next && billLines?.lines.length) setTarget('LINE');
         if (!next) {
           resetLine();
           setTarget('ITEM');
@@ -509,7 +511,7 @@ export function CounterDiscountEntry({
                               setSecret('');
                             }}
                           >
-                            <option value="">Use my own discount right</option>
+                            <option value="">I approve it myself</option>
                             {form
                               .visible(approvers.status === 'ready' ? approvers.list : [])
                               .map((a) => (

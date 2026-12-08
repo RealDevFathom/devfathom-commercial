@@ -38,6 +38,16 @@ export type CounterSearchResultsProps = {
   listLabel?: string;
 };
 
+/** Raw server refusals are not shop words: say who to ask instead. */
+export function plainSearchError(error: string | null | undefined): string {
+  const text = error?.trim();
+  if (!text) return 'Search failed.';
+  if (/permission|not allowed|forbidden|unauthori[sz]ed/i.test(text)) {
+    return 'You cannot search from this screen. Ask the owner for the Take payment right.';
+  }
+  return text;
+}
+
 const LOCATION_LABEL: Record<string, string> = {
   STORE: 'Store',
   RACK_BIN: 'Rack',
@@ -149,7 +159,7 @@ export function CounterSearchResults({
     return (
       <div className="space-y-3" role="alert">
         {reasonText}
-        <p className="text-sm text-destructive">{error ?? 'Search failed.'}</p>
+        <p className="text-sm text-destructive">{plainSearchError(error)}</p>
         <div className="flex flex-wrap gap-2">
           <Button
             type="button"
@@ -170,7 +180,7 @@ export function CounterSearchResults({
             onClick={onCaptureDemand}
             className="h-auto min-h-11 whitespace-normal"
           >
-            Capture as unfulfilled demand
+            Note a missed sale
           </Button>
         </div>
       </div>
@@ -190,7 +200,7 @@ export function CounterSearchResults({
           onClick={onCaptureDemand}
           className="h-auto min-h-11 whitespace-normal"
         >
-          Capture as unfulfilled demand
+          Note a missed sale
         </Button>
       </div>
     );

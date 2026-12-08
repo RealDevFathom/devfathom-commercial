@@ -478,7 +478,8 @@ export function CounterCartPanel({
                             <span className="font-mono">Rack {allocation.stockLocationCode}</span>
                           ) : null}
                           <span className="font-mono tabular-nums">
-                            {allocation.canonicalUnits} units
+                            {allocation.canonicalUnits}{' '}
+                            {allocation.canonicalUnits === 1 ? 'unit' : 'units'}
                           </span>
                           {allocation.overridden ? (
                             <StatusPill status="override" tone="warning" label="Batch override" />

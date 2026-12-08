@@ -27,6 +27,8 @@ export type CounterVoidDialogProps = {
   /** A write is in flight; the confirm stays disabled. */
   busy?: boolean;
   onConfirm: (reason: SaleVoidReason) => void;
+  /** Names the bill being voided, for example "opened 08 Dec, 10:30, 3 lines, PKR 120.00". */
+  billSummary?: string;
 };
 
 /**
@@ -39,12 +41,18 @@ export function CounterVoidDialog({
   onOpenChange,
   busy = false,
   onConfirm,
+  billSummary,
 }: CounterVoidDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="pharmacy-workspace [&_[data-slot=dialog-close]]:min-h-11 [&_[data-slot=dialog-close]]:min-w-11 sm:max-w-md">
         {/* Mounted only while open, so every void starts with no reason chosen. */}
-        <CounterVoidForm busy={busy} onCancel={() => onOpenChange(false)} onConfirm={onConfirm} />
+        <CounterVoidForm
+          busy={busy}
+          billSummary={billSummary}
+          onCancel={() => onOpenChange(false)}
+          onConfirm={onConfirm}
+        />
       </DialogContent>
     </Dialog>
   );
@@ -52,10 +60,12 @@ export function CounterVoidDialog({
 
 function CounterVoidForm({
   busy,
+  billSummary,
   onCancel,
   onConfirm,
 }: {
   busy: boolean;
+  billSummary?: string;
   onCancel: () => void;
   onConfirm: (reason: SaleVoidReason) => void;
 }) {
@@ -92,7 +102,8 @@ function CounterVoidForm({
       <DialogHeader>
         <DialogTitle>Void this bill?</DialogTitle>
         <DialogDescription>
-          The bill is cancelled and its stock goes back on sale. A voided bill cannot be resumed.
+          {billSummary ? `Bill ${billSummary}. ` : ''}The bill is cancelled and its stock goes back
+          on sale. A voided bill cannot be resumed.
         </DialogDescription>
       </DialogHeader>
       <fieldset className="grid gap-2">

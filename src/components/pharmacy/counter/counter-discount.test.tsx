@@ -226,6 +226,32 @@ describe('DEV-961 with DEV-977 phase 3: the sheet follows the approvals setting'
   });
 });
 
+describe('QA 07.11: the sheet opens on the right scope', () => {
+  it('defaults to the bill line when the bill already has lines', () => {
+    open({
+      billLines: {
+        lines: [{ saleLineId: 'line-a', medicineName: 'Test medicine' }],
+        apply: vi.fn(),
+      },
+    });
+    expect(screen.getByRole('button', { name: /^Bill line$/ })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(screen.getByRole('button', { name: 'Next item' })).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
+  });
+  it('stays on the next item when the bill has no lines', () => {
+    open({ wholeBill: { disabled: false } as never });
+    expect(screen.getByRole('button', { name: 'Next item' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+  });
+});
+
 describe('A4 approval help for a selected bill line', () => {
   it.each([
     ['CODE', 'current authenticator code'],

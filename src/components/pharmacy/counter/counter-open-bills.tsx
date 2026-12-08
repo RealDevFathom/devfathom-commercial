@@ -43,6 +43,17 @@ function openedLabel(bill: CounterOpenBill): string {
   return bill.openedBy ? `Opened ${time} by ${bill.openedBy}` : `Opened ${time}`;
 }
 
+/** "opened 08 Dec, 10:30, 3 lines, PKR 120.00": names one bill to a screen reader and in the void dialog. */
+export function billIdentity(bill: CounterOpenBill): string {
+  const time = new Date(bill.createdAt).toLocaleString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return `opened ${time}, ${bill.lineCount} ${bill.lineCount === 1 ? 'line' : 'lines'}, ${formatMinor(bill.netMinor)}`;
+}
+
 /**
  * DEV-623: every unpaid OPEN or HELD bill in the branch. Each one keeps its stock
  * allocated, so a bill lost to a reload or another browser is resumed or voided
@@ -144,6 +155,7 @@ export function CounterOpenBills({
                       <Button
                         className="h-11"
                         disabled={disabled || current}
+                        aria-label={`${current ? 'On this counter' : 'Resume'}: bill ${billIdentity(bill)}`}
                         aria-describedby={
                           disabled ? busyReason : current ? currentReason : undefined
                         }
@@ -159,6 +171,7 @@ export function CounterOpenBills({
                         variant="outline"
                         className="h-11"
                         disabled={disabled || paid}
+                        aria-label={`Void bill ${billIdentity(bill)}`}
                         aria-describedby={
                           [disabled ? busyReason : '', paid ? paidReason : '']
                             .filter(Boolean)
@@ -197,6 +210,7 @@ export function CounterOpenBills({
               if (!next) setConfirmVoid(null);
             }}
             busy={disabled}
+            billSummary={confirmVoid ? billIdentity(confirmVoid) : undefined}
             onConfirm={(reason) => {
               const bill = confirmVoid;
               if (!bill) return;
