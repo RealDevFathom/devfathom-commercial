@@ -229,6 +229,14 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
       'run-branches/settle-cardmachine-payments-under',
     ],
   },
+  'pharmacyProviderRefunds.open': {
+    gate: 'protectedProcedure + pharmacy-finance + requireCounterReceiptAccess(pharmacy:counter) AND actorMayRefund (pharmacy:manage)',
+    lines: ['take-payment/settle-card-reviews', 'run-branches/settle-cardmachine-payments-under'],
+  },
+  'pharmacyProviderRefunds.recheck': {
+    gate: 'protectedProcedure + pharmacy-finance + requireCounterReceiptAccess(pharmacy:counter) AND actorMayRefund (pharmacy:manage)',
+    lines: ['take-payment/settle-card-reviews', 'run-branches/settle-cardmachine-payments-under'],
+  },
   'pharmacyDispensing.counterSignStatus': {
     gate: "capabilityProcedure('pharmacy:dispense') + branch assignment (else empty)",
     lines: ['dispense-prescriptions/sign-own-line-alone'],

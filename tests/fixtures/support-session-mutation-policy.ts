@@ -253,6 +253,7 @@ export const SUPPORT_MAY: Readonly<Record<string, string>> = {
   pharmacyCameras: 'capturePending setRetention testConnection',
   pharmacyCardTerminal: 'charge checkStatus recordRefundAction resolveReview',
   pharmacyDispensing: 'decideReview enqueueReview recordSubstitution selfSignReview',
+  pharmacyProviderRefunds: 'recheck',
   pharmacyFinance:
     'closePeriod createSettlementBatch importBankLine post publishTaxProfile reconcile reopenPeriod reverse',
   pharmacyGeneralJournal: 'cancelDraft createDraft post reverse updateDraft',

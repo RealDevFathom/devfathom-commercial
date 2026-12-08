@@ -57,6 +57,8 @@ export const PHARMACY_PROCEDURE_ENFORCED_GATES: Readonly<Record<string, readonly
   'pharmacyCardTerminal.recordRefundAction': ['admin:access', 'finance:manage', 'finance:read'],
   'organizationAdmin.pharmacySettings.refundMapping': ['signed-in'],
   'pharmacyCardTerminal.resolveReview': ['signed-in'],
+  'pharmacyProviderRefunds.open': ['signed-in'],
+  'pharmacyProviderRefunds.recheck': ['signed-in'],
   'pharmacyDispensing.counterSignStatus': ['pharmacy:dispense'],
   'pharmacyDispensing.decideReview': ['pharmacy:dispense'],
   'pharmacyDispensing.enqueueReview': ['pharmacy:dispense'],

@@ -31,7 +31,12 @@ describe('DEV-877 provider preflight', () => {
         capability === 'SALE'
           ? { ...common, saleId: 'sale', type: 'CARD' as const }
           : { ...common, originalTenderId: 'tender', reason: 'Return' };
-      const payloadHash = createHash('sha256').update(JSON.stringify(input)).digest('hex');
+      // DEV-1073: a reserved provider refund hashes without its adapter (recovery books with none).
+      const { adapter: _adapter, ...withoutAdapter } = input as typeof input & { adapter: unknown };
+      void _adapter;
+      const payloadHash = createHash('sha256')
+        .update(JSON.stringify(capability === 'SALE' ? input : withoutAdapter))
+        .digest('hex');
       const db = {
         $executeRaw: vi.fn().mockResolvedValue(1),
         $queryRaw: vi.fn().mockResolvedValue([]),

@@ -1154,7 +1154,13 @@ export async function refundPharmacyTender(
     : new Set<string>();
   // DEV-1073: a provider refund sent but not yet booked has already used its part of the tender
   // and of the sale's returned value.
-  const unbooked = await unbookedProviderRefundMinor(db, scope, tender.id, tender.saleId, booking);
+  const providerBacked =
+    !terminalRefund &&
+    tender.provider !== PREPAID_PROVIDER &&
+    (tender.type === 'CARD' || tender.type === 'WALLET');
+  const unbooked = providerBacked
+    ? await unbookedProviderRefundMinor(db, scope, tender.id, tender.saleId, booking)
+    : { sale: 0, tender: 0 };
   assertRefundWithinTender(
     tender.amountMinor,
     tender.refunds
