@@ -12,6 +12,7 @@ import type {
   CardTerminalReviewAccess,
 } from '@/lib/pharmacy/card-terminal/counter-view';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
+import { rupeesToMinor } from '@/lib/pharmacy/pack-photo-receiving';
 import { counterErrorMessage } from '@/lib/pharmacy/counter-messages';
 import { trpc } from '@/lib/trpc';
 
@@ -59,10 +60,10 @@ export function CounterCardTerminalReview({
   const inFlight = useRef(false);
 
   const trimmedReason = reason.trim();
+  const verifiedMinor = rupeesToMinor(verifiedAmount);
   const ready =
     outcome !== null &&
-    (!view.needsVerifiedAmount ||
-      (/^[1-9]\d*$/.test(verifiedAmount) && Number(verifiedAmount) <= 2147483647)) &&
+    (!view.needsVerifiedAmount || (verifiedMinor !== null && verifiedMinor <= 2147483647)) &&
     (outcome === 'REVERSED' ? mayPostRefund : !view.chargeReported) &&
     SLIP_REF.test(slipRef.trim()) &&
     trimmedReason.length >= 3 &&
@@ -82,7 +83,7 @@ export function CounterCardTerminalReview({
         resolutionReason: trimmedReason,
         slipRef: slipRef.trim(),
         managerPin: pin,
-        ...(view.needsVerifiedAmount ? { verifiedAmountMinor: Number(verifiedAmount) } : {}),
+        ...(view.needsVerifiedAmount ? { verifiedAmountMinor: verifiedMinor ?? 0 } : {}),
       });
       setPin('');
       if ('blocked' in answer) {
@@ -149,16 +150,23 @@ export function CounterCardTerminalReview({
         ) : null}
       </div>
       {view.needsVerifiedAmount && mayPostRefund ? (
-        <div>
-          <Label htmlFor={`${id}-amount`}>Amount verified on the statement (paisa)</Label>
+        <div className="space-y-2">
+          <Label htmlFor={`${id}-amount`}>Amount verified on the statement (PKR)</Label>
           <Input
             id={`${id}-amount`}
-            inputMode="numeric"
+            className="h-11"
+            inputMode="decimal"
+            autoComplete="off"
+            placeholder="0.00"
             value={verifiedAmount}
-            maxLength={10}
+            maxLength={13}
             disabled={resolve.isPending}
+            aria-describedby={`${id}-amount-hint`}
             onChange={(event) => setVerifiedAmount(event.target.value)}
           />
+          <p id={`${id}-amount-hint`} className="text-sm text-text-muted">
+            In rupees, as printed on the card provider statement, for example 1250.50.
+          </p>
         </div>
       ) : null}
       <fieldset className="space-y-2">
@@ -256,9 +264,14 @@ export function PendingTerminalReviews({
   onResolved: () => Promise<void>;
 }) {
   return reviews.map((review) => (
-    <div key={review.attemptKey} className="space-y-2">
+    <div
+      key={review.attemptKey}
+      className="space-y-3 border-t border-border-subtle pt-4 first:border-t-0 first:pt-0"
+    >
       {review.approvedAmountMinor != null && (
-        <p>Terminal approved PKR {formatMinor(review.approvedAmountMinor)}</p>
+        <p className="text-sm font-medium text-text-strong">
+          Terminal approved PKR {formatMinor(review.approvedAmountMinor)}
+        </p>
       )}
       {review.reviewAccess.mayResolve ? (
         <CounterCardTerminalReview
@@ -269,7 +282,7 @@ export function PendingTerminalReviews({
           onResolved={onResolved}
         />
       ) : (
-        <p role="alert">
+        <p role="alert" className="text-sm text-text-body">
           {review.reviewReason}. Ask {review.reviewAccess.askName ?? 'a manager or owner'} to review
           this payment.
         </p>
