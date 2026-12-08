@@ -163,8 +163,11 @@ describe('journal lookup page', () => {
     });
     const output = await html(valid);
     expect(mocks.lookup).toHaveBeenCalledWith(sent);
-    expect(output).toContain('&lt;source&gt;');
-    expect(output).not.toContain('href="&lt;source&gt;"');
+    // No raw internal id reaches staff: the source reads as a plain label and the line as a number.
+    expect(output).not.toContain('&lt;source&gt;');
+    expect(output).not.toContain('&lt;entry&gt;');
+    expect(output).not.toContain('&lt;line&gt;');
+    expect(output).toContain('<dd>Other journal event</dd>');
     expect(output).toContain('not a complete journal or global-balance assertion');
     expect(output).toContain('Rs 0.10 / Rs 0.00 / Rs 0.10');
   });
@@ -190,7 +193,12 @@ describe('journal lookup page', () => {
 
     expect(mocks.lookup).toHaveBeenCalledWith(sent);
     expect(output).toContain('value="branch-1"');
-    expect(output).toContain('<dd class="break-all">branch-1</dd>');
+    // The branch shows by name, never by id; the source kind is translated.
+    expect(output).toContain('<dd>Main Branch</dd>');
+    expect(output).not.toContain('<dd>branch-1</dd>');
+    expect(output).not.toContain('sale-1');
+    expect(output).not.toContain('line-1');
+    expect(output).toContain('Cash');
     expect(output).not.toContain('  branch-1  ');
   });
 

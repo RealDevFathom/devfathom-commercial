@@ -31,9 +31,14 @@ describe('pharmacy branch assignment backfill', () => {
     for (const role of PHARMACY_ROLE_TEMPLATES) {
       if (TEMPLATES_ADDED_AFTER_BACKFILL.has(role.key)) {
         // A shipped migration cannot name a later template. The backfill's capability
-        // clause (asserted above) covers it: every grant it holds is a pharmacy: action.
+        // clause (asserted above) covers it: it holds pharmacy: actions, plus the generic
+        // sop: procedure actions added by QA pack 08 (which that clause does not read).
         expect(role.capabilities.length, role.key).toBeGreaterThan(0);
-        for (const grant of role.capabilities) expect(grant, role.key).toMatch(/^pharmacy:/);
+        expect(
+          role.capabilities.some((grant) => grant.startsWith('pharmacy:')),
+          role.key
+        ).toBe(true);
+        for (const grant of role.capabilities) expect(grant, role.key).toMatch(/^(pharmacy|sop):/);
       } else {
         expect(sql).toContain(`'${role.key}'`);
       }

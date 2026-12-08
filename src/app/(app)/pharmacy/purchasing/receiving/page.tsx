@@ -62,6 +62,7 @@ import {
   ChooseBranchState,
   NoBranchState,
   resolveBranch,
+  UnassignedBranchState,
 } from '../_components/branch-scope';
 import {
   AccessState,
@@ -166,7 +167,7 @@ export default async function PharmacyReceivingPage({
     );
   }
 
-  let workspace: PurchasingWorkspace;
+  let workspace: PurchasingWorkspace & { reachableBranchIds?: readonly string[] };
   let orders: PurchaseOrderDetail[];
   try {
     [workspace, orders] = await Promise.all([caller.workspace(), caller.purchaseOrders()]);
@@ -184,7 +185,20 @@ export default async function PharmacyReceivingPage({
       ? workspace.suppliers.some((supplier) => supplier.compliance?.checked === false)
       : !supplierChecksOn(await readPolicyForDisplay(await supplierComplianceCaller()));
 
-  const scope = resolveBranch(workspace.branches, param(query, 'branch'));
+  // Every receipt read is refused outside the caller's branch assignment, so only those branches
+  // are offered. Without this an unassigned operator was handed a branch and then a load failure.
+  const reachable = workspace.reachableBranchIds;
+  const branches = reachable
+    ? workspace.branches.filter((branch) => reachable.includes(branch.id))
+    : workspace.branches;
+  if (workspace.branches.length > 0 && branches.length === 0) {
+    return (
+      <Frame brandMix={brandMix} notice={notice}>
+        <UnassignedBranchState surface="Goods in" />
+      </Frame>
+    );
+  }
+  const scope = resolveBranch(branches, param(query, 'branch'));
   if (scope.kind === 'none') {
     return (
       <Frame brandMix={brandMix} notice={notice}>
@@ -206,12 +220,18 @@ export default async function PharmacyReceivingPage({
   const secret = approvalKind === 'CODE' ? approval.secret : 'PIN';
   const approvalRefusal =
     approvalKind === 'CODE'
-      ? 'An authorized approver must enter a valid authenticator code.'
+      ? 'That code has expired. Ask the approver for the current one.'
       : APPROVAL_BLOCKED;
   const procurementApprovers = workspace.procurementApprovers.filter(
     (person) =>
       person.branchIds.includes(branchId) &&
       (person.id !== ctx.session!.user.id || person.soloBranchIds?.includes(branchId))
+  );
+  const approverNames = new Map<string, string>(
+    [...workspace.approvers, ...workspace.procurementApprovers].map((person) => [
+      person.id,
+      person.name || person.email,
+    ])
   );
   const exceptionStatus = param(query, 'exceptions') === 'resolved' ? 'RESOLVED' : 'OPEN';
 
@@ -418,6 +438,12 @@ export default async function PharmacyReceivingPage({
       const lines = DIRECT_SLOTS.flatMap((slot) => {
         const pack = readPack(field(form, `directPack-${slot}`));
         if (!pack) return [];
+        if (!field(form, `stockLocation:d${slot}`)) {
+          throw Object.assign(
+            new PurchasingValidationError(`Line ${slot + 1}: choose where to receive into.`),
+            { field: `stockLocation:d${slot}` }
+          );
+        }
         return [
           {
             ...readCaptureFields(form, `d${slot}`),
@@ -1326,34 +1352,6 @@ export default async function PharmacyReceivingPage({
                 required
                 hint="Recorded permanently with the receipt."
               />
-              <SelectField
-                emptyHint="No authorized procurement approver is available."
-                hint={`A second approver is required unless you are the sole active owner at this branch. The approver must enter their ${secret}.`}
-                label="Approved by"
-                name="bypassApprovedByUserId"
-                notice={notice}
-                options={procurementApprovers.map((approver) => ({
-                  value: approver.id,
-                  label: approver.name ? `${approver.name} (${approver.email})` : approver.email,
-                }))}
-                required
-              />
-              <TextField
-                label={`Approver ${secret}`}
-                hint={
-                  approvalKind === 'CODE'
-                    ? 'Enter the approver’s current 6-digit code from their authenticator app.'
-                    : approval.description
-                }
-                maxLength={approval.maxLength}
-                pattern={approval.pattern}
-                name="bypassApprovalPin"
-                notice={notice}
-                type="password"
-                inputMode="numeric"
-                autoComplete="off"
-                required
-              />
             </div>
             <ProgressiveLines
               lines={DIRECT_SLOTS.map((slot) => ({
@@ -1373,6 +1371,7 @@ export default async function PharmacyReceivingPage({
                 ),
                 fields: (
                   <CaptureFieldset
+                    defaultLocationId={defaultLocationId}
                     keyPrefix={`d${slot}`}
                     locations={locations}
                     notice={notice}
@@ -1403,6 +1402,37 @@ export default async function PharmacyReceivingPage({
               placeholder="Not a controlled medicine"
             />
             <TextAreaField label="Direct purchase note" name="directNote" notice={notice} />
+            {/* The approver signs last: their code rolls over, so it is asked just above the button. */}
+            <div className="grid gap-4 sm:grid-cols-2">
+              <SelectField
+                emptyHint="No authorized procurement approver is available."
+                hint={`A second approver is required unless you are the sole active owner at this branch. The approver must enter their ${secret}.`}
+                label="Approved by"
+                name="bypassApprovedByUserId"
+                notice={notice}
+                options={procurementApprovers.map((approver) => ({
+                  value: approver.id,
+                  label: approver.name ? `${approver.name} (${approver.email})` : approver.email,
+                }))}
+                required
+              />
+              <TextField
+                label={`Approver ${secret}`}
+                hint={
+                  approvalKind === 'CODE'
+                    ? 'Enter the approver’s current 6-digit code from their authenticator app.'
+                    : approval.description
+                }
+                maxLength={approval.maxLength}
+                pattern={approval.pattern}
+                name="bypassApprovalPin"
+                notice={notice}
+                type="password"
+                inputMode="numeric"
+                autoComplete="off"
+                required
+              />
+            </div>
             <SubmitButton>File direct purchase (draft)</SubmitButton>
           </PurchasingActionForm>
         )}
@@ -1460,6 +1490,7 @@ export default async function PharmacyReceivingPage({
             timeZone={ctx.organization?.timezone}
             onPost={postReceipt}
             onReverse={reverseReceipt}
+            approverNames={approverNames}
             receipt={selectedReceipt}
             witnesses={witnesses}
             witnessLoadFailed={witnessLoadFailed}
@@ -1493,7 +1524,11 @@ function Frame({
   return (
     <PurchasingOutcomeScope>
       <PurchasingHeader heading={HEADING} description={DESCRIPTION} />
-      <PurchasingTabs active={ROUTE} brandMix={brandMix} />
+      <PurchasingTabs
+        active={ROUTE}
+        branchId={branch?.kind === 'resolved' ? branch.branch.id : undefined}
+        brandMix={brandMix}
+      />
       {branch?.kind === 'resolved' ? (
         <div className="flex flex-wrap items-end justify-between gap-3">
           <p className="text-sm text-text-muted">
@@ -1638,15 +1673,15 @@ function CaptureFieldset({
           />
         ) : null}
         <SelectField
-          defaultValue={prefill?.expiryPrecision ?? 'MONTH'}
+          defaultValue={prefill?.expiryPrecision ?? 'DAY'}
           emptyHint="—"
-          hint="Most cartons print a month only. Day 00 on a 2D code is the end of the month."
+          hint="Choose “Month printed” only if the pack shows a month and no day. Day 00 on a 2D code is the end of the month."
           label="Expiry precision"
           name={`expiryPrecision:${keyPrefix}`}
           notice={notice}
           options={[
-            { value: 'MONTH', label: 'Month printed (e.g. 06/2027)' },
             { value: 'DAY', label: 'Exact day printed' },
+            { value: 'MONTH', label: 'Month printed (e.g. 06/2027)' },
           ]}
         />
         <TextField
@@ -1792,6 +1827,7 @@ function CaptureFieldset({
 
 function ReceiptDetail({
   approvalKind,
+  approverNames,
   receipt,
   lots,
   branchId,
@@ -1803,6 +1839,7 @@ function ReceiptDetail({
   witnessLoadFailed,
 }: {
   approvalKind: OwnApprovalKind;
+  approverNames: ReadonlyMap<string, string>;
   receipt: GoodsReceiptDetail;
   lots: {
     lineNumber: number;
@@ -1820,6 +1857,9 @@ function ReceiptDetail({
 }) {
   const approval = OWN_APPROVAL_INPUT[approvalKind];
   const secret = approvalKind === 'CODE' ? approval.secret : 'PIN';
+  const approverName = receipt.bypassApprovedByUserId
+    ? approverNames.get(receipt.bypassApprovedByUserId)
+    : undefined;
   const witnessHint =
     approvalKind === 'CODE'
       ? 'Enter the witness’s current 6-digit code from their authenticator app.'
@@ -1848,7 +1888,8 @@ function ReceiptDetail({
             <span className="font-medium">Direct purchase.</span> {receipt.bypassReason}
           </p>
           <p className="mt-1 text-xs text-text-muted">
-            Bypass approved {dateTime(receipt.bypassApprovedAt, timeZone)}. Recorded permanently.
+            Approved without an order {dateTime(receipt.bypassApprovedAt, timeZone)}
+            {approverName ? ` by ${approverName}` : ''}. Recorded permanently.
           </p>
         </div>
       ) : null}
@@ -1868,10 +1909,10 @@ function ReceiptDetail({
               {line.gtin ? ` · GTIN ${line.gtin}` : ''} ·{' '}
               {line.untracked
                 ? 'no expiry recorded'
-                : formatLotExpiry(
-                    line.printedExpiry,
-                    (value) =>
-                      `expires ${dateOnly(value)} (${(line.expiryPrecision ?? 'DAY').toLowerCase()} precision)`
+                : formatLotExpiry(line.printedExpiry, (value) =>
+                    line.expiryPrecision === 'MONTH'
+                      ? `expires at the end of ${monthYear(value)} (month printed)`
+                      : `expires ${dateOnly(value)}`
                   )}{' '}
               · MRP {money(line.printedMrpMinor)} · {line.receivedPacks} {line.packLevel.level}
               {line.bonusPacks > 0 ? ` + ${line.bonusPacks} free` : ''} ×{' '}
@@ -1985,7 +2026,7 @@ function ReceiptDetail({
                 type="password"
                 inputMode="numeric"
                 autoComplete="off"
-                hint={`Required if this draft predates verified approval. The recorded approver must enter their ${secret}.`}
+                hint={`Needed if this draft was filed before approvers had to confirm. The approver who signed it must enter their ${secret}.`}
               />
             ) : null}
             <SubmitButton>Post into stock</SubmitButton>
@@ -2092,6 +2133,14 @@ function readPack(value: string) {
   const canonicalUnitsPerPack = Number(unitsPerPack);
   if (!Number.isSafeInteger(canonicalUnitsPerPack) || canonicalUnitsPerPack <= 0) return null;
   return { medicineId, packLevelId, canonicalUnitsPerPack };
+}
+
+function monthYear(value: Date | string): string {
+  return new Intl.DateTimeFormat('en-PK', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(value));
 }
 
 function percentToBps(form: FormData, name: string, label: string): number {
@@ -2222,8 +2271,8 @@ function ScanNotice({ scan, onThisOrder }: { scan: ScanResolution; onThisOrder: 
   if (scan.kind === 'manual') {
     return (
       <p className="mt-3 text-xs text-text-muted" role="alert">
-        This code could not be read ({scan.reason}). Enter the product, batch and expiry by hand.
-        Older packs without a 2D code stay receivable.
+        This code could not be read. Scan the pack again, or enter the product, batch and expiry by
+        hand. Older packs without a 2D code stay receivable.
       </p>
     );
   }

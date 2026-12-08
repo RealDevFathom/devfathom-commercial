@@ -3,14 +3,13 @@ import Link from 'next/link';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
 import type { FbrTier1Result } from '@/lib/pharmacy/fbr-tier1';
+import { formatWorkspaceDate, pharmacyShopTimezone } from '@/lib/timezone';
 
 const RESULT_TONE: Record<FbrTier1Result, 'danger' | 'success' | 'warning'> = {
   TIER_1: 'danger',
   NOT_TIER_1: 'success',
   UNSURE: 'warning',
 };
-
-const dayFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium' });
 
 /**
  * #709 — the onboarding and settings entry point to the Tier-1 self-check:
@@ -19,7 +18,10 @@ const dayFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium' });
  */
 export function FbrTier1Summary({
   status,
+  timeZone = pharmacyShopTimezone(undefined),
 }: {
+  /** The workspace time zone; the shop default when the page does not pass one. */
+  timeZone?: string;
   status: {
     recheckDue: boolean;
     latest: {
@@ -51,8 +53,8 @@ export function FbrTier1Summary({
       <p className="text-sm text-text-body">
         {latest
           ? recheckDue
-            ? `Last answered ${dayFormat.format(new Date(latest.assessedAt))}. Twelve months have passed — answer it again.`
-            : `Last answered ${dayFormat.format(new Date(latest.assessedAt))}. Ask again by ${dayFormat.format(new Date(latest.recheckDueAt))}.`
+            ? `Last answered ${formatWorkspaceDate(latest.assessedAt, timeZone)}. Twelve months have passed — answer it again.`
+            : `Last answered ${formatWorkspaceDate(latest.assessedAt, timeZone)}. Ask again by ${formatWorkspaceDate(latest.recheckDueAt, timeZone)}.`
           : 'Chain outlets, mall shops, large electricity users, bulk-importing wholesaler-retailers, card-payment POS holders and other FBR-prescribed categories must integrate with FBR. Check whether that includes you.'}{' '}
         <Link
           className="font-medium text-primary underline underline-offset-4 hover:text-accent-brand"

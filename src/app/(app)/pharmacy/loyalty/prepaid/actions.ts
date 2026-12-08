@@ -4,6 +4,7 @@ import { unstable_rethrow } from 'next/navigation';
 import { TRPCError } from '@trpc/server';
 import { createTRPCContext } from '@/server/trpc';
 import { pharmacyPrepaidRouter } from '../prepaid-router';
+import { PrepaidReferenceUsedError } from '@/lib/pharmacy/prepaid-tiers';
 export type PrepaidFormState = {
   status: 'idle' | 'saved' | 'error';
   message: string;
@@ -17,6 +18,12 @@ export type PrepaidFormState = {
     tier: string | null;
     createdAt: string;
   };
+  /** R3.6: the settings version this save created; the form's next save is checked against it. */
+  version?: number;
+  /** S3: the payment reference was already used; its first record stands. */
+  alreadyRecorded?: boolean;
+  /** R3.9: the customer PIN version this reset created. */
+  pin?: { customerId: string; version: number };
 };
 export async function savePrepaid(
   _state: PrepaidFormState,
@@ -25,10 +32,17 @@ export async function savePrepaid(
   try {
     const caller = pharmacyPrepaidRouter.createCaller(await createTRPCContext());
     const tiers = JSON.parse(String(form.get('tiers') ?? '[]'));
-    await caller.save({ refundable: form.get('refundable') === 'on', tiers });
+    // R3.6: the version the form was opened on. A missing value is refused, not read as 0.
+    const expectedVersion = String(form.get('expectedVersion') ?? '');
+    const saved = await caller.save({
+      refundable: form.get('refundable') === 'on',
+      tiers,
+      expectedVersion: /^\d{1,9}$/.test(expectedVersion) ? Number(expectedVersion) : -1,
+    });
     revalidatePath('/pharmacy/loyalty/prepaid');
     return {
       status: 'saved',
+      version: saved.version,
       message:
         'Dated tier settings saved. Future upfront payments use these settings; existing funds keep their receipt terms.',
     };
@@ -39,7 +53,9 @@ export async function savePrepaid(
       message:
         error instanceof TRPCError && error.code === 'FORBIDDEN'
           ? 'Only an authorized owner can save tiers.'
-          : 'Settings were not saved. Enter unique tier names and amounts, and discounts above 0% up to 99.99%.',
+          : error instanceof TRPCError && error.code === 'CONFLICT'
+            ? error.message
+            : 'Settings were not saved. Enter unique tier names and amounts, and discounts above 0% up to 99.99%.',
     };
   }
 }
@@ -48,6 +64,14 @@ export async function recordPrepaid(
   form: FormData
 ): Promise<PrepaidFormState> {
   try {
+    // R3.2: the movement is read exactly. A missing or unknown kind is refused, never
+    // recorded as a payment.
+    const kind = form.get('kind');
+    if (kind !== 'PAYMENT' && kind !== 'REFUND')
+      return {
+        status: 'error',
+        message: 'Choose whether this is an upfront payment or a refund. Nothing was recorded.',
+      };
     const caller = pharmacyPrepaidRouter.createCaller(await createTRPCContext());
     const amount = String(form.get('amount') ?? '');
     if (!/^\d{1,8}(\.\d{1,2})?$/.test(amount))
@@ -59,16 +83,26 @@ export async function recordPrepaid(
       deviceId: String(form.get('deviceId')),
       amountMinor: Number(whole) * 100 + Number(fraction.padEnd(2, '0')),
       idempotencyKey: String(form.get('idempotencyKey')),
-      kind: form.get('kind') === 'REFUND' ? 'REFUND' : 'PAYMENT',
+      kind,
       ...(form.get('pin') ? { pin: String(form.get('pin')) } : {}),
-      ...(form.get('kind') !== 'REFUND' && form.get('customerPin')
-        ? { customerPin: String(form.get('customerPin')) }
+      // R3.9: a new customer PIN names the PIN version the form was opened on; a missing
+      // version is refused, not read as the first one.
+      ...(kind === 'PAYMENT' && form.get('customerPin')
+        ? {
+            customerPin: String(form.get('customerPin')),
+            expectedPinVersion: /^\d{1,9}$/.test(String(form.get('expectedPinVersion') ?? ''))
+              ? Number(form.get('expectedPinVersion'))
+              : -1,
+          }
         : {}),
     });
     revalidatePath('/pharmacy/loyalty/prepaid');
     return {
       status: 'saved',
-      message: 'Payment recorded. Print the receipt for the customer.',
+      message:
+        kind === 'REFUND'
+          ? 'Refund recorded. Print the receipt for the customer.'
+          : 'Payment recorded. Print the receipt for the customer.',
       receipt: {
         id: entry.id,
         sequence: entry.sequence,
@@ -81,6 +115,8 @@ export async function recordPrepaid(
     };
   } catch (error) {
     unstable_rethrow(error);
+    if (error instanceof TRPCError && error.cause instanceof PrepaidReferenceUsedError)
+      return { status: 'error', message: error.message, alreadyRecorded: true };
     return {
       status: 'error',
       message:
@@ -96,11 +132,19 @@ export async function setCustomerPrepaidPin(
 ): Promise<PrepaidFormState> {
   try {
     const caller = pharmacyPrepaidRouter.createCaller(await createTRPCContext());
-    await caller.setPin({
-      customerId: String(form.get('customerId')),
+    // R3.9: the PIN version the form was opened on. A missing value is refused, not read as 0.
+    const expectedPinVersion = String(form.get('expectedPinVersion') ?? '');
+    const customerId = String(form.get('customerId'));
+    const reset = await caller.setPin({
+      customerId,
       customerPin: String(form.get('customerPin') ?? ''),
+      expectedPinVersion: /^\d{1,9}$/.test(expectedPinVersion) ? Number(expectedPinVersion) : -1,
     });
-    return { status: 'saved', message: 'The customer’s new prepaid PIN is set.' };
+    return {
+      status: 'saved',
+      message: 'The customer’s new prepaid PIN is set.',
+      pin: { customerId, version: reset.pinVersion },
+    };
   } catch (error) {
     unstable_rethrow(error);
     return {
@@ -108,7 +152,9 @@ export async function setCustomerPrepaidPin(
       message:
         error instanceof TRPCError && error.code === 'FORBIDDEN'
           ? 'Only the owner can set a customer’s prepaid PIN.'
-          : 'PIN not set. Ask the customer to enter 4 to 8 digits.',
+          : error instanceof TRPCError && error.code === 'CONFLICT'
+            ? error.message
+            : 'PIN not set. Ask the customer to enter 4 to 8 digits.',
     };
   }
 }

@@ -1,7 +1,12 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { BreakPackForm, type BreakPackFormProps } from './break-pack-form';
+import {
+  BREAK_PACK_REFUSALS,
+  BreakPackForm,
+  breakPackRefusalText,
+  type BreakPackFormProps,
+} from './break-pack-form';
 
 const { mutateAsync } = vi.hoisted(() => ({ mutateAsync: vi.fn() }));
 
@@ -117,5 +122,49 @@ describe('BreakPackForm keyboard disclosure', () => {
       expect(result).toHaveFocus();
       unmount();
     }
+  });
+});
+
+describe('BreakPackForm refusals', () => {
+  const reasons = [
+    'CROSS_BRANCH_REFERENCE',
+    'NOT_FOUND',
+    'INSUFFICIENT_STOCK',
+    'INVALID_QUANTITY',
+    'IDEMPOTENCY_CONFLICT',
+  ];
+
+  it.each(reasons)('says %s as one plain sentence', (reason) => {
+    const sentence = BREAK_PACK_REFUSALS[reason]!;
+    expect(sentence).toMatch(/^[A-Z].*\.$/);
+    expect(sentence).not.toContain('_');
+    expect(breakPackRefusalText(reason)).toBe(sentence);
+  });
+
+  it('shows the sentence and no reference line when the server refuses', async () => {
+    mutateAsync.mockRejectedValueOnce(
+      Object.assign(new Error('INSUFFICIENT_STOCK'), { data: { code: 'BAD_REQUEST' } })
+    );
+    render(<BreakPackForm {...position} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Break pack' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review break' }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm break pack' }));
+    });
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('There are not enough sealed packs on this shelf to open.');
+    expect(alert).not.toHaveTextContent('INSUFFICIENT_STOCK');
+  });
+
+  it('never prints the request key after an unknown outcome', async () => {
+    mutateAsync.mockRejectedValueOnce(new Error('Test network failure'));
+    render(<BreakPackForm {...position} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Break pack' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review break' }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm break pack' }));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('Outcome unknown');
+    expect(screen.queryByText(/Reference:/)).not.toBeInTheDocument();
   });
 });

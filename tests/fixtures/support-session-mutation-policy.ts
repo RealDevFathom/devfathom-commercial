@@ -88,6 +88,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
       'twoFactor.disable',
       'approvalAuthenticator.beginEnrollment',
       'approvalAuthenticator.confirmEnrollment',
+      'approvalAuthenticator.regenerateRecoveryCodes',
       'approvalAuthenticator.resetForMember',
       'approvalAuthenticator.setRequired',
       'approvalAuthenticator.useRecoveryCode',

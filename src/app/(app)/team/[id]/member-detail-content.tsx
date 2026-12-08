@@ -116,6 +116,8 @@ function PharmacyMemberAccessCard({ memberId }: { memberId: string }) {
 export function MemberDetailContent({ memberId }: { memberId: string }) {
   const { data: session } = useSession();
   const isAdmin = session?.user?.role === 'ADMIN';
+  // A pharmacy has no projects or performance reviews, so those blocks are not shown.
+  const pharmacy = useEntitlements().vertical === 'PHARMACY';
   const { data: member, isLoading } = trpc.team.getById.useQuery({ id: memberId });
 
   // Hoisted so they batch with getById on mount instead of waterfalling behind
@@ -188,7 +190,7 @@ export function MemberDetailContent({ memberId }: { memberId: string }) {
         </Link>
 
         <PageHeader
-          eyebrow="FIRM"
+          eyebrow={pharmacy ? 'Pharmacy' : 'FIRM'}
           className="mb-0"
           media={
             <Avatar className="h-16 w-16 sm:h-20 sm:w-20">
@@ -316,58 +318,61 @@ export function MemberDetailContent({ memberId }: { memberId: string }) {
       {/* DEV-959A: read-only sub-roles, for the administrators who manage members */}
       {isAdmin && <PharmacyMemberAccessCard memberId={memberId} />}
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+      <div className={cn('grid grid-cols-1 gap-5', !pharmacy && 'lg:grid-cols-3')}>
         {/* Projects */}
-        <Card className="lg:col-span-2 border-border/60">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-blue-500/10">
-                <FolderKanban className="h-3.5 w-3.5 text-blue-500" />
-              </div>
-              {/* A colleague's list holds only what this viewer could see anyway. */}
-              {member.workScope.projects === 'SHARED' ? 'Shared projects' : 'Projects'} (
-              {member.projectMembers.length})
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            {member.projectMembers.length === 0 ? (
-              <p className="py-8 text-center text-sm text-muted-foreground">
-                {member.workScope.projects === 'SHARED'
-                  ? 'No projects you share'
-                  : 'No projects assigned'}
-              </p>
-            ) : (
-              <div className="divide-y divide-border/60">
-                {member.projectMembers.map((pm) => {
-                  return (
-                    <Link
-                      key={pm.project.id}
-                      href={`/projects/${pm.project.id}`}
-                      className="flex items-center justify-between py-3 group hover:bg-secondary/30 -mx-6 px-6 transition-colors"
-                    >
-                      <div>
-                        <p className="text-sm font-medium text-foreground group-hover:text-primary transition-colors">
-                          {pm.project.name}
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                          {pm.project.type === 'CLIENT' ? 'Client' : 'Internal'} &middot; {pm.role}
-                        </p>
-                      </div>
-                      <span
-                        className={cn(
-                          'text-xs font-medium',
-                          projectStatusColors[pm.project.status]
-                        )}
+        {!pharmacy && (
+          <Card className="lg:col-span-2 border-border/60">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
+                <div className="flex h-6 w-6 items-center justify-center rounded-md bg-blue-500/10">
+                  <FolderKanban className="h-3.5 w-3.5 text-blue-500" />
+                </div>
+                {/* A colleague's list holds only what this viewer could see anyway. */}
+                {member.workScope.projects === 'SHARED' ? 'Shared projects' : 'Projects'} (
+                {member.projectMembers.length})
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              {member.projectMembers.length === 0 ? (
+                <p className="py-8 text-center text-sm text-muted-foreground">
+                  {member.workScope.projects === 'SHARED'
+                    ? 'No projects you share'
+                    : 'No projects assigned'}
+                </p>
+              ) : (
+                <div className="divide-y divide-border/60">
+                  {member.projectMembers.map((pm) => {
+                    return (
+                      <Link
+                        key={pm.project.id}
+                        href={`/projects/${pm.project.id}`}
+                        className="flex items-center justify-between py-3 group hover:bg-secondary/30 -mx-6 px-6 transition-colors"
                       >
-                        {pm.project.status.replace('_', ' ')}
-                      </span>
-                    </Link>
-                  );
-                })}
-              </div>
-            )}
-          </CardContent>
-        </Card>
+                        <div>
+                          <p className="text-sm font-medium text-foreground group-hover:text-primary transition-colors">
+                            {pm.project.name}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            {pm.project.type === 'CLIENT' ? 'Client' : 'Internal'} &middot;{' '}
+                            {pm.role}
+                          </p>
+                        </div>
+                        <span
+                          className={cn(
+                            'text-xs font-medium',
+                            projectStatusColors[pm.project.status]
+                          )}
+                        >
+                          {pm.project.status.replace('_', ' ')}
+                        </span>
+                      </Link>
+                    );
+                  })}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
 
         {/* Info + Tasks */}
         <div className="space-y-5">
@@ -519,7 +524,7 @@ export function MemberDetailContent({ memberId }: { memberId: string }) {
         )}
 
       {/* Performance notes — visible to self or admins; admins can write */}
-      {canViewPersonal && (
+      {canViewPersonal && !pharmacy && (
         <PerformanceNotesBlock
           userId={memberId}
           canWrite={isAdmin}

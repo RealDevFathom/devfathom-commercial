@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 
+import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 
 import { cn } from '@/lib/utils';
@@ -65,6 +66,9 @@ function ActionAttempt({
   const [clientInvalid, setClientInvalid] = useState<{ field: string; message: string } | null>(
     null
   );
+  // The wrapper around the control the message is about, so the message sits beside the box
+  // instead of far below a long form.
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const rejected = attempt?.phase === 'rejected' ? attempt : null;
   // A native constraint failure is shown inline just like a server rejection, so the
   // field is marked invalid and linked to its message instead of relying on a tooltip.
@@ -78,21 +82,28 @@ function ActionAttempt({
       !(control instanceof HTMLElement) ||
       (control instanceof HTMLInputElement && control.type === 'hidden')
     ) {
+      setAnchor(null);
       errorRef.current?.focus();
       return;
     }
+    // A refused approval code is dead: the code rolls over, so the old one is never worth keeping.
+    if (rejected && control instanceof HTMLInputElement && control.type === 'password') {
+      control.value = '';
+    }
+    setAnchor(control.parentElement);
     const invalid = control.getAttribute('aria-invalid');
     const describedBy = control.getAttribute('aria-describedby');
     control.setAttribute('aria-invalid', 'true');
     control.setAttribute('aria-describedby', [describedBy, errorId].filter(Boolean).join(' '));
     control.focus();
     return () => {
+      setAnchor(null);
       if (invalid === null) control.removeAttribute('aria-invalid');
       else control.setAttribute('aria-invalid', invalid);
       if (describedBy === null) control.removeAttribute('aria-describedby');
       else control.setAttribute('aria-describedby', describedBy);
     };
-  }, [notice, errorId]);
+  }, [notice, errorId, rejected]);
 
   return (
     <form
@@ -100,13 +111,11 @@ function ActionAttempt({
       aria-busy={attempt?.phase === 'pending'}
       onInvalidCapture={(event) => {
         const control = event.target;
-        if (
-          !(
-            control instanceof HTMLInputElement ||
-            control instanceof HTMLTextAreaElement ||
-            control instanceof HTMLSelectElement
-          )
-        ) {
+        if (!(
+          control instanceof HTMLInputElement ||
+          control instanceof HTMLTextAreaElement ||
+          control instanceof HTMLSelectElement
+        )) {
           return;
         }
         // Take over the native bubble: keep the first failing control, focus it and
@@ -191,6 +200,9 @@ function ActionAttempt({
               target.searchParams.get('notice') || 'The change was saved.',
               target.href
             );
+            // A saved create form starts empty again, approver code included, so the next
+            // entry is not a copy of the last. Other forms keep their values.
+            if (attemptOperation.action === 'create') formRef.current?.reset();
             router.refresh();
           } catch {
             // A lost response may follow a committed write. Never retry it automatically.
@@ -209,15 +221,30 @@ function ActionAttempt({
         <p role="status">Preparing purchasing form. If controls stay disabled, reload this page.</p>
       ) : null}
       {notice ? (
-        <p
-          ref={errorRef}
-          id={errorId}
-          role="alert"
-          tabIndex={-1}
-          className="text-sm text-destructive"
-        >
-          {notice.message}
-        </p>
+        anchor ? (
+          createPortal(
+            <p
+              ref={errorRef}
+              id={errorId}
+              role="alert"
+              tabIndex={-1}
+              className="text-sm text-destructive"
+            >
+              {notice.message}
+            </p>,
+            anchor
+          )
+        ) : (
+          <p
+            ref={errorRef}
+            id={errorId}
+            role="alert"
+            tabIndex={-1}
+            className="text-sm text-destructive"
+          >
+            {notice.message}
+          </p>
+        )
       ) : null}
       <noscript>Enable JavaScript to submit purchasing changes.</noscript>
       {!shared ? <PurchasingOutcome attempt={attempt} /> : null}

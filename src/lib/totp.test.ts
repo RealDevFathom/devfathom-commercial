@@ -35,6 +35,10 @@ describe('platform TOTP and recovery codes', () => {
     expect(new Set(recovery.codes).size).toBe(10);
     expect(recovery.hashes).toEqual(recovery.codes.map(hashRecoveryCode));
     expect(hashRecoveryCode(' ABCDE-12345 ')).toBe(hashRecoveryCode('abcde-12345'));
+    // A space or no dash in place of the dash is the same code.
+    expect(hashRecoveryCode('a1b2c 3d4e5')).toBe(hashRecoveryCode('a1b2c-3d4e5'));
+    expect(hashRecoveryCode('A1B2C3D4E5')).toBe(hashRecoveryCode('a1b2c-3d4e5'));
+    expect(hashRecoveryCode('a1b2c-3d4e')).not.toBe(hashRecoveryCode('a1b2c-3d4e5'));
     expect(recovery.hashes.every((hash) => /^[a-f0-9]{64}$/.test(hash))).toBe(true);
   });
 

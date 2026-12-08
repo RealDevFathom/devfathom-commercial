@@ -108,6 +108,7 @@ import {
   supplierReturnDates,
 } from '@/lib/pharmacy/expiry-growth';
 import { EXPIRY_CLAIM_MAX_POSITIONS } from '@/lib/pharmacy/expiry-claim';
+import { daysUntilExpiry } from '@/lib/pharmacy/near-expiry-alerts';
 import {
   PharmacyUnrecordedBatchError,
   recordUnrecordedBatch,
@@ -2858,7 +2859,7 @@ export const pharmacyInventoryRouter = router({
 
       const riskBuckets = expiryRiskBuckets(
         datedBalances.map((row) => ({
-          daysLeft: Math.ceil((row.lot.batch.expiresAt.getTime() - at.getTime()) / DAY_MS),
+          daysLeft: daysUntilExpiry(row.lot.batch.expiresAt, at, ctx.organization?.timezone),
           valueAtRiskMinor: row.onHandUnits * row.lot.unitCostMinor,
         }))
       );
@@ -2885,7 +2886,7 @@ export const pharmacyInventoryRouter = router({
             batchNumber: lot.batch.batchNumber,
             batchState: lot.batch.state,
             expiresAt,
-            daysLeft: Math.ceil((expiresAt.getTime() - at.getTime()) / DAY_MS),
+            daysLeft: daysUntilExpiry(expiresAt, at, ctx.organization?.timezone),
             expired: expiresAt.getTime() <= at.getTime(),
             onHandUnits: row.onHandUnits,
             reservedUnits: reservedByLot.get(row.inventoryLotId) ?? 0,

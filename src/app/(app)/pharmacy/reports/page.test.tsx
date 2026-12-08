@@ -61,6 +61,11 @@ const commandCentre = vi.fn(async () => ({
 }));
 const reportAccess = vi.hoisted(() => ({
   can: vi.fn(async (..._args: unknown[]) => true),
+  // What the menu and the report procedures answer: the grant itself, or a Manager's branches.
+  detail: vi.fn(async (..._args: unknown[]) => ({
+    granted: true,
+    branches: 'ALL' as 'ALL' | string[],
+  })),
   session: true,
 }));
 vi.mock('@/lib/abac', () => ({
@@ -102,6 +107,7 @@ vi.mock('./daily-work-pack', () => ({
   DailyWorkPackLoading: () => null,
 }));
 vi.mock('@/server/routers/pharmacy-reports', () => ({
+  pharmacyReportAccessDetail: reportAccess.detail,
   pharmacyReportsRouter: {
     createCaller: () => ({
       branches: reportBranches,
@@ -459,19 +465,30 @@ describe('pharmacy report catalog filters', () => {
 
   it('locks a member without the reports permission before any report read (DEV-35)', async () => {
     actor.role = 'MANAGER';
-    reportAccess.can.mockResolvedValue(false);
+    reportAccess.detail.mockResolvedValueOnce({ granted: false, branches: [] });
 
     render(await PharmacyReportsPage({ searchParams: Promise.resolve({}) }));
 
-    expect(screen.getByText(/You need the operational reports permission/)).toBeVisible();
-    expect(reportAccess.can).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'user_1' }),
-      'reports:operational',
-      undefined,
-      expect.objectContaining({ source: 'TRPC' })
+    // The shared "not open to your role" card: what it is, who to ask, one way back, no retry.
+    expect(screen.getByText(/You do not have access to Reports/)).toBeVisible();
+    expect(screen.getByText(/ask the owner/)).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Back to dashboard' })).toHaveAttribute(
+      'href',
+      '/dashboard'
     );
+    expect(screen.queryByText(/retry/i)).toBeNull();
     expect(reportBranches).not.toHaveBeenCalled();
     expect(commandCentre).not.toHaveBeenCalled();
+  });
+
+  it('opens for a branch-assigned manager who holds no reports grant of their own', async () => {
+    actor.role = 'MANAGER';
+    reportAccess.detail.mockResolvedValueOnce({ granted: false, branches: ['b1'] });
+
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({}) }));
+
+    expect(screen.queryByText(/not open to your role/)).toBeNull();
+    expect(reportBranches).toHaveBeenCalled();
   });
 
   it('asks a signed-out visitor to sign in before any report read (DEV-35)', async () => {
@@ -480,7 +497,7 @@ describe('pharmacy report catalog filters', () => {
     render(await PharmacyReportsPage({ searchParams: Promise.resolve({}) }));
 
     expect(screen.getByText('Sign in again to access pharmacy reports.')).toBeVisible();
-    expect(reportAccess.can).not.toHaveBeenCalled();
+    expect(reportAccess.detail).not.toHaveBeenCalled();
     expect(reportBranches).not.toHaveBeenCalled();
   });
 
@@ -515,9 +532,8 @@ describe('pharmacy report catalog filters', () => {
 
     render(await PharmacyReportsPage({ searchParams: Promise.resolve({}) }));
 
-    expect(screen.getByText(/You need the operational reports permission/)).toHaveTextContent(
-      'Ask your workspace administrator to grant it.'
-    );
+    expect(screen.getByText(/You do not have access to Reports/)).toBeVisible();
+    expect(screen.queryByText(/retry/i)).toBeNull();
     expect(commandCentre).not.toHaveBeenCalled();
   });
 

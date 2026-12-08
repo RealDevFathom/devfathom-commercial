@@ -4,7 +4,12 @@ import { TRPCError } from '@trpc/server';
 
 import { DuplicateSupplierInvoiceError } from '@/lib/pharmacy/supplier-invoice-duplicate';
 
-import { PurchasingValidationError, purchasingOutcome } from './console';
+import {
+  PURCHASING_TABS,
+  PurchasingValidationError,
+  purchasingOutcome,
+  purchasingTabHref,
+} from './console';
 
 const DUPLICATE =
   'This GTIN and serial were already received in this pharmacy. Treat it as a duplicate pack and do not stock it in again.';
@@ -129,3 +134,33 @@ it.each(['REVERSAL_STOCK_MOVED', 'REVERSAL_PACKS_OPENED'])(
     });
   }
 );
+
+describe('blank batch or expiry on a direct purchase', () => {
+  it.each([
+    ['MISSING_BATCH', 'Batch: enter the batch number printed on the pack.', 'batchNumber'],
+    ['MISSING_EXPIRY', 'Expiry: enter the expiry date printed on the pack.', 'printedExpiry'],
+  ])('%s is a named-field sentence and a known rejection', async (code, message, field) => {
+    await expect(fail(new Error(code), true)).resolves.toEqual({
+      message,
+      field,
+      outcome: 'rejected',
+    });
+  });
+});
+
+describe('purchasing tabs', () => {
+  it('filters Returns & claims with onlyWith: returns', () => {
+    expect(PURCHASING_TABS.find((tab) => tab.label === 'Returns & claims')?.onlyWith).toBe(
+      'returns'
+    );
+  });
+
+  it('carries the chosen branch onto a tab link', () => {
+    expect(purchasingTabHref('/pharmacy/purchasing/receiving', 'branch 1')).toBe(
+      '/pharmacy/purchasing/receiving?branch=branch%201'
+    );
+    expect(purchasingTabHref('/pharmacy/purchasing/receiving')).toBe(
+      '/pharmacy/purchasing/receiving'
+    );
+  });
+});

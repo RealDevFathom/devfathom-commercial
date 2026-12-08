@@ -5,7 +5,7 @@ import { SectionCard } from '@/components/ui/section-card';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 import { createTRPCContext } from '@/server/trpc';
-import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
+import { pharmacyCalendarDayOffset } from '@/lib/pharmacy/business-day';
 import { BalanceSheetReport } from './balance-sheet-report';
 
 export const metadata: Metadata = { title: 'Pharmacy balance sheet' };
@@ -51,7 +51,7 @@ export default async function PharmacyBalanceSheetPage({
   const activeBranches = await ctx.db.pharmacyBranch.findMany({
     where: { organizationId: ctx.entitlements.organizationId, active: true },
     orderBy: { name: 'asc' },
-    select: { id: true },
+    select: { id: true, name: true },
   });
   const branches = activeBranches.filter((branch) => reaches(branch.id));
   const unassigned = activeBranches.length > 0 && branches.length === 0;
@@ -89,7 +89,9 @@ export default async function PharmacyBalanceSheetPage({
   }
 
   const timeZone = ctx.organization?.timezone;
-  const today = pharmacyCalendarDay(timeZone);
+  // The report reads balances before the start of the picked day, so the default is tomorrow:
+  // that is the end of today on the shop's clock and keeps today's postings in.
+  const defaultCutoff = pharmacyCalendarDayOffset(timeZone, 1);
   const requestedCutoff = typeof query.cutoff === 'string' ? query.cutoff : '';
   const parsedCutoff = new Date(`${requestedCutoff}T00:00:00.000Z`);
   const cutoff =
@@ -97,17 +99,18 @@ export default async function PharmacyBalanceSheetPage({
     !Number.isNaN(parsedCutoff.getTime()) &&
     parsedCutoff.toISOString().slice(0, 10) === requestedCutoff
       ? requestedCutoff
-      : today;
+      : defaultCutoff;
   return (
     <div className="min-w-0 space-y-6">
       <PageHeader
         eyebrow="Pharmacy accounts"
         heading="Balance sheet"
-        description="Classified posted balances and explicit accounting-equation gaps."
+        description={`${branch.name}. Classified posted balances and explicit accounting-equation gaps.`}
       />
       <BalanceSheetReport
         caller={pharmacyFinanceRouter.createCaller(ctx)}
         branchId={branch.id}
+        branches={branches.map(({ id, name }) => ({ id, name }))}
         cutoff={cutoff}
         timeZone={timeZone}
       />

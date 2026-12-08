@@ -5,7 +5,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
 import { cn } from '@/lib/utils';
-import { PURCHASING_TABS, type Notice } from '../_lib/console';
+import { PURCHASING_TABS, purchasingTabHref, type Notice } from '../_lib/console';
 import { TabRail } from './tab-rail';
 
 /**
@@ -42,15 +42,27 @@ export function PurchasingHeader({
 export function PurchasingTabs({
   active,
   brandMix = false,
+  returns = true,
+  branchId,
 }: {
   active: string;
   /** The person may open Brand mix (`readBrandMixAccess`); without it the tab is not offered. */
   brandMix?: boolean;
+  /**
+   * The person may open Returns & claims (`readReturnsAccess`). Pages that have not worked this
+   * out keep the tab; pass `false` to hide it from someone the page would refuse.
+   */
+  returns?: boolean;
+  /** The branch already chosen, carried to every tab so none of them asks again. */
+  branchId?: string;
 }) {
   return (
     <TabRail label="Purchasing surfaces">
       <ul className="flex min-w-max items-center gap-1 px-1">
-        {PURCHASING_TABS.filter((tab) => tab.onlyWith !== 'brandMix' || brandMix).map((tab) => {
+        {PURCHASING_TABS.filter(
+          (tab) =>
+            (tab.onlyWith !== 'brandMix' || brandMix) && (tab.onlyWith !== 'returns' || returns)
+        ).map((tab) => {
           const current = tab.href === active;
           return (
             <li key={tab.href}>
@@ -63,7 +75,7 @@ export function PurchasingTabs({
                     ? 'bg-primary text-primary-foreground'
                     : 'text-text-muted hover:bg-muted hover:text-text-strong'
                 )}
-                href={tab.href}
+                href={purchasingTabHref(tab.href, branchId)}
               >
                 {tab.label}
               </Link>
@@ -111,12 +123,15 @@ export function AccessState({
   heading,
   description,
   requirement,
+  title,
 }: {
   moduleEnabled: boolean;
   heading: string;
   description: string;
   /** Names the missing permission when it is not the procurement capability. */
   requirement?: string;
+  /** A title of its own for a refusal that is not the procurement one (for example financial access). */
+  title?: string;
 }) {
   return (
     <div className="min-w-0 space-y-6">
@@ -124,22 +139,34 @@ export function AccessState({
       <SectionCard
         title={
           moduleEnabled
-            ? 'You do not have purchasing access'
+            ? (title ?? 'You do not have purchasing access')
             : 'Pharmacy Procurement is not licensed'
         }
         titleLevel={2}
       >
-        <p className="text-sm text-text-muted">
-          {moduleEnabled
-            ? (requirement ??
-              'Purchasing and receiving are restricted to users with the procurement capability. Ask a workspace administrator to add it to your role.')
-            : 'This workspace does not include the Pharmacy Procurement module, so suppliers, orders and goods-in are unavailable. A workspace administrator can add it to the plan.'}
-        </p>
-        <p className="mt-3 text-sm text-text-muted">
-          {moduleEnabled
-            ? 'Nothing on this page has been hidden because of missing data — the surface itself is closed to your role.'
-            : 'This is a licensing limit, not a usage limit: no allowance has been consumed.'}
-        </p>
+        {moduleEnabled ? (
+          <>
+            <p className="text-sm text-text-muted">
+              {requirement ?? `You cannot open ${heading}. Ask the owner.`}
+            </p>
+            <Link
+              className="mt-4 inline-flex min-h-11 items-center rounded-[var(--radius-sm)] border border-border-default px-4 text-sm font-medium text-text-strong hover:bg-muted focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2"
+              href="/pharmacy/counter"
+            >
+              Back to the Counter
+            </Link>
+          </>
+        ) : (
+          <>
+            <p className="text-sm text-text-muted">
+              This workspace does not include the Pharmacy Procurement module, so suppliers, orders
+              and goods-in are unavailable. A workspace administrator can add it to the plan.
+            </p>
+            <p className="mt-3 text-sm text-text-muted">
+              This is a licensing limit, not a usage limit: no allowance has been consumed.
+            </p>
+          </>
+        )}
       </SectionCard>
     </div>
   );

@@ -21,10 +21,11 @@ const migration = readFileSync(
   .replace(/^COMMIT;$/m, '');
 const fullTemplate = PHARMACY_ROLE_TEMPLATES.find((role) => role.key === 'pharmacist-cashier')!;
 // DEV-958: `pharmacy:shift-close` joined this template later; 20261208000700 backfills it.
+// QA pack 08: the two `sop:*` grants joined later still; 20261208005000 backfills them.
 const template = {
   ...fullTemplate,
   capabilities: fullTemplate.capabilities.filter(
-    (capability) => capability !== 'pharmacy:shift-close'
+    (capability) => capability !== 'pharmacy:shift-close' && !capability.startsWith('sop:')
   ),
 };
 

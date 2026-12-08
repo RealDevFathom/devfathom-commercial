@@ -153,7 +153,7 @@ describe('DEV-15 customer PWA sign-in', () => {
     });
     expect(updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'link-1', otpFailedAttempts: { lt: 5 } },
+        where: { id: 'link-1', revokedAt: null, otpFailedAttempts: { lt: 5 } },
       })
     );
     expect(send).not.toHaveBeenCalled();
@@ -205,6 +205,9 @@ describe('DEV-15 customer PWA sign-in', () => {
         },
       },
       pharmacyCustomerPortalSession: { create: vi.fn(async () => ({})) },
+      // The verify path locks the branch and re-reads the link under a row lock.
+      $queryRaw: async (_sql: TemplateStringsArray, _branch: string, _org: string, id: string) =>
+        rows.filter((row) => row.id === id && !row.revokedAt),
     });
     const tokenOf = (path: string) => path.split('/').pop()!;
     const sent: string[] = [];
@@ -272,19 +275,25 @@ describe('DEV-15 customer PWA sign-in', () => {
     const otpHash = hashPortalOtp('123456');
     const createSession = vi.fn(async () => ({}));
     const updateMany = vi.fn(async () => ({ count: 1 }));
+    const link = linkRow({ otpHash, otpExpiresAt: new Date(Date.now() + 60_000) });
+    const queryRaw = vi.fn(async () => [link]);
     const db = asDb({
-      pharmacyCustomerPortalLink: {
-        findUnique: async () => linkRow({ otpHash, otpExpiresAt: new Date(Date.now() + 60_000) }),
-        update: vi.fn(),
-        updateMany,
-      },
+      pharmacyCustomerPortalLink: { findUnique: async () => link, update: vi.fn(), updateMany },
       pharmacyCustomerPortalSession: { create: createSession },
+      $queryRaw: queryRaw,
     });
     const result = await verifyPortalSignIn(db, ORG, TOKEN, '123456');
     expect(result.ok).toBe(true);
     const data = (createSession.mock.calls[0] as unknown as [{ data: Record<string, unknown> }])[0]
       .data;
     expect(data).toMatchObject({ customerId: 'c-1', branchId: 'branch-1', linkId: 'link-1' });
+    // The code is checked against the link row read under a row lock.
+    const [sql, ...values] = queryRaw.mock.calls[0] as unknown as [
+      TemplateStringsArray,
+      ...unknown[],
+    ];
+    expect(sql.join('?')).toMatch(/FOR UPDATE/);
+    expect(values).toEqual(['branch-1', ORG, 'link-1', ORG]);
     if (result.ok) expect(data.tokenHash).toBe(hashPortalSecret(result.sessionToken));
     // The code is consumed so it cannot open a second session.
     expect(updateMany).toHaveBeenCalledWith({
@@ -297,16 +306,18 @@ describe('DEV-15 customer PWA sign-in', () => {
     const otpHash = hashPortalOtp('123456');
     const update = vi.fn(async () => ({}));
     const createSession = vi.fn();
-    const make = (overrides: Record<string, unknown>) =>
-      asDb({
+    const make = (overrides: Record<string, unknown>) => {
+      const link = linkRow({ otpHash, otpExpiresAt: new Date(Date.now() + 60_000), ...overrides });
+      return asDb({
         pharmacyCustomerPortalLink: {
-          findUnique: async () =>
-            linkRow({ otpHash, otpExpiresAt: new Date(Date.now() + 60_000), ...overrides }),
+          findUnique: async () => link,
           update,
           updateMany: vi.fn(async () => ({ count: 1 })),
         },
         pharmacyCustomerPortalSession: { create: createSession },
+        $queryRaw: async () => [link],
       });
+    };
     expect(await verifyPortalSignIn(make({}), ORG, TOKEN, '654321')).toEqual({ ok: false });
     expect(update).toHaveBeenCalledWith({
       where: { id: 'link-1' },
@@ -336,6 +347,7 @@ describe('DEV-15 customer PWA sign-in', () => {
       expiresAt: new Date(Date.now() + 60_000),
       revokedAt: null,
       customer: { active: true },
+      branch: { active: true },
       link: { revokedAt: null },
     };
     const read = (value: unknown) =>
@@ -349,6 +361,8 @@ describe('DEV-15 customer PWA sign-in', () => {
     expect(await read({ ...row, revokedAt: new Date() })).toBeNull();
     expect(await read({ ...row, link: { revokedAt: new Date() } })).toBeNull();
     expect(await read({ ...row, expiresAt: new Date(Date.now() - 1) })).toBeNull();
+    // A session ends with its branch.
+    expect(await read({ ...row, branch: { active: false } })).toBeNull();
     expect(await readPortalSession(asDb({}), ORG, 'not-a-token')).toBeNull();
   });
 
@@ -426,7 +440,13 @@ describe('DEV-15 customer requests', () => {
       cancelPortalRequest(asDb({ pharmacyCustomerPortalRequest: { updateMany } }), session, 'r-9')
     ).rejects.toBeInstanceOf(PharmacyPortalError);
     expect(updateMany).toHaveBeenCalledWith({
-      where: { id: 'r-9', organizationId: ORG, customerId: 'c-1', status: 'PENDING' },
+      where: {
+        id: 'r-9',
+        organizationId: ORG,
+        branchId: 'branch-1',
+        customerId: 'c-1',
+        status: 'PENDING',
+      },
       data: { status: 'CANCELLED' },
     });
   });

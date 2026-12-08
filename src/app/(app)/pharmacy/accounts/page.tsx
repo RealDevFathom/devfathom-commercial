@@ -5,6 +5,8 @@ import { ChevronRight } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 
+import { pharmacyPageTitles } from '@/lib/pharmacy/plain-language';
+
 import { RefundReviewLink } from './refund-reviews/refund-review-link';
 
 export const metadata: Metadata = { title: 'Accounts · Pharmacy' };
@@ -22,22 +24,22 @@ const ACCOUNTS_SECTIONS: ReadonlyArray<{ title: string; links: readonly Accounts
     links: [
       {
         href: '/pharmacy/accounts/profit-loss',
-        title: 'Profit and loss',
+        title: pharmacyPageTitles['/pharmacy/accounts/profit-loss'],
         detail: 'Posted-ledger result by recorded currency.',
       },
       {
         href: '/pharmacy/accounts/balance-sheet',
-        title: 'Balance sheet',
+        title: pharmacyPageTitles['/pharmacy/accounts/balance-sheet'],
         detail: 'Classified posted balances and accounting-equation gaps.',
       },
       {
         href: '/pharmacy/accounts/cash-flow',
-        title: 'Classified cash-flow projection',
+        title: pharmacyPageTitles['/pharmacy/accounts/cash-flow'],
         detail: 'Posted-ledger projection with transfer netting.',
       },
       {
         href: '/pharmacy/accounts/liquidity-kpi',
-        title: 'Posted cash coverage',
+        title: pharmacyPageTitles['/pharmacy/accounts/liquidity-kpi'],
         detail: 'Cash and bank balances against posted payables.',
       },
     ],
@@ -47,32 +49,32 @@ const ACCOUNTS_SECTIONS: ReadonlyArray<{ title: string; links: readonly Accounts
     links: [
       {
         href: '/pharmacy/accounts/trial-balance-control',
-        title: 'Trial-balance control',
+        title: pharmacyPageTitles['/pharmacy/accounts/trial-balance-control'],
         detail: 'Opening, movement and closing controls per account code.',
       },
       {
         href: '/pharmacy/accounts/general-journal',
-        title: 'General journal vouchers',
+        title: pharmacyPageTitles['/pharmacy/accounts/general-journal'],
         detail: 'Review entries recorded by hand for each branch.',
       },
       {
         href: '/pharmacy/accounts/journal-entry-lookup',
-        title: 'Journal entry lookup',
+        title: pharmacyPageTitles['/pharmacy/accounts/journal-entry-lookup'],
         detail: 'Look up one journal entry.',
       },
       {
         href: '/pharmacy/accounts/journal-evidence-export',
-        title: 'Journal evidence export',
+        title: pharmacyPageTitles['/pharmacy/accounts/journal-evidence-export'],
         detail: 'Export one authorized journal page.',
       },
       {
         href: '/pharmacy/accounts/account-activity-bridge',
-        title: 'Account activity bridge',
+        title: pharmacyPageTitles['/pharmacy/accounts/account-activity-bridge'],
         detail: 'Isolate one posted account from statement totals.',
       },
       {
         href: '/pharmacy/accounts/account-code-reference',
-        title: 'Account code reference',
+        title: pharmacyPageTitles['/pharmacy/accounts/account-code-reference'],
         detail: 'Account codes and their normal debit or credit side.',
       },
     ],
@@ -82,27 +84,27 @@ const ACCOUNTS_SECTIONS: ReadonlyArray<{ title: string; links: readonly Accounts
     links: [
       {
         href: '/pharmacy/accounts/provider-refunds',
-        title: 'Card provider refunds',
+        title: pharmacyPageTitles['/pharmacy/accounts/provider-refunds'],
         detail: 'Refunds owed, provider settlements and linked corrections.',
       },
       {
         href: '/pharmacy/accounts/ap-aging',
-        title: 'Supplier expense invoice aging',
+        title: pharmacyPageTitles['/pharmacy/accounts/ap-aging'],
         detail: 'Outstanding supplier expense invoices by due date.',
       },
       {
         href: '/pharmacy/accounts/cheque-maturity',
-        title: 'Recorded cheque maturity',
+        title: pharmacyPageTitles['/pharmacy/accounts/cheque-maturity'],
         detail: 'Recorded cheque due dates and statuses.',
       },
       {
         href: '/pharmacy/accounts/tax-profile-review',
-        title: 'Tax profile review',
+        title: pharmacyPageTitles['/pharmacy/accounts/tax-profile-review'],
         detail: 'Compare two approved branch tax configurations.',
       },
       {
         href: '/pharmacy/accounts/fiscal-exceptions',
-        title: 'Fiscal exception evidence',
+        title: pharmacyPageTitles['/pharmacy/accounts/fiscal-exceptions'],
         detail: 'Queued, rejected and dead fiscal documents.',
       },
     ],
