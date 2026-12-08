@@ -183,11 +183,56 @@ const GATE_PASSED = { code: 'NOT_FOUND', message: 'Branch or customer unavailabl
       await c.query("SELECT set_config('app.is_platform_admin','false',false)");
     }, 60_000);
 
+    // Everything beforeAll inserts, children first. `pharmacy_branches` has no foreign key to
+    // organizations, so deleting the organization alone leaves its branches behind.
+    const WRITTEN_TABLES = [
+      'pharmacy_branch_assignments',
+      'user_permission_overrides',
+      'users',
+      'pharmacy_branches',
+      'organization_role_permissions',
+      'organization_roles',
+      'organization_departments',
+    ] as const;
+
     afterAll(async () => {
-      await c.query("SELECT set_config('app.is_platform_admin','true',false)");
-      await c.query(`DELETE FROM organizations WHERE id=$1`, [org]).catch(() => {});
-      await c.end();
-    });
+      try {
+        await c.query("SELECT set_config('app.is_platform_admin','true',false)");
+        for (const table of WRITTEN_TABLES)
+          await c.query(`DELETE FROM ${table} WHERE "organizationId"=$1`, [org]);
+        await c.query(`DELETE FROM organizations WHERE id=$1`, [org]);
+        // Final check, by the organization id alone: no row of this run may remain in any table
+        // that carries an organizationId column, nor the organization itself.
+        const leftovers: string[] = [];
+        const tables = await c.query<{ table_name: string }>(
+          `SELECT c.table_name FROM information_schema.columns c
+             JOIN information_schema.tables t
+               ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+            WHERE c.table_schema = 'public' AND c.column_name = 'organizationId'
+              AND t.table_type = 'BASE TABLE'`
+        );
+        const names = new Set([...tables.rows.map((r) => r.table_name), ...WRITTEN_TABLES]);
+        for (const table of names) {
+          const { rows } = await c.query<{ n: number }>(
+            `SELECT count(*)::int AS n FROM "${table}" WHERE "organizationId"=$1`,
+            [org]
+          );
+          if (rows[0].n > 0) leftovers.push(`${table}=${rows[0].n}`);
+        }
+        const { rows } = await c.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM organizations WHERE id=$1`,
+          [org]
+        );
+        if (rows[0].n > 0) leftovers.push(`organizations=${rows[0].n}`);
+        console.info(
+          `OW6 cleanup: ${leftovers.length === 0 ? 0 : leftovers.join(', ')} leftover rows for ${org}`
+        );
+        if (leftovers.length > 0)
+          throw new Error(`Cleanup left rows for ${org}: ${leftovers.join(', ')}`);
+      } finally {
+        await c.end();
+      }
+    }, 60_000);
 
     it('runs as a role that cannot bypass row-level security', async () => {
       const { createTenantDb } = await import('@/lib/tenancy/scoped-db');

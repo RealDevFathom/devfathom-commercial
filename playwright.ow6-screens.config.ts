@@ -5,6 +5,9 @@ import { pharmacyE2eEnvironment } from './scripts/pharmacy-e2e-environment';
 // OW6 visual QA for the organisation-wide access screens: one spec, run after
 // scripts/seed-pharmacy-e2e.ts and scripts/seed-ow6-qa.ts on a disposable database.
 const env = pharmacyE2eEnvironment();
+// The spec writes image files and report.json only with this opt-in, so no other config that
+// matches the spec (the default one with PHARMACY_E2E=1) can overwrite the committed evidence.
+process.env.OW6_CAPTURE ??= '1';
 const port = Number(process.env.PLAYWRIGHT_PORT ?? 4332);
 const baseURL = `http://127.0.0.1:${port}`;
 
