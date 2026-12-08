@@ -172,7 +172,13 @@ describe.skipIf(!databaseUrl)('ordinary pharmacy inventory on a large branch', (
             data: {
               key: `inventory-${suffix}`,
               name: 'Inventory clerk',
-              permissions: { create: [{ capability: 'pharmacy:inventory', effect: 'ALLOW' }] },
+              // Safety is needed too: the recall form is only offered to someone who may issue one.
+              permissions: {
+                create: [
+                  { capability: 'pharmacy:inventory', effect: 'ALLOW' },
+                  { capability: 'pharmacy:safety', effect: 'ALLOW' },
+                ],
+              },
             },
           }),
           cashier: await tx.organizationRole.create({

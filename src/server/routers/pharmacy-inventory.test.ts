@@ -8,6 +8,7 @@
  * triggers own is proved against a real database in
  * `lib/pharmacy/stock-ledger.db.test.ts`, not here.
  */
+import { daysUntilExpiry } from '@/lib/pharmacy/near-expiry-alerts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => {
@@ -180,7 +181,9 @@ let db = makeDb();
 let sessionRole: 'ADMIN' | 'EMPLOYEE' = 'ADMIN';
 /** Extra session-user fields, e.g. a platform support session. Reset before each test. */
 let sessionExtras: Record<string, unknown> = {};
-function caller(overrides: { enabledModules?: string[]; userId?: string | null } = {}) {
+function caller(
+  overrides: { enabledModules?: string[]; userId?: string | null; timezone?: string } = {}
+) {
   return pharmacyInventoryRouter.createCaller({
     db,
     entitlements: {
@@ -203,7 +206,7 @@ function caller(overrides: { enabledModules?: string[]; userId?: string | null }
               ...sessionExtras,
             },
           },
-    organization: null,
+    organization: overrides.timezone ? { id: 'org_a', timezone: overrides.timezone } : null,
     support: null,
     requestMeta: { ip: null, userAgent: null },
     audit: { detail: {} },
@@ -803,6 +806,32 @@ describe('PH-A5 expiry recovery integration', () => {
       },
     };
   }
+
+  it('counts days left in calendar days on the workspace clock, the same as the counter', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // 01:30 on 11 November in Karachi; the lot's last sellable day is 20 November.
+      vi.setSystemTime(new Date('2026-11-10T20:30:00.000Z'));
+      grant([allow('pharmacy:inventory'), allow('reports:financial')]);
+      const expiresAt = new Date('2026-11-20T19:00:00.000Z');
+      db.pharmacyStockBalance.findMany.mockResolvedValueOnce([position('lot_1', expiresAt)]);
+      db.pharmacySupplier.findMany.mockResolvedValue([
+        { id: 'supplier_1', name: 'Branch distributor', relationships: [] },
+      ]);
+
+      const board = await caller({ timezone: 'Asia/Karachi' }).expiryBoardLots({
+        branchId: 'branch_a',
+        withinDays: 60,
+      });
+
+      const counter = daysUntilExpiry(expiresAt, new Date(), 'Asia/Karachi');
+      expect(counter).toBe(9);
+      // Elapsed time would say ceil(9.94) = 10; the counter and the board must agree.
+      expect(board.rows[0]!.daysLeft).toBe(counter);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('uses the active branch relationship and returns risk/calendar facts', async () => {
     grant([allow('pharmacy:inventory'), allow('reports:financial')]);

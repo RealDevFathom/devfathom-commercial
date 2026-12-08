@@ -84,6 +84,12 @@ export function deliveryTotals(rows: Evidence[]) {
     physicallyReturned: rows.some((row) => row.action === 'PHYSICAL_RETURN'),
   };
 }
+function assertDeliveryFulfillment(fulfillment: string, action: Command['action']) {
+  if (fulfillment !== 'DELIVER' && ['REFUSED', 'FAILED', 'PHYSICAL_RETURN'].includes(action)) {
+    throw new PharmacyDeliveryError('INVALID_FULFILLMENT');
+  }
+}
+
 export function validateDeliveryCommand(
   order: {
     status: string;
@@ -97,6 +103,7 @@ export function validateDeliveryCommand(
   input: Command,
   actorId: string
 ) {
+  assertDeliveryFulfillment(order.fulfillment, input.action);
   const totals = deliveryTotals(rows);
   if (
     !['READY_FOR_COLLECTION', 'OUT_FOR_DELIVERY', 'COMPLETED'].includes(order.status) ||
@@ -202,6 +209,7 @@ export async function recordDeliveryCommand(
     },
   });
   if (!order) throw new PharmacyDeliveryError('ORDER_NOT_FOUND');
+  assertDeliveryFulfillment(order.fulfillment, input.action);
   const fingerprint = createHash('sha256')
     // The PIN is a credential, not part of the command: replays need not repeat it.
     .update(JSON.stringify({ ...input, managerPin: undefined, actorId: scope.actorId }))

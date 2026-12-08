@@ -5,6 +5,7 @@ import { can, subjectFromSession } from '@/lib/abac';
 import {
   cancelMyCustomerOrder,
   completeCustomerOrder,
+  eligibleOrderRunners,
   listMyCustomerOrders,
   listStaffCustomerOrders,
   listStorefrontCatalog,
@@ -66,7 +67,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { assertInOrganization } from '../org-refs';
 import { capabilityProcedure, protectedProcedure, router, type TRPCContext } from '../trpc';
-import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
+import { isSupportSessionActor, refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 
 const branchId = z.string().trim().min(1).max(128);
 const staffProcedure = capabilityProcedure('pharmacy:orders');
@@ -242,6 +243,40 @@ function fail(error: unknown): never {
   throw error;
 }
 
+async function authorizeOrderRefund(
+  ctx: TRPCContext,
+  scope: LedgerScope,
+  managerPin: string | undefined,
+  action: string
+) {
+  const actor = ctx.session?.user;
+  if (
+    !actor ||
+    !(await actorMayRefund(ctx.db, actor)) ||
+    !(await actorManagesBranchDrawers(ctx.db, actor, scope.organizationId, scope.branchId, {
+      source: 'TRPC',
+    }))
+  )
+    throw new TRPCError({ code: 'FORBIDDEN', message: REFUND_FORBIDDEN });
+  // An independent transaction, so a refused PIN commits its lockout strike.
+  const pin = managerPin
+    ? await authenticateRefundPin({
+        organizationId: scope.organizationId,
+        actorId: scope.actorId,
+        pin: managerPin,
+        action,
+      })
+    : { blocked: REFUND_PIN_BLOCKED };
+  annotateAudit(ctx, {
+    metadata: refundApprovalAudit({
+      initiatedById: scope.actorId,
+      approverId: scope.actorId,
+      pin,
+    }),
+  });
+  if ('blocked' in pin) throw new TRPCError({ code: 'FORBIDDEN', message: pin.blocked });
+}
+
 const subscriptionId = z.string().min(1).max(128);
 const cycleId = z.string().min(1).max(128);
 
@@ -273,27 +308,10 @@ export const pharmacyOrderingRouter = router({
             )),
           // DEV-647 / DEV-786: a physical return that refunds cash or returns a completed sale
           // needs a manager or owner PIN.
-          authorizeRefund: async () => {
-            if (!(await actorMayRefund(ctx.db, ctx.session.user)))
-              throw new TRPCError({ code: 'FORBIDDEN', message: REFUND_FORBIDDEN });
-            // An independent transaction, so a refused PIN commits its lockout strike.
-            const pin = input.managerPin
-              ? await authenticateRefundPin({
-                  organizationId: scope.organizationId,
-                  actorId: scope.actorId,
-                  pin: input.managerPin,
-                  action: 'pharmacyOrdering.deliveryCommand',
-                })
-              : { blocked: REFUND_PIN_BLOCKED };
-            annotateAudit(ctx, {
-              metadata: refundApprovalAudit({
-                initiatedById: scope.actorId,
-                approverId: scope.actorId,
-                pin,
-              }),
-            });
-            if ('blocked' in pin) throw new TRPCError({ code: 'FORBIDDEN', message: pin.blocked });
-          },
+          // P37: the refund is paid from any open till of the branch, so the actor must also
+          // pass the counter's drawer decision (explicit counter DENY wins, branch assignment).
+          authorizeRefund: () =>
+            authorizeOrderRefund(ctx, scope, input.managerPin, 'pharmacyOrdering.deliveryCommand'),
         });
       });
     } catch (error) {
@@ -395,28 +413,20 @@ export const pharmacyOrderingRouter = router({
       )
     ),
 
-  // DEV-845: runners at the caller's assigned branches (every branch for the owner or an all-branches holder).
-  runners: staffProcedure.query(async ({ ctx }) => {
-    const organizationId = ctx.entitlements.organizationId;
-    const branchIds = await staffBranchIds(ctx);
-    if (branchIds?.length === 0) return [];
-    return ctx.db.user.findMany({
-      where: {
-        organizationId,
-        organizationRoleId: { not: null },
-        status: 'ACTIVE',
-        ...(branchIds
-          ? {
-              pharmacyBranchAssignments: {
-                some: { organizationId, active: true, branchId: { in: branchIds } },
-              },
-            }
-          : {}),
-      },
-      select: { id: true, name: true },
-      orderBy: [{ name: 'asc' }, { id: 'asc' }],
-    });
-  }),
+  // DEV-845: runners at the caller's assigned branches (every branch for a tenant admin or owner).
+  runners: staffProcedure
+    .input(z.object({ branchId }).strict().optional())
+    .query(async ({ ctx, input }) => {
+      if (input) {
+        const scope = await staffScopeFor(ctx, input.branchId);
+        return eligibleOrderRunners(ctx.db, scope.organizationId, [scope.branchId]);
+      }
+      return eligibleOrderRunners(
+        ctx.db,
+        ctx.entitlements.organizationId,
+        await staffBranchIds(ctx)
+      );
+    }),
 
   // DEV-845: customers seen at the caller's assigned branches (an order, a sale
   // or a refill subscription there); every customer for the owner or an all-branches holder.
@@ -445,7 +455,19 @@ export const pharmacyOrderingRouter = router({
         .object({
           branchId,
           orderId: z.string().min(1),
-          action: z.enum(['accept', 'pack', 'ready', 'dispatch', 'cancel', 'expire']),
+          action: z.enum([
+            'accept',
+            'pack',
+            'ready',
+            'dispatch',
+            'cancel',
+            'expire',
+            'notCollected',
+          ]),
+          reason: z.string().trim().min(1).max(160).optional(),
+          verifiedLotIds: z.array(z.string().trim().min(1).max(128)).max(500).optional(),
+          deviceId: z.string().trim().min(1).max(128).optional(),
+          managerPin: z.string().trim().min(1).max(128).optional(),
           runnerUserId: z.string().min(1).optional(),
           deliveryDistanceMeters: z
             .number()
@@ -457,10 +479,20 @@ export const pharmacyOrderingRouter = router({
         .strict()
     )
     .mutation(async ({ ctx, input }) => {
+      if (input.action === 'notCollected' && isSupportSessionActor(ctx)) {
+        annotateAudit(ctx, { skipInput: true, metadata: { supportSessionRefused: true } });
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'A support session cannot close an uncollected order.',
+        });
+      }
       try {
-        return await ctx.db.$transaction(async (tx) =>
-          transitionCustomerOrder(txDb(tx), await staffScopeFor(ctx, input.branchId), input)
-        );
+        return await ctx.db.$transaction(async (tx) => {
+          const scope = await staffScopeFor(ctx, input.branchId);
+          return transitionCustomerOrder(txDb(tx), scope, input, () =>
+            authorizeOrderRefund(ctx, scope, input.managerPin, 'pharmacyOrdering.transition')
+          );
+        });
       } catch (error) {
         fail(error);
       }

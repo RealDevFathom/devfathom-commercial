@@ -79,9 +79,9 @@ describe('receiptCashReceivedLabel', () => {
 
 describe('exactReceiptPriceBreakdown', () => {
   it.each([
-    [2, maxPaisa - 1, undefined, undefined, '2 × 45035996273704.95'],
-    [2, maxPaisa, 'x', 'en', '2 - 90071992547409.91'],
-    [2, -maxPaisa, undefined, 'ur', '2 · -۹۰۰۷۱۹۹۲۵۴۷۴۰۹٫۹۱'],
+    [2, maxPaisa - 1, undefined, undefined, '2 × 45,035,996,273,704.95'],
+    [2, maxPaisa, 'x', 'en', '2 - 90,071,992,547,409.91'],
+    [2, -maxPaisa, undefined, 'ur', '2 · -۹۰٬۰۷۱٬۹۹۲٬۵۴۷٬۴۰۹٫۹۱'],
   ] as const)(
     'retains exact paisa for %s units and gross %s',
     (quantity, gross, sign, locale, expected) => {
@@ -135,7 +135,7 @@ describe('counterLinePricing', () => {
         discountMinor: 1,
       },
       locale: 'en',
-      expected: 'Qty: 2 unit - Gross: 90071992547409.91',
+      expected: 'Qty: 2 unit - Gross: 90,071,992,547,409.91',
     },
   ] satisfies {
     name: string;
@@ -259,8 +259,8 @@ describe('counterReceiptFacts', () => {
 
 describe('buildCounterReceiptPreview', () => {
   it.each([
-    [58, 'en', 'Amount: 90071992547409.90', 'Discount: 0.01', 'Card: 90071992547409.90'],
-    [80, 'ur', 'رقم: ۹۰۰۷۱۹۹۲۵۴۷۴۰۹٫۹۰', 'رعایت: ۰٫۰۱', 'کارڈ: ۹۰۰۷۱۹۹۲۵۴۷۴۰۹٫۹۰'],
+    [58, 'en', 'Amount: 90,071,992,547,409.90', 'Discount: 0.01', 'Card: 90,071,992,547,409.90'],
+    [80, 'ur', 'رقم: ۹۰٬۰۷۱٬۹۹۲٬۵۴۷٬۴۰۹٫۹۰', 'رعایت: ۰٫۰۱', 'کارڈ: ۹۰٬۰۷۱٬۹۹۲٬۵۴۷٬۴۰۹٫۹۰'],
   ] as const)(
     'keeps the full mixed-direction name and exact large amounts at %s mm',
     (width, locale, amount, discount, payment) => {
@@ -354,17 +354,17 @@ describe('buildCounterZReportPreview', () => {
       ],
       reason: 'نمونہ فرق U5-7',
       note: 'فرق کی وجہ: نمونہ فرق U5-7',
-      tender: 'CARD_TERMINAL: ۰٫۰۰ · واپسی: ۰٫۰۰ · خالص: ۰٫۰۰',
+      tender: 'Card terminal: ۰٫۰۰ · واپسی: ۰٫۰۰ · خالص: ۰٫۰۰',
     },
   ])('preserves signed paisa and Unicode with $name', ({ tenderTotals, reason, note, tender }) => {
     const input = deepFreeze({ ...report, tenderTotals, reason });
     const rows = buildCounterZReportPreview(input, 'ur').split('\n');
     expect(rows[1]).toBe(longName);
-    expect(rows).toContain('فروخت: ۹۰۰۷۱۹۹۲۵۴۷۴۰۹٫۹۱');
-    expect(rows).toContain('واپسی: ۹۰۰۷۱۹۹۲۵۴۷۴۰۹٫۹۰');
+    expect(rows).toContain('فروخت: ۹۰٬۰۷۱٬۹۹۲٬۵۴۷٬۴۰۹٫۹۱');
+    expect(rows).toContain('واپسی: ۹۰٬۰۷۱٬۹۹۲٬۵۴۷٬۴۰۹٫۹۰');
     expect(rows).toContain('خالص فروخت: ۰٫۰۱');
-    expect(rows).toContain('فرق: -۹۰۰۷۱۹۹۲۵۴۷۴۰۹٫۹۰');
-    expect(rows.find((row) => row.startsWith('CARD_TERMINAL:'))).toBe(tender);
+    expect(rows).toContain('فرق: -۹۰٬۰۷۱٬۹۹۲٬۵۴۷٬۴۰۹٫۹۰');
+    expect(rows.find((row) => row.startsWith('Card terminal:'))).toBe(tender);
     expect(rows).toContain(note);
   });
 });

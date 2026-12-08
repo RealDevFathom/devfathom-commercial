@@ -18,6 +18,7 @@ import { CAMERA_PRESET_LABELS } from '@/lib/cameras/camera-preset';
 import { CAMERA_DIAGNOSTIC_MESSAGES, CAMERA_H265_NOTE } from '@/lib/cameras/diagnostic-messages';
 import { isModuleGranted } from '@/lib/module-catalog';
 import { trpc } from '@/lib/trpc';
+import { NoAccessCard } from '@/components/pharmacy/no-access-card';
 import { PharmacyCameraWizard, type PharmacyCameraWizardValues } from './pharmacy-camera-wizard';
 import {
   PharmacyConfiguredSetup,
@@ -251,13 +252,7 @@ export function PharmacyCamerasConsole() {
   }, [viewer, enabled, utils]);
 
   if (!enabled)
-    return (
-      <SectionCard title="Pharmacy cameras unavailable">
-        <p role="status" className="text-sm text-text-muted">
-          This module is not enabled for your organization.
-        </p>
-      </SectionCard>
-    );
+    return <NoAccessCard what="Pharmacy cameras" whoToAsk="a workspace administrator" />;
   if (workspace.isLoading)
     return (
       <SectionCard title="Checking pharmacy cameras">
@@ -270,18 +265,18 @@ export function PharmacyCamerasConsole() {
     return (
       <div className="space-y-6">
         <PageHeader eyebrow="Pharmacy devices" heading="Cameras" />
-        <SectionCard title="Cameras unavailable" titleLevel={2}>
-          <p role="alert" className="text-sm text-text-muted">
-            {ACCESS_CODES.has(errorCode(workspace.error))
-              ? 'Camera settings are available to pharmacy owners only.'
-              : 'Camera settings could not be loaded.'}
-          </p>
-          {!ACCESS_CODES.has(errorCode(workspace.error)) ? (
+        {ACCESS_CODES.has(errorCode(workspace.error)) ? (
+          <NoAccessCard what="Camera settings" />
+        ) : (
+          <SectionCard title="Cameras unavailable" titleLevel={2}>
+            <p role="alert" className="text-sm text-text-muted">
+              Camera settings could not be loaded.
+            </p>
             <Button className="mt-3" variant="secondary" onClick={() => void workspace.refetch()}>
               Try again
             </Button>
-          ) : null}
-        </SectionCard>
+          </SectionCard>
+        )}
       </div>
     );
 

@@ -3,14 +3,19 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 
 import { Prisma } from '@/generated/prisma/client';
+import { can } from '@/lib/abac';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { blockReasonFor, planAllocation, PharmacyInventoryError } from './inventory';
 import { priceFromLot } from './medicine';
+import { PREPAID_PROVIDER } from './prepaid-tiers';
+import { currentPharmacyBusinessDate } from './business-day-clock';
+import { reversedTenderRefundIds } from './card-terminal/provider-refunds';
 import { deliveryTotals } from './customer-delivery';
+import { refundPharmacyTenderRouted } from './refund-entry';
 import { requirePharmacyTodayOpenForTrading, saleTotalMinor } from './settlement';
 import { MAX_DELIVERY_DISTANCE_METERS } from './delivery-radius-profitability';
-import { addReservedSaleLine, createSale } from './sales';
+import { addReservedSaleLine, changeSaleStatus, createSale, returnSaleLine } from './sales';
 import { counterSetAsidesInForce } from './offline-cash-selling';
 import {
   DEVICE_QUOTA_HELD,
@@ -44,6 +49,10 @@ export class PharmacyCustomerOrderError extends Error {
       | 'INVALID_FULFILLMENT'
       | 'INVALID_STATE'
       | 'ORDER_NOT_FOUND'
+      | 'COLLECTION_REASON_REQUIRED'
+      | 'COLLECTION_LOTS_REQUIRED'
+      | 'REFUND_DRAWER_REQUIRED'
+      | 'PAYMENT_RECONCILIATION_REQUIRED'
       | 'RUNNER_REQUIRED'
       | 'SALE_NOT_COMPLETED'
       | 'RESERVATION_UNAVAILABLE'
@@ -722,7 +731,7 @@ export async function listStaffCustomerOrders(
   await activateBranchScope(db, scope);
   return db.pharmacyCustomerOrder.findMany({
     where: { organizationId: scope.organizationId, branchId: scope.branchId },
-    include: orderInclude,
+    include: { ...orderInclude, counterSale: { select: { status: true } } },
     orderBy: [{ status: 'asc' }, { createdAt: 'asc' }],
   });
 }
@@ -941,16 +950,195 @@ async function revalidateOrderReservations(db: ScopedDb, scope: LedgerScope, ord
   return reservations;
 }
 
+/** The picker and dispatch must agree, including when assignment or permission changes. */
+export async function eligibleOrderRunners(
+  db: ScopedDb,
+  organizationId: string,
+  branchIds: string[] | null,
+  runnerId?: string
+) {
+  if (branchIds?.length === 0) return [];
+  const assignment = {
+    organizationId,
+    active: true,
+    ...(branchIds ? { branchId: { in: branchIds } } : {}),
+  };
+  const where = {
+    organizationId,
+    organizationRoleId: { not: null },
+    status: 'ACTIVE' as const,
+    ...(runnerId ? { id: runnerId } : {}),
+  };
+  const select = {
+    id: true,
+    name: true,
+    role: true,
+    status: true,
+    department: true,
+    organizationRole: { select: { isSystem: true, key: true } },
+    pharmacyBranchAssignments: { where: assignment, select: { id: true }, take: 1 },
+  } as const;
+  const candidates = await db.user.findMany({
+    where: {
+      ...where,
+      ...(branchIds ? { pharmacyBranchAssignments: { some: assignment } } : {}),
+    },
+    select,
+  });
+  // The system Owner is eligible at every branch even without an assignment.
+  if (branchIds)
+    candidates.push(
+      ...(await db.user.findMany({
+        where: {
+          ...where,
+          organizationRole: { organizationId, isSystem: true, key: 'owner' },
+          pharmacyBranchAssignments: { none: assignment },
+        },
+        select,
+      }))
+    );
+  const result = [];
+  for (const candidate of candidates) {
+    const systemOwner =
+      candidate.organizationRole?.isSystem && candidate.organizationRole.key === 'owner';
+    if (
+      (systemOwner || candidate.pharmacyBranchAssignments.length > 0) &&
+      (await can(candidate, 'pharmacy:orders', undefined, { db }))
+    ) {
+      result.push({ id: candidate.id, name: candidate.name });
+    }
+  }
+  return result.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+}
+
+type UncollectedBillInput = { deviceId?: string; verifiedLotIds?: string[] };
+
+/** The linked bill owns the units after checkout. Serialize with other bill and tender writes. */
+async function closeUncollectedBill(
+  db: ScopedDb,
+  scope: LedgerScope,
+  saleId: string,
+  reason: string,
+  input: UncollectedBillInput,
+  authorizeRefund?: () => Promise<void>
+) {
+  await db.$queryRaw(
+    Prisma.sql`SELECT id FROM pharmacy_sales WHERE id=${saleId} AND "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId} FOR UPDATE`
+  );
+  const sale = await db.pharmacySale.findFirstOrThrow({
+    where: { id: saleId, organizationId: scope.organizationId, branchId: scope.branchId },
+    include: {
+      tenders: { include: { refunds: true } },
+      lines: { include: { allocations: true, returnLines: true, unidentifiedReturnHolds: true } },
+    },
+  });
+  if (sale.status === 'VOID') return;
+  if (!['OPEN', 'HELD', 'COMPLETED'].includes(sale.status))
+    throw new PharmacyCustomerOrderError('INVALID_STATE');
+  const reversed = await reversedTenderRefundIds(
+    db,
+    scope,
+    sale.tenders.filter((t) => t.type === 'CARD').flatMap((t) => t.refunds)
+  );
+  const outstanding = sale.tenders
+    .map((tender) => ({
+      tender,
+      amount:
+        tender.amountMinor -
+        tender.refunds
+          .filter((refund) => !reversed.has(refund.id))
+          .reduce((total, r) => total + r.amountMinor, 0),
+    }))
+    .filter(
+      ({ tender, amount }) =>
+        amount > 0 && (tender.type !== 'LOYALTY' || sale.status === 'COMPLETED')
+    );
+  // Cash and customer prepaid balances follow the order cancellation refund path.
+  // Other instruments keep their own counter authorization and reconciliation.
+  if (
+    outstanding.some(({ tender }) => tender.type !== 'CASH' && tender.provider !== PREPAID_PROVIDER)
+  )
+    throw new PharmacyCustomerOrderError('PAYMENT_RECONCILIATION_REQUIRED');
+  if (sale.status === 'COMPLETED' || outstanding.length) {
+    if (!authorizeRefund) throw new PharmacyCustomerOrderError('STAFF_ACCESS_REQUIRED');
+    await authorizeRefund();
+  }
+  if (sale.status === 'COMPLETED') {
+    // Settled lines must pass the counter's physical identification and safe-restock checks.
+    const verified = new Set(input.verifiedLotIds);
+    for (const line of sale.lines) {
+      if (line.unidentifiedReturnHolds.length)
+        throw new PharmacyCustomerOrderError('COLLECTION_LOTS_REQUIRED');
+      const lots = new Map<string, number>();
+      for (const allocation of line.allocations)
+        lots.set(
+          allocation.inventoryLotId,
+          (lots.get(allocation.inventoryLotId) ?? 0) + allocation.canonicalUnits
+        );
+      for (const returned of line.returnLines)
+        lots.set(
+          returned.inventoryLotId,
+          (lots.get(returned.inventoryLotId) ?? 0) - returned.canonicalUnits
+        );
+      for (const [lotId, canonicalUnits] of lots) {
+        if (!canonicalUnits) continue;
+        if (!verified.has(lotId)) throw new PharmacyCustomerOrderError('COLLECTION_LOTS_REQUIRED');
+        await returnSaleLine(db, scope, {
+          saleLineId: line.id,
+          lotId,
+          canonicalUnits,
+          disposition: 'RESTOCK',
+          reason,
+          integrityDecision: 'Staff verified the uncollected stock at the branch',
+          idempotencyKey: `not-collected:${line.id}:${lotId}`,
+        });
+      }
+    }
+  }
+  if (outstanding.length) {
+    const businessDate = await currentPharmacyBusinessDate(db, scope);
+    for (const { tender, amount } of outstanding) {
+      const deviceId = tender.type === 'CASH' ? input.deviceId : tender.deviceId;
+      if (!deviceId) throw new PharmacyCustomerOrderError('REFUND_DRAWER_REQUIRED');
+      await refundPharmacyTenderRouted(
+        db,
+        scope,
+        {
+          originalTenderId: tender.id,
+          amountMinor: amount,
+          businessDate,
+          deviceId,
+          reason,
+          idempotencyKey: `not-collected:${sale.id}:${tender.id}`,
+        },
+        {
+          drawerOperator: { kind: 'COUNTER', actorIsManager: true },
+          requireCurrentBusinessDate: true,
+        },
+        // Only cash and prepaid tenders get here (any other tender is refused above), so no
+        // provider is ever asked.
+        null
+      );
+    }
+  }
+  if (sale.status !== 'COMPLETED')
+    await changeSaleStatus(db, scope, sale.id, 'void', { kind: 'UNCOLLECTED_ORDER' }, reason);
+}
+
 export async function transitionCustomerOrder(
   db: ScopedDb,
   scope: LedgerScope,
   input: {
     orderId: string;
-    action: keyof typeof STAFF_TRANSITIONS | 'cancel' | 'expire';
+    action: keyof typeof STAFF_TRANSITIONS | 'cancel' | 'expire' | 'notCollected';
+    reason?: string;
+    deviceId?: string;
+    verifiedLotIds?: string[];
     runnerUserId?: string;
     /** DEV-63: route distance for a dispatch, kept for radius profitability. */
     deliveryDistanceMeters?: number;
-  }
+  },
+  authorizeRefund?: () => Promise<void>
 ) {
   await activateBranchScope(db, scope);
   await db.$queryRaw(
@@ -960,6 +1148,48 @@ export async function transitionCustomerOrder(
     where: { id: input.orderId, organizationId: scope.organizationId, branchId: scope.branchId },
   });
   if (!order) throw new PharmacyCustomerOrderError('ORDER_NOT_FOUND');
+  if (input.action === 'notCollected') {
+    const { organizationId, branchId, actorId } = scope;
+    const assigned = await db.pharmacyBranchAssignment.findFirst({
+      where: { organizationId, branchId, userId: actorId, active: true },
+      select: { id: true },
+    });
+    if (!assigned) throw new PharmacyCustomerOrderError('STAFF_ACCESS_REQUIRED');
+    if (order.fulfillment !== 'COLLECT')
+      throw new PharmacyCustomerOrderError('INVALID_FULFILLMENT');
+    const reason = input.reason?.trim();
+    if (!reason || reason.length > 160)
+      throw new PharmacyCustomerOrderError('COLLECTION_REASON_REQUIRED');
+    if (
+      order.status === 'CANCELLED' &&
+      (await db.pharmacyCustomerOrderEvent.findFirst({
+        where: {
+          organizationId,
+          branchId,
+          orderId: order.id,
+          kind: 'CANCELLED',
+          fromStatus: 'READY_FOR_COLLECTION',
+          detail: { path: ['action'], equals: 'NOT_COLLECTED' },
+        },
+        select: { id: true },
+      }))
+    )
+      return readOrder(db, organizationId, order.id);
+    if (order.status !== 'READY_FOR_COLLECTION')
+      throw new PharmacyCustomerOrderError('INVALID_STATE');
+    if (order.counterSaleId)
+      await closeUncollectedBill(db, scope, order.counterSaleId, reason, input, authorizeRefund);
+    await releaseOrderReservations(db, scope, order.id);
+    await appendOrderEvent(db, scope, order.id, 'CANCELLED', order.status, 'CANCELLED', {
+      action: 'NOT_COLLECTED',
+      reason,
+    });
+    await db.pharmacyCustomerOrder.update({
+      where: { organizationId_id: { organizationId, id: order.id } },
+      data: { status: 'CANCELLED', cancelledAt: new Date() },
+    });
+    return readOrder(db, organizationId, order.id);
+  }
   if (input.action === 'cancel' || input.action === 'expire') {
     if (
       !isCustomerOrderReleaseEligible(order.status as CustomerOrderStatus) ||
@@ -998,15 +1228,12 @@ export async function transitionCustomerOrder(
       throw new PharmacyCustomerOrderError('INVALID_FULFILLMENT');
     }
     if (!input.runnerUserId) throw new PharmacyCustomerOrderError('RUNNER_REQUIRED');
-    const runner = await db.user.findFirst({
-      where: {
-        id: input.runnerUserId,
-        organizationId: scope.organizationId,
-        organizationRoleId: { not: null },
-        status: 'ACTIVE',
-      },
-    });
-    if (!runner) throw new PharmacyCustomerOrderError('RUNNER_REQUIRED');
+    if (
+      !(await eligibleOrderRunners(db, scope.organizationId, [order.branchId], input.runnerUserId))
+        .length
+    ) {
+      throw new PharmacyCustomerOrderError('RUNNER_REQUIRED');
+    }
   }
   if (input.action === 'ready' || input.action === 'dispatch') {
     if (order.reservationExpiresAt.getTime() <= Date.now()) {

@@ -17751,6 +17751,8 @@ model PharmacyPrepaidAccount {
   spendPinHash String?
   pinFailedAttempts Int @default(0)
   pinLockedUntil DateTime?
+  /// P26 / R3.9: bumped on every PIN set; a reset names the version it was opened on.
+  pinVersion Int @default(0)
   customer PharmacyCustomer @relation(fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict)
   entries PharmacyPrepaidEntry[]
 

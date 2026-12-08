@@ -599,7 +599,7 @@ describeDatabase(
         valueMinor: 1_200,
       });
 
-      // The day close adds its shifts' voids once, and the day's void evidence holds each once.
+      // The day close adds its shifts' voids once, and the cash-close check does not count them as voided sales.
       const expectDay = async () => {
         const preview = await tenant(s.owner, (db) =>
           dayClose.readPharmacyClose(db, s.owner, s.today)
@@ -612,8 +612,10 @@ describeDatabase(
         const evidence = await tenant(s.owner, (db) =>
           closeCheck.readPharmacyCashCloseCheck(db, s.owner, s.today)
         );
-        expect(evidence.totals.voidCount).toBe(3);
-        expect(evidence.totals.voidValueMinor).toBe(3_300);
+        // Line edits are not voided sales: the cash-close check leaves them out (the shift and
+        // day-close line-void figures above still hold them, once).
+        expect(evidence.totals.voidCount).toBe(0);
+        expect(evidence.totals.voidValueMinor).toBe(0);
       };
       await expectDay();
       const secondOpen = await shiftReport(s, second.shift.id);

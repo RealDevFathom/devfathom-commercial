@@ -29,6 +29,7 @@ import { NO_PIN_SET_MESSAGE } from '@/lib/pharmacy/own-pin-policy';
 import { rateLimit } from '@/lib/rate-limit';
 import { withPlatformDb } from '@/lib/tenancy/scoped-db';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
+import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
 import { createTRPCContext, type TRPCContext } from '@/server/trpc';
 
 /**
@@ -359,7 +360,7 @@ async function downloadExport(
           ...NO_STORE,
           'Content-Type': 'application/zip',
           ...(archive.size === null ? {} : { 'Content-Length': String(archive.size) }),
-          'Content-Disposition': `attachment; filename="devfathom-data-export-${view.finishedAt!.slice(0, 10)}.zip"`,
+          'Content-Disposition': `attachment; filename="devfathom-data-export-${pharmacyCalendarDay(ctx.organization?.timezone, new Date(view.finishedAt!))}.zip"`,
         },
       });
     } catch {

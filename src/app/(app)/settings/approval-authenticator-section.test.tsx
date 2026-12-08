@@ -7,7 +7,14 @@ type MutationOptions = {
 };
 const mocks = vi.hoisted(() => ({
   status: {} as Record<string, unknown>,
-  members: [] as Array<{ id: string; name: string; enrolled: boolean }>,
+  members: [] as Array<{
+    id: string;
+    name: string;
+    enrolled: boolean;
+    canReset?: boolean;
+    isSelf?: boolean;
+  }>,
+  willBeAsked: [] as Array<{ id: string; name: string }>,
   terminalOnly: [] as Array<{ id: string; displayName: string }>,
   mutations: {} as Record<string, ReturnType<typeof vi.fn>>,
   options: {} as Record<string, MutationOptions>,
@@ -25,9 +32,11 @@ vi.mock('@/lib/trpc', () => {
                 ? mocks.status
                 : path === 'approvalAuthenticator.members'
                   ? mocks.members
-                  : path === 'approvalAuthenticator.terminalOnlyApprovers'
-                    ? mocks.terminalOnly
-                    : undefined,
+                  : path === 'approvalAuthenticator.whoWillBeAsked'
+                    ? { members: mocks.willBeAsked }
+                    : path === 'approvalAuthenticator.terminalOnlyApprovers'
+                      ? mocks.terminalOnly
+                      : undefined,
             isLoading: false,
             isError: false,
           });
@@ -57,6 +66,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.status = { ...baseStatus };
   mocks.members = [];
+  mocks.willBeAsked = [];
   mocks.terminalOnly = [];
   mocks.mutations = {};
   mocks.options = {};
@@ -163,11 +173,19 @@ describe('ApprovalAuthenticatorSection (DEV-879)', () => {
       { id: 'cashier', name: 'Bilal Cashier', enrolled: false },
     ];
     render(<ApprovalAuthenticatorSection />);
+    mocks.willBeAsked = [{ id: 'cashier', name: 'Bilal Cashier' }];
     fireEvent.click(screen.getByRole('switch', { name: 'Require authenticator for approvals' }));
+    // Nothing is saved until the owner has seen who will be asked and confirms.
+    expect(mocks.mutations['approvalAuthenticator.setRequired']).not.toHaveBeenCalled();
+    expect(screen.getByRole('list', { name: 'People who will be asked' }).textContent).toContain(
+      'Bilal Cashier'
+    );
+    expect(screen.getByText(/cannot work until they have/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
     expect(mocks.mutations['approvalAuthenticator.setRequired']).toHaveBeenCalledWith({
       required: true,
+      confirmed: true,
     });
-    expect(screen.queryByText('Bilal Cashier')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
     expect(mocks.mutations['approvalAuthenticator.resetForMember']).not.toHaveBeenCalled();
     const confirm = screen.getByRole('button', { name: 'Confirm reset' }) as HTMLButtonElement;
@@ -266,5 +284,63 @@ describe('ApprovalAuthenticatorSection (DEV-961)', () => {
     render(<ApprovalAuthenticatorSection />);
     expect(screen.getByText('Cannot use an authenticator: no login')).toBeTruthy();
     expect(screen.getByText('Floor operator')).toBeTruthy();
+  });
+});
+
+describe('QA pack 04: approval authenticator section', () => {
+  it('04.03: cancelling the turn-on step changes nothing', () => {
+    mocks.status = { ...baseStatus, isOwner: true };
+    render(<ApprovalAuthenticatorSection />);
+    fireEvent.click(screen.getByRole('switch', { name: 'Require authenticator for approvals' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(mocks.mutations['approvalAuthenticator.setRequired']).not.toHaveBeenCalled();
+    expect(screen.queryByRole('list', { name: 'People who will be asked' })).toBeNull();
+  });
+
+  it('04.04: an enrolled member can make new recovery codes with their password', () => {
+    mocks.status = { ...baseStatus, enrolled: true, recoveryCodesLeft: 1 };
+    render(<ApprovalAuthenticatorSection />);
+    fireEvent.click(screen.getByRole('button', { name: 'Make new recovery codes' }));
+    fireEvent.change(screen.getByLabelText('Your current password'), { target: { value: 'pw' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Make new codes' }));
+    expect(mocks.mutations['approvalAuthenticator.regenerateRecoveryCodes']).toHaveBeenCalledWith({
+      currentPassword: 'pw',
+    });
+    mocks.status = { ...baseStatus, enrolled: true, recoveryCodesLeft: 2 };
+    act(() =>
+      mocks.options['approvalAuthenticator.regenerateRecoveryCodes'].onSuccess?.({
+        recoveryCodes: ['ccccc-33333'],
+      } as never)
+    );
+    expect(screen.getByRole('list', { name: 'Recovery codes' }).textContent).toContain(
+      'ccccc-33333'
+    );
+  });
+
+  it('04.07: hides Reset for a member the rules refuse and says why', () => {
+    mocks.status = { ...baseStatus, canManage: true, enrolled: true };
+    mocks.members = [
+      { id: 'me', name: 'Me Admin', enrolled: true, canReset: false, isSelf: true },
+      { id: 'm', name: 'Ayesha Manager', enrolled: true, canReset: true, isSelf: false },
+    ];
+    render(<ApprovalAuthenticatorSection />);
+    expect(screen.getAllByRole('button', { name: 'Reset' })).toHaveLength(1);
+    expect(screen.getByText('Only the owner can reset yours')).toBeTruthy();
+  });
+
+  it('04.08: warns before "Confirm reset"', () => {
+    mocks.status = { ...baseStatus, canManage: true, enrolled: true };
+    mocks.members = [{ id: 'm', name: 'Ayesha Manager', enrolled: true }];
+    render(<ApprovalAuthenticatorSection />);
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    expect(screen.getByText(/will not be able to approve anything until they set up/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Confirm reset' })).toBeTruthy();
+  });
+
+  it('04.11: says this card is for approving refunds and discounts, separate from sign-in', () => {
+    render(<ApprovalAuthenticatorSection />);
+    expect(
+      screen.getByText(/for approving refunds and\s+discounts; it is separate from the Two-Factor/)
+    ).toBeTruthy();
   });
 });

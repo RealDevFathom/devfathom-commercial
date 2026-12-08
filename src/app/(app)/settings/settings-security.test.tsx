@@ -88,6 +88,18 @@ beforeEach(() => {
   mocks.twoFactorEnabled = false;
 });
 
+describe('QA pack 04: the two authenticator cards', () => {
+  it('04.11: each card says what it is for and that it is separate from the other', () => {
+    render(<SettingsContent />);
+    expect(
+      screen.getByText(/This is for signing in; approving refunds and discounts uses a separate/)
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/for approving refunds and\s+discounts; it is separate from the Two-Factor/)
+    ).toBeTruthy();
+  });
+});
+
 describe('DEV-48 settings security', () => {
   it('shows every shared password requirement before typing and keeps them after clearing', () => {
     render(<SettingsContent />);

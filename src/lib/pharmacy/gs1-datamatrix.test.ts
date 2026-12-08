@@ -135,17 +135,29 @@ describe('parseGs1DataMatrix', () => {
     });
     expect(elementString(`]d200038961234000000011`)).toEqual({
       kind: 'invalid',
-      reason: 'A pack-level GTIN (AI 01) is required.',
+      reason: 'This code has no product number, so it could not be matched to a medicine.',
     });
   });
 
   it.each([
-    [`]d201${GTIN.slice(0, 10)}`, 'GS1 AI 01 is truncated.'],
-    ['(17)251231(10)LOT-7', 'A pack-level GTIN (AI 01) is required.'],
-    [`(01)${GTIN.slice(0, 13)}5`, 'GTIN check digit does not match.'],
-    ['(01)08901234567890(17)250231', 'Expiry (AI 17) is not a valid YYMMDD date.'],
-    [`01${GTIN}99FOO`, 'Unknown AI 99 cannot be read. Enter the pack by hand.'],
-    [`(01)${GTIN}(10)${'A'.repeat(21)}`, 'GS1 AI 10 has an invalid length.'],
+    [`]d201${GTIN.slice(0, 10)}`, 'This code is cut short, so it could not be read.'],
+    [
+      '(17)251231(10)LOT-7',
+      'This code has no product number, so it could not be matched to a medicine.',
+    ],
+    [
+      `(01)${GTIN.slice(0, 13)}5`,
+      'The product number in this code is not valid. Scan the pack again.',
+    ],
+    ['(01)08901234567890(17)250231', 'The expiry date in this code is not a real date.'],
+    [
+      `01${GTIN}99FOO`,
+      'This code holds something this system cannot read. Enter the pack by hand.',
+    ],
+    [
+      `(01)${GTIN}(10)${'A'.repeat(21)}`,
+      'This code has a field of the wrong length, so it could not be read.',
+    ],
   ])('rejects %s', (payload, reason) => {
     expect(elementString(payload)).toEqual({ kind: 'invalid', reason });
   });
@@ -153,26 +165,26 @@ describe('parseGs1DataMatrix', () => {
   it('rejects a repeated core AI', () => {
     expect(elementString(`(01)${GTIN}(01)${GTIN}`)).toEqual({
       kind: 'invalid',
-      reason: 'GS1 AI 01 is repeated.',
+      reason: 'This code repeats a field, so it could not be read.',
     });
     expect(elementString(`01${GTIN}01${GTIN}`)).toEqual({
       kind: 'invalid',
-      reason: 'GS1 AI 01 is repeated.',
+      reason: 'This code repeats a field, so it could not be read.',
     });
     expect(elementString(`(01)${GTIN}(17)271231(17)280101`)).toEqual({
       kind: 'invalid',
-      reason: 'GS1 AI 17 is repeated.',
+      reason: 'This code repeats a field, so it could not be read.',
     });
   });
 
   it('rejects a variable AI that runs into the next AI without a separator', () => {
     expect(elementString(`01${GTIN}10ABCD123417271231`)).toEqual({
       kind: 'invalid',
-      reason: 'GS1 AI 10 is not terminated before the next AI.',
+      reason: 'This code runs two fields together, so it could not be read.',
     });
     expect(elementString(`01${GTIN}21A3F09C1E77B217271231`)).toEqual({
       kind: 'invalid',
-      reason: 'GS1 AI 21 is not terminated before the next AI.',
+      reason: 'This code runs two fields together, so it could not be read.',
     });
   });
 
@@ -278,19 +290,19 @@ describe('primary-pack and tertiary-carton fixtures', () => {
   });
 
   it.each([
-    [`]C100${SSCC.slice(0, 17)}4${'01'}${CARTON}`, 'SSCC (AI 00) check digit does not match.'],
     [
-      `(02)${SYRUP}(37)24`,
-      'A carton GTIN (AI 02) needs its SSCC (AI 00) and a pack count (AI 37).',
+      `]C100${SSCC.slice(0, 17)}4${'01'}${CARTON}`,
+      'The carton number in this code is not valid. Scan the carton again.',
     ],
+    [`(02)${SYRUP}(37)24`, 'This carton code is missing its carton number or its pack count.'],
+    [`(00)${SSCC}(02)${SYRUP}`, 'This carton code is missing its carton number or its pack count.'],
     [
-      `(00)${SSCC}(02)${SYRUP}`,
-      'A carton GTIN (AI 02) needs its SSCC (AI 00) and a pack count (AI 37).',
+      `(00)${SSCC}(01)${CARTON}(02)${SYRUP}(37)24`,
+      'This code mixes a single pack and a carton, so it could not be read.',
     ],
-    [`(00)${SSCC}(01)${CARTON}(02)${SYRUP}(37)24`, 'A label cannot carry both AI 01 and AI 02.'],
     [
       `(00)${SSCC}(02)${SYRUP}(37)24(21)A1B2C3D4E5F6`,
-      'A carton of several packs cannot carry one serial (AI 21).',
+      'A carton of several packs cannot have one serial number.',
     ],
   ])('refuses the malformed carton %s', (payload, reason) => {
     expect(elementString(payload)).toEqual({ kind: 'invalid', reason });
@@ -298,5 +310,26 @@ describe('primary-pack and tertiary-carton fixtures', () => {
 
   it('keeps a legacy EAN-13 out of GS1 so batch and expiry are entered by hand', () => {
     expect(parseGs1DataMatrix('8961234500013', NOW).kind).toBe('not-gs1');
+  });
+});
+
+describe('scan refusals are plain sentences (QA pack 03)', () => {
+  it.each([
+    ['', 'not-gs1'],
+    ['8961234500013', 'not-gs1'],
+    [`]d201${GTIN.slice(0, 10)}`, 'invalid'],
+    ['(17)251231(10)LOT-7', 'invalid'],
+    [`(01)${GTIN.slice(0, 13)}5`, 'invalid'],
+    [`(01)${GTIN}(01)${GTIN}`, 'invalid'],
+    [`01${GTIN}99FOO`, 'invalid'],
+    ['(01)08901234567890(17)250231', 'invalid'],
+    [`(01)${GTIN}(10)${'A'.repeat(21)}`, 'invalid'],
+  ])('%s gives one sentence with no barcode jargon', (payload, kind) => {
+    const result = parseGs1DataMatrix(payload, NOW);
+    expect(result.kind).toBe(kind);
+    if (result.kind !== 'invalid' && result.kind !== 'not-gs1')
+      throw new Error('expected a refusal');
+    expect(result.reason).toMatch(/^[A-Z].*\.$/);
+    expect(result.reason).not.toMatch(/\bAI\b|GS1|GTIN|SSCC|YYMMDD|application identifier/i);
   });
 });

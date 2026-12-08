@@ -95,8 +95,8 @@ describe('G1 loyalty administration and deactivated members', () => {
       },
       select: { id: true },
     });
-    expect(screen.getByRole('alert')).toHaveTextContent('Ask an owner to change points.');
-    expect(screen.getAllByText(settingsNotice)).toHaveLength(1);
+    expect(screen.getByRole('alert')).toHaveTextContent('ask the owner');
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
     expect(screen.queryByRole('link', { name: 'Manage prepaid tiers' })).not.toBeInTheDocument();
     expect(
       screen.queryByRole('link', { name: 'Prepaid balance and ledger' })
@@ -117,7 +117,10 @@ describe('G1 loyalty administration and deactivated members', () => {
     caller.branches.mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
     await show();
 
-    expect(screen.getByRole('alert')).toHaveTextContent(/^You cannot change points\.$/);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'You do not have access to Loyalty settings. To get it, ask the owner.'
+    );
+    expect(screen.queryByRole('link', { name: /retry/i })).not.toBeInTheDocument();
     expect(caller.customers).not.toHaveBeenCalled();
     expect(caller.history).not.toHaveBeenCalled();
   });

@@ -2,12 +2,13 @@ import { receiptTierLines } from './counter-receipt';
 import { DEFAULT_RECEIPT_LAYOUT } from '@/lib/receipts/configuration';
 import { tenderTotalsSchema } from './manual-payments';
 import { buildReceiptPreview } from '@/lib/receipts/preview';
+import { tenderTypeLabel } from './finance-labels';
 
 import {
   cashMemoManufacturer,
   counterReceiptCashMemo,
   COUNTER_RECEIPT_STRINGS,
-  formatMinor,
+  formatMinorGrouped,
   formatReceiptExpiry,
   formatReceiptIssuedAt,
   localizeReceiptNumber,
@@ -57,11 +58,11 @@ export function exactReceiptPriceBreakdown(
     throw new Error('Receipt line pricing is invalid.');
   }
   if (grossMinor % quantity === 0) {
-    return `${quantity} ${multiplicationSign} ${formatMinor(grossMinor / quantity, locale)}`;
+    return `${quantity} ${multiplicationSign} ${formatMinorGrouped(grossMinor / quantity, locale)}`;
   }
   // State quantity and gross directly when one integer unit price cannot
   // represent the charge. Never invent synthetic lot prices from an average.
-  return `${quantity}${multiplicationSign === 'x' ? ' - ' : ' · '}${formatMinor(grossMinor, locale)}`;
+  return `${quantity}${multiplicationSign === 'x' ? ' - ' : ' · '}${formatMinorGrouped(grossMinor, locale)}`;
 }
 
 export function counterLinePricing(
@@ -98,13 +99,13 @@ export function counterLinePricing(
     return priced
       .map(
         (row) =>
-          `${labels[locale].units}: ${row.canonicalUnits}${separator}${strings.gross}: ${formatMinor(row.grossMinor!, locale)}`
+          `${labels[locale].units}: ${row.canonicalUnits}${separator}${strings.gross}: ${formatMinorGrouped(row.grossMinor!, locale)}`
       )
       .join(' + ');
   }
   return gross === line.quantity * line.unitPriceMinor
     ? `${strings.saleUnit[line.saleUnit]}: ${exactReceiptPriceBreakdown(line.quantity, gross, multiplicationSign, locale)}`
-    : `${strings.quantity}: ${line.quantity} ${strings.saleUnit[line.saleUnit]}${separator}${strings.gross}: ${formatMinor(gross, locale)}`;
+    : `${strings.quantity}: ${line.quantity} ${strings.saleUnit[line.saleUnit]}${separator}${strings.gross}: ${formatMinorGrouped(gross, locale)}`;
 }
 
 /** Missing status on legacy callers is not evidence of issued identity. */
@@ -201,7 +202,7 @@ export function counterReceiptFacts(
           : counterLinePricing(line, locale, times),
         ...presentation.allocations,
         ...(promotion ? [promotion] : []),
-        `${strings.lineTotal}: ${formatMinor(line.lineTotalMinor, locale)}`,
+        `${strings.lineTotal}: ${formatMinorGrouped(line.lineTotalMinor, locale)}`,
       ].join('\n');
     }),
     taxBreakdown: 'UNAVAILABLE' as const,
@@ -220,21 +221,21 @@ export function counterReceiptFacts(
     ],
     totals: [
       locale === 'ur' && receipt.currency === 'PKR' ? 'پاکستانی روپے' : receipt.currency,
-      `${strings.gross}: ${formatMinor(receipt.totals.grossMinor, locale)}`,
-      `${strings.discount}: ${formatMinor(receipt.totals.discountMinor, locale)}`,
+      `${strings.gross}: ${formatMinorGrouped(receipt.totals.grossMinor, locale)}`,
+      `${strings.discount}: ${formatMinorGrouped(receipt.totals.discountMinor, locale)}`,
       ...receiptTierLines(receipt, locale, raw ? ' - ' : ' · '),
-      `${strings.net}: ${formatMinor(receipt.totals.netMinor, locale)}`,
-      `${strings.tendered}: ${formatMinor(receipt.totals.tenderedMinor, locale)}`,
+      `${strings.net}: ${formatMinorGrouped(receipt.totals.netMinor, locale)}`,
+      `${strings.tendered}: ${formatMinorGrouped(receipt.totals.tenderedMinor, locale)}`,
       ...(cashReceived !== null
-        ? [`${receiptCashReceivedLabel(locale)}: ${formatMinor(cashReceived, locale)}`]
+        ? [`${receiptCashReceivedLabel(locale)}: ${formatMinorGrouped(cashReceived, locale)}`]
         : []),
-      `${strings.change}: ${formatMinor(receipt.totals.changeMinor, locale)}`,
+      `${strings.change}: ${formatMinorGrouped(receipt.totals.changeMinor, locale)}`,
     ],
     payments: [
       ...(receipt.tenders.length
         ? receipt.tenders.map(
             (tender) =>
-              `${strings.tenderName[tender.type] ?? tender.type}: ${formatMinor(tender.amountMinor, locale)}`
+              `${strings.tenderName[tender.type] ?? tender.type}: ${formatMinorGrouped(tender.amountMinor, locale)}`
           )
         : [labels[locale].payments]),
       // The qualified person signs the printed memo by hand.
@@ -246,6 +247,12 @@ export function counterReceiptFacts(
 /** Aggregate-only report: no patient, medicine, or tender identity is exported. */
 export type CounterZReport = {
   tenderTotals?: unknown;
+  /** One row per drawer: who ran it, what it should hold, what was counted. */
+  drawers?: {
+    cashier: string | null;
+    expectedMinor: number;
+    countedMinor: number | null;
+  }[];
   id: string;
   branchName: string;
   businessDate: string;
@@ -275,6 +282,7 @@ export function buildCounterZReportPreview(
   ];
   if (!report.id || !amounts.every(Number.isSafeInteger))
     throw new Error('Load a recorded day close before printing.');
+  const strings = COUNTER_RECEIPT_STRINGS[locale];
   const labels =
     locale === 'ur'
       ? [
@@ -303,19 +311,34 @@ export function buildCounterZReportPreview(
     labels[0],
     report.branchName,
     `${labels[1]}: ${report.businessDate}`,
-    `#${report.sequence} · ${report.id}`,
+    `#${report.sequence}`,
     report.currency,
-    ...amounts.map((amount, i) => `${labels[i + 2]}: ${formatMinor(amount, locale)}`),
+    ...amounts.map((amount, i) => `${labels[i + 2]}: ${formatMinorGrouped(amount, locale)}`),
     ...(report.tenderTotals == null
       ? []
       : tenderTotalsSchema.parse(report.tenderTotals).flatMap((row) => [
-          `${row.type}: ${formatMinor(row.amountMinor, locale)} · ${locale === 'ur' ? 'واپسی' : 'Refunds'}: ${formatMinor(row.refundMinor, locale)} · ${locale === 'ur' ? 'خالص' : 'Net'}: ${formatMinor(row.netMinor, locale)}`,
+          `${strings.tenderName[row.type] ?? tenderTypeLabel(row.type)}: ${formatMinorGrouped(row.amountMinor, locale)} · ${locale === 'ur' ? 'واپسی' : 'Refunds'}: ${formatMinorGrouped(row.refundMinor, locale)} · ${locale === 'ur' ? 'خالص' : 'Net'}: ${formatMinorGrouped(row.netMinor, locale)}`,
           // DEV-713: who confirmed this type's manual card or wallet payments.
           ...(row.confirmers ?? []).map(
             (confirmer) =>
-              `  ${locale === 'ur' ? 'تصدیق کنندہ' : 'Confirmed by'} ${confirmer.name} · ${localizeReceiptNumber(String(confirmer.count), locale)} · ${formatMinor(confirmer.amountMinor, locale)}`
+              `  ${locale === 'ur' ? 'تصدیق کنندہ' : 'Confirmed by'} ${confirmer.name} · ${localizeReceiptNumber(String(confirmer.count), locale)} · ${formatMinorGrouped(confirmer.amountMinor, locale)}`
           ),
         ])),
+    ...(report.drawers?.length
+      ? [
+          locale === 'ur' ? 'دراز' : 'Drawers',
+          ...report.drawers.map((drawer) => {
+            const counted = drawer.countedMinor;
+            const difference = counted === null ? null : counted - drawer.expectedMinor;
+            return [
+              drawer.cashier ?? (locale === 'ur' ? 'نامعلوم' : 'Unknown cashier'),
+              `${labels[5]}: ${formatMinorGrouped(drawer.expectedMinor, locale)}`,
+              `${labels[6]}: ${counted === null ? '—' : formatMinorGrouped(counted, locale)}`,
+              `${labels[7]}: ${difference === null ? '—' : formatMinorGrouped(difference, locale)}`,
+            ].join(' · ');
+          }),
+        ]
+      : []),
     `${labels[8]}: ${report.reason ?? '—'}`,
     report.isFinal ? 'Final' : 'Provisional — migration reconciliation pending',
   ].join('\n');

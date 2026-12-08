@@ -19,16 +19,22 @@ const report = {
 };
 describe('Z report', () => {
   it('prints Raast, JazzCash and Easypaisa separately from cash from recorded close totals', () => {
-    const html = buildCounterBrowserZReport({ ...report, tenderTotals: [
-      { type: 'CASH', amountMinor: 500, refundMinor: 0, netMinor: 500 },
-      { type: 'RAAST', amountMinor: 1000, refundMinor: 100, netMinor: 900 },
-      { type: 'JAZZCASH', amountMinor: 2000, refundMinor: 0, netMinor: 2000 },
-      { type: 'EASYPAISA', amountMinor: 3000, refundMinor: 0, netMinor: 3000 },
-    ] }, 'en');
-    expect(html).toContain('CASH: 5.00');
-    expect(html).toContain('RAAST: 10.00');
-    expect(html).toContain('JAZZCASH: 20.00');
-    expect(html).toContain('EASYPAISA: 30.00');
+    const html = buildCounterBrowserZReport(
+      {
+        ...report,
+        tenderTotals: [
+          { type: 'CASH', amountMinor: 500, refundMinor: 0, netMinor: 500 },
+          { type: 'RAAST', amountMinor: 1000, refundMinor: 100, netMinor: 900 },
+          { type: 'JAZZCASH', amountMinor: 2000, refundMinor: 0, netMinor: 2000 },
+          { type: 'EASYPAISA', amountMinor: 3000, refundMinor: 0, netMinor: 3000 },
+        ],
+      },
+      'en'
+    );
+    expect(html).toContain('Cash: 5.00');
+    expect(html).toContain('Raast: 10.00');
+    expect(html).toContain('JazzCash: 20.00');
+    expect(html).toContain('Easypaisa: 30.00');
   });
   it('prints escaped recorded totals and variance, separate from a sale receipt', () => {
     const html = buildCounterBrowserZReport(report, 'en');
@@ -60,19 +66,27 @@ describe('Z report', () => {
       },
       'ur'
     );
-    expect(html).toContain('RAAST: ۱۰٫۰۰ · واپسی: ۱٫۰۰ · خالص: ۹٫۰۰');
+    expect(html).toContain('راست: ۱۰٫۰۰ · واپسی: ۱٫۰۰ · خالص: ۹٫۰۰');
     expect(html).not.toContain('10.00');
   });
   it('DEV-713 prints who confirmed manual tenders under each tender type', () => {
     const tenderTotals = [
-      { type: 'CARD', amountMinor: 1300, refundMinor: 0, netMinor: 1300, confirmers: [
-        { id: 'u1', name: 'Ayesha', count: 1, amountMinor: 250 },
-        { id: 'u2', name: '<b>Bilal</b>', count: 2, amountMinor: 1050 },
-      ] },
+      {
+        type: 'CARD',
+        amountMinor: 1300,
+        refundMinor: 0,
+        netMinor: 1300,
+        confirmers: [
+          { id: 'u1', name: 'Ayesha', count: 1, amountMinor: 250 },
+          { id: 'u2', name: '<b>Bilal</b>', count: 2, amountMinor: 1050 },
+        ],
+      },
       { type: 'CASH', amountMinor: 500, refundMinor: 0, netMinor: 500 },
     ];
     const html = buildCounterBrowserZReport({ ...report, tenderTotals }, 'en');
-    expect(html).toContain('CARD: 13.00 · Refunds: 0.00 · Net: 13.00\n  Confirmed by Ayesha · 1 · 2.50\n  Confirmed by &lt;b&gt;Bilal&lt;/b&gt; · 2 · 10.50\nCASH: 5.00');
+    expect(html).toContain(
+      'Card: 13.00 · Refunds: 0.00 · Net: 13.00\n  Confirmed by Ayesha · 1 · 2.50\n  Confirmed by &lt;b&gt;Bilal&lt;/b&gt; · 2 · 10.50\nCash: 5.00'
+    );
     expect(html).not.toContain('<b>');
     const ur = buildCounterBrowserZReport({ ...report, tenderTotals }, 'ur');
     expect(ur).toContain('تصدیق کنندہ Ayesha · ۱ · ۲٫۵۰');

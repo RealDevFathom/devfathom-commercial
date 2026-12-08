@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/input';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { loadCashFlowProjection } from '@/lib/pharmacy/accounts/cash-flow';
+import { financeAccountLabel } from '@/lib/finance/account-labels';
 import { financeEntryDescription } from '@/lib/finance/source-labels';
 import { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 import { createTRPCContext } from '@/server/trpc';
@@ -164,16 +165,17 @@ export default async function CashFlowPage({
           </label>
           <label className="grid gap-2 text-sm">
             {screenCopy.dateWindow.from} ({zone})
-            <Input type="date" name="from" defaultValue={from} required />
+            <Input type="date" name="from" defaultValue={from} className="min-h-11" required />
           </label>
           <label className="grid gap-2 text-sm">
             To (included)
-            <Input type="date" name="to" defaultValue={to} required />
+            <Input type="date" name="to" defaultValue={to} className="min-h-11" required />
           </label>
           <Button type="submit" className="min-h-11">
             {screenCopy.cashFlow.showCashFlow}
           </Button>
         </form>
+        <p className="mt-3 text-sm text-text-muted">Up to 92 days.</p>
       </SectionCard>
       {!projection ? (
         <SectionCard title={screenCopy.cashFlow.projectionUnavailable}>
@@ -288,7 +290,8 @@ export default async function CashFlowPage({
                 >
                   {entry.lines.map((line, index) => (
                     <li key={`${line.accountCode}:${line.side}:${index}`} className="font-mono">
-                      {line.accountCode} · {line.side} · {entry.currency} {money(line.amountMinor)}
+                      {financeAccountLabel(line.accountCode)} · {line.side} · {entry.currency}{' '}
+                      {money(line.amountMinor)}
                     </li>
                   ))}
                 </ul>

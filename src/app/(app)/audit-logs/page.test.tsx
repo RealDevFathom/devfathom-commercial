@@ -154,6 +154,21 @@ describe('audit drill-down destination', () => {
   );
 });
 
+it('tells a pharmacy member who is not the owner, in plain words, and does not redirect', async () => {
+  resolveActor.mockResolvedValue({
+    session: { user: { role: 'MANAGER' } },
+    organization: { vertical: 'PHARMACY' },
+  });
+  listQuery.mockClear();
+  render(await AuditLogPage({ searchParams: Promise.resolve({}) }));
+  expect(
+    screen.getByText(
+      'Only the owner can see the audit log. Ask your owner if you need something from it.'
+    )
+  ).toBeVisible();
+  expect(listQuery).not.toHaveBeenCalled();
+});
+
 it('includes an event at 00:30 Karachi throughout the selected day', async () => {
   resolveActor.mockResolvedValue({
     session: { user: { role: 'ADMIN' } },

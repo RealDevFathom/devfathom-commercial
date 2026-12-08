@@ -76,11 +76,17 @@ describe('DEV-751 phased SOP grant contract', () => {
       if (key === 'admin') continue;
       expect(fromTemplates[key], key).toEqual([...grants]);
     }
+    // QA pack 08: the opt-in "Pharmacist and cashier" role also holds the two Pharmacist SOP
+    // grants. Existing tenants get them from migration 20261208005000, not from this rollout
+    // script, so the role is named here on its own.
+    expect(fromTemplates['pharmacist-cashier']).toEqual(['sop:complete', 'sop:verify']);
     expect(Object.keys(PHARMACY_SOP_TEMPLATE_GRANTS).sort()).toEqual(
-      Object.entries(APPROVED)
-        .filter(([, grants]) => grants.length > 0)
-        .map(([key]) => key)
-        .sort()
+      [
+        ...Object.entries(APPROVED)
+          .filter(([, grants]) => grants.length > 0)
+          .map(([key]) => key),
+        'pharmacist-cashier',
+      ].sort()
     );
   });
 });

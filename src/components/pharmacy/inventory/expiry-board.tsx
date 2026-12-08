@@ -9,9 +9,11 @@ import { Input } from '@/components/ui/input';
 import { SectionCard } from '@/components/ui/section-card';
 import { Stat } from '@/components/ui/stat';
 import { StatusPill } from '@/components/ui/status-pill';
+import { useWorkspaceTimeZone } from '@/components/entitlements-provider';
 import { csvCell } from '@/lib/csv';
 import { EXPIRY_CLAIM_MAX_POSITIONS } from '@/lib/pharmacy/expiry-claim';
 import { BATCH_NOT_RECORDED, batchNumberLabel } from '@/lib/pharmacy/unrecorded-batch';
+import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
 import {
   Table,
   TableBody,
@@ -104,6 +106,10 @@ export const money = (minor: number) =>
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+/** Opening stock carries the placeholder supplier "OPENING": no distributor was ever recorded. */
+export const isOpeningSupplier = (name: string) => name.trim().toUpperCase() === 'OPENING';
+export const OPENING_STOCK_LABEL = 'Opening stock (no supplier recorded)';
+const supplierLabel = (name: string) => (isOpeningSupplier(name) ? OPENING_STOCK_LABEL : name);
 const day = (iso: string) =>
   new Intl.DateTimeFormat('en-PK', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(iso));
 const expiryText = (row: Pick<ExpiryBoardRow, 'expired' | 'daysLeft'>) =>
@@ -193,7 +199,7 @@ export function nearExpiryCsv(rows: readonly ExpiryBoardRow[], costVisible: bool
       row.locationName,
       row.onHandUnits,
       ...(costVisible ? [((row.valueAtRiskMinor ?? 0) / 100).toFixed(2)] : []),
-      row.supplierName,
+      supplierLabel(row.supplierName),
       row.markdown
         ? `${row.markdown.markdownPercent}% off (${(row.markdown.proposedPackPriceMinor / 100).toFixed(2)} per pack)${row.markdownEligible ? '' : ` · ${INELIGIBLE_MARKDOWN_WARNING}`}`
         : '',
@@ -242,6 +248,7 @@ function Totals({
 }
 
 function PrintableList(props: ExpiryBoardProps) {
+  const timeZone = useWorkspaceTimeZone();
   const csv = nearExpiryCsv(props.rows, props.costVisible);
   return (
     <div className="space-y-4">
@@ -251,7 +258,7 @@ function PrintableList(props: ExpiryBoardProps) {
         </Button>
         <a
           className={buttonVariants({ variant: 'secondary' })}
-          download={`near-expiry-${props.generatedAt.slice(0, 10)}.csv`}
+          download={`near-expiry-${pharmacyCalendarDay(timeZone, new Date(props.generatedAt))}.csv`}
           href={`data:text/csv;charset=utf-8,${encodeURIComponent(csv)}`}
         >
           Download CSV
@@ -297,7 +304,7 @@ function PrintableList(props: ExpiryBoardProps) {
                     <span className="font-medium text-text-strong">{row.medicineName}</span>
                     <span className="block text-xs text-text-muted">
                       {row.batchNumber === null ? BATCH_NOT_RECORDED : `Batch ${row.batchNumber}`} ·{' '}
-                      {row.supplierName}
+                      {supplierLabel(row.supplierName)}
                     </span>
                   </TableCell>
                   <TableCell>
@@ -373,7 +380,7 @@ function LotCard({ row, props }: { row: ExpiryBoardRow; props: ExpiryBoardProps 
             MRP {money(row.printedMrpMinor)} per pack
           </p>
           <p className="mt-1 text-xs text-text-muted">
-            Supplier on the lot: {row.supplierName}
+            Supplier on the lot: {supplierLabel(row.supplierName)}
             {row.reservedUnits ? ` · ${row.reservedUnits} units already reserved for a claim` : ''}
             {row.quarantinedUnits
               ? ` · ${row.quarantinedUnits} units of this lot in quarantine`
@@ -441,7 +448,7 @@ function LotCard({ row, props }: { row: ExpiryBoardRow; props: ExpiryBoardProps 
                   required
                 />
               </label>
-              <Button size="sm" type="submit" variant="secondary">
+              <Button size="touch" type="submit" variant="secondary">
                 Draft mark-down
               </Button>
             </form>
@@ -483,9 +490,11 @@ function LotCard({ row, props }: { row: ExpiryBoardRow; props: ExpiryBoardProps 
                 Return supplier
                 <StudioSelect
                   className={inputClass}
-                  defaultValue={row.suggestedSupplierId ?? props.suppliers[0]!.id}
+                  defaultValue={row.suggestedSupplierId ?? ''}
                   name="supplierId"
+                  required
                 >
+                  {row.suggestedSupplierId ? null : <option value="">Choose a supplier</option>}
                   {props.suppliers.map((supplier) => (
                     <option key={supplier.id} value={supplier.id}>
                       {supplier.name}
@@ -515,7 +524,7 @@ function LotCard({ row, props }: { row: ExpiryBoardRow; props: ExpiryBoardProps 
                   required
                 />
               </label>
-              <Button size="sm" type="submit" variant="secondary">
+              <Button size="touch" type="submit" variant="secondary">
                 Draft supplier return
               </Button>
             </form>
@@ -552,7 +561,7 @@ function LotCard({ row, props }: { row: ExpiryBoardRow; props: ExpiryBoardProps 
                   required
                 />
               </label>
-              <Button size="sm" type="submit" variant="destructive">
+              <Button size="touch" type="submit" variant="destructive">
                 Quarantine units
               </Button>
             </form>
@@ -593,12 +602,12 @@ function DistributorSection({
   return (
     <section
       aria-labelledby={headingId}
-      className="space-y-3 rounded-[var(--radius-md)] border border-border-default bg-surface-raised p-4"
+      className="space-y-3 border-t border-border-subtle pt-4 first:border-t-0 first:pt-0"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="font-semibold text-text-strong" id={headingId}>
-            {group.supplierName}
+            {supplierLabel(group.supplierName)}
           </h3>
           <p className="mt-1 text-xs text-text-muted">
             {group.rows.length} stock position{group.rows.length === 1 ? '' : 's'}
@@ -620,17 +629,24 @@ function DistributorSection({
                 value={`${row.inventoryLotId}|${row.stockLocationId}`}
               />
             ))}
-            <Button size="sm" type="submit" variant="secondary">
+            <Button size="touch" type="submit" variant="secondary">
               Draft return claim
             </Button>
           </form>
         ) : null}
       </div>
       {!group.supplierId ? (
-        <p className="text-xs text-warning" role="note">
-          This distributor is not matched to a supplier record, so a claim cannot be drafted for the
-          group. Add the supplier in Purchasing, or draft each lot&apos;s return below.
-        </p>
+        isOpeningSupplier(group.supplierName) ? (
+          <p className="text-xs text-text-muted" role="note">
+            These lots came in as opening stock, so no distributor is on record. Choose the supplier
+            on each lot when you draft its return.
+          </p>
+        ) : (
+          <p className="text-xs text-warning" role="note">
+            This distributor is not matched to a supplier record, so a claim cannot be drafted for
+            the group. Add the supplier in Purchasing, or draft each lot&apos;s return below.
+          </p>
+        )
       ) : claimable.length === 0 ? (
         <p className="text-xs text-text-muted" role="note">
           No lot here can go on a claim: expired lots are past the supplier return window, and the

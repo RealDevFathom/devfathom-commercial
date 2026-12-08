@@ -254,7 +254,13 @@ describe('ordinary loyalty history page', () => {
   it('explains permission denial and exposes no accounts', async () => {
     mocks.branches.mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
     await show();
-    expect(screen.getByRole('alert')).toHaveTextContent('authorized owner');
+    expect(screen.getByRole('alert')).toHaveTextContent('You do not have access to Loyalty points');
+    expect(screen.getByRole('alert')).toHaveTextContent('ask the owner');
+    expect(screen.getByRole('link', { name: 'Back to dashboard' })).toHaveAttribute(
+      'href',
+      '/dashboard'
+    );
+    expect(screen.queryByRole('link', { name: /retry/i })).not.toBeInTheDocument();
     expect(screen.queryByText('Retail customer')).not.toBeInTheDocument();
   });
   it('provides retry when a ledger read fails', async () => {

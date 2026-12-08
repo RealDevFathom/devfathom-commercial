@@ -365,6 +365,37 @@ async function readyOrder(db: ScopedDb) {
   });
 }
 
+// A failed delivery can only be recorded on a delivery order that is out with a runner.
+const DELIVERY_ORDER_ID = `${actors.north.user}-delivery-order`;
+async function outForDeliveryOrder(db: ScopedDb) {
+  await asNorth(db, async (tx) => {
+    await tx.pharmacyCustomerOrder.create({
+      data: {
+        id: DELIVERY_ORDER_ID,
+        branchId: actors.north.branch,
+        customerId: customer(actors.north),
+        placedByUserId: actors.north.user,
+        fulfillment: 'DELIVER',
+        addressLine: '1 Synthetic Lane',
+        city: 'Synthetic City',
+        intendedPaymentMethod: 'CASH',
+        reservationExpiresAt: new Date(Date.now() + 3_600_000),
+      },
+    });
+    for (const data of [
+      { status: 'ACCEPTED', acceptedAt: new Date() },
+      { status: 'PACKING', packedAt: new Date() },
+      {
+        status: 'OUT_FOR_DELIVERY',
+        outForDeliveryAt: new Date(),
+        runnerUserId: actors.north.user,
+      },
+    ] as const) {
+      await tx.pharmacyCustomerOrder.update({ where: { id: DELIVERY_ORDER_ID }, data });
+    }
+  });
+}
+
 async function refillWithStock(db: ScopedDb) {
   await asNorth(db, async (tx) => {
     await tx.pharmacyRefillSubscriptionCycle.update({
@@ -399,7 +430,18 @@ const replays: readonly ReplayCase[] = [
   },
   // Repeating subscription creation inserts a second active subscription.
   { name: 'createSubscription', finding: true },
-  { name: 'deliveryCommand', prepare: readyOrder },
+  {
+    name: 'deliveryCommand',
+    prepare: outForDeliveryOrder,
+    run: (api, branchId) =>
+      api.deliveryCommand({
+        branchId,
+        orderId: DELIVERY_ORDER_ID,
+        action: 'FAILED',
+        reference: 'Synthetic failure',
+        requestKey: id('delivery'),
+      }),
+  },
   { name: 'openDueSubscriptionCycles', prepare: refillWithStock, stock: true },
   {
     name: 'openSubscriptionCycle',
@@ -483,8 +525,8 @@ const replays: readonly ReplayCase[] = [
 ];
 
 describe.skipIf(!databaseUrl)('D16 mutation replays', () => {
-  // A repeat approval refreshes approvedAt and appends another clinical audit entry.
-  it.fails(
+  // A repeat approval of the same prescription keeps the first approval and its one audit entry.
+  it(
     'approveSubscriptionCycle: identical approval changes business data once',
     () =>
       fixtures(async (db) => {

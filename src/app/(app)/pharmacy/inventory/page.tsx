@@ -32,10 +32,13 @@ import { readPharmacyAdviceAccess } from '@/lib/pharmacy/advice-access';
 import { evaluateSessionUser } from '@/lib/auth/session-state';
 import { DEMO_UNAVAILABLE_MESSAGE, isDemoProcedureBlocked } from '@/lib/demo/isolation';
 import {
+  inventoryActionRefusal,
   isPharmacyActionForbidden,
   PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE,
+  PHARMACY_RECALL_SAFETY_DENIED_MESSAGE,
   pharmacyActionErrorMessage,
 } from '@/lib/pharmacy/action-error-message';
+import { branchTransfersEnabled } from '@/lib/pharmacy/branch-transfer-policy';
 import { releaseBatchRefusal } from '@/lib/pharmacy/batch-release';
 import { readBlockedBatches } from '@/lib/pharmacy/blocked-batches';
 import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
@@ -439,7 +442,22 @@ export default async function PharmacyInventoryPage({
       where: { organizationId, branchId: branch.id },
       orderBy: { createdAt: 'desc' },
       take: 20,
-      include: { lines: true },
+      include: {
+        lines: {
+          include: {
+            lot: {
+              select: {
+                batch: {
+                  select: {
+                    batchNumber: true,
+                    medicine: { select: { productName: true, brandName: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
     }),
     ctx.db.pharmacyInterbranchTransfer.findMany({
       where: { organizationId, OR: [{ fromBranchId: branch.id }, { toBranchId: branch.id }] },
@@ -489,6 +507,23 @@ export default async function PharmacyInventoryPage({
     }),
     approvalSecretKindFor(ctx.db, organizationId),
   ]);
+  // Who started each count, and whether the owner has switched branch transfers on.
+  const countStarters = new Map(
+    (counts.length
+      ? await ctx.db.user.findMany({
+          where: { organizationId, id: { in: [...new Set(counts.map((c) => c.createdById))] } },
+          select: { id: true, name: true },
+        })
+      : []
+    ).map((user) => [user.id, user.name] as const)
+  );
+  const transfersOn = await branchTransfersEnabled(ctx.db, organizationId);
+  // Dates of things that happened (not lot expiry) are read on the shop's own clock.
+  const eventDateFormat = new Intl.DateTimeFormat('en-PK', {
+    dateStyle: 'medium',
+    timeZone: workspaceTimezone(ctx.organization?.timezone),
+  });
+  const whenHere = (value: Date | string) => eventDateFormat.format(new Date(value));
   const approval = OWN_APPROVAL_INPUT[approvalKind];
   const approvalName = approvalKind === 'CODE' ? approval.secret : 'PIN';
   // Each list keeps its own page in the URL; the other lists stay where they were.
@@ -507,6 +542,7 @@ export default async function PharmacyInventoryPage({
   };
   const branchNames = new Map(branches.map((item) => [item.id, item.name]));
   const locations = organizationLocations.filter((item) => item.branchId === branch.id);
+  const locationNames = new Map(organizationLocations.map((item) => [item.id, item.name] as const));
   const destinationLocations = organizationLocations.filter((item) => item.branchId !== branch.id);
   const coldChainLocations = locations.filter((item) => item.coldChain);
   const latestTemperatureByZone = new Map<string, (typeof temperatureLogs)[number]>();
@@ -877,7 +913,7 @@ export default async function PharmacyInventoryPage({
           (action === 'release-quarantine' ? quarantineReleaseRefusal(error) : null) ??
           (accessDenied
             ? PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE
-            : pharmacyActionErrorMessage('inventory')),
+            : (inventoryActionRefusal(action, error) ?? pharmacyActionErrorMessage('inventory'))),
         'error'
       );
     }
@@ -951,7 +987,16 @@ export default async function PharmacyInventoryPage({
         <Stat
           label="Held units"
           value={heldUnits.toLocaleString()}
-          sub="Quarantine, damage, transit"
+          sub={
+            totals.recalledUnits > 0 ? (
+              <StatusPill
+                status={`${totals.recalledUnits.toLocaleString()} units recalled`}
+                tone="danger"
+              />
+            ) : (
+              'Quarantine, damage, transit'
+            )
+          }
         />
         <Stat
           label="Counts awaiting approval"
@@ -1190,7 +1235,7 @@ export default async function PharmacyInventoryPage({
                           <label className="w-full text-left text-xs text-text-body">
                             Reason for {name}
                             <Input
-                              className="mt-1"
+                              className="mt-1 min-h-11"
                               defaultValue="Expired: pulled from sale"
                               maxLength={500}
                               name="reason"
@@ -1263,11 +1308,11 @@ export default async function PharmacyInventoryPage({
               <input name="branchId" type="hidden" value={branch.id} />
               <label className="text-sm">
                 Name
-                <Input className="mt-1" name="name" required />
+                <Input className="mt-1 min-h-11" name="name" required />
               </label>
               <label className="text-sm">
                 Code
-                <Input className="mt-1" name="code" required />
+                <Input className="mt-1 min-h-11" name="code" required />
               </label>
               <label className="text-sm">
                 Storage type
@@ -1286,11 +1331,21 @@ export default async function PharmacyInventoryPage({
               </label>
               <label className="text-sm">
                 Minimum °C
-                <Input className="mt-1" name="minimumTemperatureC" step="0.1" type="number" />
+                <Input
+                  className="mt-1 min-h-11"
+                  name="minimumTemperatureC"
+                  step="0.1"
+                  type="number"
+                />
               </label>
               <label className="text-sm">
                 Maximum °C
-                <Input className="mt-1" name="maximumTemperatureC" step="0.1" type="number" />
+                <Input
+                  className="mt-1 min-h-11"
+                  name="maximumTemperatureC"
+                  step="0.1"
+                  type="number"
+                />
               </label>
               <Button className="sm:col-span-2" type="submit">
                 Create location
@@ -1321,7 +1376,7 @@ export default async function PharmacyInventoryPage({
                 <label className="text-sm">
                   Reading °C
                   <Input
-                    className="mt-1"
+                    className="mt-1 min-h-11"
                     inputMode="decimal"
                     name="temperatureC"
                     required
@@ -1343,7 +1398,7 @@ export default async function PharmacyInventoryPage({
                   key={log.id}
                 >
                   <span className="min-w-0 [overflow-wrap:anywhere]">
-                    {log.location.name} · {log.temperatureC} °C · {when(log.recordedAt)}
+                    {log.location.name} · {log.temperatureC} °C · {whenHere(log.recordedAt)}
                   </span>
                   <StatusPill
                     status={log.outOfRange ? 'Out of range' : 'In range'}
@@ -1368,7 +1423,9 @@ export default async function PharmacyInventoryPage({
           </div>
         </SectionCard>
         <SectionCard title="Physical count" eyebrow="Stock count · frozen snapshot">
-          {hasAvailableStock && locations.length ? (
+          {!canControlInventory ? (
+            <Empty>{PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE}</Empty>
+          ) : hasAvailableStock && locations.length ? (
             <form
               action={perform}
               className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 [&>*]:min-w-0"
@@ -1386,7 +1443,7 @@ export default async function PharmacyInventoryPage({
               <label className="text-sm">
                 Variance threshold
                 <Input
-                  className="mt-1"
+                  className="mt-1 min-h-11"
                   defaultValue="0"
                   min="0"
                   name="threshold"
@@ -1396,11 +1453,11 @@ export default async function PharmacyInventoryPage({
               </label>
               <label className="text-sm">
                 Counted sealed packs
-                <Input className="mt-1" min="0" name="sealed" required type="number" />
+                <Input className="mt-1 min-h-11" min="0" name="sealed" required type="number" />
               </label>
               <label className="text-sm">
                 Counted loose units
-                <Input className="mt-1" min="0" name="loose" required type="number" />
+                <Input className="mt-1 min-h-11" min="0" name="loose" required type="number" />
               </label>
               <Button className="sm:col-span-2" type="submit">
                 Freeze count scope
@@ -1430,15 +1487,39 @@ export default async function PharmacyInventoryPage({
                 <div>
                   <StatusPill status={label(count.status)} tone={tone(count.status)} />
                   <p className="mt-1 text-xs text-text-muted">
-                    {count.lines.length} frozen line · {when(count.createdAt)} · variance{' '}
+                    {count.lines.length} frozen line · {whenHere(count.createdAt)} · counted by{' '}
+                    {countStarters.get(count.createdById) ?? 'a colleague'} · variance{' '}
                     {count.lines.reduce((sum, line) => sum + Math.abs(line.varianceUnits ?? 0), 0)}{' '}
                     units
                   </p>
+                  <ul className="mt-2 space-y-1 text-xs text-text-body">
+                    {count.lines.map((line) => {
+                      const medicine = line.lot.batch.medicine;
+                      const variance = line.varianceUnits;
+                      return (
+                        <li className="[overflow-wrap:anywhere]" key={line.id}>
+                          <span className="font-medium text-text-strong">
+                            {medicine.brandName ?? medicine.productName}
+                          </span>{' '}
+                          · {batchPhrase(line.lot.batch.batchNumber, 'batch')} ·{' '}
+                          {locationNames.get(line.stockLocationId) ?? 'Shelf'} · expected{' '}
+                          {line.expectedUnits} · counted {line.countedUnits ?? 'not yet'} · variance{' '}
+                          {variance === null
+                            ? 'not yet'
+                            : variance > 0
+                              ? `+${variance}`
+                              : variance < 0
+                                ? `−${Math.abs(variance)}`
+                                : '0'}
+                        </li>
+                      );
+                    })}
+                  </ul>
                   {count.varianceReason ? (
                     <p className="mt-1 text-xs text-text-body">Reason: {count.varianceReason}</p>
                   ) : null}
                 </div>
-                {count.status !== 'APPROVED' ? (
+                {count.status !== 'APPROVED' && canControlInventory ? (
                   <form action={perform} className="flex flex-wrap items-end gap-2">
                     <input name="action" type="hidden" value="approve-count" />
                     <input name="branchId" type="hidden" value={branch.id} />
@@ -1447,7 +1528,7 @@ export default async function PharmacyInventoryPage({
                       <label className="text-sm">
                         Variance reason
                         <Input
-                          className="mt-1"
+                          className="mt-1 min-h-11"
                           maxLength={500}
                           name="varianceReason"
                           placeholder="Recount confirmed; breakage not logged"
@@ -1460,7 +1541,7 @@ export default async function PharmacyInventoryPage({
                         Your {approvalName}, if you work alone
                         <Input
                           autoComplete="off"
-                          className="mt-1 w-32"
+                          className="mt-1 min-h-11 w-32"
                           inputMode="numeric"
                           maxLength={approval.maxLength}
                           name="soloPin"
@@ -1545,7 +1626,7 @@ export default async function PharmacyInventoryPage({
                       <TableCell className="text-right">
                         <Input
                           aria-label={`Counted sealed packs, ${item.medicineName} ${batchPhrase(item.batchNumber, 'batch')} at ${item.locationName}`}
-                          className="ml-auto w-24"
+                          className="ml-auto min-h-11 w-24"
                           min="0"
                           name="cycleSealed"
                           required
@@ -1555,7 +1636,7 @@ export default async function PharmacyInventoryPage({
                       <TableCell className="text-right">
                         <Input
                           aria-label={`Counted loose units, ${item.medicineName} ${batchPhrase(item.batchNumber, 'batch')} at ${item.locationName}`}
-                          className="ml-auto w-24"
+                          className="ml-auto min-h-11 w-24"
                           min="0"
                           name="cycleLoose"
                           required
@@ -1570,7 +1651,7 @@ export default async function PharmacyInventoryPage({
                 <label className="text-sm">
                   Variance threshold
                   <Input
-                    className="mt-1"
+                    className="mt-1 min-h-11"
                     defaultValue="0"
                     min="0"
                     name="threshold"
@@ -1591,8 +1672,10 @@ export default async function PharmacyInventoryPage({
       ) : null}
 
       <SectionCard title="Adjustments and write-off custody" eyebrow="Stock corrections">
-        {hasWriteOffStock &&
-        (writeOffWitnesses.witnesses.length || writeOffWitnesses.soloSelfWitness) ? (
+        {!canControlInventory ? (
+          <Empty>{PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE}</Empty>
+        ) : hasWriteOffStock &&
+          (writeOffWitnesses.witnesses.length || writeOffWitnesses.soloSelfWitness) ? (
           <form
             action={perform}
             className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3 [&>*]:min-w-0"
@@ -1609,7 +1692,7 @@ export default async function PharmacyInventoryPage({
             />
             <label className="text-sm">
               Units
-              <Input className="mt-1" min="1" name="units" required type="number" />
+              <Input className="mt-1 min-h-11" min="1" name="units" required type="number" />
             </label>
             <label className="text-sm">
               Co-authorizing witness
@@ -1630,7 +1713,7 @@ export default async function PharmacyInventoryPage({
               Witness {approvalName}
               <Input
                 autoComplete="off"
-                className="mt-1"
+                className="mt-1 min-h-11"
                 inputMode="numeric"
                 maxLength={approval.maxLength}
                 name="witnessPin"
@@ -1650,7 +1733,7 @@ export default async function PharmacyInventoryPage({
             <label className="text-sm">
               Evidence reference
               <Input
-                className="mt-1"
+                className="mt-1 min-h-11"
                 name="evidenceRef"
                 placeholder="Destruction certificate or photo reference"
                 required
@@ -1658,7 +1741,7 @@ export default async function PharmacyInventoryPage({
             </label>
             <label className="text-sm md:col-span-2">
               Reason
-              <Input className="mt-1" name="reason" required />
+              <Input className="mt-1 min-h-11" name="reason" required />
             </label>
             <Button className="self-end" type="submit" variant="destructive">
               Record write-off
@@ -1741,11 +1824,11 @@ export default async function PharmacyInventoryPage({
             </label>
             <label className="text-sm">
               Units
-              <Input className="mt-1" min="1" name="units" required type="number" />
+              <Input className="mt-1 min-h-11" min="1" name="units" required type="number" />
             </label>
             <label className="text-sm md:col-span-2">
               Clearance reason
-              <Input className="mt-1" name="reason" required />
+              <Input className="mt-1 min-h-11" name="reason" required />
             </label>
             <Button className="self-end" type="submit" variant="secondary">
               Release manual hold
@@ -1761,7 +1844,13 @@ export default async function PharmacyInventoryPage({
         title="Inter-branch transfers"
         eyebrow="Branch transfers · allocate → approve → dispatch → receive"
       >
-        {hasAvailableStock && destinationLocations.length ? (
+        {!transfersOn ? (
+          <Empty>
+            Branch transfers are switched off. Stock already in transit can still be received.
+          </Empty>
+        ) : !canControlInventory ? (
+          <Empty>{PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE}</Empty>
+        ) : hasAvailableStock && destinationLocations.length ? (
           <form
             action={perform}
             className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3 [&>*]:min-w-0"
@@ -1788,7 +1877,7 @@ export default async function PharmacyInventoryPage({
             </label>
             <label className="text-sm">
               Units
-              <Input className="mt-1" min="1" name="units" required type="number" />
+              <Input className="mt-1 min-h-11" min="1" name="units" required type="number" />
             </label>
             <Button className="md:col-span-3" type="submit">
               Allocate transfer
@@ -1866,7 +1955,9 @@ export default async function PharmacyInventoryPage({
               Review DRAP recall alerts
             </Link>
           </p>
-          {recallLotPage.total > 0 ? (
+          {!canReleaseSafety ? (
+            <Empty>{PHARMACY_RECALL_SAFETY_DENIED_MESSAGE}</Empty>
+          ) : recallLotPage.total > 0 ? (
             <form
               action={perform}
               className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 [&>*]:min-w-0"
@@ -1883,11 +1974,11 @@ export default async function PharmacyInventoryPage({
               />
               <label className="text-sm">
                 Recall reference
-                <Input className="mt-1" name="reference" required />
+                <Input className="mt-1 min-h-11" name="reference" required />
               </label>
               <label className="text-sm">
                 Reason
-                <Input className="mt-1" name="reason" required />
+                <Input className="mt-1 min-h-11" name="reason" required />
               </label>
               <Button className="sm:col-span-2" type="submit" variant="destructive">
                 Issue recall and block stock
@@ -1996,7 +2087,7 @@ export default async function PharmacyInventoryPage({
             </div>
           }
         >
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid min-w-0 gap-3 sm:grid-cols-2">
             {nearExpiry.map((bucket) => (
               <div
                 className="rounded-[var(--radius-sm)] border border-border-subtle p-4"
@@ -2065,7 +2156,7 @@ export default async function PharmacyInventoryPage({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <p className="font-mono text-xs uppercase text-text-muted">
-                      #{index + 1} · {label(signal.kind)} · due {when(signal.dueAt)}
+                      #{index + 1} · {label(signal.kind)} · due {whenHere(signal.dueAt)}
                     </p>
                     <h3 className="mt-1 font-semibold text-text-strong [overflow-wrap:anywhere]">
                       {signal.medicine.productName}
@@ -2078,8 +2169,9 @@ export default async function PharmacyInventoryPage({
                     ) : null}
                     <p className="mt-2 max-w-3xl text-sm text-text-body">{signal.explanation}</p>
                     <p className="mt-2 text-xs text-text-muted">
-                      Data {when(signal.dataWindowStart)}–{when(signal.dataWindowEnd)} · observed{' '}
-                      {when(signal.sourceObservedAt)} · {signal.confidence.toLowerCase()} confidence
+                      Data {whenHere(signal.dataWindowStart)}–{whenHere(signal.dataWindowEnd)} ·
+                      observed {whenHere(signal.sourceObservedAt)} ·{' '}
+                      {signal.confidence.toLowerCase()} confidence
                     </p>
                   </div>
                   <StatusPill status={label(signal.status)} tone={tone(signal.status)} />

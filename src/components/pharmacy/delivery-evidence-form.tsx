@@ -100,10 +100,12 @@ export function DeliveryEvidenceForm({
           } catch (error) {
             setNotice(
               error instanceof Error
-                ? codeRequired &&
-                  error.message === 'Refund not recorded. Enter your manager or owner PIN.'
-                  ? 'Refund not recorded. Enter your manager or owner authenticator code.'
-                  : error.message
+                ? error.message === 'INVALID_FULFILLMENT'
+                  ? 'Delivery actions are only available for delivery orders.'
+                  : codeRequired &&
+                      error.message === 'Refund not recorded. Enter your manager or owner PIN.'
+                    ? 'Refund not recorded. Enter your manager or owner authenticator code.'
+                    : error.message
                 : 'Unknown outcome. Reuse the same operation key.'
             );
           }
