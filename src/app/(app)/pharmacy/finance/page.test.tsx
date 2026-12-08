@@ -396,9 +396,10 @@ describe('QA pack 02: finance page layout and labels', () => {
     expect(html).not.toContain('Rate (0');
     expect(html).toContain('placeholder="18"');
     const buttons = html.match(/<button[^>]*>/g) ?? [];
-    // Switch branch, settlement batch, post transaction and publish tax profile always render.
-    const touch = buttons.filter((button) => /class="[^"]*(^|[\s"])h-11/.test(button));
-    expect(touch.length).toBeGreaterThanOrEqual(4);
+    // Every action button on the screen is touch size, not just the ones that always render.
+    expect(buttons.length).toBeGreaterThanOrEqual(4);
+    const small = buttons.filter((button) => !/class="[^"]*(^|[\s"])h-11/.test(button));
+    expect(small).toEqual([]);
   });
 });
 
@@ -473,6 +474,12 @@ describe('DEV-942 typed finance amounts', () => {
   it.each([
     ['18', '0.18'],
     ['7.5', '0.075'],
+    ['0.0001', '0.000001'],
+    ['0.0125', '0.000125'],
+    ['0.5', '0.005'],
+    ['100', '1'],
+    ['0', '0'],
+    ['  12 ', '0.12'],
   ])('saves a typed tax rate of %s%% as the fraction %s', async (typed, saved) => {
     await notice({
       branchId: 'branch_1',
@@ -488,6 +495,33 @@ describe('DEV-942 typed finance amounts', () => {
     const [{ rules }] = mocks.publishTaxProfile.mock.calls[0];
     expect(rules.map((rule: { rate: string }) => rule.rate)).toEqual([saved, saved]);
   });
+
+  it.each([
+    ['0.00001', 'The tax rate can have at most 4 decimal places, for example 7.5 or 0.0001.'],
+    ['100.5', 'The tax rate must be between 0 and 100 percent.'],
+    ['101', 'The tax rate must be between 0 and 100 percent.'],
+    ['-5', 'Enter the tax rate as a percentage, for example 18 or 7.5.'],
+    ['1e-5', 'Enter the tax rate as a percentage, for example 18 or 7.5.'],
+    ['', 'Enter the tax rate as a percentage, for example 18 or 7.5.'],
+  ])(
+    'refuses a typed tax rate of "%s" in plain words and publishes nothing',
+    async (typed, message) => {
+      await expect(
+        notice({
+          branchId: 'branch_1',
+          action: 'tax',
+          priceMode: 'INCLUSIVE',
+          rate: typed,
+          profileName: 'Standard',
+          effectiveFrom: '2026-09-12',
+          approvalReference: 'APP-1',
+          medicineHs: '3004',
+          frontShopHs: '3304',
+        })
+      ).resolves.toEqual({ notice: message, kind: 'error' });
+      expect(mocks.publishTaxProfile).not.toHaveBeenCalled();
+    }
+  );
 
   it('posts a typed amount as exact paisa', async () => {
     await notice({

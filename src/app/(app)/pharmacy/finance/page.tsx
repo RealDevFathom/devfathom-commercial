@@ -56,11 +56,38 @@ const label = (value: string) =>
     .replace(/^./, (c) => c.toUpperCase());
 const money = (minor: number) =>
   `PKR ${(minor / 100).toLocaleString('en-PK', { minimumFractionDigits: 2 })}`;
-/** Staff type a percentage (18); the rule stores a fraction (0.18). Bad input passes through so the server refuses it. */
-const taxRateFromPercent = (value: string) => {
-  const percent = Number(value);
-  if (value.trim() === '' || !Number.isFinite(percent)) return value;
-  return String(Math.round(percent * 1e6) / 1e8);
+/**
+ * Staff type a percentage (18); the rule stores a fraction (0.18) as a plain decimal string with up
+ * to 6 places (the server's rule). A value the server cannot store (not a number, over 100, or
+ * finer than 4 decimal places of a percent) is refused here in plain words, never sent as "1e-7".
+ */
+type TaxRate = { status: 'OK'; rate: string } | { status: 'REFUSED'; message: string };
+const taxRateFromPercent = (value: string): TaxRate => {
+  const text = value.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(text)) {
+    return {
+      status: 'REFUSED',
+      message: 'Enter the tax rate as a percentage, for example 18 or 7.5.',
+    };
+  }
+  const [whole, fraction = ''] = text.split('.');
+  const digits = fraction.replace(/0+$/, '');
+  if (digits.length > 4) {
+    return {
+      status: 'REFUSED',
+      message: 'The tax rate can have at most 4 decimal places, for example 7.5 or 0.0001.',
+    };
+  }
+  const wholeValue = BigInt(whole);
+  if (wholeValue > BigInt(100) || (wholeValue === BigInt(100) && digits !== '')) {
+    return { status: 'REFUSED', message: 'The tax rate must be between 0 and 100 percent.' };
+  }
+  // percent / 100 by moving the decimal point in the digits: no floating point, no exponent form.
+  const scale = digits.length + 2;
+  const all = `${wholeValue}${digits}`.padStart(scale + 1, '0');
+  const integer = all.slice(0, -scale);
+  const decimals = all.slice(-scale).replace(/0+$/, '');
+  return { status: 'OK', rate: decimals ? `${integer}.${decimals}` : integer };
 };
 const destination = (branchId: string, notice: string, kind: 'success' | 'error' = 'success') =>
   `${route}?${new URLSearchParams({ branch: branchId, notice, kind })}`;
@@ -287,9 +314,12 @@ export default async function PharmacyFinancePage({
         redirect(destination(branchId, 'POS tenders grouped into a settlement batch.'));
       }
       if (action === 'tax') {
+        const taxRate = taxRateFromPercent(field(data, 'rate'));
+        if (taxRate.status === 'REFUSED')
+          redirect(destination(branchId || branch.id, taxRate.message, 'error'));
         const common = {
           priceMode: field(data, 'priceMode') as 'INCLUSIVE' | 'EXCLUSIVE',
-          rate: taxRateFromPercent(field(data, 'rate')),
+          rate: taxRate.rate,
           roundingScale: 2,
           sroReference: field(data, 'sroReference') || undefined,
         };

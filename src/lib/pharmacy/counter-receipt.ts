@@ -303,14 +303,24 @@ export const COUNTER_RECEIPT_DIRECTION: Readonly<Record<CounterReceiptLocale, 'l
  */
 export function formatMinor(amountMinor: number, locale: CounterReceiptLocale = 'en'): string {
   if (!Number.isSafeInteger(amountMinor)) return localizeReceiptNumber('0.00', locale);
-  const negative = amountMinor < 0;
-  const absolute = Math.abs(amountMinor);
-  const major = Math.floor(absolute / 100);
-  const fraction = absolute % 100;
-  return localizeReceiptNumber(
-    `${negative ? '-' : ''}${major}.${String(fraction).padStart(2, '0')}`,
-    locale
-  );
+  return localizeReceiptNumber(minorDecimal(BigInt(amountMinor), false), locale);
+}
+
+/**
+ * Integer minor units (a number, digit string or bigint) as major units with comma grouping and
+ * two decimals: "1,234,567.50". Exact for any size, so a ledger total never loses a paisa.
+ */
+export function formatMinorGrouped(amountMinor: string | number | bigint): string {
+  return minorDecimal(BigInt(amountMinor), true);
+}
+
+function minorDecimal(amountMinor: bigint, grouped: boolean): string {
+  const negative = amountMinor < BigInt(0);
+  const absolute = negative ? -amountMinor : amountMinor;
+  const major = (absolute / BigInt(100)).toString();
+  const fraction = String(absolute % BigInt(100)).padStart(2, '0');
+  const whole = grouped ? major.replace(/\B(?=(\d{3})+(?!\d))/g, ',') : major;
+  return `${negative ? '-' : ''}${whole}.${fraction}`;
 }
 
 /** Extended Arabic-Indic digits (U+06F0–U+06F9), the digit set Urdu uses. */

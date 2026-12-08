@@ -6,23 +6,18 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { financeAccountLabel } from '@/lib/finance/account-labels';
 import { financeEntryDescription, financeSourceLabel } from '@/lib/finance/source-labels';
+import { formatMinorGrouped } from '@/lib/pharmacy/counter-receipt';
 import { SHOP_SCREEN_COPY as screenCopy } from '@/lib/pharmacy/plain-language';
 import {
   pharmacyBusinessDayOffset,
   pharmacyBusinessDayRange,
+  pharmacyDayEndHourOn,
   type PharmacyDayEnd,
 } from '@/lib/pharmacy/business-day';
 import { formatWorkspaceDateTime, workspaceZoneLabel } from '@/lib/timezone';
 import type { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 
-/** Paisa (a number or digit string) as rupees with commas and two decimals: "1,234,567.50". */
-export function formatPaisa(value: string | number | bigint): string {
-  const n = BigInt(value);
-  const absolute = n < BigInt(0) ? -n : n;
-  const whole = (absolute / BigInt(100)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return `${n < BigInt(0) ? '-' : ''}${whole}.${String(absolute % BigInt(100)).padStart(2, '0')}`;
-}
-const money = formatPaisa;
+const money = formatMinorGrouped;
 /**
  * The instant a picked day starts on the organisation's clock, in the reader's existing
  * `YYYY-MM-DDTHH:MM:SSZ` form: for a UTC organisation, `${day}T00:00:00Z` exactly as before. A
@@ -44,6 +39,11 @@ export function statementDayStart(
   return pharmacyBusinessDayRange(day, day, { timeZone, dayEnd })
     .from.toISOString()
     .replace('.000Z', 'Z');
+}
+
+/** The branch's day-end hour on `day`, as the lookup's HH:00 time (the same instant the list starts at). */
+function dayStartTime(day: string, clock: { dayEnd?: PharmacyDayEnd }): string {
+  return `${String(pharmacyDayEndHourOn(clock, day)).padStart(2, '0')}:00`;
 }
 
 export async function FinancialStatements({
@@ -292,9 +292,9 @@ export async function FinancialStatements({
               branchId,
               entryId: e.id,
               fromDate: start,
-              fromTime: '00:00',
+              fromTime: dayStartTime(start, clock),
               toDate: end,
-              toTime: '00:00',
+              toTime: dayStartTime(end, clock),
             })}`}
           >
             Look up this entry

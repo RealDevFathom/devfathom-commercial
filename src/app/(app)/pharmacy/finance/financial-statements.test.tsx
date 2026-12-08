@@ -20,7 +20,11 @@ const entry = {
   ],
 };
 
-async function renderJournal(change: Record<string, unknown> = {}, journalLabels?: unknown) {
+async function renderJournal(
+  change: Record<string, unknown> = {},
+  journalLabels?: unknown,
+  dayEnd?: unknown
+) {
   const journalEntry = { ...entry, ...change };
   const html = renderToStaticMarkup(
     await FinancialStatements({
@@ -28,6 +32,7 @@ async function renderJournal(change: Record<string, unknown> = {}, journalLabels
       from: '2026-11-03',
       to: '2026-11-05',
       timeZone: 'Asia/Karachi',
+      dayEnd,
       caller: {
         financialStatements: async () => ({
           accounts: [],
@@ -58,6 +63,29 @@ describe('accounting journal presentation', () => {
     expect(url.pathname).toBe('/pharmacy/accounts/journal-entry-lookup');
     expect(url.searchParams.get('entryId')).toBe('internal-entry');
     expect(url.searchParams.get('branchId')).toBe('branch');
+  });
+  it('looks an entry up from the branch day-end hour, so an entry after midnight is inside the window', async () => {
+    const container = await renderJournal({}, undefined, 4);
+    const link = [...container.querySelectorAll('a')].find(
+      (a) => a.textContent === 'Look up this entry'
+    )!;
+    const url = new URL(link.getAttribute('href')!, 'https://example.test');
+    expect(url.searchParams.get('fromDate')).toBe('2026-11-03');
+    expect(url.searchParams.get('fromTime')).toBe('04:00');
+    expect(url.searchParams.get('toDate')).toBe('2026-11-05');
+    expect(url.searchParams.get('toTime')).toBe('04:00');
+  });
+  it("uses each end date's own day-end hour when the hour changed between the dates", async () => {
+    const container = await renderJournal({}, undefined, [
+      { from: '2000-01-01', hour: 0 },
+      { from: '2026-11-04', hour: 2 },
+    ]);
+    const link = [...container.querySelectorAll('a')].find(
+      (a) => a.textContent === 'Look up this entry'
+    )!;
+    const url = new URL(link.getAttribute('href')!, 'https://example.test');
+    expect(url.searchParams.get('fromTime')).toBe('00:00');
+    expect(url.searchParams.get('toTime')).toBe('02:00');
   });
   it('writes amounts with commas and two decimals', async () => {
     const container = await renderJournal({

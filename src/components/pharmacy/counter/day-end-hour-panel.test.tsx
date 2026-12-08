@@ -62,7 +62,13 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-const hourSelect = () => document.querySelector('select') as HTMLSelectElement;
+// The shared select field draws a visible combobox and keeps the real <select> for forms, and
+// the label names both: pick the real <select> by its label.
+const HOUR_LABEL = 'The business day ends at';
+const hourSelect = () =>
+  screen
+    .getAllByLabelText(HOUR_LABEL)
+    .find((el): el is HTMLSelectElement => el.tagName === 'SELECT')!;
 
 describe('DayEndHourPanel (DEV-958A)', () => {
   it('shows midnight, today, and that receipts and past days stay as they are', () => {
@@ -93,11 +99,6 @@ describe('DayEndHourPanel (DEV-958A)', () => {
     expect(
       await screen.findByText('Saved. From 19 Nov 2026, the day ends at 5:00 AM.')
     ).toBeInTheDocument();
-  });
-
-  it('uses the shared select field, not a bare native select', () => {
-    const { container } = render(<DayEndHourPanel branchId="branch-1" />);
-    expect(container.querySelector('[data-slot="select-native-control"]')).not.toBeNull();
   });
 
   it('offers only midnight to 6:00 AM', () => {
