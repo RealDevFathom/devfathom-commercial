@@ -142,10 +142,16 @@ describe('outbound evidence and safe replay', () => {
         mocks.queryRaw.mock.invocationCallOrder[1]
       );
       expect(send).not.toHaveBeenCalled();
-      expect(mocks.update).toHaveBeenCalledWith({
-        where: { id: 'log-a' },
+      expect(mocks.updateMany).toHaveBeenLastCalledWith({
+        where: {
+          id: 'log-a',
+          organizationId: 'org-a',
+          status: 'PENDING',
+          error: 'UNKNOWN_PROVIDER_OUTCOME',
+        },
         data: { status: 'IGNORED', error: 'OPTED_OUT_BEFORE_SEND' },
       });
+      expect(mocks.update).not.toHaveBeenCalled();
     }
   );
   it.each(['REFILL_REMINDER', 'KHATA_REMINDER', 'ORDER_CONFIRMATION'] as const)(
@@ -183,10 +189,16 @@ describe('outbound evidence and safe replay', () => {
     );
 
     expect(send).not.toHaveBeenCalled();
-    expect(mocks.update).toHaveBeenCalledWith({
-      where: { id: 'log-a' },
+    expect(mocks.updateMany).toHaveBeenLastCalledWith({
+      where: {
+        id: 'log-a',
+        organizationId: 'org-a',
+        status: 'PENDING',
+        error: 'UNKNOWN_PROVIDER_OUTCOME',
+      },
       data: { status: 'IGNORED', error: 'OPTED_OUT_BEFORE_SEND' },
     });
+    expect(mocks.update).not.toHaveBeenCalled();
   });
   it.each(['REFILL_REMINDER', 'KHATA_REMINDER'] as const)(
     'suppresses a %s that has no customer to prove explicit consent',
@@ -198,10 +210,16 @@ describe('outbound evidence and safe replay', () => {
       expect(mocks.queryRaw).not.toHaveBeenCalled();
       expect(mocks.customer).not.toHaveBeenCalled();
       expect(send).not.toHaveBeenCalled();
-      expect(mocks.update).toHaveBeenCalledWith({
-        where: { id: 'log-a' },
+      expect(mocks.updateMany).toHaveBeenLastCalledWith({
+        where: {
+          id: 'log-a',
+          organizationId: 'org-a',
+          status: 'PENDING',
+          error: 'UNKNOWN_PROVIDER_OUTCOME',
+        },
         data: { status: 'IGNORED', error: 'OPTED_OUT_BEFORE_SEND' },
       });
+      expect(mocks.update).not.toHaveBeenCalled();
     }
   );
   it.each(['patient', 'customer'] as const)(

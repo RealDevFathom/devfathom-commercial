@@ -188,12 +188,37 @@ async function takeSendAuthority(entry: MessageLogEntry, logId: string): Promise
   return taken.count === 1;
 }
 
-/** Reservation has already committed with its eligibility checks. */
+/**
+ * Records an opt-out for a row this caller already holds the send authority for. Conditional on
+ * the row still being in the "outcome unknown" state that authority set, so it can never
+ * overwrite a row someone else has since moved on (for example to SENT).
+ */
+async function ignoreOptedOut(db: ScopedDb, entry: MessageLogEntry, logId: string) {
+  await db.pharmacyMessageLog.updateMany({
+    where: {
+      id: logId,
+      organizationId: entry.organizationId,
+      status: 'PENDING',
+      error: UNKNOWN_PROVIDER_OUTCOME,
+    },
+    data: { status: 'IGNORED', error: 'OPTED_OUT_BEFORE_SEND' },
+  });
+}
+
+/**
+ * Reservation has already committed with its eligibility checks. Every caller claims the row in
+ * the same request, so a row claimed by an earlier release (PENDING, no marker) is never passed
+ * here and keeps its earlier behaviour: its dedupe key stays taken and nothing resends it.
+ */
 export async function sendClaimedMessage(
   entry: MessageLogEntry,
   logId: string,
   send: () => Promise<WhatsAppSendResult>
 ): Promise<SendOutcome> {
+  // Taken and committed on its own connection BEFORE the consent transaction opens, so no
+  // transaction ever holds a connection while waiting for a second one from the pool, and a
+  // late caller can never touch a row someone else already moved on.
+  if (!(await takeSendAuthority(entry, logId))) return 'DUPLICATE';
   // SMS utility sends recheck the customer's SMS reminder consent under the
   // same patient-then-customer lock STOP takes, so a STOP that commits after
   // the claim still wins. STOP acknowledgements must still send.
@@ -221,10 +246,7 @@ export async function sendClaimedMessage(
         eligible = Boolean(customer?.active && consent?.granted && !consent.revokedAt);
       }
       if (!eligible) {
-        await db.pharmacyMessageLog.update({
-          where: { id: logId },
-          data: { status: 'IGNORED', error: 'OPTED_OUT_BEFORE_SEND' },
-        });
+        await ignoreOptedOut(db, entry, logId);
         return 'PREPARED';
       }
       return sendAndRecord(db, entry, logId, send);
@@ -248,10 +270,7 @@ export async function sendClaimedMessage(
         });
       }
       if (!customer?.active || customer.whatsappOptIn !== true) {
-        await db.pharmacyMessageLog.update({
-          where: { id: logId },
-          data: { status: 'IGNORED', error: 'OPTED_OUT_BEFORE_SEND' },
-        });
+        await ignoreOptedOut(db, entry, logId);
         return 'PREPARED';
       }
       return sendAndRecord(db, entry, logId, send);
@@ -271,8 +290,6 @@ async function sendAndRecord(
     db
       ? db.pharmacyMessageLog.update({ where: { id: logId }, data }).then(() => undefined)
       : updateMessageLog(entry.organizationId, logId, data);
-  // Immediately before the provider call, and committed on its own: no second attempt can pass.
-  if (!(await takeSendAuthority(entry, logId))) return 'DUPLICATE';
   let result: WhatsAppSendResult;
   try {
     result = await send();

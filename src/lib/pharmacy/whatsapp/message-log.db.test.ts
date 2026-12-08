@@ -290,4 +290,52 @@ describeIfDatabase('WhatsApp consent send race (restricted PostgreSQL)', () => {
     );
     expect(second).toHaveBeenCalledOnce();
   });
+
+  it('keeps a SENT row SENT when a late caller finds the customer opted out', async () => {
+    const logId = `late_opted_out_${suffix}`;
+    await beginTenant(stop!, orgA);
+    await stop!.query(
+      `UPDATE pharmacy_customers SET "whatsappOptIn" = true, "updatedAt" = now() WHERE id = $1`,
+      [customerA]
+    );
+    await stop!.query('COMMIT');
+    await claim(sender!, logId, customerA);
+    const first = vi.fn(async () => accepted);
+    const entry = {
+      organizationId: orgA,
+      customerId: customerA,
+      kind: 'REFILL_REMINDER' as const,
+      dedupeKey: logId,
+    };
+    await expect(sendClaimedMessage(entry, logId, first)).resolves.toBe('SENT');
+
+    await beginTenant(stop!, orgA);
+    await stop!.query(
+      `UPDATE pharmacy_customers SET "whatsappOptIn" = false, "updatedAt" = now() WHERE id = $1`,
+      [customerA]
+    );
+    await stop!.query('COMMIT');
+
+    const late = vi.fn(async () => accepted);
+    await expect(sendClaimedMessage(entry, logId, late)).resolves.toBe('DUPLICATE');
+    expect(late).not.toHaveBeenCalled();
+    expect(await statusOf(logId)).toEqual([{ status: 'SENT', error: null }]);
+  });
+
+  it('never sends a row an earlier release left PENDING without a marker', async () => {
+    const logId = `legacy_pending_${suffix}`;
+    await beginTenant(sender!, orgA);
+    await sender!.query(
+      `INSERT INTO pharmacy_message_logs
+         (id, "organizationId", direction, kind, status, "dedupeKey", "updatedAt")
+       VALUES ($1, $2, 'OUTBOUND', 'ORDER_CONFIRMATION', 'PENDING', $1, now())`,
+      [logId, orgA]
+    );
+    await sender!.query('COMMIT');
+    const entry = { organizationId: orgA, kind: 'ORDER_CONFIRMATION' as const, dedupeKey: logId };
+    const send = vi.fn(async () => accepted);
+    await expect(sendClaimedMessage(entry, logId, send)).resolves.toBe('DUPLICATE');
+    expect(send).not.toHaveBeenCalled();
+    expect(await statusOf(logId)).toEqual([{ status: 'PENDING', error: null }]);
+  });
 });
