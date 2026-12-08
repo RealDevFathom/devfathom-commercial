@@ -5,6 +5,8 @@ import { ChevronRight } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 
+import { RefundReviewLink } from './refund-reviews/refund-review-link';
+
 export const metadata: Metadata = { title: 'Accounts · Pharmacy' };
 
 type AccountsLink = { href: string; title: string; detail: string };
@@ -137,6 +139,7 @@ export default function PharmacyAccountsPage() {
                 </Link>
               </li>
             ))}
+            {section.title === 'Payables, cheques and tax' ? <RefundReviewLink /> : null}
           </ul>
         </SectionCard>
       ))}

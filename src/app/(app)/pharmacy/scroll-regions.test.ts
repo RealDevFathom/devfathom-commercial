@@ -81,7 +81,7 @@ describe('pharmacy scrolling tables are keyboard reachable', () => {
 
   it('finds the wrappers it is meant to check', () => {
     expect(divs.length).toBe(51);
-    expect(components.length).toBe(23);
+    expect(components.length).toBe(24);
   });
 
   it.each(divs.map((w) => [w.where, w.tag] as const))(
