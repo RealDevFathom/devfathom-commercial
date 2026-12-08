@@ -31,6 +31,7 @@ const manager = `user_ppr_manager_${suffix}`;
 const cashier = `user_ppr_cashier_${suffix}`;
 const elsewhere = `user_ppr_elsewhere_${suffix}`;
 const denied = `user_ppr_denied_${suffix}`;
+const secondManager = `user_ppr_manager2_${suffix}`;
 const strangerManager = `user_ppo_manager_${suffix}`;
 const deviceOf = (userId: string) => `device-${userId}`;
 
@@ -231,6 +232,7 @@ describeIfDatabase('provider refund review through the router', () => {
       [org, cashier, branchA, ['pharmacy:counter'], 'cashier'],
       [org, elsewhere, branchB, ['pharmacy:counter', 'pharmacy:manage'], 'other branch'],
       [org, denied, branchA, ['pharmacy:counter', 'pharmacy:manage'], 'denied'],
+      [org, secondManager, branchA, ['pharmacy:counter', 'pharmacy:manage'], 'second manager'],
       [otherOrg, strangerManager, branchC, ['pharmacy:counter', 'pharmacy:manage'], 'other org'],
     ];
     for (const [organizationId, branches] of [
@@ -319,7 +321,7 @@ describeIfDatabase('provider refund review through the router', () => {
       });
       expect(rows.find((row) => row.id === waiting.attemptId)).toMatchObject({
         needsReview: false,
-        statusText: 'Refund sent, waiting for the provider',
+        statusText: 'Refund sent, waiting for the payment provider',
       });
       // Staff never see a code or the provider's own text.
       expect(JSON.stringify(rows)).not.toMatch(/NEEDS_REVIEW|PENDING|UNKNOWN|QA_PROVIDER|refund-/);
@@ -355,8 +357,10 @@ describeIfDatabase('provider refund review through the router', () => {
     });
 
     it('refuses a branch of another organisation, and a workspace without finance', async () => {
+      // Another organisation's branch is refused with this exact answer, not merely "an error".
       await expect(as(manager, (c) => c.open({ branchId: branchC }))).rejects.toMatchObject({
-        code: expect.stringMatching(/FORBIDDEN|NOT_FOUND/),
+        code: 'FORBIDDEN',
+        message: 'Branch is outside your scope.',
       });
       await expect(
         as(manager, (c) => c.open({ branchId: branchA }), {
@@ -504,7 +508,7 @@ describeIfDatabase('provider refund review through the router', () => {
       ).catch((error: unknown) => error);
       expect(wrong).toMatchObject({
         code: 'CONFLICT',
-        message: expect.stringMatching(/not the reference the payment company gave/),
+        message: expect.stringMatching(/not the reference the payment provider gave/),
       });
 
       const first = await as(manager, (c) => c.resolve(book));
@@ -538,6 +542,74 @@ describeIfDatabase('provider refund review through the router', () => {
       const row = await attemptRow(org, attemptId);
       expect(row.status).toBe('NEEDS_REVIEW');
       expect(row.resolution).toBeNull();
+    });
+
+    describe('two managers deciding the same refund at the same moment', () => {
+      const bookAs = (userId: string, attemptId: string, providerRef: string) =>
+        as(userId, (c) =>
+          c.resolve({
+            decision: 'BOOK',
+            branchId: branchA,
+            attemptId,
+            note,
+            providerRef,
+            deviceId: deviceOf(userId),
+          })
+        );
+      const releaseAs = (userId: string, attemptId: string) =>
+        as(userId, (c) => c.resolve({ decision: 'RELEASE', branchId: branchA, attemptId, note }));
+      const refundCount = (tenderId: string) =>
+        withTenantDb(org, (db) =>
+          db.pharmacyRefund.count({ where: { originalTenderId: tenderId } })
+        );
+
+      it('leaves exactly one outcome when one books and the other releases', async () => {
+        // Several rounds, so the two transactions really overlap at least once.
+        for (let round = 0; round < 5; round += 1) {
+          const { attemptId, tenderId } = await openAttempt(org, branchA, cashier);
+          const results = await Promise.allSettled([
+            bookAs(manager, attemptId, 'RACE-REF'),
+            releaseAs(secondManager, attemptId),
+          ]);
+          const won = results.filter((result) => result.status === 'fulfilled');
+          const lost = results.filter((result) => result.status === 'rejected');
+          expect(won).toHaveLength(1);
+          expect(lost).toHaveLength(1);
+          expect((lost[0] as PromiseRejectedResult).reason).toMatchObject({
+            code: 'CONFLICT',
+            message: expect.stringMatching(/no longer waiting for a person/),
+          });
+          const row = await attemptRow(org, attemptId);
+          const outcome = (won[0] as PromiseFulfilledResult<{ outcome: string }>).value.outcome;
+          expect(outcome).toBe(row.resolution);
+          expect(['BOOKED', 'RELEASED']).toContain(row.resolution);
+          expect(row.status).toBe(row.resolution === 'BOOKED' ? 'APPROVED' : 'DECLINED');
+          expect(await refundCount(tenderId)).toBe(row.resolution === 'BOOKED' ? 1 : 0);
+        }
+      });
+
+      it('books one refund, not two, when both book', async () => {
+        for (let round = 0; round < 5; round += 1) {
+          const { attemptId, tenderId } = await openAttempt(org, branchA, cashier);
+          const results = await Promise.allSettled([
+            bookAs(manager, attemptId, 'RACE-REF'),
+            bookAs(secondManager, attemptId, 'RACE-REF'),
+          ]);
+          // Both are answered with the one refund; only one of them did the booking.
+          const answers = results.map((result) => {
+            expect(result.status).toBe('fulfilled');
+            return (result as PromiseFulfilledResult<{ replayed: boolean; refundId?: string }>)
+              .value;
+          });
+          expect(answers.filter((answer) => !answer.replayed)).toHaveLength(1);
+          expect(answers[0].refundId).toBeDefined();
+          expect(answers[0].refundId).toBe(answers[1].refundId);
+          const row = await attemptRow(org, attemptId);
+          expect(row).toMatchObject({ status: 'APPROVED', resolution: 'BOOKED' });
+          expect(row.refundId).toBe(answers[0].refundId);
+          expect(await refundCount(tenderId)).toBe(1);
+        }
+      });
     });
 
     it('does not reach a refund of another branch or organisation through this branch', async () => {

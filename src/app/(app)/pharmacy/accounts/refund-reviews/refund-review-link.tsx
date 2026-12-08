@@ -9,7 +9,12 @@ import { useRefundReviewAccess } from './use-refund-review-access';
 export function RefundReviewLink() {
   const access = useRefundReviewAccess();
   if (access.state !== 'allowed') return null;
-  const waiting = access.reached.reduce((sum, item) => sum + item.rows.length, 0);
+  const waiting = access.reached.reduce(
+    (sum, item) => sum + (item.status === 'ready' ? item.rows.length : 0),
+    0
+  );
+  // A branch that could not be read is never counted as "nothing waiting".
+  const unread = access.reached.some((item) => item.status === 'failed');
   return (
     <li>
       <Link
@@ -21,9 +26,11 @@ export function RefundReviewLink() {
             Refunds waiting for a person
           </span>
           <span className="mt-1 block text-sm text-text-muted">
-            {waiting === 0
-              ? 'No refunds are waiting.'
-              : `${waiting} ${waiting === 1 ? 'refund needs' : 'refunds need'} a manager before closing.`}
+            {waiting > 0
+              ? `${waiting} ${waiting === 1 ? 'refund needs' : 'refunds need'} a manager before closing.${unread ? ' Some branches could not be loaded.' : ''}`
+              : unread
+                ? 'Some branches could not be loaded.'
+                : 'No refunds are waiting.'}
           </span>
         </span>
         <ChevronRight

@@ -43,9 +43,9 @@ export const PROVIDER_REFUND_REVIEW_ERROR_MESSAGES = {
   NOT_IN_REVIEW:
     'This refund is no longer waiting for a person. It may already be settled. Refresh to see where it stands.',
   ALREADY_APPROVED:
-    'The payment company already approved this refund, so it cannot be released. Record it instead.',
+    'The payment provider already approved this refund, so it cannot be released. Record it instead.',
   REFERENCE_MISMATCH:
-    'That is not the reference the payment company gave for this refund. Enter the reference you saw.',
+    'That is not the reference the payment provider gave for this refund. Enter the reference you saw.',
   INVALID_NOTE: 'Say why in a few words (3 to 200 characters).',
 } as const;
 

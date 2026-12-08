@@ -56,8 +56,8 @@ function plainFailure(error: unknown): never {
 }
 
 const PLAIN_STATUS = {
-  PENDING: 'Refund sent, waiting for the provider',
-  UNKNOWN: 'Refund sent, waiting for the provider',
+  PENDING: 'Refund sent, waiting for the payment provider',
+  UNKNOWN: 'Refund sent, waiting for the payment provider',
   NEEDS_REVIEW: 'Needs a person to check',
 } as const;
 

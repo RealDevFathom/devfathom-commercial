@@ -13,7 +13,7 @@ vi.mock('./refund-reviews/use-refund-review-access', () => ({
 }));
 const allowed = {
   state: 'allowed',
-  reached: [{ branch: { id: 'b1', name: 'Main' }, rows: [], refetch: vi.fn() }],
+  reached: [{ branch: { id: 'b1', name: 'Main' }, status: 'ready', rows: [] }],
 };
 
 beforeEach(() => refundAccess.use.mockReturnValue(allowed));
