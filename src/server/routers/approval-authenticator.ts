@@ -9,6 +9,8 @@ import {
   approvalAuthenticatorPartySelect,
   approvalAuthenticatorResetDenial,
   consumeMemberApprovalCode,
+  matchingApprovalStep,
+  retireApprovalStep,
 } from '@/lib/approval-authenticator';
 import {
   currentPasswordInput,
@@ -429,7 +431,7 @@ export const approvalAuthenticatorRouter = router({
       if (!limit.ok) throw tooManyAttempts(limit.retryAfter);
       const own = await ctx.db.approvalAuthenticator.findFirst({
         where: { organizationId, userId, enabledAt: { not: null } },
-        select: { id: true },
+        select: { id: true, encryptedSecret: true },
       });
       if (!own)
         throw new TRPCError({
@@ -437,15 +439,12 @@ export const approvalAuthenticatorRouter = router({
           message: 'Set up the authenticator first. Recovery codes belong to the app.',
         });
       let confirmedWith: 'AUTHENTICATOR' | 'PASSWORD' | 'FRESH_SIGN_IN';
+      let step: number | null = null;
       if (input.code) {
-        if (
-          !(await consumeMemberApprovalCode(ctx.db, {
-            organizationId,
-            userId,
-            code: input.code,
-            action: 'approvalAuthenticator.regenerateRecoveryCodes',
-          }))
-        )
+        // The code is only compared here and spent below, in the same transaction as the new
+        // set, so it stays single use but no approval record is written for it.
+        step = matchingApprovalStep(own.encryptedSecret, input.code, new Date());
+        if (step === null)
           throw new TRPCError({ code: 'FORBIDDEN', message: APPROVAL_CODE_REFUSED_MESSAGE });
         confirmedWith = 'AUTHENTICATOR';
       } else {
@@ -456,11 +455,15 @@ export const approvalAuthenticatorRouter = router({
         );
       }
       const { codes, hashes } = generateRecoveryCodes(APPROVAL_RECOVERY_CODE_COUNT);
-      await ctx.db.approvalAuthenticatorRecoveryCode.deleteMany({
-        where: { organizationId, userId },
-      });
-      await ctx.db.approvalAuthenticatorRecoveryCode.createMany({
-        data: hashes.map((codeHash) => ({ organizationId, userId, codeHash })),
+      await ctx.db.$transaction(async (tx) => {
+        if (step !== null && !(await retireApprovalStep(tx, own.id, step)))
+          throw new TRPCError({ code: 'FORBIDDEN', message: APPROVAL_CODE_REFUSED_MESSAGE });
+        await tx.approvalAuthenticatorRecoveryCode.deleteMany({
+          where: { organizationId, userId },
+        });
+        await tx.approvalAuthenticatorRecoveryCode.createMany({
+          data: hashes.map((codeHash) => ({ organizationId, userId, codeHash })),
+        });
       });
       annotateAudit(ctx, {
         targetType: 'User',
@@ -610,29 +613,31 @@ export const approvalAuthenticatorRouter = router({
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found.' });
       const denial = approvalAuthenticatorResetDenial(actor, target);
       if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: denial });
-      const [removed] = await Promise.all([
-        ctx.db.approvalAuthenticator.deleteMany({
+      const removed = await ctx.db.$transaction(async (tx) => {
+        const deleted = await tx.approvalAuthenticator.deleteMany({
           where: { organizationId, userId: target.id },
-        }),
-        ctx.db.approvalAuthenticatorRecoveryCode.deleteMany({
-          where: { organizationId, userId: target.id },
-        }),
-      ]);
-      if (removed.count > 0)
-        await ctx.db.notification.createMany({
-          data: [
-            {
-              organizationId,
-              userId: target.id,
-              type: AUTHENTICATOR_RESET_NOTICE,
-              title: 'Your authenticator was reset',
-              message:
-                'An administrator reset your authenticator for approvals. Set it up again on your phone before you approve anything.',
-              entityType: 'User',
-              entityId: target.id,
-            },
-          ],
         });
+        await tx.approvalAuthenticatorRecoveryCode.deleteMany({
+          where: { organizationId, userId: target.id },
+        });
+        // The notice is written with the reset, so a failure cannot leave one without the other.
+        if (deleted.count > 0)
+          await tx.notification.createMany({
+            data: [
+              {
+                organizationId,
+                userId: target.id,
+                type: AUTHENTICATOR_RESET_NOTICE,
+                title: 'Your authenticator was reset',
+                message:
+                  'An administrator reset your authenticator for approvals. Set it up again on your phone before you approve anything.',
+                entityType: 'User',
+                entityId: target.id,
+              },
+            ],
+          });
+        return deleted;
+      });
       annotateAudit(ctx, {
         operation: 'DELETE',
         targetType: 'User',

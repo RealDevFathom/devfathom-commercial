@@ -239,6 +239,28 @@ describe('sign-in two-factor changes', () => {
     expect(db.user.updateMany).not.toHaveBeenCalled();
   });
 
+  it.each(['ABCDEF0123', 'abcde f0123', ' ABCDE-F0123 '])(
+    'disable matches a recovery code typed as %j to the stored hash',
+    async (token) => {
+      const { caller, db } = setup(true);
+      db.twoFactorRecoveryCode.updateMany.mockResolvedValueOnce({ count: 1 });
+      await expect(caller.disable({ password, token })).resolves.toEqual({ success: true });
+      expect(db.twoFactorRecoveryCode.updateMany).toHaveBeenCalledWith({
+        where: { userId: account.id, codeHash: hashRecoveryCode('abcde-f0123'), usedAt: null },
+        data: { usedAt: expect.any(Date) },
+      });
+    }
+  );
+
+  it('charges a wrong recovery code typed without its dash to the same two budgets', async () => {
+    const { caller } = setup(true);
+    await expect(caller.disable({ password, token: 'ABCDEFFFFF' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect((await rateLimit(accountKey, 10, 300_000)).remaining).toBe(8);
+    expect((await rateLimit(ipKey, 30, 300_000)).remaining).toBe(28);
+  });
+
   it('charges an incorrect recovery code to both sign-in budgets', async () => {
     const { caller, db } = setup(true);
     await expect(caller.disable({ password, token: 'abcde-fffff' })).rejects.toMatchObject({

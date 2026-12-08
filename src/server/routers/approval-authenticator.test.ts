@@ -221,6 +221,20 @@ function setup(userId: keyof typeof MEMBERS, sessionExtra: Record<string, unknow
       findMany: vi.fn(async () => [{ id: 'staff_floor', displayName: 'Floor operator' }]),
     },
   };
+  // A transaction that undoes the authenticator and recovery-code rows if it throws.
+  const transaction = vi.fn(async (run: (tx: typeof db) => Promise<unknown>) => {
+    const rowsBefore = new Map([...rows].map(([key, row]) => [key, { ...row }]));
+    const recoveryBefore = recovery.map((row) => ({ ...row }));
+    try {
+      return await run(db);
+    } catch (error) {
+      rows.clear();
+      for (const [key, row] of rowsBefore) rows.set(key, row);
+      recovery.splice(0, recovery.length, ...recoveryBefore);
+      throw error;
+    }
+  });
+  Object.assign(db, { $transaction: transaction });
   const caller = app.createCaller({
     db,
     entitlements: {
@@ -246,7 +260,13 @@ function setup(userId: keyof typeof MEMBERS, sessionExtra: Record<string, unknow
     requestMeta: { ip: null, userAgent: null },
     audit: { detail: {} },
   } as unknown as TRPCContext).approvalAuthenticator;
-  return { caller, db, rows, recovery, organization };
+  return {
+    caller,
+    db: db as typeof db & { $transaction: typeof transaction },
+    rows,
+    recovery,
+    organization,
+  };
 }
 
 beforeEach(() => {
@@ -968,6 +988,53 @@ describe('QA pack 04: approval authenticator set-up and sign-in messages', () =>
     });
   });
 
+  it('04.04: an app code makes new recovery codes once and writes no approval record', async () => {
+    const { caller, db, recovery } = setup('manager');
+    const { secret } = await enrol(caller);
+    const code = codeAt(secret, Math.floor(Date.now() / 30_000) + 1);
+    const oldHashes = recovery.map((row) => row.codeHash);
+    await expect(caller.regenerateRecoveryCodes({ code })).resolves.toMatchObject({
+      recoveryCodes: expect.any(Array),
+    });
+    // Single use: the same code is refused and leaves the new set alone.
+    const newHashes = recovery.map((row) => row.codeHash);
+    await expect(caller.regenerateRecoveryCodes({ code })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(recovery.map((row) => row.codeHash)).toEqual(newHashes);
+    expect(newHashes).not.toEqual(oldHashes);
+    // Not an approval: no approval row with owner right is written for any member.
+    expect(db.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('04.04: a wrong app code changes nothing', async () => {
+    const { caller, db, recovery } = setup('manager');
+    await enrol(caller);
+    const before = recovery.map((row) => row.codeHash);
+    await expect(caller.regenerateRecoveryCodes({ code: '000000' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(recovery.map((row) => row.codeHash)).toEqual(before);
+    expect(db.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('04.04: a failed write after the app code is read leaves the code unspent and the old set', async () => {
+    const { caller, db, rows, recovery } = setup('manager');
+    const { secret } = await enrol(caller);
+    const code = codeAt(secret, Math.floor(Date.now() / 30_000) + 1);
+    const before = recovery.map((row) => row.codeHash);
+    const stepBefore = rows.get('manager')!.lastUsedStep;
+    db.approvalAuthenticatorRecoveryCode.createMany.mockRejectedValueOnce(
+      new Error('write failed')
+    );
+    await expect(caller.regenerateRecoveryCodes({ code })).rejects.toThrow('write failed');
+    expect(recovery.map((row) => row.codeHash)).toEqual(before);
+    expect(rows.get('manager')!.lastUsedStep).toBe(stepBefore);
+    await expect(caller.regenerateRecoveryCodes({ code })).resolves.toMatchObject({
+      recoveryCodes: expect.any(Array),
+    });
+  });
+
   it('04.04: nobody without an authenticator can make recovery codes', async () => {
     const { caller } = setup('manager');
     await expect(
@@ -984,6 +1051,26 @@ describe('QA pack 04: approval authenticator set-up and sign-in messages', () =>
     expect(byId.manager.canReset).toBe(true);
     const owner = await setup('owner').caller.members();
     expect(owner.find((member) => member.id === 'owner')!.canReset).toBe(true);
+  });
+
+  it('04.08: a failed notice undoes the reset', async () => {
+    const { caller, rows, recovery, db } = setup('owner');
+    rows.set('manager', {
+      id: 'auth_manager',
+      organizationId: 'org',
+      userId: 'manager',
+      encryptedSecret: 'v1.x.y.z',
+      enabledAt: new Date(),
+      lastUsedStep: 1,
+    });
+    recovery.push({ userId: 'manager', codeHash: 'h1', usedAt: null });
+    db.notification.createMany.mockRejectedValueOnce(new Error('notice failed'));
+    await expect(
+      caller.resetForMember({ userId: 'manager', currentPassword: PASSWORD })
+    ).rejects.toThrow('notice failed');
+    expect(rows.has('manager')).toBe(true);
+    expect(recovery).toHaveLength(1);
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
   });
 
   it('04.08: a reset tells the member', async () => {
