@@ -38,6 +38,8 @@ const PHARMACY_E2E_ADMIN_CAPABILITIES = [
   'pharmacy:dispense',
   'pharmacy:counter',
   'pharmacy:manage',
+  // DEV-958: closing a cash shift has its own permission; the journey closes a shift as this admin.
+  'pharmacy:shift-close',
   'pharmacy:procurement',
   'pharmacy:inventory',
   'pharmacy:orders',
@@ -542,6 +544,8 @@ async function seedCashier(passwordHash: string) {
     // new ones.
     for (const [id, capability] of [
       [PHARMACY_E2E.cashierCounterPermissionId, 'pharmacy:counter'],
+      // DEV-958: this cashier closes their own shift, which now needs its own permission.
+      [PHARMACY_E2E.cashierShiftClosePermissionId, 'pharmacy:shift-close'],
       [PHARMACY_E2E.cashierOrdersPermissionId, 'pharmacy:orders'],
     ] as const) {
       const existing = await tx.organizationRolePermission.findFirst({

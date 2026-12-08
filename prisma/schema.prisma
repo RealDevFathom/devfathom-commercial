@@ -1887,6 +1887,62 @@ model PharmacyRefund {
   @@map("pharmacy_refunds")
 }
 
+enum PharmacyProviderRefundAttemptStatus {
+  PENDING
+  APPROVED
+  DECLINED
+  UNKNOWN
+  NEEDS_REVIEW
+}
+
+/// DEV-1073: one provider refund, committed PENDING before the provider is called. Foreign keys
+/// to the sale, tender and refund are in the migration; there are no Prisma relations.
+model PharmacyProviderRefundAttempt {
+  id               String                               @id @default(cuid())
+  organizationId   String                               @default(dbgenerated("current_setting('app.current_organization_id', true)"))
+  branchId         String
+  saleId           String
+  originalTenderId String
+  /// The idempotent operation reference, also sent to the provider.
+  operationRef     String
+  deviceId         String
+  businessDate     DateTime                             @db.Date
+  amountMinor      Int
+  reason           String
+  provider         String
+  priorProviderRef String
+  actorId          String
+  postingAt        DateTime
+  status           PharmacyProviderRefundAttemptStatus  @default(PENDING)
+  providerRef      String?
+  refundId         String?
+  sentAt           DateTime?
+  statusChecks     Int                                  @default(0)
+  reviewReason     String?
+  resolvedAt       DateTime?
+  /// Hash of the refund command (tender, amount, reason, counter, day): the same operation
+  /// reference with a different command is refused.
+  payloadHash      String?
+  /// Failed tries to book an approval the provider already gave. Too many sends it to review.
+  bookAttempts     Int                                  @default(0)
+  /// A manager's decision on a refund under review: BOOKED or RELEASED, who, why, and the
+  /// provider reference they saw.
+  resolution            String?
+  resolvedById          String?
+  resolutionNote        String?
+  resolutionProviderRef String?
+  recheckedById    String?
+  recheckedAt      DateTime?
+  createdAt        DateTime                             @default(now())
+  updatedAt        DateTime                             @updatedAt
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, operationRef])
+  @@index([organizationId, branchId, status, updatedAt])
+  @@index([organizationId, originalTenderId])
+  @@map("pharmacy_provider_refund_attempts")
+}
+
 model PharmacyDrawerSession {
   id                  String                      @id @default(cuid())
   organizationId      String                      @default(dbgenerated("current_setting('app.current_organization_id', true)"))
@@ -2274,6 +2330,7 @@ model PharmacySaleLine {
   allocations               PharmacySaleLineAllocation[]
   returnLines               PharmacySaleReturnLine[]
   unidentifiedReturnHolds   PharmacyUnidentifiedReturnHold[]
+  prescriptionFill          PrescriptionFill?
 
   @@unique([organizationId, id])
   @@unique([organizationId, branchId, id])
@@ -14087,12 +14144,21 @@ model PrescriptionFill {
   /// DEV-962: the branch that dispensed this fill; only that branch records its refill reminder
   /// (an organisation admin excepted). NULL for an older fill whose branch could not be proven.
   branchId               String?
+  /// The sale line that dispensed this fill. NULL for a fill recorded before this link existed or
+  /// by hand: such a fill stays valid and is never guessed into a sale line.
+  saleLineId             String?
+  /// Set once, inside the void of the sale that dispensed it. A reversed fill stays as the audit
+  /// record but no longer uses up the prescription's quantity or repeats.
+  reversedAt             DateTime?
+  reversedByUserId       String?
   line                   PrescriptionLine               @relation(fields: [organizationId, prescriptionLineId], references: [organizationId, id], onDelete: Restrict)
   branch                 PharmacyBranch?                @relation(fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict)
+  saleLine               PharmacySaleLine?              @relation(fields: [organizationId, saleLineId], references: [organizationId, id], onDelete: Restrict)
   reminderCapture        PharmacyRefillReminderCapture?
 
   @@unique([organizationId, id])
   @@unique([organizationId, prescriptionLineId, fillSequence])
+  @@unique([organizationId, saleLineId])
   @@unique([organizationId, idempotencyKey])
   @@index([organizationId, branchId])
   @@map("pharmacy_prescription_fills")

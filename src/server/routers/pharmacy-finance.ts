@@ -232,10 +232,13 @@ function fail(error: unknown): never {
       code:
         error.reason === 'NOT_FOUND'
           ? 'NOT_FOUND'
-          : error.reason === 'IDEMPOTENCY_CONFLICT'
+          : error.reason === 'IDEMPOTENCY_CONFLICT' || error.reason === 'PROVIDER_REFUND_OPEN'
             ? 'CONFLICT'
             : 'BAD_REQUEST',
-      message: error.reason,
+      message:
+        error.reason === 'PROVIDER_REFUND_OPEN'
+          ? 'A card or wallet refund in this period is not settled yet. A manager must settle it before the period closes.'
+          : error.reason,
     });
   }
   throw error;

@@ -31,6 +31,7 @@ import type { LedgerScope } from './stock-ledger';
 import { recallBranchesToAcknowledge, recallUntrackedBranchIds } from './untracked-stock';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
 import { hasKnownExpiryPassed } from './unrecorded-batch';
+import { workspaceTimezone } from '@/lib/timezone';
 import { RECALL_NOT_OPEN_REFUSAL, RECALL_NOTHING_HERE_REFUSAL } from './recall-refusal';
 
 /** Serialize recall-authority decisions that can overlap at batch or medicine scope. */
@@ -1654,8 +1655,15 @@ export function exactSafeNumber(value: bigint, what: string): number {
 export async function nearExpiryBoard(
   db: ScopedDb,
   scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
-  at: Date
+  at: Date,
+  timeZone?: string | null
 ) {
+  // Windows are whole calendar days on the organisation's clock (see near-expiry-alerts.ts),
+  // counted from the last sellable instant (expiresAt - 1 ms, because expiresAt is the exclusive
+  // boundary). A lot printed to expire today is 0 days away and in every window; a lot with
+  // expiresAt <= at is expired and sale-blocked and is in none. The plain range on expiresAt is a
+  // superset window so an index can narrow the rows before the exact calendar-day predicate.
+  const zone = workspaceTimezone(timeZone);
   // Batches are bounded once to the widest (180 day) window; each window is then a FILTER over
   // that set. Both joins carry organisation and branch, so no other tenant's or branch's row
   // can reach a bucket even if a key were ever reused.
@@ -1667,7 +1675,7 @@ export async function nearExpiryBoard(
       withinSupplierReturnWindow: boolean;
     }>
   >(
-    Prisma.sql`WITH windows(days) AS (VALUES (30),(60),(90),(180)), scoped AS (SELECT mb."expiresAt" AS "expiresAt", b."onHandUnits"::bigint AS units, b."onHandUnits"::bigint*l."unitCostMinor"::bigint AS value, EXISTS(SELECT 1 FROM "pharmacy_supplier_claims" c WHERE c."organizationId"=l."organizationId" AND c."branchId"=l."branchId" AND c."inventoryLotId"=l.id AND c.status='RESERVED' AND c."returnBy">=${at}::timestamp) AS claimed FROM "pharmacy_manufacturing_batches" mb JOIN "pharmacy_inventory_lots" l ON l."organizationId"=mb."organizationId" AND l."manufacturingBatchId"=mb.id AND l."branchId"=${scope.branchId} LEFT JOIN "pharmacy_stock_balances" b ON b."organizationId"=l."organizationId" AND b."branchId"=l."branchId" AND b."inventoryLotId"=l.id AND b.disposition='AVAILABLE' WHERE mb."organizationId"=${scope.organizationId} AND mb."expiresAt">${at}::timestamp AND mb."expiresAt"<=(${at}::timestamp+make_interval(days=>180))) SELECT w.days AS "bucketDays",COALESCE(SUM(s.units) FILTER (WHERE s."expiresAt"<=(${at}::timestamp+make_interval(days=>w.days))),0)::bigint AS units,COALESCE(SUM(s.value) FILTER (WHERE s."expiresAt"<=(${at}::timestamp+make_interval(days=>w.days))),0)::bigint AS "valueAtRiskMinor",COALESCE(bool_or(s.claimed) FILTER (WHERE s."expiresAt"<=(${at}::timestamp+make_interval(days=>w.days))),false) AS "withinSupplierReturnWindow" FROM windows w LEFT JOIN scoped s ON true GROUP BY w.days ORDER BY w.days`
+    Prisma.sql`WITH windows(days) AS (VALUES (30),(60),(90),(180)), scoped AS (SELECT ((((mb."expiresAt" - interval '1 millisecond') AT TIME ZONE 'UTC') AT TIME ZONE ${zone})::date - ((${at}::timestamp AT TIME ZONE 'UTC') AT TIME ZONE ${zone})::date) AS "daysLeft", b."onHandUnits"::bigint AS units, b."onHandUnits"::bigint*l."unitCostMinor"::bigint AS value, EXISTS(SELECT 1 FROM "pharmacy_supplier_claims" c WHERE c."organizationId"=l."organizationId" AND c."branchId"=l."branchId" AND c."inventoryLotId"=l.id AND c.status='RESERVED' AND c."returnBy">=${at}::timestamp) AS claimed FROM "pharmacy_manufacturing_batches" mb JOIN "pharmacy_inventory_lots" l ON l."organizationId"=mb."organizationId" AND l."manufacturingBatchId"=mb.id AND l."branchId"=${scope.branchId} LEFT JOIN "pharmacy_stock_balances" b ON b."organizationId"=l."organizationId" AND b."branchId"=l."branchId" AND b."inventoryLotId"=l.id AND b.disposition='AVAILABLE' WHERE mb."organizationId"=${scope.organizationId} AND mb."expiresAt">${at}::timestamp AND mb."expiresAt"<=(${at}::timestamp+make_interval(days=>182)) AND ((((mb."expiresAt" - interval '1 millisecond') AT TIME ZONE 'UTC') AT TIME ZONE ${zone})::date - ((${at}::timestamp AT TIME ZONE 'UTC') AT TIME ZONE ${zone})::date) BETWEEN 0 AND 180) SELECT w.days AS "bucketDays",COALESCE(SUM(s.units) FILTER (WHERE s."daysLeft"<=w.days),0)::bigint AS units,COALESCE(SUM(s.value) FILTER (WHERE s."daysLeft"<=w.days),0)::bigint AS "valueAtRiskMinor",COALESCE(bool_or(s.claimed) FILTER (WHERE s."daysLeft"<=w.days),false) AS "withinSupplierReturnWindow" FROM windows w LEFT JOIN scoped s ON true GROUP BY w.days ORDER BY w.days`
   );
   return rows.map((row) => ({
     bucketDays: Number(row.bucketDays),

@@ -229,6 +229,18 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
       'run-branches/settle-cardmachine-payments-under',
     ],
   },
+  'pharmacyProviderRefunds.open': {
+    gate: 'protectedProcedure + pharmacy-finance + requireCounterReceiptAccess(pharmacy:counter) AND actorMayRefund (pharmacy:manage)',
+    lines: ['take-payment/settle-card-reviews', 'run-branches/settle-cardmachine-payments-under'],
+  },
+  'pharmacyProviderRefunds.recheck': {
+    gate: 'protectedProcedure + pharmacy-finance + requireCounterReceiptAccess(pharmacy:counter) AND actorMayRefund (pharmacy:manage)',
+    lines: ['take-payment/settle-card-reviews', 'run-branches/settle-cardmachine-payments-under'],
+  },
+  'pharmacyProviderRefunds.resolve': {
+    gate: 'protectedProcedure + pharmacy-finance + requireCounterReceiptAccess(pharmacy:counter) AND actorMayRefund (pharmacy:manage); never a support session',
+    lines: ['take-payment/settle-card-reviews', 'run-branches/settle-cardmachine-payments-under'],
+  },
   'pharmacyDispensing.counterSignStatus': {
     gate: "capabilityProcedure('pharmacy:dispense') + branch assignment (else empty)",
     lines: ['dispense-prescriptions/sign-own-line-alone'],
@@ -2232,8 +2244,12 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacySales.closeShift': {
-    gate: "auditedProtectedProcedure + cashShiftScope: requireDrawerManagerAccess (pharmacy:manage, counter family not DENIED, branch reach (assigned, owner or all-branches holder)) closes any shift of the branch; otherwise requireCounterReceiptAccess(canonical true) -> pharmacy:counter, own shift only; over or short above the tolerance -> the caller's right to close that shift is checked before any PIN; approver passes actorManagesBranchDrawers + their PIN or code through verifyApprovalSecret, and is neither the shift's cashier nor the caller unless no other approver with a live PIN exists (solo policy, or the solo-pharmacy rule); guesses typed by someone else never strike the approver's credential and are capped per approver",
-    lines: ['take-payment/open-close-own-cash-shift', 'run-branches/run-cash-shifts-branches'],
+    gate: "auditedProtectedProcedure + cashShiftScope, then pharmacy:shift-close (its own permission, DENY wins): requireDrawerManagerAccess (pharmacy:manage, counter family not DENIED, branch reach (assigned, owner or all-branches holder)) closes any shift of the branch; otherwise requireCounterReceiptAccess(canonical true) -> pharmacy:counter, own shift only; over or short above the tolerance -> the caller's right to close that shift is checked before any PIN; approver passes actorManagesBranchDrawers + their PIN or code through verifyApprovalSecret, and is neither the shift's cashier nor the caller unless no other approver with a live PIN exists (solo policy, or the solo-pharmacy rule); guesses typed by someone else never strike the approver's credential and are capped per approver",
+    lines: [
+      'take-payment/open-close-own-cash-shift',
+      'run-branches/run-cash-shifts-branches',
+      'close-cash-shift/close-a-shift-with-count',
+    ],
   },
   'pharmacySales.counterBranches': {
     gate: "protectedProcedure; lists the caller's own assigned active branches (every active branch for the owner and all-branches holders)",

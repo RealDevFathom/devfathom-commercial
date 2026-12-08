@@ -84,7 +84,22 @@ type ReservationCandidate = {
   sealedPacks: number;
 };
 
-const ACTIVE_ORDER_STATUSES: CustomerOrderStatus[] = ['PROPOSED', 'ACCEPTED', 'PACKING'];
+const RELEASABLE_ORDER_STATUSES: CustomerOrderStatus[] = [
+  'PROPOSED',
+  'ACCEPTED',
+  'PACKING',
+  'READY_FOR_COLLECTION',
+];
+
+/** An order can be cancelled or expired, freeing its held stock, up to and including ready. */
+export function isCustomerOrderReleaseEligible(status: CustomerOrderStatus) {
+  return RELEASABLE_ORDER_STATUSES.includes(status);
+}
+
+/** Once an order is ready or out for delivery, the original reservation deadline no longer blocks it. */
+export function isCustomerOrderReservationDeadlineEnforced(status: CustomerOrderStatus) {
+  return !['READY_FOR_COLLECTION', 'OUT_FOR_DELIVERY'].includes(status);
+}
 
 export function isCustomerOrderableMedicine(medicine: {
   saleable: boolean;
@@ -947,7 +962,7 @@ export async function transitionCustomerOrder(
   if (!order) throw new PharmacyCustomerOrderError('ORDER_NOT_FOUND');
   if (input.action === 'cancel' || input.action === 'expire') {
     if (
-      !ACTIVE_ORDER_STATUSES.includes(order.status as CustomerOrderStatus) ||
+      !isCustomerOrderReleaseEligible(order.status as CustomerOrderStatus) ||
       order.counterSaleId ||
       (input.action === 'expire' && order.reservationExpiresAt.getTime() > Date.now())
     ) {
@@ -1047,7 +1062,10 @@ export async function startCustomerOrderCheckout(
   // business day is closed for trading. Takes the day lock before any stock lock.
   await requirePharmacyTodayOpenForTrading(db, scope);
   const reservations = await revalidateOrderReservations(db, scope, order.id);
-  if (order.reservationExpiresAt.getTime() <= Date.now()) {
+  if (
+    isCustomerOrderReservationDeadlineEnforced(order.status as CustomerOrderStatus) &&
+    order.reservationExpiresAt.getTime() <= Date.now()
+  ) {
     throw new PharmacyCustomerOrderError('RESERVATION_UNAVAILABLE');
   }
   await releaseOrderReservations(db, scope, order.id);
@@ -1071,7 +1089,9 @@ export async function startCustomerOrderCheckout(
         idempotencyKey: `customer-order:${order.id}:${line.id}`,
       },
       {
-        expiresAt: order.reservationExpiresAt,
+        // Handoff keeps this stock committed to the order, so the original deadline
+        // no longer applies to the counter sale.
+        expiresAt: null,
         allocations: reservations
           .filter((row) => row.orderLineId === line.id)
           .map((row) => ({

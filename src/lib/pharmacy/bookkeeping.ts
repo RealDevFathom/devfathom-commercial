@@ -14,6 +14,7 @@ import {
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { Prisma } from '@/generated/prisma/client';
 import { lockPharmacyLedgerScope } from './ledger-lock';
+import { countOpenProviderRefundAttemptsInPeriod } from './provider-refund-open';
 export { lockPharmacyLedgerScope, pharmacyLedgerLockKey } from './ledger-lock';
 
 export type BookkeepingScope = { organizationId: string; branchId: string; actorId: string };
@@ -56,6 +57,8 @@ export class PharmacyBookkeepingError extends Error {
       | 'COUNTER_KHATA_RECEIPT'
       | 'NATIVE_AP_SETTLEMENT'
       | 'IDEMPOTENCY_CONFLICT'
+      // DEV-1073: a refund to the payment company is not settled inside the period.
+      | 'PROVIDER_REFUND_OPEN'
   ) {
     super(reason);
     this.name = 'PharmacyBookkeepingError';
@@ -382,6 +385,9 @@ export async function closeAccountingPeriod(
     if (following) endsAt = following.startsAt;
   }
   if (startsAt >= endsAt) throw new PharmacyBookkeepingError('INVALID_STATE');
+  // DEV-1073: a refund to the payment company that is not settled would book into a closed period.
+  if ((await countOpenProviderRefundAttemptsInPeriod(db, scope, { startsAt, endsAt })) > 0)
+    throw new PharmacyBookkeepingError('PROVIDER_REFUND_OPEN');
   return db.pharmacyAccountingPeriod.create({
     data: {
       organizationId: scope.organizationId,

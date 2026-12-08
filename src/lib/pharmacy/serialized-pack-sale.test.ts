@@ -78,6 +78,8 @@ function saleDb(
   let lineCount = 0;
   const db = {
     $queryRaw: vi.fn(async () => candidates),
+    // A void also releases the sale's prescription fills (none in this bill).
+    $executeRaw: vi.fn(async () => 0),
     medicineBarcode: {
       findFirst: vi.fn(async () => ({
         presentation: { medicineId: options.barcodeMedicineId ?? 'medicine-syrup' },
