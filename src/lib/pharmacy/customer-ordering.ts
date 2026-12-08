@@ -13,10 +13,7 @@ import { currentPharmacyBusinessDate } from './business-day-clock';
 import { reversedTenderRefundIds } from './card-terminal/provider-refunds';
 import { deliveryTotals } from './customer-delivery';
 import { refundPharmacyTenderRouted } from './refund-entry';
-import {
-  requirePharmacyTodayOpenForTrading,
-  saleTotalMinor,
-} from './settlement';
+import { requirePharmacyTodayOpenForTrading, saleTotalMinor } from './settlement';
 import { MAX_DELIVERY_DISTANCE_METERS } from './delivery-radius-profitability';
 import { addReservedSaleLine, changeSaleStatus, createSale, returnSaleLine } from './sales';
 import { counterSetAsidesInForce } from './offline-cash-selling';
