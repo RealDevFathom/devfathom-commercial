@@ -501,7 +501,12 @@ export function OfflineQueue({
       {queued.length === 0 ? (
         <p className="text-sm text-text-muted">No offline sale is waiting on this computer.</p>
       ) : (
-        <div className="overflow-x-auto">
+        <div
+          role="region"
+          aria-label="Offline sales waiting"
+          tabIndex={0}
+          className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
           <table className="w-full min-w-[28rem] text-sm">
             <thead>
               <tr className="border-b border-border-subtle text-left">

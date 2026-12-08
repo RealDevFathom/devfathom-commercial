@@ -845,7 +845,12 @@ export default async function PharmacyReceivingPage({
                   Raised {dateTime(draft.raisedAt, ctx.organization?.timezone)} from the match.
                   Amounts come from the recorded bill and order figures and cannot be edited.
                 </p>
-                <div className="mt-3 overflow-x-auto">
+                <div
+                  role="region"
+                  aria-label="Draft return lines"
+                  tabIndex={0}
+                  className="mt-3 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
                   <table className="w-full min-w-[32rem] text-sm">
                     <thead>
                       <tr className="border-b border-border-subtle text-left font-mono text-xs uppercase tracking-wide text-text-muted">

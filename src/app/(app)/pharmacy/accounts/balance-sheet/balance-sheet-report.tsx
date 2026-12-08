@@ -88,9 +88,9 @@ export async function BalanceSheetReport({
           </Button>
         </form>
         <p className="mt-4 text-sm text-text-muted">
-          Posted journal balances before {formatWorkspaceDateTime(to, timeZone)}, grouped by recorded currency. The
-          one-day reader window still includes every earlier posting in each closing balance; it is
-          not a selected-window earnings calculation.
+          Posted journal balances before {formatWorkspaceDateTime(to, timeZone)}, grouped by
+          recorded currency. The one-day reader window still includes every earlier posting in each
+          closing balance; it is not a selected-window earnings calculation.
         </p>
       </SectionCard>
 
@@ -127,37 +127,43 @@ export async function BalanceSheetReport({
               Assets − liabilities − equity = {sheet.currency} {money(sheet.reconciliationGapMinor)}
             </span>
           </div>
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Classification / account</TableHead>
-                  <TableHead>Normal side</TableHead>
-                  <TableHead className="text-right">Raw closing (Dr−Cr)</TableHead>
-                  <TableHead className="text-right">Normal-side balance</TableHead>
+          <Table
+            containerProps={{
+              role: 'region',
+              'aria-label': 'Balance sheet',
+              tabIndex: 0,
+              className:
+                'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+            }}
+          >
+            <TableHeader>
+              <TableRow>
+                <TableHead>Classification / account</TableHead>
+                <TableHead>Normal side</TableHead>
+                <TableHead className="text-right">Raw closing (Dr−Cr)</TableHead>
+                <TableHead className="text-right">Normal-side balance</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {sheet.accounts.map((account) => (
+                <TableRow key={account.accountCode}>
+                  <TableCell>
+                    <span className="block text-xs text-text-muted">
+                      {heading[account.section]}
+                    </span>
+                    {account.accountCode}
+                  </TableCell>
+                  <TableCell>{account.normalSide ?? 'Unknown'}</TableCell>
+                  <TableCell className="text-right font-mono">
+                    {money(account.closingMinor)}
+                  </TableCell>
+                  <TableCell className="text-right font-mono">
+                    {money(account.normalBalanceMinor)}
+                  </TableCell>
                 </TableRow>
-              </TableHeader>
-              <TableBody>
-                {sheet.accounts.map((account) => (
-                  <TableRow key={account.accountCode}>
-                    <TableCell>
-                      <span className="block text-xs text-text-muted">
-                        {heading[account.section]}
-                      </span>
-                      {account.accountCode}
-                    </TableCell>
-                    <TableCell>{account.normalSide ?? 'Unknown'}</TableCell>
-                    <TableCell className="text-right font-mono">
-                      {money(account.closingMinor)}
-                    </TableCell>
-                    <TableCell className="text-right font-mono">
-                      {money(account.normalBalanceMinor)}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
+              ))}
+            </TableBody>
+          </Table>
           <dl className="mt-5 grid gap-2 text-sm sm:grid-cols-2">
             {[
               ['Assets', sheet.assetsMinor],

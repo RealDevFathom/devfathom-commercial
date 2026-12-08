@@ -193,7 +193,12 @@ export default async function CashFlowPage({
                 {screenCopy.cashFlow.discrepancyIsCanonicalCashPlusBankAccountClosing}
               </p>
             </ReportDetails>
-            <div className="overflow-x-auto">
+            <div
+              role="region"
+              aria-label="Opening and closing cash"
+              tabIndex={0}
+              className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            >
               <table className="mt-4 w-full text-sm">
                 <thead className="font-mono text-xs uppercase">
                   <tr>

@@ -335,7 +335,12 @@ export default async function PharmacyReorderPage({
               <input name="supplierId" type="hidden" value={draft.supplierId} />
               <input name="days" type="hidden" value={windowDays} />
               <input name="cover" type="hidden" value={coverDays} />
-              <div className="overflow-x-auto">
+              <div
+                role="region"
+                aria-label="Suggested order lines"
+                tabIndex={0}
+                className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              >
                 <table className="w-full min-w-[44rem] text-sm">
                   <caption className="sr-only">Suggested lines for {draft.supplierName}</caption>
                   <thead>

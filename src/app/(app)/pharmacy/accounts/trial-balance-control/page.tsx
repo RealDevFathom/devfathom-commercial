@@ -182,7 +182,12 @@ function ControlRows({
           </li>
         ))}
       </ul>
-      <div className="hidden overflow-x-auto sm:block">
+      <div
+        role="region"
+        aria-label={title}
+        tabIndex={0}
+        className="hidden overflow-x-auto sm:block focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      >
         <table aria-label={title} className="mt-3 w-full min-w-max text-sm tabular-nums">
           <thead className="font-mono text-xs uppercase">
             <tr>
@@ -234,8 +239,8 @@ function Results({
         <p className="text-sm text-text-muted">
           Posted branch journal lines only; coverage and completeness remain unknown. Window{' '}
           {formatWorkspaceDate(state.from, timeZone)} to{' '}
-          {formatWorkspaceDate(new Date(state.to.getTime() - 1), timeZone)} (inclusive). Source: posted accounts.
-          Retrieved {formatWorkspaceDateTime(state.retrievedAt, timeZone)}.
+          {formatWorkspaceDate(new Date(state.to.getTime() - 1), timeZone)} (inclusive). Source:
+          posted accounts. Retrieved {formatWorkspaceDateTime(state.retrievedAt, timeZone)}.
         </p>
         <p className="mt-2 text-sm text-text-muted">
           A nonzero control may be legitimate for an interbranch scope. Zero is not evidence of

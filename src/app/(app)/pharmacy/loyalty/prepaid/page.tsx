@@ -114,7 +114,12 @@ export default async function PrepaidPage({
         {!data.customers.length ? (
           <p>No matching active customer. Link a consenting customer at the counter first.</p>
         ) : (
-          <div className="overflow-x-auto">
+          <div
+            role="region"
+            aria-label="Customer prepaid balances"
+            tabIndex={0}
+            className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
             <table className="w-full text-sm">
               <thead className="font-mono text-xs uppercase">
                 <tr>

@@ -289,7 +289,12 @@ function CoverageRows({ rows }: { rows: LiquidityKpiCurrency[] }) {
           );
         })}
       </div>
-      <div className="mt-4 hidden overflow-x-auto sm:block">
+      <div
+        role="region"
+        aria-label="Liquidity by currency"
+        tabIndex={0}
+        className="mt-4 hidden overflow-x-auto sm:block focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      >
         <table className="w-full text-sm tabular-nums">
           <thead className="font-mono text-xs uppercase">
             <tr>

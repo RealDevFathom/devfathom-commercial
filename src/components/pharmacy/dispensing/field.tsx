@@ -13,7 +13,7 @@ export function Field({
   children: ReactNode;
 }) {
   return (
-    <label className="grid gap-1.5 text-sm font-medium text-text-strong">
+    <label className="grid content-start gap-1.5 text-sm font-medium text-text-strong">
       <span>{label}</span>
       {children}
       {hint ? <span className="text-xs font-normal text-text-muted">{hint}</span> : null}
