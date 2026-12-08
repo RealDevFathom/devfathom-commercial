@@ -808,3 +808,46 @@ describe('pharmacy team without HR', () => {
     expect(members.getByText('Invited')).toBeVisible();
   });
 });
+
+describe('team heading count (QA pack 12)', () => {
+  it('does not say "departments" in a pharmacy workspace that reads the directory', () => {
+    state.vertical = 'PHARMACY';
+    state.modules = ['admin', 'hr'];
+    state.directory.mockReturnValue({
+      data: [
+        {
+          id: 'a',
+          name: 'Ayesha',
+          title: 'Pharmacist',
+          department: 'COUNTER',
+          role: 'EMPLOYEE',
+          _count: { projectMembers: 0, assignedTasks: 0 },
+        },
+      ],
+      isLoading: false,
+    } as never);
+    render(<TeamContent />);
+    expect(screen.getByText('1 team member in this pharmacy.')).toBeVisible();
+    expect(screen.queryByText(/departments/)).toBeNull();
+  });
+
+  it('keeps the departments wording in every other workspace', () => {
+    state.vertical = verticalForModuleKey('restaurant-core')!;
+    state.modules = ['admin', 'hr'];
+    state.directory.mockReturnValue({
+      data: [
+        {
+          id: 'a',
+          name: 'Ayesha',
+          title: 'Cook',
+          department: 'KITCHEN',
+          role: 'EMPLOYEE',
+          _count: { projectMembers: 0, assignedTasks: 0 },
+        },
+      ],
+      isLoading: false,
+    } as never);
+    render(<TeamContent />);
+    expect(screen.getByText('1 team member across 1 departments.')).toBeVisible();
+  });
+});

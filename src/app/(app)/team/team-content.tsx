@@ -113,7 +113,9 @@ export function TeamContent() {
         heading="Team"
         description={
           canReadDirectory
-            ? `${memberCountLabel(team?.length ?? 0)} across ${departments.length} departments.`
+            ? entitlements.vertical === 'PHARMACY'
+              ? `${memberCountLabel(team?.length ?? 0)} in this pharmacy.`
+              : `${memberCountLabel(team?.length ?? 0)} across ${departments.length} departments.`
             : `${memberCountLabel(members?.length ?? entitlements.activeSeats)} in this workspace.`
         }
         actions={

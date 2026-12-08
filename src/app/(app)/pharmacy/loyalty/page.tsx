@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { revalidatePath } from 'next/cache';
 import { unstable_rethrow } from 'next/navigation';
 import { TRPCError } from '@trpc/server';
+import { NoAccessCard } from '@/components/pharmacy/no-access-card';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { Button } from '@/components/ui/button';
@@ -157,18 +158,7 @@ export default async function LoyaltyPage({
     return (
       <div className="min-w-0 space-y-6">
         {header}
-        <SectionCard title="Loyalty access required" titleLevel={2}>
-          <p role="alert" className="text-sm text-text-muted">
-            {data.isBranchManager ? (
-              <>
-                <span>Only the owner or an administrator can change loyalty settings.</span> Ask an
-                owner to change points.
-              </>
-            ) : (
-              'You cannot change points.'
-            )}
-          </p>
-        </SectionCard>
+        <NoAccessCard what="Loyalty settings" />
       </div>
     );
   }
@@ -177,19 +167,19 @@ export default async function LoyaltyPage({
     return (
       <div className="min-w-0 space-y-6">
         {header}
-        <SectionCard
-          title={denied ? 'Loyalty access required' : 'Ledger unavailable'}
-          titleLevel={2}
-        >
-          <p role="alert">
-            {denied
-              ? 'An authorized owner and Pharmacy CRM package are required.'
-              : 'The ledger could not be loaded. Check the branch, customer and page selection, then retry.'}
-          </p>
-          <Link className={linkClass} href="/pharmacy/loyalty">
-            Reset selection and retry
-          </Link>
-        </SectionCard>
+        {denied ? (
+          <NoAccessCard what="Loyalty points" />
+        ) : (
+          <SectionCard title="Ledger unavailable" titleLevel={2}>
+            <p role="alert">
+              The ledger could not be loaded. Check the branch, customer and page selection, then
+              retry.
+            </p>
+            <Link className={linkClass} href="/pharmacy/loyalty">
+              Reset selection and retry
+            </Link>
+          </SectionCard>
+        )}
       </div>
     );
   }

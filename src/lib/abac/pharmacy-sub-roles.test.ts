@@ -9,6 +9,7 @@ import { can, type Action } from './index';
 import { EXACT_GRANT_ONLY_ACTIONS } from './capabilities';
 import { ALL_ACTIONS } from './policies';
 import {
+  PHARMACY_ADMINISTRATOR_ADDS,
   PHARMACY_SUB_ROLES,
   PHARMACY_SUB_ROLE_ACTIONS,
   pharmacyActionsAllowedByRules,
@@ -227,5 +228,22 @@ describe('ready-made roles are reproduced exactly by their sub-roles', () => {
   it('types the catalogue actions as ABAC actions', () => {
     const typed: readonly Action[] = PHARMACY_SUB_ROLE_ACTIONS;
     expect(typed.length).toBe(new Set(typed).size);
+  });
+});
+
+describe('role access panel wording (QA pack 12)', () => {
+  const lines = PHARMACY_SUB_ROLES.flatMap((role) => role.allows.map((line) => line.text));
+
+  it('says a cashier uses khata inside a bill only', () => {
+    const khata = PHARMACY_SUB_ROLES.find((role) => role.key === 'take-payment')?.allows.find(
+      (line) => line.id === 'view-khata-accounts-statements'
+    );
+    expect(khata?.text).toMatch(/inside a bill only/);
+    expect(khata?.text).toMatch(/Khata screen itself is for the owner/);
+  });
+
+  it('has one line that says what an administrator adds', () => {
+    expect(PHARMACY_ADMINISTRATOR_ADDS).toMatch(/administrator.*also work at every branch/);
+    expect(lines).not.toContain(PHARMACY_ADMINISTRATOR_ADDS);
   });
 });

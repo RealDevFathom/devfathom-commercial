@@ -66,7 +66,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'view-khata-accounts-statements',
-        text: "View khata accounts and statements, sign customers up for khata, record repayments and charge sales to khata at their branches (going over the limit needs a manager's authenticator code (or PIN, if the owner turned the authenticator off))",
+        text: "Use khata inside a bill only: sign a customer up for khata, charge the sale to their khata and record a repayment at their branches (going over the limit needs a manager's authenticator code (or PIN, if the owner turned the authenticator off)). The Khata screen itself is for the owner",
         sites: { 'src/server/routers/pharmacy-sales.ts': 1 },
       },
       {
@@ -1296,6 +1296,10 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
   },
 ];
 
+/** The one line that says what a workspace administrator has beyond the ticks. */
+export const PHARMACY_ADMINISTRATOR_ADDS =
+  'A workspace administrator does not need these ticks: they also work at every branch, close and reopen the day, reset staff PINs and change workspace settings.';
+
 export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
   Record<string, Readonly<Record<string, NonGrantingSite>>>
 > = {
@@ -1648,10 +1652,6 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
     'src/app/(app)/dashboard/page.tsx': {
       count: 2,
       reason: 'home-screen choice; the data comes from checked procedures',
-    },
-    'src/app/(app)/pharmacy/reports/page.tsx': {
-      count: 1,
-      reason: 'page guard; the procedures behind the page check separately',
     },
     'src/app/(app)/pharmacy/accounts/account-code-reference/page.tsx': {
       count: 1,
