@@ -1330,6 +1330,12 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
       reason: 'comment describing the finance check',
     },
   },
+  'pharmacy:shift-close': {
+    'src/server/routers/pharmacy-access.ts': {
+      count: 2,
+      reason: 'comment and the list the counter reads to turn Close shift off',
+    },
+  },
   'pharmacy:counter': {
     'src/server/routers/pharmacy-access.ts': { count: 3, reason: 'comment and the menu list' },
     'src/lib/pharmacy/accounts/ap-reversal-approvers.ts': {
