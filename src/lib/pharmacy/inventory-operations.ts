@@ -232,7 +232,7 @@ async function removalArrangement(
   stockLocationId: string,
   units: number,
   unitsPerPack: number,
-  disposition: 'AVAILABLE' | 'QUARANTINE' | 'DAMAGED' = 'AVAILABLE',
+  disposition: 'AVAILABLE' | 'QUARANTINE' | 'DAMAGED' | 'IN_TRANSIT' = 'AVAILABLE',
   balancesLocked = false
 ) {
   const balance =
@@ -1202,7 +1202,16 @@ export async function dispatchTransfer(
       { inventoryLotId: line.sourceLotId, stockLocationId: line.sourceStockLocationId },
       { freeUnits: Number(balance.onHandUnits), units: line.quantityUnits, action: 'dispatched' }
     );
-    const a = arrangementFor(line.quantityUnits, balance.unitsPerPack);
+    // The units leave the shelf the way the shelf actually holds them (loose first, whole
+    // packs for the rest), so the sealed and loose counts never go below zero.
+    const a = await removalArrangement(
+      db,
+      scope,
+      line.sourceLotId,
+      line.sourceStockLocationId,
+      line.quantityUnits,
+      balance.unitsPerPack
+    );
     const common = {
       organizationId: scope.organizationId,
       branchId: scope.branchId,
@@ -1275,6 +1284,16 @@ export async function receiveTransferLine(
     where: { id: line.sourceLotId },
     include: { batch: true },
   });
+  // What leaves transit is taken from the split the transit bucket really holds.
+  const out = await removalArrangement(
+    db,
+    { ...scope, branchId: transfer.fromBranchId },
+    source.id,
+    line.sourceStockLocationId,
+    input.receivedUnits,
+    source.unitsPerPack,
+    'IN_TRANSIT'
+  );
   const a = arrangementFor(input.receivedUnits, source.unitsPerPack);
   await db.pharmacyStockMovement.create({
     data: {
@@ -1285,8 +1304,8 @@ export async function receiveTransferLine(
       kind: 'TRANSFER_OUT',
       disposition: 'IN_TRANSIT',
       quantityUnits: -input.receivedUnits,
-      sealedPackDelta: -a.sealedPacks,
-      looseUnitDelta: -a.looseUnits,
+      sealedPackDelta: -out.sealedPacks,
+      looseUnitDelta: -out.looseUnits,
       actorId: scope.actorId,
       idempotencyKey: `${input.idempotencyKeyPrefix}:transit-out`,
     },

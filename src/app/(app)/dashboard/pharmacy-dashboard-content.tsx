@@ -19,6 +19,7 @@ import {
 
 import { useEntitlements } from '@/components/entitlements-provider';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { formatWorkspaceDateTime } from '@/lib/timezone';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -44,6 +45,9 @@ type CommandQuery = {
     freshness: { asOf: string; source: string };
     permissions: { operational: boolean; financial: boolean };
     metrics: Record<string, number | null>;
+    /** All-branches view: the branches whose stock signals have never been worked out. */
+    signalsNotCalculatedBranchIds?: string[];
+    reorderByBranch?: Array<{ branchId: string; count: number | null }>;
   };
   error: { data?: { code?: string | null } | null } | null;
   isLoading: boolean;
@@ -66,9 +70,27 @@ const metricValue = (key: string, value: number | null, currency?: string | null
   value == null && UNCALCULATED_METRICS.has(key)
     ? 'Not calculated yet'
     : formatMetric(key, value, currency);
-const metricSub = (key: string, value: number | null, source: string | null | undefined) =>
+/**
+ * "286 at Gulberg; Johar Town not calculated yet": the count the evaluator does know, with the
+ * branches still to calculate named, so a partly worked-out view never reads as all-or-nothing.
+ */
+export function partialSignalsNote(
+  value: number,
+  calculated: readonly string[],
+  notCalculated: readonly string[]
+) {
+  return `${value.toLocaleString()} at ${calculated.join(', ')}; ${notCalculated.join(', ')} not calculated yet`;
+}
+const metricSub = (
+  key: string,
+  value: number | null,
+  source: string | null | undefined,
+  partial?: string | null
+) =>
   value != null
-    ? sourceLine(source)
+    ? UNCALCULATED_METRICS.has(key) && partial
+      ? partial
+      : sourceLine(source)
     : UNCALCULATED_METRICS.has(key)
       ? 'Stock signals have not been worked out for these branches yet. Refresh them in Inventory.'
       : 'No data recorded yet';
@@ -86,6 +108,7 @@ function WidgetState({
   branchCount,
   metricsReady,
   currency,
+  branchNames,
 }: {
   item: (typeof PHARMACY_WIDGET_REGISTRY)[number];
   query: CommandQuery;
@@ -99,6 +122,7 @@ function WidgetState({
   branchCount: number;
   metricsReady: boolean;
   currency?: string | null;
+  branchNames?: ReadonlyMap<string, string>;
 }) {
   // A command query that is still fetching — or disabled while its branches
   // load — has no data and no error yet. That is a loading state, not a
@@ -153,6 +177,18 @@ function WidgetState({
         sub="Choose a branch above to compare one location with the all-branch view."
       />
     );
+  const missing = query.data?.signalsNotCalculatedBranchIds ?? [];
+  const known = (query.data?.reorderByBranch ?? [])
+    .filter((entry) => entry.count !== null)
+    .map((entry) => branchNames?.get(entry.branchId) ?? 'one branch');
+  const partialFor = (value: number | null) =>
+    value != null && missing.length > 0 && known.length > 0
+      ? partialSignalsNote(
+          value,
+          known,
+          missing.map((id) => branchNames?.get(id) ?? 'one branch')
+        )
+      : null;
   const rows = item.metrics.map((key) => ({
     contract: contracts.find((metric) => metric.key === key),
     value: query.data?.metrics[key] ?? null,
@@ -164,7 +200,7 @@ function WidgetState({
           key={item.metrics[index]}
           label={contract?.label ?? humanizeMetricKey(item.metrics[index]!)}
           value={metricValue(item.metrics[index]!, value, currency)}
-          sub={metricSub(item.metrics[index]!, value, contract?.source)}
+          sub={metricSub(item.metrics[index]!, value, contract?.source, partialFor(value))}
         />
       ))}
     </div>
@@ -554,7 +590,7 @@ function OwnerCommandCentre({
               </StudioSelect>
             </label>
             {canEdit && (
-              <Button variant="outline" onClick={begin}>
+              <Button variant="outline" size="touch" onClick={begin}>
                 <Pencil aria-hidden />
                 Edit dashboard
               </Button>
@@ -564,7 +600,7 @@ function OwnerCommandCentre({
       />
       <p className="font-mono text-xs text-text-muted">
         {command.data
-          ? `As of ${new Date(command.data.freshness.asOf).toLocaleString()} · ${command.data.freshness.source}`
+          ? `As of ${formatWorkspaceDateTime(command.data.freshness.asOf, timeZone)} · ${command.data.freshness.source}`
           : branchesDenied
             ? 'Branch reports are outside your access.'
             : branches.error
@@ -667,7 +703,12 @@ function OwnerCommandCentre({
                         ?.drillThrough ? (
                         <Link
                           aria-label={`Open report: ${item.label}`}
-                          className="text-sm font-medium text-text-strong underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          className={buttonVariants({
+                            variant: 'link',
+                            size: 'touch',
+                            className:
+                              'text-sm font-medium text-text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                          })}
                           href={
                             catalog.data.metrics.find((metric) => metric.key === item.metrics[0])!
                               .drillThrough!
@@ -685,6 +726,9 @@ function OwnerCommandCentre({
                       contracts={catalog.data?.metrics ?? []}
                       branchCount={branches.data?.branches.length ?? 0}
                       currency={catalog.data?.currency}
+                      branchNames={
+                        new Map((branches.data?.branches ?? []).map((b) => [b.id, b.name]))
+                      }
                       metricsReady={Boolean(catalog.data) || Boolean(catalog.error)}
                     />
                     {item.key === 'stock' && procurement ? (

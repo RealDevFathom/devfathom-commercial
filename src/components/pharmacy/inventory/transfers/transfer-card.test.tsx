@@ -123,3 +123,26 @@ describe('DEV-80 transfer requests and solo approval', () => {
     expect(screen.getByText(/Waiting for a colleague to approve/)).toBeInTheDocument();
   });
 });
+
+describe('QA pack 09 transfer dates', () => {
+  it('prints the workspace day for work at 02:00 Karachi', () => {
+    // 21:00 UTC on 10 November is 02:00 on 11 November in Karachi.
+    const late = {
+      ...transfer,
+      createdAt: new Date('2026-11-10T21:00:00.000Z'),
+    } as unknown as TransferBoardRow;
+    render(
+      <TransferCard
+        action={vi.fn()}
+        approvalKind="PIN"
+        branchId="branch-1"
+        currentUserId="user-1"
+        timeZone="Asia/Karachi"
+        transfer={late}
+        witnesses={[]}
+      />
+    );
+    expect(screen.getByTestId('transfer-card')).toHaveTextContent('Requested 11 Nov 2026');
+    expect(screen.getByTestId('transfer-card')).not.toHaveTextContent('10 Nov 2026');
+  });
+});

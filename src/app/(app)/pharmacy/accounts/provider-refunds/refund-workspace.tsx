@@ -1,4 +1,6 @@
 'use client';
+import { useWorkspaceTimeZone } from '@/components/entitlements-provider';
+import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
 import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
 import { trpc } from '@/lib/trpc';
@@ -38,7 +40,8 @@ const actions: Record<Action, string> = {
 };
 const money = (value: number | null) =>
   value === null ? 'Verify statement amount' : 'PKR ' + formatMinor(value);
-const date = (value: Date) => new Date(value).toISOString().slice(0, 10);
+/** The day on the workspace's own calendar, as YYYY-MM-DD. */
+const date = (value: Date, timeZone: string) => pharmacyCalendarDay(timeZone, new Date(value));
 function status(row: Row) {
   if (row.historical) return 'Historical review';
   if (row.kind === 'DECLINED') return row.refundId ? 'Tender refund reversed' : 'No refund owed';
@@ -414,6 +417,7 @@ function RefundForm({
   );
 }
 function History({ branchId, attemptKey }: { branchId: string; attemptKey: string }) {
+  const timeZone = useWorkspaceTimeZone();
   const history = trpc.pharmacyCardTerminal.reviewHistory.useQuery(
     { branchId, attemptKey },
     { retry: false }
@@ -437,8 +441,8 @@ function History({ branchId, attemptKey }: { branchId: string; attemptKey: strin
               const query = new URLSearchParams({
                 branchId,
                 entryId: e.journalId ?? '',
-                fromDate: date(new Date(postingTime - 86400000)),
-                toDate: date(new Date(postingTime + 86400000)),
+                fromDate: date(new Date(postingTime - 86400000), timeZone),
+                toDate: date(new Date(postingTime + 86400000), timeZone),
                 fromTime: '00:00',
                 toTime: '23:59:59',
               });
@@ -453,11 +457,11 @@ function History({ branchId, attemptKey }: { branchId: string; attemptKey: strin
                     · {money(e.amountMinor)}
                   </p>
                   <p>
-                    {date(e.createdAt)} · {e.actorName} · {e.reason}
+                    {date(e.createdAt, timeZone)} · {e.actorName} · {e.reason}
                   </p>
                   <p>
                     Provider reference {e.slipRef}
-                    {e.settledOn ? ' · Settled ' + date(e.settledOn) : ''}
+                    {e.settledOn ? ' · Settled ' + date(e.settledOn, timeZone) : ''}
                   </p>
                   {e.selfApproved && <p>Self-approved by sole owner.</p>}
                   {e.secondApproverName && <p>Approved by {e.secondApproverName}</p>}
