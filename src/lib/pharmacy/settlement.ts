@@ -81,6 +81,8 @@ export class PharmacySettlementError extends Error {
       | 'TENDER_ATTEMPT_DISCARDED'
       | 'CARD_TERMINAL_PAYMENT_OPEN'
       | 'CARD_TERMINAL_REFUND_VIA_PROVIDER'
+      // DEV-1073: a provider refund is sent only after its attempt is committed, never in here.
+      | 'PROVIDER_REFUND_NEEDS_ATTEMPT'
       // DEV-958B: cash shifts (cash-shifts.ts and the database guards).
       | 'SHIFTS_NOT_ENABLED'
       | 'SHIFT_NOT_FOUND'
@@ -195,6 +197,16 @@ export interface PharmacyPaymentAdapter {
     operationRef: string;
     priorRef?: string;
   }): Promise<{ approved: boolean; providerRef: string }>;
+  /**
+   * DEV-1073: asks the provider what became of an earlier operation, by its operation reference.
+   * Optional: an adapter that cannot answer leaves an interrupted refund for a person to review.
+   */
+  status?(input: {
+    capability: 'REFUND';
+    operationRef: string;
+  }): Promise<
+    { state: 'APPROVED'; providerRef: string } | { state: 'DECLINED' } | { state: 'UNKNOWN' }
+  >;
 }
 
 export function requireReleaseSafeAdapter(
@@ -990,6 +1002,69 @@ export async function applyPharmacyTender(
   return { ...result, replayed: false };
 }
 
+type ProviderRefundBooking = { attemptId: string; providerRef: string };
+
+/** Provider refunds sent (or about to be) that no booked refund covers yet. */
+async function unbookedProviderRefundMinor(
+  db: ScopedDb,
+  scope: LedgerScope,
+  tenderId: string,
+  saleId: string,
+  excluding: ProviderRefundBooking | null
+) {
+  const open = await db.pharmacyProviderRefundAttempt.findMany({
+    where: {
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      saleId,
+      status: { in: ['PENDING', 'UNKNOWN', 'NEEDS_REVIEW'] },
+      ...(excluding ? { id: { not: excluding.attemptId } } : {}),
+    },
+    select: { amountMinor: true, originalTenderId: true },
+  });
+  return {
+    sale: open.reduce((sum, row) => sum + row.amountMinor, 0),
+    tender: open
+      .filter((row) => row.originalTenderId === tenderId)
+      .reduce((sum, row) => sum + row.amountMinor, 0),
+  };
+}
+
+async function lockOpenProviderRefundAttempt(db: ScopedDb, scope: LedgerScope, attemptId: string) {
+  await db.$queryRaw(
+    Prisma.sql`SELECT id FROM pharmacy_provider_refund_attempts WHERE id=${attemptId}
+      AND "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId} FOR UPDATE`
+  );
+  const attempt = await db.pharmacyProviderRefundAttempt.findFirst({
+    where: { id: attemptId, organizationId: scope.organizationId, branchId: scope.branchId },
+  });
+  if (!attempt || attempt.status === 'APPROVED' || attempt.status === 'DECLINED')
+    throw new PharmacySettlementError('IDEMPOTENCY_CONFLICT');
+  return attempt;
+}
+
+async function markProviderRefundBooked(
+  db: ScopedDb,
+  scope: LedgerScope,
+  booking: ProviderRefundBooking,
+  refundId: string
+) {
+  await db.pharmacyProviderRefundAttempt.updateMany({
+    where: {
+      id: booking.attemptId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+    },
+    data: {
+      status: 'APPROVED',
+      providerRef: booking.providerRef,
+      refundId,
+      resolvedAt: new Date(),
+      reviewReason: null,
+    },
+  });
+}
+
 export function assertRefundWithinTender(
   tenderedMinor: number,
   refundedMinor: number,
@@ -1014,11 +1089,23 @@ export async function refundPharmacyTender(
     manualCashFallback?: boolean;
     /** Settled sales are always capped; true also caps refunds on a sale that is not settled. */
     requireReturnedValue?: boolean;
+    /**
+     * DEV-1073: a certified provider refund runs in two committed steps (provider-refund.ts):
+     * RESERVE records the attempt before the provider is called, BOOK books the refund after the
+     * provider approved. Never both in one transaction.
+     */
+    providerPhase?: { kind: 'RESERVE' } | { kind: 'BOOK'; attemptId: string; providerRef: string };
   },
   options: PharmacySettlementOptions = {}
 ) {
   if (!input.reason.trim()) throw new PharmacySettlementError('INVALID_AMOUNT');
-  const payloadHash = hash(input);
+  // The phase is not part of the command: reserve, book and a retry are one idempotent refund.
+  // Without a phase the hash is unchanged. With one, the adapter and the cap flag are left out
+  // too, because recovery books an approval with neither at hand and must match the reserve's hash.
+  const { providerPhase, adapter: _adapter, requireReturnedValue: _cap, ...phased } = input;
+  void _adapter;
+  void _cap;
+  const payloadHash = hash(providerPhase ? phased : input);
   const idem = await bindIdempotency(
     db,
     scope.organizationId,
@@ -1028,9 +1115,14 @@ export async function refundPharmacyTender(
     payloadHash
   );
   if (idem.resultPayload) return { ...(idem.resultPayload as object), replayed: true };
-  if (options.requireCurrentBusinessDate)
-    await requireCurrentPharmacyBusinessDate(db, scope, input.businessDate);
-  await requirePharmacyDayOpen(db, scope, input.businessDate);
+  // DEV-1073: money has already left once the provider approved, so booking it is never refused
+  // for a day that closed or a date that passed in between; the attempt checked both at reserve.
+  const booking = providerPhase?.kind === 'BOOK' ? providerPhase : null;
+  if (!booking) {
+    if (options.requireCurrentBusinessDate)
+      await requireCurrentPharmacyBusinessDate(db, scope, input.businessDate);
+    await requirePharmacyDayOpen(db, scope, input.businessDate);
+  }
   // Same sale-before-customer protocol as redemption; serialize refunds across tenders.
   await db.$queryRaw(Prisma.sql`SELECT s.id FROM pharmacy_sales s
     JOIN pharmacy_tenders t ON t."saleId"=s.id AND t."organizationId"=s."organizationId"
@@ -1060,11 +1152,14 @@ export async function refundPharmacyTender(
   const reversed = terminalRefund
     ? await reversedTenderRefundIds(db, scope, tender.refunds)
     : new Set<string>();
+  // DEV-1073: a provider refund sent but not yet booked has already used its part of the tender
+  // and of the sale's returned value.
+  const unbooked = await unbookedProviderRefundMinor(db, scope, tender.id, tender.saleId, booking);
   assertRefundWithinTender(
     tender.amountMinor,
     tender.refunds
       .filter((row) => !reversed.has(row.id))
-      .reduce((sum, row) => sum + row.amountMinor, 0),
+      .reduce((sum, row) => sum + row.amountMinor, 0) + unbooked.tender,
     input.amountMinor
   );
   // Returned-value cap (F13 c62a34f3 + bbb71a5d, reconciled with the tip's failed-delivery flow):
@@ -1120,6 +1215,7 @@ export async function refundPharmacyTender(
       sale.refunds
         .filter((row) => !cancelled.has(row.id))
         .reduce((sum, row) => sum + row.amountMinor, 0) +
+        unbooked.sale +
         input.amountMinor >
         returnValue
     )
@@ -1141,6 +1237,7 @@ export async function refundPharmacyTender(
   let providerRef: string | undefined;
   let providerPostingAt: Date | undefined;
   let drawerSessionId: string | undefined;
+  let reserved: { attemptId: string; operationRef: string } | undefined;
   if (tender.provider === PREPAID_PROVIDER) {
     if (!tender.sale.customerId) throw new PharmacySettlementError('INVALID_AMOUNT');
   } else if (
@@ -1148,27 +1245,65 @@ export async function refundPharmacyTender(
     (tender.type === 'CARD' || tender.type === 'WALLET') &&
     !manualReversalRequired
   ) {
-    if (!input.adapter || !tender.providerRef)
+    // Booking an approval the provider already gave needs no adapter: the money has moved.
+    if (!tender.providerRef || (!input.adapter && !booking))
       throw new PharmacySettlementError('UNCERTIFIED_PROVIDER');
-    const adapter = requireReleaseSafeAdapter(input.adapter);
-    // Refuse before a provider can move money outside the database transaction.
-    // Use the same instant for the persisted posting, including across midnight.
-    providerPostingAt = new Date();
-    await assertPostingPeriodsOpen(db, scope.organizationId, providerPostingAt, scope.branchId);
-    // DEV-958B: never pay a provider refund out that no open shift can record.
-    await requireCashShiftForProvider(db, scope, input);
-    const result = await adapter.execute({
-      capability: 'REFUND',
-      amountMinor: input.amountMinor,
-      operationRef: input.idempotencyKey,
-      priorRef: tender.providerRef,
-    });
-    if (!result.approved) throw new PharmacySettlementError('UNCERTIFIED_PROVIDER');
-    providerRef = result.providerRef;
+    const adapter = input.adapter ? requireReleaseSafeAdapter(input.adapter) : null;
+    if (booking) {
+      // The provider approved after the reserve committed; book that approval, nothing else.
+      const attempt = await lockOpenProviderRefundAttempt(db, scope, booking.attemptId);
+      if (attempt.amountMinor !== input.amountMinor || attempt.originalTenderId !== tender.id)
+        throw new PharmacySettlementError('IDEMPOTENCY_CONFLICT');
+      providerPostingAt = attempt.postingAt;
+      providerRef = booking.providerRef;
+    } else if (adapter?.localSandbox) {
+      // The local simulator moves no money and runs in this transaction by design (DEV-980).
+      providerPostingAt = new Date();
+      await assertPostingPeriodsOpen(db, scope.organizationId, providerPostingAt, scope.branchId);
+      await requireCashShiftForProvider(db, scope, input);
+      const result = await adapter.execute({
+        capability: 'REFUND',
+        amountMinor: input.amountMinor,
+        operationRef: input.idempotencyKey,
+        priorRef: tender.providerRef,
+      });
+      if (!result.approved) throw new PharmacySettlementError('UNCERTIFIED_PROVIDER');
+      providerRef = result.providerRef;
+    } else if (adapter && providerPhase?.kind === 'RESERVE') {
+      // Refuse before a provider can move money. The instant checked here is the one the booked
+      // refund keeps, including across midnight.
+      providerPostingAt = new Date();
+      await assertPostingPeriodsOpen(db, scope.organizationId, providerPostingAt, scope.branchId);
+      // DEV-958B: never pay a provider refund out that no open shift can record.
+      await requireCashShiftForProvider(db, scope, input);
+      const attempt = await db.pharmacyProviderRefundAttempt.create({
+        data: {
+          organizationId: scope.organizationId,
+          branchId: scope.branchId,
+          saleId: tender.saleId,
+          originalTenderId: tender.id,
+          operationRef: input.idempotencyKey,
+          deviceId: input.deviceId,
+          businessDate: input.businessDate,
+          amountMinor: input.amountMinor,
+          reason: input.reason.trim(),
+          provider: adapter.name,
+          priorProviderRef: tender.providerRef,
+          actorId: scope.actorId,
+          postingAt: providerPostingAt,
+        },
+      });
+      reserved = { attemptId: attempt.id, operationRef: attempt.operationRef };
+    } else {
+      // A provider is never called from inside this transaction: if the transaction rolled back
+      // after the provider approved, money would have left with nothing booked.
+      throw new PharmacySettlementError('PROVIDER_REFUND_NEEDS_ATTEMPT');
+    }
   } else if (tender.type === 'CASH' || manualReversalRequired) {
     const drawer = await resolveOperatingPharmacyDrawer(db, scope, input, options.drawerOperator);
     drawerSessionId = drawer.id;
   }
+  if (reserved) return { providerRefundReserved: true as const, ...reserved, replayed: false };
   // DEV-958B: the database puts the refund in the counter's open cash shift.
   const refund = await withCashShiftRefusal(
     db.pharmacyRefund.create({
@@ -1188,6 +1323,7 @@ export async function refundPharmacyTender(
       },
     })
   );
+  if (booking) await markProviderRefundBooked(db, scope, booking, refund.id);
   if (tender.provider === PREPAID_PROVIDER)
     await movePrepaid(db, scope, {
       customerId: tender.sale.customerId!,

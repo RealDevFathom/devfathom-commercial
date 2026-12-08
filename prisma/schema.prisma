@@ -1867,6 +1867,49 @@ model PharmacyRefund {
   @@map("pharmacy_refunds")
 }
 
+enum PharmacyProviderRefundAttemptStatus {
+  PENDING
+  APPROVED
+  DECLINED
+  UNKNOWN
+  NEEDS_REVIEW
+}
+
+/// DEV-1073: one provider refund, committed PENDING before the provider is called. Foreign keys
+/// to the sale, tender and refund are in the migration; there are no Prisma relations.
+model PharmacyProviderRefundAttempt {
+  id               String                               @id @default(cuid())
+  organizationId   String                               @default(dbgenerated("current_setting('app.current_organization_id', true)"))
+  branchId         String
+  saleId           String
+  originalTenderId String
+  /// The idempotent operation reference, also sent to the provider.
+  operationRef     String
+  deviceId         String
+  businessDate     DateTime                             @db.Date
+  amountMinor      Int
+  reason           String
+  provider         String
+  priorProviderRef String
+  actorId          String
+  postingAt        DateTime
+  status           PharmacyProviderRefundAttemptStatus  @default(PENDING)
+  providerRef      String?
+  refundId         String?
+  sentAt           DateTime?
+  statusChecks     Int                                  @default(0)
+  reviewReason     String?
+  resolvedAt       DateTime?
+  createdAt        DateTime                             @default(now())
+  updatedAt        DateTime                             @updatedAt
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, operationRef])
+  @@index([organizationId, branchId, status, updatedAt])
+  @@index([organizationId, originalTenderId])
+  @@map("pharmacy_provider_refund_attempts")
+}
+
 model PharmacyDrawerSession {
   id                  String                      @id @default(cuid())
   organizationId      String                      @default(dbgenerated("current_setting('app.current_organization_id', true)"))
