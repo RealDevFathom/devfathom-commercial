@@ -2,7 +2,15 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import { PharmacyFinanceRoleFields } from './pharmacy-finance-role-fields';
 import { useOwnApprovalLabel } from '@/components/pharmacy/own-approval-copy';
 import Link from 'next/link';
@@ -869,12 +877,17 @@ export function OrganizationAdminContent() {
                     </span>
                   </div>
                   <p className="mt-2 text-[11px] leading-5 text-muted-foreground">
-                    {item.permissions
-                      .map(
-                        (permission) =>
-                          `${permission.effect} ${permissionDisplayName(permission.capability)}`
-                      )
-                      .join(' · ') || 'No rules'}
+                    {item.permissions.length
+                      ? item.permissions.map((permission, index) => (
+                          <Fragment key={permission.capability}>
+                            {index > 0 ? ' · ' : null}
+                            {/* Each rule stays whole on a line; a long one wraps inside itself. */}
+                            <span className="inline-block">
+                              {`${permission.effect} ${permissionDisplayName(permission.capability)}`}
+                            </span>
+                          </Fragment>
+                        ))
+                      : 'No rules'}
                   </p>
                   {item.permissions
                     .filter((permission) => PERMISSION_DESCRIPTIONS[permission.capability])

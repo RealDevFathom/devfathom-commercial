@@ -105,7 +105,12 @@ async function writeImage(name: string, image: Buffer) {
     .toBuffer({ resolveWithObject: true });
   await mkdir(resolve(output), { recursive: true });
   await writeFile(resolve(output, `${name}.png`), data);
-  return { file: `${name}.png`, pixelWidth: info.width, pixelHeight: info.height, bytes: data.length };
+  return {
+    file: `${name}.png`,
+    pixelWidth: info.width,
+    pixelHeight: info.height,
+    bytes: data.length,
+  };
 }
 
 async function shoot(target: Locator, name: string) {
@@ -215,7 +220,8 @@ async function openPage(
     if (message.type() === 'error') problems.push(`console: ${message.text()}`);
   });
   page.on('response', (response) => {
-    if (response.status() >= 400) problems.push(`${response.status()} ${new URL(response.url()).pathname}`);
+    if (response.status() >= 400)
+      problems.push(`${response.status()} ${new URL(response.url()).pathname}`);
   });
   const response = await page.goto(route, { waitUntil: 'load' });
   await page.waitForLoadState('networkidle').catch(() => undefined);
@@ -251,7 +257,8 @@ function assertSound(
   expect(facts.overflowX).toBeLessThanOrEqual(0);
   expect(problems).toEqual([]);
   // Every control the clip holds is at least 44px tall, except the single-line links the shell owns.
-  for (const target of measured.targets) expect(target.height, target.what).toBeGreaterThanOrEqual(44);
+  for (const target of measured.targets)
+    expect(target.height, target.what).toBeGreaterThanOrEqual(44);
   for (const text of measured.texts.filter((item) => !item.disabled))
     expect(text.ratio, text.text).toBeGreaterThanOrEqual(4.5);
 }
@@ -283,7 +290,9 @@ for (const { width, height } of viewports) {
           .locator('[data-slot="section-card"]')
           .filter({ has: page.getByRole('heading', { name: 'How you close cash' }) });
         await expect(card).toBeVisible();
-        await expect(card.getByLabel('The business day ends at', { selector: 'select' })).toBeAttached();
+        await expect(
+          card.getByRole('combobox', { name: 'The business day ends at' }).first()
+        ).toBeVisible();
         const name = `onboarding-${width}-${theme}`;
         const shot = await shoot(card, name);
         const measured = await measure(card);
@@ -291,7 +300,7 @@ for (const { width, height } of viewports) {
         assertSound(facts, problems, status, measured);
 
         // Keyboard: Tab reaches the checked radio, and its card shows a visible focus ring.
-        const radio = card.getByRole('radio').first();
+        const radio = card.getByRole('radio', { checked: true }).first();
         await radio.focus();
         await page.keyboard.press('Tab');
         await page.keyboard.press('Shift+Tab');
@@ -300,7 +309,16 @@ for (const { width, height } of viewports) {
         const ring = await focused.evaluate((el) => getComputedStyle(el).boxShadow);
         expect(ring).not.toBe('none');
         const focusShot = await shoot(card, `${name}-focus`);
-        report.push({ screen: 'onboarding', width, theme, ...facts, focusRing: ring, files: [shot, focusShot].filter(Boolean), minTarget: Math.min(...measured.targets.map((t) => t.height)), minContrast: Math.min(...measured.texts.filter((t) => !t.disabled).map((t) => t.ratio)) });
+        report.push({
+          screen: 'onboarding',
+          width,
+          theme,
+          ...facts,
+          focusRing: ring,
+          files: [shot, focusShot].filter(Boolean),
+          minTarget: Math.min(...measured.targets.map((t) => t.height)),
+          minContrast: Math.min(...measured.texts.filter((t) => !t.disabled).map((t) => t.ratio)),
+        });
       } finally {
         await context.close();
       }
@@ -317,7 +335,7 @@ for (const { width, height } of viewports) {
       );
       try {
         const entry = page
-          .locator('details')
+          .locator('details.rounded-xl')
           .filter({ has: page.getByText(/Close a cash shift \(pharmacy:shift-close\)/) })
           .first();
         await expect(entry).toBeVisible();
@@ -327,14 +345,23 @@ for (const { width, height } of viewports) {
         const lineOverflow = await entry.evaluate((el) =>
           [...el.querySelectorAll('summary p')].some((p) => p.scrollWidth > p.clientWidth)
         );
-        const measured = await measure(entry.locator('summary'));
+        const measured = await measure(entry.locator('summary').first());
         expect(facts.overflowX).toBeLessThanOrEqual(0);
         expect(lineOverflow).toBe(false);
         expect(status).toBe(200);
         expect(problems).toEqual([]);
-        for (const text of measured.texts) expect(text.ratio, text.text).toBeGreaterThanOrEqual(4.5);
+        for (const text of measured.texts)
+          expect(text.ratio, text.text).toBeGreaterThanOrEqual(4.5);
         const shot = await shoot(entry, `role-editor-${width}-${theme}`);
-        report.push({ screen: 'role-editor', width, theme, ...facts, lineOverflow, files: [shot].filter(Boolean), minContrast: Math.min(...measured.texts.map((t) => t.ratio)) });
+        report.push({
+          screen: 'role-editor',
+          width,
+          theme,
+          ...facts,
+          lineOverflow,
+          files: [shot].filter(Boolean),
+          minContrast: Math.min(...measured.texts.map((t) => t.ratio)),
+        });
       } finally {
         await context.close();
       }
@@ -352,7 +379,10 @@ test.describe('counter', () => {
     await prepareJourney(db);
     // The cashier's open shift, made the way the counter makes it: a manager opens the drawer with
     // the float and closes the first shift; the cashier counts the float and opens the next.
-    const context = await browser.newContext({ baseURL: baseURL!, viewport: { width: 1440, height: 900 } });
+    const context = await browser.newContext({
+      baseURL: baseURL!,
+      viewport: { width: 1440, height: 900 },
+    });
     try {
       const page = await context.newPage();
       const counter = `/pharmacy/counter?branchId=${branchId}`;
@@ -360,8 +390,12 @@ test.describe('counter', () => {
         await context.clearCookies();
         await signIn(page, email);
         await page.goto(counter);
-        await expect(page.getByRole('heading', { name: 'Counter', exact: true, level: 1 })).toBeVisible();
-        await expect(page.getByRole('status', { name: 'Loading pharmacy counter' })).toBeHidden({ timeout: 60_000 });
+        await expect(
+          page.getByRole('heading', { name: 'Counter', exact: true, level: 1 })
+        ).toBeVisible();
+        await expect(page.getByRole('status', { name: 'Loading pharmacy counter' })).toBeHidden({
+          timeout: 60_000,
+        });
       };
       await enter(OWNER_EMAIL);
       await page.getByLabel('Opening cash', { exact: true }).fill('100.00');
@@ -393,7 +427,12 @@ test.describe('counter', () => {
         await tx.query(
           `INSERT INTO organization_role_permissions (id,"organizationId","organizationRoleId",capability,effect)
            VALUES ($1,$2,$3,$4,'ALLOW') ON CONFLICT ("organizationRoleId",capability) DO NOTHING`,
-          [PHARMACY_E2E.cashierShiftClosePermissionId, organizationId, PHARMACY_E2E.cashierRoleId, CASHIER_CAPABILITY]
+          [
+            PHARMACY_E2E.cashierShiftClosePermissionId,
+            organizationId,
+            PHARMACY_E2E.cashierRoleId,
+            CASHIER_CAPABILITY,
+          ]
         );
       else
         await tx.query(
@@ -417,14 +456,18 @@ test.describe('counter', () => {
             theme
           );
           try {
-            await expect(page.getByRole('status', { name: 'Loading pharmacy counter' })).toBeHidden({ timeout: 60_000 });
+            await expect(page.getByRole('status', { name: 'Loading pharmacy counter' })).toBeHidden(
+              { timeout: 60_000 }
+            );
             const shift = page.getByRole('region', { name: /^Your shift · shift 2/ });
             await expect(shift).toBeVisible();
             const button = shift.getByRole('button', { name: 'Close shift', exact: true });
             if (state === 'denied') {
               // The read that decides it answers after the counter paints; wait for it.
               await expect(button).toBeDisabled({ timeout: 30_000 });
-              await expect(shift.getByText(/You do not have permission to close a shift/)).toBeVisible();
+              await expect(
+                shift.getByText(/You do not have permission to close a shift/)
+              ).toBeVisible();
               await expect(button).toHaveAccessibleDescription(/permission to close a shift/);
             } else {
               await expect(button).toBeEnabled();
@@ -434,7 +477,17 @@ test.describe('counter', () => {
             const measured = await measure(shift);
             assertSound(facts, problems, status, measured);
             const shot = await shoot(shift, `counter-${state}-${width}-${theme}`);
-            report.push({ screen: `counter-${state}`, width, theme, ...facts, files: [shot].filter(Boolean), minTarget: Math.min(...measured.targets.map((t) => t.height)), minContrast: Math.min(...measured.texts.filter((t) => !t.disabled).map((t) => t.ratio)) });
+            report.push({
+              screen: `counter-${state}`,
+              width,
+              theme,
+              ...facts,
+              files: [shot].filter(Boolean),
+              minTarget: Math.min(...measured.targets.map((t) => t.height)),
+              minContrast: Math.min(
+                ...measured.texts.filter((t) => !t.disabled).map((t) => t.ratio)
+              ),
+            });
           } finally {
             await context.close();
           }
