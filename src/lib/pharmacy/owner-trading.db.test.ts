@@ -370,7 +370,16 @@ describe.skipIf(!url)('owner dashboard and reports on the same completed sale', 
         { branchId: id, count: 1 },
         { branchId: other.id, count: null },
       ]);
-      expect(result.metrics.openStockSignals).toBeNull();
+      // QA pack 09: the known count shows, and the branch not yet calculated is named.
+      expect(result.metrics.openStockSignals).toBe(1);
+      expect(result.signalsNotCalculatedBranchIds).toEqual([other.id]);
+      // An explicit report (no dashboard clock) stays unknown until every branch has run.
+      const explicit = await readPharmacyOwnerCommandCentre(db, {
+        branchIds: [id, other.id],
+        from: '2026-10-09',
+        to: '2026-10-09',
+      });
+      expect(explicit.metrics.openStockSignals).toBeNull();
     });
   });
   it('reads the cumulative 30-, 60- and 90-day expiry chart directly from the report balances', async () => {

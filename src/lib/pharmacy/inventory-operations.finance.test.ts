@@ -151,6 +151,11 @@ describe('inter-branch transfers journal dispatch and receipt', () => {
           dispatchedAt: DISPATCHED_AT,
         }),
       },
+      pharmacyStockBalance: {
+        findFirst: vi
+          .fn()
+          .mockResolvedValue({ onHandUnits: 1100, sealedPacks: 100, looseUnits: 100 }),
+      },
       pharmacyStockMovement: { create: vi.fn().mockResolvedValue({ id: 'movement' }) },
     };
 
@@ -190,6 +195,11 @@ describe('inter-branch transfers journal dispatch and receipt', () => {
           receivedExpiryPrecision: 'DAY',
         }),
         create: vi.fn().mockResolvedValue({ id: 'lot_dest' }),
+      },
+      pharmacyStockBalance: {
+        findFirst: vi
+          .fn()
+          .mockResolvedValue({ onHandUnits: 1100, sealedPacks: 100, looseUnits: 100 }),
       },
       pharmacyStockMovement: {
         create: vi
