@@ -66,6 +66,12 @@ vi.mock('@/lib/tenancy/scoped-db', () => {
         store.consents.find((consent) => consent.patientId === where.patientId) ?? null,
     },
     pharmacyMessageLog: {
+      updateMany: async (args: never) =>
+        (store as { denyAuthority?: boolean }).denyAuthority
+          ? { count: 0 }
+          : (
+              await import('../../../../tests/support/whatsapp-message-log-store')
+            ).applySendAuthorityUpdate(store.logs, args),
       findFirst: async ({
         where,
       }: {
@@ -424,6 +430,20 @@ describe('processDueWhatsAppKhataReminders', () => {
     const result = await processDueWhatsAppKhataReminders({ now: NOW, config, provider });
     expect(result).toMatchObject({ duplicate: 0, prepared: 1 });
     expect(provider.calls).toHaveLength(1);
+  });
+  it('counts a reminder another attempt already holds as a duplicate: no send, no failure', async () => {
+    store.accounts = [account()];
+    store.customers = [customer(true)];
+    store.consents = [{ patientId: 'patient-1', granted: true, revokedAt: null }];
+    const provider = new MockWhatsAppProvider(config);
+    (store as { denyAuthority?: boolean }).denyAuthority = true;
+    try {
+      const result = await processDueWhatsAppKhataReminders({ now: NOW, config, provider });
+      expect(result).toMatchObject({ duplicate: 1, sent: 0, prepared: 0, unknown: 0, failed: 0 });
+      expect(provider.calls).toEqual([]);
+    } finally {
+      (store as { denyAuthority?: boolean }).denyAuthority = false;
+    }
   });
   it('sends once per family account per week across repeated runs', async () => {
     store.accounts = [account()];
