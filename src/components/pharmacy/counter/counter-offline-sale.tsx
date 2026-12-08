@@ -8,7 +8,10 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { StatusPill } from '@/components/ui/status-pill';
 import { amountInputError, amountInputToMinor, amountInputUnit } from '@/lib/money-input';
-import { searchOfflineCatalogue } from '@/lib/pharmacy/counter-offline-catalogue';
+import {
+  offlineSaleUnitsLeft,
+  searchOfflineCatalogue,
+} from '@/lib/pharmacy/counter-offline-catalogue';
 import type { CounterDraft } from '@/lib/pharmacy/counter-offline-runtime';
 import {
   addToOfflineDraft,
@@ -202,14 +205,30 @@ export function CounterOfflineSale({
                           type="button"
                           variant="outline"
                           className="min-h-11"
-                          disabled={option.canonicalUnitsPerSaleUnit > row.unitsLeft}
-                          onClick={() => void change(addToOfflineDraft(draft, row, option, new Date()))}
+                          disabled={
+                            offlineSaleUnitsLeft(row, option) < 1 ||
+                            Boolean(option.notSellableReason)
+                          }
+                          title={option.notSellableReason}
+                          onClick={() =>
+                            void change(addToOfflineDraft(draft, row, option, new Date()))
+                          }
                         >
                           Add {saleUnitLabel(option, row.dosageForm).toLowerCase()}
                         </Button>
                       ))
                     )}
                   </div>
+                  {row.saleUnits
+                    .filter((option) => option.notSellableReason)
+                    .map((option) => (
+                      <p
+                        key={`reason:${option.kind}:${option.packLevelId}:${option.canonicalUnitsPerSaleUnit}`}
+                        className="basis-full text-xs text-text-muted"
+                      >
+                        {saleUnitLabel(option, row.dosageForm)}: {option.notSellableReason}
+                      </p>
+                    ))}
                 </li>
               ))}
             </ul>
@@ -326,12 +345,7 @@ export function CounterOfflineSale({
           </p>
         ) : null}
         {draft.lines.length > 0 ? (
-          <Button
-            type="button"
-            variant="ghost"
-            className="min-h-11"
-            onClick={() => void discard()}
-          >
+          <Button type="button" variant="ghost" className="min-h-11" onClick={() => void discard()}>
             Discard this bill
           </Button>
         ) : null}
@@ -439,8 +453,10 @@ export function OfflinePaidCard({ paid, onNext }: { paid: OfflinePaid; onNext: (
       </div>
       {preview ? (
         <pre
+          role="region"
           aria-label={`Receipt ${paid.receipt.receiptNumber}`}
-          className="max-h-80 overflow-auto rounded-md border border-border-subtle bg-surface-raised p-3 font-mono text-xs text-text-body"
+          tabIndex={0}
+          className="max-h-80 overflow-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring rounded-md border border-border-subtle bg-surface-raised p-3 font-mono text-xs text-text-body"
         >
           {preview}
         </pre>
@@ -487,7 +503,12 @@ export function OfflineQueue({
       {queued.length === 0 ? (
         <p className="text-sm text-text-muted">No offline sale is waiting on this computer.</p>
       ) : (
-        <div className="overflow-x-auto">
+        <div
+          role="region"
+          aria-label="Offline sales waiting"
+          tabIndex={0}
+          className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
           <table className="w-full min-w-[28rem] text-sm">
             <thead>
               <tr className="border-b border-border-subtle text-left">

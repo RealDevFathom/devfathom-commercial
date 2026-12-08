@@ -48,6 +48,8 @@ type Candidate = {
   pin: boolean;
   deny?: string;
   assignedTo?: string;
+  /** Personal ALLOW grants, for example the owner's all-branches grant. */
+  grants?: string[];
 };
 
 const administratorWithoutFinance: Candidate = {
@@ -91,6 +93,35 @@ const candidates: Candidate[] = [
     orgRole: 'finance',
     status: 'ACTIVE',
     pin: true,
+    // OW4: a finance administrator is not the owner: they reach the branch they are assigned to.
+    assignedTo: branchId,
+  },
+  {
+    key: 'finance_admin_unassigned',
+    organizationId,
+    role: 'ADMIN',
+    orgRole: 'finance',
+    status: 'ACTIVE',
+    pin: true,
+  },
+  {
+    key: 'finance_admin_other_branch',
+    organizationId,
+    role: 'ADMIN',
+    orgRole: 'finance',
+    status: 'ACTIVE',
+    pin: true,
+    assignedTo: otherBranchId,
+  },
+  {
+    key: 'finance_holder_other_branch',
+    organizationId,
+    role: 'ADMIN',
+    orgRole: 'finance',
+    status: 'ACTIVE',
+    pin: true,
+    assignedTo: otherBranchId,
+    grants: ['pharmacy:all-branches'],
   },
   {
     key: 'owner_counter_deny',
@@ -100,6 +131,9 @@ const candidates: Candidate[] = [
     status: 'ACTIVE',
     pin: true,
     deny: 'pharmacy:counter',
+    // OW4: any deny stops them being the owner (organisation-wide), so they work at this branch
+    // by assignment, which is what this case is about: a counter deny does not matter here.
+    assignedTo: branchId,
   },
   {
     key: 'owner_admin_deny',
@@ -181,9 +215,16 @@ const candidates: Candidate[] = [
 ];
 const financeScenarios = (['finance', 'owner-operator'] as const).map((roleKey, index) => {
   const orgRole = roleKey === 'finance' ? 'system_finance' : roleKey;
-  const maker: Candidate = { ...administratorWithoutFinance, key: `${roleKey}_maker`, orgRole };
+  const branch = id(`finance_branch_${index}`);
+  // OW4: a finance administrator works at the branch they are assigned to.
+  const maker: Candidate = {
+    ...administratorWithoutFinance,
+    key: `${roleKey}_maker`,
+    orgRole,
+    assignedTo: branch,
+  };
   const signer: Candidate = { ...maker, key: `${roleKey}_signer` };
-  return { roleKey, maker, signer, branch: id(`finance_branch_${index}`) };
+  return { roleKey, maker, signer, branch };
 });
 const userId = (candidate: Candidate) => id(candidate.key);
 const pairRecorder: Candidate = {
@@ -201,6 +242,8 @@ const pairOwner: Candidate = {
   orgRole: 'finance',
   status: 'ACTIVE',
   pin: true,
+  // OW4: a finance administrator is not the owner: they work at the branch they are assigned to.
+  assignedTo: pairBranchId,
 };
 
 type Deps = {
@@ -403,16 +446,30 @@ beforeAll(async () => {
           );
         }
       }
+      for (const capability of person.grants ?? []) {
+        await client.query(
+          `INSERT INTO user_permission_overrides (id,"organizationId","userId",capability,effect,reason,"updatedAt") VALUES ($1,$2,$3,$4,'ALLOW','owner-given access',now())`,
+          [`${user}_grant_${capability}`, org, user, capability]
+        );
+      }
       if (person.deny) {
         await client.query(
           `INSERT INTO user_permission_overrides (id,"organizationId","userId",capability,effect,reason,"updatedAt") VALUES ($1,$2,$3,$4,'DENY','fixture',now())`,
           [`${user}_deny`, org, user, person.deny]
         );
       }
-      if (person.assignedTo) {
+      // OW4: the read-only administrator and the owner with a manage deny work at every branch
+      // these cases use; a role ADMIN reaches a branch only by assignment.
+      const worksAt = [
+        ...(person.assignedTo ? [person.assignedTo] : []),
+        ...(person === readOnlyAdministrator || person === ownerWithManageDeny
+          ? [branchId, ...financeScenarios.map((scenario) => scenario.branch)]
+          : []),
+      ];
+      for (const [index, branch] of worksAt.entries()) {
         await client.query(
           `INSERT INTO pharmacy_branch_assignments (id,"organizationId","branchId","userId",active,"updatedAt") VALUES ($1,$2,$3,$4,true,now())`,
-          [`${user}_assignment`, org, person.assignedTo, user]
+          [`${user}_assignment_${index}`, org, branch, user]
         );
       }
     }
@@ -533,7 +590,13 @@ describeDb('DEV-103 who else could approve a supplier expense invoice reversal',
     expect([...countedKeys].sort()).toEqual([...approved].sort());
     // Spelled out, so a change to either side shows which person moved.
     expect([...approved].sort()).toEqual(
-      ['owner_counter', 'owner_counter_deny', 'owner_no_counter', 'owner_other_branch'].sort()
+      [
+        'owner_counter',
+        'owner_counter_deny',
+        'owner_no_counter',
+        'owner_other_branch',
+        'finance_holder_other_branch',
+      ].sort()
     );
     for (const key of [
       'admin_without_finance',
@@ -545,6 +608,9 @@ describeDb('DEV-103 who else could approve a supplier expense invoice reversal',
       'manager_here',
       'manager_other_branch',
       'owner_other_org',
+      // OW4: a finance administrator who is not assigned to the branch reaches nothing there.
+      'finance_admin_unassigned',
+      'finance_admin_other_branch',
     ]) {
       expect(refusals[key], key).toMatch(/FORBIDDEN|UNAUTHORIZED/);
     }

@@ -1,3 +1,4 @@
+import { removeConvertedBranchAccessOnDemotion } from '@/lib/team/converted-grant';
 import { isPharmacyFinanceAction } from '@/lib/abac/pharmacy-finance-actions';
 /**
  * DEV-959B — the one guard every change to a pharmacy member's access goes through.
@@ -36,7 +37,12 @@ import {
   pharmacySubRoleStates,
   type PharmacySubRoleState,
 } from '@/lib/abac/pharmacy-sub-roles';
-import { isWeightyPharmacySubRole } from '@/lib/abac/pharmacy-sub-role-weight';
+import {
+  ALL_BRANCHES_ACTION,
+  ALL_BRANCHES_ROLE_REFUSAL,
+  ALL_BRANCHES_SUB_ROLE_KEY,
+  isWeightyPharmacySubRole,
+} from '@/lib/abac/pharmacy-sub-role-weight';
 import { approvalAuthenticatorPartySelect } from '@/lib/approval-authenticator';
 import type { AuthzDb } from '@/lib/authz';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -500,7 +506,51 @@ export async function guardPharmacyAccessChanges<T>(
       before: Object.fromEntries(before.states),
       after: Object.fromEntries(after.states),
     });
+    // OW2: the all-branches ability belongs to a person, never to a role. A role that carries
+    // it as an exact ALLOW is refused when it is given to someone (the resolver also ignores it).
+    if (
+      roleChanged &&
+      targetAfter.organizationRole?.permissions.some(
+        (rule) => rule.capability === ALL_BRANCHES_ACTION && rule.effect === 'ALLOW'
+      )
+    )
+      throw new TRPCError({ code: 'FORBIDDEN', message: ALL_BRANCHES_ROLE_REFUSAL });
+    // OW3: moved away from role ADMIN, a person converted from administrator loses the all-branches
+    // reach the conversion kept for them (an owner-given grant stays). Same transaction, audited.
+    if (targetBefore && targetBefore.role === 'ADMIN' && targetAfter.role !== 'ADMIN')
+      await removeConvertedBranchAccessOnDemotion(tx, {
+        organizationId: input.organizationId,
+        userId: targetAfter.id,
+        userName: targetAfter.name,
+        from: targetBefore.role,
+        to: targetAfter.role,
+        actor: {
+          id: actor?.id ?? null,
+          name: actor?.name ?? (input.actor.kind === 'system' ? input.actor.source : null),
+          role: actor?.role ?? null,
+          source:
+            input.actor.kind === 'member'
+              ? 'TRPC'
+              : input.actor.source === 'SCIM'
+                ? 'REST_API'
+                : input.actor.source === 'SSO'
+                  ? 'AUTH'
+                  : 'SYSTEM',
+        },
+      });
     if (!relevant) continue;
+
+    // OW2: one owner test for the all-branches ability, definition A (`hasAllCapabilityAccess`):
+    // only the live owner gives or takes it, for anyone including themselves.
+    if (
+      input.actor.kind === 'member' &&
+      changed.includes(ALL_BRANCHES_SUB_ROLE_KEY) &&
+      !(actor && hasAllCapabilityAccess(actor))
+    )
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Only the owner can change who works at every branch.',
+      });
 
     if (input.actor.kind === 'member' && actor) {
       const refusal = accessEditRefusal(

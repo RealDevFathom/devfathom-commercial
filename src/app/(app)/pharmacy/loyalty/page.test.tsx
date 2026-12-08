@@ -13,6 +13,9 @@ const mocks = vi.hoisted(() => ({
   redemptions: vi.fn(),
   replace: vi.fn(),
 }));
+vi.mock('@/lib/trpc', () => ({
+  trpc: { approvalAuthenticator: { mode: { useQuery: () => ({ data: { required: true } }) } } },
+}));
 vi.mock('next/navigation', async () => ({
   ...(await vi.importActual<typeof import('next/navigation')>('next/navigation')),
   useRouter: () => ({ replace: mocks.replace }),
@@ -110,7 +113,7 @@ describe('DEV-746 earning rate card', () => {
     expect(screen.getByText(/Version 2, in effect since 10 Nov 2026\. /)).toBeInTheDocument();
     const history = screen.getByRole('region', { name: 'Earning rate history' });
     expect(history).toHaveTextContent('1.5% of spend');
-    expect(history).toHaveTextContent('1 Nov 2026, 8:00 AM UTC');
+    expect(history).toHaveTextContent('1 Nov 2026, 1:00 PM PKT');
     expect(history).not.toHaveTextContent('2026-11-01 08:00');
   });
   it('asks for the custom amount only when a custom option is chosen', async () => {
@@ -124,6 +127,26 @@ describe('DEV-746 earning rate card', () => {
   });
 });
 
+describe('P35 the earning-rate form starts from the rate in force', () => {
+  const inForce = (rule: object) => {
+    const current = { id: 'program-3', version: 3, effectiveFrom: new Date('2026-11-20'), ...rule };
+    mocks.earnRate.mockResolvedValue({ current, versions: [current] });
+  };
+  it('selects the saved preset, not the first one', async () => {
+    inForce({ earnMode: 'PERCENT_OF_SPEND', earnPoints: 200, perSpendMinor: 1_000_000 });
+    await show();
+    expect(screen.getByRole('radio', { name: '2% of spend' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: '1% of spend' })).not.toBeChecked();
+  });
+  it('shows a saved 2.5% as 2.5%, so saving another setting keeps it', async () => {
+    inForce({ earnMode: 'PERCENT_OF_SPEND', earnPoints: 250, perSpendMinor: 1_000_000 });
+    await show();
+    expect(screen.getByRole('radio', { name: 'A percentage of spend I choose' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: '1% of spend' })).not.toBeChecked();
+    expect(screen.getByLabelText('Percentage of spend')).toHaveValue('2.5');
+  });
+});
+
 describe('ordinary loyalty history page', () => {
   it('opens on the customer list with balances instead of an empty selection box', async () => {
     await show();
@@ -132,7 +155,7 @@ describe('ordinary loyalty history page', () => {
         selector: ':not([data-select-field-native][aria-hidden="true"])',
       })
     ).toBeInTheDocument();
-    expect(screen.getByLabelText('Name, phone or loyalty number')).toBeInTheDocument();
+    expect(screen.getByLabelText('Name or phone number')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Search' })).toHaveAttribute('type', 'submit');
     expect(screen.getByRole('link', { name: /Retail customer/ })).toHaveAttribute(
       'href',
@@ -140,7 +163,7 @@ describe('ordinary loyalty history page', () => {
     );
     const row = screen.getByRole('link', { name: /Retail customer/ }).closest('tr')!;
     expect(row).toHaveTextContent('ending 1234');
-    expect(row).toHaveTextContent('customer-a');
+    expect(row).not.toHaveTextContent('customer-a');
     expect(row).toHaveTextContent('14');
     expect(screen.queryByText('Choose an account')).not.toBeInTheDocument();
     expect(mocks.customers).toHaveBeenCalledWith({ branchId: 'branch-a', query: '' });
@@ -149,7 +172,7 @@ describe('ordinary loyalty history page', () => {
   it('searches as the user types without a submit', async () => {
     vi.useFakeTimers();
     await show({ branchId: 'branch-a' });
-    fireEvent.change(screen.getByLabelText('Name, phone or loyalty number'), {
+    fireEvent.change(screen.getByLabelText('Name or phone number'), {
       target: { value: 'Ahmed' },
     });
     expect(mocks.replace).not.toHaveBeenCalled();
@@ -382,6 +405,11 @@ describe('DEV-764 loyalty owner console', () => {
     expect(screen.getByText('Expiry of earned points')).toBeInTheDocument();
     expect(screen.getByLabelText('Number of points')).toBeRequired();
     expect(screen.getByLabelText('Reason')).toBeRequired();
+    const code = screen.getByLabelText('Your manager authenticator code');
+    expect(code).toHaveAttribute('pattern', '[0-9]{6}');
+    expect(code).toHaveAccessibleDescription(/Owners can leave it blank/);
+    expect(code).not.toHaveAccessibleDescription(/Managers re-enter/);
+    expect(screen.getByText(/^Each adjustment is kept in the ledger/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Record adjustment' })).toHaveAttribute(
       'type',
       'submit'
@@ -503,6 +531,26 @@ describe('DEV-764 one balance across branches and membership', () => {
       'submit'
     );
     expect(screen.getByRole('button', { name: 'Record adjustment' })).toBeInTheDocument();
+  });
+
+  it('lists customers without showing the internal customer id as a loyalty number', async () => {
+    mocks.customers.mockResolvedValue({
+      customers: [
+        {
+          id: 'cm-internal-id-9f3',
+          displayName: 'Retail customer',
+          phoneLast4: '1234',
+          pointsBalance: 20,
+          loyaltyActive: true,
+        },
+      ],
+      hasMore: false,
+    });
+    await show();
+    const directory = screen.getByRole('region', { name: 'Loyalty customers' });
+    expect(within(directory).queryByRole('columnheader', { name: 'Loyalty no.' })).toBeNull();
+    expect(directory).not.toHaveTextContent('cm-internal-id-9f3');
+    expect(within(directory).getByRole('columnheader', { name: 'Membership' })).toBeVisible();
   });
 
   it('marks a deactivated member, offers re-enrolment and withholds adjustment', async () => {

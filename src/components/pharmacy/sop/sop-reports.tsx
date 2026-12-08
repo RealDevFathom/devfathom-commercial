@@ -17,8 +17,7 @@ function daysBefore(day: string, count: number) {
   return date.toISOString().slice(0, 10);
 }
 
-const head =
-  'px-3 py-2 font-mono text-xs font-semibold tracking-wide text-text-muted uppercase';
+const head = 'px-3 py-2 font-mono text-xs font-semibold tracking-wide text-text-muted uppercase';
 const cell = 'px-3 py-2 text-sm text-text-body';
 
 export function SopReportsView({
@@ -62,7 +61,7 @@ export function SopReportsView({
               onChange={(event) => setDraft({ ...draft, from: event.target.value })}
             />
           </Field>
-          <Field label="To">
+          <Field label="To (included)">
             <input
               type="date"
               className={fieldClass}

@@ -39,9 +39,14 @@ export class PharmacyCutoverError extends Error {
       | 'ROLLBACK_WINDOW_EXPIRED'
       | 'ALREADY_ROLLED_BACK'
       | 'INVALID_WINDOW'
+      | 'ROLLBACK_BEFORE_CUTOVER'
       | 'ARCHIVE_REQUIRED'
   ) {
-    super(reason);
+    super(
+      reason === 'ROLLBACK_BEFORE_CUTOVER'
+        ? 'A rollback cannot be dated before the cutover it reverses.'
+        : reason
+    );
     this.name = 'PharmacyCutoverError';
   }
 }
@@ -187,6 +192,9 @@ export async function rollBack(
 ) {
   const cutover = await activeCutover(db, scope);
   if (!cutover) throw new PharmacyCutoverError('NOT_CUT_OVER');
+  if (input.at < cutover.effectiveAt) {
+    throw new PharmacyCutoverError('ROLLBACK_BEFORE_CUTOVER');
+  }
   if (cutover.rollbackDeadline !== null && input.at > cutover.rollbackDeadline) {
     throw new PharmacyCutoverError('ROLLBACK_WINDOW_EXPIRED');
   }
@@ -243,7 +251,9 @@ export async function cutoverWindowTransactionCount(
       branchId: scope.branchId,
       createdAt: {
         gte: cutover.effectiveAt,
-        ...(rollback ? { lte: rollback.effectiveAt } : {}),
+        // Open window: bounded at now, so a sale stamped later than this read
+        // (clock skew, a future-dated import) is not counted as already recorded.
+        lte: rollback ? rollback.effectiveAt : new Date(),
       },
     },
   });

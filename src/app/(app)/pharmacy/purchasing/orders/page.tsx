@@ -1,3 +1,6 @@
+import { approvalSecretKindFor } from '@/lib/approval-authenticator';
+import { OWN_APPROVAL_INPUT, type OwnApprovalKind } from '@/lib/approval-secret-input';
+import { APPROVAL_BLOCKED } from '@/lib/pharmacy/purchase-approval';
 import { ProgressiveLines } from '../_components/progressive-lines';
 import { BranchPicker, resolveBranch } from '../_components/branch-scope';
 import { LostDemandAdvicePanel, type LostDemandPanelState } from './lost-demand-advice';
@@ -11,6 +14,7 @@ import { Stat } from '@/components/ui/stat';
 import { StatusPill } from '@/components/ui/status-pill';
 import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule } from '@/lib/entitlements';
+import { readBrandMixAccess } from '@/lib/pharmacy/brand-mix-access';
 import { actorCanProcure } from '@/lib/pharmacy/procurement-access';
 import { isSoloPharmacyOwner } from '@/lib/pharmacy/solo-owner';
 import type { QuoteComparisonRow } from '@/lib/pharmacy/purchasing';
@@ -96,6 +100,7 @@ export default async function PharmacyOrdersPage({
   const query = await searchParams;
   const notice = noticeFrom(query);
   const ctx = await tenantContext();
+  const brandMix = await readBrandMixAccess(ctx);
   if (!ctx)
     return <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled={false} />;
   const moduleEnabled = hasModule(ctx.entitlements, 'pharmacy-procurement');
@@ -129,6 +134,10 @@ export default async function PharmacyOrdersPage({
       <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled={moduleEnabled} />
     );
   }
+
+  const approvalKind = soloOwner
+    ? await approvalSecretKindFor(ctx.db, ctx.entitlements.organizationId)
+    : 'PIN';
 
   const requestedRequisition = param(query, 'req');
   const requestedOrder = param(query, 'po');
@@ -466,11 +475,12 @@ export default async function PharmacyOrdersPage({
       revalidatePath(ROUTE);
       next = destination(ROUTE, { message, kind: 'success' }, { po: purchaseOrderId });
     } catch (error) {
-      next = destination(
-        ROUTE,
-        { ...outcome.failure(error, 'Could not move the order on.'), kind: 'error' },
-        { po: purchaseOrderId }
-      );
+      const failure = outcome.failure(error, 'Could not move the order on.');
+      const message =
+        failure.message === APPROVAL_BLOCKED && approvalKind === 'CODE'
+          ? 'An authorized approver must enter a valid authenticator code.'
+          : failure.message;
+      next = destination(ROUTE, { ...failure, message, kind: 'error' }, { po: purchaseOrderId });
     }
     return next;
   }
@@ -479,7 +489,7 @@ export default async function PharmacyOrdersPage({
     return (
       <PurchasingOutcomeScope>
         <PurchasingHeader heading={HEADING} description={DESCRIPTION} />
-        <PurchasingTabs active={ROUTE} />
+        <PurchasingTabs active={ROUTE} brandMix={brandMix} />
         <NoticeBanner notice={notice} />
         <PurchasingOutcomes />
         <LoadFailure
@@ -522,7 +532,7 @@ export default async function PharmacyOrdersPage({
   return (
     <PurchasingOutcomeScope>
       <PurchasingHeader heading={HEADING} description={description} />
-      <PurchasingTabs active={ROUTE} />
+      <PurchasingTabs active={ROUTE} brandMix={brandMix} />
       <NoticeBanner notice={notice} />
       <PurchasingOutcomes />
 
@@ -695,6 +705,7 @@ export default async function PharmacyOrdersPage({
         <div className="min-w-0 space-y-6">
           {order ? (
             <OrderDetailPanel
+              approvalKind={approvalKind}
               actorId={ctx.session.user.id}
               canApprove={canApprove}
               soloOwnerEligible={
@@ -1126,6 +1137,7 @@ function RequisitionDetailPanel({
 }
 
 function OrderDetailPanel({
+  approvalKind,
   order,
   landed,
   actorId,
@@ -1137,6 +1149,7 @@ function OrderDetailPanel({
   timeZone,
   onAdvance,
 }: {
+  approvalKind: OwnApprovalKind;
   order: PurchaseOrderDetail;
   landed: {
     payableMinor: number;
@@ -1164,6 +1177,7 @@ function OrderDetailPanel({
   timeZone?: string | null;
   onAdvance: (form: FormData) => Promise<string>;
 }) {
+  const approval = OWN_APPROVAL_INPUT[approvalKind];
   // PUR-02 segregation of duties, stated before the button is pressed rather
   // than as a refusal afterwards.
   // The solo owner is the one exception: there is nobody else to decide.
@@ -1358,14 +1372,20 @@ function OrderDetailPanel({
               />
               {selfApproval ? (
                 <TextField
-                  label="Owner PIN"
+                  label={approvalKind === 'CODE' ? 'Owner authenticator code' : 'Owner PIN'}
+                  maxLength={approval.maxLength}
+                  pattern={approval.pattern}
                   name="approvalPin"
                   notice={notice}
                   type="password"
                   inputMode="numeric"
                   autoComplete="off"
                   required
-                  hint="Sole active owners may approve with PIN reauthentication. The exception is audited."
+                  hint={
+                    approvalKind === 'CODE'
+                      ? `${approval.description} Sole active owners may approve this way. The exception is audited.`
+                      : 'Sole active owners may approve with PIN reauthentication. The exception is audited.'
+                  }
                 />
               ) : null}
               <SubmitButton name="action" value="approve">

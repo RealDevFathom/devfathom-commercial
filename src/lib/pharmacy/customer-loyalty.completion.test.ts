@@ -83,7 +83,13 @@ function fixture() {
         .fn()
         .mockResolvedValue({ id: 'customer-a', patientId: 'patient-a', active: true }),
     },
-    patientConsent: { findFirst: vi.fn().mockResolvedValue({ granted: true, revokedAt: null }) },
+    patientConsent: {
+      findMany: vi
+        .fn()
+        .mockResolvedValue([
+          { granted: true, revokedAt: null, recordedAt: new Date('2026-01-01T00:00:00.000Z') },
+        ]),
+    },
     pharmacyTender: {
       create: vi.fn().mockResolvedValue({ id: 'tender-a', createdAt: new Date() }),
     },
@@ -104,7 +110,9 @@ describe('ordinary loyalty settlement completion (held policy fixtures excluded)
   beforeEach(() => vi.clearAllMocks());
   it('refuses revoked consent before tender or point writes', async () => {
     const { db } = fixture();
-    db.patientConsent.findFirst.mockResolvedValue({ granted: false, revokedAt: null });
+    db.patientConsent.findMany.mockResolvedValue([
+      { granted: false, revokedAt: null, recordedAt: new Date('2026-01-01T00:00:00.000Z') },
+    ]);
     await expect(redeemSalePoints(db as never, scope, input)).rejects.toThrow(
       'LOYALTY_CONSENT_REQUIRED'
     );

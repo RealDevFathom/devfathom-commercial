@@ -1,7 +1,8 @@
 /**
  * DEV-955 — a prescription check (the RX-03 review of a counter sale line) is decided (signed,
  * overridden, verified or any other decision) only by a person who may act at that sale's branch:
- * an active assignment to the branch, or an organisation admin, the counter's branch rule. A
+ * an active assignment to the branch, or reaching every branch (the owner, or the personal
+ * all-branches grant; role ADMIN alone does not), the counter's branch rule. A
  * person on leave is not available: they may not decide a check and the solo rule does not count
  * them. The solo rule's "who else could sign here" (`otherRxReviewSigners`) is exactly the set
  * `decideReview` accepts, apart from the requester.
@@ -42,8 +43,12 @@ const ids = {
   here: `user_d955_here_${suffix}`,
   /** A pharmacist assigned only to another branch of the same organisation. */
   elsewhere: `user_d955_elsewhere_${suffix}`,
-  /** An organisation admin holding the dispensing right, assigned to no branch. */
+  /** A mere role ADMIN holding the dispensing right, assigned to no branch (reaches nothing). */
   admin: `user_d955_admin_${suffix}`,
+  /** The owner (ADMIN with `*`), holding the dispensing right, assigned to no branch. */
+  owner: `user_d955_owner_${suffix}`,
+  /** A non-owner with the dispensing right and the personal all-branches grant, no assignment. */
+  holder: `user_d955_holder_${suffix}`,
   /** A pharmacist assigned here, marked on leave. */
   onLeave: `user_d955_leave_${suffix}`,
   /** A pharmacist assigned here, made inactive. */
@@ -90,6 +95,15 @@ const PEOPLE: Person[] = [
   person(ids.here),
   person(ids.elsewhere, { branchId: ids.otherBranch }),
   person(ids.admin, { role: 'ADMIN', grants: [['pharmacy:dispense', 'ALLOW']], branchId: null }),
+  person(ids.owner, {
+    role: 'ADMIN',
+    grants: [
+      ['pharmacy:dispense', 'ALLOW'],
+      ['*', 'ALLOW'],
+    ],
+    branchId: null,
+  }),
+  person(ids.holder, { grants: [['pharmacy:dispense', 'ALLOW']], branchId: null }),
   person(ids.onLeave, { status: 'ON_LEAVE' }),
   person(ids.inactive, { status: 'INACTIVE' }),
   person(ids.customAllow, { grants: [['pharmacy:dispense', 'ALLOW']] }),
@@ -108,7 +122,7 @@ const byId = (id: string) => PEOPLE.find((entry) => entry.id === id)!;
 /** Everyone the decision rule and the solo rule are compared over: all but the requester. */
 const CANDIDATES = PEOPLE.filter((entry) => entry.id !== ids.seller);
 /** Who may decide this branch's checks (and so who the solo rule counts). */
-const ACCEPTED = [ids.here, ids.admin, ids.customAllow, ids.suspendedProfile].sort();
+const ACCEPTED = [ids.here, ids.owner, ids.holder, ids.customAllow, ids.suspendedProfile].sort();
 
 const rulesId = pharmacyRegulatoryFixture(ids.branch).rules.id;
 const businessDate = new Date(`${workspaceToday('UTC')}T00:00:00.000Z`);
@@ -320,6 +334,14 @@ beforeAll(async () => {
   await tenant(async (tx) => {
     await tx.branchRegulatoryProfile.create({
       data: { ...profile, premises: { addressLine: '1 Road', city: 'Lahore' } },
+    });
+    await tx.userPermissionOverride.create({
+      data: {
+        userId: ids.holder,
+        capability: 'pharmacy:all-branches',
+        effect: 'ALLOW',
+        reason: 'OW3 personal all-branches grant',
+      },
     });
     await tx.userPermissionOverride.create({
       data: {
@@ -615,13 +637,27 @@ describeIfDatabase('prescription checks are decided only at the signer’s branc
     ]);
   });
 
-  it('accepts an organisation admin with the dispensing right at any of its branches', async () => {
+  it('refuses a mere organisation admin with the dispensing right at a branch they are not assigned to', async () => {
     const sale = await ringUp();
-    await decide(ids.admin, { reviewItemId: sale.reviewItemId, kind: 'SIGN' });
-    expect(await decisions(sale.reviewItemId)).toEqual([
-      { actorUserId: ids.admin, kind: 'SIGN', signedAt: expect.any(Date) },
-    ]);
+    await expect(
+      decide(ids.admin, { reviewItemId: sale.reviewItemId, kind: 'SIGN' })
+    ).rejects.toMatchObject(BRANCH_REFUSAL);
+    expect(await decisions(sale.reviewItemId)).toEqual([]);
   });
+
+  it.each([
+    ['the owner', 'owner'],
+    ['a holder of the all-branches grant', 'holder'],
+  ] as const)(
+    'accepts %s with the dispensing right at any of its branches',
+    async (_label, key) => {
+      const sale = await ringUp();
+      await decide(ids[key], { reviewItemId: sale.reviewItemId, kind: 'SIGN' });
+      expect(await decisions(sale.reviewItemId)).toEqual([
+        { actorUserId: ids[key], kind: 'SIGN', signedAt: expect.any(Date) },
+      ]);
+    }
+  );
 
   it('refuses a pharmacist on leave, although assigned here', async () => {
     const sale = await ringUp();
@@ -691,8 +727,8 @@ describeIfDatabase('prescription checks are decided only at the signer’s branc
     }
     accepted.sort();
     expect(counted).toEqual(accepted);
-    // Own branch, admin, a custom role granting the right and a suspended staff profile (which
-    // governs only the PIN) are in; another branch, on leave, inactive, a custom role or a personal
+    // Own branch, the owner, an all-branches holder, a custom role granting the right and a suspended staff profile (which
+    // governs only the PIN) are in; another branch, a mere admin, on leave, inactive, a custom role or a personal
     // override denying the right, a cashier and another organisation are out.
     expect(accepted).toEqual(ACCEPTED);
     expect((await decisions(sale.reviewItemId)).map((row) => row.actorUserId).sort()).toEqual(

@@ -105,13 +105,17 @@ type Where = Record<string, unknown>;
 function world() {
   const users = new Map<string, Member>(
     [
-      member('owner', 'EMPLOYEE', 'owner'),
+      member('owner', 'ADMIN', 'owner'),
       member('admin', 'ADMIN', null),
       member('manager', 'EMPLOYEE', 'manager'),
       member('cashier', 'EMPLOYEE', 'cashier'),
       member('stranger', 'EMPLOYEE', 'cashier', 'org-2'),
     ].map((user) => [user.id, user])
   );
+  const assignments = new Map<string, string[]>([
+    ['manager', ['branch-1']],
+    ['cashier', ['branch-1']],
+  ]);
   const profiles: Profile[] = [];
   const credentials: Credential[] = [];
   let sequence = 0;
@@ -185,6 +189,24 @@ function world() {
           [...users.values()].filter(
             (user) => user.organizationId === where.organizationId && user.id !== where.id.not
           )
+      ),
+    },
+    // The active branches `branchReach` lists for the owner: the one the manager and the cashier share.
+    pharmacyBranch: {
+      findMany: vi.fn(async ({ where }: { where: { organizationId: string } }) =>
+        where.organizationId === ORG ? [{ id: 'branch-1' }] : []
+      ),
+    },
+    // Branch assignments: the manager and the cashier share branch-1.
+    pharmacyBranchAssignment: {
+      findMany: vi.fn(async ({ where }: { where: { userId: string } }) =>
+        (assignments.get(where.userId) ?? []).map((branchId) => ({ branchId }))
+      ),
+      findFirst: vi.fn(
+        async ({ where }: { where: { userId: string; branchId: { in: string[] } } }) =>
+          (assignments.get(where.userId) ?? []).some((id) => where.branchId.in.includes(id))
+            ? { id: 'assignment' }
+            : null
       ),
     },
     restaurantBranch: {

@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { useWorkspaceTimeZone } from '@/components/entitlements-provider';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { inferRouterOutputs } from '@trpc/server';
 import { PackageCheck, Search, ShoppingBasket, Store, Truck } from 'lucide-react';
@@ -38,7 +38,7 @@ export function customerOrderingErrorMessage(error: { message: string }) {
   return messages[error.message] ?? error.message;
 }
 
-function OrderCard({
+export function OrderCard({
   order,
   staff,
   runnerUserId,
@@ -126,9 +126,12 @@ function OrderCard({
       {order.runner ? (
         <p className="mt-3 text-xs text-text-muted">Runner: {order.runner.name}</p>
       ) : null}
-      {['PROPOSED', 'ACCEPTED', 'PACKING'].includes(order.status) ? (
+      {['PROPOSED', 'ACCEPTED', 'PACKING', 'READY_FOR_COLLECTION'].includes(order.status) ? (
         <p className="mt-3 text-xs text-text-muted">
-          Reservation expires {formatOrderDateTime(order.reservationExpiresAt, timeZone)}
+          {order.status === 'READY_FOR_COLLECTION'
+            ? 'Original reservation deadline'
+            : 'Reservation expires'}{' '}
+          {formatOrderDateTime(order.reservationExpiresAt, timeZone)}
         </p>
       ) : null}
       {staff && next ? (
@@ -168,7 +171,8 @@ function OrderCard({
                       ? 'Start counter sale'
                       : 'Complete order'}
           </Button>
-          {['PROPOSED', 'ACCEPTED', 'PACKING'].includes(order.status) ? (
+          {['PROPOSED', 'ACCEPTED', 'PACKING', 'READY_FOR_COLLECTION'].includes(order.status) &&
+          !order.counterSaleId ? (
             <>
               <Button
                 variant="destructive"
@@ -237,6 +241,8 @@ export function PharmacyCustomerOrderingConsole() {
   const currency = branchesQuery.data?.currency ?? 'PKR';
 
   const place = trpc.pharmacyOrdering.place.useMutation();
+  // X11a: one key per distinct order payload, reused when the same submit is retried.
+  const placeKey = useRef<{ signature: string; key: string } | null>(null);
   const cancelMine = trpc.pharmacyOrdering.cancelMine.useMutation();
   const transition = trpc.pharmacyOrdering.transition.useMutation();
   const startCheckout = trpc.pharmacyOrdering.startCheckout.useMutation();
@@ -270,7 +276,7 @@ export function PharmacyCustomerOrderingConsole() {
     setPending('place');
     setNotice(null);
     try {
-      await place.mutateAsync({
+      const payload = {
         branchId,
         ...(staff && actingCustomerId ? { customerId: actingCustomerId } : {}),
         fulfillment,
@@ -289,7 +295,13 @@ export function PharmacyCustomerOrderingConsole() {
           saleUnit: 'PACK' as const,
           quantity: line.quantity,
         })),
-      });
+      };
+      const signature = JSON.stringify(payload);
+      if (placeKey.current?.signature !== signature) {
+        placeKey.current = { signature, key: crypto.randomUUID() };
+      }
+      await place.mutateAsync({ ...payload, clientRequestKey: placeKey.current.key });
+      placeKey.current = null;
       setCart([]);
       setNotice({ tone: 'success', message: 'Order proposed and branch stock reserved.' });
       await refresh();
@@ -339,11 +351,11 @@ export function PharmacyCustomerOrderingConsole() {
       <div className="min-w-0 space-y-6">
         <SectionCard
           eyebrow="Storefront"
-          title="Orderable pharmacy catalogue"
+          title="Orderable pharmacy catalog"
           titleLevel={2}
           actions={
             <label className="relative block min-w-52">
-              <span className="sr-only">Search catalogue</span>
+              <span className="sr-only">Search catalog</span>
               <Search aria-hidden className="absolute top-2.5 left-3 size-4 text-text-muted" />
               <Input
                 className="pl-9"
@@ -399,7 +411,7 @@ export function PharmacyCustomerOrderingConsole() {
               role="alert"
               className="rounded-md border border-destructive/30 bg-destructive/5 p-6"
             >
-              <p className="text-sm text-destructive">Catalogue could not be loaded.</p>
+              <p className="text-sm text-destructive">Catalog could not be loaded.</p>
               <Button
                 className="mt-3"
                 variant="outline"

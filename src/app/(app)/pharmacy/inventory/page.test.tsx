@@ -13,9 +13,16 @@ const mocks = vi.hoisted(() => ({
   writeOff: vi.fn(),
   release: vi.fn(),
   releaseSafety: vi.fn(),
+  quarantineExpiring: vi.fn(),
   holds: vi.fn(),
   createLocation: vi.fn(),
   acknowledgeRecall: vi.fn(),
+  closeRecall: vi.fn(),
+  reach: vi.fn(),
+  untracked: vi.fn(),
+  noticeBranches: vi.fn(),
+  noticeBranchesFor: vi.fn(),
+  toAcknowledge: vi.fn(),
   can: vi.fn(),
   redirect: vi.fn(),
   assigned: vi.fn(),
@@ -23,8 +30,16 @@ const mocks = vi.hoisted(() => ({
   createCount: vi.fn(),
   approveCount: vi.fn(),
   witnessOptions: vi.fn(),
+  lotPage: vi.fn(),
+  totals: vi.fn(),
+  drafts: vi.fn(),
 }));
-vi.mock('next/navigation', () => ({ redirect: mocks.redirect }));
+vi.mock('next/navigation', () => ({
+  redirect: mocks.redirect,
+  useRouter: () => ({ replace: vi.fn() }),
+  usePathname: () => '/pharmacy/inventory',
+  useSearchParams: () => new URLSearchParams(),
+}));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: mocks.actor }));
 vi.mock('@/server/trpc', () => ({ createTRPCContext: mocks.context }));
 vi.mock('@/lib/entitlements', () => ({ hasModule: mocks.module }));
@@ -33,6 +48,22 @@ vi.mock('@/server/routers/pharmacy-inventory', () => ({
   admittedInventoryBranchIds: mocks.assigned,
   pharmacyInventoryRouter: { createCaller: mocks.caller },
 }));
+// RC3: what the person may do comes from the same reach the server checks; each test says who.
+vi.mock('@/lib/pharmacy/recall-branch-reach', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/pharmacy/recall-branch-reach')>()),
+  recallActorReach: mocks.reach,
+  recallNoticeBranchIdsFor: mocks.noticeBranchesFor,
+}));
+vi.mock('@/lib/pharmacy/untracked-stock', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/pharmacy/untracked-stock')>();
+  mocks.untracked.mockImplementation(actual.untrackedStockForMedicines);
+  mocks.toAcknowledge.mockImplementation(actual.recallBranchesToAcknowledgeFor);
+  return {
+    ...actual,
+    untrackedStockForMedicines: mocks.untracked,
+    recallBranchesToAcknowledgeFor: mocks.toAcknowledge,
+  };
+});
 vi.mock('./break-pack-form', () => ({
   BreakPackForm: (props: unknown) => {
     mocks.form(props);
@@ -49,6 +80,13 @@ vi.mock('@/lib/pharmacy/write-off-witness', async (importOriginal) => {
 vi.mock('@/lib/pharmacy/quarantine-holds', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/pharmacy/quarantine-holds')>()),
   listQuarantineHolds: mocks.holds,
+}));
+// The screen reads one page of each list and aggregate totals; these mocks answer from the same
+// per-test `lots` array, applying the status rules the database applies.
+vi.mock('@/lib/pharmacy/inventory-lot-page', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/pharmacy/inventory-lot-page')>()),
+  readInventoryStockTotals: mocks.totals,
+  readDraftLotsByMedicine: mocks.drafts,
 }));
 // Async server-component verification belongs to the migrated DB/browser lane.
 vi.mock('@/components/camera/cold-chain-camera-section', () => ({
@@ -80,6 +118,7 @@ const lot = {
   unitsPerPack: 10,
   receivedAt: new Date('2026-01-01'),
   batch: {
+    id: 'batch-a',
     medicineId: 'medicine',
     batchNumber: 'B-100',
     state: 'ACTIVE',
@@ -89,6 +128,27 @@ const lot = {
   balances: [available],
 };
 const lots = vi.fn();
+type TestLot = typeof lot;
+type StockStatus = 'sellable' | 'expired' | 'held' | 'all' | 'available' | 'stocked';
+const passed = (row: TestLot) => row.batch.expiresAt != null && row.batch.expiresAt <= new Date();
+const stocked = (row: TestLot, dispositions: string[]) =>
+  row.balances.some((b) => dispositions.includes(b.disposition) && b.onHandUnits > 0);
+const inStatus = (row: TestLot, status: StockStatus) =>
+  status === 'all'
+    ? true
+    : status === 'available'
+      ? stocked(row, ['AVAILABLE'])
+      : status === 'stocked'
+        ? stocked(row, ['AVAILABLE', 'QUARANTINE', 'DAMAGED'])
+        : status === 'sellable'
+          ? stocked(row, ['AVAILABLE']) && !passed(row)
+          : status === 'expired'
+            ? stocked(row, ['AVAILABLE']) && passed(row)
+            : stocked(row, ['QUARANTINE', 'DAMAGED']);
+const inventoryTransaction = vi.fn(
+  (read: (tx: { pharmacyInventoryLot: { findMany: typeof lots } }) => unknown) =>
+    read({ pharmacyInventoryLot: { findMany: lots } })
+);
 const nearExpiry = vi.fn();
 let ctx: ReturnType<typeof makeContext>;
 
@@ -99,12 +159,17 @@ function makeContext() {
     entitlements: {},
     requestMeta: { ip: '203.0.113.7' },
     db: {
+      organization: {
+        findFirst: vi.fn().mockResolvedValue({ requireApprovalAuthenticator: false }),
+      },
       pharmacyBranch: { findMany: vi.fn().mockResolvedValue([branch]) },
       pharmacyStockLocation: { findMany: vi.fn().mockResolvedValue([location]) },
       pharmacyInventoryLot: { findMany: lots },
+      $transaction: inventoryTransaction,
       pharmacyInventoryCount: { findMany: vi.fn().mockResolvedValue([]) },
       pharmacyInterbranchTransfer: { findMany: vi.fn().mockResolvedValue([]) },
       pharmacyRecallNotice: { findMany: vi.fn().mockResolvedValue([]) },
+      pharmacyManufacturingBatch: { findMany: vi.fn().mockResolvedValue([]) },
       pharmacyStockSignal: { findMany: vi.fn().mockResolvedValue([]) },
       // A colleague without a PIN is still assigned, so nobody is solo by default.
       user: { findMany: vi.fn().mockResolvedValue([]), count: vi.fn().mockResolvedValue(1) },
@@ -128,16 +193,31 @@ beforeEach(() => {
   mocks.assigned.mockResolvedValue(new Set([branch.id]));
   mocks.caller.mockReturnValue({
     nearExpiryBoard: nearExpiry,
+    inventoryLotPage: mocks.lotPage,
     temperatureZoneStatuses: vi.fn().mockResolvedValue([]),
     writeOff: mocks.writeOff,
     releaseQuarantinedPart: mocks.release,
     releaseSafetyQuarantine: mocks.releaseSafety,
+    quarantineExpiring: mocks.quarantineExpiring,
     createLocation: mocks.createLocation,
     acknowledgeRecall: mocks.acknowledgeRecall,
+    closeRecall: mocks.closeRecall,
     dailyCycleCountList: mocks.cycleList,
     createCount: mocks.createCount,
     approveCount: mocks.approveCount,
   });
+  mocks.reach.mockResolvedValue({ all: true, branchIds: new Set([branch.id]) });
+  mocks.noticeBranches.mockResolvedValue(new Set([branch.id]));
+  mocks.noticeBranchesFor.mockImplementation(
+    async (_db: unknown, _org: string, notices: { id: string }[]) =>
+      new Map(
+        await Promise.all(notices.map(async (n) => [n.id, await mocks.noticeBranches(n)] as const))
+      )
+  );
+  mocks.toAcknowledge.mockImplementation(
+    async (_db: unknown, _org: string, notices: { id: string }[]) =>
+      new Map(notices.map((n) => [n.id, new Set([branch.id])]))
+  );
   mocks.cycleList.mockResolvedValue([]);
   mocks.createCount.mockResolvedValue({});
   mocks.approveCount.mockResolvedValue({});
@@ -150,6 +230,50 @@ beforeEach(() => {
   mocks.holds.mockResolvedValue(new Map());
   nearExpiry.mockResolvedValue([]);
   lots.mockResolvedValue([lot]);
+  mocks.lotPage.mockImplementation(
+    async (input: { status: StockStatus; page?: number; pageSize?: number }) => {
+      const matching = ((await lots()) as TestLot[]).filter((row) => inStatus(row, input.status));
+      const pageSize = input.pageSize ?? 50;
+      const pageCount = Math.max(1, Math.ceil(matching.length / pageSize));
+      const page = Math.min(input.page ?? 1, pageCount);
+      return {
+        rows: matching.slice((page - 1) * pageSize, page * pageSize),
+        total: matching.length,
+        hasMore: page < pageCount,
+        page,
+        pageCount,
+        pageSize,
+      };
+    }
+  );
+  mocks.totals.mockImplementation(async () => {
+    const rows = (await lots()) as TestLot[];
+    const sum = (keep: (row: TestLot, b: TestLot['balances'][number]) => boolean) =>
+      rows.reduce(
+        (total, row) =>
+          total + row.balances.filter((b) => keep(row, b)).reduce((n, b) => n + b.onHandUnits, 0),
+        0
+      );
+    return {
+      sellableUnits: sum(
+        (row, b) => b.disposition === 'AVAILABLE' && b.onHandUnits > 0 && !passed(row)
+      ),
+      expiredUnits: sum(
+        (row, b) => b.disposition === 'AVAILABLE' && b.onHandUnits > 0 && passed(row)
+      ),
+      heldUnits: sum((_row, b) => b.disposition !== 'AVAILABLE'),
+    };
+  });
+  mocks.drafts.mockImplementation(async () => {
+    const rows = (await lots()) as TestLot[];
+    return new Map(
+      rows
+        .filter((row) =>
+          row.balances.some((b) => b.disposition === 'AVAILABLE' && b.onHandUnits > 0)
+        )
+        .map((row) => [row.batch.medicineId, row] as const)
+    );
+  });
 });
 
 describe('inventory table keyboard scrolling', () => {
@@ -297,6 +421,12 @@ describe('physical count prerequisites', () => {
     expect(card.queryByText(/create a location/i)).not.toBeInTheDocument();
     expect(card.queryByRole('button', { name: 'Freeze count scope' })).not.toBeInTheDocument();
     expect(card.queryByText('0', { exact: true })).not.toBeInTheDocument();
+  });
+
+  it('lets the count form shrink to one column so a long lot name cannot scroll the page sideways', async () => {
+    await show();
+    const form = screen.getByRole('button', { name: 'Freeze count scope' }).closest('form')!;
+    expect(form).toHaveClass('grid-cols-1', 'sm:grid-cols-2', 'min-w-0');
   });
 
   it('explains a missing location only when the branch has none', async () => {
@@ -613,6 +743,23 @@ describe('Quarantine resolution forms', () => {
     expect(within(form).getByText(/Confirm with your own PIN/)).toBeInTheDocument();
   });
 
+  it.each([true, false])(
+    'requires an authenticator code for a write-off witness (solo: %s)',
+    async (soloSelfWitness) => {
+      ctx.db.organization.findFirst.mockResolvedValueOnce({ requireApprovalAuthenticator: true });
+      mocks.witnessOptions.mockResolvedValueOnce({
+        soloSelfWitness,
+        witnesses: soloSelfWitness ? [] : [{ id: 'witness', name: 'Witness', title: 'Pharmacist' }],
+      });
+      await show();
+      const form = screen.getByRole('button', { name: 'Record write-off' }).closest('form')!;
+      const field = within(form).getByLabelText(/Witness authenticator code/i);
+      expect(field).toHaveAttribute('pattern', '[0-9]{6}');
+      expect(field).toHaveAttribute('maxlength', '6');
+      expect(within(form).getByText(/6-digit code/)).toBeInTheDocument();
+    }
+  );
+
   it('explains who can witness when nobody eligible is assigned (DEV-628)', async () => {
     await show();
     expect(screen.queryByRole('button', { name: 'Record write-off' })).not.toBeInTheDocument();
@@ -844,12 +991,15 @@ describe('Inventory pack-action integration', () => {
       unavailableReason: null,
       observedAt: expect.any(Number),
     });
-    expect(lots).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        where: { organizationId: 'org', branchId: branch.id },
-        orderBy: [{ batch: { expiresAt: 'asc' } }, { createdAt: 'asc' }],
-      })
-    );
+    // One page (50 lots) of each list is asked of the server, never the whole branch.
+    // The fourth read opens the recall picker on the first 20 batches, stock or not.
+    expect(mocks.lotPage).toHaveBeenCalledTimes(4);
+    expect(mocks.lotPage.mock.calls.map(([input]) => input)).toEqual([
+      { branchId: branch.id, status: 'sellable', page: 1 },
+      { branchId: branch.id, status: 'expired', page: 1 },
+      { branchId: branch.id, status: 'held', page: 1 },
+      { branchId: branch.id, status: 'all', sort: 'medicine', pageSize: 20, page: 1, search: '' },
+    ]);
     expect(screen.getByText('34 units · 3 sealed + 4 loose')).toBeVisible();
     expect(nearExpiry).toHaveBeenCalledExactlyOnceWith({ branchId: branch.id });
     expect(screen.getByRole('link', { name: 'Imported stock references' })).toHaveAttribute(
@@ -881,22 +1031,6 @@ describe('Inventory pack-action integration', () => {
     await show();
     expect(screen.getByText('5 boxes + 7 strips (570 tabs) · 5 sealed + 70 loose')).toBeVisible();
     expect(screen.queryByText(/570 units/)).not.toBeInTheDocument();
-    expect(lots).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        include: expect.objectContaining({
-          packLevel: {
-            select: {
-              presentation: {
-                select: {
-                  dosageForm: true,
-                  packLevels: expect.objectContaining({ where: { organizationId: 'org' } }),
-                },
-              },
-            },
-          },
-        }),
-      })
-    );
   });
 
   it.each(['RECALLED', 'QUARANTINED'])('disables batch state %s', async (state) => {
@@ -945,7 +1079,7 @@ describe('Inventory pack-action integration', () => {
     await show();
     expect(screen.getByText('Inventory module unavailable')).toBeVisible();
     expect(mocks.form).not.toHaveBeenCalled();
-    expect(lots).not.toHaveBeenCalled();
+    expect(mocks.lotPage).not.toHaveBeenCalled();
   });
 });
 
@@ -979,14 +1113,28 @@ describe('Stock location creation access (issue #976)', () => {
     expect(screen.getByRole('button', { name: 'Create location' })).toBeVisible();
   });
 
-  it('hides the Create location form for a user without inventory access', async () => {
+  it('J23: refuses a user without inventory access and reads no stock', async () => {
     mocks.can.mockResolvedValue(false);
     await show();
+    expect(screen.getByText('You don’t have inventory access — ask an owner.')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Create location' })).not.toBeInTheDocument();
-    expect(
-      screen.getByText('Creating stock locations needs inventory access — ask an owner.')
-    ).toBeVisible();
-    // Existing locations stay readable.
+    // Nothing is read for the refused viewer: no branch list, lots, counts or transfers.
+    expect(mocks.assigned).not.toHaveBeenCalled();
+    expect(nearExpiry).not.toHaveBeenCalled();
+    expect(mocks.lotPage).not.toHaveBeenCalled();
+    expect(lots).not.toHaveBeenCalled();
+    expect(ctx.db.pharmacyBranch.findMany).not.toHaveBeenCalled();
+    expect(ctx.db.pharmacyInventoryCount.findMany).not.toHaveBeenCalled();
+    expect(ctx.db.pharmacyInterbranchTransfer.findMany).not.toHaveBeenCalled();
+    expect(ctx.db.pharmacyRecallNotice.findMany).not.toHaveBeenCalled();
+    expect(ctx.db.pharmacyStockSignal.findMany).not.toHaveBeenCalled();
+    expect(screen.queryByText('Medicine A')).toBeNull();
+    expect(screen.queryByText(/B-100/)).toBeNull();
+  });
+
+  it('J23: still shows the Create location form to a user with inventory access', async () => {
+    await show();
+    expect(screen.getByRole('button', { name: 'Create location' })).toBeVisible();
     expect(screen.getAllByText('Rack').length).toBeGreaterThan(0);
   });
 
@@ -1044,7 +1192,10 @@ describe('Stock location creation access (issue #976)', () => {
         acknowledgements: [],
       },
     ]);
-    mocks.can.mockResolvedValue(false);
+    // The viewer reaches the page on inventory access but lacks pharmacy:safety.
+    mocks.can.mockImplementation(
+      async (_subject: unknown, action: string) => action === 'pharmacy:inventory'
+    );
     mocks.acknowledgeRecall.mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
     await show();
     fireEvent.submit(screen.getByRole('button', { name: 'Acknowledge branch' }).closest('form')!);
@@ -1060,6 +1211,216 @@ describe('Stock location creation access (issue #976)', () => {
   });
 });
 
+describe('RC3 recall refusals on the inventory page', () => {
+  const openRecall = {
+    id: 'recall-1',
+    reference: 'RC-1',
+    reason: 'Contamination',
+    status: 'OPEN',
+    acknowledgements: [],
+  };
+  const noticeOf = () => {
+    const destination = new URL(String(mocks.redirect.mock.calls[0]?.[0]), 'http://localhost');
+    return {
+      notice: destination.searchParams.get('notice'),
+      kind: destination.searchParams.get('kind'),
+    };
+  };
+
+  it("shows the server's plain refusal when close is refused for a branch the person does not work at", async () => {
+    const { TRPCError } = await import('@trpc/server');
+    const { RECALL_ALL_BRANCHES_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.closeRecall.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: RECALL_ALL_BRANCHES_REFUSAL })
+    );
+    await show();
+    fireEvent.submit(
+      screen.getByRole('button', { name: 'Close after reconciliation' }).closest('form')!
+    );
+    await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+    expect(noticeOf()).toEqual({ notice: RECALL_ALL_BRANCHES_REFUSAL, kind: 'error' });
+  });
+
+  it("shows the server's plain refusal for acknowledging at another branch", async () => {
+    const { TRPCError } = await import('@trpc/server');
+    const { RECALL_ACKNOWLEDGE_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.acknowledgeRecall.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: RECALL_ACKNOWLEDGE_REFUSAL })
+    );
+    await show();
+    fireEvent.submit(screen.getByRole('button', { name: 'Acknowledge branch' }).closest('form')!);
+    await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+    expect(noticeOf()).toEqual({ notice: RECALL_ACKNOWLEDGE_REFUSAL, kind: 'error' });
+  });
+
+  it('never passes a raw internal message through', async () => {
+    const { TRPCError } = await import('@trpc/server');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.closeRecall.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'relation "pharmacy_recall_notices" is locked' })
+    );
+    await show();
+    fireEvent.submit(
+      screen.getByRole('button', { name: 'Close after reconciliation' }).closest('form')!
+    );
+    await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+    expect(noticeOf().notice).toBe(
+      'The inventory action could not be completed. Review the fields and try again.'
+    );
+  });
+
+  it('disables close, and says why, for staff who do not work at every branch the recall touches', async () => {
+    const { RECALL_ALL_BRANCHES_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.reach.mockResolvedValue({ all: false, branchIds: new Set([branch.id]) });
+    mocks.noticeBranches.mockResolvedValue(new Set([branch.id, 'branch-other']));
+    await show();
+    expect(screen.getByRole('button', { name: 'Close after reconciliation' })).toBeDisabled();
+    expect(screen.getByText(RECALL_ALL_BRANCHES_REFUSAL)).toBeVisible();
+    // their own branch can still be acknowledged
+    expect(screen.getByRole('button', { name: 'Acknowledge branch' })).toBeEnabled();
+  });
+
+  it('counts acknowledgements against the active branches the recall touches, not every branch', async () => {
+    // three active branches in the organisation, but the recall touches only two of them
+    ctx.db.pharmacyBranch.findMany.mockResolvedValue([
+      branch,
+      { ...branch, id: 'branch-b' },
+      { ...branch, id: 'branch-c' },
+    ]);
+    mocks.toAcknowledge.mockResolvedValue(
+      new Map([['recall-1', new Set([branch.id, 'branch-b'])]])
+    );
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([
+      {
+        ...openRecall,
+        acknowledgements: [{ branchId: branch.id }, { branchId: 'branch-inactive' }],
+      },
+    ]);
+    await show();
+    expect(screen.getByText(/· 1\/2 branches acknowledged/)).toBeVisible();
+    expect(screen.queryByText(/\/3 branches/)).toBeNull();
+  });
+
+  it('says there is no branch to acknowledge when the recall touches no active branch', async () => {
+    mocks.toAcknowledge.mockResolvedValue(new Map([['recall-1', new Set<string>()]]));
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    await show();
+    expect(screen.getByText(/· No branch to acknowledge/)).toBeVisible();
+    expect(screen.queryByText(/0\/0 branches/)).toBeNull();
+  });
+
+  it('offers no Acknowledge button when the recall touches no active branch', async () => {
+    mocks.toAcknowledge.mockResolvedValue(new Map([['recall-1', new Set<string>()]]));
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    await show();
+    expect(screen.queryByRole('button', { name: 'Acknowledge branch' })).toBeNull();
+  });
+
+  it('offers no Acknowledge button at a branch that holds none of the recalled stock, and says so without naming another branch', async () => {
+    const { RECALL_NOTHING_HERE_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    mocks.toAcknowledge.mockResolvedValue(new Map([['recall-1', new Set(['branch-other'])]]));
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    await show();
+    expect(screen.queryByRole('button', { name: 'Acknowledge branch' })).toBeNull();
+    expect(screen.getByText(RECALL_NOTHING_HERE_REFUSAL)).toBeVisible();
+    expect(screen.queryByText(/branch-other/)).toBeNull();
+  });
+
+  it("shows the server's plain state sentence when an acknowledgement is refused for state", async () => {
+    const { TRPCError } = await import('@trpc/server');
+    const { RECALL_NOTHING_HERE_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.acknowledgeRecall.mockRejectedValue(
+      new TRPCError({ code: 'BAD_REQUEST', message: RECALL_NOTHING_HERE_REFUSAL })
+    );
+    await show();
+    fireEvent.submit(screen.getByRole('button', { name: 'Acknowledge branch' }).closest('form')!);
+    await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+    expect(noticeOf()).toEqual({ notice: RECALL_NOTHING_HERE_REFUSAL, kind: 'error' });
+  });
+
+  it('says plainly that the branch already acknowledged when the repeat comes back as a duplicate conflict', async () => {
+    const { TRPCError } = await import('@trpc/server');
+    const { RECALL_ALREADY_ACKNOWLEDGED_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.acknowledgeRecall.mockRejectedValue(
+      new TRPCError({ code: 'CONFLICT', message: 'A record with these details already exists.' })
+    );
+    await show();
+    fireEvent.submit(screen.getByRole('button', { name: 'Acknowledge branch' }).closest('form')!);
+    await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+    expect(noticeOf()).toEqual({ notice: RECALL_ALREADY_ACKNOWLEDGED_REFUSAL, kind: 'error' });
+  });
+
+  it('reads the touched branches once for every open recall', async () => {
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue(
+      ['recall-1', 'recall-2', 'recall-3'].map((id) => ({ ...openRecall, id }))
+    );
+    await show();
+    expect(mocks.noticeBranchesFor).toHaveBeenCalledTimes(1);
+    expect(mocks.noticeBranchesFor.mock.calls[0]?.[2].map((n: { id: string }) => n.id)).toEqual([
+      'recall-1',
+      'recall-2',
+      'recall-3',
+    ]);
+    expect(mocks.toAcknowledge).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables acknowledging, and says why, at a branch the person does not work at', async () => {
+    const { RECALL_ACKNOWLEDGE_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.reach.mockResolvedValue({ all: false, branchIds: new Set(['branch-other']) });
+    await show();
+    expect(screen.getByRole('button', { name: 'Acknowledge branch' })).toBeDisabled();
+    expect(screen.getByText(RECALL_ACKNOWLEDGE_REFUSAL)).toBeVisible();
+  });
+
+  it('keeps the untracked-stock notice for stock a medicine recall already quarantined', async () => {
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([
+      { ...openRecall, medicineId: 'medicine' },
+    ]);
+    mocks.untracked.mockResolvedValue(
+      new Map([
+        [
+          'medicine',
+          [
+            {
+              medicineId: 'medicine',
+              branchId: branch.id,
+              branchName: 'Main',
+              stockLocationId: 'rack',
+              locationName: 'Rack',
+              onHandUnits: 0,
+              quarantinedUnits: 20,
+              lotCount: 1,
+            },
+          ],
+        ],
+      ])
+    );
+    await show();
+    expect(mocks.untracked).toHaveBeenCalledWith(
+      expect.anything(),
+      'org',
+      ['medicine'],
+      [branch.id],
+      { includeQuarantined: true }
+    );
+    expect(screen.getByText('20 units quarantined, check by hand')).toBeVisible();
+  });
+
+  it('keeps both buttons enabled for someone who reaches every branch', async () => {
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.noticeBranches.mockResolvedValue(new Set([branch.id, 'branch-other']));
+    await show();
+    expect(screen.getByRole('button', { name: 'Close after reconciliation' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Acknowledge branch' })).toBeEnabled();
+  });
+});
+
 describe('DEV-660 — only assigned branches are offered', () => {
   const other = { id: 'branch-other', name: 'Other', city: 'Lahore' };
 
@@ -1069,7 +1430,7 @@ describe('DEV-660 — only assigned branches are offered', () => {
     expect(screen.getByText('Branch assignment required')).toBeVisible();
     expect(screen.queryByRole('link', { name: 'Open branch assignments' })).toBeNull();
     expect(nearExpiry).not.toHaveBeenCalled();
-    expect(lots).not.toHaveBeenCalled();
+    expect(mocks.lotPage).not.toHaveBeenCalled();
   });
 
   it('links an ADMIN session that is admitted to no branch to the assignment page', async () => {
@@ -1088,7 +1449,7 @@ describe('DEV-660 — only assigned branches are offered', () => {
     await expect(
       PharmacyInventoryPage({ searchParams: Promise.resolve({ branch: branch.id }) })
     ).rejects.toThrow('Branch is outside your scope.');
-    expect(lots).not.toHaveBeenCalled();
+    expect(mocks.lotPage).not.toHaveBeenCalled();
   });
 
   it('offers to receive a transfer only at its destination branch', async () => {
@@ -1209,5 +1570,161 @@ describe('near-expiry value at risk (DEV-965)', () => {
     const card = screen.getByText('Expires within 30 days').parentElement!;
     expect(within(card).getByText(/1250 units at risk/)).toBeVisible();
     expect(within(card).queryByText('1,250 units')).toBeNull();
+  });
+});
+
+describe('P08 expired stock stays out of the sell order', () => {
+  const expired = {
+    ...lot,
+    id: 'lot-expired',
+    batch: {
+      ...lot.batch,
+      batchNumber: 'B-OLD',
+      expiresAt: new Date('2020-01-01'),
+      medicine: { productName: 'Medicine Old', brandName: null, strengths: [] },
+    },
+    balances: [{ ...available, onHandUnits: 12, sealedPacks: 1, looseUnits: 2 }],
+  };
+  /** The viewer holds exactly these pharmacy permissions. */
+  function viewerHolds(...actions: string[]) {
+    mocks.can.mockImplementation(async (_subject: unknown, action: string) =>
+      actions.includes(action)
+    );
+  }
+
+  it('lists an expired lot under quarantine, not first in the sell order or in available units', async () => {
+    // Earliest expiry first, as the read orders them: the expired lot comes first.
+    lots.mockResolvedValue([expired, lot]);
+    await show();
+
+    const sellOrder = screen.getByRole('region', { name: 'Pharmacy inventory batches' });
+    expect(within(sellOrder).queryByText('Medicine Old')).not.toBeInTheDocument();
+    const firstRow = within(sellOrder).getAllByRole('row')[1]!;
+    expect(within(firstRow).getByText('#1')).toBeInTheDocument();
+    expect(within(firstRow).getByText('Medicine A')).toBeInTheDocument();
+
+    const summary = screen.getByRole('region', { name: 'Inventory summary' });
+    expect(within(summary).getByText('34')).toBeInTheDocument();
+    expect(within(summary).getByText('12 expired units not counted')).toBeInTheDocument();
+
+    const quarantine = screen.getByRole('region', { name: 'Expired stock awaiting quarantine' });
+    expect(within(quarantine).getByText('Medicine Old')).toBeInTheDocument();
+    expect(within(quarantine).getByText('Expired')).toBeInTheDocument();
+    expect(within(quarantine).queryByText('Available')).not.toBeInTheDocument();
+  });
+
+  it('quarantines the whole expired position through the expiry quarantine', async () => {
+    lots.mockResolvedValue([expired, lot]);
+    mocks.quarantineExpiring.mockResolvedValue({ replayed: false, held: { quantityUnits: 12 } });
+    await show();
+    const form = screen.getByRole('button', { name: 'Quarantine expired stock' }).closest('form')!;
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(mocks.quarantineExpiring).toHaveBeenCalledExactlyOnceWith({
+        branchId: branch.id,
+        inventoryLotId: 'lot-expired',
+        stockLocationId: location.id,
+        units: 12,
+        reason: 'Expired: pulled from sale',
+        requestKey: expect.stringMatching(/^ui-expired-quarantine:/),
+      })
+    );
+    await waitFor(() =>
+      expect(mocks.redirect).toHaveBeenCalledWith(expect.stringContaining('kind=success'))
+    );
+  });
+
+  it.each([['pharmacy:inventory'], ['pharmacy:safety']])(
+    'offers the quarantine to a viewer holding %s',
+    async (action) => {
+      viewerHolds(action);
+      lots.mockResolvedValue([expired]);
+      await show();
+      expect(screen.getByRole('button', { name: 'Quarantine expired stock' })).toBeInTheDocument();
+    }
+  );
+
+  it('J23: refuses a counter-only viewer instead of offering the quarantine', async () => {
+    viewerHolds('pharmacy:counter');
+    lots.mockResolvedValue([expired]);
+    await show();
+    expect(
+      screen.queryByRole('button', { name: 'Quarantine expired stock' })
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('You don’t have inventory access — ask an owner.')).toBeVisible();
+    expect(screen.queryByText('Medicine Old')).toBeNull();
+  });
+
+  it('says every available lot has expired instead of the first-run setup prompt', async () => {
+    lots.mockResolvedValue([expired]);
+    await show();
+    expect(screen.queryByRole('region', { name: 'Pharmacy inventory batches' })).toBeNull();
+    expect(
+      screen.getByText(
+        'Nothing here can be sold: every available lot has expired. Quarantine it below.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/No available lots yet/)).not.toBeInTheDocument();
+  });
+});
+
+describe('P2c lot search and pickers', () => {
+  const zeroStock = {
+    ...lot,
+    id: 'lot-zero',
+    batch: { ...lot.batch, id: 'batch-zero', batchNumber: 'B-ZERO' },
+    balances: [{ ...available, onHandUnits: 0 }],
+  };
+
+  it('narrows all three lists by the search term and location in the URL', async () => {
+    render(
+      await PharmacyInventoryPage({
+        searchParams: Promise.resolve({ branch: branch.id, q: ' para ', loc: 'loc-1', page: '3' }),
+      })
+    );
+    const lists = mocks.lotPage.mock.calls.map(([input]) => input).slice(0, 3);
+    expect(lists).toEqual([
+      { branchId: branch.id, status: 'sellable', page: 3, search: 'para', locationId: 'loc-1' },
+      { branchId: branch.id, status: 'expired', page: 1, search: 'para', locationId: 'loc-1' },
+      { branchId: branch.id, status: 'held', page: 1, search: 'para', locationId: 'loc-1' },
+    ]);
+    expect(screen.getByRole('search')).toBeVisible();
+    expect(screen.getByLabelText('Search lots')).toHaveValue('para');
+  });
+
+  it('says nothing matches, not that the lots expired, when a search finds no sellable lot', async () => {
+    lots.mockResolvedValue([]);
+    render(
+      await PharmacyInventoryPage({
+        searchParams: Promise.resolve({ branch: branch.id, q: 'zzz' }),
+      })
+    );
+    expect(screen.getByText(/No sellable lots match this search/)).toBeVisible();
+    expect(screen.queryByText(/every available lot has expired/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the search in the pager links', async () => {
+    lots.mockResolvedValue(Array.from({ length: 60 }, (_, i) => ({ ...lot, id: `lot-${i}` })));
+    render(
+      await PharmacyInventoryPage({
+        searchParams: Promise.resolve({ branch: branch.id, q: 'med' }),
+      })
+    );
+    expect(screen.getByRole('link', { name: 'Next' })).toHaveAttribute(
+      'href',
+      `/pharmacy/inventory?branch=${branch.id}&q=med&page=2`
+    );
+  });
+
+  it('offers a batch with no stock to the recall picker, as before paging', async () => {
+    lots.mockResolvedValue([lot, zeroStock]);
+    await show();
+    expect(
+      screen.getByRole('option', { hidden: true, name: 'Medicine A · batch B-ZERO' })
+    ).toHaveValue('batch-zero');
+    // The stock pickers offer only lots that hold stock.
+    expect(
+      screen.queryByRole('option', { hidden: true, name: /B-ZERO · Rack/ })
+    ).not.toBeInTheDocument();
   });
 });

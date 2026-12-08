@@ -94,7 +94,12 @@ function Catalog() {
       {JOURNAL_VOUCHER_PURPOSES.map((purpose) => (
         <div key={purpose} className="mt-4">
           <h3 className="font-semibold">{JOURNAL_VOUCHER_PURPOSE_LABELS[purpose]}</h3>
-          <div className="overflow-x-auto">
+          <div
+            role="region"
+            aria-label="Allowed voucher accounts"
+            tabIndex={0}
+            className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
             <table className="mt-3 w-full min-w-max text-sm">
               <thead className="font-mono text-xs uppercase">
                 <tr>
@@ -171,11 +176,16 @@ function Register({
       </p>
       {state.vouchers.length === 0 ? (
         <p className="mt-4 text-sm">
-          No journal vouchers exist for this branch yet. Drafts saved through the voucher commands
-          appear here.
+          No manual vouchers yet. Sales, supplier bills and payments are recorded separately in the
+          ledger.
         </p>
       ) : (
-        <div className="overflow-x-auto">
+        <div
+          role="region"
+          aria-label="Voucher register"
+          tabIndex={0}
+          className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
           <table className="mt-3 w-full min-w-max text-sm tabular-nums">
             <thead className="font-mono text-xs uppercase">
               <tr>

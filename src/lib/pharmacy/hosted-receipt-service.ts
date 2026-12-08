@@ -238,6 +238,8 @@ export async function sendWhatsAppReceiptLink(input: {
     const outcome = await sendClaimedMessage(entry, claim.logId, () =>
       provider.sendTemplate({ to, template: 'receiptLink', parameters })
     );
+    // Already sent, or being sent, by another attempt: leave the link and the log alone.
+    if (outcome === 'DUPLICATE') return 'SKIPPED';
     if (outcome === 'FAILED')
       await withTenantDb(scope.organizationId, (tx) =>
         tx.pharmacyHostedReceipt.updateMany({

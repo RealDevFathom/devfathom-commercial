@@ -731,6 +731,15 @@ describe('counter returns', () => {
     fireEvent.click(screen.getByLabelText(/No provider refund adapter/));
     expect(submit).toBeEnabled();
   });
+  it('names the cash payment method plainly, never the raw CASH code', () => {
+    render(<ReturnForm {...props} />);
+    chooseReceipt();
+    chooseRefundReason();
+    fireEvent.change(screen.getByLabelText('Original tender'), { target: { value: 'card' } });
+    const label = screen.getByLabelText(/No provider refund adapter/);
+    expect(label.closest('label')).toHaveTextContent('Issue Cash from this drawer');
+    expect(label.closest('label')).not.toHaveTextContent('CASH');
+  });
   it('DEV-863: restores a prepaid wallet refund to the balance without any cash instruction', async () => {
     const data = mocks.history.data as { tenders: unknown[] };
     data.tenders = [

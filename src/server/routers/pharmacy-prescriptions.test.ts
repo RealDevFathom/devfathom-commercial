@@ -2,6 +2,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 
+import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
+
 const mocks = vi.hoisted(() => ({
   can: vi.fn(),
   hasModule: vi.fn(),
@@ -45,7 +47,11 @@ vi.mock('@/server/trpc', async () => ({
 }));
 
 import { router, type TRPCContext } from '../trpc';
-import { pharmacyPrescriptionsRouter } from './pharmacy-prescriptions';
+import {
+  pharmacyPrescriptionsRouter,
+  RX_READS_PER_USER_PER_MINUTE,
+} from './pharmacy-prescriptions';
+import { clearRateLimit } from '@/lib/rate-limit';
 import { GET } from '@/app/api/pharmacy/prescription-files/route';
 import { GET as sharedFileGET } from '@/app/api/files/[name]/route';
 import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
@@ -68,6 +74,8 @@ function context(
         findMany: mocks.patients,
       },
       pharmacyPrescriber: { findFirst: mocks.prescriber },
+      // The counter panel reads dispensing consent through the shared reader.
+      patientConsent: { findMany: vi.fn().mockResolvedValue([]) },
       prescription: { findFirst: mocks.find, create: mocks.create },
       prescriptionLine: { findFirst: mocks.prescriptionLine },
       medicine: { findMany: mocks.medicines },
@@ -524,7 +532,6 @@ describe('prescription capture and private delivery', () => {
       phone: null,
       address: savedAddress,
       dateOfBirth: null,
-      consents: [],
       prescriptions: [],
     });
 
@@ -533,7 +540,11 @@ describe('prescription capture and private delivery', () => {
       patients: [],
     });
     const panel = await counterCaller.counterPatientPanel({ patientId: 'patient-a' });
-    expect(panel).toMatchObject({ patientId: 'patient-a', prescriptions: [] });
+    expect(panel).toMatchObject({
+      patientId: 'patient-a',
+      dispensingConsent: false,
+      prescriptions: [],
+    });
     expect(panel).not.toHaveProperty('address');
     expect(JSON.stringify(panel)).not.toContain(savedAddress);
     expect(mocks.patient.mock.calls[0]![0].select).not.toHaveProperty('address');
@@ -775,24 +786,40 @@ describe('protected patient operations', () => {
     phone: '+923001234567',
     dateOfBirth: new Date('1990-01-01'),
     consents: [{ id: 'consent-a', purpose: 'DISPENSING', granted: true }],
-    prescriptions: [{ id: 'rx-a', lines: [{ id: 'line-a', fills: [{ id: 'fill-a' }] }] }],
+    prescriptions: [
+      { id: 'rx-a', lines: [{ id: 'line-a', fills: [{ id: 'fill-a', branchId: 'branch-a' }] }] },
+    ],
   };
 
   function patientContext(role: string, denied = false) {
     const ctx = context(role);
     ctx.session!.user.role = role === 'owner' ? 'ADMIN' : 'EMPLOYEE';
+    const member = {
+      organizationRole: {
+        permissions: PHARMACY_ROLE_TEMPLATES.find(
+          (template) => template.key === role
+        )!.capabilities.map((capability) => ({ capability, effect: 'ALLOW' })),
+      },
+      permissionOverrides: denied ? [{ capability: 'pharmacy:prescriptions', effect: 'DENY' }] : [],
+    };
     ctx.db = {
       ...ctx.db,
+      // X12: the export carries the fills of the caller's visible branches (ADMIN: all).
+      pharmacyBranch: {
+        findMany: vi.fn().mockResolvedValue([{ id: 'branch-a' }]),
+      } as unknown as typeof ctx.db.pharmacyBranch,
+      pharmacyBranchAssignment: {
+        findFirst: vi.fn().mockResolvedValue({ branchId: 'branch-a' }),
+        findMany: vi.fn().mockResolvedValue([{ branchId: 'branch-a' }]),
+      } as unknown as typeof ctx.db.pharmacyBranchAssignment,
       user: {
-        findUnique: vi.fn().mockResolvedValue({
-          organizationRole: {
-            permissions: PHARMACY_ROLE_TEMPLATES.find(
-              (template) => template.key === role
-            )!.capabilities.map((capability) => ({ capability, effect: 'ALLOW' })),
-          },
-          permissionOverrides: denied
-            ? [{ capability: 'pharmacy:prescriptions', effect: 'DENY' }]
-            : [],
+        findUnique: vi.fn().mockResolvedValue(member),
+        // OW3: `branchReach` reads the live row; the owner template is the system owner.
+        findFirst: vi.fn().mockResolvedValue({
+          status: 'ACTIVE',
+          role: ctx.session!.user.role,
+          ...member,
+          organizationRole: { key: role, isSystem: true, ...member.organizationRole },
         }),
       } as unknown as typeof ctx.db.user,
     };
@@ -1158,6 +1185,25 @@ describe('PH-A3 prescription OCR prefill', () => {
     expect(mocks.medicines).not.toHaveBeenCalled();
   });
 
+  it('refuses reads past the per-user limit for extractSource and draftCartFromSource', async () => {
+    vi.stubEnv('PHARMACY_RX_OCR_ADAPTER', 'FIXTURE');
+    await clearRateLimit('pharmacy-rx-read:org-a:user-a');
+    await clearRateLimit('pharmacy-rx-read:org:org-a');
+    const receipt = await upload();
+    for (let i = 0; i < RX_READS_PER_USER_PER_MINUTE; i++)
+      await caller().extractSource({ sourceFileRef: receipt.url });
+    mocks.getUpload.mockClear();
+    await expect(caller().extractSource({ sourceFileRef: receipt.url })).rejects.toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+    });
+    await expect(
+      caller().draftCartFromSource({ sourceFileRef: receipt.url, minConfidence: 0.5 })
+    ).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    expect(mocks.getUpload).not.toHaveBeenCalled();
+    await clearRateLimit('pharmacy-rx-read:org-a:user-a');
+    await clearRateLimit('pharmacy-rx-read:org:org-a');
+  });
+
   it('DEV-63: drafts an unconfirmed cart with salt/strength matches from the OCR fixture', async () => {
     vi.stubEnv('PHARMACY_RX_OCR_ADAPTER', 'FIXTURE');
     const amox = { ingredientId: 'ing-amox', ingredient: { name: 'Amoxicillin' } };
@@ -1319,13 +1365,20 @@ describe('DEV-938 refill reminder branch assignment', () => {
     idempotencyKey: 'reminder-key-a',
   };
 
-  function reminderContext(role: 'ADMIN' | 'EMPLOYEE', userId = 'pharmacist-a') {
+  // OW3: where the person works is `branchReach` alone: the live user row, the active branches,
+  // and the person's active assignments (`assignmentFind` answers that read).
+  function reminderContext(kind: ReachKind, userId = 'pharmacist-a') {
     const ctx = context(userId);
-    ctx.session!.user.role = role;
+    const row = reachUserRow(kind);
+    ctx.session!.user.role = row.role as 'ADMIN' | 'EMPLOYEE';
     ctx.db = {
       ...ctx.db,
-      pharmacyBranch: { findFirst: branchFind },
-      pharmacyBranchAssignment: { findFirst: assignmentFind },
+      user: { findFirst: vi.fn().mockResolvedValue(row) },
+      pharmacyBranch: {
+        findFirst: branchFind,
+        findMany: vi.fn().mockResolvedValue([{ id: 'branch-a' }]),
+      },
+      pharmacyBranchAssignment: { findMany: assignmentFind },
       prescriptionFill: { findFirst: fillFind },
       patientConsent: { findFirst: consentFind },
       pharmacyRefillReminderCapture: { create: reminderCreate },
@@ -1343,7 +1396,7 @@ describe('DEV-938 refill reminder branch assignment', () => {
         ? { id: 'branch-a' }
         : null
     );
-    assignmentFind.mockResolvedValue(null);
+    assignmentFind.mockResolvedValue([]);
     fillFind.mockResolvedValue({
       id: 'fill-a',
       prescriptionLineId: 'line-a',
@@ -1363,7 +1416,7 @@ describe('DEV-938 refill reminder branch assignment', () => {
   });
 
   it('refuses a pharmacist not assigned to the branch and writes nothing', async () => {
-    const ctx = reminderContext('EMPLOYEE');
+    const ctx = reminderContext('staff');
     await expect(caller(ctx).captureRefillReminder(reminderInput)).rejects.toMatchObject({
       code: 'FORBIDDEN',
       message: 'Branch is outside your scope.',
@@ -1372,11 +1425,11 @@ describe('DEV-938 refill reminder branch assignment', () => {
       where: {
         organizationId: 'org-a',
         userId: 'pharmacist-a',
-        branchId: 'branch-a',
         active: true,
         branch: { organizationId: 'org-a', active: true },
       },
       select: { branchId: true },
+      orderBy: { branchId: 'asc' },
     });
     expect(fillFind).not.toHaveBeenCalled();
     expect(consentFind).not.toHaveBeenCalled();
@@ -1394,7 +1447,7 @@ describe('DEV-938 refill reminder branch assignment', () => {
   it('gives another organization’s branch the same refusal as a missing branch', async () => {
     const outcomes = [];
     for (const branchId of ['branch-of-org-b', 'branch-missing']) {
-      const ctx = reminderContext('EMPLOYEE');
+      const ctx = reminderContext('staff');
       outcomes.push(
         await caller(ctx)
           .captureRefillReminder({ ...reminderInput, branchId })
@@ -1422,8 +1475,8 @@ describe('DEV-938 refill reminder branch assignment', () => {
   });
 
   it('records the reminder for a pharmacist assigned to the branch', async () => {
-    assignmentFind.mockResolvedValue({ branchId: 'branch-a' });
-    const ctx = reminderContext('EMPLOYEE');
+    assignmentFind.mockResolvedValue([{ branchId: 'branch-a' }]);
+    const ctx = reminderContext('staff');
     await expect(caller(ctx).captureRefillReminder(reminderInput)).resolves.toMatchObject({
       branchId: 'branch-a',
       capturedByUserId: 'pharmacist-a',
@@ -1433,7 +1486,7 @@ describe('DEV-938 refill reminder branch assignment', () => {
   });
 
   it('leaves the owner able to record at any branch of the organization', async () => {
-    const ctx = reminderContext('ADMIN', 'owner-a');
+    const ctx = reminderContext('owner', 'owner-a');
     await expect(caller(ctx).captureRefillReminder(reminderInput)).resolves.toMatchObject({
       organizationId: 'org-a',
       branchId: 'branch-a',
@@ -1450,6 +1503,26 @@ describe('DEV-938 refill reminder branch assignment', () => {
     expect(ctx.audit.detail.metadata).toMatchObject({ branchId: 'branch-a' });
   });
 
+  it('OW3: refuses a mere ADMIN at a branch they are not assigned to and writes nothing', async () => {
+    const ctx = reminderContext('admin', 'admin-a');
+    await expect(caller(ctx).captureRefillReminder(reminderInput)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Branch is outside your scope.',
+    });
+    expect(fillFind).not.toHaveBeenCalled();
+    expect(reminderCreate).not.toHaveBeenCalled();
+  });
+
+  it('OW3: lets a non-owner holding the all-branches override record at any branch', async () => {
+    const ctx = reminderContext('holder', 'holder-a');
+    await expect(caller(ctx).captureRefillReminder(reminderInput)).resolves.toMatchObject({
+      branchId: 'branch-a',
+      capturedByUserId: 'holder-a',
+    });
+    expect(assignmentFind).not.toHaveBeenCalled();
+    expect(reminderCreate).toHaveBeenCalledOnce();
+  });
+
   // DEV-962: only the branch that dispensed the fill takes its one reminder slot.
   it.each([
     ['dispensed at another branch', 'branch-b', 'FILL_DISPENSED_AT_ANOTHER_BRANCH'],
@@ -1457,9 +1530,9 @@ describe('DEV-938 refill reminder branch assignment', () => {
   ])(
     'refuses a pharmacist of this branch a fill %s and writes nothing',
     async (_case, dispensedAt, message) => {
-      assignmentFind.mockResolvedValue({ branchId: 'branch-a' });
+      assignmentFind.mockResolvedValue([{ branchId: 'branch-a' }]);
       fillFind.mockResolvedValue({ id: 'fill-a', branchId: dispensedAt });
-      const ctx = reminderContext('EMPLOYEE');
+      const ctx = reminderContext('staff');
       await expect(caller(ctx).captureRefillReminder(reminderInput)).rejects.toMatchObject({
         code: 'FORBIDDEN',
         message,
@@ -1484,7 +1557,7 @@ describe('DEV-938 refill reminder branch assignment', () => {
     ['dispensed at another branch', 'branch-b'],
     ['with no recorded dispensing branch', null],
   ])('leaves the owner able to record the reminder of a fill %s', async (_case, dispensedAt) => {
-    const ctx = reminderContext('ADMIN', 'owner-a');
+    const ctx = reminderContext('owner', 'owner-a');
     const fill = await fillFind();
     fillFind.mockReset();
     fillFind.mockResolvedValue({ ...fill, branchId: dispensedAt });

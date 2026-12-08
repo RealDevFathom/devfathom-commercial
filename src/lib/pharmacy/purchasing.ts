@@ -57,8 +57,18 @@ function divideRoundHalfUp(numerator: number, denominator: number): number {
 // ---------------------------------------------------------------------------
 
 export type SupplierLicenceEvidence = {
-  /** Exclusive: a licence that expires today is still valid for the whole of today. */
+  /**
+   * The calendar day the licence takes effect, stored as its UTC midnight. Absent on
+   * evidence that carries no issue date: no lower bound is then applied.
+   */
+  issuedAt?: Date | null;
+  /**
+   * The calendar day the licence expires, stored as its UTC midnight. Valid through the
+   * whole of that day on the business wall clock, not to its UTC midnight instant.
+   */
   expiresAt: Date;
+  /** The organisation's zone the two days are judged in. Missing means UTC. */
+  timeZone?: string | null;
   /** An unverified filing is evidence of paperwork, not of a licence. */
   verified: boolean;
   /**
@@ -89,7 +99,9 @@ export const ENFORCED_SUPPLIER_COMPLIANCE: SupplierCompliancePolicy = Object.fre
 export type SupplierLicenceStatus = 'VALID' | 'NONE' | 'UNVERIFIED' | 'EXPIRED' | 'SUPERSEDED';
 
 function licenceIsCurrent(licence: SupplierLicenceEvidence, at: Date): boolean {
-  return licence.expiresAt.getTime() >= at.getTime();
+  const today = pharmacyCalendarDay(licence.timeZone, at);
+  if (licence.issuedAt && today < licence.issuedAt.toISOString().slice(0, 10)) return false;
+  return today <= licence.expiresAt.toISOString().slice(0, 10);
 }
 
 export function supplierLicenceStatus(
@@ -160,10 +172,18 @@ export function assertSupplierEligible(input: {
  * `supersedesId` is superseded. `supersededIds` is that set as the server read it.
  */
 export function licenceEvidence(
-  licences: readonly { id: string; expiresAt: Date; verifiedAt: Date | null }[],
-  supersededIds: ReadonlySet<string>
+  licences: readonly {
+    id: string;
+    issuedAt?: Date | null;
+    expiresAt: Date;
+    verifiedAt: Date | null;
+  }[],
+  supersededIds: ReadonlySet<string>,
+  timeZone?: string | null
 ): SupplierLicenceEvidence[] {
   return licences.map((licence) => ({
+    ...(licence.issuedAt ? { issuedAt: licence.issuedAt } : {}),
+    ...(timeZone ? { timeZone } : {}),
     expiresAt: licence.expiresAt,
     verified: licence.verifiedAt !== null,
     superseded: supersededIds.has(licence.id),

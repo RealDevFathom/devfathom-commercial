@@ -25,7 +25,12 @@ function GroupTable({
       {!rows.length ? (
         <p className="mt-2 text-sm text-text-muted">No recorded demand in this scope.</p>
       ) : (
-        <div className="mt-2 overflow-x-auto">
+        <div
+          role="region"
+          aria-label="Lost and recovered sales"
+          tabIndex={0}
+          className="mt-2 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
           <table className="w-full text-sm">
             <caption className="sr-only">
               Lost and recovered value by {heading.toLowerCase()}

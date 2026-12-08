@@ -44,7 +44,17 @@ function callerFor(tenant: string, tx: ScopedDb) {
       prop === '$transaction'
         ? async (run: (inner: unknown) => unknown) => run(db)
         : prop === 'user'
-          ? { findUnique: async () => ({ organizationRole: null, permissionOverrides: [] }) }
+          ? {
+              findUnique: async () => ({ organizationRole: null, permissionOverrides: [] }),
+              // The same stand-in tenant owner for branch access: role ADMIN holding the system
+              // Owner role, which is all-capability access, so the owner by the one owner rule.
+              findFirst: async () => ({
+                status: 'ACTIVE',
+                role: 'ADMIN',
+                organizationRole: { key: 'owner', isSystem: true, permissions: [] },
+                permissionOverrides: [],
+              }),
+            }
           : (target as Record<PropertyKey, unknown>)[prop],
   }) as unknown as ScopedDb;
   return router.createCaller({
@@ -135,7 +145,7 @@ describeIfDatabase('stageBatch on a real database', () => {
     const [beforeA, beforeB] = [await count(orgA), await count(orgB)];
     await expect(
       withTenantDb(orgA, (tx) => callerFor(orgA, tx).stageBatch(staging(branchB, 'PACKS')))
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect([await count(orgA), await count(orgB)]).toEqual([beforeA, beforeB]);
   });
 

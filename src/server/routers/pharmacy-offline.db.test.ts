@@ -258,6 +258,16 @@ beforeAll(async () => {
         reason: 'Offline counter test operator',
       },
     });
+    // OW3: this operator works at every fixture branch through the personal all-branches grant
+    // (role ADMIN alone reaches only assigned branches).
+    await db.userPermissionOverride.create({
+      data: {
+        userId: ACTOR,
+        capability: 'pharmacy:all-branches',
+        effect: 'ALLOW',
+        reason: 'Offline counter test operator reaches every branch',
+      },
+    });
   });
 }, 180_000);
 
@@ -881,21 +891,44 @@ describeIfDatabase('offline counter REST on forced-RLS PostgreSQL', () => {
       await db.userPermissionOverride.create({
         data: { userId: managerId, capability: 'pharmacy:counter', effect: 'ALLOW', reason: 'Offline counter test operator' },
       });
+      await db.userPermissionOverride.create({
+        data: { userId: managerId, capability: 'pharmacy:all-branches', effect: 'ALLOW', reason: 'Offline counter test operator reaches every branch' },
+      });
     });
     vi.mocked(resolveTenantActor).mockResolvedValueOnce(missingActor);
     const established = await f.call('establish');
     expect(established.status).toBe(201);
     const { sessionToken } = await established.json();
-    // Remove the manager's User row while the session is live, so the recovery
-    // audit has no User FK target. It must fail in PostgreSQL, rolling back the
-    // rejection and cursor with it.
-    await inOrg(ORG_A, async (db) => {
-      await db.userPermissionOverride.deleteMany({ where: { userId: managerId } });
-      await db.user.delete({ where: { id: managerId } });
-    });
-    expect(await inOrg(ORG_A, (db) => db.user.count({ where: { id: managerId } }))).toBe(0);
-    vi.mocked(resolveTenantActor).mockResolvedValueOnce(missingActor);
-    const rejected = await f.reject(f.command, { 'x-terminal-session': sessionToken });
+    // OW3: the branch gate now reads the live user row, so a deleted manager is refused at the
+    // gate before any audit is written. Make the recovery audit insert fail in PostgreSQL
+    // instead (a trigger installed by the schema owner for this one action), which must roll back
+    // the rejection and cursor with it.
+    const ownerUrl = process.env.PHARMACY_TEST_OWNER_DATABASE_URL;
+    if (!ownerUrl) throw new Error('PHARMACY_TEST_OWNER_DATABASE_URL is required');
+    const { default: pg } = await import('pg');
+    const owner = new pg.Client({ connectionString: ownerUrl });
+    await owner.connect();
+    const guard = `fail_reject_audit_${suffix}`;
+    await owner.query(
+      `CREATE FUNCTION ${guard}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+         IF NEW."actorId" = '${managerId}' AND NEW.action = 'pharmacyOffline.rejectCommand' THEN
+           RAISE EXCEPTION 'audit cannot be written';
+         END IF;
+         RETURN NEW;
+       END $$`
+    );
+    await owner.query(
+      `CREATE TRIGGER ${guard} BEFORE INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION ${guard}()`
+    );
+    let rejected: Response;
+    try {
+      vi.mocked(resolveTenantActor).mockResolvedValueOnce(missingActor);
+      rejected = await f.reject(f.command, { 'x-terminal-session': sessionToken });
+    } finally {
+      await owner.query(`DROP TRIGGER ${guard} ON audit_logs`);
+      await owner.query(`DROP FUNCTION ${guard}()`);
+      await owner.end();
+    }
     expect(rejected.status).toBe(500);
     expect(await rejected.json()).toEqual({ error: 'internal_error' });
     expect(await f.counts()).toEqual(before);
@@ -966,6 +999,12 @@ describeIfDatabase('offline transport authorization and conflicts', () => {
       session: { user: { id: ACTOR, role: 'EMPLOYEE' } },
     } as unknown as Awaited<ReturnType<typeof resolveTenantActor>>;
     const asCashier = () => vi.mocked(resolveTenantActor).mockResolvedValueOnce(cashier);
+    // This test is about losing an assignment, so the operator holds no all-branches grant here.
+    await inOrg(ORG_A, (db) =>
+      db.userPermissionOverride.deleteMany({
+        where: { userId: ACTOR, capability: 'pharmacy:all-branches' },
+      })
+    );
     await inOrg(ORG_A, (db) =>
       db.pharmacyBranchAssignment.create({
         data: { branchId: f.fixture.branchId, userId: ACTOR, active: true },
@@ -993,6 +1032,53 @@ describeIfDatabase('offline transport authorization and conflicts', () => {
       await inOrg(ORG_A, (db) =>
         db.pharmacyBranchAssignment.deleteMany({
           where: { branchId: f.fixture.branchId, userId: ACTOR },
+        })
+      );
+      await inOrg(ORG_A, (db) =>
+        db.userPermissionOverride.create({
+          data: {
+            userId: ACTOR,
+            capability: 'pharmacy:all-branches',
+            effect: 'ALLOW',
+            reason: 'Offline counter test operator reaches every branch',
+          },
+        })
+      );
+    }
+  });
+  it('OW3: refuses a mere role ADMIN (no all-branches grant, no assignment) at the offline counter', async () => {
+    const f = await setup();
+    const before = await f.counts();
+    const { resolveTenantActor } = await import('@/lib/tenancy/tenant-actor');
+    const admin = {
+      organization: { id: ORG_A },
+      session: { user: { id: ACTOR, role: 'ADMIN', organizationId: ORG_A } },
+    } as unknown as Awaited<ReturnType<typeof resolveTenantActor>>;
+    const asAdmin = () => vi.mocked(resolveTenantActor).mockResolvedValueOnce(admin);
+    await inOrg(ORG_A, (db) =>
+      db.userPermissionOverride.deleteMany({
+        where: { userId: ACTOR, capability: 'pharmacy:all-branches' },
+      })
+    );
+    try {
+      asAdmin();
+      expect((await f.call('establish')).status).toBe(403);
+      asAdmin();
+      expect((await f.call('snapshot')).status).toBe(403);
+      asAdmin();
+      const replay = await f.replay();
+      expect(replay.status).toBe(403);
+      expect(await replay.json()).toEqual({ error: 'branch_forbidden' });
+      expect(await f.counts()).toEqual(before);
+    } finally {
+      await inOrg(ORG_A, (db) =>
+        db.userPermissionOverride.create({
+          data: {
+            userId: ACTOR,
+            capability: 'pharmacy:all-branches',
+            effect: 'ALLOW',
+            reason: 'Offline counter test operator reaches every branch',
+          },
         })
       );
     }

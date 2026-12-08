@@ -17,7 +17,7 @@ async function signIn(browser: Browser, workspace: Workspace, role: string) {
   if (!(await link.isVisible())) await stock.click();
   await link.click();
   await expect(
-    page.getByRole('heading', { name: 'Catalogue edits awaiting approval' })
+    page.getByRole('heading', { name: 'Catalog edits awaiting approval' })
   ).toBeVisible();
   return page;
 }

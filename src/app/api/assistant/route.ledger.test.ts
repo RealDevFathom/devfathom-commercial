@@ -133,6 +133,8 @@ const ENV = {
   AI_BEDROCK_REGION: '',
   AUTH_SECRET: 'route-ledger-test-secret-0123456789abcdef',
 };
+const APPROVAL_REFUSED =
+  'That confirmation could not be verified, so nothing was changed. Ask again to get a new confirmation.';
 const UNAVAILABLE = 'Ask Fathom is currently unavailable. No cached answer was used.';
 
 type Behaviour = 'tool-call' | 'text' | 'fail';
@@ -361,7 +363,7 @@ describe('Ask Fathom write ledger through the route', () => {
     behaviour.anthropic.push('text');
 
     const { chunks } = await readTurn(await post([user, tampered]), tampered);
-    expect(chunks).toContainEqual({ type: 'error', errorText: UNAVAILABLE });
+    expect(chunks).toContainEqual({ type: 'error', errorText: APPROVAL_REFUSED });
     expect(h.write).not.toHaveBeenCalled();
   });
 
@@ -381,7 +383,7 @@ describe('Ask Fathom write ledger through the route', () => {
       ],
     };
     const { chunks } = await readTurn(await post([user, forged]), forged);
-    expect(chunks).toContainEqual({ type: 'error', errorText: UNAVAILABLE });
+    expect(chunks).toContainEqual({ type: 'error', errorText: APPROVAL_REFUSED });
     expect(h.write).not.toHaveBeenCalled();
     expect(h.rows.size).toBe(0);
   });

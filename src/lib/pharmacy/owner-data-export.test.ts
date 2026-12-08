@@ -32,6 +32,7 @@ import {
   queueOwnerDataExport,
   runPharmacyOwnerDataExportJob,
 } from './owner-data-export';
+import { packConversions } from './pack-conversion';
 import {
   OWNER_DATA_EXPORT_FILES,
   buildOwnerDataExportZip,
@@ -316,7 +317,7 @@ describe('basePackUnits', () => {
       parentPackLevelId: string | null,
       unitsPerParent: number,
       effectiveTo: Date | null = null
-    ) => ({ id, parentPackLevelId, unitsPerParent, effectiveTo });
+    ) => ({ id, level: id.toUpperCase(), parentPackLevelId, unitsPerParent, effectiveTo });
     const units = basePackUnits([
       level('box', null, 1),
       level('strip', 'box', 10),
@@ -332,6 +333,58 @@ describe('basePackUnits', () => {
     expect(units.get('tablet')).toBe(1);
     expect(units.get('bottle')).toBe(120);
     expect(units.get('kit')).toBeNull();
+  });
+
+  it('links the children of a revised level to its effective version, as receiving does', () => {
+    // BOX1 > STRIP(10 -> 12) > UNIT10: the strip was revised to 12 and its tablets still
+    // point at the closed version. Receiving and the counter size the box at 120.
+    const at = new Date('2026-06-01T00:00:00Z');
+    const revisedAt = new Date('2026-03-01T00:00:00Z');
+    const from = new Date('2025-01-01T00:00:00Z');
+    const levels = [
+      {
+        id: 'box',
+        level: 'BOX',
+        parentPackLevelId: null,
+        unitsPerParent: 1,
+        effectiveFrom: from,
+        effectiveTo: null,
+        versionGroupId: 'g-box',
+      },
+      {
+        id: 'strip-v1',
+        level: 'STRIP',
+        parentPackLevelId: 'box',
+        unitsPerParent: 10,
+        effectiveFrom: from,
+        effectiveTo: revisedAt,
+        versionGroupId: 'g-strip',
+      },
+      {
+        id: 'strip-v2',
+        level: 'STRIP',
+        parentPackLevelId: 'box',
+        unitsPerParent: 12,
+        effectiveFrom: revisedAt,
+        effectiveTo: null,
+        versionGroupId: 'g-strip',
+      },
+      {
+        id: 'unit',
+        level: 'UNIT',
+        parentPackLevelId: 'strip-v1',
+        unitsPerParent: 10,
+        effectiveFrom: from,
+        effectiveTo: null,
+        versionGroupId: 'g-unit',
+      },
+    ];
+    const units = basePackUnits(levels, at);
+    const receiving = packConversions(levels, at);
+    expect(receiving.find((pack) => pack.packLevelId === 'box')?.canonicalUnitsPerPack).toBe(120);
+    expect(units.get('box')).toBe(120);
+    expect(units.get('strip-v2')).toBe(10);
+    expect(units.get('unit')).toBe(1);
   });
 });
 

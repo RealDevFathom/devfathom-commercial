@@ -8,7 +8,7 @@
 import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import pg from 'pg';
-import { createTRPCUntypedClient, httpBatchLink } from '@trpc/client';
+import { createTRPCUntypedClient, httpBatchLink, httpLink } from '@trpc/client';
 import type { AnyTRPCRouter } from '@trpc/server';
 import superjson from 'superjson';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -129,6 +129,14 @@ function client(tenant = A, headers: Record<string, string> = {}) {
     ],
   });
 }
+/** What the app sends mutations on since P01: one request per call. */
+function unbatchedClient(tenant = A) {
+  return createTRPCUntypedClient<AnyTRPCRouter>({
+    links: [
+      httpLink({ url: endpoint, transformer: superjson, headers: { 'x-probe-tenant': tenant } }),
+    ],
+  });
+}
 let server: Server;
 let owner: pg.Client;
 let db: ScopedDb;
@@ -235,10 +243,22 @@ suite('real restricted PostgreSQL through GET/POST over loopback HTTP', () => {
     expect(await stored()).toEqual(['saved']);
     expect(await statuses()).toEqual(['committed', 'committed']);
   });
-  it('commits both mutations in a successful HTTP batch', async () => {
+  // P01: a POST names one mutation, so two mutations never share a transaction.
+  it('refuses a mutation batch before any transaction and writes nothing', async () => {
     const c = client();
+    const results = await Promise.allSettled([
+      c.mutation('write', 'one'),
+      c.mutation('write', 'two'),
+    ]);
+    expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected']);
+    expect(results[0]).toMatchObject({ reason: { data: { code: 'BAD_REQUEST' } } });
+    expect(state.observations).toEqual([]);
+    expect(await stored()).toEqual([]);
+  });
+  it('commits two mutations sent on their own requests in separate transactions', async () => {
+    const c = unbatchedClient();
     await Promise.all([c.mutation('write', 'one'), c.mutation('write', 'two')]);
-    expect(new Set(state.observations.map((o) => o.txid)).size).toBe(1);
+    expect(new Set(state.observations.map((o) => o.txid)).size).toBe(2);
     expect(await stored()).toEqual(['one', 'two']);
     expect(await statuses()).toEqual(['committed', 'committed']);
   });
@@ -249,20 +269,16 @@ suite('real restricted PostgreSQL through GET/POST over loopback HTTP', () => {
     await client().mutation('write', 'retry-key');
     expect(await stored()).toEqual(['retry-key']);
   });
-  it('rejects every mixed mutation sibling and preserves original failure', async () => {
-    const c = client();
+  it('keeps a mutation sent on its own request when another one fails on its own', async () => {
+    const c = unbatchedClient();
     const results = await Promise.allSettled([
       c.mutation('write', 'sibling'),
       c.mutation('fail', 'failed'),
     ]);
-    expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected']);
-    expect(results[0]).toMatchObject({
-      reason: { message: expect.stringMatching(/Rolled back.*synthetic event failed/) },
-    });
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
     expect(results[1]).toMatchObject({ reason: { message: 'synthetic event failed' } });
-    expect(new Set(state.observations.map((o) => o.txid)).size).toBe(1);
-    expect(await statuses()).toEqual(['aborted', 'aborted']);
-    expect(await stored()).toEqual([]);
+    expect(new Set(state.observations.map((o) => o.txid)).size).toBe(2);
+    expect(await stored()).toEqual(['sibling']);
   });
   it('preserves healthy GET query siblings while rolling back failed query writes', async () => {
     const c = client();

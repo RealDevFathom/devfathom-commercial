@@ -1,3 +1,4 @@
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { createTRPCContext } from '@/server/trpc';
@@ -23,11 +24,17 @@ export async function loadBranchOptions(): Promise<BranchOption[]> {
       support: actor.support,
     });
     if (ctx.session?.user?.role !== 'ADMIN') return [];
-    return await ctx.db.pharmacyBranch.findMany({
-      where: { organizationId: actor.organization.id, active: true },
-      orderBy: { name: 'asc' },
-      select: { id: true, name: true },
+    const reaches = await reachedBranchFilter(ctx.db, {
+      organizationId: actor.organization.id,
+      actorId: ctx.session.user.id,
     });
+    return (
+      await ctx.db.pharmacyBranch.findMany({
+        where: { organizationId: actor.organization.id, active: true },
+        orderBy: { name: 'asc' },
+        select: { id: true, name: true },
+      })
+    ).filter((branch) => reaches(branch.id));
   } catch {
     return [];
   }

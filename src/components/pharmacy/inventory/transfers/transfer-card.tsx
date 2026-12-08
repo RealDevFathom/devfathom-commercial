@@ -1,3 +1,4 @@
+import { OWN_APPROVAL_INPUT, type OwnApprovalKind } from '@/lib/approval-secret-input';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { StatusPill } from '@/components/ui/status-pill';
@@ -36,6 +37,7 @@ export function TransferCard({
   witnesses,
   action,
   soloApprover = false,
+  approvalKind,
 }: {
   transfer: TransferBoardRow;
   branchId: string;
@@ -44,7 +46,10 @@ export function TransferCard({
   action: TransferStepAction;
   /** The signed-in owner works alone, so they approve their own allocation with a PIN. */
   soloApprover?: boolean;
+  approvalKind: OwnApprovalKind;
 }) {
+  const approval = OWN_APPROVAL_INPUT[approvalKind];
+  const secret = approvalKind === 'CODE' ? approval.secret : 'PIN';
   const reference = transferReference(transfer.id);
   const outbound = transfer.direction === 'OUTBOUND';
   const ownAllocation = transfer.allocatedById === currentUserId;
@@ -86,53 +91,59 @@ export function TransferCard({
         />
       </div>
 
-      <div className="mt-4 overflow-x-auto">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Medicine / batch</TableHead>
-              <TableHead>Expiry</TableHead>
-              <TableHead>Pick → put</TableHead>
-              <TableHead className="text-right">Sent</TableHead>
-              <TableHead className="text-right">Received</TableHead>
-              <TableHead className="text-right">Variance</TableHead>
+      <Table
+        containerProps={{
+          role: 'region',
+          'aria-label': `Lines of transfer ${reference}`,
+          tabIndex: 0,
+          className:
+            'mt-4 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+        }}
+      >
+        <TableHeader>
+          <TableRow>
+            <TableHead>Medicine / batch</TableHead>
+            <TableHead>Expiry</TableHead>
+            <TableHead>Pick → put</TableHead>
+            <TableHead className="text-right">Sent</TableHead>
+            <TableHead className="text-right">Received</TableHead>
+            <TableHead className="text-right">Variance</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {transfer.lines.map((line) => (
+            <TableRow key={line.id}>
+              <TableCell>
+                <span className="font-medium text-text-strong">{line.medicineName}</span>
+                <span className="block text-xs text-text-muted">
+                  {batchPhrase(line.batchNumber)}
+                </span>
+              </TableCell>
+              <TableCell>{formatLotExpiry(line.expiresAt, when)}</TableCell>
+              <TableCell className="text-sm">
+                {line.sourceLocation?.name ?? 'Unknown'} →{' '}
+                {line.destinationLocation?.name ?? 'Unknown'}
+              </TableCell>
+              <TableCell className="text-right tabular-nums">
+                {line.quantityUnits}
+                <span className="block text-xs text-text-muted">
+                  {line.sealedPacks} sealed + {line.looseUnits} loose
+                </span>
+              </TableCell>
+              <TableCell className="text-right tabular-nums">{line.receivedUnits}</TableCell>
+              <TableCell className="text-right tabular-nums">
+                {line.varianceUnits > 0 ? (
+                  <span className="text-warning" title={line.varianceReason ?? undefined}>
+                    −{line.varianceUnits} written off
+                  </span>
+                ) : (
+                  '—'
+                )}
+              </TableCell>
             </TableRow>
-          </TableHeader>
-          <TableBody>
-            {transfer.lines.map((line) => (
-              <TableRow key={line.id}>
-                <TableCell>
-                  <span className="font-medium text-text-strong">{line.medicineName}</span>
-                  <span className="block text-xs text-text-muted">
-                    {batchPhrase(line.batchNumber)}
-                  </span>
-                </TableCell>
-                <TableCell>{formatLotExpiry(line.expiresAt, when)}</TableCell>
-                <TableCell className="text-sm">
-                  {line.sourceLocation?.name ?? 'Unknown'} →{' '}
-                  {line.destinationLocation?.name ?? 'Unknown'}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {line.quantityUnits}
-                  <span className="block text-xs text-text-muted">
-                    {line.sealedPacks} sealed + {line.looseUnits} loose
-                  </span>
-                </TableCell>
-                <TableCell className="text-right tabular-nums">{line.receivedUnits}</TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {line.varianceUnits > 0 ? (
-                    <span className="text-warning" title={line.varianceReason ?? undefined}>
-                      −{line.varianceUnits} written off
-                    </span>
-                  ) : (
-                    '—'
-                  )}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
+          ))}
+        </TableBody>
+      </Table>
 
       <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
         {SLIP_STATUSES.has(transfer.status) ? (
@@ -162,20 +173,20 @@ export function TransferCard({
                 <input name="branchId" type="hidden" value={branchId} />
                 <input name="transferId" type="hidden" value={transfer.id} />
                 <label className="text-sm">
-                  Your PIN
+                  Your {secret}
                   <Input
                     autoComplete="off"
                     className="mt-1 w-32"
                     inputMode="numeric"
-                    maxLength={8}
+                    maxLength={approval.maxLength}
                     name="soloPin"
-                    pattern="[0-9]{4,8}"
+                    pattern={approval.pattern}
                     required
                     type="password"
                   />
                 </label>
                 <Button size="sm" type="submit">
-                  Approve {reference} with PIN
+                  Approve {reference} with {secret}
                 </Button>
               </TransferActionForm>
             ) : (
@@ -213,6 +224,7 @@ export function TransferCard({
 
       {!outbound && RECEIVABLE_STATUSES.has(transfer.status) ? (
         <TransferReceiveForm
+          approvalKind={approvalKind}
           action={action}
           branchId={branchId}
           transfer={transfer}

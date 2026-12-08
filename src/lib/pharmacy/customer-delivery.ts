@@ -5,7 +5,8 @@ import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { currentPharmacyBusinessDate } from './business-day-clock';
 import type { LedgerScope } from './stock-ledger';
-import { applyPharmacyTender, refundPharmacyTender, saleTotalMinor } from './settlement';
+import { refundPharmacyTenderRouted } from './refund-entry';
+import { applyPharmacyTender, saleTotalMinor } from './settlement';
 import { pricePrepaidSale } from './prepaid-discount';
 import { PREPAID_PROVIDER } from './prepaid-tiers';
 import { changeSaleStatus, returnSaleLine } from './sales';
@@ -284,7 +285,7 @@ export async function recordDeliveryCommand(
           const remaining =
             tender.amountMinor - tender.refunds.reduce((n, refund) => n + refund.amountMinor, 0);
           if (remaining > 0)
-            await refundPharmacyTender(
+            await refundPharmacyTenderRouted(
               db,
               scope,
               {
@@ -296,7 +297,10 @@ export async function recordDeliveryCommand(
                 idempotencyKey: `delivery-cancel:${order.id}:${tender.id}`,
               },
               // Reached only after the manager/owner refund authorization above.
-              { drawerOperator: { kind: 'COUNTER', actorIsManager: true } }
+              { drawerOperator: { kind: 'COUNTER', actorIsManager: true } },
+              // Only cash and prepaid tenders get here (any other tender is refused above), so
+              // no provider is ever asked.
+              null
             );
         }
       }

@@ -1,5 +1,5 @@
+import { formatCloseMoney } from './format-close-money';
 import type { CashCloseFinding } from './cash-close-check';
-import { formatCloseMoney } from './cash-close-check';
 
 export type ShiftHandoverFacts = {
   pendingRx: number;
@@ -17,7 +17,7 @@ export function buildShiftHandover(
   currency: string,
   findings: CashCloseFinding[]
 ) {
-  const money = (value: number) => formatCloseMoney(value, currency);
+  const money = (minor: number) => formatCloseMoney(minor, currency);
   return [
     `Shift handover — drawer closed on business date ${businessDate}`,
     'Draft for internal review. Outstanding work is current at preparation time.',

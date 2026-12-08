@@ -41,8 +41,33 @@ vi.mock('@/lib/restaurant/operator-credentials', () => ({
 
 const scope = { organizationId: 'org', branchId: 'branch', actorId: 'cashier' };
 const pin = { staffProfileId: 'staff-manager', pin: '1234' };
-const actor = { id: 'cashier', organizationId: 'org', status: 'ACTIVE', role: 'EMPLOYEE' };
-const manager = { id: 'manager', organizationId: 'org', status: 'ACTIVE', role: 'EMPLOYEE' };
+// OW3: branch reach reads the live row's `organizationRole` and `permissionOverrides`, so every
+// person carries both (an ordinary employee: no role, no overrides).
+const plain = { organizationRole: null, permissionOverrides: [] as unknown[] };
+const actor = {
+  id: 'cashier',
+  organizationId: 'org',
+  status: 'ACTIVE',
+  role: 'EMPLOYEE',
+  ...plain,
+};
+const manager = {
+  id: 'manager',
+  organizationId: 'org',
+  status: 'ACTIVE',
+  role: 'EMPLOYEE',
+  ...plain,
+};
+/** What `branchReach` reads besides the user row: the active branches and this person's assignments. */
+function reachRows(assigned: string[] = [scope.branchId]) {
+  return {
+    pharmacyBranch: { findMany: vi.fn().mockResolvedValue([{ id: scope.branchId }]) },
+    pharmacyBranchAssignment: {
+      findFirst: vi.fn().mockResolvedValue(assigned.length ? { branchId: scope.branchId } : null),
+      findMany: vi.fn().mockResolvedValue(assigned.map((branchId) => ({ branchId }))),
+    },
+  };
+}
 
 /** `holders` hold the checked capability; `others` are the other members with a live PIN. */
 function fixture(approver = manager, holders: string[] = ['manager'], others = [manager]) {
@@ -51,9 +76,7 @@ function fixture(approver = manager, holders: string[] = ['manager'], others = [
     async (_type, _pin, credentialHash) => credentialHash === 'hash'
   );
   const db = {
-    pharmacyBranchAssignment: {
-      findFirst: vi.fn().mockResolvedValue({ branchId: scope.branchId }),
-    },
+    ...reachRows(),
     $queryRaw: vi.fn(),
     user: {
       findFirst: vi.fn().mockResolvedValue(actor),
@@ -99,6 +122,7 @@ describe('counter discount approval (#520)', () => {
     const db = fixture();
     const approval = await authorizeCounterApproval(db as never, scope, 'DISCOUNT', pin);
     db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+    db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
     const unassigned = {
       ...manager,
       name: 'Sana',
@@ -115,6 +139,35 @@ describe('counter discount approval (#520)', () => {
     db.user.findFirst.mockResolvedValue({
       ...unassigned,
       organizationRole: { key: 'owner', isSystem: true, permissions: [] },
+    });
+    await expect(
+      authorizeCounterApproval(db as never, scope, 'DISCOUNT', pin)
+    ).resolves.toMatchObject({ approvedByUserId: manager.id });
+  });
+
+  it.each([
+    [
+      'an ADMIN holding the * allow',
+      { role: 'ADMIN', permissions: [{ capability: '*', effect: 'ALLOW' }] },
+    ],
+    [
+      'a non-owner holding the all-branches override',
+      { role: 'EMPLOYEE', overrides: [{ capability: 'pharmacy:all-branches', effect: 'ALLOW' }] },
+    ],
+  ])('admits %s at a branch they hold no assignment to', async (_name, grant) => {
+    const db = fixture();
+    db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+    db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+    const organizationRole =
+      'permissions' in grant
+        ? { key: 'admin', isSystem: false, permissions: grant.permissions }
+        : null;
+    db.user.findFirst.mockResolvedValue({
+      ...manager,
+      name: 'Sana',
+      role: grant.role,
+      organizationRole,
+      permissionOverrides: 'overrides' in grant ? grant.overrides : [],
     });
     await expect(
       authorizeCounterApproval(db as never, scope, 'DISCOUNT', pin)
@@ -514,12 +567,17 @@ describe('DEV-290: Khata over-limit approval at the till', () => {
 });
 
 describe('DEV-290: listCounterApprovers', () => {
-  const owner = { id: 'owner', organizationId: 'org', status: 'ACTIVE', role: 'EMPLOYEE' };
+  const owner = {
+    id: 'owner',
+    organizationId: 'org',
+    status: 'ACTIVE',
+    role: 'EMPLOYEE',
+    ...plain,
+  };
   function listDb(profiles: Array<{ id: string; displayName: string; user: unknown }>) {
     return {
-      pharmacyBranchAssignment: {
-        findFirst: vi.fn().mockResolvedValue({ branchId: scope.branchId }),
-      },
+      user: { findFirst: vi.fn().mockResolvedValue(actor) },
+      ...reachRows(),
       restaurantStaffProfile: { findMany: vi.fn().mockResolvedValue(profiles) },
     };
   }
@@ -605,7 +663,13 @@ describe('DEV-290: isSoleActiveApprover', () => {
 });
 
 describe('DEV-806: one shared approver check for the PIN and password routes', () => {
-  const tenantAdmin = { id: 'admin', organizationId: 'org', status: 'ACTIVE', role: 'ADMIN' };
+  const tenantAdmin = {
+    id: 'admin',
+    organizationId: 'org',
+    status: 'ACTIVE',
+    role: 'ADMIN',
+    ...plain,
+  };
   /**
    * `can` decides per action. A tenant ADMIN always holds `admin:access`; `pharmacy:manage`
    * goes to `manager` unless a test says otherwise (an explicit DENY is modelled as false).
@@ -680,6 +744,7 @@ describe('DEV-806: one shared approver check for the PIN and password routes', (
       approvalBranchId: scope.branchId,
     });
     const saleDb = {
+      pharmacyBranch: db.pharmacyBranch,
       pharmacyBranchAssignment: db.pharmacyBranchAssignment,
       user: { findFirst: vi.fn().mockResolvedValue(manager) },
       restaurantOperatorCredential: { findFirst: vi.fn().mockResolvedValue({ id: 'cred' }) },
@@ -727,9 +792,8 @@ describe('DEV-806: one shared approver check for the PIN and password routes', (
   it('never offers a tenant ADMIN without pharmacy:manage as an approver at the till', async () => {
     grants();
     const db = {
-      pharmacyBranchAssignment: {
-        findFirst: vi.fn().mockResolvedValue({ branchId: scope.branchId }),
-      },
+      user: { findFirst: vi.fn().mockResolvedValue(actor) },
+      ...reachRows(),
       restaurantStaffProfile: {
         findMany: vi.fn().mockResolvedValue([
           { id: 'staff-admin', displayName: 'Owner Ayesha', user: tenantAdmin },

@@ -154,6 +154,38 @@ describe('DEV-959B: organizationAdmin.setMemberSubRole and applyMemberRoleTempla
     expect(db.userPermissionOverride.create).not.toHaveBeenCalled();
   });
 
+  it('refuses both when team:setRole is denied, before the PIN check or any read', async () => {
+    rules.admin_a = { role: null, overrides: [{ capability: 'team:setRole', effect: 'DENY' }] };
+    await expect(
+      caller('PHARMACY').setMemberSubRole({
+        userId: 'cashier_a',
+        subRoleKey: 'receive-stock',
+        ticked: true,
+        pin: '2468',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller('PHARMACY').applyMemberRoleTemplate({
+        userId: 'cashier_a',
+        roleKey: 'cashier',
+        pin: '2468',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(db.user.findFirst).not.toHaveBeenCalled();
+    expect(db.user.update).not.toHaveBeenCalled();
+    expect(db.userPermissionOverride.create).not.toHaveBeenCalled();
+  });
+
+  it('gets past the role gate when team:setRole is held (an unknown key is then a bad request)', async () => {
+    await expect(
+      caller('PHARMACY').setMemberSubRole({
+        userId: 'cashier_a',
+        subRoleKey: 'admin',
+        ticked: true,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
   it('is offered to pharmacies only, and keeps the PIN out of the request audit', async () => {
     const { annotateAudit } = await import('@/server/audit');
     await expect(

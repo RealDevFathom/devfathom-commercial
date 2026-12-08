@@ -134,7 +134,7 @@ export async function assertPromotableTemplateItems(
     if (error instanceof PharmacyProductClassError)
       throw new MarketingWorkflowError(
         error.reason === 'PROMOTED_ITEM_NOT_FOUND'
-          ? 'A featured item is not in this catalogue.'
+          ? 'A featured item is not in this catalog.'
           : 'Medicines cannot be promoted. Feature only non-drug retail items.'
       );
     throw error;

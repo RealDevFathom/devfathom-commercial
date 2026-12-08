@@ -44,6 +44,16 @@ export function isMigrationTargetKey(value: string): value is MigrationTargetKey
 }
 
 /**
+ * Escape the part separator (`|`) and the escape character (`\`) so a part that
+ * contains either can never read as a boundary between two parts. A part with
+ * neither is returned unchanged, so keys already persisted in
+ * `targetNaturalKey` for ordinary names still match.
+ */
+function escapeKeyPart(part: string): string {
+  return part.replace(/[\\|]/g, (char) => `\\${char}`);
+}
+
+/**
  * Build the natural key a target row will be matched on once PH-MED loads it.
  *
  * Normalization is deliberate and narrow: trim, collapse internal whitespace,
@@ -54,6 +64,7 @@ export function isMigrationTargetKey(value: string): value is MigrationTargetKey
 export function naturalKey(target: MigrationTargetKey, ...parts: readonly string[]): string {
   const normalized = parts
     .map((part) => part.trim().replace(/\s+/g, ' ').toLowerCase())
-    .filter((part) => part.length > 0);
+    .filter((part) => part.length > 0)
+    .map(escapeKeyPart);
   return `${target}:${normalized.join('|')}`;
 }

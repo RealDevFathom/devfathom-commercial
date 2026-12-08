@@ -71,6 +71,7 @@ import {
   restockRecoveryReport,
 } from '@/lib/pharmacy/sales';
 import { declineSubstitute } from '@/lib/pharmacy/substitute-finder';
+import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
 
@@ -86,7 +87,12 @@ const PHONE = '03001234567';
 
 function fixture(
   roleRules: Rule[],
-  options: { overrides?: Rule[]; role?: 'EMPLOYEE' | 'ADMIN'; assigned?: string[] } = {}
+  options: {
+    overrides?: Rule[];
+    role?: 'EMPLOYEE' | 'ADMIN';
+    assigned?: string[];
+    kind?: ReachKind;
+  } = {}
 ) {
   const member = {
     status: 'ACTIVE',
@@ -114,10 +120,19 @@ function fixture(
     select ? Object.fromEntries(Object.keys(select).map((key) => [key, row[key]])) : row;
   const db = {
     $queryRaw: vi.fn(async () => []),
-    user: { findUnique: vi.fn(async () => member) },
+    user: {
+      findUnique: vi.fn(async () => member),
+      // OW3: the live row `branchReach` reads. A role ADMIN is a mere admin unless the test says owner.
+      findFirst: vi.fn(async () =>
+        reachUserRow(options.kind ?? (options.role === 'ADMIN' ? 'admin' : 'staff'))
+      ),
+    },
     pharmacyBranch: {
-      findMany: vi.fn(async (args: { where: { id: { in: string[] }; organizationId?: string } }) =>
-        args.where.organizationId !== 'org-a' ? [] : args.where.id.in.map((id) => ({ id }))
+      findMany: vi.fn(
+        async (args: { where: { id?: { in: string[] }; organizationId?: string } }) =>
+          args.where.organizationId !== 'org-a'
+            ? []
+            : (args.where.id?.in ?? ['branch-a', 'branch-b']).map((id) => ({ id }))
       ),
       findFirst: vi.fn(async (args?: { where?: { id?: string; organizationId?: string } }) =>
         args?.where?.organizationId === 'org-a' ? { id: args.where.id ?? 'branch-a' } : null
@@ -227,6 +242,28 @@ describe('DEV-817 setDemandOutcome authorization', () => {
     ).rejects.toMatchObject(OUTSIDE);
     expect(db.unfulfilledDemandEvent.update).not.toHaveBeenCalled();
   });
+});
+
+describe('OW3 a role ADMIN is not organisation-wide', () => {
+  const adminRules = [MANAGER, COUNTER];
+
+  it('refuses a role ADMIN who is not assigned to the branch, on the chip tap and settlement', async () => {
+    const { caller, db } = fixture(adminRules, { role: 'ADMIN', assigned: ['branch-b'] });
+    await expect(chipTap(caller())).rejects.toMatchObject(OUTSIDE);
+    await expect(settle(caller())).rejects.toMatchObject(OUTSIDE);
+    expect(db.unfulfilledDemandEvent.update).not.toHaveBeenCalled();
+    expect(db.unfulfilledDemandEvent.findMany).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'holder'] as const)(
+    'admits the %s to an unassigned branch on the chip tap and settlement',
+    async (kind) => {
+      const { caller, db } = fixture(adminRules, { role: 'ADMIN', kind, assigned: [] });
+      await expect(chipTap(caller())).resolves.toMatchObject({ id: 'demand-1' });
+      await expect(settle(caller())).resolves.toMatchObject({ evaluated: 0, updated: 0 });
+      expect(db.unfulfilledDemandEvent.update).toHaveBeenCalledOnce();
+    }
+  );
 });
 
 describe('DEV-817 settleLostSales authorization', () => {

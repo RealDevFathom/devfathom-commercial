@@ -17,7 +17,12 @@ import {
 } from 'ai';
 import { Sparkles, ArrowUp, ArrowUpRight, Check, X, Loader2, Wrench, Square } from 'lucide-react';
 import { Sheet, SheetContent, SheetTitle, SheetDescription } from '@/components/ui/sheet';
-import { useAssistant } from '@/lib/assistant-store';
+import { DEMO_WORKSPACE_MESSAGE, useAssistant } from '@/lib/assistant-store';
+import {
+  ASK_FATHOM_DEMO_ERROR,
+  ASK_FATHOM_DISABLED_ERROR,
+  ASK_FATHOM_NOT_CONFIGURED_ERROR,
+} from '@/lib/ai/ask-fathom-refusals';
 import { cn } from '@/lib/utils';
 import { AssistantMarkdown } from './markdown';
 
@@ -119,6 +124,71 @@ export function AssistantPanel() {
 // The transport owns a lifecycle gate read only by request/event callbacks.
 // Keeping it outside React refs avoids treating constructor-time callback setup
 // as a render-time ref read. Effect replay can reactivate the same conversation.
+type RequestError =
+  'permission' | 'companyOff' | 'demo' | 'configuration' | 'rateLimited' | 'provider';
+
+type Refusal =
+  | 'ASSISTANT_PERMISSION_DENIED'
+  | 'ASSISTANT_COMPANY_OFF'
+  | 'ASSISTANT_DEMO'
+  | 'ASSISTANT_NOT_CONFIGURED'
+  | 'ASSISTANT_RATE_LIMITED';
+
+async function refusalFor(response: Response): Promise<Refusal | null> {
+  if (response.ok) return null;
+  const { status } = response;
+  if (status === 429) return 'ASSISTANT_RATE_LIMITED';
+  if (status !== 401 && status !== 403 && status !== 503) return null;
+  const body = await response
+    .clone()
+    .json()
+    .catch(() => null);
+  const error: unknown = body?.error;
+  if (status === 503) {
+    return error === ASK_FATHOM_NOT_CONFIGURED_ERROR ? 'ASSISTANT_NOT_CONFIGURED' : null;
+  }
+  if (status === 403 && error === ASK_FATHOM_DISABLED_ERROR) return 'ASSISTANT_COMPANY_OFF';
+  if (status === 403 && error === ASK_FATHOM_DEMO_ERROR) return 'ASSISTANT_DEMO';
+  return 'ASSISTANT_PERMISSION_DENIED';
+}
+
+const REFUSAL_KIND: Record<Refusal, RequestError> = {
+  ASSISTANT_PERMISSION_DENIED: 'permission',
+  ASSISTANT_COMPANY_OFF: 'companyOff',
+  ASSISTANT_DEMO: 'demo',
+  ASSISTANT_NOT_CONFIGURED: 'configuration',
+  ASSISTANT_RATE_LIMITED: 'rateLimited',
+};
+
+function requestErrorFor(error: Error): RequestError {
+  return REFUSAL_KIND[error.message as Refusal] ?? 'provider';
+}
+
+function requestErrorMessage(kind: RequestError): string {
+  switch (kind) {
+    case 'permission':
+      return 'Permission denied. Your session or workspace access may have changed. Reload to check your access.';
+    case 'companyOff':
+      return 'Ask Fathom chat is off for this organization. An administrator can turn it on in organization settings.';
+    case 'demo':
+      return DEMO_WORKSPACE_MESSAGE;
+    case 'configuration':
+      return ASK_FATHOM_NOT_CONFIGURED_ERROR;
+    case 'rateLimited':
+      return 'Too many questions in a short time. Wait a minute, then try again. Your question is saved.';
+    case 'provider':
+      return "Ask Fathom can't answer right now. Your question is saved. Try again in a few minutes; if it keeps happening, contact support.";
+  }
+}
+
+// Refusals that retrying cannot fix: the composer stays closed for these.
+const BLOCKING: ReadonlySet<RequestError> = new Set<RequestError>([
+  'permission',
+  'configuration',
+  'companyOff',
+  'demo',
+]);
+
 function createConversationTransport(canChat: boolean) {
   let active = true;
   return {
@@ -134,18 +204,9 @@ function createConversationTransport(canChat: boolean) {
       fetch: async (url, options) => {
         if (!active || !canChat) throw new DOMException('Stopped', 'AbortError');
         const response = await fetch(url, options);
-        if (response.status === 401 || response.status === 403) {
-          throw new Error('ASSISTANT_PERMISSION_DENIED');
-        }
-        if (response.status === 503) {
-          const body = await response
-            .clone()
-            .json()
-            .catch(() => null);
-          if (body?.error === "Ask Fathom isn't set up yet, contact support.") {
-            throw new Error('ASSISTANT_NOT_CONFIGURED');
-          }
-        }
+        // Only the server's fixed `error` string is read, never shown or logged.
+        const refusal = await refusalFor(response);
+        if (refusal) throw new Error(refusal);
         return response;
       },
     }),
@@ -155,9 +216,7 @@ function createConversationTransport(canChat: boolean) {
 function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEntry> }) {
   const { open, setOpen } = useAssistant();
   const [input, setInput] = useState('');
-  const [requestError, setRequestError] = useState<
-    'permission' | 'configuration' | 'provider' | null
-  >(null);
+  const [requestError, setRequestError] = useState<RequestError | null>(null);
   const [notice, setNotice] = useState('');
   const [emptyHint, setEmptyHint] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -174,13 +233,7 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
       // Log only a fixed event: SDK errors can carry provider or patient payloads.
       console.error('ASSISTANT_REQUEST_FAILED');
       sending.current = false;
-      setRequestError(
-        error.message === 'ASSISTANT_PERMISSION_DENIED'
-          ? 'permission'
-          : error.message === 'ASSISTANT_NOT_CONFIGURED'
-            ? 'configuration'
-            : 'provider'
-      );
+      setRequestError(requestErrorFor(error));
       // The SDK reports provider errors through onError; sendMessage can resolve
       // on failure. Keep the draft, including failures in later tool steps.
       setInput((draft) => draft || submittedInput.current);
@@ -244,8 +297,7 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
       busy ||
       sending.current ||
       !entry.canChat ||
-      requestError === 'permission' ||
-      requestError === 'configuration'
+      (requestError !== null && BLOCKING.has(requestError))
     )
       return;
     sending.current = true;
@@ -331,14 +383,8 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
               role="alert"
               className="space-y-2 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
             >
-              <p>
-                {requestError === 'permission'
-                  ? 'Permission denied. Your session or workspace access may have changed. Reload to check your access.'
-                  : requestError === 'configuration'
-                    ? "Ask Fathom isn't set up yet, contact support."
-                    : "Ask Fathom can't answer right now. Your question is saved. Try again in a few minutes; if it keeps happening, contact support."}
-              </p>
-              {requestError === 'provider' && (
+              <p>{requestErrorMessage(requestError ?? 'provider')}</p>
+              {(requestError === 'provider' || requestError === 'rateLimited') && (
                 <Button
                   type="button"
                   variant="outline"
@@ -409,8 +455,7 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
                 disabled={
                   !input.trim() ||
                   !entry.canChat ||
-                  requestError === 'permission' ||
-                  requestError === 'configuration'
+                  (requestError !== null && BLOCKING.has(requestError))
                 }
                 className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground transition-all hover:bg-primary-hover active:scale-95 disabled:opacity-40"
                 aria-label="Send"

@@ -10,7 +10,7 @@ import { medicineConnectorHealth } from '@/lib/pharmacy/licensed-reference-conne
 import { createTRPCContext } from '@/server/trpc';
 import { can, subjectFromSession } from '@/lib/abac';
 
-export const metadata: Metadata = { title: 'Medicine catalogue' };
+export const metadata: Metadata = { title: 'Medicine catalog' };
 
 export default async function MedicineReferencePage({
   searchParams = Promise.resolve({}),
@@ -35,8 +35,8 @@ export default async function MedicineReferencePage({
       <div className="min-w-0 space-y-6">
         <PageHeader
           eyebrow="Pharmacy / catalog governance"
-          heading="Catalogue review"
-          description="Approve or reject catalogue edits submitted for review."
+          heading="Catalog review"
+          description="Approve or reject catalog edits submitted for review."
         />
         <CatalogueApprovalQueue reviewerView />
       </div>
@@ -52,7 +52,7 @@ export default async function MedicineReferencePage({
         />
         <SectionCard title="Catalog administration permission required" titleLevel={2}>
           <p className="text-sm text-text-muted">
-            Your role cannot review proposed medicines. Ask a pharmacist with catalogue review
+            Your role cannot review proposed medicines. Ask a pharmacist with catalog review
             permission to review this import. A workspace administrator must upload source files,
             inspect provenance, and publish reference assertions. No connector data has been exposed
             or changed.

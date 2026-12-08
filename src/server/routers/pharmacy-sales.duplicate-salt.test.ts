@@ -20,6 +20,7 @@ import { flushAuditWritesForTest, recordTrpcAudit } from '@/server/audit';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 
@@ -53,14 +54,14 @@ function fixture({
       findFirst: vi.fn(async () => ({ id: 'branch-1' })),
     },
     pharmacyBranchAssignment: { findMany: vi.fn(async () => [{ branchId: 'branch-1' }]) },
-    user: {
+    user: withReachUser({
       findUnique: vi.fn(async () => ({
         status: 'ACTIVE',
         organizationId: 'org-1',
         organizationRole: { permissions: rules },
         permissionOverrides: [],
       })),
-    },
+    }),
     pharmacySale: { findFirst: saleRead, update: vi.fn() },
     auditLog: { create: vi.fn().mockResolvedValue({ id: 'audit-1' }) },
   };

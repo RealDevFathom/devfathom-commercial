@@ -11,6 +11,8 @@ import { StatusPill } from '@/components/ui/status-pill';
 import type { drapRecallReviewQueue } from '@/lib/pharmacy/drap-monitoring';
 import { trpc } from '@/lib/trpc';
 import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
+import { RecallUntrackedStockList } from './recall-untracked-stock';
+import { UntrackedStockNotice } from './untracked-stock-notice';
 
 type QueueData = Awaited<ReturnType<typeof drapRecallReviewQueue>>;
 type QueueItem = QueueData['pending'][number];
@@ -105,6 +107,11 @@ function MatchSummary({ item }: { item: QueueItem }) {
             ? 'one batch'
             : `every batch of this medicine (${item.batches.length})`}
         </p>
+        {item.batchesChanged ? (
+          <p role="status" className="mt-2 font-medium">
+            The batch list has changed since this alert was drafted.
+          </p>
+        ) : null}
         <ul className="mt-2 space-y-1">
           {item.batches.map((batch) => (
             <li key={batch.id} className="flex justify-between gap-4 tabular-nums">
@@ -115,9 +122,9 @@ function MatchSummary({ item }: { item: QueueItem }) {
         </ul>
         <p className="mt-2 text-text-muted">
           Confirming opens a recall and moves {units} available units to quarantine.
-          {item.alert.batchNumbers.length
-            ? ''
-            : ' The alert names no batch, so every batch of this medicine is included.'}
+          {item.allBatches
+            ? ' This list shows current stock. Every batch present at confirmation will be included.'
+            : ''}
         </p>
       </div>
     );
@@ -144,11 +151,13 @@ function MatchSummary({ item }: { item: QueueItem }) {
 function PendingAlert({
   item,
   pending,
+  onReview,
   onConfirm,
   onDismiss,
 }: {
   item: QueueItem;
   pending?: boolean;
+  onReview: () => void;
   onConfirm: (ingestId: string, note?: string) => Promise<unknown>;
   onDismiss: (ingestId: string, reason: string) => Promise<unknown>;
 }) {
@@ -164,10 +173,18 @@ function PendingAlert({
       </div>
       <AlertEvidence item={item} />
       <MatchSummary item={item} />
+      <UntrackedStockNotice rows={item.untrackedStock} />
       {mode === 'idle' ? (
         <div className="flex flex-wrap gap-2">
           {item.matchStatus === 'MATCHED' ? (
-            <Button size="touch" variant="destructive" onClick={() => setMode('confirm')}>
+            <Button
+              size="touch"
+              variant="destructive"
+              onClick={() => {
+                if (item.allBatches) onReview();
+                setMode('confirm');
+              }}
+            >
               Review recall and quarantine
             </Button>
           ) : null}
@@ -255,6 +272,9 @@ export function DrapRecallReviewView({
   onDismiss: (ingestId: string, reason: string) => Promise<unknown>;
 }) {
   const timeZone = useWorkspaceTimeZone();
+  const confirmed = (data?.decided ?? []).filter(
+    (item) => item.reviewStatus === 'CONFIRMED' && item.recallNoticeId
+  );
   if (forbidden)
     return (
       <SectionCard title="Recall review permission required" titleLevel={2}>
@@ -295,6 +315,7 @@ export function DrapRecallReviewView({
                 key={item.id}
                 item={item}
                 pending={pending}
+                onReview={onRetry}
                 onConfirm={onConfirm}
                 onDismiss={onDismiss}
               />
@@ -302,6 +323,27 @@ export function DrapRecallReviewView({
           </ul>
         ) : (
           <p>No DRAP recall alerts are waiting. New alerts appear here after the daily check.</p>
+        )}
+      </SectionCard>
+      <SectionCard title="Recalls in progress" titleLevel={2}>
+        <p className="mb-4 text-sm text-text-muted">
+          Untracked stock of each confirmed recall&apos;s medicine at the branches you can see. This
+          list informs and records branch acknowledgements only; stock is never moved or blocked
+          from here.
+        </p>
+        {confirmed.length ? (
+          <ul className="divide-y divide-border-subtle">
+            <RecallUntrackedStockList
+              items={confirmed.map((item) => ({
+                recallNoticeId: item.recallNoticeId!,
+                title: item.medicine
+                  ? medicineLabel(item.medicine)
+                  : (item.alert.productName ?? item.sourceReference),
+              }))}
+            />
+          </ul>
+        ) : (
+          <p>No confirmed DRAP recalls yet. Confirmed recalls appear here.</p>
         )}
       </SectionCard>
       <SectionCard title="Recent decisions" titleLevel={2}>
@@ -364,7 +406,7 @@ export function DrapRecallReview() {
       loading={query.isLoading}
       error={query.isError}
       forbidden={code === 'FORBIDDEN' || code === 'UNAUTHORIZED'}
-      pending={confirm.isPending || dismiss.isPending}
+      pending={query.isFetching || confirm.isPending || dismiss.isPending}
       mutationError={confirm.error?.message ?? dismiss.error?.message}
       onRetry={() => void query.refetch()}
       onConfirm={async (ingestId, note) => {

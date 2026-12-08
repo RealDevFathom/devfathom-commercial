@@ -381,13 +381,15 @@ export const navigation: NavItem[] = [
     activePrefixes: ['/pharmacy/orders'],
   },
   // DEV-240: stock control belongs to inventory staff and managers; a cashier or
-  // pharmacist without either grant is not offered it.
+  // pharmacist without either grant is not offered it. The page itself also admits Pharmacy
+  // Safety (that is where safety quarantine is released and safety recalls are acknowledged),
+  // so a safety holder is offered the link too.
   {
     label: 'Inventory',
     href: '/pharmacy/inventory',
     icon: PackageSearch,
     adminOnly: true,
-    memberCapabilities: ['pharmacy:inventory', 'pharmacy:manage'],
+    memberCapabilities: ['pharmacy:inventory', 'pharmacy:manage', 'pharmacy:safety'],
     group: 'Pharmacy',
   },
   {

@@ -109,7 +109,7 @@ it('confirms the exact proposed draft and refreshes its review queue without pub
   expect(mocks.invalidateProposals).toHaveBeenCalledOnce();
   expect(mocks.invalidateCandidates).toHaveBeenCalledOnce();
 });
-it('shows the catalogue medicine a DRAP row would update next to the proposal (DEV-683)', () => {
+it('shows the catalog medicine a DRAP row would update next to the proposal (DEV-683)', () => {
   mocks.proposals.data = [
     {
       id: 'proposal-drap',
@@ -135,7 +135,7 @@ it('shows the catalogue medicine a DRAP row would update next to the proposal (D
   ];
   render(<MedicineReferenceWorkbench health={[]} />);
   expect(screen.getByText(/updates an existing medicine/)).toBeVisible();
-  const match = screen.getByRole('region', { name: 'Catalogue medicine this updates' });
+  const match = screen.getByRole('region', { name: 'Catalog medicine this updates' });
   expect(within(match).getByText('Tablet')).toBeVisible();
   expect(within(match).getByText('500 mg')).toBeVisible();
   expect(within(match).getByText(/never lower it/)).toBeVisible();
@@ -190,8 +190,9 @@ it('explains a missing catalogue-review grant instead of a generic denial', () =
   };
   render(<MedicineReferenceWorkbench health={[]} />);
   expect(screen.getByRole('alert')).toHaveTextContent(
-    'needs the pharmacy:catalogue-review permission granted to your role by name'
+    'needs the “Approve medicine catalog changes” permission granted to your role by name'
   );
+  expect(screen.getByRole('alert')).not.toHaveTextContent('pharmacy:catalogue-review');
   expect(screen.getByRole('alert')).toHaveTextContent('pharmacy:* do not include it');
 });
 it('preserves the proposal and announces a failed confirmation', () => {
@@ -541,7 +542,7 @@ it('shows the PIN box, with its reason, only when the owner may approve alone (D
   mocks.selfApproval.data = { canSelfApprove: false, reviewers: [] };
   render(<MedicineReferenceWorkbench health={[]} />);
   expect(screen.getByLabelText(SOLO_PIN)).toHaveAccessibleDescription(
-    'Nobody holds the catalogue review permission, so you approve as the owner with your own PIN.'
+    'Nobody holds the catalog review permission, so you approve as the owner with your own PIN.'
   );
 });
 
