@@ -31,7 +31,7 @@ const bills: CounterOpenBill[] = [
   },
 ];
 
-function renderList() {
+function renderList(timeZone?: string) {
   render(
     <CounterOpenBills
       bills={bills}
@@ -42,6 +42,7 @@ function renderList() {
       onRefresh={vi.fn()}
       onResume={vi.fn().mockResolvedValue(true)}
       onVoid={vi.fn().mockResolvedValue(true)}
+      timeZone={timeZone}
     />
   );
   fireEvent.click(screen.getByRole('button', { name: /Open bills/ }));
@@ -64,5 +65,21 @@ describe('QA 07.04 open bills name each bill', () => {
     fireEvent.click(screen.getAllByRole('button', { name: /^Void bill opened/ })[0]);
     const dialog = screen.getByText('Void this bill?').closest('form')!;
     expect(within(dialog).getByText(/Bill opened .*3 lines, .*120/)).toBeVisible();
+  });
+});
+
+describe('QA 07.04 open bill times use the shop zone', () => {
+  it('shows the opened time and the void summary in the zone passed in', () => {
+    renderList('Pacific/Auckland');
+    // 05:30 UTC is 18:30 in Auckland (NZDT) and 10:30 in Karachi.
+    expect(screen.getByText(/^Opened .*6:30 PM/)).toBeVisible();
+    expect(screen.queryByText(/10:30 AM/)).toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { name: /^Void bill opened .*6:30 PM/ })[0]);
+    const dialog = screen.getByText('Void this bill?').closest('form')!;
+    expect(within(dialog).getByText(/Bill opened .*6:30 PM.*3 lines/)).toBeVisible();
+  });
+  it('shows Karachi time when that is the shop zone', () => {
+    renderList('Asia/Karachi');
+    expect(screen.getByText(/^Opened .*10:30 AM/)).toBeVisible();
   });
 });

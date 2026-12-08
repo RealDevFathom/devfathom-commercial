@@ -374,6 +374,7 @@ describe('CounterSearchResults safety flags', () => {
         query="para"
         activeMedicineId={null}
         error="DANGER: You do not have permission for this action."
+        errorCode="FORBIDDEN"
         onSelect={vi.fn()}
         onCaptureDemand={vi.fn()}
         onRetry={vi.fn()}
@@ -382,6 +383,25 @@ describe('CounterSearchResults safety flags', () => {
     const alert = screen.getByRole('alert');
     expect(alert).toHaveTextContent('Ask the owner for the Take payment right');
     expect(alert).not.toHaveTextContent('DANGER');
+  });
+
+  it('keeps another "not allowed" error in its own words', () => {
+    render(
+      <CounterSearchResults
+        rows={[]}
+        state="error"
+        query="para"
+        activeMedicineId={null}
+        error="Search text is not allowed to start with a space."
+        errorCode="BAD_REQUEST"
+        onSelect={vi.fn()}
+        onCaptureDemand={vi.fn()}
+        onRetry={vi.fn()}
+      />
+    );
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Search text is not allowed to start with a space.');
+    expect(alert).not.toHaveTextContent('Ask the owner');
   });
 
   it.each([null, undefined])('uses the search error fallback for %j', (error) => {

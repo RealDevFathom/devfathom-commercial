@@ -21,6 +21,7 @@ import { counterErrorMessage } from '@/lib/pharmacy/counter-messages';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { tenderTypeLabel } from '@/lib/pharmacy/finance-labels';
 import { formatShopTime } from '@/lib/pharmacy/plain-language';
+import { workspaceTimezone } from '@/lib/timezone';
 import { amountInputError, amountInputToMinor } from '@/lib/money-input';
 import { formatLotExpiry } from '@/lib/pharmacy/product-class';
 import {
@@ -166,6 +167,42 @@ function unitCount(count: number): string {
   return `${count} ${count === 1 ? 'unit' : 'units'}`;
 }
 
+/** The returns and refunds block on a reprinted receipt; times read in the shop's zone. */
+export function returnsAppendixText(
+  data: {
+    lines: Array<{ id: string; name?: string | null }>;
+    returns: Array<{
+      createdAt: Date | string;
+      reason: string;
+      lines: Array<{ saleLineId: string; canonicalUnits: number; integrityDecision: string }>;
+    }>;
+    tenders: Array<{
+      type: string;
+      refunds: Array<{ amountMinor: number; reason: string }>;
+    }>;
+  },
+  timeZone?: string | null
+): string {
+  return (
+    '\nRETURNS & REFUNDS\n' +
+    data.returns
+      .map(
+        (row) =>
+          `${formatShopTime(row.createdAt, workspaceTimezone(timeZone))} ${reasonText(row.reason)}\n${row.lines.map((item) => `${data.lines.find((l) => l.id === item.saleLineId)?.name ?? 'Item'}: ${unitCount(item.canonicalUnits)} · ${item.integrityDecision}`).join('\n')}`
+      )
+      .join('\n') +
+    '\n' +
+    data.tenders
+      .flatMap((row) =>
+        row.refunds.map(
+          (item) =>
+            `${tenderTypeLabel(row.type)}: PKR ${formatMinor(item.amountMinor)} · ${reasonText(item.reason)}`
+        )
+      )
+      .join('\n')
+  );
+}
+
 type Props = {
   branchId: string;
   organizationId: string;
@@ -174,6 +211,8 @@ type Props = {
   businessDate: () => Date;
   /** DEV-647: managers and owners only. The server enforces the same rule. */
   refundAuthorized?: boolean;
+  /** The shop's (workspace) time zone for times on the reprint. */
+  timeZone?: string | null;
   /** DEV-977 phase 3 (Counter v2 C6): closes the returns sheet from the no-permission card. */
   onDismiss?: () => void;
 };
@@ -291,6 +330,7 @@ export function ReturnForm({
   businessDate,
   refundAuthorized = false,
   onDismiss,
+  timeZone,
 }: Props) {
   const approvalCopy = useCounterApprovalCopy();
   const storageKey = `pharmacy-return:${organizationId}:${accountId}:${branchId}`;
@@ -767,23 +807,7 @@ export function ReturnForm({
         buildCounterBrowserReceipt(receipt.data, 'en', 'THERMAL', true)
       );
       const appendix = doc.createElement('pre');
-      appendix.textContent =
-        '\nRETURNS & REFUNDS\n' +
-        data.returns
-          .map(
-            (row) =>
-              `${formatShopTime(row.createdAt)} ${reasonText(row.reason)}\n${row.lines.map((item) => `${data.lines.find((l) => l.id === item.saleLineId)?.name ?? 'Item'}: ${unitCount(item.canonicalUnits)} · ${item.integrityDecision}`).join('\n')}`
-          )
-          .join('\n') +
-        '\n' +
-        data.tenders
-          .flatMap((row) =>
-            row.refunds.map(
-              (item) =>
-                `${tenderTypeLabel(row.type)}: PKR ${formatMinor(item.amountMinor)} · ${reasonText(item.reason)}`
-            )
-          )
-          .join('\n');
+      appendix.textContent = returnsAppendixText(data, timeZone);
       doc.body.append(appendix);
       await printInWindow(serializePrintDocument(doc), {
         features: 'popup,width=480,height=720',

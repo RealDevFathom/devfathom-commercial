@@ -8608,6 +8608,29 @@ describe('DEV-977 Counter v2 sale screen (phase 1: frame, search, bill, totals)'
     expect(search).toHaveFocus();
   });
 
+  it('QA 07.05: opening More by keyboard puts focus in the menu; Tab keeps it open; Escape returns to More', () => {
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const more = screen.getByRole('button', { name: 'More' });
+    const panel = document.getElementById('counter-actions')!;
+    act(() => more.focus());
+    // Enter on a button is a click.
+    fireEvent.click(more);
+    expect(more).toHaveAttribute('aria-expanded', 'true');
+    expect(panel.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(more);
+    // Tabbing to the next control inside the menu keeps it open.
+    const controls = Array.from(
+      panel.querySelectorAll<HTMLElement>('button:not([disabled]), a[href]')
+    );
+    expect(controls.length).toBeGreaterThan(1);
+    act(() => controls[1]!.focus());
+    expect(panel.contains(document.activeElement)).toBe(true);
+    expect(more).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    expect(more).toHaveFocus();
+  });
+
   it('QA 07.06: More is the last control in the bar and is not pushed there with order-last', () => {
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
     const more = screen.getByRole('button', { name: 'More' });

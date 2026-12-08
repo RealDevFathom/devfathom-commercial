@@ -177,7 +177,10 @@ export function CounterDiscountEntry({
         setOpen(next);
         onOpenChange?.(next);
         // QA 07.11: a bill that already has lines opens on its line, not on "Next item".
-        if (next && billLines?.lines.length) setTarget('LINE');
+        if (next && billLines?.lines.length) {
+          setTarget('LINE');
+          setLineId(billLines.lines[0]!.saleLineId);
+        }
         if (!next) {
           resetLine();
           setTarget('ITEM');

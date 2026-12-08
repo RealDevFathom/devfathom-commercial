@@ -9,7 +9,12 @@ import {
 import type { ReactElement, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalSecretKindContext } from './counter-approval-copy';
-import { CounterReturnPanel, parseReceiptNumber, ReturnForm } from './counter-return-panel';
+import {
+  CounterReturnPanel,
+  parseReceiptNumber,
+  returnsAppendixText,
+  ReturnForm,
+} from './counter-return-panel';
 import { MESSAGES, ROWS, type Shared } from './counter-amount-input.fixtures';
 
 // DEV-961: these returns are approved with the manager's permanent PIN (the owner turned the
@@ -1084,6 +1089,21 @@ describe('DEV-647 refund access', () => {
     expect(section).toHaveTextContent('Wrong item / strip: 1 unit · Sealed strip');
     expect(section).not.toHaveTextContent(/WRONG_ITEM|BANK_TRANSFER|CASH refund/);
     expect(section).toHaveTextContent('Bank transfer refund');
+  });
+  it('shows reprint times in the shop zone passed in, not the default or the browser zone', () => {
+    const data = {
+      lines: [{ id: 'line', name: 'Panadol' }],
+      returns: [
+        {
+          createdAt: new Date('2020-01-01T05:30:00Z'),
+          reason: 'WRONG_ITEM',
+          lines: [{ saleLineId: 'line', canonicalUnits: 1, integrityDecision: 'Sealed' }],
+        },
+      ],
+      tenders: [],
+    };
+    expect(returnsAppendixText(data, 'Pacific/Auckland')).toContain('1 Jan 2020, 6:30 PM');
+    expect(returnsAppendixText(data, 'Asia/Karachi')).toContain('1 Jan 2020, 10:30 AM PKT');
   });
   it('fails closed to the cashier view when refund access is not granted', () => {
     render(<ReturnForm {...base} />);

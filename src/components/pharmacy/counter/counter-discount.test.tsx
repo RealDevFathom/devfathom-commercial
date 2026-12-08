@@ -243,6 +243,26 @@ describe('QA 07.11: the sheet opens on the right scope', () => {
       'false'
     );
   });
+  it('applies to the first bill line without choosing it again', async () => {
+    const apply = vi.fn().mockResolvedValue(undefined);
+    open({
+      billLines: {
+        lines: [
+          { saleLineId: 'line-a', medicineName: 'Test medicine' },
+          { saleLineId: 'line-b', medicineName: 'Other medicine' },
+        ],
+        apply,
+      },
+    });
+    const sheet = screen.getByRole('dialog', { name: 'Discount on a bill line' });
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Amount (Rs)' }));
+    fireEvent.change(within(sheet).getByLabelText('Discount (Rs)'), { target: { value: '5' } });
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Apply to selected line' }));
+    await waitFor(() => expect(apply).toHaveBeenCalledOnce());
+    expect(apply.mock.calls[0]![0]).toBe('line-a');
+    expect(apply.mock.calls[0]![1]).toEqual({ kind: 'AMOUNT', minor: 500 });
+    expect(screen.queryByText('Choose a bill line.')).toBeNull();
+  });
   it('stays on the next item when the bill has no lines', () => {
     open({ wholeBill: { disabled: false } as never });
     expect(screen.getByRole('button', { name: 'Next item' })).toHaveAttribute(

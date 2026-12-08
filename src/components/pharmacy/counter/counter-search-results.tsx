@@ -36,16 +36,23 @@ export type CounterSearchResultsProps = {
   onCaptureDemand: () => void;
   onRetry: () => void;
   listLabel?: string;
+  /** The error's tRPC code; FORBIDDEN is the permission refusal. */
+  errorCode?: string | null;
 };
 
-/** Raw server refusals are not shop words: say who to ask instead. */
-export function plainSearchError(error: string | null | undefined): string {
+/**
+ * A permission refusal is told by its error code (the server's FORBIDDEN), never by its words:
+ * any other error keeps its own message.
+ */
+export function plainSearchError(
+  error: string | null | undefined,
+  errorCode?: string | null
+): string {
   const text = error?.trim();
-  if (!text) return 'Search failed.';
-  if (/permission|not allowed|forbidden|unauthori[sz]ed/i.test(text)) {
+  if (errorCode === 'FORBIDDEN') {
     return 'You cannot search from this screen. Ask the owner for the Take payment right.';
   }
-  return text;
+  return text || 'Search failed.';
 }
 
 const LOCATION_LABEL: Record<string, string> = {
@@ -110,6 +117,7 @@ export function CounterSearchResults({
   onCaptureDemand,
   onRetry,
   listLabel = 'Search results',
+  errorCode,
 }: CounterSearchResultsProps) {
   const localReasonId = useId();
   const reasonId = disabledReasonId ?? localReasonId;
@@ -159,7 +167,7 @@ export function CounterSearchResults({
     return (
       <div className="space-y-3" role="alert">
         {reasonText}
-        <p className="text-sm text-destructive">{plainSearchError(error)}</p>
+        <p className="text-sm text-destructive">{plainSearchError(error, errorCode)}</p>
         <div className="flex flex-wrap gap-2">
           <Button
             type="button"

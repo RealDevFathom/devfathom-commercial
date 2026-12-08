@@ -2073,6 +2073,13 @@ function ScopedPharmacyCounterConsole({
   // and on a press outside it, as the workspace menus do. Its panels stay mounted while it is closed.
   useEffect(() => {
     if (!actionsOpen) return;
+    // The panel comes before More in the page, so a keyboard user opening More would otherwise
+    // Tab straight out of it: move focus to the panel's first control.
+    actionsPanelRef.current
+      ?.querySelector<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled])'
+      )
+      ?.focus({ preventScroll: true });
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       // A dialog opened from the menu takes its own Escape.
@@ -4461,6 +4468,7 @@ function ScopedPharmacyCounterConsole({
             onRefresh={() => void refetchOpenBills()}
             onResume={resumeOpenBill}
             onVoid={voidOpenBill}
+            timeZone={workspaceZone}
           />
         ) : null}
         <CounterReturnPanel
@@ -4469,6 +4477,7 @@ function ScopedPharmacyCounterConsole({
           accountId={accountId}
           deviceId={currentCounterDeviceId}
           businessDate={todayBusinessDate}
+          timeZone={workspaceZone}
         />
         <Link
           className={buttonVariants({
@@ -5180,6 +5189,7 @@ function ScopedPharmacyCounterConsole({
                     (searchState === 'ready' ? (searchRows[0]?.medicineId ?? null) : null)
                   }
                   error={searchQuery.error ? messageFrom(searchQuery.error) : null}
+                  errorCode={searchQuery.error?.data?.code ?? null}
                   onSelect={stageRow}
                   onAdd={addRowNow}
                   slow={slowSearch}
