@@ -37,6 +37,7 @@ import {
   UNTRACKED_RECEIPT_DISCLAIMER,
   UNTRACKED_STOCK_LABEL,
 } from '@/lib/pharmacy/untracked-receipt';
+import { approversForReceivingBranch } from '@/lib/pharmacy/purchasing-console';
 import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
 import { reconcileInputTaxBills } from '@/lib/pharmacy/input-tax-reconciliation';
 import type {
@@ -222,10 +223,10 @@ export default async function PharmacyReceivingPage({
     approvalKind === 'CODE'
       ? 'That code has expired. Ask the approver for the current one.'
       : APPROVAL_BLOCKED;
-  const procurementApprovers = workspace.procurementApprovers.filter(
-    (person) =>
-      person.branchIds.includes(branchId) &&
-      (person.id !== ctx.session!.user.id || person.soloBranchIds?.includes(branchId))
+  const procurementApprovers = approversForReceivingBranch(
+    workspace.procurementApprovers,
+    branchId,
+    ctx.session!.user.id
   );
   const approverNames = new Map<string, string>(
     [...workspace.approvers, ...workspace.procurementApprovers].map((person) => [
@@ -1251,7 +1252,7 @@ export default async function PharmacyReceivingPage({
           <div className="mt-4">
             <EmptyState
               title="No authorized approver is available"
-              detail={`A direct purchase needs a procurement approver. A sole active owner may reauthenticate with their own ${secret}. Other teams need a second approver. Configure staff access before continuing.`}
+              detail={`Nobody at this branch can approve a purchase right now. A direct purchase needs a second person who is allowed to approve purchases, works at this branch and has an approval ${secret === 'PIN' ? 'PIN' : 'code'} set up. Ask the pharmacy owner to give a colleague that access or to add them to this branch. If you are the only person in the pharmacy, the owner approves with their own ${secret}.`}
               steps={[
                 { label: 'Invite a colleague', href: '/team' },
                 { label: 'Raise a purchase order', href: `${PURCHASING_ROUTE}/orders` },

@@ -318,6 +318,42 @@ export type PurchasingWorkspace = {
 };
 
 /**
+ * True while the approval code the server would check is locked out after wrong
+ * attempts. The server reads the lowest-id live code and refuses it until the lock
+ * ends, so such a person cannot approve right now and is left out of the list.
+ */
+function approvalCodeLockedAt(
+  user: {
+    restaurantStaffProfiles?: { credentials: { id: string; lockedUntil: Date | null }[] }[];
+  },
+  at: Date
+): boolean {
+  const first = (user.restaurantStaffProfiles ?? [])
+    .flatMap((profile) => profile.credentials)
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
+  return Boolean(first?.lockedUntil && first.lockedUntil.getTime() > at.getTime());
+}
+
+/**
+ * The people the goods-receiving page offers as "Approved by" for one branch: the
+ * same people the server accepts. The workspace list already holds only active
+ * staff with both purchasing rights and a usable approval code, with the branches
+ * each may work at. Here that is narrowed to the chosen branch and the receiver is
+ * left out, unless the receiver is the sole owner the server lets approve alone.
+ */
+export function approversForReceivingBranch(
+  people: PurchasingWorkspace['procurementApprovers'],
+  branchId: string,
+  receiverId: string
+): PurchasingWorkspace['procurementApprovers'] {
+  return people.filter(
+    (person) =>
+      person.branchIds.includes(branchId) &&
+      (person.id !== receiverId || Boolean(person.soloBranchIds?.includes(branchId)))
+  );
+}
+
+/**
  * Everything the four consoles need to render a picker, in one round trip.
  *
  * Clinical witnesses exclude the receiver. Procurement approvers include the
@@ -415,6 +451,23 @@ export async function purchasingWorkspace(
           where: { OR: [{ expiresAt: null }, { expiresAt: { gt: at } }] },
           select: { capability: true, effect: true },
         },
+        // Only read to leave out a locked approval code; never sent to the browser.
+        restaurantStaffProfiles: {
+          where: { status: 'ACTIVE', organizationId: scope.organizationId },
+          select: {
+            credentials: {
+              where: {
+                organizationId: scope.organizationId,
+                type: 'PIN',
+                revokedAt: null,
+                deviceId: null,
+              },
+              orderBy: { id: 'asc' },
+              take: 1,
+              select: { id: true, lockedUntil: true },
+            },
+          },
+        },
       },
     }),
   ]);
@@ -433,7 +486,11 @@ export async function purchasingWorkspace(
       }))
     )
       eligibleApprovers.push(user);
-    if (procurementGrantedForUser(user) && (await actorCanApprovePurchase(db, user.id, at))) {
+    if (
+      !approvalCodeLockedAt(user, at) &&
+      procurementGrantedForUser(user) &&
+      (await actorCanApprovePurchase(db, user.id, at))
+    ) {
       const person = {
         id: user.id,
         name: user.name,
