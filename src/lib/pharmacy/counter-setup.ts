@@ -31,6 +31,24 @@ export type CounterSetupReason =
   | typeof NO_INDEPENDENT_PHARMACIST
   | 'DRAWER_NOT_OPEN';
 
+/**
+ * The refusals that are about the branch itself being cleared to trade (its licence,
+ * profile, rules, cover or active state), not the workspace, the caller or the drawer.
+ * The counter opens its list with the shared "this branch cannot sell" sentence for these.
+ */
+const BRANCH_STANDING_REASONS: ReadonlySet<CounterSetupReason> = new Set([
+  'PROFILE_MISSING',
+  'BRANCH_INACTIVE',
+  'PROFILE_PREMISES_MISMATCH',
+  'RULE_SET_UNCONFIRMED',
+  'LICENCE_INVALID',
+  'QUALIFIED_PERSON_COVERAGE_MISSING',
+]);
+
+export function isBranchStandingReason(reason: CounterSetupReason): boolean {
+  return BRANCH_STANDING_REASONS.has(reason);
+}
+
 type SetupGuidance = {
   /** What is missing, in one sentence. */
   message: string;

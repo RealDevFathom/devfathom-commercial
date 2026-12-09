@@ -7,7 +7,7 @@ import {
 } from '@/lib/pharmacy/counter-messages';
 import type { ComponentProps } from 'react';
 import { installFakePrintWindows } from '@/lib/testing/print-window';
-import { COUNTER_SETUP_GUIDANCE } from '@/lib/pharmacy/counter-setup';
+import { COUNTER_SETUP_GUIDANCE, PROFILE_WAITS_FOR_DEVFATHOM } from '@/lib/pharmacy/counter-setup';
 import {
   clearCounterReadinessOkay,
   counterReadinessOkayKey,
@@ -2858,6 +2858,49 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
           ? 'Ask your owner or manager'
           : 'Ask the owner to set this up.'
       );
+    });
+
+    it('says DevFathom must confirm first when the province rules are provisional (QA 11.08)', () => {
+      mocks.queries.saleReadiness = query({
+        ready: false,
+        blockers: ['PROFILE_MISSING'],
+        warnings: [],
+        canFixSetup: true,
+        ruleSetProvisional: true,
+      });
+      render(<PharmacyCounterConsole initialBranchId="branch-a" />);
+      const panel = screen.getByRole('region', { name: 'This counter cannot sell yet' });
+      expect(within(panel).getByText(PROFILE_WAITS_FOR_DEVFATHOM)).toBeVisible();
+      expect(within(panel).queryByRole('link')).not.toBeInTheDocument();
+    });
+
+    it('keeps the existing wording and link when the province rules are confirmed (QA 11.08)', () => {
+      mocks.queries.saleReadiness = query({
+        ready: false,
+        blockers: ['PROFILE_MISSING'],
+        warnings: [],
+        canFixSetup: true,
+      });
+      render(<PharmacyCounterConsole initialBranchId="branch-a" />);
+      const panel = screen.getByRole('region', { name: 'This counter cannot sell yet' });
+      expect(within(panel).queryByText(PROFILE_WAITS_FOR_DEVFATHOM)).not.toBeInTheDocument();
+      expect(
+        within(panel).getByRole('link', { name: 'Add the branch regulatory profile' })
+      ).toBeVisible();
+    });
+
+    it('says DevFathom must confirm first in a refusal notice too (QA 11.08)', async () => {
+      mocks.queries.saleReadiness = query({
+        ready: true,
+        blockers: [],
+        warnings: [],
+        canFixSetup: true,
+        ruleSetProvisional: true,
+      });
+      const message = await scanRefusedBill();
+      const notice = message.closest('[role="alert"]') as HTMLElement;
+      expect(notice).toHaveTextContent(PROFILE_WAITS_FOR_DEVFATHOM);
+      expect(within(notice).queryByRole('link')).not.toBeInTheDocument();
     });
 
     it('links an owner or administrator to the setup step', async () => {

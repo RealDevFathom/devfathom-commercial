@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { expect, it, vi } from 'vitest';
 
+import { BRANCH_CANNOT_SELL_MESSAGE } from '@/lib/pharmacy/approval-status';
 import { PharmacyOnboardingConsole } from './onboarding-console';
 
 vi.mock('@/lib/trpc', () => ({
@@ -85,4 +86,19 @@ it('does not imply approval for a suspended pharmacy with a complete checklist',
   ).toBeVisible();
   expect(screen.queryByText(checklistReady)).not.toBeInTheDocument();
   expect(screen.queryByText('Ready to sell')).not.toBeInTheDocument();
+});
+
+it('shows how many branches can sell on the licences step, with the shared branch sentence (QA 11.09)', () => {
+  const licences: Overview['items'][number] = {
+    ...outstanding,
+    key: 'PREMISES_AND_LICENCES',
+    step: 4,
+    label: 'Premises and licences',
+    why: `2 of 3 branches can sell today. ${BRANCH_CANNOT_SELL_MESSAGE} Add a branch regulatory profile.`,
+  };
+  render(
+    <PharmacyOnboardingConsole initial={{ ...overview, items: [licences], blocking: [licences] }} />
+  );
+  expect(screen.getByText(/2 of 3 branches can sell today\./)).toBeVisible();
+  expect(screen.getByText(new RegExp(BRANCH_CANNOT_SELL_MESSAGE))).toBeVisible();
 });

@@ -20,7 +20,9 @@
  * therefore carry `href: null` and a `why` that names the next action.
  */
 import { pharmacyBusinessDate, type PharmacyDayClock } from './business-day';
+import { BRANCH_CANNOT_SELL_MESSAGE } from './approval-status';
 import type { PharmacyGateResult, PharmacyOnboardingGate, PharmacyReadiness } from './onboarding';
+import { branchLicenceSummary } from './onboarding';
 
 /**
  * A checklist row's disposition, in the operator's language rather than the
@@ -203,11 +205,32 @@ export type PharmacyChecklistContext = {
   at?: Date;
 };
 
+/**
+ * Step 4 is judged on every active branch, so its row says how many may sell today and, when
+ * some cannot, uses the one shared sentence the counter shows for such a branch.
+ */
+function withBranchCount(
+  item: ReadinessChecklistItem,
+  gate: PharmacyGateResult,
+  readiness: PharmacyReadiness
+): ReadinessChecklistItem {
+  const count = readiness.branchLicence;
+  if (gate.gate !== 'PREMISES_AND_LICENCES' || !count || count.total === 0) return item;
+  const summary = `${branchLicenceSummary(count)} can sell today.`;
+  return {
+    ...item,
+    why:
+      count.operating < count.total
+        ? `${summary} ${BRANCH_CANNOT_SELL_MESSAGE} ${item.why}`
+        : `${summary} ${item.why}`,
+  };
+}
+
 export function pharmacyOnboardingChecklist(
   readiness: PharmacyReadiness,
   context: PharmacyChecklistContext = {}
 ): PharmacyOnboardingChecklist {
-  const items = readiness.gates.map((gate) => {
+  const rowForGate = (gate: PharmacyGateResult): ReadinessChecklistItem => {
     const item = checklistItemForGate(gate);
     const at = context.at ?? new Date();
     if (
@@ -230,7 +253,8 @@ export function pharmacyOnboardingChecklist(
       return { ...item, why: item.state === 'DONE' ? off.done : off.todo };
     }
     return item;
-  });
+  };
+  const items = readiness.gates.map((gate) => withBranchCount(rowForGate(gate), gate, readiness));
   const blocking = items.filter((item) => item.blocksActivation);
   return {
     items,

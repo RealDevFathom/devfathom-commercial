@@ -207,6 +207,7 @@ import { PharmacySaleBatchError } from '@/lib/pharmacy/sale-batch-safety';
 import {
   assertStoredPharmacyMayOperate,
   BranchOperationDeniedError,
+  branchRuleSetProvisional,
 } from '@/lib/pharmacy/regulatory';
 import { regulatoryProfileInForceWhere } from '@/lib/pharmacy/regulatory-start';
 import { onHand } from '@/lib/pharmacy/stock-ledger';
@@ -3331,6 +3332,17 @@ export const pharmacySalesRouter = router({
             scope.organizationId
           ).catch(() => null)
         : null;
+      // A branch with no regulatory profile in a province whose rules are provisional
+      // cannot be fixed by recording one: DevFathom confirms the rules first. The read is
+      // scoped to this organization's branch and is additive: if it fails, the counter
+      // keeps the generic message and the link.
+      const ruleSetProvisional = readiness.blockers.includes('PROFILE_MISSING')
+        ? await branchRuleSetProvisional(
+            ctx.db as unknown as ScopedDb,
+            scope.organizationId,
+            scope.branchId
+          ).catch(() => null)
+        : null;
       // DEV-911: the counter shows the owner's switch; the gates read it again themselves.
       // Only an explicit stored OFF is reported, so a missing or unreadable setting means on.
       const pharmacistCheck = await readPharmacistCheckPolicy(
@@ -3338,13 +3350,19 @@ export const pharmacySalesRouter = router({
         scope.organizationId
       );
       if (pharmacistCheck.enabled)
-        return { ...readiness, canFixSetup: orgAdmin, ...(approval ? { approval } : {}) };
+        return {
+          ...readiness,
+          canFixSetup: orgAdmin,
+          ...(approval ? { approval } : {}),
+          ...(ruleSetProvisional === true ? { ruleSetProvisional: true as const } : {}),
+        };
       return {
         ...readiness,
         // Nobody needs to countersign while the check is off.
         warnings: readiness.warnings.filter((warning) => warning !== NO_INDEPENDENT_PHARMACIST),
         canFixSetup: orgAdmin,
         ...(approval ? { approval } : {}),
+        ...(ruleSetProvisional === true ? { ruleSetProvisional: true as const } : {}),
         pharmacistCheckOff: true as const,
       };
     }),
