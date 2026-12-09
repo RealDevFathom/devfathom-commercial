@@ -9155,3 +9155,118 @@ describe('DEV-977 phase 3: the Counter status strip', () => {
     expect(strip).toHaveFocus();
   });
 });
+
+/**
+ * DEV-503: the counter opens on what the search box and the bill need (the branch list, who
+ * takes payment, the drawer and the bill itself). Every other panel loads on its own, shows its
+ * own loading or error state in place, and never holds the search box or a payment.
+ */
+describe('PharmacyCounterConsole secondary panels (DEV-503)', () => {
+  const pending = (): Query => ({
+    ...query(),
+    data: undefined,
+    isSuccess: false,
+    isLoading: true,
+    isFetching: true,
+  });
+  const failed = (message: string): Query => ({
+    ...query(),
+    data: undefined,
+    isSuccess: false,
+    isError: true,
+    error: new Error(message),
+  });
+  const SECONDARY = [
+    'openBills',
+    'manualPaymentSettings',
+    'counterReceiptFormat',
+    'controlledPharmacists',
+    'customerSnapshot',
+    'counterPatients',
+    'substituteProposals',
+  ] as const;
+  const takePaymentButtons = () => screen.getAllByRole('button', { name: /^Take payment ?·/ });
+
+  it('lets the search box take typing while every secondary panel is still loading', () => {
+    for (const name of SECONDARY) mocks.queries[name] = pending();
+    mocks.queries.upsellSuggestions = pending();
+    render(<PharmacyCounterConsole initialBranchId="branch-a" />);
+
+    const search = screen.getByLabelText('Scan or search');
+    expect(search).toBeEnabled();
+    expect(search).toHaveFocus();
+    fireEvent.change(search, { target: { value: 'para' } });
+    expect(search).toHaveValue('para');
+
+    // The open-bills panel says it is loading, in its own place, once asked.
+    fireEvent.click(screen.getByRole('button', { name: /^Open bills/ }));
+    expect(screen.getByRole('status', { name: '' })).toHaveTextContent('Loading open bills…');
+    // No branch-wide wait screen stands in for the counter.
+    expect(screen.queryByRole('status', { name: 'Loading pharmacy counter' })).toBeNull();
+  });
+
+  it('shows a failed secondary panel its own error and still takes search and a bill', () => {
+    mocks.queries.openBills = failed('Open bills could not be loaded. Try again.');
+    mocks.queries.manualPaymentSettings = failed('Merchant details could not be loaded.');
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+
+    const search = screen.getByLabelText('Scan or search');
+    expect(search).toBeEnabled();
+    fireEvent.change(search, { target: { value: 'para' } });
+    expect(search).toHaveValue('para');
+
+    fireEvent.click(screen.getByRole('button', { name: /^Open bills/ }));
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Open bills could not be loaded. Try again.');
+    expect(within(alert.parentElement!).getByRole('button', { name: 'Retry' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    // Cash needs no merchant details, so the failed panel does not stop the sale.
+    for (const button of takePaymentButtons()) expect(button).toBeEnabled();
+  });
+
+  describe('payment waits for every check that gates it', () => {
+    it('stays disabled while payment access is unknown, and says so', () => {
+      mocks.queries.settlementAccess = pending();
+      render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      for (const button of takePaymentButtons()) expect(button).toBeDisabled();
+      expect(screen.getByText('Checking payment access…')).toBeInTheDocument();
+    });
+
+    it('stays disabled while the bill itself is still loading, and says so', () => {
+      mocks.queries.counterCart = { ...pending(), refetch: mocks.refetch };
+      render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      for (const button of takePaymentButtons()) expect(button).toBeDisabled();
+      expect(
+        screen.getAllByText('Checking the bill. Please wait before taking payment.').length
+      ).toBeGreaterThan(0);
+    });
+
+    it('stays disabled while the drawer answer is missing, then opens once every check passes', () => {
+      mocks.queries.drawerStatus = pending();
+      mocks.queries.settlementAccess = pending();
+      mocks.queries.counterCart = { ...pending(), refetch: mocks.refetch };
+      const { rerender } = render(
+        <PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />
+      );
+      // No search box without a drawer answer, and nothing to pay with.
+      expect(screen.queryByLabelText('Scan or search')).not.toBeInTheDocument();
+      for (const button of takePaymentButtons()) expect(button).toBeDisabled();
+
+      // Each answer arrives on its own; payment opens only after the last one.
+      Object.assign(mocks.queries.drawerStatus!, query({ openDrawer: { id: 'drawer-a' } }));
+      rerender(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      for (const button of takePaymentButtons()) expect(button).toBeDisabled();
+
+      Object.assign(
+        mocks.queries.settlementAccess!,
+        query({ authorized: true, userId: 'account-a', organizationId: 'org-a' })
+      );
+      rerender(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      for (const button of takePaymentButtons()) expect(button).toBeDisabled();
+
+      Object.assign(mocks.queries.counterCart!, query(cart()));
+      rerender(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      for (const button of takePaymentButtons()) expect(button).toBeEnabled();
+    });
+  });
+});
