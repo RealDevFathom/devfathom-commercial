@@ -267,3 +267,140 @@ bunx tsx --conditions=react-server scripts/dev503-synthetic-medicines.ts
 # 3. Build the checkout to measure, then (nothing else running on the machine):
 AUTH_SECRET=<local value> bunx tsx scripts/dev503-measure-page-loads.ts develop . 4400 7 out.json
 ```
+
+---
+
+## 2026-12-09: when the counter becomes usable, and a split-request experiment
+
+**Every figure in this section is local, synthetic data, not staging.** Nothing here was
+measured against AWS, staging or production.
+
+**Conclusion.** The counter already opens its search box and bill as soon as the two reads they
+need (the branch list and the drawer) have answered; every other panel already has its own
+loading state. I tried to make that happen sooner by sending the reads the screen waits on in
+their own requests. Measured fairly (before and after interleaved), time until the search box
+takes typing improved by **8 % on a started server and 4 % cold, and both are inside the
+run-to-run range**, and time until payment is enabled got about 6 % slower (also inside the
+range). That is under the 15 % bar, so the product change was **not kept**. What this change
+keeps is the measurement script, these numbers, and tests that pin the behaviour the ticket
+asks for.
+
+### Method
+
+- Script: `scripts/dev503-measure-counter-interactive.ts` (same guard, same environment and
+  same server start as `dev503-measure-page-loads.ts`). Raw samples:
+  `docs/qa/dev-503/results/counter-ab-{before,after}-r{1,2}.json`.
+- Machine: ephemeral Linux container, 4 vCPU, 15 GB RAM. PostgreSQL 16.15 on 127.0.0.1:55676
+  (own cluster under `/var/tmp`), roles `gate_owner` and `gate_runtime` (both LOGIN NOSUPERUSER
+  NOBYPASSRLS), provisioned as `.github/workflows/qa.yml` does. Production build (`bun run
+build`, Next.js 16.4.6) served by `next start`, Node 22.23.5, bun 1.4.5, headless Chromium
+  158.0.8127.88 at 1280×720.
+- Data: the same synthetic catalogue as above (19,003 medicines), the pharmacy E2E workspace and
+  the seeded administrator. Local set-up the seed does not do: that administrator is assigned to
+  the one branch, and the branch gets the same regulatory profile `pharmacy-counter.spec.ts`
+  inserts in its `beforeAll`.
+- Counter state: one set-up pass signs in, opens the cash drawer for this counter device and
+  puts one line on the bill. Every measured load starts from that browser storage with an empty
+  HTTP cache, like a cashier returning to a counter with an open drawer and an open bill. Every
+  load therefore also restores the open bill.
+- Metrics, in milliseconds from navigation start: `fcp` first contentful paint (the loading
+  skeleton counts as first content); `real` the real counter layout is in the page; `typing` the
+  search box is on screen, enabled, hydrated by React and focused, and a test then types into
+  it; `pay` the "Take payment" button is enabled and hydrated (a sale could be completed).
+- Modes: **cold** = a fresh `next start`, first request after "Ready"; **started** = one server,
+  idle 10 s, primed by two loads, a new browser context for every load.
+- Runs: 7 per variant per round, two rounds each in the order before, after, before, after
+  (**14 runs per variant per mode**). "Before" is develop `816f4b4d` built unchanged, in its own
+  checkout; "after" is the experiment below. Median [min–max].
+
+A first, non-interleaved pair (before, then after, 7 runs each) showed time-to-typing 1145 → 782
+ms, a 32 % gain. It was **not** a gain: the first contentful paint moved by the same kind of
+amount (200 → 152 ms) although nothing the experiment changed can affect it, so the machine had
+drifted between the two sets. Those files are kept as
+`counter-drift-check-{before,after}.json`. Only the interleaved numbers are used below.
+
+### What the counter waits on
+
+Started server, median of 14 loads; "alone" is the same query sent by itself, 5 times each,
+medians pooled over the two "before" rounds. The queries are batched, so a batch answers when its
+slowest query does.
+
+| Step                                           | Read (alone)                                                                                                                                                  | What it gates                                                                                                |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Mount batch, 8 reads, 96 ms                    | `counterBranches` (31 ms)                                                                                                                                     | The whole screen: no branch means no search, no bill, no action bar                                          |
+|                                                | `settlementAccess` (26 ms)                                                                                                                                    | Payment (and the drawer step; a confirmed "no" lifts it)                                                     |
+|                                                | `getNotifications` (28), `navigation` (49), `controlledPharmacists` (38), `counterKeymap` (28), `billDiscountSetting` (24), `approvalAuthenticator.mode` (26) | Nothing at first render                                                                                      |
+| Branch-keyed batch, 10 reads, 150 ms           | `drawerStatus` (29 ms)                                                                                                                                        | The search box (an unopened drawer shows the opening-cash step instead)                                      |
+|                                                | `tradingDayStatus` (33 ms)                                                                                                                                    | A closed business day replaces the search block with its message                                             |
+|                                                | `saleReadiness` (44 ms)                                                                                                                                       | The "cannot sell yet" panel above the search box                                                             |
+|                                                | `refundAccess` (26 ms)                                                                                                                                        | Manager-only handover strip and the opening-float field                                                      |
+|                                                | `counterCart` (38 ms)                                                                                                                                         | The restored bill, and so "Take payment"                                                                     |
+|                                                | `openBills` (35), `counterReceiptFormat` (34), `manualPaymentSettings` (28), `billDiscountSetting`, card `availability` (35)                                  | Nothing at first render: open-bills chip, receipt format, merchant details, whole-bill discount, card option |
+| Later batches, sent after the branch-keyed one | `discountMaximum`, `drawerCashiers` (46), `upsellSuggestions` (37)                                                                                            | Discount ceiling, till handover list, complementary items                                                    |
+
+So the search box needs `counterBranches` then `drawerStatus`: two round trips, about 30 ms of
+work each, but each sits in a batch of 8 or 10 reads (96 and 150 ms).
+
+### Before and after (interleaved, 14 runs each)
+
+| Mode (server)   | Variant | First content    | Real layout      | Search takes typing  | Typing minus layout | Payment enabled  |
+| --------------- | ------- | ---------------- | ---------------- | -------------------- | ------------------- | ---------------- |
+| started         | before  | 164 [144–200]    | 617 [540–754]    | **850 [765–981]**    | 238 [202–272]       | 983 [885–1140]   |
+| started         | after   | 158 [128–188]    | 624 [540–721]    | **783 [678–895]**    | 157 [134–233]       | 1038 [911–1174]  |
+| cold first load | before  | 2288 [2092–2436] | 4003 [3824–4165] | **4328 [4127–4520]** | 319 [281–355]       | 4480 [4268–4668] |
+| cold first load | after   | 2206 [1956–2460] | 3906 [3703–4106] | **4148 [3923–4303]** | 208 [183–253]       | 4408 [4197–4569] |
+
+Time to typing: started −67 ms (−7.8 %), cold −180 ms (−4.2 %). The ranges overlap in both modes.
+Time until payment is enabled: started +55 ms (+5.7 %), cold −72 ms (−1.6 %), both inside the
+range. The cold figures are mostly the server's start-up preload described above; first content
+on a cold start is about 2.3 s and the loaded counter about 4 s on this machine, against 3.8 s
+in the issue.
+
+### The experiment, and why it was dropped
+
+Six reads were sent as their own requests (the existing `independentSection` query option) instead
+of in a batch: `counterBranches`, `settlementAccess`, `tradingDayStatus`, `drawerStatus`,
+`saleReadiness` and `refundAccess`, and payment was held while the business-day and readiness
+answers were pending, so the order they arrive in could not let a sale through early. The
+"typing minus layout" column shows what it did to the segment it targets: 238 → 157 ms started.
+But the layout itself did not appear sooner, because the requests run in parallel in one
+Node process against one local database and each took **100–160 ms instead of about 30 ms**
+alone (`counterBranches` and `settlementAccess`: 100 ms; `tradingDayStatus`, `drawerStatus`,
+`saleReadiness`: 124–163 ms). Splitting the batch moved the cost around; it did not remove it.
+
+What I looked at and left alone, because the measurement does not support a change:
+
+- Showing the real counter frame before the branch list arrives. Nothing on the screen can work
+  without a branch (the search, bill, drawer and action bar are all branch-keyed), so the existing
+  skeleton of the real layout is already the honest state.
+- Starting `drawerStatus` for an enrolled counter before the branch list is confirmed. That would
+  query ahead of the permission check; not done.
+- Moving the secondary panel reads (open bills, receipt format, merchant details, card option)
+  into a batch of their own. They are not on the path to the search box; the measurement shows
+  only that the batch they share with the drawer takes 150 ms, which the split above already
+  tests.
+
+Staging timings still wait for the infrastructure hold, where network round trips (about 25 ms
+each here) will weigh more than they do on this machine.
+
+### What stays disabled until the checks load
+
+"Take payment" (button and F9) is disabled with its existing reason until all of these have
+answered: payment access (`settlementAccess`, "Checking payment access…"), the bill
+(`counterCart`, "Checking the bill. Please wait before taking payment."), and a valid open bill
+without a safety block. The search box and bill lines wait for the drawer answer. The component
+tests below pin this. The server still checks the drawer, the business day, branch readiness and
+payment permission on every write.
+
+### Tests added
+
+`src/components/pharmacy/counter/counter-console.test.tsx`, "secondary panels (DEV-503)":
+
+1. The search box is enabled, focused and takes typing while the open-bills, merchant-details,
+   receipt-format, pharmacist, customer, patient, substitute and upsell reads are all pending;
+   open bills says "Loading open bills…" in place.
+2. A failed open-bills read shows its own alert and Retry, and a failed merchant-details read
+   does not stop search or a cash payment.
+3. "Take payment" stays disabled while payment access is unknown, while the bill is loading, and
+   while the drawer, access and bill answers are missing, and is enabled only after the last of
+   them arrives.
