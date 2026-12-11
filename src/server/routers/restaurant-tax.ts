@@ -16,8 +16,46 @@ import {
   ServiceChargePolicyError,
 } from '@/lib/restaurant/service-charge-policy';
 import { requireRestaurantBranchScope } from '@/server/restaurant-branch-scope';
-import { annotateAudit } from '../audit';
-import { adminProcedure, capabilityProcedure, router } from '../trpc';
+import type { Prisma } from '@/generated/prisma/client';
+import { can, subjectFromSession } from '@/lib/abac';
+import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { annotateAudit, recordTrpcAudit, type AuditContext, type AuditDetail } from '../audit';
+import { adminProcedure, capabilityProcedure, router, type TRPCContext } from '../trpc';
+
+async function admittedTaxBranch(tx: Prisma.TransactionClient, ctx: TRPCContext, branchId: string) {
+  const branch = await tx.restaurantBranch.findFirst({
+    where: {
+      id: branchId,
+      organizationId: ctx.entitlements.organizationId,
+      active: true,
+    },
+    select: { id: true, timezone: true },
+  });
+  if (!branch) throw new TRPCError({ code: 'NOT_FOUND', message: 'Branch not found.' });
+  await requireRestaurantBranchScope({ ...ctx, db: tx as ScopedDb }, branchId);
+  return branch;
+}
+
+async function recordProfileChange(
+  tx: Prisma.TransactionClient,
+  ctx: AuditContext,
+  action: string,
+  detail: AuditDetail
+) {
+  await recordTrpcAudit({
+    ctx: {
+      ...ctx,
+      audit: {
+        db: tx as ScopedDb,
+        detail: { ...detail, targetType: 'RestaurantTaxProfileVersion', skipInput: true },
+      },
+    },
+    path: action,
+    type: 'mutation',
+    input: undefined,
+    outcome: 'SUCCESS',
+  });
+}
 
 const configureProcedure = capabilityProcedure('restaurant:configure');
 const serviceChargePublishSchema = z.object({
@@ -95,6 +133,7 @@ const customSchema = z.object({
   idempotencyKey: z.string().trim().min(8).max(128),
 });
 const scheduleEndSchema = z.object({
+  profileVersionId: z.string().min(1),
   branchId: z.string().min(1),
   effectiveTo: localDateSchema,
 });
@@ -213,34 +252,61 @@ export const restaurantTaxRouter = router({
     };
   }),
 
-  configuration: adminProcedure.query(async ({ ctx }) => {
-    const [branches, activeProfiles] = await Promise.all([
-      ctx.db.restaurantBranch.findMany({
-        where: {
-          organizationId: ctx.organization?.id ?? ctx.session!.user.organizationId,
-          active: true,
-        },
+  configuration: adminProcedure
+    .input(z.object({ branchId: z.string().min(1) }).optional())
+    .query(async ({ ctx, input }) => {
+      const user = ctx.session.user;
+      const organizationId = ctx.entitlements.organizationId;
+      const configuresAll = await can(subjectFromSession(user), 'restaurant:configure', undefined, {
+        db: ctx.db,
+        source: 'TRPC',
+        ip: ctx.requestMeta.ip,
+      });
+      const branchScope: Prisma.RestaurantBranchWhereInput = {
+        organizationId,
+        active: true,
+        ...(configuresAll
+          ? {}
+          : {
+              OR: [
+                { assignments: { some: { userId: user.id } } },
+                { staffProfiles: { some: { userId: user.id, status: 'ACTIVE' } } },
+              ],
+            }),
+      };
+      const branches = await ctx.db.restaurantBranch.findMany({
+        where: branchScope,
         select: { id: true, name: true, timezone: true },
-        orderBy: { name: 'asc' },
-      }),
-      ctx.db.restaurantTaxProfileVersion.findMany({
-        where: { status: 'PUBLISHED' },
-        include: {
-          rules: {
-            select: {
-              ruleCode: true,
-              rate: true,
-              paymentCategory: true,
-              officialSource: { select: { documentTitle: true, sourceUrl: true } },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      });
+      const branchId = input?.branchId ?? branches[0]?.id;
+      if (input && !branches.some((branch) => branch.id === input.branchId))
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch unavailable.' });
+      const activeProfiles = branchId
+        ? await ctx.db.restaurantTaxProfileVersion.findMany({
+            where: {
+              organizationId,
+              branchId,
+              branch: branchScope,
+              status: 'PUBLISHED',
+              OR: [{ effectiveTo: null }, { effectiveTo: { gt: new Date() } }],
             },
-          },
-          branch: { select: { name: true, timezone: true } },
-        },
-        orderBy: { effectiveFrom: 'desc' },
-      }),
-    ]);
-    return { branches, profiles: PAKISTAN_TAX_PROFILE_CATALOG, activeProfiles };
-  }),
+            include: {
+              rules: {
+                select: {
+                  ruleCode: true,
+                  rate: true,
+                  paymentCategory: true,
+                  officialSource: { select: { documentTitle: true, sourceUrl: true } },
+                },
+              },
+              branch: { select: { name: true, timezone: true } },
+            },
+            orderBy: { effectiveFrom: 'desc' },
+          })
+        : [];
+      return { branches, profiles: PAKISTAN_TAX_PROFILE_CATALOG, activeProfiles };
+    }),
 
   publishCustom: adminProcedure.input(customSchema).mutation(async ({ ctx, input }) => {
     const canonical = {
@@ -252,42 +318,12 @@ export const restaurantTaxRouter = router({
         .sort((a, b) => a.paymentCategory.localeCompare(b.paymentCategory)),
     };
     const hash = payloadHash(canonical);
-    const created = await ctx.db.$transaction(async (tx) => {
-      const replay = await tx.restaurantTaxProfileVersion.findUnique({
-        where: {
-          organizationId_activationIdempotencyKey: {
-            organizationId: ctx.entitlements.organizationId,
-            activationIdempotencyKey: input.idempotencyKey,
-          },
-        },
-        include: { rules: true },
-      });
-      if (replay) {
-        if (replay.activationPayloadHash !== hash)
-          throw new TRPCError({
-            code: 'CONFLICT',
-            message: 'This idempotency key was already used for different tax configuration.',
-          });
-        return replay;
-      }
-      const branch = await tx.restaurantBranch.findFirst({
-        where: {
-          id: input.branchId,
-          organizationId: ctx.entitlements.organizationId,
-          active: true,
-        },
-        select: { id: true, timezone: true },
-      });
-      if (!branch) throw new TRPCError({ code: 'NOT_FOUND', message: 'Branch not found.' });
+    return ctx.db.$transaction(async (tx) => {
+      const branch = await admittedTaxBranch(tx, ctx, input.branchId);
       const effectiveFrom = zonedWallTimeToUtc(input.effectiveFrom, 0, branch.timezone).instant;
       const effectiveTo = input.effectiveTo
         ? zonedWallTimeToUtc(input.effectiveTo, 0, branch.timezone).instant
         : null;
-      if (effectiveTo && (effectiveTo <= effectiveFrom || effectiveTo <= new Date()))
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'The end date must be after the start date and cannot be retroactive.',
-        });
       const approvalReference = `CUSTOMER SUPPLIED / NOT VERIFIED BY DEVFATHOM · ${canonical.approvalReference}`;
       const result = await publishTaxProfile(tx, {
         organizationId: ctx.entitlements.organizationId,
@@ -336,80 +372,75 @@ export const restaurantTaxRouter = router({
           code: 'CONFLICT',
           message: 'This idempotency key was already used for different tax configuration.',
         });
+      if (result.kind === 'created')
+        await recordProfileChange(tx, ctx, 'restaurantTax.profilePublished', {
+          targetId: result.profile.id,
+          description: 'Published customer-supplied tax profile',
+          metadata: {
+            profileName: canonical.profileName,
+            branchId: input.branchId,
+            jurisdictionCode: input.jurisdictionCode,
+            interval: { from: input.effectiveFrom, to: input.effectiveTo ?? null },
+            priceMode: input.priceMode,
+            rates: canonical.rates,
+            payloadHash: hash,
+            approvedByUserId: ctx.session.user.id,
+          },
+        });
       return result.profile;
     });
-    annotateAudit(ctx, {
-      targetType: 'RestaurantTaxProfileVersion',
-      targetId: created.id,
-      description: 'Published customer-supplied tax profile',
-      metadata: {
-        profileName: canonical.profileName,
-        branchId: input.branchId,
-        jurisdictionCode: input.jurisdictionCode,
-        interval: { from: input.effectiveFrom, to: input.effectiveTo ?? null },
-        priceMode: input.priceMode,
-        rates: canonical.rates,
-        payloadHash: hash,
-        approvedByUserId: ctx.session.user.id,
-      },
-    });
-    return created;
   }),
 
   scheduleEnd: adminProcedure.input(scheduleEndSchema).mutation(async ({ ctx, input }) => {
-    const ended = await ctx.db.$transaction(async (tx) => {
+    return ctx.db.$transaction(async (tx) => {
+      const branch = await admittedTaxBranch(tx, ctx, input.branchId);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${ctx.entitlements.organizationId}:${input.branchId}`}, 0))`;
-      const branch = await tx.restaurantBranch.findFirst({
-        where: {
-          id: input.branchId,
-          organizationId: ctx.entitlements.organizationId,
-          active: true,
-        },
-        select: { timezone: true },
-      });
-      if (!branch) throw new TRPCError({ code: 'NOT_FOUND', message: 'Branch not found.' });
       const effectiveTo = zonedWallTimeToUtc(input.effectiveTo, 0, branch.timezone).instant;
       if (effectiveTo <= new Date())
         throw new TRPCError({
           code: 'BAD_REQUEST',
-          message: 'A profile end cannot be retroactive.',
+          message:
+            'The selected end is already past. Choose tomorrow or a later date in the branch’s time zone.',
         });
-      const latest = await tx.restaurantTaxProfileVersion.findFirst({
-        where: { branchId: input.branchId, status: 'PUBLISHED' },
-        orderBy: { effectiveFrom: 'desc' },
+      const profile = await tx.restaurantTaxProfileVersion.findFirst({
+        where: {
+          organizationId: ctx.entitlements.organizationId,
+          branchId: input.branchId,
+          id: input.profileVersionId,
+          status: 'PUBLISHED',
+        },
         include: { rules: true },
       });
-      if (!latest)
+      if (!profile)
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Published profile not found.' });
-      if (latest.effectiveTo) {
-        if (latest.effectiveTo.getTime() === effectiveTo.getTime()) return latest;
+      if (profile.effectiveTo) {
+        if (profile.effectiveTo.getTime() === effectiveTo.getTime()) return profile;
         throw new TRPCError({
           code: 'CONFLICT',
           message: 'A published profile end cannot be reopened or changed.',
         });
       }
-      if (effectiveTo <= latest.effectiveFrom)
+      if (effectiveTo <= profile.effectiveFrom)
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'The end date must be after the profile start.',
         });
       await tx.restaurantTaxRuleVersion.updateMany({
-        where: { profileVersionId: latest.id, effectiveTo: null },
+        where: { profileVersionId: profile.id, effectiveTo: null },
         data: { effectiveTo },
       });
-      return tx.restaurantTaxProfileVersion.update({
-        where: { id: latest.id },
+      const ended = await tx.restaurantTaxProfileVersion.update({
+        where: { id: profile.id },
         data: { effectiveTo },
         include: { rules: true },
       });
+      await recordProfileChange(tx, ctx, 'restaurantTax.profileEndScheduled', {
+        targetId: ended.id,
+        description: 'Scheduled published tax profile end',
+        metadata: { branchId: input.branchId, effectiveTo: input.effectiveTo },
+      });
+      return ended;
     });
-    annotateAudit(ctx, {
-      targetType: 'RestaurantTaxProfileVersion',
-      targetId: ended.id,
-      description: 'Scheduled published tax profile end',
-      metadata: { branchId: input.branchId, effectiveTo: input.effectiveTo },
-    });
-    return ended;
   }),
 
   activate: adminProcedure.input(activationSchema).mutation(async ({ ctx, input }) => {
@@ -458,16 +489,8 @@ export const restaurantTaxRouter = router({
     }
     const canonicalPayload = canonicalActivationPayload(input);
     const payloadHash = createHash('sha256').update(JSON.stringify(canonicalPayload)).digest('hex');
-    const created = await ctx.db.$transaction(async (tx) => {
-      const branch = await tx.restaurantBranch.findFirst({
-        where: {
-          id: input.branchId,
-          organizationId: ctx.entitlements.organizationId,
-          active: true,
-        },
-        select: { id: true, timezone: true },
-      });
-      if (!branch) throw new TRPCError({ code: 'NOT_FOUND', message: 'Branch not found.' });
+    return ctx.db.$transaction(async (tx) => {
+      const branch = await admittedTaxBranch(tx, ctx, input.branchId);
       const effectiveFrom = zonedWallTimeToUtc(input.effectiveFrom, 0, branch.timezone).instant;
       const approvalReference = `${preset.id} · ${canonicalPayload.approvalReference}`;
       const result = await publishTaxProfile(tx, {
@@ -506,18 +529,17 @@ export const restaurantTaxRouter = router({
           code: 'CONFLICT',
           message: 'An active profile already covers this effective date.',
         });
+      if (result.kind === 'created')
+        await recordProfileChange(tx, ctx, 'restaurantTax.profileActivated', {
+          targetId: result.profile.id,
+          description: `Activated ${preset.id} tax profile`,
+          metadata: {
+            branchId: input.branchId,
+            presetId: preset.id,
+            effectiveFrom: input.effectiveFrom,
+          },
+        });
       return result.profile;
     });
-    annotateAudit(ctx, {
-      targetType: 'RestaurantTaxProfileVersion',
-      targetId: created.id,
-      description: `Activated ${preset.id} tax profile`,
-      metadata: {
-        branchId: input.branchId,
-        presetId: preset.id,
-        effectiveFrom: input.effectiveFrom,
-      },
-    });
-    return created;
   }),
 });
