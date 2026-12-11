@@ -1,7 +1,10 @@
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { Prisma } from '@/generated/prisma/client';
-import { router, protectedProcedure } from '../trpc';
+import { can, subjectFromSession } from '@/lib/abac';
+import { verticalForModuleKey } from '@/lib/module-catalog';
+import { isBranchOwner } from '@/lib/pharmacy/branch-admission';
+import { router, protectedProcedure, type TRPCContext } from '../trpc';
 import { logActivity } from '../activity';
 import { notify } from '@/lib/notifications';
 import { assertInOrganization, workspaceId } from '../org-refs';
@@ -12,23 +15,44 @@ const NotePermissionEnum = z.enum(['VIEW', 'EDIT']);
 // Tiptap JSON shape — kept loose; the editor produces this.
 const tiptapJsonSchema = z.unknown();
 
-/**
- * Walk a Tiptap JSON document and collect IDs from `noteLink` nodes.
- * Used to maintain the NoteLink backlink table on save.
- */
+function visitNoteLinks(node: unknown, visit: (attrs: Record<string, unknown>) => void) {
+  if (!node || typeof node !== 'object') return;
+  const n = node as Record<string, unknown>;
+  if (n.type === 'noteLink' && n.attrs && typeof n.attrs === 'object') {
+    visit(n.attrs as Record<string, unknown>);
+  }
+  if (Array.isArray(n.content)) {
+    for (const child of n.content) visitNoteLinks(child, visit);
+  }
+}
+
 function extractLinkedNoteIds(doc: unknown): string[] {
   const ids = new Set<string>();
-  function walk(node: unknown) {
-    if (!node || typeof node !== 'object') return;
-    const n = node as Record<string, unknown>;
-    if (n.type === 'noteLink' && n.attrs && typeof n.attrs === 'object') {
-      const attrs = n.attrs as Record<string, unknown>;
-      if (typeof attrs.id === 'string') ids.add(attrs.id);
-    }
-    if (Array.isArray(n.content)) n.content.forEach(walk);
-  }
-  walk(doc);
-  return Array.from(ids);
+  visitNoteLinks(doc, (attrs) => {
+    if (typeof attrs.id === 'string') ids.add(attrs.id);
+  });
+  return [...ids];
+}
+
+// The editor also embeds a copy of the linked title inside the document. Resolve it
+// for this viewer on read, including old snapshots and mutation responses.
+async function withReadableLinkTitles<T extends { contentJson: Prisma.JsonValue }>(
+  tx: Prisma.TransactionClient,
+  record: T,
+  readable: Prisma.NoteWhereInput
+): Promise<T> {
+  const ids = extractLinkedNoteIds(record.contentJson);
+  if (!ids.length) return record;
+  const targets = await tx.note.findMany({
+    where: { id: { in: ids }, ...readable },
+    select: { id: true, title: true },
+  });
+  const titles = new Map(targets.map((target) => [target.id, target.title]));
+  const contentJson = structuredClone(record.contentJson);
+  visitNoteLinks(contentJson, (attrs) => {
+    attrs.title = (typeof attrs.id === 'string' && titles.get(attrs.id)) || 'Unavailable note';
+  });
+  return { ...record, contentJson };
 }
 
 /**
@@ -146,20 +170,47 @@ function computeMentionTargets(opts: {
   return [...resolved].filter((id) => id !== opts.authorId && canSee(id));
 }
 
-/**
- * Build a Prisma `where` clause that returns notes the user is allowed to see:
- * - they authored it
- * - it's TEAM-visible
- * - it's SHARED with them via NoteShare
- */
-function visibilityWhere(userId: string): Prisma.NoteWhereInput {
-  return {
+// A TEAM grant covers the organization. In a branch-scoped workspace it
+// therefore needs the same organization-wide authority as its branch readers.
+export async function resolveNoteAccess(ctx: TRPCContext) {
+  const user = ctx.session?.user;
+  if (!user) throw new TRPCError({ code: 'UNAUTHORIZED' });
+  const orgId = workspaceId(ctx);
+  const vertical =
+    ctx.organization?.vertical ??
+    ctx.entitlements.vertical ??
+    (
+      await ctx.db.organization.findUniqueOrThrow({
+        where: { id: orgId },
+        select: { vertical: true },
+      })
+    ).vertical;
+  let teamWide: boolean;
+  switch (vertical) {
+    case 'PHARMACY':
+      teamWide = await isBranchOwner(ctx.db, { organizationId: orgId, actorId: user.id });
+      break;
+    case verticalForModuleKey('restaurant-core'):
+      teamWide = await can(subjectFromSession(user), 'restaurant:configure', undefined, {
+        db: ctx.db,
+        source: 'TRPC',
+        ip: ctx.requestMeta.ip,
+      });
+      break;
+    default:
+      teamWide = vertical === 'AGENCY' || vertical === 'HOSPITALITY';
+  }
+  const where: Prisma.NoteWhereInput = {
     OR: [
-      { authorId: userId },
-      { visibility: 'TEAM' },
-      { visibility: 'SHARED', shares: { some: { userId } } },
+      { authorId: user.id },
+      ...(teamWide ? [{ visibility: 'TEAM' as const }] : []),
+      {
+        visibility: teamWide ? 'SHARED' : { in: ['SHARED', 'TEAM'] },
+        shares: { some: { userId: user.id } },
+      },
     ],
   };
+  return { teamWide, where };
 }
 
 function canEdit(
@@ -168,11 +219,12 @@ function canEdit(
     visibility: string;
     shares: Array<{ userId: string; permission: string }>;
   },
-  userId: string
+  userId: string,
+  teamWide: boolean
 ): boolean {
   if (note.authorId === userId) return true;
-  if (note.visibility === 'TEAM') return true; // team notes are collaboratively editable
-  if (note.visibility === 'SHARED') {
+  if (note.visibility === 'TEAM' && teamWide) return true; // team notes are collaboratively editable
+  if (note.visibility === 'SHARED' || note.visibility === 'TEAM') {
     return note.shares.some((s) => s.userId === userId && s.permission === 'EDIT');
   }
   return false;
@@ -215,25 +267,28 @@ async function snapshotAndPrune(
   }
 }
 
-/**
- * IMP-NOTE-01: load a note and assert the caller may VIEW it — the same gate used
- * by `getById` (author OR TEAM OR a SHARED viewer on the share list). Returns the
- * note (with shares) so callers can reuse it. Throws NOT_FOUND / FORBIDDEN.
- */
-async function loadViewableNote(tx: Prisma.TransactionClient, noteId: string, userId: string) {
-  const note = await tx.note.findUnique({
-    where: { id: noteId },
-    include: { shares: true },
-  });
-  if (!note) throw new TRPCError({ code: 'NOT_FOUND' });
-  const isAuthor = note.authorId === userId;
-  const isTeam = note.visibility === 'TEAM';
-  const isSharedWithMe =
-    note.visibility === 'SHARED' && note.shares.some((s) => s.userId === userId);
-  if (!isAuthor && !isTeam && !isSharedWithMe) {
-    throw new TRPCError({ code: 'FORBIDDEN' });
+// All three writers take the same tenant-qualified lock before reading the state they replace.
+// NO KEY UPDATE remains compatible with the foreign-key locks taken by backlinks.
+async function lockNote(tx: Prisma.TransactionClient, id: string, orgId: string) {
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT "id" FROM "notes" WHERE "id" = ${id} AND "organizationId" = ${orgId}
+    FOR NO KEY UPDATE
+  `;
+  if (!rows.length) throw new TRPCError({ code: 'NOT_FOUND' });
+}
+
+function checkVersion(current: Date, expected: Date) {
+  if (current.getTime() !== expected.getTime()) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'This note changed. Review the latest version and try again.',
+    });
   }
-  return note;
+}
+
+function nextVersion(current: Date) {
+  const now = new Date();
+  return current >= now ? new Date(current.getTime() + 1) : now;
 }
 
 /**
@@ -278,12 +333,13 @@ export const notesRouter = router({
     )
     .query(async ({ ctx, input }) => {
       const userId = ctx.session.user.id;
+      const access = await resolveNoteAccess(ctx);
       const scope = input?.scope ?? 'all';
       const take = input?.limit ? Math.min(input.limit, 1000) : undefined;
 
       const where: Prisma.NoteWhereInput = {
         AND: [
-          visibilityWhere(userId),
+          access.where,
           ...(scope === 'mine' ? [{ authorId: userId }] : []),
           ...(scope === 'shared' ? [{ NOT: { authorId: userId } }] : []),
           ...(input?.projectId ? [{ projectId: input.projectId }] : []),
@@ -318,9 +374,10 @@ export const notesRouter = router({
    */
   notesMentioningMe: protectedProcedure.query(async ({ ctx }) => {
     const userId = ctx.session.user.id;
+    const access = await resolveNoteAccess(ctx);
     return ctx.db.note.findMany({
       where: {
-        AND: [visibilityWhere(userId), { mentions: { some: { userId } } }],
+        AND: [access.where, { mentions: { some: { userId } } }],
       },
       orderBy: { updatedAt: 'desc' },
       select: noteListSelect,
@@ -329,13 +386,14 @@ export const notesRouter = router({
 
   /**
    * Get a single note by id with full content + backlinks.
-   * Throws FORBIDDEN if the user can't see it.
+   * A missing note and a note outside the reader's scope have the same result.
    */
   getById: protectedProcedure.input(z.object({ id: z.string() })).query(async ({ ctx, input }) => {
     const userId = ctx.session.user.id;
+    const access = await resolveNoteAccess(ctx);
 
-    const note = await ctx.db.note.findUnique({
-      where: { id: input.id },
+    const note = await ctx.db.note.findFirst({
+      where: { id: input.id, ...access.where },
       include: {
         author: { select: { id: true, name: true, avatar: true } },
         project: { select: { id: true, name: true } },
@@ -351,6 +409,7 @@ export const notesRouter = router({
         },
         // Outgoing forward-links and incoming backlinks
         linksFrom: {
+          where: { toNote: access.where },
           include: {
             // IMP-NOTE-04: include the viewer's own share row so SHARED links can
             // be resolved against their actual access instead of being dropped.
@@ -366,6 +425,7 @@ export const notesRouter = router({
           },
         },
         linksTo: {
+          where: { fromNote: access.where },
           include: {
             fromNote: {
               select: {
@@ -383,37 +443,11 @@ export const notesRouter = router({
 
     if (!note) throw new TRPCError({ code: 'NOT_FOUND' });
 
-    // Visibility check
-    const isAuthor = note.authorId === userId;
-    const isTeam = note.visibility === 'TEAM';
-    const isSharedWithMe =
-      note.visibility === 'SHARED' && note.shares.some((s) => s.userId === userId);
-    if (!isAuthor && !isTeam && !isSharedWithMe) {
-      throw new TRPCError({ code: 'FORBIDDEN' });
-    }
-
-    const editable = canEdit(note, userId);
-    // Filter backlinks the user isn't allowed to see
-    const visibleBacklinks = note.linksTo.filter((l) => {
-      const f = l.fromNote;
-      if (f.authorId === userId) return true;
-      if (f.visibility === 'TEAM') return true;
-      // IMP-NOTE-04: resolve SHARED backlinks against the viewer's actual shares
-      // (the share row was included above) instead of dropping legitimate links.
-      if (f.visibility === 'SHARED' && f.shares.length > 0) return true;
-      return false;
-    });
-    // Same visibility filter for OUTGOING links: a user can craft a noteLink to
-    // any note id, so the forward-link must not leak a private note's title.
-    const visibleForwardLinks = note.linksFrom.filter((l) => {
-      const t = l.toNote;
-      if (t.authorId === userId) return true;
-      if (t.visibility === 'TEAM') return true;
-      if (t.visibility === 'SHARED' && t.shares.length > 0) return true;
-      return false;
-    });
-
-    return { ...note, editable, linksTo: visibleBacklinks, linksFrom: visibleForwardLinks };
+    return withReadableLinkTitles(
+      ctx.db,
+      { ...note, editable: canEdit(note, userId, access.teamWide) },
+      access.where
+    );
   }),
 
   /**
@@ -423,13 +457,13 @@ export const notesRouter = router({
   search: protectedProcedure
     .input(z.object({ query: z.string() }))
     .query(async ({ ctx, input }) => {
-      const userId = ctx.session.user.id;
       const q = input.query.trim();
       if (q.length === 0) return [];
+      const access = await resolveNoteAccess(ctx);
 
       return ctx.db.note.findMany({
         where: {
-          AND: [visibilityWhere(userId), { title: { contains: q, mode: 'insensitive' } }],
+          AND: [access.where, { title: { contains: q, mode: 'insensitive' } }],
         },
         orderBy: { updatedAt: 'desc' },
         take: 10,
@@ -453,6 +487,7 @@ export const notesRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const userId = ctx.session.user.id;
+      const access = await resolveNoteAccess(ctx);
       const orgId = workspaceId(ctx);
       await assertInOrganization(ctx.db.project, orgId, [input.projectId]);
       await assertInOrganization(ctx.db.client, orgId, [input.clientId]);
@@ -493,7 +528,7 @@ export const notesRouter = router({
         notify(ctx.db, mentionIds, {
           type: 'mention',
           title: 'You were mentioned in a note',
-          message: `${ctx.session.user.name} mentioned you in "${note.title}"`,
+          message: `${ctx.session.user.name} mentioned you in a note`,
           entityType: 'Note',
           entityId: note.id,
         });
@@ -503,12 +538,12 @@ export const notesRouter = router({
       if (input.visibility !== 'PRIVATE') {
         logActivity(ctx.db, userId, {
           type: 'note_created',
-          message: `created note "${note.title}"`,
+          message: 'created a note',
           entityType: 'Note',
           entityId: note.id,
         });
       }
-      return note;
+      return withReadableLinkTitles(ctx.db, note, access.where);
     }),
 
   /**
@@ -528,30 +563,21 @@ export const notesRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const userId = ctx.session.user.id;
+      const access = await resolveNoteAccess(ctx);
       const orgId = workspaceId(ctx);
       await assertInOrganization(ctx.db.project, orgId, [input.projectId]);
       await assertInOrganization(ctx.db.client, orgId, [input.clientId]);
 
       // Apply update + resync backlinks + mentions atomically
       const { note: updated, toAdd } = await ctx.db.$transaction(async (tx) => {
-        // Serialize the full read/snapshot/write sequence for this note. Without
-        // this lock, two editors can both snapshot the same old value and one of
-        // their edits is then absent from both the live note and its history.
-        // NO KEY UPDATE also permits the KEY SHARE locks taken by backlink
-        // foreign keys, so concurrent saves of mutually linked notes cannot deadlock.
-        const lockedRows = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT "id" FROM "notes"
-          WHERE "id" = ${input.id} AND "organizationId" = ${orgId}
-          FOR NO KEY UPDATE
-        `;
-        if (lockedRows.length === 0) throw new TRPCError({ code: 'NOT_FOUND' });
+        await lockNote(tx, input.id, orgId);
 
         const existing = await tx.note.findFirst({
-          where: { id: input.id, organizationId: orgId },
+          where: { id: input.id, organizationId: orgId, ...(!access.teamWide && access.where) },
           include: { shares: true, mentions: true },
         });
         if (!existing) throw new TRPCError({ code: 'NOT_FOUND' });
-        if (!canEdit(existing, userId)) throw new TRPCError({ code: 'FORBIDDEN' });
+        if (!canEdit(existing, userId, access.teamWide)) throw new TRPCError({ code: 'FORBIDDEN' });
 
         const isAuthorOrAdmin = existing.authorId === userId || ctx.session.user.role === 'ADMIN';
         const changesVisibility =
@@ -566,7 +592,7 @@ export const notesRouter = router({
           });
         }
 
-        const data: Prisma.NoteUpdateInput = {};
+        const data: Prisma.NoteUpdateInput = { updatedAt: nextVersion(existing.updatedAt) };
         if (input.title !== undefined) data.title = input.title;
         if (input.visibility !== undefined) data.visibility = input.visibility;
         if (input.projectId !== undefined) {
@@ -665,13 +691,13 @@ export const notesRouter = router({
         notify(ctx.db, toAdd, {
           type: 'mention',
           title: 'You were mentioned in a note',
-          message: `${ctx.session.user.name} mentioned you in "${updated.title}"`,
+          message: `${ctx.session.user.name} mentioned you in a note`,
           entityType: 'Note',
           entityId: updated.id,
         });
       }
 
-      return updated;
+      return withReadableLinkTitles(ctx.db, updated, access.where);
     }),
 
   /**
@@ -682,10 +708,15 @@ export const notesRouter = router({
   getNoteRevisions: protectedProcedure
     .input(z.object({ noteId: z.string() }))
     .query(async ({ ctx, input }) => {
-      const userId = ctx.session.user.id;
-      await loadViewableNote(ctx.db, input.noteId, userId);
+      const access = await resolveNoteAccess(ctx);
+      const readable = access.where;
+      const note = await ctx.db.note.findFirst({
+        where: { id: input.noteId, ...readable },
+        select: { id: true },
+      });
+      if (!note) throw new TRPCError({ code: 'NOT_FOUND' });
       return ctx.db.noteRevision.findMany({
-        where: { noteId: input.noteId },
+        where: { noteId: input.noteId, note: readable },
         orderBy: { createdAt: 'desc' },
         select: {
           id: true,
@@ -703,14 +734,13 @@ export const notesRouter = router({
   getRevision: protectedProcedure
     .input(z.object({ id: z.string() }))
     .query(async ({ ctx, input }) => {
-      const userId = ctx.session.user.id;
-      const rev = await ctx.db.noteRevision.findUnique({
-        where: { id: input.id },
+      const access = await resolveNoteAccess(ctx);
+      const rev = await ctx.db.noteRevision.findFirst({
+        where: { id: input.id, note: access.where },
         include: { editedBy: { select: { id: true, name: true } } },
       });
       if (!rev) throw new TRPCError({ code: 'NOT_FOUND' });
-      await loadViewableNote(ctx.db, rev.noteId, userId);
-      return rev;
+      return withReadableLinkTitles(ctx.db, rev, access.where);
     }),
 
   /**
@@ -722,54 +752,64 @@ export const notesRouter = router({
    * content).
    */
   restoreRevision: protectedProcedure
-    .input(z.object({ id: z.string() }))
+    .input(z.object({ id: z.string(), expectedUpdatedAt: z.date() }))
     .mutation(async ({ ctx, input }) => {
       const userId = ctx.session.user.id;
-
-      const rev = await ctx.db.noteRevision.findUnique({ where: { id: input.id } });
-      if (!rev) throw new TRPCError({ code: 'NOT_FOUND' });
-
-      const note = await ctx.db.note.findUnique({
-        where: { id: rev.noteId },
-        include: { shares: true, mentions: true },
-      });
-      if (!note) throw new TRPCError({ code: 'NOT_FOUND' });
-
-      if (note.authorId !== userId && ctx.session.user.role !== 'ADMIN') {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'Only the note author can restore a previous version.',
-        });
-      }
-
-      // Re-derive @mentions for the restored content, scoped to the note's
-      // current visibility/shares (mirrors `update`). The author is always
-      // dropped inside computeMentionTargets.
-      const team = await ctx.db.user.findMany({
-        select: { id: true, name: true, email: true },
-      });
-      const targets = computeMentionTargets({
-        contentText: rev.contentText,
-        contentJson: rev.contentJson,
-        visibility: note.visibility,
-        authorId: note.authorId,
-        shareUserIds: note.shares.map((s) => s.userId),
-        team,
-      });
-      const targetSet = new Set(targets);
-      const existingMentionIds = note.mentions.map((m) => m.userId);
-      const existingSet = new Set(existingMentionIds);
-      const toAdd = targets.filter((id) => !existingSet.has(id));
-      const toRemove = existingMentionIds.filter((id) => !targetSet.has(id));
-      const linkedIds = extractLinkedNoteIds(rev.contentJson);
-
+      const access = await resolveNoteAccess(ctx);
+      const orgId = workspaceId(ctx);
       return ctx.db.$transaction(async (tx) => {
+        const readable = access.where;
+        const parent = await tx.noteRevision.findFirst({
+          where: { id: input.id, note: readable },
+          select: { noteId: true },
+        });
+        if (!parent) throw new TRPCError({ code: 'NOT_FOUND' });
+        await lockNote(tx, parent.noteId, orgId);
+        const note = await tx.note.findFirst({
+          where: { id: parent.noteId, organizationId: orgId, ...readable },
+          include: { shares: true, mentions: true },
+        });
+        if (!note) throw new TRPCError({ code: 'NOT_FOUND' });
+
+        if (note.authorId !== userId && ctx.session.user.role !== 'ADMIN') {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Only the note author can restore a previous version.',
+          });
+        }
+
+        checkVersion(note.updatedAt, input.expectedUpdatedAt);
+        const rev = await tx.noteRevision.findFirst({ where: { id: input.id, noteId: note.id } });
+        if (!rev) throw new TRPCError({ code: 'NOT_FOUND' });
+
+        // Re-derive @mentions for the restored content, scoped to the note's
+        // current visibility/shares (mirrors `update`). The author is always
+        // dropped inside computeMentionTargets.
+        const team = await tx.user.findMany({
+          select: { id: true, name: true, email: true },
+        });
+        const targets = computeMentionTargets({
+          contentText: rev.contentText,
+          contentJson: rev.contentJson,
+          visibility: note.visibility,
+          authorId: note.authorId,
+          shareUserIds: note.shares.map((s) => s.userId),
+          team,
+        });
+        const targetSet = new Set(targets);
+        const existingMentionIds = note.mentions.map((m) => m.userId);
+        const existingSet = new Set(existingMentionIds);
+        const toAdd = targets.filter((id) => !existingSet.has(id));
+        const toRemove = existingMentionIds.filter((id) => !targetSet.has(id));
+        const linkedIds = extractLinkedNoteIds(rev.contentJson);
+
         // Snapshot the CURRENT content first so the restore is itself undoable.
         await snapshotAndPrune(tx, note, userId);
 
         const next = await tx.note.update({
           where: { id: note.id },
           data: {
+            updatedAt: nextVersion(note.updatedAt),
             title: rev.title,
             contentJson: rev.contentJson as Prisma.InputJsonValue,
             contentText: rev.contentText,
@@ -804,7 +844,7 @@ export const notesRouter = router({
           });
         }
 
-        return next;
+        return withReadableLinkTitles(tx, next, access.where);
       });
     }),
 
@@ -828,39 +868,68 @@ export const notesRouter = router({
     .input(
       z.object({
         id: z.string(),
+        expectedUpdatedAt: z.date(),
+        publishPrivate: z.boolean().default(false),
         shares: z.array(z.object({ userId: z.string(), permission: NotePermissionEnum })),
       })
     )
     .mutation(async ({ ctx, input }) => {
       const userId = ctx.session.user.id;
-      const note = await ctx.db.note.findUnique({ where: { id: input.id } });
-      if (!note) throw new TRPCError({ code: 'NOT_FOUND' });
-      if (note.authorId !== userId) throw new TRPCError({ code: 'FORBIDDEN' });
-
-      const prevShareCount = await ctx.db.noteShare.count({ where: { noteId: input.id } });
-
-      await ctx.db.$transaction([
-        ctx.db.noteShare.deleteMany({ where: { noteId: input.id } }),
-        ...(input.shares.length > 0
-          ? [
-              ctx.db.noteShare.createMany({
-                data: input.shares.map((s) => ({ noteId: input.id, ...s })),
-                skipDuplicates: true,
-              }),
-            ]
-          : []),
-      ]);
-
-      // Only log on net new shares (transitions from 0→N), so toggling permissions doesn't spam the feed.
-      if (prevShareCount === 0 && input.shares.length > 0) {
+      const access = await resolveNoteAccess(ctx);
+      const orgId = workspaceId(ctx);
+      const result = await ctx.db.$transaction(async (tx) => {
+        await lockNote(tx, input.id, orgId);
+        const note = await tx.note.findFirst({
+          where: { id: input.id, organizationId: orgId, ...access.where },
+          select: {
+            authorId: true,
+            visibility: true,
+            updatedAt: true,
+            _count: { select: { shares: true } },
+          },
+        });
+        if (!note) throw new TRPCError({ code: 'NOT_FOUND' });
+        if (note.authorId !== userId) throw new TRPCError({ code: 'FORBIDDEN' });
+        checkVersion(note.updatedAt, input.expectedUpdatedAt);
+        const recipients = input.shares.map((share) => share.userId);
+        await assertInOrganization(tx.user, orgId, recipients);
+        await tx.noteShare.deleteMany({ where: { noteId: input.id } });
+        if (input.shares.length) {
+          await tx.noteShare.createMany({
+            data: input.shares.map((share) => ({ noteId: input.id, ...share })),
+            skipDuplicates: true,
+          });
+        }
+        const visibility =
+          input.publishPrivate && recipients.length && note.visibility === 'PRIVATE'
+            ? 'SHARED'
+            : note.visibility;
+        const updated = await tx.note.update({
+          where: { id: input.id },
+          data: { updatedAt: nextVersion(note.updatedAt), visibility },
+          select: { updatedAt: true },
+        });
+        if (visibility !== 'TEAM') {
+          await tx.noteMention.deleteMany({
+            where: {
+              noteId: input.id,
+              ...(visibility === 'SHARED' ? { userId: { notIn: recipients } } : {}),
+            },
+          });
+        }
+        return {
+          updatedAt: updated.updatedAt,
+          newlyShared: visibility !== 'PRIVATE' && !note._count.shares && recipients.length > 0,
+        };
+      });
+      if (result.newlyShared) {
         logActivity(ctx.db, userId, {
           type: 'note_shared',
-          message: `shared note "${note.title}" with ${input.shares.length} member${input.shares.length === 1 ? '' : 's'}`,
+          message: 'shared a note',
           entityType: 'Note',
           entityId: input.id,
         });
       }
-
-      return { success: true };
+      return { success: true, updatedAt: result.updatedAt };
     }),
 });
