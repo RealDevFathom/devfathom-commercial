@@ -166,16 +166,15 @@ export function PlatformShell({
   }, []);
 
   useEffect(() => {
-    if (!mobileMenuOpen || typeof window.matchMedia !== 'function') return;
+    if (typeof window.matchMedia !== 'function') return;
     // Matches Tailwind's lg breakpoint, where the opener is no longer visible.
     const desktop = window.matchMedia('(min-width: 64rem)');
     function closeOnDesktop({ matches }: MediaQueryListEvent) {
       if (matches) closeMobileMenu({ restoreFocus: false });
     }
     desktop.addEventListener('change', closeOnDesktop);
-    if (desktop.matches) closeMobileMenu({ restoreFocus: false });
     return () => desktop.removeEventListener('change', closeOnDesktop);
-  }, [mobileMenuOpen, closeMobileMenu]);
+  }, [closeMobileMenu]);
 
   async function signOut() {
     if (signOutPending) return;
