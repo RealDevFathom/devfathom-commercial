@@ -3,10 +3,10 @@ import { TRPCError } from '@trpc/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
 // the person reaches every branch the page lists.
-const reachMock = vi.hoisted(() => ({ reaches: (_id: string): boolean => true }));
-vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
-  ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
-  reachedBranchFilter: async () => (id: string) => reachMock.reaches(id),
+const reachMock = vi.hoisted(() => ({ resolve: vi.fn() }));
+vi.mock('@/lib/pharmacy/branch-admission', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/branch-admission')>()),
+  branchReach: reachMock.resolve,
 }));
 import type { TaxProfileReviewDto } from '@/lib/pharmacy/accounts/tax-profile-review';
 
@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   can: vi.fn(),
   hasModule: vi.fn(),
   branches: vi.fn(),
+  activeBranchCount: vi.fn(),
   assignments: vi.fn(),
   workspace: vi.fn(),
   audit: vi.fn(),
@@ -40,7 +41,7 @@ function context() {
     requestMeta: { ip: null, userAgent: null },
     db: {
       pharmacyBranchAssignment: { findMany: mocks.assignments },
-      pharmacyBranch: { findMany: mocks.branches },
+      pharmacyBranch: { findMany: mocks.branches, count: mocks.activeBranchCount },
     },
   };
 }
@@ -89,7 +90,6 @@ const noDownload = () =>
 
 beforeEach(() => {
   vi.resetAllMocks();
-  reachMock.reaches = () => true;
   ctx = context();
   profiles = [profile('v1'), profile('v2')];
   mocks.actor.mockImplementation(async () => ({
@@ -98,6 +98,16 @@ beforeEach(() => {
   }));
   mocks.context.mockImplementation(async () => ctx);
   mocks.assignments.mockResolvedValue([]);
+  mocks.activeBranchCount.mockResolvedValue(0);
+  reachMock.resolve.mockImplementation(async () =>
+    ctx.session.user.role === 'ADMIN'
+      ? { organisationWide: true, reason: 'owner', branchIds: ['branch'] }
+      : {
+          organisationWide: false,
+          reason: null,
+          branchIds: (await mocks.assignments()).map((row: { branchId: string }) => row.branchId),
+        }
+  );
   mocks.can.mockResolvedValue(true);
   mocks.hasModule.mockReturnValue(true);
   mocks.branches.mockResolvedValue([{ id: 'branch', name: 'Main branch' }]);
@@ -171,6 +181,20 @@ describe('tax profile review page', () => {
     );
   });
 
+  it('keeps a personal all-branches holder on the organization-wide picker', async () => {
+    ctx.session.user.role = 'EMPLOYEE';
+    reachMock.resolve.mockResolvedValue({
+      organisationWide: true,
+      reason: 'all-branches-holder',
+      branchIds: ['branch'],
+    });
+    await show(selected);
+    expect(mocks.workspace).toHaveBeenCalledWith({ branchId: 'branch' });
+    expect(mocks.branches).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { organizationId: 'org', active: true } })
+    );
+  });
+
   it('never sends a foreign branch selection to the reader', async () => {
     await show({ ...selected, branch: 'foreign' });
     expect(mocks.workspace).toHaveBeenCalledWith({ branchId: 'branch' });
@@ -203,7 +227,7 @@ describe('tax profile review page', () => {
   });
 
   it('tells a person who reaches no branch to ask the owner, not to create one', async () => {
-    reachMock.reaches = () => false;
+    reachMock.resolve.mockResolvedValue({ organisationWide: false, reason: null, branchIds: [] });
     await show();
     expect(screen.getByText('No branch assigned to you')).toBeInTheDocument();
     expect(screen.getByText(/You are not assigned to any branch yet\./)).toBeInTheDocument();
