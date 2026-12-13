@@ -32,6 +32,7 @@ import {
 } from '@/lib/pharmacy/counter-offline-transport';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { clearCounterShell } from '@/lib/pharmacy/counter-shell';
+import { BRANCH_NOT_ASSIGNED } from '@/lib/pharmacy/counter-setup';
 import { ed25519Supported } from '@/lib/pharmacy/counter-snapshot-verifier';
 import { workspaceTimezone } from '@/lib/timezone';
 import { trpc } from '@/lib/trpc';
@@ -970,7 +971,9 @@ export function PharmacyCounterComputersConsole({
         >
           {branchesQuery.isError
             ? 'Branches could not be loaded. Reload the page to try again.'
-            : 'No active pharmacy branch is available. Add or activate a branch first.'}
+            : branchesQuery.data?.setupReason === BRANCH_NOT_ASSIGNED
+              ? 'You are not assigned to an active pharmacy branch. Ask the owner to assign you to a branch before enrolling this computer.'
+              : 'No active pharmacy branch is available. Add or activate a branch first.'}
         </p>
       </SectionCard>
     );
