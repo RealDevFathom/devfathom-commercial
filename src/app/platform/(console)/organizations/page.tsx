@@ -14,7 +14,7 @@ const orderBy: Prisma.OrganizationOrderByWithRelationInput[] = [
   { id: 'asc' },
 ];
 const pageLink =
-  'inline-flex min-h-11 items-center gap-2 rounded-md border border-border-subtle px-4 text-sm font-semibold text-text-strong hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+  'inline-flex min-h-11 items-center gap-2 rounded-control border border-border-subtle px-4 text-sm font-semibold text-text-strong hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 export default async function OrganizationsPage({
   searchParams,
