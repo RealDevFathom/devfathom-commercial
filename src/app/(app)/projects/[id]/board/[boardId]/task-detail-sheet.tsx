@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { memo, useId, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog';
 import { useSession } from 'next-auth/react';
 import {
@@ -371,6 +371,7 @@ function ChecklistSection({
           <button
             onClick={addChecklist}
             disabled={!newName.trim()}
+            aria-label="Add checklist"
             className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:text-primary disabled:opacity-30"
           >
             <Plus className="h-4 w-4" />
@@ -412,6 +413,7 @@ function CommentComposer({
         <button
           onClick={submit}
           disabled={!commentText.trim() || isPending}
+          aria-label="Post comment"
           className="absolute right-2 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:text-primary transition-colors disabled:opacity-30"
         >
           <Send className="h-4 w-4" />
@@ -1248,6 +1250,7 @@ function TimeSection({
         />
         <input
           type="date"
+          aria-label="Time entry date"
           value={date}
           onChange={(e) => setDate(e.target.value)}
           className="rounded-lg border border-border bg-secondary/50 px-2.5 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -1288,6 +1291,7 @@ export function TaskDetailSheet({
 }) {
   const sheetRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const dueDateId = useId();
   const utils = trpc.useUtils();
 
   const invalidateAll = () => {
@@ -1624,12 +1628,16 @@ export function TaskDetailSheet({
 
               {/* Due date picker */}
               <div>
-                <label className="block text-[11px] font-medium text-muted-foreground uppercase tracking-wider mb-1.5">
+                <label
+                  htmlFor={dueDateId}
+                  className="block text-[11px] font-medium text-muted-foreground uppercase tracking-wider mb-1.5"
+                >
                   Due Date
                 </label>
                 <div className="relative">
                   <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
                   <input
+                    id={dueDateId}
                     type="date"
                     value={task.dueDate ? format(new Date(task.dueDate), 'yyyy-MM-dd') : ''}
                     onChange={(e) => handleDueDateChange(e.target.value)}
@@ -1677,6 +1685,7 @@ export function TaskDetailSheet({
                       </span>
                       <button
                         onClick={() => removeLabelFromTask.mutate({ taskId, labelId: tl.label.id })}
+                        aria-label={`Remove ${tl.label.name} label`}
                         className="ml-0.5 opacity-0 group-hover/label:opacity-100 transition-opacity"
                       >
                         <X className="h-3 w-3" style={{ color: tl.label.color }} />
@@ -1847,6 +1856,7 @@ export function TaskDetailSheet({
                             .map((t) => t.user.id);
                           updateAssignees.mutate({ taskId, assigneeIds: newIds });
                         }}
+                        aria-label={`Remove ${a.user.name} from assignees`}
                         className="ml-0.5 opacity-0 group-hover/assignee:opacity-100 transition-opacity text-muted-foreground hover:text-red-500"
                       >
                         <X className="h-3 w-3" />
