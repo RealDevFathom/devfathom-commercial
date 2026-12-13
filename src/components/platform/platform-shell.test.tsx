@@ -52,7 +52,20 @@ describe('PlatformShell compact navigation', () => {
     expect(link).toHaveTextContent('Platform control');
   });
 
-  it('returns focus to the trigger when the close button is activated by keyboard', () => {
+  it('moves keyboard focus inside the modal drawer on open', async () => {
+    const trigger = renderShell();
+
+    trigger.focus();
+    fireEvent.click(trigger, KEYBOARD_ACTIVATION);
+
+    const close = screen.getByRole('button', { name: 'Close menu' });
+    await waitFor(() => expect(close).toHaveFocus());
+    const dialog = screen.getByRole('dialog', { name: 'Platform navigation' });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(dialog).toContainElement(close);
+  });
+
+  it('returns focus to the trigger when the close button is activated by keyboard', async () => {
     const trigger = renderShell();
 
     trigger.focus();
@@ -64,25 +77,26 @@ describe('PlatformShell compact navigation', () => {
     expect(close).toHaveFocus();
     fireEvent.click(close, KEYBOARD_ACTIVATION);
 
-    expect(drawer()).not.toBeInTheDocument();
-    expect(trigger).toHaveFocus();
+    await waitFor(() => expect(drawer()).not.toBeInTheDocument());
+    await waitFor(() => expect(trigger).toHaveFocus());
   });
 
-  it('closes on Escape and returns focus to the trigger', () => {
+  it('closes on Escape and returns focus to the trigger', async () => {
     const trigger = renderShell();
 
     trigger.focus();
     fireEvent.click(trigger, KEYBOARD_ACTIVATION);
     expect(drawer()).toBeInTheDocument();
 
-    screen.getByRole('button', { name: 'Close menu' }).focus();
-    fireEvent.keyDown(document, { key: 'Escape' });
+    const close = screen.getByRole('button', { name: 'Close menu' });
+    close.focus();
+    fireEvent.keyDown(close, { key: 'Escape' });
 
-    expect(drawer()).not.toBeInTheDocument();
-    expect(trigger).toHaveFocus();
+    await waitFor(() => expect(drawer()).not.toBeInTheDocument());
+    await waitFor(() => expect(trigger).toHaveFocus());
   });
 
-  it('leaves focus alone when the drawer is closed by pointer', () => {
+  it('returns focus to the trigger when the drawer is dismissed by pointer', async () => {
     const trigger = renderShell();
 
     fireEvent.click(trigger, POINTER_ACTIVATION);
@@ -90,8 +104,8 @@ describe('PlatformShell compact navigation', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Close menu' }), POINTER_ACTIVATION);
 
-    expect(drawer()).not.toBeInTheDocument();
-    expect(trigger).not.toHaveFocus();
+    await waitFor(() => expect(drawer()).not.toBeInTheDocument());
+    await waitFor(() => expect(trigger).toHaveFocus());
   });
 });
 

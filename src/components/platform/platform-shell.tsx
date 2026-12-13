@@ -12,6 +12,7 @@ import { FathomMark } from '@/components/brand/logo';
 import { PageTransition } from '@/components/motion/page-transition';
 import { useTheme } from '@/components/theme-provider';
 import { Button } from '@/components/ui/button';
+import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 
 const groupOrder: PlatformNavGroup[] = ['Operations', 'Revenue', 'Governance'];
 
@@ -34,7 +35,7 @@ function PlatformDrawer({
   identity,
   nav,
   pathname,
-  onClose,
+  closeRef,
   onNavigate,
   onSignOut,
   signOutPending,
@@ -42,40 +43,37 @@ function PlatformDrawer({
   identity: PlatformIdentity;
   nav: ReturnType<typeof platformNavigationFor>;
   pathname: string;
-  onClose: (event: React.MouseEvent<HTMLElement>) => void;
+  closeRef: React.RefObject<HTMLButtonElement | null>;
   onNavigate: () => void;
-  onSignOut: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  onSignOut: () => void;
   signOutPending: boolean;
 }) {
   return (
-    <aside
-      aria-label="Platform navigation"
-      className="flex h-dvh w-[min(20rem,88vw)] flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground"
-    >
+    <aside aria-label="Platform navigation" className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-20 items-center gap-3 border-b border-sidebar-border px-5">
         <FathomMark className="h-9 w-9" variant="brand" />
         <div className="min-w-0">
           <p className="truncate text-[15px] font-semibold tracking-[-0.025em] text-sidebar-accent-foreground">
             DevFathom
           </p>
-          <p className="font-mono text-[9px] uppercase tracking-[0.2em] text-sidebar-foreground/55">
+          <p className="font-mono text-[9px] uppercase tracking-[0.2em] text-text-muted">
             Platform control
           </p>
         </div>
-        <button
+        <SheetClose
           type="button"
-          onClick={onClose}
-          className="ml-auto grid size-11 place-items-center rounded-full border border-sidebar-border transition hover:bg-sidebar-accent"
+          ref={closeRef}
+          className="ml-auto grid size-11 place-items-center rounded-full border border-sidebar-border transition hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-label="Close menu"
         >
-          <X className="size-4" />
-        </button>
+          <X className="size-4" aria-hidden="true" />
+        </SheetClose>
       </div>
 
       <nav aria-label="Platform navigation" className="flex-1 space-y-6 overflow-y-auto px-3 py-5">
         {groupOrder.map((group) => (
           <div key={group} className="space-y-1">
-            <p className="px-2 pb-2 font-mono text-[9px] font-semibold uppercase tracking-[0.2em] text-sidebar-foreground/45">
+            <p className="px-2 pb-2 font-mono text-[9px] font-semibold uppercase tracking-[0.2em] text-text-muted">
               Runbook / {group}
             </p>
             {nav
@@ -102,7 +100,7 @@ function PlatformDrawer({
                         'w-5 shrink-0 text-center font-mono text-[10px] tabular-nums',
                         active
                           ? 'text-sidebar-primary'
-                          : 'text-sidebar-foreground/45 group-hover:text-sidebar-foreground/70'
+                          : 'text-text-muted group-hover:text-sidebar-accent-foreground'
                       )}
                     >
                       {String(index).padStart(2, '0')}
@@ -124,7 +122,7 @@ function PlatformDrawer({
             <p className="truncate text-sm font-medium text-sidebar-accent-foreground">
               {identity.name}
             </p>
-            <p className="truncate font-mono text-[10px] uppercase tracking-[0.08em] text-sidebar-foreground/50">
+            <p className="truncate font-mono text-[10px] uppercase tracking-[0.08em] text-text-muted">
               {identity.role.replaceAll('_', ' ')}
             </p>
           </div>
@@ -154,7 +152,8 @@ export function PlatformShell({
   const [signOutPending, setSignOutPending] = useState(false);
   const [signOutFailed, setSignOutFailed] = useState(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
-  const restoreMenuFocus = useRef(false);
+  const drawerCloseRef = useRef<HTMLButtonElement>(null);
+  const restoreMenuFocus = useRef(true);
   const pathname = usePathname();
   const router = useRouter();
   const { theme, setTheme } = useTheme();
@@ -166,32 +165,17 @@ export function PlatformShell({
     setMobileMenuOpen(false);
   }, []);
 
-  // Closing the drawer unmounts whatever the keyboard was on, which drops focus
-  // to the body and strands a keyboard user at the top of the document. Hand it
-  // back to the trigger that opened the drawer once the close has committed.
   useEffect(() => {
-    if (mobileMenuOpen || !restoreMenuFocus.current) return;
-    restoreMenuFocus.current = false;
-    menuTriggerRef.current?.focus();
-  }, [mobileMenuOpen]);
-
-  useEffect(() => {
-    if (!mobileMenuOpen) return;
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      closeMobileMenu({ restoreFocus: true });
+    if (!mobileMenuOpen || typeof window.matchMedia !== 'function') return;
+    // Matches Tailwind's lg breakpoint, where the opener is no longer visible.
+    const desktop = window.matchMedia('(min-width: 64rem)');
+    function closeOnDesktop({ matches }: MediaQueryListEvent) {
+      if (matches) closeMobileMenu({ restoreFocus: false });
     }
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
+    desktop.addEventListener('change', closeOnDesktop);
+    if (desktop.matches) closeMobileMenu({ restoreFocus: false });
+    return () => desktop.removeEventListener('change', closeOnDesktop);
   }, [mobileMenuOpen, closeMobileMenu]);
-
-  // Enter/Space on a button dispatches a click with `detail === 0`; a pointer
-  // click reports 1 or more. Only the keyboard path pulls focus back, so a tap
-  // still leaves focus where the pointer put it.
-  function handleCloseClick(event: React.MouseEvent<HTMLElement>) {
-    closeMobileMenu({ restoreFocus: event.detail === 0 });
-  }
 
   async function signOut() {
     if (signOutPending) return;
@@ -219,49 +203,55 @@ export function PlatformShell({
     <div className="platform-workspace studio-viewport h-dvh overflow-hidden text-text-strong">
       <a
         href="#platform-main"
+        inert={mobileMenuOpen}
         className="sr-only fixed top-3 left-3 z-50 rounded-control bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground focus:not-sr-only"
       >
         Skip to platform content
       </a>
 
-      {mobileMenuOpen ? (
-        <>
-          <button
-            type="button"
-            className="fixed inset-0 z-40 bg-black/45 backdrop-blur-sm lg:hidden"
-            onClick={handleCloseClick}
-            aria-label="Close platform navigation"
-          />
-          <div className="fixed inset-y-0 left-0 z-50 lg:hidden">
-            <PlatformDrawer
-              identity={identity}
-              nav={nav}
-              pathname={pathname}
-              onClose={handleCloseClick}
-              // A navigation link is leaving this view, so the trigger it would
-              // restore to is about to be re-rendered for the next route.
-              onNavigate={() => closeMobileMenu({ restoreFocus: false })}
-              onSignOut={(event) => {
-                handleCloseClick(event);
-                void signOut();
-              }}
-              signOutPending={signOutPending}
-            />
-          </div>
-        </>
-      ) : null}
-
-      <div className="studio-shell flex h-full min-w-0 flex-col overflow-hidden">
+      <div
+        inert={mobileMenuOpen}
+        className="studio-shell flex h-full min-w-0 flex-col overflow-hidden"
+      >
         <header className="studio-topbar sticky top-0 z-30 flex min-h-[76px] items-center gap-3 border-b border-border-subtle bg-card/94 px-4 backdrop-blur-xl sm:px-6 xl:px-8">
-          <button
-            type="button"
-            ref={menuTriggerRef}
-            onClick={() => setMobileMenuOpen(true)}
-            className="studio-icon-button lg:hidden"
-            aria-label="Open platform navigation"
+          <Sheet
+            open={mobileMenuOpen}
+            onOpenChange={(open) => {
+              if (open) restoreMenuFocus.current = true;
+              setMobileMenuOpen(open);
+            }}
           >
-            <Menu className="size-5" />
-          </button>
+            <SheetTrigger
+              ref={menuTriggerRef}
+              className="studio-icon-button lg:hidden"
+              aria-label="Open platform navigation"
+            >
+              <Menu className="size-5" aria-hidden="true" />
+            </SheetTrigger>
+            <SheetContent
+              side="left"
+              aria-modal="true"
+              showCloseButton={false}
+              initialFocus={drawerCloseRef}
+              finalFocus={() => (restoreMenuFocus.current ? menuTriggerRef.current : false)}
+              className="gap-0 border-sidebar-border bg-sidebar text-sidebar-foreground shadow-none transition-none data-[side=left]:h-dvh data-[side=left]:w-[min(20rem,88vw)] data-[side=left]:sm:max-w-none lg:hidden"
+            >
+              <SheetTitle className="sr-only">Platform navigation</SheetTitle>
+              <PlatformDrawer
+                identity={identity}
+                nav={nav}
+                pathname={pathname}
+                closeRef={drawerCloseRef}
+                // Leave focus management for a navigation to the destination.
+                onNavigate={() => closeMobileMenu({ restoreFocus: false })}
+                onSignOut={() => {
+                  closeMobileMenu({ restoreFocus: true });
+                  void signOut();
+                }}
+                signOutPending={signOutPending}
+              />
+            </SheetContent>
+          </Sheet>
 
           <Link
             href="/platform"
