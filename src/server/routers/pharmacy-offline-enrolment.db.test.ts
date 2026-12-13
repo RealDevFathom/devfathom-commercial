@@ -436,6 +436,47 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
     );
   });
 
+  it('rejects expired uncommitted tickets but recovers a still-active committed enrollment', async () => {
+    const branchId = ids.branchA;
+    const uncommitted = { branchId, name: 'Expired uncommitted enrollment' };
+    const committed = { branchId, name: 'Expired committed enrollment' };
+    const rows = () =>
+      withTenantDb(ids.orgA, (db) =>
+        db.pharmacyRegisteredDevice.findMany({
+          where: { branchId, name: { in: [uncommitted.name, committed.name] } },
+        })
+      );
+    const issuedAt = Date.now();
+    // Advance application time without faking any database or runner timers.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(issuedAt);
+      const unusedTicket = await act(ownerA, (api) => prepareEnrollment(api, uncommitted));
+      const usedTicket = await act(ownerA, (api) => prepareEnrollment(api, committed));
+      const confirm = { ...committed, enrollmentToken: usedTicket.enrollmentToken };
+      const enrolled = await act(ownerA, (api) => api.enroll(confirm));
+      if (enrolled.stage !== 'enrolled') throw new Error('expected a confirmed enrollment');
+      const originalRows = await rows();
+      expect(originalRows).toHaveLength(1);
+      expect(originalRows[0]).toMatchObject({ id: enrolled.device.id, status: 'ACTIVE' });
+
+      // Past the ten-minute ticket lifetime, but well within the device credential's.
+      vi.setSystemTime(issuedAt + 11 * 60_000);
+      await expect(
+        act(ownerA, (api) =>
+          api.enroll({ ...uncommitted, enrollmentToken: unusedTicket.enrollmentToken })
+        )
+      ).rejects.toMatchObject({ code: 'CONFLICT', message: 'STALE_ENROLLMENT' });
+      await expect(act(ownerA, (api) => api.enroll(confirm))).resolves.toEqual({
+        stage: 'enrolled',
+        device: enrolled.device,
+      });
+      expect(await rows()).toEqual(originalRows);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('serializes concurrent confirmations at the PostgreSQL primary key', async () => {
     const input = { branchId: ids.branchA, name: 'Concurrent enrollment' };
     const { enrollmentToken } = await act(ownerA, (api) => prepareEnrollment(api, input));

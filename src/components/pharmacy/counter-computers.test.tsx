@@ -126,6 +126,53 @@ describe('counter computers screen', () => {
     expect(mocks.revoke).not.toHaveBeenCalled();
   });
 
+  it('prepares a new ticket only when the cashier resubmits after a definitive stale confirmation', async () => {
+    vi.stubGlobal('indexedDB', {});
+    const input = { branchId: 'b1', name: 'Front counter' };
+    const first = { enrollmentToken: 'synthetic-ticket-a', secret: 'synthetic-secret-a' };
+    const second = { enrollmentToken: 'synthetic-ticket-b', secret: 'synthetic-secret-b' };
+    const device = { ...input, id: 'replacement-counter' };
+    mocks.enroll
+      .mockResolvedValueOnce({ stage: 'prepared', ...first })
+      .mockRejectedValueOnce(
+        Object.assign(new Error('STALE_ENROLLMENT'), { data: { code: 'CONFLICT' } })
+      )
+      .mockResolvedValueOnce({ stage: 'prepared', ...second })
+      .mockResolvedValueOnce({ stage: 'enrolled', device });
+    show('Asia/Karachi');
+    const name = screen.getByRole('textbox', { name: 'Counter name' });
+    const submit = screen.getByRole('button', { name: 'Enrol this computer' });
+    fireEvent.change(name, { target: { value: input.name } });
+    fireEvent.click(submit);
+    const notice = await screen.findByRole('alert');
+    expect(notice).toHaveTextContent(/check the counter list.*select enrol this computer again/i);
+    expect(name).toHaveValue(input.name);
+    expect(mocks.enroll.mock.calls).toEqual([
+      [input],
+      [{ ...input, enrollmentToken: first.enrollmentToken }],
+    ]);
+    expect(mocks.bind).not.toHaveBeenCalled();
+
+    fireEvent.click(submit);
+    await waitFor(() => expect(mocks.enroll).toHaveBeenNthCalledWith(3, input));
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledOnce());
+    expect(mocks.enroll).toHaveBeenCalledTimes(4);
+    expect(mocks.enroll).toHaveBeenNthCalledWith(4, {
+      ...input,
+      enrollmentToken: second.enrollmentToken,
+    });
+    expect(mocks.bind.mock.calls).toEqual([[second.secret]]);
+    expect(mocks.save).toHaveBeenCalledWith(
+      'synthetic-device-key-backend',
+      expect.objectContaining({
+        organizationId: 'org',
+        branchId: input.branchId,
+        deviceId: device.id,
+      })
+    );
+    expect(mocks.revoke).not.toHaveBeenCalled();
+  });
+
   it('writes dates on the pharmacy clock, not the browser clock, without seconds', () => {
     show('Asia/Karachi');
     expect(screen.getByText(/Enrolled 08-Dec-2026, 2:05 am/i)).toBeVisible();

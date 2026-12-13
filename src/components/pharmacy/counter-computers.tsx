@@ -224,13 +224,20 @@ function EnrolThisComputer({
         `This computer is now the counter ${enrolment.name} of ${branchName}. Prepare it for offline below.`
       );
     } catch (error) {
-      setNotice({
-        tone: 'alert',
-        text:
-          (error as { message?: string } | null)?.message === 'STALE_ENROLLMENT'
-            ? 'This enrolment can no longer be completed. Check the counter list before enrolling again.'
-            : errorText(error, 'Enrolment did not finish. Check the connection and retry here.'),
-      });
+      const refusal = error as { message?: string; data?: { code?: string } } | null;
+      if (refusal?.data?.code === 'CONFLICT' && refusal.message === 'STALE_ENROLLMENT') {
+        // This ticket cannot complete. Prepare a new one only on the next submit.
+        pending.current = null;
+        setNotice({
+          tone: 'alert',
+          text: 'This enrolment can no longer be completed. Check the counter list. To start a new enrolment, select Enrol this computer again.',
+        });
+      } else {
+        setNotice({
+          tone: 'alert',
+          text: errorText(error, 'Enrolment did not finish. Check the connection and retry here.'),
+        });
+      }
     } finally {
       busy.current = false;
       enroll.reset();
