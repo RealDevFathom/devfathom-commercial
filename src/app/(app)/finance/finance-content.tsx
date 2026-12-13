@@ -502,7 +502,7 @@ const TransactionRow = memo(function TransactionRow({
           <button
             aria-label={`Delete transaction: ${t.description}`}
             onClick={() => deleteTransaction.mutate({ id: t.id })}
-            className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground/0 group-hover:text-muted-foreground hover:!text-red-500 hover:!bg-red-500/10 transition-all shrink-0"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground/0 group-hover:text-muted-foreground focus-visible:text-destructive hover:!text-red-500 hover:!bg-red-500/10 transition-all shrink-0"
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
