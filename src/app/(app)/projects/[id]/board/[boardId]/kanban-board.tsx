@@ -348,7 +348,7 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
   // Stable selection handler so memoized children don't re-render on every change.
   const handleSelectTask = useCallback(
     (id: string, opener: HTMLElement) => setSelectedTask({ id, opener }),
-    []
+    [setSelectedTask]
   );
 
   // Compute unique assignees and labels from board data for filter options
