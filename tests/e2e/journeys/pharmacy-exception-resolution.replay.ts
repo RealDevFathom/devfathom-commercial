@@ -12,10 +12,6 @@ test('a settlement entered through the second label resolves only its own except
   page,
   baseURL,
 }) => {
-  test.skip(
-    process.env.PHARMACY_E2E !== '1' || process.env.PHARMACY_EXCEPTION_REPLAY !== '1',
-    'Opt in to the exception replay on a disposable local purchasing seed.'
-  );
   test.setTimeout(240_000);
   const origin = new URL(baseURL ?? '');
   expect(origin.origin).toBe(`http://${FIXTURE.organizationSlug}.localhost:${origin.port}`);

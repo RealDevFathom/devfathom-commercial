@@ -13,10 +13,7 @@ async function scrollTo(page: Page, y: number) {
   await page.evaluate((top) => window.scrollTo(0, top), y);
 }
 
-test.beforeEach(async ({ page, isMobile }) => {
-  test.skip(isMobile, 'Desktop split layout only');
-  await page.setViewportSize(viewport);
-});
+test.use({ viewport });
 
 test('sign-in hero and form are reachable at 1024x520', async ({ page }) => {
   await page.goto('/login?vertical=pharmacy');

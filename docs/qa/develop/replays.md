@@ -47,14 +47,14 @@ In the second shell use the same restricted database URL and local test settings
 ```sh
 PHARMACY_E2E=1 PHARMACY_EXCEPTION_REPLAY=1 \
   PLAYWRIGHT_BASE_URL=http://ph-pur-e2e.localhost:4824 \
-  bunx playwright test tests/e2e/journeys/pharmacy-exception-resolution.spec.ts \
+  bunx playwright test --config=playwright.pharmacy-exception.config.ts \
   --project=chromium-desktop --workers=1 --retries=0 --trace off --reporter=list
 ```
 
-The [exception replay](../../../tests/e2e/journeys/pharmacy-exception-resolution.spec.ts) creates a synthetic clerk, posts a short, repriced delivery and clicks the second visible settlement label. It continues after a focus failure to verify keyboard input, saved statuses and the note after reload. The intended row should be resolved and the other one should remain open. [Observed rows](evidence/resolution.json)
+The [exception replay](../../../tests/e2e/journeys/pharmacy-exception-resolution.replay.ts) creates a synthetic clerk, posts a short, repriced delivery and clicks the second visible settlement label. It continues after a focus failure to verify keyboard input, saved statuses and the note after reload. The intended row should be resolved and the other one should remain open. [Observed rows](evidence/resolution.json)
 
 ## Positive controls
 
 - Use another fresh agency database with the normal CI settings and run `bun run test:e2e:agency --workers=1`. The 10 cases include a second workspace with empty lists before and after reload. The diagnostic invoice test has a separate configuration.
 - For login use the normal seeded application on a shared local host such as `www.localhost` with `admin.localhost` on the same port. The app uses the restricted role. Only the Playwright fixture process needs the platform context to read the seeded review queue and create and remove a synthetic reviewer. With the disposable database above, run `PGOPTIONS='-c app.is_platform_admin=true' PLAYWRIGHT_BASE_URL=http://www.localhost:4828 bunx playwright test --config=tests/e2e/login-redesign.config.ts --workers=1 --retries=0 --trace off`. Keep this setting scoped to that one test command. The pharmacy submission and CRM download share the returned request ID. Clearing the reviewer session must deny another download.
-- Against the same shared host, run `PLAYWRIGHT_BASE_URL=http://www.localhost:4828 bunx playwright test tests/e2e/auth-hero-scroll.spec.ts --project=chromium-desktop --workers=1 --retries=0 --trace off`. Verify the short-height overflow described in the [evidence index](evidence/index.md) separately.
+- Against the same shared host, run `PLAYWRIGHT_BASE_URL=http://www.localhost:4828 bunx playwright test tests/e2e/auth-hero-scroll.spec.ts --workers=1 --retries=0 --trace off`. Verify the short-height overflow described in the [evidence index](evidence/index.md) separately.
