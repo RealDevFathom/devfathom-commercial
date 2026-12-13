@@ -607,7 +607,7 @@ export default async function PharmacyFinancePage({
                   defaultValue={((workspace.pettyCashAllowanceMinor ?? 0) / 100).toFixed(2)}
                 />
               </label>
-              <Button disabled={!workspace.mayManageAccounts} type="submit">
+              <Button size="touch" disabled={!workspace.mayManageAccounts} type="submit">
                 Save approval limit
               </Button>
             </form>
@@ -813,6 +813,7 @@ export default async function PharmacyFinancePage({
                 <Input className="mt-1 min-h-11" name="memo" />
               </label>
               <Button
+                size="touch"
                 disabled={!workspace.mayManageAccounts}
                 className="sm:col-span-2"
                 type="submit"
@@ -834,6 +835,7 @@ export default async function PharmacyFinancePage({
                 <Input className="mt-1 min-h-11" type="date" name="endsAt" required />
               </label>
               <Button
+                size="touch"
                 disabled={!workspace.mayManageAccounts}
                 className="sm:col-span-2"
                 type="submit"
@@ -871,6 +873,7 @@ export default async function PharmacyFinancePage({
                             placeholder="Reason for controlled reopen"
                           />
                           <Button
+                            size="touch"
                             disabled={!workspace.mayManageAccounts}
                             type="submit"
                             variant="secondary"
@@ -964,7 +967,11 @@ export default async function PharmacyFinancePage({
                               </label>
                             </>
                           )}
-                          <Button type="submit" disabled={!workspace.mayManageAccounts}>
+                          <Button
+                            size="touch"
+                            type="submit"
+                            disabled={!workspace.mayManageAccounts}
+                          >
                             Post payment
                           </Button>
                         </form>
@@ -973,6 +980,7 @@ export default async function PharmacyFinancePage({
                             <DialogTrigger
                               render={
                                 <Button
+                                  size="touch"
                                   type="button"
                                   variant="outline"
                                   disabled={!workspace.mayManageAccounts}
@@ -993,6 +1001,7 @@ export default async function PharmacyFinancePage({
                                 <input type="hidden" name="branchId" value={branch.id} />
                                 <input type="hidden" name="draftId" value={item.id} />
                                 <Button
+                                  size="touch"
                                   type="submit"
                                   variant="destructive"
                                   disabled={!workspace.mayManageAccounts}
@@ -1026,6 +1035,7 @@ export default async function PharmacyFinancePage({
                           placeholder="Reversal reason"
                         />
                         <Button
+                          size="touch"
                           disabled={!workspace.mayManageAccounts}
                           type="submit"
                           variant="destructive"

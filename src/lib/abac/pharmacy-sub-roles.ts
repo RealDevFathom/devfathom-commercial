@@ -976,8 +976,8 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'finance-reader-branch-scope',
-        text: 'With report access, employees see their assigned branches in the Reports centre, branch list, replenishment and daily work pack.',
-        sites: { 'src/server/routers/pharmacy-reports.ts': 2 },
+        text: 'With report access, Finance employees see their assigned branches in the daily work pack.',
+        sites: { 'src/server/routers/pharmacy-reports.ts': 1 },
       },
     ],
   },
@@ -1019,7 +1019,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
         id: 'workspace-administrator-run-orderplanning',
         text: 'With report access, see financial sections of the daily work pack at admitted branches. Administrators can also run order-planning scenarios and read supplier-credit follow-up through the assistant',
         sites: {
-          'src/server/routers/pharmacy-reports.ts': 2,
+          'src/server/routers/pharmacy-reports.ts': 1,
           'src/lib/ai/tools/pharmacy-reports.ts': 1,
         },
       },
