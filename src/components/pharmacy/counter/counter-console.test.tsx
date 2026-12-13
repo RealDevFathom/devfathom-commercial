@@ -5792,6 +5792,9 @@ describe('PharmacyCounterConsole search latency (DEV-575)', () => {
   afterEach(() => vi.useRealTimers());
 
   it('adds 50 consecutive digit bursts as distinct operations with one warm catalog lookup', async () => {
+    // Keep the catalogue warm regardless of runner speed, without faking timers or performance.now.
+    vi.setSystemTime(new Date());
+
     const row = barcodeRow({ onHandUnits: 100 });
     mocks.searchQuery.mockResolvedValue({ rows: [row], truncated: false });
     const keys = new Set<string>();
