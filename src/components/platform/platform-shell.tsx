@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { m } from 'motion/react';
@@ -153,12 +153,37 @@ export function PlatformShell({
   const [signOutFailed, setSignOutFailed] = useState(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
+  const desktopRailRef = useRef<HTMLElement>(null);
   const restoreMenuFocus = useRef(true);
   const pathname = usePathname();
   const router = useRouter();
   const { theme, setTheme } = useTheme();
   const nav = platformNavigationFor(identity.role);
   const currentPage = nav.find((item) => isActivePath(pathname, item.href)) ?? nav[0];
+
+  useLayoutEffect(() => {
+    const rail = desktopRailRef.current;
+    const selected = rail?.querySelector<HTMLAnchorElement>('a[aria-current="page"]');
+    if (!rail || !selected) return;
+
+    const revealSelectedItem = () => {
+      if (!rail.clientWidth) return;
+      const left = rail.getBoundingClientRect().left + rail.clientLeft;
+      const right = left + rail.clientWidth;
+      const item = selected.getBoundingClientRect();
+
+      // Scroll only the rail, not the surrounding page or whatever has focus.
+      if (item.left < left) rail.scrollLeft += item.left - left;
+      else if (item.right > right) rail.scrollLeft += item.right - right;
+    };
+
+    revealSelectedItem();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(revealSelectedItem);
+    observer.observe(rail);
+    observer.observe(selected);
+    return () => observer.disconnect();
+  }, [pathname, identity.role]);
 
   const closeMobileMenu = useCallback((options: { restoreFocus: boolean }) => {
     restoreMenuFocus.current = options.restoreFocus;
@@ -339,6 +364,7 @@ export function PlatformShell({
 
         <div className="studio-navigation hidden border-b border-border-subtle bg-card lg:block">
           <nav
+            ref={desktopRailRef}
             aria-label="Platform navigation"
             className="mx-auto flex h-14 w-full max-w-[1680px] items-center gap-1 overflow-x-auto px-8"
           >
