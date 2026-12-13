@@ -559,7 +559,7 @@ beforeAll(async () => {
       const worksAt = [
         ...(person.assignedTo ? [person.assignedTo] : []),
         ...(person === readOnlyAdministrator || person === ownerWithManageDeny
-          ? [branchId, ...financeScenarios.map((scenario) => scenario.branch)]
+          ? [branchId, employeeJobBranch, ...financeScenarios.map((scenario) => scenario.branch)]
           : []),
       ];
       for (const [index, branch] of worksAt.entries()) {
