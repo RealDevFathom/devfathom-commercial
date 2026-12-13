@@ -823,11 +823,13 @@ export default async function PharmacyReceivingPage({
                     <input name="branchId" type="hidden" value={branchId} />
                     <input name="receivingExceptionId" type="hidden" value={exception.id} />
                     <input name="goodsReceiptId" type="hidden" value={exception.goodsReceiptId} />
+                    {/* The action form shows validation only for this exception's operation. */}
                     <TextField
                       className="min-w-64 flex-1"
+                      id={`receiving-exception-${exception.id}-resolution-note`}
                       label="How was this settled?"
                       name="resolutionNote"
-                      notice={notice}
+                      notice={null}
                       required
                       hint="Recorded with your name. The recorded quantities never change."
                     />
