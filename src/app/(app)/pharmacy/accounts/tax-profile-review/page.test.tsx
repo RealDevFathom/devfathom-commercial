@@ -183,10 +183,16 @@ describe('tax profile review page', () => {
 
   it('keeps a personal all-branches holder on the organization-wide picker', async () => {
     ctx.session.user.role = 'EMPLOYEE';
+    // The route still requires an assignment. The personal grant reaches the other branch.
+    mocks.assignments.mockResolvedValue([{ branchId: 'assigned' }]);
+    mocks.branches.mockResolvedValue([
+      { id: 'assigned', name: 'Assigned branch' },
+      { id: 'branch', name: 'Other admitted branch' },
+    ]);
     reachMock.resolve.mockResolvedValue({
       organisationWide: true,
       reason: 'all-branches-holder',
-      branchIds: ['branch'],
+      branchIds: ['assigned', 'branch'],
     });
     await show(selected);
     expect(mocks.workspace).toHaveBeenCalledWith({ branchId: 'branch' });
