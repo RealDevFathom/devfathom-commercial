@@ -159,8 +159,14 @@ it('reads profit and loss with financial permissions at the employee’s admitte
     },
   }).financialStatements(input);
   expect(mocks.assignments).toHaveBeenCalledWith({
-    where: { organizationId: 'org_1', userId: 'finance-member', active: true },
+    where: {
+      organizationId: 'org_1',
+      userId: 'finance-member',
+      active: true,
+      branch: { organizationId: 'org_1', active: true },
+    },
     select: { branchId: true },
+    orderBy: { branchId: 'asc' },
   });
   expect(report.profitAndLoss[0].netProfitMinor).toBe('2000');
 });

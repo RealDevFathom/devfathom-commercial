@@ -2282,7 +2282,7 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
     await expect(pharmacyMedicineRouter.createCaller(ctx).catalogueEdits()).rejects.toMatchObject({
       code: 'FORBIDDEN',
       message:
-        'Your role cannot open the catalogue queue. Ask a catalogue editor to submit the change or a catalogue reviewer to decide it.',
+        'Your role cannot open the catalog queue. Ask a catalog editor to submit the change or a catalog reviewer to decide it.',
     });
     await expect(
       pharmacySalesRouter.createCaller(ctx).openDrawer({
