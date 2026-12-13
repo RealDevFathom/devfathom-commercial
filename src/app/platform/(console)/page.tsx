@@ -2,6 +2,8 @@ import Link from 'next/link';
 import { ArrowUpRight, Building2, CircleDollarSign, Clock3, ServerCog } from 'lucide-react';
 import { withPlatformDb } from '@/lib/tenancy/scoped-db';
 import { requirePlatformRead } from '@/lib/platform/page-access';
+import { readActiveContractValues, readReceivables } from '@/lib/platform/commercial-reporting';
+import { formatPlatformMoney, PlatformMoneyTotals } from '@/components/platform/platform-money';
 import { PlatformPageHeading, PlatformStatus } from '@/components/platform/platform-ui';
 import { SectionCard } from '@/components/ui/section-card';
 import { Stat } from '@/components/ui/stat';
@@ -18,10 +20,10 @@ const lifecycleStatuses = [
   'PURGED',
 ] as const;
 
-function money(value: number, currency = 'USD') {
+function pipelineMoney(value: number) {
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
-    currency,
+    currency: 'USD',
     maximumFractionDigits: 0,
   }).format(value);
 }
@@ -36,7 +38,7 @@ export default async function PlatformOverviewPage() {
       organizations,
       activeContracts,
       pipeline,
-      overdueInvoices,
+      collectionQueue,
       jobs,
       activationQueue,
       renewals,
@@ -46,11 +48,7 @@ export default async function PlatformOverviewPage() {
         where: { isDemo: false },
         _count: { _all: true },
       }),
-      db.platformContract.aggregate({
-        where: { status: 'ACTIVE', organization: { isDemo: false } },
-        _sum: { value: true },
-        _count: { _all: true },
-      }),
+      readActiveContractValues(db, true),
       db.platformOpportunity.aggregate({
         where: {
           stage: { notIn: ['WON', 'LOST'] },
@@ -59,14 +57,7 @@ export default async function PlatformOverviewPage() {
         _sum: { estimatedValue: true },
         _count: true,
       }),
-      db.platformInvoice.aggregate({
-        where: {
-          status: { in: ['OVERDUE', 'PARTIALLY_PAID'] },
-          organization: { isDemo: false },
-        },
-        _sum: { total: true },
-        _count: { _all: true },
-      }),
+      readReceivables(db, true),
       db.platformJob.groupBy({
         by: ['status'],
         where: {
@@ -112,15 +103,15 @@ export default async function PlatformOverviewPage() {
         counts[entry.status] = (counts[entry.status] ?? 0) + entry._count._all;
         return counts;
       }, {}),
-      activeContractValue: Number(activeContracts._sum.value ?? 0),
-      activeContractCount: activeContracts._count._all,
+      activeContracts,
+      activeContractCount: activeContracts.reduce((count, group) => count + group.count, 0),
       pipelineValue: Number(pipeline._sum?.estimatedValue ?? 0),
       pipelineCount: pipeline._count,
-      overdueValue: Number(overdueInvoices._sum.total ?? 0),
-      overdueCount: overdueInvoices._count._all,
+      collectionQueue,
+      overdueCount: collectionQueue.reduce((count, group) => count + group.count, 0),
       jobs: Object.fromEntries(jobs.map((entry) => [entry.status, entry._count._all])),
       activationQueue,
-      renewals: renewals.map((renewal) => ({ ...renewal, value: Number(renewal.value) })),
+      renewals,
     };
   });
 
@@ -157,13 +148,15 @@ export default async function PlatformOverviewPage() {
           },
           {
             label: 'Contracted value',
-            value: money(data.activeContractValue),
+            value: (
+              <PlatformMoneyTotals totals={data.activeContracts} emptyLabel="No active contracts" />
+            ),
             detail: `${data.activeContractCount} active contracts`,
             icon: CircleDollarSign,
           },
           {
             label: 'Open pipeline',
-            value: money(data.pipelineValue),
+            value: pipelineMoney(data.pipelineValue),
             detail: `${data.pipelineCount} opportunities`,
             icon: ArrowUpRight,
           },
@@ -308,7 +301,10 @@ export default async function PlatformOverviewPage() {
               Cash collection
             </div>
             <p className="mt-5 font-display text-4xl font-semibold tracking-[-0.045em] text-primary-foreground">
-              {money(data.overdueValue)}
+              <PlatformMoneyTotals
+                totals={data.collectionQueue}
+                emptyLabel="No collectible balance"
+              />
             </p>
             <p className="mt-2 text-xs leading-5 text-primary-foreground/62">
               Across {data.overdueCount} overdue or partially paid invoices.
@@ -343,7 +339,7 @@ export default async function PlatformOverviewPage() {
                       </p>
                     </div>
                     <span className="font-mono text-[10px] font-semibold">
-                      {money(renewal.value, renewal.currency)}
+                      {formatPlatformMoney(renewal.value, renewal.currency)}
                     </span>
                   </div>
                 ))}
