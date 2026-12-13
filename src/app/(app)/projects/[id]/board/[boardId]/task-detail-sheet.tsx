@@ -1686,7 +1686,7 @@ export function TaskDetailSheet({
                       <button
                         onClick={() => removeLabelFromTask.mutate({ taskId, labelId: tl.label.id })}
                         aria-label={`Remove ${tl.label.name} label`}
-                        className="ml-0.5 opacity-0 group-hover/label:opacity-100 transition-opacity"
+                        className="ml-0.5 opacity-0 group-hover/label:opacity-100 focus-visible:opacity-100 transition-opacity"
                       >
                         <X className="h-3 w-3" style={{ color: tl.label.color }} />
                       </button>
@@ -1857,7 +1857,7 @@ export function TaskDetailSheet({
                           updateAssignees.mutate({ taskId, assigneeIds: newIds });
                         }}
                         aria-label={`Remove ${a.user.name} from assignees`}
-                        className="ml-0.5 opacity-0 group-hover/assignee:opacity-100 transition-opacity text-muted-foreground hover:text-red-500"
+                        className="ml-0.5 opacity-0 group-hover/assignee:opacity-100 focus-visible:opacity-100 transition-opacity text-muted-foreground hover:text-red-500"
                       >
                         <X className="h-3 w-3" />
                       </button>
