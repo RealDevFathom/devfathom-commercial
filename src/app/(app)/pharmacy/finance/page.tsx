@@ -201,7 +201,7 @@ export default async function PharmacyFinancePage({
 
   async function perform(data: FormData): Promise<void>;
   async function perform(data: FormData, inline: true): Promise<{ message: string }>;
-  async function perform(data: FormData, inline?: true) {
+  async function perform(data: FormData, inline?: true): Promise<void | { message: string }> {
     'use server';
     const branchId = field(data, 'branchId');
     const action = field(data, 'action');
