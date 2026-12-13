@@ -317,6 +317,8 @@ export function formatMinor(amountMinor: number, locale: CounterReceiptLocale = 
 const URDU_DIGITS = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'] as const;
 /** Arabic decimal separator (U+066B), CLDR's decimal for `ur-u-nu-arabext`. */
 const URDU_DECIMAL_SEPARATOR = '٫';
+/** Arabic thousands separator (U+066C). */
+const URDU_GROUP_SEPARATOR = '٬';
 
 /**
  * An already-computed ASCII receipt number rendered in the locale's digits.
@@ -331,6 +333,27 @@ export function localizeReceiptNumber(value: string, locale: CounterReceiptLocal
   return value.replace(/[0-9.]/g, (char) =>
     char === '.' ? URDU_DECIMAL_SEPARATOR : URDU_DIGITS[Number(char)]!
   );
+}
+
+/**
+ * What a customer reads on a printed receipt or report: the same integer arithmetic as
+ * `formatMinor`, with thousands grouped (1,234,567.50). `formatMinor` stays ungrouped because
+ * counter inputs are filled from it and must still parse.
+ */
+export function formatMinorGrouped(
+  amountMinor: number,
+  locale: CounterReceiptLocale = 'en'
+): string {
+  const plain = formatMinor(amountMinor, 'en');
+  if (plain === '0.00' && !Number.isSafeInteger(amountMinor))
+    return localizeReceiptNumber(plain, locale);
+  const [whole, fraction] = plain.split('.');
+  const sign = whole.startsWith('-') ? '-' : '';
+  const grouped = whole.replace('-', '').replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const text = `${sign}${grouped}.${fraction}`;
+  return locale === 'ur'
+    ? localizeReceiptNumber(text, locale).replaceAll(',', URDU_GROUP_SEPARATOR)
+    : text;
 }
 
 /** DEV-637: "Printed offline as receipt 12" when replay renumbered the sale, else null. */
@@ -416,7 +439,7 @@ export function receiptLineLabel(line: CounterReceiptLine, locale: CounterReceip
         ? strings.noExpiry
         : `${strings.expiry} ${formatReceiptDate(line.expiresAt)}`,
     `${line.quantity} ${strings.saleUnit[line.saleUnit]}`,
-    formatMinor(line.lineTotalMinor, locale),
+    formatMinorGrouped(line.lineTotalMinor, locale),
   ].join(' · ');
 
   const full = `${identity} (${line.presentation}) · ${tail}`;
@@ -442,7 +465,7 @@ export function receiptPromotionLabel(
   locale: CounterReceiptLocale
 ): string | null {
   if (!line.promotionName || line.discountMinor <= 0) return null;
-  const label = `${COUNTER_RECEIPT_STRINGS[locale].promotion}: ${line.promotionName} (-${formatMinor(line.discountMinor - (line.tierDiscountMinor ?? 0) - (line.billDiscountMinor ?? 0), locale)})`;
+  const label = `${COUNTER_RECEIPT_STRINGS[locale].promotion}: ${line.promotionName} (-${formatMinorGrouped(line.discountMinor - (line.tierDiscountMinor ?? 0) - (line.billDiscountMinor ?? 0), locale)})`;
   return label.length <= 160 ? label : label.slice(0, 160);
 }
 
@@ -453,12 +476,12 @@ function footerFor(
 ): string {
   const strings = COUNTER_RECEIPT_STRINGS[locale];
   const parts = [
-    `${strings.gross} ${formatMinor(receipt.totals.grossMinor, locale)}`,
-    `${strings.discount} ${formatMinor(receipt.totals.discountMinor, locale)}`,
+    `${strings.gross} ${formatMinorGrouped(receipt.totals.grossMinor, locale)}`,
+    `${strings.discount} ${formatMinorGrouped(receipt.totals.discountMinor, locale)}`,
     ...receiptTierLines(receipt, locale),
-    `${strings.net} ${formatMinor(receipt.totals.netMinor, locale)}`,
-    `${strings.tendered} ${formatMinor(receipt.totals.tenderedMinor, locale)}`,
-    `${strings.change} ${formatMinor(receipt.totals.changeMinor, locale)}`,
+    `${strings.net} ${formatMinorGrouped(receipt.totals.netMinor, locale)}`,
+    `${strings.tendered} ${formatMinorGrouped(receipt.totals.tenderedMinor, locale)}`,
+    `${strings.change} ${formatMinorGrouped(receipt.totals.changeMinor, locale)}`,
   ];
   if (receipt.receiptNumber === null) parts.push(strings.noReceiptNumber);
   if (reprint) parts.push(strings.reprint);
@@ -587,7 +610,9 @@ export function receiptTierLines(
   const billMinor = receipt.lines.reduce((sum, line) => sum + (line.billDiscountMinor ?? 0), 0);
   const bill =
     billMinor > 0
-      ? [`${COUNTER_RECEIPT_STRINGS[locale].billDiscount}: -${formatMinor(billMinor, locale)}`]
+      ? [
+          `${COUNTER_RECEIPT_STRINGS[locale].billDiscount}: -${formatMinorGrouped(billMinor, locale)}`,
+        ]
       : [];
   const tiers = new Map<string, number>();
   for (const line of receipt.lines)
@@ -597,7 +622,7 @@ export function receiptTierLines(
     ...bill,
     ...[...tiers].map(
       ([name, minor]) =>
-        `${COUNTER_RECEIPT_STRINGS[locale].tierDiscount}${separator}${name}: -${formatMinor(minor, locale)}`
+        `${COUNTER_RECEIPT_STRINGS[locale].tierDiscount}${separator}${name}: -${formatMinorGrouped(minor, locale)}`
     ),
   ];
 }

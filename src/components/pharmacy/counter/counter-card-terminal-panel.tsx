@@ -13,7 +13,7 @@ import { counterPaymentErrorMessage } from '@/lib/pharmacy/counter-messages';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { trpc } from '@/lib/trpc';
 
-import { CounterCardTerminalReview } from './counter-card-terminal-review';
+import { CounterCardTerminalReview, PendingTerminalReviews } from './counter-card-terminal-review';
 
 /**
  * DEV-743: an integrated card-terminal payment at the counter, driven by the one durable
@@ -131,11 +131,12 @@ function CardTerminalPanelForSale({
       : (result ?? latest.data ?? null);
   const reviewAccess =
     view && latest.data?.attemptKey === view.attemptKey ? latest.data.reviewAccess : null;
+  const lateReviews = latest.data?.lateReviews ?? [];
   const busy = charge.isPending || checkStatus.isPending;
   const phase: CardTerminalCounterPhase | null = charge.isPending
     ? 'PENDING'
     : (view?.phase ?? null);
-  const held = charge.isPending || Boolean(view?.open);
+  const held = charge.isPending || Boolean(view?.open) || lateReviews.length > 0;
   const canCharge =
     !disabled && !busy && !held && balanceMinor !== null && balanceMinor > 0 && Boolean(deviceId);
 
@@ -223,7 +224,17 @@ function CardTerminalPanelForSale({
           {error}
         </p>
       ) : null}
-      {view && phase === 'MANUAL_REVIEW' ? (
+      <PendingTerminalReviews
+        branchId={branchId}
+        reviews={lateReviews}
+        onResolved={async () => {
+          setResult(null);
+          await latest.refetch();
+        }}
+      />
+      {view &&
+      phase === 'MANUAL_REVIEW' &&
+      !lateReviews.some((review) => review.attemptKey === view.attemptKey) ? (
         // The server says whether THIS person may resolve THIS review (and checks again on
         // resolve): a cashier, or a manager whose own charge someone else can resolve, gets a
         // plain line instead of the form.

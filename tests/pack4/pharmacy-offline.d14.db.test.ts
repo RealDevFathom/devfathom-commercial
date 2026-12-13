@@ -395,7 +395,9 @@ describe.skipIf(!databaseUrl)('D14 pharmacy offline router', () => {
             new Proxy(db, {
               get(target, key) {
                 if (key === 'pharmacyBranch') return { findFirst: async () => row };
-                if (key === 'pharmacyBranchAssignment') return { findFirst: async () => null };
+                if (key === 'pharmacyBranchAssignment')
+                  // OW3: branch reach reads the person's assignments with findMany.
+                  return { findFirst: async () => null, findMany: async () => [] };
                 return Reflect.get(target, key);
               },
             })

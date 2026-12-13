@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
-import { canActAtBranch, resolveBranchReach } from './branch-reach';
+import { branchReach } from './branch-admission';
 
 type Rule = { capability: string; effect: string };
 type Person = {
@@ -39,6 +39,9 @@ function dbFor(person: Person | null) {
           : null;
       },
     },
+    pharmacyBranch: {
+      findMany: async () => [{ id: 'b1' }, { id: 'b2' }],
+    },
     pharmacyBranchAssignment: {
       findMany: async (args: unknown) => {
         calls.assignments = args;
@@ -48,39 +51,42 @@ function dbFor(person: Person | null) {
   } as unknown as ScopedDb;
   return { db, calls };
 }
-const reach = (person: Person | null) =>
-  resolveBranchReach(dbFor(person).db, { organizationId: 'org', id: 'u1' });
+const ALL = { organisationWide: true, branchIds: ['b1', 'b2'] };
+const assigned = (...branchIds: string[]) => ({ organisationWide: false, branchIds });
+const reach = async (person: Person | null) => {
+  const { organisationWide, branchIds } = await branchReach(dbFor(person).db, {
+    organizationId: 'org',
+    actorId: 'u1',
+  });
+  return { organisationWide, branchIds };
+};
 const allow = (...capabilities: string[]): Rule[] =>
   capabilities.map((capability) => ({ capability, effect: 'ALLOW' }));
 
-describe('OW1: resolveBranchReach', () => {
+describe('OW1: branchReach', () => {
   it.each([
-    ['the system owner', { role: 'ADMIN', roleKey: 'owner' }, { kind: 'all' }],
+    ['the system owner', { role: 'ADMIN', roleKey: 'owner' }, ALL],
+    ['an ADMIN with a live wildcard grant', { role: 'ADMIN', overrides: allow('*') }, ALL],
+    ['a holder of the exact grant', { overrides: allow('pharmacy:all-branches') }, ALL],
     [
-      'an ADMIN with a live wildcard grant',
-      { role: 'ADMIN', overrides: allow('*') },
-      { kind: 'all' },
-    ],
-    ['a holder of the exact grant', { overrides: allow('pharmacy:all-branches') }, { kind: 'all' }],
-    [
-      'a holder through their role',
-      { roleKey: 'custom', rolePermissions: allow('pharmacy:all-branches') },
-      { kind: 'all' },
+      'a role that carries the grant (OW2: ignored, a role never gives it)',
+      { roleKey: 'custom', rolePermissions: allow('pharmacy:all-branches'), assigned: ['b1'] },
+      assigned('b1'),
     ],
     [
       'an administrator without the wildcard',
       { role: 'ADMIN', roleKey: 'manager', assigned: ['b1'] },
-      { kind: 'assigned', branchIds: ['b1'] },
+      assigned('b1'),
     ],
     [
       'an admin:access holder',
       { overrides: allow('admin:access'), assigned: ['b2'] },
-      { kind: 'assigned', branchIds: ['b2'] },
+      assigned('b2'),
     ],
     [
       'a holder of pharmacy:* and *, which never grant it',
       { role: 'EMPLOYEE', overrides: allow('pharmacy:*', '*'), assigned: ['b1'] },
-      { kind: 'assigned', branchIds: ['b1'] },
+      assigned('b1'),
     ],
     [
       'a holder with a DENY on the grant',
@@ -91,7 +97,7 @@ describe('OW1: resolveBranchReach', () => {
         ],
         assigned: ['b1'],
       },
-      { kind: 'assigned', branchIds: ['b1'] },
+      assigned('b1'),
     ],
     [
       'a holder with a wildcard DENY',
@@ -102,7 +108,7 @@ describe('OW1: resolveBranchReach', () => {
         ],
         assigned: ['b1'],
       },
-      { kind: 'assigned', branchIds: ['b1'] },
+      assigned('b1'),
     ],
     [
       'an owner who also carries a DENY',
@@ -112,27 +118,23 @@ describe('OW1: resolveBranchReach', () => {
         overrides: [{ capability: 'reports:financial', effect: 'DENY' }],
         assigned: ['b1'],
       },
-      { kind: 'assigned', branchIds: ['b1'] },
+      assigned('b1'),
     ],
-    [
-      'an inactive owner',
-      { status: 'INACTIVE', role: 'ADMIN', roleKey: 'owner' },
-      { kind: 'assigned', branchIds: [] },
-    ],
+    ['an inactive owner', { status: 'INACTIVE', role: 'ADMIN', roleKey: 'owner' }, assigned()],
     [
       'an inactive holder',
       { status: 'INACTIVE', overrides: allow('pharmacy:all-branches') },
-      { kind: 'assigned', branchIds: [] },
+      assigned(),
     ],
-    ['a person with no assignment', {}, { kind: 'assigned', branchIds: [] }],
-    ['a person this tenant does not have', null, { kind: 'assigned', branchIds: [] }],
+    ['a person with no assignment', {}, assigned()],
+    ['a person this tenant does not have', null, assigned()],
   ] as const)('%s', async (_name, person, expected) => {
     expect(await reach(person as Person | null)).toEqual(expected);
   });
 
   it('asks only for this organisation’s live person and active assignments to active branches', async () => {
     const { db, calls } = dbFor({ assigned: ['b1'] });
-    await resolveBranchReach(db, { organizationId: 'org', id: 'u1' });
+    await branchReach(db, { organizationId: 'org', actorId: 'u1' });
     expect(calls.user).toMatchObject({ where: { id: 'u1', organizationId: 'org' } });
     expect(calls.assignments).toMatchObject({
       where: {
@@ -144,10 +146,11 @@ describe('OW1: resolveBranchReach', () => {
     });
   });
 
-  it('covers every branch for all, including new ones, and only listed ones otherwise', () => {
-    expect(canActAtBranch({ kind: 'all' }, 'brand-new')).toBe(true);
-    expect(canActAtBranch({ kind: 'assigned', branchIds: ['b1'] }, 'b1')).toBe(true);
-    expect(canActAtBranch({ kind: 'assigned', branchIds: ['b1'] }, 'b2')).toBe(false);
-    expect(canActAtBranch({ kind: 'assigned', branchIds: [] }, 'b1')).toBe(false);
+  it('covers every active branch for all, and only listed ones otherwise', async () => {
+    expect((await reach({ role: 'ADMIN', roleKey: 'owner' })).branchIds).toContain('b2');
+    const mine = await reach({ assigned: ['b1'] });
+    expect(mine.branchIds.includes('b1')).toBe(true);
+    expect(mine.branchIds.includes('b2')).toBe(false);
+    expect((await reach({})).branchIds.includes('b1')).toBe(false);
   });
 });

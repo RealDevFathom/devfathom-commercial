@@ -138,6 +138,13 @@ export async function readTradeWindows(
       },
     }
   );
+  // The join to the window list alone leaves the planner unable to bound the sales it reads, so it
+  // scans them all. These bounds repeat what the join already enforces, letting the
+  // (organization, branch, business date) index serve the read; they cannot change the result.
+  const dates = windows.map((w) => w.date).sort();
+  const first = dates[0]!;
+  const last = dates[dates.length - 1]!;
+  const branchIds = [...new Set(windows.map((w) => w.id))];
   return db.$queryRaw<DailyTradePoint[]>(Prisma.sql`
     WITH windows AS (
       SELECT id, date::date AS day, "offset" AS day_offset, "from"::timestamp AS start_at, "to"::timestamp AS end_at
@@ -148,12 +155,15 @@ export async function readTradeWindows(
       SELECT w.day_offset,SUM(${reportSaleLineMinor}) AS amount
       FROM windows w JOIN pharmacy_sales s ON s."organizationId"=${organizationId} AND s."branchId"=w.id
         AND s."businessDate"=w.day AND s.status='COMPLETED'
+        AND s."branchId"=ANY(${branchIds}::text[]) AND s."businessDate" BETWEEN ${first}::date AND ${last}::date
       JOIN pharmacy_sale_lines l ON ${reportSaleLineJoin} GROUP BY 1
     ), margin AS (${profit}), refunds AS (
       SELECT w.day_offset,SUM(r."amountMinor") AS amount FROM windows w JOIN pharmacy_refunds r
       ON r."organizationId"=${organizationId} AND r."branchId"=w.id AND r."businessDate"=w.day GROUP BY 1
     ), closes AS (
-      SELECT DISTINCT ON (w.day_offset,w.id) w.day_offset,w.id,c."isFinal",c."cashVarianceMinor" AS variance
+      SELECT DISTINCT ON (w.day_offset,w.id) w.day_offset,w.id,
+        (c."isFinal" AND NOT EXISTS (SELECT 1 FROM pharmacy_day_reopens ro WHERE ro."organizationId"=c."organizationId" AND ro."closeId"=c.id)) AS "isFinal",
+        c."cashVarianceMinor" AS variance
       FROM windows w JOIN pharmacy_daily_closes c ON c."organizationId"=${organizationId} AND c."branchId"=w.id AND c."businessDate"=w.day
       ORDER BY w.day_offset,w.id,c.sequence DESC
     ), cash AS (

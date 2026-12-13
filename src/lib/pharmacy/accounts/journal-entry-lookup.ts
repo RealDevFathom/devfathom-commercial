@@ -4,10 +4,8 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule } from '@/lib/entitlements';
-import {
-  requirePharmacyFinance,
-  requireFinanceBranchAssignment,
-} from '@/lib/pharmacy/finance-access';
+import { requirePharmacyFinance } from '@/lib/pharmacy/finance-access';
+import { requireFinanceBranchReach } from '@/lib/pharmacy/finance-branch-reach';
 import { pharmacyFinanceMemberProcedure } from '@/server/pharmacy-finance-gate';
 import { router } from '@/server/trpc';
 
@@ -86,7 +84,12 @@ export const journalEntryLookupRouter = router({
       });
     }
     await requirePharmacyFinance(ctx);
-    await requireFinanceBranchAssignment(ctx, input.branchId);
+    await requireFinanceBranchReach(
+      ctx.db,
+      { organizationId, actorId: ctx.session.user.id },
+      input.branchId,
+      { code: 'FORBIDDEN', message: 'Branch is outside your report scope.' }
+    );
     const branch = await ctx.db.pharmacyBranch.findFirst({
       where: { id: input.branchId, organizationId, active: true },
       select: { id: true },

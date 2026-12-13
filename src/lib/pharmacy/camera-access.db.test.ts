@@ -6,7 +6,7 @@ import type * as Scoped from '@/lib/tenancy/scoped-db';
 import { seedDepartments } from '@/lib/test-support/departments';
 import { assertRlsEnforcingRole } from '@/lib/testing/rls-role-guard';
 import { assertDisposableRlsDatabase } from '../../../tests/disposable-rls-database';
-import { hasPharmacyCameraBranchAccess } from './camera-access';
+import { hasPharmacyCameraBranchAccess, pharmacyCameraBranchFilter } from './camera-access';
 
 const url = process.env.TEST_DATABASE_URL;
 const suite = url ? describe : describe.skip;
@@ -18,6 +18,8 @@ suite('camera branch access on migrated PostgreSQL', () => {
   const staff = `camera-staff-${run}`;
   const colleague = `camera-colleague-${run}`;
   const admin = `camera-admin-${run}`;
+  const owner = `camera-owner-${run}`;
+  const holder = `camera-holder-${run}`;
   const branch = `assigned-${run}`;
   const inactiveAssignment = `inactive-assignment-${run}`;
   const sibling = `sibling-${run}`;
@@ -50,13 +52,19 @@ suite('camera branch access on migrated PostgreSQL', () => {
     }
     await scoped.withPlatformDb((db) => seedDepartments(db, [org], ['LEADERSHIP']));
     await tenant(org, async (db) => {
+      const ownerRole = await db.organizationRole.create({
+        data: { key: 'owner', name: 'Owner', isSystem: true },
+      });
       for (const [id, role] of [
         [staff, 'EMPLOYEE'],
         [colleague, 'EMPLOYEE'],
         [admin, 'ADMIN'],
+        [owner, 'ADMIN'],
+        [holder, 'EMPLOYEE'],
       ] as const) {
         await db.user.create({
           data: {
+            ...(id === owner ? { organizationRoleId: ownerRole.id } : {}),
             id,
             organizationId: org,
             role,
@@ -67,6 +75,14 @@ suite('camera branch access on migrated PostgreSQL', () => {
           },
         });
       }
+      await db.userPermissionOverride.create({
+        data: {
+          userId: holder,
+          capability: 'pharmacy:all-branches',
+          effect: 'ALLOW',
+          reason: 'OW3 personal all-branches grant',
+        },
+      });
       for (const id of [branch, sibling, inactiveAssignment, inactiveBranch]) {
         await db.pharmacyBranch.create({ data: branchData(id, org, id !== inactiveBranch) });
       }
@@ -110,22 +126,57 @@ suite('camera branch access on migrated PostgreSQL', () => {
     };
   }
 
-  function access(branchId: string, role: 'EMPLOYEE' | 'ADMIN' = 'EMPLOYEE') {
+  const actors = { EMPLOYEE: staff, ADMIN: admin, owner, holder } as const;
+
+  function access(branchId: string, who: keyof typeof actors = 'EMPLOYEE') {
+    const role = who === 'ADMIN' || who === 'owner' ? 'ADMIN' : 'EMPLOYEE';
     return tenant(org, (db) =>
       hasPharmacyCameraBranchAccess(db, {
         organizationId: org,
         branchId,
-        user: { id: role === 'ADMIN' ? admin : staff, organizationId: org, role },
+        user: { id: actors[who], organizationId: org, role },
       })
     );
+  }
+
+  function filteredIds(who: keyof typeof actors) {
+    const role = who === 'ADMIN' || who === 'owner' ? 'ADMIN' : 'EMPLOYEE';
+    return tenant(org, async (db) => {
+      const where = await pharmacyCameraBranchFilter(db, {
+        organizationId: org,
+        user: { id: actors[who], organizationId: org, role },
+      });
+      const rows = await db.pharmacyBranch.findMany({
+        where,
+        select: { id: true },
+      });
+      return rows.map((r) => r.id).sort();
+    });
   }
 
   it('allows staff assigned to the requested active branch', async () => {
     await expect(access(branch)).resolves.toBe(true);
   });
 
-  it('allows a local admin on an active branch without an assignment', async () => {
-    await expect(access(sibling, 'ADMIN')).resolves.toBe(true);
+  it('refuses a mere local admin on an active branch without an assignment', async () => {
+    await expect(access(sibling, 'ADMIN')).resolves.toBe(false);
+    await expect(access(branch, 'ADMIN')).resolves.toBe(false);
+    await expect(filteredIds('ADMIN')).resolves.toEqual([]);
+  });
+
+  it.each(['owner', 'holder'] as const)(
+    'allows the %s on every active branch of the organization and no other',
+    async (who) => {
+      await expect(access(sibling, who)).resolves.toBe(true);
+      await expect(access(branch, who)).resolves.toBe(true);
+      await expect(access(inactiveBranch, who)).resolves.toBe(false);
+      await expect(access(foreign, who)).resolves.toBe(false);
+      await expect(filteredIds(who)).resolves.toEqual([branch, sibling, inactiveAssignment].sort());
+    }
+  );
+
+  it('lists only the assigned active branch for assigned staff', async () => {
+    await expect(filteredIds('EMPLOYEE')).resolves.toEqual([branch]);
   });
 
   it('does not use another member’s active assignment on a sibling branch', async () => {

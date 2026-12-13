@@ -9,7 +9,11 @@ import { postOpeningStockEntry } from '../finance-postings';
 import { openReceiptRecall } from '../drap-recall-stock';
 import { lockReceiptRecallScope } from '../drap-recall-lock';
 import { lockStockRowsFrom } from '../stock-lock-order';
-import { isEffective, type PackLevelNode } from '../pack-conversion';
+import {
+  basePackUnitsDownChain,
+  effectivePackLevels,
+  type PackLevelNode,
+} from '../pack-conversion';
 import { draftLine, explainVariance, postOpeningSession } from './opening-stock';
 import {
   IMPORT_FIELDS,
@@ -20,6 +24,8 @@ import {
 import { OwnerImportError, parseOwnerUpload } from './owner-import-upload';
 import { readExpiryDate, readMoneyMinor, readQuantity } from './source-values';
 
+const TRADING_BRANCH_BLOCKER =
+  'This branch has started trading, so an opening file can no longer be loaded. Add new stock through Goods in, or correct quantities with a stock count.';
 const INT_MAX = 2_147_483_647;
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const CONTROLLED_IMPORT_REFUSAL =
@@ -36,28 +42,29 @@ function exactInteger(value: bigint | null): number | null {
 }
 
 function conversion(levels: PackLevelNode[], packId: string, at: Date): number | null {
-  const active = levels.filter((level) => isEffective(level, at));
+  const active = effectivePackLevels(levels, at);
   let cursor = active.find((level) => level.id === packId);
-  const seen = new Set<string>();
-  let units = 1;
   if (!cursor) return null;
   if (cursor.parentPackLevelId && !active.some((level) => level.id === cursor!.parentPackLevelId))
     return null;
+  const underParent = cursor.parentPackLevelId !== null;
+  const chain: PackLevelNode[] = [];
+  const seen = new Set<string>();
   while (cursor) {
-    if (
-      seen.has(cursor.id) ||
-      !Number.isInteger(cursor.unitsPerParent) ||
-      cursor.unitsPerParent <= 0
-    )
-      return null;
+    if (seen.has(cursor.id)) return null;
     seen.add(cursor.id);
-    units *= cursor.unitsPerParent;
-    if (!Number.isSafeInteger(units) || units > INT_MAX) return null;
+    chain.push(cursor);
     const children = active.filter((child) => child.parentPackLevelId === cursor!.id);
     if (children.length > 1) return null;
     cursor = children[0];
   }
-  return units;
+  try {
+    // The same rule receiving and the counter use (T3e).
+    const units = basePackUnitsDownChain(chain, underParent)[0]!;
+    return units > INT_MAX ? null : units;
+  } catch {
+    return null;
+  }
 }
 
 /** The opening line and recall action prove which two adjustments were part
@@ -136,10 +143,7 @@ export async function previewOwnerImport(
   }
   const blockers: string[] = [];
   if (prior) blockers.push('This file has already been committed for this branch.');
-  else if (operatingMovements > openingAdjustments)
-    blockers.push(
-      'Opening imports must finish before sales, receiving, or other stock operations begin. Use inventory receiving or counts for an operating branch.'
-    );
+  else if (operatingMovements > openingAdjustments) blockers.push(TRADING_BRANCH_BLOCKER);
   const now = new Date();
   const seenRefs = new Set<string>();
   const seenLots = new Set<string>();
@@ -180,7 +184,7 @@ export async function previewOwnerImport(
       expiryDate && expiryPrecision ? expiryInstant(expiryDate, expiryPrecision) : null;
     if (expiryText && (!expiryDate || !expiresAt || expiresAt <= now))
       errors.push(
-        'Supply a future expiry as YYYY-MM or YYYY-MM-DD, or leave it blank if it is not recorded.'
+        'This expiry date is missing or has already passed. Use a future expiry as YYYY-MM or YYYY-MM-DD. Stock that has already expired cannot be recorded here; record it as a stock adjustment instead.'
       );
     const money = (field: 'mrp' | 'cost') =>
       /^\d+(?:\.\d{1,2})?$/.test(cell(field)) ? exactInteger(readMoneyMinor(cell(field))) : null;
@@ -190,9 +194,13 @@ export async function previewOwnerImport(
     const unitCostMinor = money('cost');
     const expectedUnits = units('expected');
     const countedUnits = units('counted');
-    if (printedMrpMinor === null || unitCostMinor === null)
+    if (printedMrpMinor === null)
       errors.push(
-        'MRP and cost must be nonnegative PKR amounts with at most two decimals, within the supported range.'
+        'MRP must be a PKR amount of zero or more with at most two decimals, within the supported range.'
+      );
+    if (unitCostMinor === null)
+      errors.push(
+        'Cost must be a PKR amount of zero or more with at most two decimals, within the supported range.'
       );
     if (expectedUnits === null || countedUnits === null)
       errors.push(

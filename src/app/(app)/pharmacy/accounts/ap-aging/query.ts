@@ -27,6 +27,13 @@ export type AgingQuery = {
   rvNewer?: string | string[];
 };
 
+/** A real calendar day: `2024-04-31` and `2023-02-29` match the shape but are not days. */
+function isCalendarDay(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
 export function parseAgingQuery(
   query: AgingQuery,
   now: Date,
@@ -34,7 +41,7 @@ export function parseAgingQuery(
 ): { branchId?: string; asOf: string; invalid?: boolean } {
   const asOfRaw = query.asOf;
   const asOf = asOfRaw === undefined ? pharmacyCalendarDay(timeZone, now) : typeof asOfRaw === 'string' ? asOfRaw : '';
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf) || asOf > pharmacyCalendarDay(timeZone, now) || asOf < '2000-01-01') {
+  if (!isCalendarDay(asOf) || asOf > pharmacyCalendarDay(timeZone, now) || asOf < '2000-01-01') {
     return { asOf: pharmacyCalendarDay(timeZone, now), invalid: true };
   }
   if (query.branch === undefined) return { asOf };

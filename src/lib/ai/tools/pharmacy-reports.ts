@@ -29,6 +29,20 @@ import {
   REPEAT_DEFINITION,
   REPEAT_LIMITS,
 } from '@/lib/pharmacy/repeat-purchasing';
+import { reachedBranchIds } from '@/lib/pharmacy/finance-branch-reach';
+import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+
+/**
+ * OW4: the assistant answers about one exact branch, and only one the person reaches (assigned to
+ * it, the owner, or an all-branches holder). A branch they do not reach reads as not found.
+ */
+async function reachedBranchWhere(h: AssistantHelpers) {
+  const ids = await reachedBranchIds(h.db as unknown as ScopedDb, {
+    organizationId: h.ctx.organizationId,
+    actorId: h.ctx.userId,
+  });
+  return { organizationId: h.ctx.organizationId, active: true, id: { in: ids } };
+}
 
 const insightInput = z
   .object({
@@ -250,7 +264,7 @@ export function buildPharmacyReportTools(h: AssistantHelpers): ToolSet {
             };
           }
           const branches = await h.db.pharmacyBranch.findMany({
-            where: { organizationId: h.ctx.organizationId, active: true },
+            where: await reachedBranchWhere(h),
             orderBy: { name: 'asc' },
             select: { id: true, name: true },
           });
@@ -435,7 +449,7 @@ export function buildPharmacyReportTools(h: AssistantHelpers): ToolSet {
           // Same owner, capabilities and active-tenant branch path as the report routers.
           // Do not infer staff branch rights or accept scope instructions from source text.
           const branches = await h.db.pharmacyBranch.findMany({
-            where: { organizationId: h.ctx.organizationId, active: true },
+            where: await reachedBranchWhere(h),
             orderBy: { name: 'asc' },
             select: { id: true, name: true },
           });
@@ -606,7 +620,7 @@ export function buildPharmacyReportTools(h: AssistantHelpers): ToolSet {
 
         try {
           const branches = await h.db.pharmacyBranch.findMany({
-            where: { organizationId: h.ctx.organizationId, active: true },
+            where: await reachedBranchWhere(h),
             orderBy: { name: 'asc' },
             select: { id: true, name: true, businessDayEndsAtHistory: true },
           });
@@ -748,7 +762,7 @@ function cashCloseCheckTool(h: AssistantHelpers) {
         // A day after today's calendar date is future on any clock.
         if (parsed.data.businessDate > pharmacyCalendarDay(organization?.timezone)) return invalid;
         const branches = await h.db.pharmacyBranch.findMany({
-          where: { organizationId: h.ctx.organizationId, active: true },
+          where: await reachedBranchWhere(h),
           orderBy: { name: 'asc' },
           select: { id: true, name: true, businessDayEndsAtHistory: true },
         });
@@ -860,7 +874,7 @@ function pharmacyWorkPackTool(h: AssistantHelpers) {
           };
         }
         const branches = await h.db.pharmacyBranch.findMany({
-          where: { organizationId: h.ctx.organizationId, active: true },
+          where: await reachedBranchWhere(h),
           orderBy: { name: 'asc' },
           select: { id: true, name: true },
         });

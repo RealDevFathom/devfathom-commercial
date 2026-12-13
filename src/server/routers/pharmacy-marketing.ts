@@ -19,6 +19,12 @@ import {
 } from '@/lib/pharmacy/growth-insights';
 import { generateMarketingAttribution } from '@/lib/pharmacy/marketing-attribution';
 import { TRPCError } from '@trpc/server';
+import {
+  branchReach,
+  reachesAllBranches,
+  reachesBranch,
+  SWITCHED_PATH_REACH,
+} from '@/lib/pharmacy/branch-admission';
 import { z } from 'zod';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { readAskFathomSettings } from '@/lib/ai/ask-fathom-settings';
@@ -78,7 +84,8 @@ import { rateLimit } from '@/lib/rate-limit';
 import { protectedProcedure, router, type TRPCContext } from '../trpc';
 
 type MarketingAccessContext = Pick<TRPCContext, 'session' | 'entitlements' | 'audit'> & {
-  db: Pick<ScopedDb, 'organization' | 'pharmacyBranch'> & AuthzDb;
+  db: Pick<ScopedDb, 'organization' | 'pharmacyBranch' | 'user' | 'pharmacyBranchAssignment'> &
+    AuthzDb;
 };
 
 /**
@@ -127,7 +134,17 @@ async function scope(ctx: MarketingAccessContext, branchId: string): Promise<Mar
     where: { organizationId: organization.id, id: branchId, active: true },
     select: { id: true },
   });
-  if (!branch)
+  // OW4: `admin:access` says who may open Marketing; the branch must also be one the person
+  // reaches (assigned, the owner, or an all-branches holder). Same refusal as a missing branch.
+  if (
+    !branch ||
+    !(await reachesBranch(
+      ctx.db as ScopedDb,
+      { organizationId: organization.id, actorId: ctx.session!.user.id },
+      branchId,
+      SWITCHED_PATH_REACH
+    ))
+  )
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'An active pharmacy branch is required. Activate a branch or ask for access to one.',
@@ -140,6 +157,26 @@ async function scope(ctx: MarketingAccessContext, branchId: string): Promise<Mar
     // Intl refuses is UTC for both, never a RangeError.
     timezone: workspaceTimezone(organization.timezone),
   };
+}
+
+/**
+ * The send policy (weekly and monthly caps, quiet hours, the pause) is one setting for the whole
+ * organisation, not per branch. Changing it needs reach to every branch (the owner or a holder of
+ * the all-branches grant), not only the one branch the request names.
+ */
+async function requireOrganisationWideReach(db: ScopedDb, scope: MarketingScope) {
+  if (
+    !(await reachesAllBranches(
+      db,
+      { organizationId: scope.organizationId, actorId: scope.actorId },
+      SWITCHED_PATH_REACH
+    ))
+  )
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message:
+        'These send limits apply to every branch. Ask the owner to change them or to give you access to all branches.',
+    });
 }
 
 /**
@@ -371,8 +408,14 @@ export const pharmacyMarketingRouter = router({
     ),
   branches: protectedProcedure.query(async ({ ctx }) => {
     const organization = await owner(ctx);
+    const reach = await branchReach(
+      ctx.db,
+      { organizationId: organization.id, actorId: ctx.session!.user.id },
+      undefined,
+      SWITCHED_PATH_REACH
+    );
     return ctx.db.pharmacyBranch.findMany({
-      where: { organizationId: organization.id, active: true },
+      where: { organizationId: organization.id, active: true, id: { in: reach.branchIds } },
       select: { id: true, name: true },
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
     });
@@ -389,17 +432,17 @@ export const pharmacyMarketingRouter = router({
     .input(marketingSendPolicyInput)
     .mutation(({ ctx, input }) => {
       const { branchId, ...settings } = input;
-      return execute(ctx, branchId, (db, scope) =>
-        updateMarketingSendPolicy(db, scope.organizationId, scope.actorId, settings)
-      );
+      return execute(ctx, branchId, async (db, scope) => {
+        await requireOrganisationWideReach(db, scope);
+        return updateMarketingSendPolicy(db, scope.organizationId, scope.actorId, settings);
+      });
     }),
-  resumeSending: protectedProcedure
-    .input(marketingScopeInput)
-    .mutation(({ ctx, input }) =>
-      execute(ctx, input.branchId, (db, scope) =>
-        resumeMarketingSending(db, scope.organizationId, scope.actorId)
-      )
-    ),
+  resumeSending: protectedProcedure.input(marketingScopeInput).mutation(({ ctx, input }) =>
+    execute(ctx, input.branchId, async (db, scope) => {
+      await requireOrganisationWideReach(db, scope);
+      return resumeMarketingSending(db, scope.organizationId, scope.actorId);
+    })
+  ),
   approveTemplate: protectedProcedure
     .input(marketingTemplateInput)
     .mutation(({ ctx, input }) =>

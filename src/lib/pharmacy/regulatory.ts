@@ -1,7 +1,7 @@
 import type { PrismaClient } from '@/generated/prisma/client';
 import { recordAudit } from '@/server/audit';
 import { platformApprovalInEffect, platformApprovalWaivesBranchGate } from './platform-approval';
-import { normalizeRegulatoryProvince } from './regulatory-profile-form';
+import { normalizeRegulatoryProvince, rulesPendingLegalReview } from './regulatory-profile-form';
 import {
   regulatoryCalendarDate,
   regulatoryProfileInForceWhere,
@@ -357,6 +357,25 @@ export async function assertStoredBranchMayOperate(
   await checkStoredBranch(db, organizationId, branchId, action, auditDenied);
 }
 
+/**
+ * Read-only twin of `assertStoredBranchMayOperate` for display: the same checks,
+ * but a refusal answers `false` and writes no audit row.
+ */
+export async function storedBranchMayOperateQuietly(
+  db: PrismaClient,
+  organizationId: string,
+  branchId: string,
+  action: BranchOperationAction
+): Promise<boolean> {
+  try {
+    await checkStoredBranch(db, organizationId, branchId, action, () => undefined);
+    return true;
+  } catch (error) {
+    if (error instanceof BranchOperationDeniedError) return false;
+    throw error;
+  }
+}
+
 /** The stored-profile checks of `assertStoredBranchMayOperate`, with the denial hook supplied. */
 async function checkStoredBranch(
   db: PrismaClient,
@@ -509,4 +528,38 @@ export async function storedPharmacyOperationDenial(
     if (error instanceof BranchOperationDeniedError) return error.reason;
     throw error;
   }
+}
+
+/**
+ * Whether the published rules for this branch's province are still provisional, read for
+ * the counter's ready-to-sell check when the branch has no regulatory profile. It uses the
+ * same test as the guard (`rulesPendingLegalReview`) and the same "in force today, newest
+ * first" selection the licence form lists, and reads only this organization's branch.
+ * A province with no published rule set counts as provisional: no profile can be recorded
+ * on it, so the owner has nothing to fix there.
+ */
+export async function branchRuleSetProvisional(
+  db: PrismaClient,
+  organizationId: string,
+  branchId: string,
+  at: Date = new Date()
+): Promise<boolean> {
+  const branch = await db.pharmacyBranch.findFirst({
+    where: { id: branchId, organizationId },
+    select: { provinceCode: true },
+  });
+  if (!branch) return false;
+  const province = normalizeRegulatoryProvince(branch.provinceCode);
+  const ruleSets = await db.jurisdictionRuleSet.findMany({
+    where: {
+      isPlaceholder: false,
+      effectiveFrom: { lte: at },
+      OR: [{ effectiveTo: null }, { effectiveTo: { gt: at } }],
+    },
+    orderBy: { effectiveFrom: 'desc' },
+  });
+  const inForce = ruleSets.find(
+    (ruleSet) => normalizeRegulatoryProvince(ruleSet.code) === province
+  );
+  return inForce ? rulesPendingLegalReview(inForce) : true;
 }

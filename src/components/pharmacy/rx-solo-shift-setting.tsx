@@ -95,7 +95,12 @@ export function RxSoloShiftSetting({
             branch where “One pharmacist per shift” is on.
           </p>
         ) : (
-          <div className="overflow-x-auto rounded-lg border border-border">
+          <div
+            role="region"
+            aria-label="Solo sign-offs"
+            tabIndex={0}
+            className="overflow-x-auto rounded-lg border border-border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
             <table className="w-full min-w-[44rem] text-left text-sm">
               <thead>
                 <tr className="border-b border-border font-mono text-xs uppercase text-text-muted">

@@ -9,6 +9,7 @@ import { lockRecallAuthority, lockRecallBatches, quarantinePart } from './invent
 import { isAllBatches, lockConfirmingDrapRecall, lockClosingDrapRecall } from './drap-recall-lock';
 import { confirmPriceChanges } from './pricing';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
+import { untrackedStockForMedicines } from './untracked-stock';
 
 export type DrapPriceNotice = {
   kind: 'PRICE';
@@ -276,8 +277,14 @@ export async function ingestDrapNotice(
   // medicine-scope recall only when every known batch is named; otherwise it is
   // deliberately surfaced for confirmation instead of broadening silently.
   if (batches.length > 1 && notice.batchNumbers?.length) {
+    // UR1: untracked stock has no batch number a named list could ever cover, so it never
+    // makes a complete list look partial. It is reported separately on the review screen.
     const allCount = await db.pharmacyManufacturingBatch.count({
-      where: { organizationId: scope.organizationId, medicineId },
+      where: {
+        organizationId: scope.organizationId,
+        medicineId,
+        lots: { none: { untracked: true } },
+      },
     });
     if (allCount !== batches.length)
       return draft('AMBIGUOUS', { medicineId, candidateBatches: batches });
@@ -366,8 +373,15 @@ export async function confirmDrapRecall(
   // another batch has arrived, confirming would broaden it, so it is refused.
   if (!batchesNamed) await lockConfirmingDrapRecall(db, scope.organizationId, medicineId);
   const medicineScope = !batchesNamed || batchIds.length > 1;
+  // UR1: a recall that names batches never reaches untracked stock (it has no batch number);
+  // that stock is surfaced for a hand check instead. An alert naming no batch still covers
+  // every batch of the medicine, as before.
   const current = await db.pharmacyManufacturingBatch.findMany({
-    where: { organizationId: scope.organizationId, medicineId },
+    where: {
+      organizationId: scope.organizationId,
+      medicineId,
+      ...(batchesNamed ? { lots: { none: { untracked: true } } } : {}),
+    },
     select: { id: true },
   });
   const currentIds = new Set(current.map(({ id }) => id));
@@ -507,7 +521,11 @@ export async function dismissDrapRecall(
  * DEV-692 review queue: pending recall drafts first, then the most recent
  * decisions. Counts (stock units) come from the database, not the parser.
  */
-export async function drapRecallReviewQueue(db: ScopedDb, scope: ActorScope) {
+export async function drapRecallReviewQueue(
+  db: ScopedDb,
+  scope: ActorScope,
+  branchIds?: readonly string[]
+) {
   const [pending, decided] = await Promise.all([
     db.pharmacyDrapIngest.findMany({
       where: {
@@ -572,13 +590,34 @@ export async function drapRecallReviewQueue(db: ScopedDb, scope: ActorScope) {
           select: { id: true, productName: true, brandName: true, drapRegistrationNumber: true },
         })
       : [],
-    batchIds.size
+    // `branchIds` limits the units to the caller's branches: a person never reads another
+    // branch's stock quantities here. An empty list reads nothing.
+    batchIds.size && branchIds?.length !== 0
       ? db.$queryRaw<Array<{ batchId: string; units: number }>>(
-          Prisma.sql`SELECT l."manufacturingBatchId" AS "batchId", COALESCE(SUM(b."onHandUnits"),0)::int AS units FROM "pharmacy_stock_balances" b JOIN "pharmacy_inventory_lots" l ON l."organizationId"=b."organizationId" AND l.id=b."inventoryLotId" WHERE b."organizationId"=${scope.organizationId} AND b.disposition='AVAILABLE' AND b."onHandUnits">0 AND l."manufacturingBatchId" IN (${Prisma.join([...batchIds])}) GROUP BY l."manufacturingBatchId"`
+          Prisma.sql`SELECT l."manufacturingBatchId" AS "batchId", COALESCE(SUM(b."onHandUnits"),0)::int AS units FROM "pharmacy_stock_balances" b JOIN "pharmacy_inventory_lots" l ON l."organizationId"=b."organizationId" AND l.id=b."inventoryLotId" WHERE b."organizationId"=${scope.organizationId} AND b.disposition='AVAILABLE' AND b."onHandUnits">0 AND l."manufacturingBatchId" IN (${Prisma.join([...batchIds])})${
+            branchIds
+              ? Prisma.sql` AND b."branchId" IN (${Prisma.join([...branchIds])})`
+              : Prisma.empty
+          } GROUP BY l."manufacturingBatchId"`
         )
       : [],
   ]);
   const medicineById = new Map(medicines.map((m) => [m.id, m]));
+  // UR1: untracked stock of every medicine an alert concerns, reported separately from the
+  // named-batch match. Nothing is blocked or quarantined because of it.
+  const concernedMedicineIds = new Set<string>(medicineIds);
+  for (const row of decided) {
+    const details = (row.matchDetails ?? {}) as { medicineId?: unknown };
+    if (typeof details.medicineId === 'string') concernedMedicineIds.add(details.medicineId);
+  }
+  // `branchIds` is the caller's branch limit (undefined = every branch).
+  const untrackedByMedicine = await untrackedStockForMedicines(
+    db,
+    scope.organizationId,
+    [...concernedMedicineIds],
+    branchIds,
+    { includeQuarantined: true }
+  );
   const unitsByBatch = new Map(stock.map((row) => [row.batchId, Number(row.units)]));
   const view = (row: (typeof pending)[number]) => {
     const payload = (row.recallPayload ?? {}) as Partial<DrapRecallNotice>;
@@ -635,6 +674,12 @@ export async function drapRecallReviewQueue(db: ScopedDb, scope: ActorScope) {
         availableUnits: unitsByBatch.get(batch.id) ?? 0,
       })),
       candidateBatches: details.candidateBatches ?? [],
+      untrackedStock: [
+        ...new Set([
+          ...(details.medicineId ? [details.medicineId] : []),
+          ...(details.candidateMedicineIds ?? []),
+        ]),
+      ].flatMap((id) => untrackedByMedicine.get(id) ?? []),
       recallScope:
         row.matchStatus === 'MATCHED'
           ? !allBatches && matchedBatches.length === 1
@@ -651,7 +696,21 @@ export async function confirmPriceChange(db: ScopedDb, scope: ActorScope, propos
   return confirmPriceChanges(db, scope, [proposalId]);
 }
 
-export async function recallActionList(db: ScopedDb, scope: ActorScope, recallNoticeId: string) {
+/**
+ * The quarantine actions of a recall, with the patients who were sold the lot. `branchIds` limits it
+ * to the caller's branches (omitted only for someone who reaches every branch). An empty list reads
+ * nothing: a person never reads another branch's stock or patient contacts here.
+ */
+export async function recallActionList(
+  db: ScopedDb,
+  scope: ActorScope,
+  recallNoticeId: string,
+  branchIds?: readonly string[]
+) {
+  if (branchIds?.length === 0) return [];
+  const branchFilter = branchIds
+    ? Prisma.sql` AND a."branchId" IN (${Prisma.join([...branchIds])})`
+    : Prisma.empty;
   return db.$queryRaw<
     Array<{
       branchId: string;
@@ -661,7 +720,7 @@ export async function recallActionList(db: ScopedDb, scope: ActorScope, recallNo
       patientPhone: string | null;
     }>
   >(
-    Prisma.sql`SELECT a."branchId",a."inventoryLotId",a."quantityUnits" AS "quarantinedUnits",p."displayName" AS "patientName",p.phone AS "patientPhone" FROM "pharmacy_recall_quarantine_actions" a LEFT JOIN "pharmacy_sale_line_allocations" la ON la."organizationId"=a."organizationId" AND la."inventoryLotId"=a."inventoryLotId" LEFT JOIN "pharmacy_sale_lines" sl ON sl."organizationId"=la."organizationId" AND sl.id=la."saleLineId" LEFT JOIN "pharmacy_sales" s ON s."organizationId"=sl."organizationId" AND s.id=sl."saleId" AND s.status='COMPLETED' LEFT JOIN "pharmacy_customers" c ON c."organizationId"=s."organizationId" AND c.id=s."customerId" LEFT JOIN "pharmacy_patients" p ON p."organizationId"=c."organizationId" AND p.id=c."patientId" WHERE a."organizationId"=${scope.organizationId} AND a."recallNoticeId"=${recallNoticeId} ORDER BY a."branchId",a."inventoryLotId"`
+    Prisma.sql`SELECT a."branchId",a."inventoryLotId",a."quantityUnits" AS "quarantinedUnits",p."displayName" AS "patientName",p.phone AS "patientPhone" FROM "pharmacy_recall_quarantine_actions" a LEFT JOIN "pharmacy_sale_line_allocations" la ON la."organizationId"=a."organizationId" AND la."inventoryLotId"=a."inventoryLotId" LEFT JOIN "pharmacy_sale_lines" sl ON sl."organizationId"=la."organizationId" AND sl.id=la."saleLineId" LEFT JOIN "pharmacy_sales" s ON s."organizationId"=sl."organizationId" AND s.id=sl."saleId" AND s.status='COMPLETED' LEFT JOIN "pharmacy_customers" c ON c."organizationId"=s."organizationId" AND c.id=s."customerId" LEFT JOIN "pharmacy_patients" p ON p."organizationId"=c."organizationId" AND p.id=c."patientId" WHERE a."organizationId"=${scope.organizationId} AND a."recallNoticeId"=${recallNoticeId}${branchFilter} ORDER BY a."branchId",a."inventoryLotId"`
   );
 }
 

@@ -1,4 +1,5 @@
-import { canAccessPharmacyFinance, financeBranchWhere } from '@/lib/pharmacy/finance-access';
+import { canAccessPharmacyFinance } from '@/lib/pharmacy/finance-access';
+import { reachedBranchIds } from '@/lib/pharmacy/finance-branch-reach';
 import { hasModule } from '@/lib/entitlements';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -6,7 +7,7 @@ import { can, subjectFromSession } from '@/lib/abac';
 import type { Action } from '@/lib/abac/policies';
 import { protectedProcedure, router } from '../trpc';
 import { CATALOGUE_REVIEW_ACTION } from './pharmacy-medicine';
-import { pharmacyReportAccess } from './pharmacy-reports';
+import { pharmacyReportAccessDetail } from './pharmacy-reports';
 import { canAccessPharmacyCounter, canClosePharmacyDay } from './pharmacy-sales';
 
 /**
@@ -24,6 +25,9 @@ import { canAccessPharmacyCounter, canClosePharmacyDay } from './pharmacy-sales'
  *   `pharmacy:close`, or a manager actively assigned to a branch).
  * - `pharmacy:inventory` / `pharmacy:manage` — inventory, for stock staff and
  *   managers (DEV-240); administrators keep it as before.
+ * - `pharmacy:orders` — the customer order desk, for a member who holds it without the counter.
+ * - `pharmacy:shift-close` — whether the counter offers Close shift (DEV-958); the server
+ *   still refuses a close without it.
  * - `pharmacy:safety` — with `pharmacy:dispense`, opens the substitution workspace
  *   (DEV-35), so the counter only links there for a holder of either.
  */
@@ -34,11 +38,13 @@ export const PHARMACY_NAVIGATION_CAPABILITIES = [
   CATALOGUE_REVIEW_ACTION,
   'reports:operational',
   'pharmacy:counter',
+  'pharmacy:orders',
   'pharmacy:close',
   'pharmacy:safety',
   'pharmacy:inventory',
   'pharmacy:manage',
   'finance:read',
+  'pharmacy:shift-close',
 ] as const satisfies readonly Action[];
 
 export type PharmacyNavigationCapability = (typeof PHARMACY_NAVIGATION_CAPABILITIES)[number];
@@ -76,9 +82,9 @@ export const pharmacyAccessRouter = router({
           else if (capability === 'pharmacy:close') allowed = await canClosePharmacyDay(ctx);
           else if (capability === 'reports:operational') {
             // DEV-505: the grant itself, or a Manager's reports for their assigned branches.
-            const reportBranches = await pharmacyReportAccess(ctx);
-            reportsGranted = reportBranches === 'ALL';
-            allowed = reportsGranted || reportBranches.length > 0;
+            const { granted, branches } = await pharmacyReportAccessDetail(ctx);
+            allowed = branches === 'ALL' || branches.length > 0;
+            reportsGranted = granted && allowed;
           } else if (capability === 'finance:read') {
             allowed =
               hasModule(ctx.entitlements, 'pharmacy-finance') &&
@@ -89,10 +95,7 @@ export const pharmacyAccessRouter = router({
                 org &&
                 ctx.organization?.id === org &&
                 (!user.organizationId || user.organizationId === org) &&
-                (await ctx.db.pharmacyBranch.findFirst({
-                  where: financeBranchWhere(org, user),
-                  select: { id: true },
-                }))
+                (await reachedBranchIds(ctx.db, { organizationId: org, actorId: user.id })).length
               );
             }
           } else allowed = await can(subject, capability, undefined, options);

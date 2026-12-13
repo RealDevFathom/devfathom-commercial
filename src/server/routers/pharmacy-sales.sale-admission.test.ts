@@ -40,6 +40,8 @@ import { PharmacyRxReferenceError } from '@/lib/pharmacy/rx-prescription-referen
 import { addSaleLine, createSale } from '@/lib/pharmacy/sales';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 const BRANCH = 'branch-main';
@@ -65,7 +67,11 @@ function fixture(options: {
   capabilities: string[];
   assignedBranches: string[];
   role?: 'ADMIN' | 'EMPLOYEE';
+  /** OW3: who reaches which branch is decided by `branchReach`; an ADMIN role alone reaches none. */
+  reach?: ReachKind;
+  activeBranches?: string[];
 }) {
+  const activeBranches = options.activeBranches ?? [BRANCH];
   const db = {
     // DEV-631: a counter bill or line is refused while today's business day is closed.
     pharmacyDailyClose: { findFirst: vi.fn().mockResolvedValue(null) },
@@ -75,7 +81,7 @@ function fixture(options: {
     pharmacyBranch: {
       // `assertInOrganization` asks by id; `counterBranches` lists (DEV-830).
       findMany: vi.fn(async ({ where }: { where: { id?: { in: string[] } } }) =>
-        where.id ? where.id.in.map((id) => ({ id })) : []
+        where.id ? where.id.in.map((id) => ({ id })) : activeBranches.map((id) => ({ id }))
       ),
       findFirst: vi.fn(async () => ({ id: BRANCH })),
     },
@@ -83,16 +89,22 @@ function fixture(options: {
     pharmacyBranchAssignment: {
       findMany: vi.fn(async () => options.assignedBranches.map((branchId) => ({ branchId }))),
     },
-    user: {
-      findUnique: vi.fn(async () => ({
-        status: 'ACTIVE',
-        organizationId: 'org-1',
-        organizationRole: {
-          permissions: options.capabilities.map((capability) => ({ capability, effect: 'ALLOW' })),
-        },
-        permissionOverrides: [],
-      })),
-    },
+    user: withReachUser(
+      {
+        findUnique: vi.fn(async () => ({
+          status: 'ACTIVE',
+          organizationId: 'org-1',
+          organizationRole: {
+            permissions: options.capabilities.map((capability) => ({
+              capability,
+              effect: 'ALLOW',
+            })),
+          },
+          permissionOverrides: [],
+        })),
+      },
+      options.reach
+    ),
     medicine: { findFirst: vi.fn(async () => null) },
   };
   const context = {
@@ -225,18 +237,36 @@ describe('counter sale admission (DEV-607)', () => {
     expect(counterSaleErrorMessage(received)).toBe(COUNTER_UNKNOWN_ERROR_MESSAGE);
   });
 
-  it('keeps the organization administrator able to open a bill on any active branch', async () => {
+  // OW3: role ADMIN alone no longer reaches an unassigned branch (it used to open a bill anywhere).
+  it('refuses a mere organization administrator on a branch they are not assigned to', async () => {
     const { caller } = fixture({
       capabilities: ['pharmacy:counter'],
       assignedBranches: [],
       role: 'ADMIN',
+      reach: 'admin',
     });
-    vi.mocked(createSale).mockResolvedValue({ id: 'sale-1' } as never);
-    await expect(caller.create({ branchId: BRANCH, deviceId: DEVICE })).resolves.toEqual({
-      id: 'sale-1',
-    });
-    expect(createSale).toHaveBeenCalledOnce();
+    await expect(caller.create({ branchId: BRANCH, deviceId: DEVICE })).rejects.toMatchObject(
+      OUTSIDE
+    );
+    expect(createSale).not.toHaveBeenCalled();
   });
+
+  it.each(['owner', 'holder'] as const)(
+    'lets the %s open a bill on any active branch they are not assigned to',
+    async (reach) => {
+      const { caller } = fixture({
+        capabilities: ['pharmacy:counter'],
+        assignedBranches: [],
+        role: reach === 'owner' ? 'ADMIN' : 'EMPLOYEE',
+        reach,
+      });
+      vi.mocked(createSale).mockResolvedValue({ id: 'sale-1' } as never);
+      await expect(caller.create({ branchId: BRANCH, deviceId: DEVICE })).resolves.toEqual({
+        id: 'sale-1',
+      });
+      expect(createSale).toHaveBeenCalledOnce();
+    }
+  );
 });
 
 describe('DEV-830 counter branch scope (security scan F04)', () => {
@@ -277,7 +307,7 @@ describe('DEV-830 counter branch scope (security scan F04)', () => {
     expect(db.pharmacyBranch.findMany.mock.calls.at(-1)![0].where).toEqual({
       organizationId: 'org-1',
       active: true,
-      branchAssignments: { some: { organizationId: 'org-1', userId: 'cashier-1', active: true } },
+      id: { in: [] },
     });
   });
 
@@ -301,11 +331,13 @@ describe('DEV-830 counter branch scope (security scan F04)', () => {
     });
   });
 
-  it('names no missing assignment for an administrator with no branch set up', async () => {
+  it('names no missing assignment for the owner with no branch set up', async () => {
     const { caller } = fixture({
       capabilities: ['pharmacy:counter'],
       assignedBranches: [],
       role: 'ADMIN',
+      reach: 'owner',
+      activeBranches: [],
     });
     await expect(caller.counterBranches()).resolves.toMatchObject({
       branches: [],
@@ -314,16 +346,34 @@ describe('DEV-830 counter branch scope (security scan F04)', () => {
     });
   });
 
-  it('lists every active branch for the organization administrator', async () => {
+  // OW3: a mere administrator with no assignment is a member with a missing assignment.
+  it('tells a mere administrator with no assignment that the assignment is missing', async () => {
+    const { caller } = fixture({
+      capabilities: ['pharmacy:counter'],
+      assignedBranches: [],
+      role: 'ADMIN',
+      reach: 'admin',
+      activeBranches: [],
+    });
+    await expect(caller.counterBranches()).resolves.toMatchObject({
+      branches: [],
+      setupReason: 'BRANCH_NOT_ASSIGNED',
+      canFixSetup: false,
+    });
+  });
+
+  it.each(['owner', 'holder'] as const)('lists every active branch for the %s', async (reach) => {
     const { db, caller } = fixture({
       capabilities: ['pharmacy:counter'],
       assignedBranches: [],
       role: 'ADMIN',
+      reach,
     });
     await caller.counterBranches();
     expect(db.pharmacyBranch.findMany.mock.calls.at(-1)![0].where).toEqual({
       organizationId: 'org-1',
       active: true,
+      id: { in: [BRANCH] },
     });
   });
 });

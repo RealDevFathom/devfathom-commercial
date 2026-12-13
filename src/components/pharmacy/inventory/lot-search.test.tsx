@@ -75,4 +75,17 @@ describe('LotSearch', () => {
     await act(() => vi.advanceTimersByTimeAsync(LOT_SEARCH_DEBOUNCE_MS * 2));
     expect(mocks.replace).not.toHaveBeenCalled();
   });
+
+  it('builds a newer change over an older navigation the URL has not shown yet', async () => {
+    mount();
+    fireEvent.change(screen.getByLabelText('Search lots'), { target: { value: 'para' } });
+    await act(() => vi.advanceTimersByTimeAsync(LOT_SEARCH_DEBOUNCE_MS));
+    expect(mocks.replace).toHaveBeenLastCalledWith('/pharmacy/inventory?branch=b1&q=para');
+    // The search is still on its way (the URL params above are unchanged): the location filter
+    // must carry it, not rebuild from the old URL and wipe it.
+    fireEvent.change(document.querySelector('select[name="loc"]')!, { target: { value: 'loc-2' } });
+    expect(mocks.replace).toHaveBeenLastCalledWith(
+      '/pharmacy/inventory?branch=b1&q=para&loc=loc-2'
+    );
+  });
 });

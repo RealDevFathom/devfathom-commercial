@@ -184,7 +184,11 @@ afterEach(() => {
 });
 
 function search() {
-  fireEvent.click(screen.getByRole('button', { name: 'Search company hub' }));
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: mocks.vertical === 'PHARMACY' ? 'Search the pharmacy' : 'Search company hub',
+    })
+  );
   fireEvent.change(screen.getByRole('textbox', { name: 'Search records' }), {
     target: { value: 'Matching' },
   });

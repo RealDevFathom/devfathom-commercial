@@ -36,7 +36,24 @@ export type CounterSearchResultsProps = {
   onCaptureDemand: () => void;
   onRetry: () => void;
   listLabel?: string;
+  /** The error's tRPC code; FORBIDDEN is the permission refusal. */
+  errorCode?: string | null;
 };
+
+/**
+ * A permission refusal is told by its error code (the server's FORBIDDEN), never by its words:
+ * any other error keeps its own message.
+ */
+export function plainSearchError(
+  error: string | null | undefined,
+  errorCode?: string | null
+): string {
+  const text = error?.trim();
+  if (errorCode === 'FORBIDDEN') {
+    return 'You cannot search from this screen. Ask the owner for the Take payment right.';
+  }
+  return text || 'Search failed.';
+}
 
 const LOCATION_LABEL: Record<string, string> = {
   STORE: 'Store',
@@ -100,6 +117,7 @@ export function CounterSearchResults({
   onCaptureDemand,
   onRetry,
   listLabel = 'Search results',
+  errorCode,
 }: CounterSearchResultsProps) {
   const localReasonId = useId();
   const reasonId = disabledReasonId ?? localReasonId;
@@ -149,7 +167,7 @@ export function CounterSearchResults({
     return (
       <div className="space-y-3" role="alert">
         {reasonText}
-        <p className="text-sm text-destructive">{error ?? 'Search failed.'}</p>
+        <p className="text-sm text-destructive">{plainSearchError(error, errorCode)}</p>
         <div className="flex flex-wrap gap-2">
           <Button
             type="button"
@@ -170,7 +188,7 @@ export function CounterSearchResults({
             onClick={onCaptureDemand}
             className="h-auto min-h-11 whitespace-normal"
           >
-            Capture as unfulfilled demand
+            Note a missed sale
           </Button>
         </div>
       </div>
@@ -190,7 +208,7 @@ export function CounterSearchResults({
           onClick={onCaptureDemand}
           className="h-auto min-h-11 whitespace-normal"
         >
-          Capture as unfulfilled demand
+          Note a missed sale
         </Button>
       </div>
     );

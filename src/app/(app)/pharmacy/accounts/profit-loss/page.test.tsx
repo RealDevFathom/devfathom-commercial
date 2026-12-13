@@ -1,4 +1,11 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+// OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
+// the person reaches every branch the page lists.
+const reachMock = vi.hoisted(() => ({ reaches: (_id: string): boolean => true }));
+vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
+  reachedBranchFilter: async () => (id: string) => reachMock.reaches(id),
+}));
 import { renderToStaticMarkup } from 'react-dom/server';
 const mocks = vi.hoisted(() => ({
   can: vi.fn(),
@@ -34,6 +41,7 @@ vi.mock('@/server/trpc', async () => ({
 vi.mock('@/server/routers/pharmacy-reports', () => ({
   pharmacyReportsRouter: { createCaller: () => ({ branches: mocks.branches }) },
 }));
+import { withReach } from '../../../../../../tests/helpers/branch-reach-fakes';
 import { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 import type { TRPCContext } from '@/server/trpc';
 import { hasModule } from '@/lib/entitlements';
@@ -56,13 +64,24 @@ const totals = [
   total('OPERATING_EXPENSE', BigInt(1000), BigInt(0)),
 ];
 function context(change: Record<string, unknown> = {}) {
-  return {
-    db: {
+  const member = Boolean(
+    (change.session as TRPCContext['session'])?.user?.role &&
+    (change.session as TRPCContext['session'])?.user.role !== 'ADMIN'
+  );
+  const db = withReach(
+    {
       $queryRaw: mocks.raw,
       pharmacyBranch: { findFirst: mocks.branch },
-      pharmacyBranchAssignment: { findMany: mocks.assignments },
       financeJournalEntry: { findMany: mocks.journal, count: mocks.count },
-    },
+    } as never,
+    member ? 'staff' : 'admin',
+    { branches: ['branch_1'], assigned: ['branch_1'] }
+  );
+  if (member)
+    (db as { pharmacyBranchAssignment: { findMany: unknown } }).pharmacyBranchAssignment.findMany =
+      mocks.assignments;
+  return {
+    db,
     entitlements: { organizationId: 'org_1', enabledModules: ['pharmacy-reports'], modules: [] },
     session: {
       user: { id: 'owner', role: 'ADMIN', status: 'ACTIVE', organizationId: 'org_1' },
@@ -80,6 +99,7 @@ function caller(change: Record<string, unknown> = {}) {
 }
 beforeEach(() => {
   vi.resetAllMocks();
+  reachMock.reaches = () => true;
   mocks.can.mockResolvedValue(true);
   vi.mocked(hasModule).mockReturnValue(true);
   mocks.branch.mockResolvedValue({ id: 'branch_1' });
@@ -418,4 +438,26 @@ it('reads the picked days on the organization clock at the day boundary', async 
   expect(html).toContain('1 Sep 2026, 12:00 AM PKT');
   expect(html).toContain('3 Sep 2026, 12:00 AM PKT');
   expect(html).not.toContain('12:00 AM UTC');
+});
+
+it('offers and defaults to only the branches the person reaches', async () => {
+  mocks.branches.mockResolvedValue({
+    branches: [
+      { id: 'branch_0', name: 'Unreached pharmacy' },
+      { id: 'branch_1', name: 'Main' },
+    ],
+  });
+  reachMock.reaches = (id) => id === 'branch_1';
+  const html = await renderPage({ from: search.from, to: search.to });
+  expect(html).toContain('Main');
+  expect(html).not.toContain('Unreached pharmacy');
+  expect(mocks.raw).toHaveBeenCalled();
+  expect(mocks.branch).toHaveBeenCalledWith(
+    expect.objectContaining({ where: expect.objectContaining({ id: 'branch_1' }) })
+  );
+});
+
+it('states the 92-day limit beside the date fields', async () => {
+  const html = await renderPage();
+  expect(html).toContain('Up to 92 days.');
 });

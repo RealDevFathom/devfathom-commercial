@@ -2,7 +2,15 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import { PharmacyFinanceRoleFields } from './pharmacy-finance-role-fields';
 import { useOwnApprovalLabel } from '@/components/pharmacy/own-approval-copy';
 import Link from 'next/link';
@@ -13,10 +21,14 @@ import { Button } from '@/components/ui/button';
 import { Switch as StudioSwitch } from '@/components/ui/switch';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
-import { permissionDisplayName } from '@/lib/abac/permission-labels';
+import {
+  PERMISSION_DESCRIPTIONS,
+  PERMISSION_LABELS,
+  permissionDisplayName,
+} from '@/lib/abac/permission-labels';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
-import { useAssistant } from '@/lib/assistant-store';
+import { DEMO_WORKSPACE_MESSAGE, useAssistant } from '@/lib/assistant-store';
 import { verticalForModuleKey } from '@/lib/module-catalog';
 import { inviteCopyForVertical, type BaseRole } from '@/lib/team/invite-copy';
 import { AddMemberModal } from '../team/team-content';
@@ -220,6 +232,10 @@ function AskFathomSettingsForm({ organizationId }: { organizationId: string }) {
               ? 'Chat availability has not been confirmed.'
               : `Saved setting: chat ${confirmed ? 'on' : 'off'}.${draft !== null ? ' Unsaved change.' : ''}`}
       </p>
+      {settings.data?.organizationId === organizationId &&
+        settings.data.unavailableReason === 'DEMO_WORKSPACE' && (
+          <p className="mt-2 text-sm text-text-muted">{DEMO_WORKSPACE_MESSAGE}</p>
+        )}
       {error && (
         <p role="alert" className="mt-2 text-sm text-destructive">
           {error} Your selection is kept. Retry save.
@@ -865,13 +881,29 @@ export function OrganizationAdminContent() {
                     </span>
                   </div>
                   <p className="mt-2 text-[11px] leading-5 text-muted-foreground">
-                    {item.permissions
-                      .map(
-                        (permission) =>
-                          `${permission.effect} ${permissionDisplayName(permission.capability)}`
-                      )
-                      .join(' · ') || 'No rules'}
+                    {item.permissions.length
+                      ? item.permissions.map((permission, index) => (
+                          <Fragment key={permission.capability}>
+                            {index > 0 ? ' · ' : null}
+                            {/* Each rule stays whole on a line; a long one wraps inside itself. */}
+                            <span className="inline-block">
+                              {`${permission.effect} ${permissionDisplayName(permission.capability)}`}
+                            </span>
+                          </Fragment>
+                        ))
+                      : 'No rules'}
                   </p>
+                  {item.permissions
+                    .filter((permission) => PERMISSION_DESCRIPTIONS[permission.capability])
+                    .map((permission) => (
+                      <p
+                        key={permission.capability}
+                        className="mt-1 text-[11px] leading-5 text-muted-foreground"
+                      >
+                        {PERMISSION_LABELS[permission.capability] ?? permission.capability}:{' '}
+                        {PERMISSION_DESCRIPTIONS[permission.capability]}
+                      </p>
+                    ))}
                 </summary>
                 <form
                   className="mt-3 space-y-3 border-t border-border/60 pt-3"

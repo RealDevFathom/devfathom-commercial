@@ -126,6 +126,8 @@ function fixtureIds() {
     pending: { ...site('pending'), branchId: site('main').branchId },
     staff: actor('admin'),
     branchStaff: actor('branch', home, 'EMPLOYEE'),
+    // OW3: role ADMIN with every card-terminal permission, assigned to the other branch only.
+    plainAdmin: actor('plain-admin'),
     cashier: actor('cashier', home, 'EMPLOYEE'),
     visitor: actor('visitor', away),
     denied,
@@ -217,8 +219,18 @@ async function seed(db: ScopedDb, f: Fixture) {
   await tenantDb.withOrganizationDefaults(db, f.home, async (tx) => {
     for (const site of [f.main, f.other]) await addBranch(tx, site.branchId);
     await addActor(tx, f.staff, f.main.branchId);
+    // OW3: the reviewer works across branches by the personal grant, not by role ADMIN.
+    await tx.userPermissionOverride.create({
+      data: {
+        userId: f.staff.id,
+        capability: 'pharmacy:all-branches',
+        effect: 'ALLOW',
+        reason: 'OW3 personal all-branches grant',
+      },
+    });
     await addActor(tx, f.cashier, f.main.branchId, 'pharmacy:manage');
     await addActor(tx, f.branchStaff, f.other.branchId);
+    await addActor(tx, f.plainAdmin, f.other.branchId);
     for (const right of permissions) await addActor(tx, f.denied[right], f.main.branchId, right);
     const credential = { type: 'PIN' as const, credentialHash: pinHash };
     await tx.restaurantStaffProfile.create({
@@ -432,6 +444,16 @@ describe.skipIf(!runtimeUrl)('D5 card terminal caller on restricted PostgreSQL',
           await expect(
             invoke(db, f.branchStaff, { ...f.site('absent'), branchId: f.main.branchId })
           ).rejects.toMatchObject(scopeForbidden);
+          expect(await snapshot(db, f.home)).toEqual(before);
+          expect(terminal.startCharge).not.toHaveBeenCalled();
+          expect(terminal.queryStatus).not.toHaveBeenCalled();
+        }));
+
+      it('refuses a role ADMIN with every permission at a branch they are not assigned to (no all-branches grant)', () =>
+        withFixture(async (db, f) => {
+          const terminal = makeTerminal();
+          const before = await snapshot(db, f.home);
+          await expect(invoke(db, f.plainAdmin, f.main)).rejects.toMatchObject(scopeForbidden);
           expect(await snapshot(db, f.home)).toEqual(before);
           expect(terminal.startCharge).not.toHaveBeenCalled();
           expect(terminal.queryStatus).not.toHaveBeenCalled();

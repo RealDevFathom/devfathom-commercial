@@ -122,6 +122,7 @@ const requestDb = {
     findFirst: vi.fn(async () => ({ actorId: scope.actorId, attemptId: 'reviewed' })),
   },
   pharmacyCardTerminalAttempt: {
+    findMany: vi.fn(async () => []),
     findFirst: vi.fn(async () => ({
       id: 'reviewed',
       actorId: 'cashier',

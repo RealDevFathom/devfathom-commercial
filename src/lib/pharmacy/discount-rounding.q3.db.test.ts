@@ -51,14 +51,18 @@ describe.skipIf(!url)('Q3 counter promotion at the stored owner maximum', () => 
           email: org + '@example.test',
         },
       });
-      await db.userPermissionOverride.create({
-        data: {
+      await db.userPermissionOverride.createMany({
+        data: [
+          ['pharmacy:manage', 'Synthetic promotion manager'],
+          // OW3: the manager works across branches by the personal grant, not by role ADMIN.
+          ['pharmacy:all-branches', 'OW3 personal all-branches grant'],
+        ].map(([capability, reason]) => ({
           organizationId: org,
           userId: scope.actorId,
-          capability: 'pharmacy:manage',
-          effect: 'ALLOW',
-          reason: 'Synthetic promotion manager',
-        },
+          capability: capability!,
+          effect: 'ALLOW' as const,
+          reason: reason!,
+        })),
       });
       await db.pharmacyBranch.create({
         data: {

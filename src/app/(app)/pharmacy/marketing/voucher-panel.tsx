@@ -121,7 +121,7 @@ export function VoucherPanel({
               <Input className="mt-1 min-h-11" name="name" required maxLength={100} />
             </label>
             <label className="block text-sm">
-              Value per use (Rs)
+              Value per use (PKR)
               <Input
                 className="mt-1 min-h-11"
                 name="discountRupees"
@@ -185,8 +185,9 @@ export function VoucherPanel({
           <fieldset className="space-y-3 rounded-md border border-border-subtle p-4">
             <legend className="px-1 text-sm font-medium">Approval above the value cap</legend>
             <p className="text-sm text-text-muted">
-              Needed when one use is worth more than Rs {formatMinor(VOUCHER_VALUE_CAP_MINOR)} or
-              all uses together are worth more than Rs {formatMinor(VOUCHER_TOTAL_VALUE_CAP_MINOR)}.{' '}
+              Needed when one use is worth more than PKR {formatMinor(VOUCHER_VALUE_CAP_MINOR)} or
+              all uses together are worth more than PKR {formatMinor(VOUCHER_TOTAL_VALUE_CAP_MINOR)}
+              .{' '}
               {selfOnly
                 ? `You are the only approver, so re-enter your own ${secret}; the approval is recorded.`
                 : `A different manager or owner approves with their own ${secret}.`}
@@ -255,7 +256,7 @@ export function VoucherPanel({
                 <tr>
                   <th className="p-3">Code</th>
                   <th className="p-3">Name</th>
-                  <th className="p-3 text-right">Value (Rs)</th>
+                  <th className="p-3 text-right">Value (PKR)</th>
                   <th className="p-3 text-right">Uses</th>
                   <th className="p-3">Last day</th>
                   <th className="p-3">Status</th>

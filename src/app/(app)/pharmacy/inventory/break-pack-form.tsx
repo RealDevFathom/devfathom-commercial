@@ -36,6 +36,21 @@ type Stage = 'closed' | 'editing' | 'confirming' | 'pending' | 'success' | 'erro
 const messageFocusClass =
   'rounded-control outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
+/** The five reasons the server can give for a refused pack break, each said as one plain sentence. */
+export const BREAK_PACK_REFUSALS: Record<string, string> = {
+  CROSS_BRANCH_REFERENCE: 'This stock does not belong to the branch you are working in.',
+  NOT_FOUND: 'This stock could not be found at that location. Refresh Inventory and try again.',
+  INSUFFICIENT_STOCK: 'There are not enough sealed packs on this shelf to open.',
+  INVALID_QUANTITY: 'Enter a whole number of loose units, 1 or more.',
+  IDEMPOTENCY_CONFLICT: 'This pack break was already recorded. Refresh Inventory to see it.',
+};
+
+/** A server refusal as one sentence a pharmacy assistant can act on; a sentence already plain stays as it is. */
+export function breakPackRefusalText(message: string | undefined): string {
+  if (!message) return 'Permission or stock validation failed.';
+  return BREAK_PACK_REFUSALS[message.trim()] ?? message;
+}
+
 function focusMessage(message: HTMLParagraphElement | null) {
   message?.focus();
 }
@@ -138,7 +153,7 @@ export function BreakPackForm(props: BreakPackFormProps) {
       const code = (error as { data?: { code?: string } } | null)?.data?.code;
       if (code && ['FORBIDDEN', 'UNAUTHORIZED', 'BAD_REQUEST', 'NOT_FOUND'].includes(code)) {
         setMessage(
-          `Pack break rejected. ${error instanceof Error ? error.message : 'Permission or stock validation failed.'} Refresh Inventory before trying again.`
+          `Pack break rejected. ${breakPackRefusalText(error instanceof Error ? error.message : undefined)} Refresh Inventory before trying again.`
         );
         setStage('error');
       } else {
@@ -312,11 +327,6 @@ export function BreakPackForm(props: BreakPackFormProps) {
                 className={`${messageFocusClass} text-destructive`}
               >
                 {message}
-              </p>
-            ) : null}
-            {stage === 'unknown' && confirmation ? (
-              <p className="break-all font-mono text-xs text-text-muted">
-                Reference: {confirmation.input.idempotencyKey}
               </p>
             ) : null}
           </div>

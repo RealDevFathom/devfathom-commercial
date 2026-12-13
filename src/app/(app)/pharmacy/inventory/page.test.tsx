@@ -17,6 +17,12 @@ const mocks = vi.hoisted(() => ({
   holds: vi.fn(),
   createLocation: vi.fn(),
   acknowledgeRecall: vi.fn(),
+  closeRecall: vi.fn(),
+  reach: vi.fn(),
+  untracked: vi.fn(),
+  noticeBranches: vi.fn(),
+  noticeBranchesFor: vi.fn(),
+  toAcknowledge: vi.fn(),
   can: vi.fn(),
   redirect: vi.fn(),
   assigned: vi.fn(),
@@ -42,6 +48,22 @@ vi.mock('@/server/routers/pharmacy-inventory', () => ({
   admittedInventoryBranchIds: mocks.assigned,
   pharmacyInventoryRouter: { createCaller: mocks.caller },
 }));
+// RC3: what the person may do comes from the same reach the server checks; each test says who.
+vi.mock('@/lib/pharmacy/recall-branch-reach', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/pharmacy/recall-branch-reach')>()),
+  recallActorReach: mocks.reach,
+  recallNoticeBranchIdsFor: mocks.noticeBranchesFor,
+}));
+vi.mock('@/lib/pharmacy/untracked-stock', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/pharmacy/untracked-stock')>();
+  mocks.untracked.mockImplementation(actual.untrackedStockForMedicines);
+  mocks.toAcknowledge.mockImplementation(actual.recallBranchesToAcknowledgeFor);
+  return {
+    ...actual,
+    untrackedStockForMedicines: mocks.untracked,
+    recallBranchesToAcknowledgeFor: mocks.toAcknowledge,
+  };
+});
 vi.mock('./break-pack-form', () => ({
   BreakPackForm: (props: unknown) => {
     mocks.form(props);
@@ -138,7 +160,10 @@ function makeContext() {
     requestMeta: { ip: '203.0.113.7' },
     db: {
       organization: {
-        findFirst: vi.fn().mockResolvedValue({ requireApprovalAuthenticator: false }),
+        findFirst: vi.fn().mockResolvedValue({
+          requireApprovalAuthenticator: false,
+          pharmacyBranchTransfersEnabled: true,
+        }),
       },
       pharmacyBranch: { findMany: vi.fn().mockResolvedValue([branch]) },
       pharmacyStockLocation: { findMany: vi.fn().mockResolvedValue([location]) },
@@ -147,6 +172,7 @@ function makeContext() {
       pharmacyInventoryCount: { findMany: vi.fn().mockResolvedValue([]) },
       pharmacyInterbranchTransfer: { findMany: vi.fn().mockResolvedValue([]) },
       pharmacyRecallNotice: { findMany: vi.fn().mockResolvedValue([]) },
+      pharmacyManufacturingBatch: { findMany: vi.fn().mockResolvedValue([]) },
       pharmacyStockSignal: { findMany: vi.fn().mockResolvedValue([]) },
       // A colleague without a PIN is still assigned, so nobody is solo by default.
       user: { findMany: vi.fn().mockResolvedValue([]), count: vi.fn().mockResolvedValue(1) },
@@ -178,10 +204,23 @@ beforeEach(() => {
     quarantineExpiring: mocks.quarantineExpiring,
     createLocation: mocks.createLocation,
     acknowledgeRecall: mocks.acknowledgeRecall,
+    closeRecall: mocks.closeRecall,
     dailyCycleCountList: mocks.cycleList,
     createCount: mocks.createCount,
     approveCount: mocks.approveCount,
   });
+  mocks.reach.mockResolvedValue({ all: true, branchIds: new Set([branch.id]) });
+  mocks.noticeBranches.mockResolvedValue(new Set([branch.id]));
+  mocks.noticeBranchesFor.mockImplementation(
+    async (_db: unknown, _org: string, notices: { id: string }[]) =>
+      new Map(
+        await Promise.all(notices.map(async (n) => [n.id, await mocks.noticeBranches(n)] as const))
+      )
+  );
+  mocks.toAcknowledge.mockImplementation(
+    async (_db: unknown, _org: string, notices: { id: string }[]) =>
+      new Map(notices.map((n) => [n.id, new Set([branch.id])]))
+  );
   mocks.cycleList.mockResolvedValue([]);
   mocks.createCount.mockResolvedValue({});
   mocks.approveCount.mockResolvedValue({});
@@ -218,14 +257,19 @@ beforeEach(() => {
           total + row.balances.filter((b) => keep(row, b)).reduce((n, b) => n + b.onHandUnits, 0),
         0
       );
+    const active = (row: TestLot) => row.batch.state === 'ACTIVE';
     return {
       sellableUnits: sum(
-        (row, b) => b.disposition === 'AVAILABLE' && b.onHandUnits > 0 && !passed(row)
+        (row, b) =>
+          b.disposition === 'AVAILABLE' && b.onHandUnits > 0 && active(row) && !passed(row)
       ),
       expiredUnits: sum(
-        (row, b) => b.disposition === 'AVAILABLE' && b.onHandUnits > 0 && passed(row)
+        (row, b) => b.disposition === 'AVAILABLE' && b.onHandUnits > 0 && active(row) && passed(row)
       ),
-      heldUnits: sum((_row, b) => b.disposition !== 'AVAILABLE'),
+      heldUnits: sum(
+        (row, b) => b.disposition !== 'AVAILABLE' || (b.onHandUnits > 0 && !active(row))
+      ),
+      recalledUnits: sum((row, b) => row.batch.state === 'RECALLED' && b.onHandUnits > 0),
     };
   });
   mocks.drafts.mockImplementation(async () => {
@@ -353,6 +397,21 @@ describe('DEV-862 salt and strength under the product name', () => {
   });
 });
 
+/** A frozen count line as the page reads it, with the medicine, batch and shelf it names. */
+function countLine(over: Record<string, unknown> = {}) {
+  return {
+    id: 'line-1',
+    stockLocationId: location.id,
+    expectedUnits: 34,
+    countedUnits: 32,
+    varianceUnits: -2,
+    lot: {
+      batch: { batchNumber: 'B-100', medicine: { productName: 'Medicine A', brandName: null } },
+    },
+    ...over,
+  };
+}
+
 describe('physical count prerequisites', () => {
   function countCard() {
     return within(
@@ -385,6 +444,12 @@ describe('physical count prerequisites', () => {
     expect(card.queryByText(/create a location/i)).not.toBeInTheDocument();
     expect(card.queryByRole('button', { name: 'Freeze count scope' })).not.toBeInTheDocument();
     expect(card.queryByText('0', { exact: true })).not.toBeInTheDocument();
+  });
+
+  it('lets the count form shrink to one column so a long lot name cannot scroll the page sideways', async () => {
+    await show();
+    const form = screen.getByRole('button', { name: 'Freeze count scope' }).closest('form')!;
+    expect(form).toHaveClass('grid-cols-1', 'sm:grid-cols-2', 'min-w-0');
   });
 
   it('explains a missing location only when the branch has none', async () => {
@@ -489,7 +554,7 @@ describe('DEV-682 daily cycle count', () => {
         status: 'OPEN',
         createdAt: new Date('2026-11-15'),
         varianceReason: null,
-        lines: [{ varianceUnits: -2 }],
+        lines: [countLine()],
       },
     ]);
     await show();
@@ -516,7 +581,7 @@ describe('DEV-682 daily cycle count', () => {
         createdById: 'user',
         createdAt: new Date('2026-11-15'),
         varianceReason: null,
-        lines: [{ varianceUnits: -9 }],
+        lines: [countLine({ varianceUnits: -9 })],
       },
       {
         id: 'count-other',
@@ -524,7 +589,7 @@ describe('DEV-682 daily cycle count', () => {
         createdById: 'someone-else',
         createdAt: new Date('2026-11-15'),
         varianceReason: null,
-        lines: [{ varianceUnits: -9 }],
+        lines: [countLine({ varianceUnits: -9 })],
       },
     ]);
     await show();
@@ -555,7 +620,7 @@ describe('DEV-682 daily cycle count', () => {
         status: 'APPROVED',
         createdAt: new Date('2026-11-15'),
         varianceReason: 'Expired strip removed',
-        lines: [{ varianceUnits: -1 }],
+        lines: [countLine({ varianceUnits: -1 })],
       },
     ]);
     await show();
@@ -1071,14 +1136,28 @@ describe('Stock location creation access (issue #976)', () => {
     expect(screen.getByRole('button', { name: 'Create location' })).toBeVisible();
   });
 
-  it('hides the Create location form for a user without inventory access', async () => {
+  it('J23: refuses a user without inventory access and reads no stock', async () => {
     mocks.can.mockResolvedValue(false);
     await show();
+    expect(screen.getByText('You don’t have inventory access — ask an owner.')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Create location' })).not.toBeInTheDocument();
-    expect(
-      screen.getByText('Creating stock locations needs inventory access — ask an owner.')
-    ).toBeVisible();
-    // Existing locations stay readable.
+    // Nothing is read for the refused viewer: no branch list, lots, counts or transfers.
+    expect(mocks.assigned).not.toHaveBeenCalled();
+    expect(nearExpiry).not.toHaveBeenCalled();
+    expect(mocks.lotPage).not.toHaveBeenCalled();
+    expect(lots).not.toHaveBeenCalled();
+    expect(ctx.db.pharmacyBranch.findMany).not.toHaveBeenCalled();
+    expect(ctx.db.pharmacyInventoryCount.findMany).not.toHaveBeenCalled();
+    expect(ctx.db.pharmacyInterbranchTransfer.findMany).not.toHaveBeenCalled();
+    expect(ctx.db.pharmacyRecallNotice.findMany).not.toHaveBeenCalled();
+    expect(ctx.db.pharmacyStockSignal.findMany).not.toHaveBeenCalled();
+    expect(screen.queryByText('Medicine A')).toBeNull();
+    expect(screen.queryByText(/B-100/)).toBeNull();
+  });
+
+  it('J23: still shows the Create location form to a user with inventory access', async () => {
+    await show();
+    expect(screen.getByRole('button', { name: 'Create location' })).toBeVisible();
     expect(screen.getAllByText('Rack').length).toBeGreaterThan(0);
   });
 
@@ -1136,7 +1215,10 @@ describe('Stock location creation access (issue #976)', () => {
         acknowledgements: [],
       },
     ]);
-    mocks.can.mockResolvedValue(false);
+    // The viewer reaches the page on inventory access but lacks pharmacy:safety.
+    mocks.can.mockImplementation(
+      async (_subject: unknown, action: string) => action === 'pharmacy:inventory'
+    );
     mocks.acknowledgeRecall.mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
     await show();
     fireEvent.submit(screen.getByRole('button', { name: 'Acknowledge branch' }).closest('form')!);
@@ -1149,6 +1231,216 @@ describe('Stock location creation access (issue #976)', () => {
       notice: 'The inventory action could not be completed. Review the fields and try again.',
       kind: 'error',
     });
+  });
+});
+
+describe('RC3 recall refusals on the inventory page', () => {
+  const openRecall = {
+    id: 'recall-1',
+    reference: 'RC-1',
+    reason: 'Contamination',
+    status: 'OPEN',
+    acknowledgements: [],
+  };
+  const noticeOf = () => {
+    const destination = new URL(String(mocks.redirect.mock.calls[0]?.[0]), 'http://localhost');
+    return {
+      notice: destination.searchParams.get('notice'),
+      kind: destination.searchParams.get('kind'),
+    };
+  };
+
+  it("shows the server's plain refusal when close is refused for a branch the person does not work at", async () => {
+    const { TRPCError } = await import('@trpc/server');
+    const { RECALL_ALL_BRANCHES_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.closeRecall.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: RECALL_ALL_BRANCHES_REFUSAL })
+    );
+    await show();
+    fireEvent.submit(
+      screen.getByRole('button', { name: 'Close after reconciliation' }).closest('form')!
+    );
+    await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+    expect(noticeOf()).toEqual({ notice: RECALL_ALL_BRANCHES_REFUSAL, kind: 'error' });
+  });
+
+  it("shows the server's plain refusal for acknowledging at another branch", async () => {
+    const { TRPCError } = await import('@trpc/server');
+    const { RECALL_ACKNOWLEDGE_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.acknowledgeRecall.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: RECALL_ACKNOWLEDGE_REFUSAL })
+    );
+    await show();
+    fireEvent.submit(screen.getByRole('button', { name: 'Acknowledge branch' }).closest('form')!);
+    await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+    expect(noticeOf()).toEqual({ notice: RECALL_ACKNOWLEDGE_REFUSAL, kind: 'error' });
+  });
+
+  it('never passes a raw internal message through', async () => {
+    const { TRPCError } = await import('@trpc/server');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.closeRecall.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'relation "pharmacy_recall_notices" is locked' })
+    );
+    await show();
+    fireEvent.submit(
+      screen.getByRole('button', { name: 'Close after reconciliation' }).closest('form')!
+    );
+    await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+    expect(noticeOf().notice).toBe(
+      'The inventory action could not be completed. Review the fields and try again.'
+    );
+  });
+
+  it('disables close, and says why, for staff who do not work at every branch the recall touches', async () => {
+    const { RECALL_ALL_BRANCHES_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.reach.mockResolvedValue({ all: false, branchIds: new Set([branch.id]) });
+    mocks.noticeBranches.mockResolvedValue(new Set([branch.id, 'branch-other']));
+    await show();
+    expect(screen.getByRole('button', { name: 'Close after reconciliation' })).toBeDisabled();
+    expect(screen.getByText(RECALL_ALL_BRANCHES_REFUSAL)).toBeVisible();
+    // their own branch can still be acknowledged
+    expect(screen.getByRole('button', { name: 'Acknowledge branch' })).toBeEnabled();
+  });
+
+  it('counts acknowledgements against the active branches the recall touches, not every branch', async () => {
+    // three active branches in the organisation, but the recall touches only two of them
+    ctx.db.pharmacyBranch.findMany.mockResolvedValue([
+      branch,
+      { ...branch, id: 'branch-b' },
+      { ...branch, id: 'branch-c' },
+    ]);
+    mocks.toAcknowledge.mockResolvedValue(
+      new Map([['recall-1', new Set([branch.id, 'branch-b'])]])
+    );
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([
+      {
+        ...openRecall,
+        acknowledgements: [{ branchId: branch.id }, { branchId: 'branch-inactive' }],
+      },
+    ]);
+    await show();
+    expect(screen.getByText(/· 1\/2 branches acknowledged/)).toBeVisible();
+    expect(screen.queryByText(/\/3 branches/)).toBeNull();
+  });
+
+  it('says there is no branch to acknowledge when the recall touches no active branch', async () => {
+    mocks.toAcknowledge.mockResolvedValue(new Map([['recall-1', new Set<string>()]]));
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    await show();
+    expect(screen.getByText(/· No branch to acknowledge/)).toBeVisible();
+    expect(screen.queryByText(/0\/0 branches/)).toBeNull();
+  });
+
+  it('offers no Acknowledge button when the recall touches no active branch', async () => {
+    mocks.toAcknowledge.mockResolvedValue(new Map([['recall-1', new Set<string>()]]));
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    await show();
+    expect(screen.queryByRole('button', { name: 'Acknowledge branch' })).toBeNull();
+  });
+
+  it('offers no Acknowledge button at a branch that holds none of the recalled stock, and says so without naming another branch', async () => {
+    const { RECALL_NOTHING_HERE_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    mocks.toAcknowledge.mockResolvedValue(new Map([['recall-1', new Set(['branch-other'])]]));
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    await show();
+    expect(screen.queryByRole('button', { name: 'Acknowledge branch' })).toBeNull();
+    expect(screen.getByText(RECALL_NOTHING_HERE_REFUSAL)).toBeVisible();
+    expect(screen.queryByText(/branch-other/)).toBeNull();
+  });
+
+  it("shows the server's plain state sentence when an acknowledgement is refused for state", async () => {
+    const { TRPCError } = await import('@trpc/server');
+    const { RECALL_NOTHING_HERE_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.acknowledgeRecall.mockRejectedValue(
+      new TRPCError({ code: 'BAD_REQUEST', message: RECALL_NOTHING_HERE_REFUSAL })
+    );
+    await show();
+    fireEvent.submit(screen.getByRole('button', { name: 'Acknowledge branch' }).closest('form')!);
+    await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+    expect(noticeOf()).toEqual({ notice: RECALL_NOTHING_HERE_REFUSAL, kind: 'error' });
+  });
+
+  it('says plainly that the branch already acknowledged when the repeat comes back as a duplicate conflict', async () => {
+    const { TRPCError } = await import('@trpc/server');
+    const { RECALL_ALREADY_ACKNOWLEDGED_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.acknowledgeRecall.mockRejectedValue(
+      new TRPCError({ code: 'CONFLICT', message: 'A record with these details already exists.' })
+    );
+    await show();
+    fireEvent.submit(screen.getByRole('button', { name: 'Acknowledge branch' }).closest('form')!);
+    await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+    expect(noticeOf()).toEqual({ notice: RECALL_ALREADY_ACKNOWLEDGED_REFUSAL, kind: 'error' });
+  });
+
+  it('reads the touched branches once for every open recall', async () => {
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue(
+      ['recall-1', 'recall-2', 'recall-3'].map((id) => ({ ...openRecall, id }))
+    );
+    await show();
+    expect(mocks.noticeBranchesFor).toHaveBeenCalledTimes(1);
+    expect(mocks.noticeBranchesFor.mock.calls[0]?.[2].map((n: { id: string }) => n.id)).toEqual([
+      'recall-1',
+      'recall-2',
+      'recall-3',
+    ]);
+    expect(mocks.toAcknowledge).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables acknowledging, and says why, at a branch the person does not work at', async () => {
+    const { RECALL_ACKNOWLEDGE_REFUSAL } = await import('@/lib/pharmacy/recall-refusal');
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.reach.mockResolvedValue({ all: false, branchIds: new Set(['branch-other']) });
+    await show();
+    expect(screen.getByRole('button', { name: 'Acknowledge branch' })).toBeDisabled();
+    expect(screen.getByText(RECALL_ACKNOWLEDGE_REFUSAL)).toBeVisible();
+  });
+
+  it('keeps the untracked-stock notice for stock a medicine recall already quarantined', async () => {
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([
+      { ...openRecall, medicineId: 'medicine' },
+    ]);
+    mocks.untracked.mockResolvedValue(
+      new Map([
+        [
+          'medicine',
+          [
+            {
+              medicineId: 'medicine',
+              branchId: branch.id,
+              branchName: 'Main',
+              stockLocationId: 'rack',
+              locationName: 'Rack',
+              onHandUnits: 0,
+              quarantinedUnits: 20,
+              lotCount: 1,
+            },
+          ],
+        ],
+      ])
+    );
+    await show();
+    expect(mocks.untracked).toHaveBeenCalledWith(
+      expect.anything(),
+      'org',
+      ['medicine'],
+      [branch.id],
+      { includeQuarantined: true }
+    );
+    expect(screen.getByText('20 units quarantined, check by hand')).toBeVisible();
+  });
+
+  it('keeps both buttons enabled for someone who reaches every branch', async () => {
+    ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
+    mocks.noticeBranches.mockResolvedValue(new Set([branch.id, 'branch-other']));
+    await show();
+    expect(screen.getByRole('button', { name: 'Close after reconciliation' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Acknowledge branch' })).toBeEnabled();
   });
 });
 
@@ -1375,18 +1667,15 @@ describe('P08 expired stock stays out of the sell order', () => {
     }
   );
 
-  it('explains instead of offering the quarantine to a viewer the server would refuse', async () => {
+  it('J23: refuses a counter-only viewer instead of offering the quarantine', async () => {
     viewerHolds('pharmacy:counter');
     lots.mockResolvedValue([expired]);
     await show();
     expect(
       screen.queryByRole('button', { name: 'Quarantine expired stock' })
     ).not.toBeInTheDocument();
-    expect(
-      screen.getByText(
-        'Quarantining expired stock needs Manage stock or Controlled medicines and safety — ask an owner.'
-      )
-    ).toBeInTheDocument();
+    expect(screen.getByText('You don’t have inventory access — ask an owner.')).toBeVisible();
+    expect(screen.queryByText('Medicine Old')).toBeNull();
   });
 
   it('says every available lot has expired instead of the first-run setup prompt', async () => {
@@ -1460,5 +1749,249 @@ describe('P2c lot search and pickers', () => {
     expect(
       screen.queryByRole('option', { hidden: true, name: /B-ZERO · Rack/ })
     ).not.toBeInTheDocument();
+  });
+});
+
+describe('QA pack 08 inventory screen', () => {
+  const stockCard = (title: string) =>
+    within(
+      screen
+        .getByRole('heading', { name: title })
+        .closest('[data-slot="section-card"]')! as HTMLElement
+    );
+  const stat = (name: string) =>
+    within(screen.getByText(name).closest('[data-slot="stat"]')! as HTMLElement);
+  const refusalOf = () =>
+    new URL(String(mocks.redirect.mock.calls[0]?.[0]), 'http://localhost').searchParams.get(
+      'notice'
+    );
+
+  it('08.01 counts units on a recalled batch as held, in red, and not as available', async () => {
+    lots.mockResolvedValue([{ ...lot, batch: { ...lot.batch, state: 'RECALLED' } }]);
+    await show();
+    expect(stat('Available units').getByText('0')).toBeVisible();
+    expect(stat('Held units').getByText('34')).toBeVisible();
+    const pill = stat('Held units').getByText('34 units recalled');
+    expect(pill.className).toMatch(/text-destructive/);
+  });
+
+  it('08.01 leaves the held line plain when nothing is recalled', async () => {
+    await show();
+    expect(stat('Available units').getByText('34')).toBeVisible();
+    expect(stat('Held units').getByText('Quarantine, damage, transit')).toBeVisible();
+  });
+
+  describe('08.03 and 08.04 forms the role can never use', () => {
+    beforeEach(() => {
+      // Safety only: can reach the page, cannot manage stock.
+      mocks.can.mockImplementation(
+        async (_s: unknown, action: string) => action === 'pharmacy:safety'
+      );
+    });
+
+    it('shows one plain line instead of the write-off, count and transfer forms', async () => {
+      await show();
+      const line = 'You don’t have inventory access — ask an owner.';
+      expect(stockCard('Adjustments and write-off custody').getByText(line)).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Record write-off' })).not.toBeInTheDocument();
+      expect(stockCard('Physical count').getByText(line)).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Freeze count scope' })).not.toBeInTheDocument();
+      expect(stockCard('Inter-branch transfers').getByText(line)).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Allocate transfer' })).not.toBeInTheDocument();
+    });
+
+    it('keeps the recall form for safety staff', async () => {
+      await show();
+      expect(screen.getByRole('button', { name: 'Issue recall and block stock' })).toBeVisible();
+    });
+  });
+
+  it('08.04 hides the recall form from someone without safety permission', async () => {
+    mocks.can.mockImplementation(
+      async (_s: unknown, action: string) => action === 'pharmacy:inventory'
+    );
+    await show();
+    expect(
+      screen.getByText('Only someone with safety permission can issue a recall. Ask an owner.')
+    ).toBeVisible();
+    expect(
+      screen.queryByRole('button', { name: 'Issue recall and block stock' })
+    ).not.toBeInTheDocument();
+  });
+
+  describe('08.04 refusals have their own sentence', () => {
+    it('says a second person must approve a count the same person started', async () => {
+      const { TRPCError } = await import('@trpc/server');
+      const { PharmacyInventoryError } = await import('@/lib/pharmacy/inventory');
+      ctx.db.pharmacyInventoryCount.findMany.mockResolvedValue([
+        {
+          id: 'count-own',
+          status: 'AWAITING_COAUTH',
+          createdById: 'user',
+          createdAt: new Date('2026-11-15'),
+          varianceReason: null,
+          lines: [countLine({ varianceUnits: -9 })],
+        },
+      ]);
+      mocks.approveCount.mockRejectedValue(
+        new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'COAUTH_REQUIRED',
+          cause: new PharmacyInventoryError('COAUTH_REQUIRED'),
+        })
+      );
+      await show();
+      const form = screen.getByRole('button', { name: 'Co-authorize variance' }).closest('form')!;
+      fireEvent.change(within(form).getByLabelText('Variance reason'), {
+        target: { value: 'Breakage' },
+      });
+      fireEvent.submit(form);
+      await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+      expect(refusalOf()).toBe(
+        'A second person has to approve this count because you started it. Ask a colleague to approve it.'
+      );
+    });
+
+    it('says transfers are switched off', async () => {
+      const { TRPCError } = await import('@trpc/server');
+      const allocate = vi
+        .fn()
+        .mockRejectedValue(
+          new TRPCError({ code: 'FORBIDDEN', message: 'BRANCH_TRANSFERS_DISABLED' })
+        );
+      mocks.caller.mockReturnValue({
+        ...mocks.caller(),
+        allocateTransfer: allocate,
+      });
+      ctx.db.pharmacyStockLocation.findMany.mockResolvedValue([
+        location,
+        { ...location, id: 'far', branchId: 'branch-far', name: 'Far shelf' },
+      ]);
+      ctx.db.pharmacyBranch.findMany.mockResolvedValue([
+        branch,
+        { id: 'branch-far', name: 'Far', city: 'Lahore' },
+      ]);
+      await show();
+      const form = screen.getByRole('button', { name: 'Allocate transfer' }).closest('form')!;
+      fireEvent.change(within(form).getByLabelText('Units'), { target: { value: '2' } });
+      fireEvent.submit(form);
+      await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+      expect(refusalOf()).toBe(
+        'Branch transfers are switched off. Ask an owner to switch them on.'
+      );
+    });
+
+    it('says only safety staff can issue a recall', async () => {
+      const { TRPCError } = await import('@trpc/server');
+      mocks.caller.mockReturnValue({
+        ...mocks.caller(),
+        createRecall: vi.fn().mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' })),
+      });
+      await show();
+      fireEvent.submit(
+        screen.getByRole('button', { name: 'Issue recall and block stock' }).closest('form')!
+      );
+      await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
+      expect(refusalOf()).toBe(
+        'Only someone with safety permission can issue a recall. Ask an owner.'
+      );
+    });
+  });
+
+  it('08.05 shows medicine, batch, shelf, who counted, expected, counted and a signed variance', async () => {
+    ctx.db.user.findMany.mockResolvedValue([{ id: 'counter-1', name: 'Ayesha Karim' }]);
+    ctx.db.pharmacyInventoryCount.findMany.mockResolvedValue([
+      {
+        id: 'count-9',
+        status: 'OPEN',
+        createdById: 'counter-1',
+        createdAt: new Date('2026-11-15'),
+        varianceReason: null,
+        lines: [
+          countLine({ id: 'l1', expectedUnits: 34, countedUnits: 32, varianceUnits: -2 }),
+          countLine({ id: 'l2', expectedUnits: 10, countedUnits: 13, varianceUnits: 3 }),
+          countLine({ id: 'l3', expectedUnits: 5, countedUnits: 5, varianceUnits: 0 }),
+        ],
+      },
+    ]);
+    await show();
+    const card = stockCard('Physical count');
+    expect(card.getByText(/counted by Ayesha Karim/)).toBeVisible();
+    const rows = card.getAllByRole('listitem').map((row) => row.textContent);
+    expect(rows[0]).toBe(
+      'Medicine A · batch B-100 · Rack · expected 34 · counted 32 · variance −2'
+    );
+    expect(rows[1]).toContain('expected 10 · counted 13 · variance +3');
+    expect(rows[2]).toContain('expected 5 · counted 5 · variance 0');
+  });
+
+  describe('08.06 branch transfers switch', () => {
+    const twoBranches = () => {
+      ctx.db.pharmacyStockLocation.findMany.mockResolvedValue([
+        location,
+        { ...location, id: 'far', branchId: 'branch-far', name: 'Far shelf' },
+      ]);
+    };
+
+    it('shows the switched-off notice instead of the form when transfers are off', async () => {
+      twoBranches();
+      ctx.db.organization.findFirst.mockResolvedValue({
+        requireApprovalAuthenticator: false,
+        pharmacyBranchTransfersEnabled: false,
+      });
+      await show();
+      const card = stockCard('Inter-branch transfers');
+      expect(
+        card.getByText(
+          'Branch transfers are switched off. Stock already in transit can still be received.'
+        )
+      ).toBeVisible();
+      expect(card.queryByRole('button', { name: 'Allocate transfer' })).not.toBeInTheDocument();
+    });
+
+    it('shows the form when the owner has switched transfers on', async () => {
+      twoBranches();
+      await show();
+      expect(screen.getByRole('button', { name: 'Allocate transfer' })).toBeVisible();
+    });
+  });
+
+  it('08.07 lets the near-expiry grid shrink on a phone', async () => {
+    await show();
+    const grid = stockCard('Near-expiry and return windows')
+      .getByText('Act on expiring stock')
+      .closest('[data-slot="section-card"]')!
+      .querySelector('.sm\\:grid-cols-2');
+    expect(grid).toHaveClass('min-w-0');
+  });
+
+  it('08.08 gives the count, write-off and transfer inputs a 44 px height', async () => {
+    mocks.witnessOptions.mockResolvedValueOnce({ soloSelfWitness: true, witnesses: [] });
+    await show();
+    const count = stockCard('Physical count');
+    for (const name of ['Variance threshold', 'Counted sealed packs', 'Counted loose units'])
+      expect(count.getByLabelText(name)).toHaveClass('min-h-11');
+    const writeOff = stockCard('Adjustments and write-off custody');
+    for (const name of ['Units', 'Evidence reference', 'Reason'])
+      expect(writeOff.getByLabelText(name)).toHaveClass('min-h-11');
+    expect(stockCard('Locations').getByLabelText('Name')).toHaveClass('min-h-11');
+  });
+
+  it('08.09 prints a date in the workspace zone, so work at 02:00 PKT shows today', async () => {
+    ctx.organization = { ...ctx.organization, timezone: 'Asia/Karachi' } as typeof ctx.organization;
+    // 2026-12-08 02:00 in Karachi is 21:00 UTC on the 7th.
+    ctx.db.pharmacyInventoryCount.findMany.mockResolvedValue([
+      {
+        id: 'count-late',
+        status: 'OPEN',
+        createdById: 'user',
+        createdAt: new Date('2026-12-07T21:00:00.000Z'),
+        varianceReason: null,
+        lines: [countLine()],
+      },
+    ]);
+    await show();
+    expect(stockCard('Physical count').getByText(/08-Dec-2026/)).toBeVisible();
+    expect(stockCard('Physical count').queryByText(/07-Dec-2026/)).not.toBeInTheDocument();
   });
 });

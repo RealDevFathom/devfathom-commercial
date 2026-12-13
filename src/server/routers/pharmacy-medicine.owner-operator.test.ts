@@ -60,7 +60,7 @@ function caller(roleKey: string, models: Record<string, unknown>) {
   } as unknown as TRPCContext);
 }
 
-describe('Owner / Operator catalogue review', () => {
+describe('Owner / Operator catalog review', () => {
   it('holds the exact pharmacy:catalogue-review grant rather than a wildcard', () => {
     const capabilities = rolePermissions('owner-operator').map((rule) => rule.capability);
     expect(capabilities).toContain('pharmacy:catalogue-review');
@@ -141,7 +141,7 @@ describe('Owner / Operator catalogue review', () => {
     }
   );
 
-  it('keeps the wildcard-only Owner template out of catalogue review', async () => {
+  it('keeps the wildcard-only Owner template out of catalog review', async () => {
     const findMany = vi.fn();
     const owner = caller('owner', { pharmacyReferenceConnectorProposal: { findMany } });
     await expect(owner.referenceConnectorProposals()).rejects.toMatchObject({

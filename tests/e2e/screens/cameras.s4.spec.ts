@@ -261,7 +261,7 @@ test('cashier sees Cameras or the standard owner-only state, never a load error'
   const main = page.getByRole('main');
   const opened = main.getByRole('heading', { name: 'Registered cameras', exact: true });
   const denied = main.getByRole('alert').filter({
-    hasText: /^Camera settings are available to pharmacy owners only\.$/,
+    hasText: /^You do not have access to Camera settings\. To get it, ask the owner\.$/,
   });
   await expect(opened.or(denied)).toBeVisible({ timeout: 90_000 });
   await expect(main.getByRole('heading', { level: 1 })).toHaveText(menuName);

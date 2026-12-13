@@ -1191,7 +1191,8 @@ function TwoFactorSection() {
         </CardTitle>
         <p className="text-xs text-muted-foreground mt-1">
           Add an extra sign-in check: enter a code from an app on your phone along with your
-          password.
+          password. This is for signing in; approving refunds and discounts uses a separate
+          authenticator.
         </p>
       </CardHeader>
       <CardContent>

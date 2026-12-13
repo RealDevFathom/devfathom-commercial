@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EntitlementsProvider } from '@/components/entitlements-provider';
 import type { EntitlementView } from '@/lib/module-catalog';
 import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
+import { pharmacyReportsMenuName } from '@/lib/pharmacy/plain-language';
 import { Sidebar, TopNavigation } from './sidebar';
 
 const useSessionMock = vi.hoisted(() =>
@@ -428,6 +429,20 @@ describe.each(['mobile', 'desktop'] as const)('%s Pharmacy navigation', (surface
     );
   });
 
+  it('offers a holder of pharmacy:orders the Customer orders destination, and a non-holder not', () => {
+    renderNavigation({ role: 'MEMBER', capabilities: ['pharmacy:orders'] });
+    expect(screen.getByRole('link', { name: /Customer orders$/ })).toHaveAttribute(
+      'href',
+      '/pharmacy/orders'
+    );
+    cleanup();
+    renderNavigation({
+      role: 'MEMBER',
+      capabilities: ['pharmacy:counter', 'pharmacy:inventory', 'pharmacy:procurement'],
+    });
+    expect(screen.queryByRole('link', { name: /Customer orders$/ })).not.toBeInTheDocument();
+  });
+
   it('offers a catalogue reviewer the Medicine catalog destination, and a cashier not (DEV-19)', () => {
     renderNavigation({
       role: 'MEMBER',
@@ -679,6 +694,32 @@ describe.each(['mobile', 'desktop'] as const)('%s Pharmacy navigation', (surface
     expect(currentLinks()[0]).toHaveAttribute('href', '/pharmacy/reports');
   });
 
+  it('names the workspace for the pharmacy and keeps every shell word at 12px or more (QA pack 12)', () => {
+    renderNavigation({ granted: everyModule, capabilities: everyCapability });
+    if (surface === 'mobile') {
+      expect(screen.getByText('Pharmacy workspace')).toBeInTheDocument();
+      expect(screen.queryByText('Company workspace')).not.toBeInTheDocument();
+      const root = screen.getByRole('navigation', { name: 'Main navigation' });
+      expect(root.innerHTML).not.toMatch(/text-\[(?:9|10|11)px\]/);
+    }
+    // The entry that opens reports is named as the reports page names itself.
+    expect(
+      screen.getByRole('link', { name: (name) => name.endsWith(pharmacyReportsMenuName) })
+    ).toHaveAttribute('href', '/pharmacy/reports');
+  });
+
+  it('keeps the company wording and the 9px caption in other workspaces (QA pack 12)', () => {
+    renderNavigation({
+      vertical: 'AGENCY',
+      granted: ['dashboard', 'projects'],
+      capabilities: [],
+    });
+    if (surface === 'mobile') {
+      expect(screen.getByText('Company workspace')).toBeInTheDocument();
+      expect(screen.queryByText('Pharmacy workspace')).not.toBeInTheDocument();
+    }
+  });
+
   it('labels destinations with icons and names, never numeric prefixes (DEV-497)', () => {
     renderNavigation({ granted: everyModule, capabilities: everyCapability });
     const nav = screen.getByRole('navigation', {
@@ -771,6 +812,16 @@ describe('Pharmacy grouped top navigation (DEV-497)', () => {
   const panel = (label: string) =>
     document.getElementById(menu(label).getAttribute('aria-controls')!)!;
 
+  it('gives every menu-bar entry a 44px touch target (QA pack 12)', () => {
+    const nav = renderBar();
+    const entries = [...within(nav).getAllByRole('button'), ...within(nav).getAllByRole('link')];
+    expect(entries.length).toBeGreaterThan(5);
+    for (const entry of entries) {
+      expect(entry).toHaveClass('min-h-11');
+      expect(entry).not.toHaveClass('h-9');
+    }
+  });
+
   it('groups an owner’s destinations into a handful of task menus that wrap, not scroll', () => {
     const nav = renderBar();
     expect(
@@ -829,17 +880,24 @@ describe('Pharmacy grouped top navigation (DEV-497)', () => {
       granted: ['pharmacy-core', 'pharmacy-counter', 'pharmacy-procurement', 'pharmacy-finance'],
     });
     // DEV-931: a cashier confirms vouchers with their own PIN, so "Your PIN" is theirs too;
-    // it joins Settings in the one menu a cashier has.
+    // it joins Settings. A cashier holds `pharmacy:orders`, so Customer orders joins the
+    // counter in the Sell menu.
     expect(
       within(nav)
         .getAllByRole('button')
         .map((button) => button.textContent)
-    ).toEqual(['Settings']);
+    ).toEqual(['Sell', 'Settings']);
     expect(
       within(nav)
         .getAllByRole('link')
         .map((link) => link.getAttribute('href'))
-    ).toEqual(['/dashboard', '/pharmacy/counter', '/pharmacy/settings/pin', '/settings']);
+    ).toEqual([
+      '/dashboard',
+      '/pharmacy/counter',
+      '/pharmacy/orders',
+      '/pharmacy/settings/pin',
+      '/settings',
+    ]);
     expect(within(panel('Settings')).getByRole('link', { name: 'Your PIN' })).toHaveAttribute(
       'href',
       '/pharmacy/settings/pin'

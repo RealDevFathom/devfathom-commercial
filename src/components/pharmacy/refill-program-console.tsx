@@ -143,16 +143,7 @@ export function RefillProgramConsole() {
     }
   }
 
-  if (programQuery.error?.data?.code === 'FORBIDDEN') {
-    return (
-      <SectionCard title="Refill subscriptions" titleLevel={2}>
-        <p className="text-sm text-text-muted" role="status">
-          Your role cannot manage refill subscriptions at this branch. Ask the owner for the
-          customer orders permission and a branch assignment.
-        </p>
-      </SectionCard>
-    );
-  }
+  const refused = programQuery.error?.data?.code === 'FORBIDDEN';
 
   const rows = programQuery.data ?? [];
 
@@ -227,16 +218,48 @@ export function RefillProgramConsole() {
             </ul>
           ) : null}
 
-          {!branchId && branchesQuery.isSuccess ? (
-            <p className="text-sm text-text-muted">Add a pharmacy branch first.</p>
+          {branchesQuery.isError ? (
+            <div role="alert">
+              <p className="text-sm text-destructive">
+                The branches could not be loaded. Nothing was changed.
+              </p>
+              <Button
+                className="mt-3"
+                variant="outline"
+                size="touch"
+                onClick={() => void branchesQuery.refetch()}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : refused ? (
+            <p className="text-sm text-text-muted" role="status">
+              You are not assigned to this branch, or you cannot manage refill subscriptions here.
+              Choose another branch above, or ask the owner for the customer orders permission and a
+              branch assignment.
+            </p>
+          ) : !branchId && branchesQuery.isSuccess ? (
+            <p className="text-sm text-text-muted">
+              No branch is available to you. Ask the owner to assign you to a branch.
+            </p>
           ) : programQuery.isLoading || branchesQuery.isLoading ? (
             <p className="text-sm text-text-muted" role="status">
               Loading refill subscriptions…
             </p>
           ) : programQuery.error ? (
-            <p className="text-sm text-destructive" role="alert">
-              Refill subscriptions could not be loaded. Nothing was changed. Refresh to try again.
-            </p>
+            <div role="alert">
+              <p className="text-sm text-destructive">
+                Refill subscriptions could not be loaded. Nothing was changed.
+              </p>
+              <Button
+                className="mt-3"
+                variant="outline"
+                size="touch"
+                onClick={() => void programQuery.refetch()}
+              >
+                Try again
+              </Button>
+            </div>
           ) : !rows.length ? (
             <p className="text-sm text-text-muted">
               No refill subscriptions at this branch yet. Add the first one below.
@@ -345,7 +368,7 @@ export function RefillProgramConsole() {
                           <div className="flex flex-wrap justify-end gap-2">
                             {needsPharmacist && openCycleRow ? (
                               <Button
-                                size="sm"
+                                size="touch"
                                 disabled={busy}
                                 onClick={() =>
                                   setApproving({ subscription: row, cycle: openCycleRow })
@@ -356,7 +379,7 @@ export function RefillProgramConsole() {
                             ) : null}
                             {canResign && openCycleRow ? (
                               <Button
-                                size="sm"
+                                size="touch"
                                 variant="outline"
                                 disabled={busy}
                                 onClick={() =>
@@ -368,7 +391,7 @@ export function RefillProgramConsole() {
                             ) : null}
                             {openCycleRow && !needsPharmacist ? (
                               <Button
-                                size="sm"
+                                size="touch"
                                 disabled={busy}
                                 onClick={() =>
                                   run(
@@ -384,7 +407,7 @@ export function RefillProgramConsole() {
                             ) : null}
                             {openCycleRow ? (
                               <Button
-                                size="sm"
+                                size="touch"
                                 variant="outline"
                                 disabled={busy}
                                 onClick={() =>
@@ -400,7 +423,7 @@ export function RefillProgramConsole() {
                             ) : null}
                             {row.status === 'ACTIVE' && !openCycleRow ? (
                               <Button
-                                size="sm"
+                                size="touch"
                                 variant="outline"
                                 disabled={busy}
                                 onClick={() =>
@@ -416,7 +439,7 @@ export function RefillProgramConsole() {
                             ) : null}
                             {row.status !== 'CANCELLED' ? (
                               <Button
-                                size="sm"
+                                size="touch"
                                 variant="outline"
                                 disabled={busy}
                                 onClick={() =>
@@ -438,7 +461,7 @@ export function RefillProgramConsole() {
                             ) : null}
                             {row.status !== 'CANCELLED' ? (
                               <Button
-                                size="sm"
+                                size="touch"
                                 variant="destructive"
                                 disabled={busy}
                                 onClick={() => setCancelling(row)}
@@ -458,7 +481,7 @@ export function RefillProgramConsole() {
         </div>
       </SectionCard>
 
-      {branchId ? (
+      {branchId && !refused ? (
         <NewSubscriptionForm
           branchId={branchId}
           onCreated={async () => {

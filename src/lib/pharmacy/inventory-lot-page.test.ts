@@ -10,6 +10,7 @@ import {
   INVENTORY_LOT_STREAMING_MIN_TOTAL,
   normalizeInventoryLotPageInput,
   readInventoryLotPage,
+  readInventoryStockTotals,
   readsInIndexOrder,
   type InventoryLotPageInput,
 } from './inventory-lot-page';
@@ -292,5 +293,27 @@ describe('readInventoryLotPage', () => {
       now
     );
     expect(page).toMatchObject({ page: 3, pageCount: 3, hasMore: false, total: 120 });
+  });
+});
+
+describe('readInventoryStockTotals', () => {
+  it('keeps recalled and quarantined batches out of Available units and counts them as held', async () => {
+    const queryRaw = vi.fn(async () => [
+      { sellable: BigInt(25), expired: BigInt(5), held: BigInt(55), recalled: BigInt(40) },
+    ]);
+    const db = { $queryRaw: queryRaw } as unknown as ScopedDb;
+    expect(await readInventoryStockTotals(db, scope, now)).toEqual({
+      sellableUnits: 25,
+      expiredUnits: 5,
+      heldUnits: 55,
+      recalledUnits: 40,
+    });
+    const sql = squash((queryRaw.mock.calls[0] as unknown as [{ sql: string }])[0].sql);
+    // Sellable and expired only count an active batch; held counts every other batch state.
+    expect(sql).toMatch(/AS "sellable"/);
+    expect(sql.split('AS "sellable"')[0]).toContain(`b."state" = 'ACTIVE'`);
+    expect(sql.split('AS "expired"')[0]).toContain(`b."state" = 'ACTIVE'`);
+    expect(sql.split('AS "held"')[0]).toContain(`b."state" <> 'ACTIVE'`);
+    expect(sql).toContain(`b."state" = 'RECALLED'`);
   });
 });

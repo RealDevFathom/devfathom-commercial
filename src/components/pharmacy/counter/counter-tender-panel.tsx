@@ -548,7 +548,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                                           : manual &&
                                               (!capture?.success ||
                                                 (referenceSkipped && !merchant?.allowReferenceSkip))
-                                            ? 'Enter the payer’s name and 4–6 transaction ID digits, or use the allowed reference skip.'
+                                            ? 'Enter the payer’s name and 4–6 digits of the transaction number, or skip the reference if the shop allows it.'
                                             : bankTransfer && !transferCapture?.success
                                               ? providerRef.trim() !== '' &&
                                                 looksLikeCardNumber(providerRef)

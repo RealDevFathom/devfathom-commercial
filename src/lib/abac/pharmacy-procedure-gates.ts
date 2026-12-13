@@ -112,8 +112,8 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyBranchAssignments.assign': {
-    gate: 'adminProcedure (admin:access)',
-    none: 'workspace administrators only (admin:access)',
+    gate: 'adminProcedure (admin:access) + the owner or a holder of the all-branches grant only; nobody assigns themselves',
+    none: 'owner, or someone the owner has given work at every branch',
   },
   'pharmacyBranchAssignments.cashModes': {
     gate: 'adminProcedure + pharmacy-core + live pharmacy owner, no support session',
@@ -124,8 +124,8 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'owner only',
   },
   'pharmacyBranchAssignments.list': {
-    gate: 'adminProcedure (admin:access)',
-    none: 'workspace administrators only (admin:access)',
+    gate: 'adminProcedure (admin:access); shows only branches the person reaches',
+    none: 'workspace administrators only (admin:access), at branches they reach',
   },
   'pharmacyBranchAssignments.otherBranchAvailability': {
     gate: 'adminProcedure (admin:access)',
@@ -136,8 +136,8 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyBranchAssignments.unassign': {
-    gate: 'adminProcedure (admin:access)',
-    none: 'workspace administrators only (admin:access)',
+    gate: 'adminProcedure (admin:access) + the owner or a holder of the all-branches grant only; nobody assigns themselves',
+    none: 'owner, or someone the owner has given work at every branch',
   },
   'pharmacyCameras.capturePending': {
     gate: 'cameraProcedure = adminProcedure (admin:access) + pharmacy-core',
@@ -188,7 +188,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyCardTerminal.attempt': {
-    gate: 'protectedProcedure + requireCounterReceiptAccess(canonical pharmacy:counter + counter-family ALLOW + branch assignment/org admin)',
+    gate: 'protectedProcedure + requireCounterReceiptAccess(canonical pharmacy:counter + counter-family ALLOW + branch reach: assignment, the owner or an all-branches holder)',
     lines: ['take-payment/take-payment-branches-by'],
   },
   'pharmacyCardTerminal.availability': {
@@ -231,12 +231,24 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
       'run-branches/settle-cardmachine-payments-under',
     ],
   },
+  'pharmacyProviderRefunds.open': {
+    gate: 'protectedProcedure + pharmacy-finance + requireCounterReceiptAccess(pharmacy:counter) AND actorMayRefund (pharmacy:manage)',
+    lines: ['take-payment/settle-card-reviews', 'run-branches/settle-cardmachine-payments-under'],
+  },
+  'pharmacyProviderRefunds.recheck': {
+    gate: 'protectedProcedure + pharmacy-finance + requireCounterReceiptAccess(pharmacy:counter) AND actorMayRefund (pharmacy:manage)',
+    lines: ['take-payment/settle-card-reviews', 'run-branches/settle-cardmachine-payments-under'],
+  },
+  'pharmacyProviderRefunds.resolve': {
+    gate: 'protectedProcedure + pharmacy-finance + requireCounterReceiptAccess(pharmacy:counter) AND actorMayRefund (pharmacy:manage); never a support session',
+    lines: ['take-payment/settle-card-reviews', 'run-branches/settle-cardmachine-payments-under'],
+  },
   'pharmacyDispensing.counterSignStatus': {
     gate: "capabilityProcedure('pharmacy:dispense') + branch assignment (else empty)",
     lines: ['dispense-prescriptions/sign-own-line-alone'],
   },
   'pharmacyDispensing.decideReview': {
-    gate: "capabilityProcedure('pharmacy:dispense') + rxReviewSignerDenial (active, assigned to the sale's branch or org ADMIN)",
+    gate: "capabilityProcedure('pharmacy:dispense') + rxReviewSignerDenial (active, branch reach of the sale's branch: assigned, owner or all-branches holder)",
     lines: ['dispense-prescriptions/check-query-refuse-sign'],
   },
   'pharmacyDispensing.enqueueReview': {
@@ -248,7 +260,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['dispense-prescriptions/check-query-refuse-sign'],
   },
   'pharmacyDispensing.returnVerificationQueue': {
-    gate: "capabilityProcedure('pharmacy:dispense') + branch assignment (or session ADMIN)",
+    gate: "capabilityProcedure('pharmacy:dispense') + branch reach (assigned, owner or all-branches holder)",
     lines: ['dispense-prescriptions/see-returns-awaiting-verification'],
   },
   'pharmacyDispensing.reviewQueue': {
@@ -409,7 +421,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['controlled-medicines/manage-recalls-whole-pharmacy'],
   },
   'pharmacyInventory.acknowledgeSignal': {
-    gate: 'inventoryControl -> pharmacy:inventory (assigned branch; workspace admin with pharmacy:inventory at any branch, logged)',
+    gate: 'inventoryControl -> pharmacy:inventory (assigned branch; the owner or an all-branches holder with pharmacy:inventory at any branch, logged)',
     lines: ['manage-stock/work-stock-alerts', 'manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.allocateForSale': {
@@ -563,8 +575,12 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
       'record-prescriptions/controlled-medicines-safety-see',
     ],
   },
+  'pharmacyInventory.drapRecallUntrackedStock': {
+    gate: 'regulatory = capabilityProcedure(pharmacy:safety); rows limited to active branch assignments, every branch for the owner or an all-branches holder with pharmacy:inventory (role ADMIN alone is not enough); each row also says whether the branch has acknowledged the recall (read only)',
+    lines: ['controlled-medicines/trace-recall-their-branches'],
+  },
   'pharmacyInventory.drapRecallQueue': {
-    gate: 'regulatory -> pharmacy:safety (whole pharmacy)',
+    gate: 'regulatory = capabilityProcedure(pharmacy:safety); alerts and their untracked stock limited to active branch assignments, every branch for the owner or an all-branches holder with pharmacy:inventory (role ADMIN alone is not enough)',
     lines: ['controlled-medicines/manage-recalls-whole-pharmacy'],
   },
   'pharmacyInventory.enrollColdChainSensor': {
@@ -572,7 +588,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['manage-stock/temperature-sensors', 'manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.expiryBoardLots': {
-    gate: "auditedProtectedProcedure + admittedScopeFor: any signed-in member assigned to the branch (workspace admin with pharmacy:inventory at any branch); cost and PKR value at risk only with inline can('reports:financial')",
+    gate: "expiryQuarantine -> pharmacy:inventory OR pharmacy:safety (assigned branch / admin exception); cost and PKR value at risk only with inline can('reports:financial')",
     lines: [
       'financial-reports/see-stock-cost-value',
       'manage-stock/workspace-administrator-reach-stock',
@@ -600,7 +616,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyInventory.inventoryLotPage': {
-    gate: 'auditedProtectedProcedure + admittedScopeFor: any signed-in member assigned to the branch; workspace admin with pharmacy:inventory at any branch',
+    gate: 'expiryQuarantine -> pharmacy:inventory OR pharmacy:safety (assigned branch / admin exception)',
     lines: ['manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.markStaleSignals': {
@@ -608,14 +624,14 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['manage-stock/work-stock-alerts', 'manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.nearExpiryBoard': {
-    gate: 'auditedProtectedProcedure + admittedScopeFor: any signed-in member assigned to the branch; workspace admin with pharmacy:inventory at any branch; value at risk only with reports:financial (null otherwise)',
+    gate: 'expiryQuarantine -> pharmacy:inventory OR pharmacy:safety (assigned branch / admin exception); value at risk only with reports:financial (null otherwise)',
     lines: [
       'manage-stock/workspace-administrator-reach-stock',
       'financial-reports/see-stock-cost-value',
     ],
   },
   'pharmacyInventory.onHand': {
-    gate: 'auditedProtectedProcedure + admittedScopeFor: any signed-in member assigned to the branch; workspace admin with pharmacy:inventory at any branch',
+    gate: 'auditedProtectedProcedure + admittedScopeFor: any signed-in member assigned to the branch; the owner or an all-branches holder with pharmacy:inventory at any branch',
     lines: ['manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.quarantineExpiring': {
@@ -627,11 +643,11 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyInventory.quarantinePart': {
-    gate: 'regulatory -> pharmacy:safety (any active branch of tenant, tenant-only scopeFor)',
+    gate: 'regulatory -> pharmacy:safety, and branch reach (assigned, owner or all-branches holder; reachedScopeFor)',
     lines: ['controlled-medicines/manage-recalls-whole-pharmacy'],
   },
   'pharmacyInventory.recallTrace': {
-    gate: 'regulatory = capabilityProcedure(pharmacy:safety); rows limited to active branch assignments, every branch for a verified tenant ADMIN with pharmacy:inventory',
+    gate: 'regulatory = capabilityProcedure(pharmacy:safety); rows limited to active branch assignments, every branch for the owner or an all-branches holder with pharmacy:inventory (role ADMIN alone does not cross branches)',
     lines: ['controlled-medicines/trace-recall-their-branches'],
   },
   'pharmacyInventory.receiveLot': {
@@ -731,15 +747,15 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['manage-stock/work-stock-alerts', 'manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.stockSignalDashboard': {
-    gate: 'auditedProtectedProcedure + admittedScopeFor: any signed-in member assigned to the branch; workspace admin with pharmacy:inventory at any branch',
+    gate: 'auditedProtectedProcedure + admittedScopeFor: any signed-in member assigned to the branch; the owner or an all-branches holder with pharmacy:inventory at any branch',
     lines: ['manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.stockSignalDigest': {
-    gate: "auditedProtectedProcedure + admittedScopeFor: a member assigned to the branch (workspace admin with pharmacy:inventory at any branch); only their own digest unless admin:access for another person's",
+    gate: "auditedProtectedProcedure + admittedScopeFor: a member assigned to the branch (the owner or an all-branches holder with pharmacy:inventory at any branch); only their own digest unless admin:access for another person's",
     lines: ['manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.temperatureZoneStatuses': {
-    gate: 'auditedProtectedProcedure + admittedScopeFor: any signed-in member assigned to the branch; workspace admin with pharmacy:inventory at any branch',
+    gate: 'expiryQuarantine -> pharmacy:inventory OR pharmacy:safety (assigned branch / admin exception); the inventory page reads it',
     lines: ['manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.transfer': {
@@ -775,19 +791,19 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyKhata.branches': {
-    gate: 'adminProcedure (admin:access) + pharmacy-counter module',
-    none: 'workspace administrators only (admin:access)',
+    gate: 'adminProcedure (admin:access) + pharmacy-counter module; lists only branches the person reaches',
+    none: 'workspace administrators only (admin:access), at branches they reach',
   },
   'pharmacyKhata.ledger': {
-    gate: 'adminProcedure (admin:access)',
-    none: 'workspace administrators only (admin:access)',
+    gate: 'adminProcedure (admin:access) + branch reach (assigned to the branch, the owner, or a holder of the all-branches grant)',
+    none: 'workspace administrators only (admin:access), at branches they reach',
   },
   'pharmacyKhata.sendReminder': {
-    gate: 'adminProcedure (admin:access) + pharmacy-crm module',
-    none: 'workspace administrators only (admin:access)',
+    gate: 'adminProcedure (admin:access) + pharmacy-crm module + branch reach (assigned to the branch, the owner, or a holder of the all-branches grant)',
+    none: 'workspace administrators only (admin:access), at branches they reach',
   },
   'pharmacyLoyalty.adjustPoints': {
-    gate: "requireAdjustAccess -> owner (session ADMIN + admin:access) or requireDrawerManagerAccess (pharmacy:manage, assigned branch) with own approval code and within the owner's manager limit",
+    gate: "requireAdjustAccess -> owner-level (owner or all-branches holder, with admin:access) or requireDrawerManagerAccess (pharmacy:manage, branch reach) with own approval code and within the owner's manager limit",
     lines: ['run-branches/run-cash-drawers-branches'],
   },
   'pharmacyLoyalty.branches': {
@@ -799,7 +815,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyLoyalty.customers': {
-    gate: 'adminProcedure (admin:access)',
+    gate: 'adminProcedure (admin:access) + branch reach of the requested branch (assigned, owner or all-branches holder)',
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyLoyalty.earnRate': {
@@ -807,11 +823,11 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyLoyalty.history': {
-    gate: 'requireHistoryAccess -> owner, or requireDrawerManagerAccess (pharmacy:manage) with history limited to assigned branches',
+    gate: 'requireHistoryAccess -> owner-level (owner or all-branches holder, with admin:access), or requireDrawerManagerAccess (pharmacy:manage) with history limited to the branches they reach',
     lines: ['run-branches/run-cash-drawers-branches'],
   },
   'pharmacyLoyalty.issueCard': {
-    gate: 'requireAdjustAccess -> owner or requireDrawerManagerAccess (pharmacy:manage)',
+    gate: 'requireAdjustAccess -> owner-level (owner or all-branches holder) or requireDrawerManagerAccess (pharmacy:manage)',
     lines: ['run-branches/run-cash-drawers-branches'],
   },
   'pharmacyLoyalty.liability': {
@@ -823,7 +839,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyLoyalty.revokeCard': {
-    gate: 'requireAdjustAccess -> owner or requireDrawerManagerAccess (pharmacy:manage)',
+    gate: 'requireAdjustAccess -> owner-level (owner or all-branches holder) or requireDrawerManagerAccess (pharmacy:manage)',
     lines: ['run-branches/run-cash-drawers-branches'],
   },
   'pharmacyLoyalty.setEarnRate': {
@@ -831,7 +847,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyLoyalty.setMembership': {
-    gate: 'enrol (active=true) -> owner or requireDrawerManagerAccess (pharmacy:manage); deactivate -> owner only',
+    gate: 'enrol (active=true) -> owner-level or requireDrawerManagerAccess (pharmacy:manage); deactivate -> the owner only (hasAllCapabilityAccess)',
     lines: ['run-branches/run-cash-drawers-branches'],
   },
   'pharmacyLoyalty.setReminderLanguage': {
@@ -840,133 +856,133 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
   },
   'pharmacyMarketing.approve': {
     gate: 'protectedProcedure + owner() (admin:access through can(), deny-wins) + pharmacy-crm module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.approveTemplate': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.assist': {
-    gate: 'owner() admin:access + CRM module (+ Ask Fathom setting)',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module (+ Ask Fathom setting)',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.attributeReceipts': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.basketHistory': {
-    gate: 'growthExecute: owner() admin:access + live active ADMIN record + CRM module + reports:operational AND reports:financial',
+    gate: 'growthExecute: owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + live active ADMIN record + CRM module + reports:operational AND reports:financial',
     lines: [
       'financial-reports/workspace-administrator-use-operational-6',
       'operational-reports/workspace-administrator-use-financial-5',
     ],
   },
   'pharmacyMarketing.branches': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.capture': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.createDraft': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.deliveryHistory': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.generateBaskets': {
-    gate: 'growthExecute: owner() admin:access + live active ADMIN record + CRM module + reports:operational AND reports:financial',
+    gate: 'growthExecute: owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + live active ADMIN record + CRM module + reports:operational AND reports:financial',
     lines: [
       'financial-reports/workspace-administrator-use-operational-6',
       'operational-reports/workspace-administrator-use-financial-5',
     ],
   },
   'pharmacyMarketing.generateGrowth': {
-    gate: 'growthExecute: owner() admin:access + live active ADMIN record + CRM module + reports:operational AND reports:financial (+ Ask Fathom on)',
+    gate: 'growthExecute: owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + live active ADMIN record + CRM module + reports:operational AND reports:financial (+ Ask Fathom on)',
     lines: [
       'financial-reports/workspace-administrator-use-operational-6',
       'operational-reports/workspace-administrator-use-financial-5',
     ],
   },
   'pharmacyMarketing.growthHistory': {
-    gate: 'growthExecute: owner() admin:access + live active ADMIN record + CRM module + reports:operational AND reports:financial',
+    gate: 'growthExecute: owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + live active ADMIN record + CRM module + reports:operational AND reports:financial',
     lines: [
       'financial-reports/workspace-administrator-use-operational-6',
       'operational-reports/workspace-administrator-use-financial-5',
     ],
   },
   'pharmacyMarketing.history': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.issueVoucher': {
-    gate: "owner() admin:access + CRM module; above the value cap a second approver's approval code (DISCOUNT approver) or solo owner's fresh approval code",
-    none: "workspace administrators only (admin:access) with the Pharmacy CRM module; the second approver's part is run-branches/be-second-approver-highvalue, not the issuer's",
+    gate: "owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module; above the value cap a second approver's approval code (DISCOUNT approver) or solo owner's fresh approval code",
+    none: "workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach; the second approver's part is run-branches/be-second-approver-highvalue, not the issuer's",
   },
   'pharmacyMarketing.preview': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.profileHealth': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.resumeSending': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.review': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.reviewBasket': {
-    gate: 'growthExecute: owner() admin:access + live active ADMIN record + CRM module + reports:operational AND reports:financial',
+    gate: 'growthExecute: owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + live active ADMIN record + CRM module + reports:operational AND reports:financial',
     lines: [
       'financial-reports/workspace-administrator-use-operational-6',
       'operational-reports/workspace-administrator-use-financial-5',
     ],
   },
   'pharmacyMarketing.reviewGrowth': {
-    gate: 'growthExecute: owner() admin:access + live active ADMIN record + CRM module + reports:operational AND reports:financial',
+    gate: 'growthExecute: owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + live active ADMIN record + CRM module + reports:operational AND reports:financial',
     lines: [
       'financial-reports/workspace-administrator-use-operational-6',
       'operational-reports/workspace-administrator-use-financial-5',
     ],
   },
   'pharmacyMarketing.reviewReply': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.revokeVoucher': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.sandbox': {
-    gate: 'owner() admin:access + CRM module; sandbox transaction re-checks active ADMIN',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module; sandbox transaction re-checks active ADMIN',
     none: 'workspace administrators only (admin:access and a live active ADMIN record) with the Pharmacy CRM module',
   },
   'pharmacyMarketing.sandboxDue': {
-    gate: 'owner() admin:access + CRM module; sandbox transaction re-checks active ADMIN',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module; sandbox transaction re-checks active ADMIN',
     none: 'workspace administrators only (admin:access and a live active ADMIN record) with the Pharmacy CRM module',
   },
   'pharmacyMarketing.sendPolicy': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.updateSendPolicy': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.voucherApprovers': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMarketing.vouchers': {
-    gate: 'owner() admin:access + CRM module',
-    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module',
+    gate: 'owner() admin:access + branch reach (assigned, the owner, or an all-branches holder) + CRM module',
+    none: 'workspace administrators only (admin:access) with the Pharmacy CRM module, at branches they reach',
   },
   'pharmacyMedicine.addAlias': {
     gate: 'catalogueCommandProcedure -> admin:access AND pharmacy:catalogue-edit to submit (queued); applied on approval replay under pharmacy:catalogue-review (or owner fallback)',
@@ -1182,36 +1198,36 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyOffline.counters': {
-    gate: 'adminProcedure (admin:access) + managedBranch: an active branch and counterBranchAssignmentDenial (ADMIN role spans the organization; anyone else needs an active assignment to the branch)',
-    none: 'administrators only; anyone else with admin:access needs an active assignment to the branch',
+    gate: 'adminProcedure (admin:access) + managedBranch: an active branch and counterBranchAssignmentDenial (branch reach: owner or all-branches holder spans the organization; anyone else, administrators included, needs an active assignment to the branch)',
+    none: 'administrators only; the branch must be reached: assigned, owner or all-branches holder (role ADMIN alone does not cross branches)',
   },
   'pharmacyOffline.enroll': {
-    gate: 'adminProcedure (admin:access) + managedBranch: an active branch and counterBranchAssignmentDenial (ADMIN role spans the organization; anyone else needs an active assignment to the branch)',
-    none: 'administrators only; anyone else with admin:access needs an active assignment to the branch',
+    gate: 'adminProcedure (admin:access) + managedBranch: an active branch and counterBranchAssignmentDenial (branch reach: owner or all-branches holder spans the organization; anyone else, administrators included, needs an active assignment to the branch)',
+    none: 'administrators only; the branch must be reached: assigned, owner or all-branches holder (role ADMIN alone does not cross branches)',
   },
   'pharmacyOffline.preparationPlan': {
-    gate: 'adminProcedure (admin:access) + managedBranch: an active branch and counterBranchAssignmentDenial (ADMIN role spans the organization; anyone else needs an active assignment to the branch); read only, the quota grant itself is the manager-only counter route',
-    none: 'administrators only; anyone else with admin:access needs an active assignment to the branch',
+    gate: 'adminProcedure (admin:access) + managedBranch: an active branch and counterBranchAssignmentDenial (branch reach: owner or all-branches holder spans the organization; anyone else, administrators included, needs an active assignment to the branch); read only, the quota grant itself is the manager-only counter route',
+    none: 'administrators only; the branch must be reached: assigned, owner or all-branches holder (role ADMIN alone does not cross branches)',
   },
   'pharmacyOffline.offlineCashSelling': {
-    gate: 'adminProcedure (admin:access) + managedBranch: an active branch and counterBranchAssignmentDenial (ADMIN role spans the organization; anyone else needs an active assignment to the branch); read only (the switch is off and not available until sending offline sales is ready)',
-    none: 'administrators only; anyone else with admin:access needs an active assignment to the branch',
+    gate: 'adminProcedure (admin:access) + managedBranch: an active branch and counterBranchAssignmentDenial (branch reach: owner or all-branches holder spans the organization; anyone else, administrators included, needs an active assignment to the branch); read only (the switch is off and not available until sending offline sales is ready)',
+    none: 'administrators only; the branch must be reached: assigned, owner or all-branches holder (role ADMIN alone does not cross branches)',
   },
   'pharmacyOffline.receiptNumberGaps': {
-    gate: 'adminProcedure (admin:access) + managedBranch: an active branch and counterBranchAssignmentDenial (ADMIN role spans the organization; anyone else needs an active assignment to the branch); read only',
-    none: 'administrators only; anyone else with admin:access needs an active assignment to the branch',
+    gate: 'adminProcedure (admin:access) + managedBranch: an active branch and counterBranchAssignmentDenial (branch reach: owner or all-branches holder spans the organization; anyone else, administrators included, needs an active assignment to the branch); read only',
+    none: 'administrators only; the branch must be reached: assigned, owner or all-branches holder (role ADMIN alone does not cross branches)',
   },
   'pharmacyOffline.recordUnsentOfflineSale': {
-    gate: "adminProcedure (admin:access) + managedBranch: an active branch and counterBranchAssignmentDenial (ADMIN role spans the organization; anyone else needs an active assignment to the branch); records a manager's account of one unsent offline sale a revoked counter kept, audited; books nothing",
-    none: 'administrators only; anyone else with admin:access needs an active assignment to the branch',
+    gate: "adminProcedure (admin:access) + managedBranch: an active branch and counterBranchAssignmentDenial (branch reach: owner or all-branches holder spans the organization; anyone else, administrators included, needs an active assignment to the branch); records a manager's account of one unsent offline sale a revoked counter kept, audited; books nothing",
+    none: 'administrators only; the branch must be reached: assigned, owner or all-branches holder (role ADMIN alone does not cross branches)',
   },
   'pharmacyOffline.revoke': {
-    gate: "adminProcedure (admin:access) + managedBranch: an active branch and counterBranchAssignmentDenial (ADMIN role spans the organization; anyone else needs an active assignment to the branch); releases the counter's open stock quotas in the same transaction, audited",
-    none: 'administrators only; anyone else with admin:access needs an active assignment to the branch',
+    gate: "adminProcedure (admin:access) + managedBranch: an active branch and counterBranchAssignmentDenial (branch reach: owner or all-branches holder spans the organization; anyone else, administrators included, needs an active assignment to the branch); releases the counter's open stock quotas in the same transaction, audited",
+    none: 'administrators only; the branch must be reached: assigned, owner or all-branches holder (role ADMIN alone does not cross branches)',
   },
   'pharmacyOffline.rotate': {
-    gate: 'adminProcedure (admin:access) + managedBranch: an active branch and counterBranchAssignmentDenial (ADMIN role spans the organization; anyone else needs an active assignment to the branch); moves the credential expiry 30 days on; a counter ever issued a receipt lease also requires its current device session, bound to the same actor and branch',
-    none: 'administrators only; anyone else with admin:access needs an active assignment to the branch',
+    gate: 'adminProcedure (admin:access) + managedBranch: an active branch and counterBranchAssignmentDenial (branch reach: owner or all-branches holder spans the organization; anyone else, administrators included, needs an active assignment to the branch); moves the credential expiry 30 days on; a counter ever issued a receipt lease also requires its current device session, bound to the same actor and branch',
+    none: 'administrators only; the branch must be reached: assigned, owner or all-branches holder (role ADMIN alone does not cross branches)',
   },
   'pharmacyOffline.setOfflineCashSelling': {
     gate: 'adminProcedure (admin:access) + managedBranch + isPharmacistCheckPolicyOwner (owner only); switching offline cash selling on is refused in this phase (PRECONDITION_FAILED) for everyone',
@@ -1258,7 +1274,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacyOrdering.approveSubscriptionCycle': {
-    gate: "capabilityProcedure('pharmacy:orders') + branch assignment (staffScopeFor); the approval code entered must belong to an active pharmacist holding pharmacy:dispense (verifyRefillCyclePharmacistPin, REFILL_CYCLE_APPROVAL_CAPABILITY); solo owner-pharmacist may self-approve with a fresh approval code",
+    gate: "capabilityProcedure('pharmacy:orders') + branch assignment (staffScopeFor); the approval code entered must belong to an active pharmacist holding pharmacy:dispense (verifyRefillCyclePharmacistPin, REFILL_CYCLE_APPROVAL_CAPABILITY); self-approval with a fresh approval code is allowed only when no independent pharmacist is eligible",
     lines: [
       'customer-orders/run-refill-cycles',
       'dispense-prescriptions/approve-refillsubscription-cycles-pin',
@@ -1277,7 +1293,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'any signed-in member (customer storefront catalogue)',
   },
   'pharmacyOrdering.complete': {
-    gate: "capabilityProcedure('pharmacy:orders') + branch assignment or tenant admin/owner",
+    gate: "capabilityProcedure('pharmacy:orders') + branch assignment, or the owner or an all-branches holder (no live DENY rule)",
     lines: ['customer-orders/work-customer-order-queue'],
   },
   'pharmacyOrdering.createSubscription': {
@@ -1285,11 +1301,11 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['customer-orders/create-pause-cancel-repeatrefill'],
   },
   'pharmacyOrdering.customers': {
-    gate: "capabilityProcedure('pharmacy:orders'); customers seen at their assigned branches (all for tenant admin/owner)",
+    gate: "capabilityProcedure('pharmacy:orders'); customers seen at their assigned branches (all for the owner or an all-branches holder with no live DENY rule)",
     lines: ['customer-orders/place-orders-customer-see'],
   },
   'pharmacyOrdering.deliveryCommand': {
-    gate: "capabilityProcedure('pharmacy:orders') + branch assignment; a physical return that refunds cash/returns a completed sale also needs pharmacy:manage (actorMayRefund) + own approval code; REMIT into a till they do not run needs pharmacy:manage (actorManagesBranchDrawers)",
+    gate: "capabilityProcedure('pharmacy:orders') + branch assignment; refusal, failure and physical return are delivery-only; a physical return that refunds cash/returns a completed sale also needs pharmacy:manage (actorMayRefund) and the counter drawer decision (actorManagesBranchDrawers) + own approval code; REMIT into a till they do not run needs pharmacy:manage (actorManagesBranchDrawers)",
     lines: [
       'customer-orders/work-customer-order-queue',
       'customer-orders/record-failed-returned-deliveries',
@@ -1344,7 +1360,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['customer-orders/run-refill-cycles'],
   },
   'pharmacyOrdering.runners': {
-    gate: "capabilityProcedure('pharmacy:orders'); runners at their assigned branches",
+    gate: "capabilityProcedure('pharmacy:orders'); eligible runners at the selected branch, including the System Owner",
     lines: ['customer-orders/work-customer-order-queue'],
   },
   'pharmacyOrdering.setSubscriptionStatus': {
@@ -1383,7 +1399,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['customer-orders/create-pause-cancel-repeatrefill'],
   },
   'pharmacyOrdering.transition': {
-    gate: "capabilityProcedure('pharmacy:orders') + branch assignment (accept/pack/ready/dispatch/cancel/expire, assign runner)",
+    gate: "capabilityProcedure('pharmacy:orders') + branch assignment (accept/pack/ready/dispatch/cancel/expire); dispatch requires an eligible branch runner or System Owner. Not collected refuses support sessions and needs an active assignment, a reason and existing refund approval for payments",
     lines: ['customer-orders/work-customer-order-queue'],
   },
   'pharmacyOwnerImport.commit': {
@@ -1471,7 +1487,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyPrescriptions.captureRefillReminder': {
-    gate: "capabilityProcedure('pharmacy:dispense') + branch assignment (counterBranchAssignmentDenial) + the fill's dispensing branch (DEV-962; ADMIN excepted)",
+    gate: "capabilityProcedure('pharmacy:dispense') + branch assignment (counterBranchAssignmentDenial) + the fill's dispensing branch (DEV-962; owner and all-branches holder excepted)",
     lines: ['dispense-prescriptions/record-fills-noncontrolled-prescriptions'],
   },
   'pharmacyPrescriptions.counterPatientPanel': {
@@ -1559,19 +1575,19 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyPrinting.bridges': {
-    gate: 'adminProcedure (admin:access)',
-    none: 'workspace administrators only (admin:access)',
+    gate: 'adminProcedure (admin:access) + branch reach (assigned to the branch, the owner, or a holder of the all-branches grant)',
+    none: 'workspace administrators only (admin:access), at branches they reach',
   },
   'pharmacyPrinting.enqueueReceipt': {
-    gate: 'requireCounterReceiptAccess: counter family ALLOW (pharmacy:counter OR pharmacy:dispense exact, or legacy pharmacy:receipt) + branch assignment (or session ADMIN any branch)',
+    gate: 'requireCounterReceiptAccess: counter family ALLOW (pharmacy:counter OR pharmacy:dispense exact, or legacy pharmacy:receipt) + branch reach (assigned, owner or all-branches holder)',
     lines: [
       'take-payment/open-hold-resume-void',
       'dispense-prescriptions/use-counter-without-counter',
     ],
   },
   'pharmacyPrinting.enrollBridge': {
-    gate: 'adminProcedure (admin:access)',
-    none: 'workspace administrators only (admin:access)',
+    gate: 'adminProcedure (admin:access) + branch reach (assigned to the branch, the owner, or a holder of the all-branches grant)',
+    none: 'workspace administrators only (admin:access), at branches they reach',
   },
   'pharmacyPrinting.jobStatus': {
     gate: 'requireCounterReceiptAccess (pharmacy:counter OR pharmacy:dispense + branch assignment)',
@@ -1595,8 +1611,8 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyPrinting.revokeBridge': {
-    gate: 'adminProcedure (admin:access)',
-    none: 'workspace administrators only (admin:access)',
+    gate: 'adminProcedure (admin:access) + branch reach (assigned to the branch, the owner, or a holder of the all-branches grant)',
+    none: 'workspace administrators only (admin:access), at branches they reach',
   },
   'pharmacyPurchasing.allocateCentralReceipt': {
     gate: 'meta PROCUREMENT -> pharmacy:procurement; lib requireOrganizationPurchaser: owner or organization-wide central purchasing grant',
@@ -1891,7 +1907,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyReports.branches': {
-    gate: 'auditedProtectedProcedure + pharmacy-reports module; admitted branches for finance readers, otherwise normal report scope or dashboard scope (live owner or tenant ADMIN with admin:access across the tenant, finance employees restricted to admitted branches)',
+    gate: 'auditedProtectedProcedure + pharmacy-reports module; normal report scope (the branches the person reaches: every active branch only for the owner or an all-branches holder, otherwise their assigned branches) or dashboard scope (the same reach; admin:access only decides the administrator view, never where)',
     none: 'any signed-in member of the licensed workspace (branch picker list)',
   },
   'pharmacyReports.catalog': {
@@ -1933,7 +1949,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacyReports.ownerTrading': {
-    gate: 'branchReports + active assigned branches (all active tenant branches for a live owner or tenant ADMIN with admin:access); amounts require reports:financial',
+    gate: 'branchReports + admitted branches; amounts require reports:financial; unfiltered consolidated stock totals require a live owner or a personal pharmacy:all-branches grant',
     lines: [
       'operational-reports/open-reports-centre-replenishment',
       'financial-reports/see-sales-margin-cash',
@@ -2161,14 +2177,14 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['controlled-medicines/view-controlled-medicines-register'],
   },
   'pharmacySales.acknowledgeDuplicateSalt': {
-    gate: 'requireCartWriteAccess -> pharmacy:counter or exact pharmacy:dispense (counter family not DENIED) at assigned branch or ADMIN',
+    gate: 'requireCartWriteAccess -> pharmacy:counter or exact pharmacy:dispense (counter family not DENIED) at branch reach (assigned, owner or all-branches holder)',
     lines: [
       'take-payment/ring-up-medicines',
       'dispense-prescriptions/ring-up-medicines-without-counter',
     ],
   },
   'pharmacySales.addLine': {
-    gate: "requireCartWriteAccess (pharmacy:counter or pharmacy:dispense, assigned branch or ADMIN); discount -> pharmacy:discount or a pharmacy:manage approval code; batch override -> pharmacy:dispense on duty or a dispense approval code; scanned pack out of FEFO -> pharmacy:manage approval code; Rx/restricted line and prescription fill -> pharmacy:dispense; controlled -> pharmacy:dispense + a different pharmacist's approval code (unless owner switched check off); voucher -> own approval code",
+    gate: "requireCartWriteAccess (pharmacy:counter or pharmacy:dispense, branch reach (assigned, owner or all-branches holder)); discount -> pharmacy:discount or a pharmacy:manage approval code; batch override -> pharmacy:dispense on duty or a dispense approval code; scanned pack out of FEFO -> pharmacy:manage approval code; Rx/restricted line and prescription fill -> pharmacy:dispense; controlled -> pharmacy:dispense + a different pharmacist's approval code (unless owner switched check off); voucher -> own approval code",
     lines: [
       'take-payment/ring-up-medicines',
       'dispense-prescriptions/ring-up-medicines-without-counter',
@@ -2184,7 +2200,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacySales.changeLine': {
-    gate: "protectedProcedure + requireCartWriteAccess (pharmacy:counter or pharmacy:dispense, assigned branch or ADMIN), the addLine builder and gate; Rx/restricted line -> pharmacy:dispense; another's bill -> pharmacy:manage (as a void); refused for a paid, held or closed bill, a controlled or prescription line, or a discount, voucher or batch override approved for the old quantity; on a cash-shift branch refused between shifts (the payment rule) and for a bill whose shift has closed",
+    gate: "protectedProcedure + requireCartWriteAccess (pharmacy:counter or pharmacy:dispense, branch reach (assigned, owner or all-branches holder)), the addLine builder and gate; Rx/restricted line -> pharmacy:dispense; another's bill -> pharmacy:manage (as a void); refused for a paid, held or closed bill, a controlled or prescription line, or a discount, voucher or batch override approved for the old quantity; on a cash-shift branch refused between shifts (the payment rule) and for a bill whose shift has closed",
     lines: [
       'take-payment/ring-up-medicines',
       'dispense-prescriptions/ring-up-medicines-without-counter',
@@ -2193,11 +2209,11 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacySales.addRestockInterest': {
-    gate: 'requireCounterReceiptAccess(canonical true) -> pharmacy:counter + counter family, assigned branch or ADMIN',
+    gate: 'requireCounterReceiptAccess(canonical true) -> pharmacy:counter + counter family, branch reach (assigned, owner or all-branches holder)',
     lines: ['take-payment/follow-up-outofstock-requests'],
   },
   'pharmacySales.checkBillLinePack': {
-    gate: 'auditedProtectedProcedure; requireCounterReceiptAccess(canonical true) -> pharmacy:counter, assigned branch or ADMIN; bill owner or manager',
+    gate: 'auditedProtectedProcedure; requireCounterReceiptAccess(canonical true) -> pharmacy:counter, branch reach (assigned, owner or all-branches holder); bill owner or manager',
     lines: ['take-payment/take-payment-branches-by'],
   },
   'pharmacySales.authenticatePack': {
@@ -2208,15 +2224,15 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacySales.recordCounterDemand': {
-    gate: 'requireCounterReceiptAccess(canonical true) -> pharmacy:counter, assigned branch or ADMIN',
+    gate: 'requireCounterReceiptAccess(canonical true) -> pharmacy:counter, branch reach (assigned, owner or all-branches holder)',
     lines: ['take-payment/take-payment-branches-by'],
   },
   'pharmacySales.captureDemand': {
-    gate: 'requireCounterReceiptAccess(canonical true) -> pharmacy:counter, assigned branch or ADMIN',
+    gate: 'requireCounterReceiptAccess(canonical true) -> pharmacy:counter, branch reach (assigned, owner or all-branches holder)',
     lines: ['take-payment/take-payment-branches-by'],
   },
   'pharmacySales.captureSafeRestockArrival': {
-    gate: 'requireCounterReceiptAccess(canonical true) -> pharmacy:counter, assigned branch or ADMIN',
+    gate: 'requireCounterReceiptAccess(canonical true) -> pharmacy:counter, branch reach (assigned, owner or all-branches holder)',
     lines: ['take-payment/follow-up-outofstock-requests'],
   },
   'pharmacySales.closeAnomalyCheck': {
@@ -2224,33 +2240,37 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['financial-reports/workspace-administrator-run-dayclose'],
   },
   'pharmacySales.closeDay': {
-    gate: 'requireCloseAccess -> session ADMIN, or pharmacy:close (any branch), or pharmacy:manage at an assigned branch unless pharmacy:close is DENIED',
+    gate: 'requireCloseAccess -> at a branch the person reaches (assigned, owner or all-branches holder): session ADMIN, or pharmacy:close, or pharmacy:manage unless pharmacy:close is DENIED',
     lines: [
       'close-the-day/review-reconciliation-close-day',
       'run-branches/close-day-branches-unless',
     ],
   },
   'pharmacySales.closeDrawer': {
-    gate: 'requireDrawerManagerAccess -> pharmacy:manage (counter family not DENIED), assigned branch or ADMIN',
+    gate: 'requireDrawerManagerAccess -> pharmacy:manage (counter family not DENIED), branch reach (assigned, owner or all-branches holder)',
     lines: ['run-branches/run-cash-drawers-branches'],
   },
   'pharmacySales.closePreview': {
-    gate: 'requireCloseAccess -> ADMIN, pharmacy:close, or pharmacy:manage at assigned branch unless close DENIED',
+    gate: 'requireCloseAccess -> at a branch the person reaches: ADMIN, pharmacy:close, or pharmacy:manage unless close DENIED',
     lines: [
       'close-the-day/review-reconciliation-close-day',
       'run-branches/close-day-branches-unless',
     ],
   },
   'pharmacySales.closeShift': {
-    gate: "auditedProtectedProcedure + cashShiftScope: requireDrawerManagerAccess (pharmacy:manage, counter family not DENIED, assigned branch or ADMIN) closes any shift of the branch; otherwise requireCounterReceiptAccess(canonical true) -> pharmacy:counter, own shift only; over or short above the tolerance -> the caller's right to close that shift is checked before any PIN; approver passes actorManagesBranchDrawers + their PIN or code through verifyApprovalSecret, and is neither the shift's cashier nor the caller unless no other approver with a live PIN exists (solo policy, or the solo-pharmacy rule); guesses typed by someone else never strike the approver's credential and are capped per approver",
-    lines: ['take-payment/open-close-own-cash-shift', 'run-branches/run-cash-shifts-branches'],
+    gate: "auditedProtectedProcedure + cashShiftScope, then pharmacy:shift-close (its own permission, DENY wins): requireDrawerManagerAccess (pharmacy:manage, counter family not DENIED, branch reach (assigned, owner or all-branches holder)) closes any shift of the branch; otherwise requireCounterReceiptAccess(canonical true) -> pharmacy:counter, own shift only; over or short above the tolerance -> the caller's right to close that shift is checked before any PIN; approver passes actorManagesBranchDrawers + their PIN or code through verifyApprovalSecret, and is neither the shift's cashier nor the caller unless no other approver with a live PIN exists (solo policy, or the solo-pharmacy rule); guesses typed by someone else never strike the approver's credential and are capped per approver",
+    lines: [
+      'take-payment/open-close-own-cash-shift',
+      'run-branches/run-cash-shifts-branches',
+      'close-cash-shift/close-a-shift-with-count',
+    ],
   },
   'pharmacySales.counterBranches': {
-    gate: "protectedProcedure; lists the caller's own assigned active branches (all for ADMIN)",
+    gate: "protectedProcedure; lists the caller's own assigned active branches (every active branch for the owner and all-branches holders)",
     none: 'any signed-in member, for their own branch assignments',
   },
   'pharmacySales.counterCart': {
-    gate: 'requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt, assigned branch or ADMIN',
+    gate: 'requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt, branch reach (assigned, owner or all-branches holder)',
     lines: [
       'take-payment/open-hold-resume-void',
       'dispense-prescriptions/use-counter-without-counter',
@@ -2266,52 +2286,52 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
   },
   'pharmacySales.counterLotOptions': {
     gate: 'assignedBranchScope only; no capability checked',
-    none: 'any signed-in member assigned to the branch (or a workspace administrator); no permission action is checked',
+    none: 'any signed-in member assigned to the branch (or the owner or an all-branches holder); no permission action is checked',
   },
   'pharmacySales.counterReceipt': {
-    gate: 'requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt, assigned branch or ADMIN',
+    gate: 'requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt, branch reach (assigned, owner or all-branches holder)',
     lines: [
       'take-payment/open-hold-resume-void',
       'dispense-prescriptions/use-counter-without-counter',
     ],
   },
   'pharmacySales.counterReceiptBrowserPrint': {
-    gate: 'requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt, assigned branch or ADMIN',
+    gate: 'requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt, branch reach (assigned, owner or all-branches holder)',
     lines: [
       'take-payment/open-hold-resume-void',
       'dispense-prescriptions/use-counter-without-counter',
     ],
   },
   'pharmacySales.counterReceiptBrowserPrintDispatched': {
-    gate: 'requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt, assigned branch or ADMIN',
+    gate: 'requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt, branch reach (assigned, owner or all-branches holder)',
     lines: [
       'take-payment/open-hold-resume-void',
       'dispense-prescriptions/use-counter-without-counter',
     ],
   },
   'pharmacySales.counterReceiptBrowserPrintFailed': {
-    gate: 'requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt, assigned branch or ADMIN',
+    gate: 'requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt, branch reach (assigned, owner or all-branches holder)',
     lines: [
       'take-payment/open-hold-resume-void',
       'dispense-prescriptions/use-counter-without-counter',
     ],
   },
   'pharmacySales.counterReceiptFormat': {
-    gate: 'requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt, assigned branch or ADMIN',
+    gate: 'requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt, branch reach (assigned, owner or all-branches holder)',
     lines: [
       'take-payment/open-hold-resume-void',
       'dispense-prescriptions/use-counter-without-counter',
     ],
   },
   'pharmacySales.counterReceiptPrintJob': {
-    gate: 'requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt, assigned branch or ADMIN',
+    gate: 'requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt, branch reach (assigned, owner or all-branches holder)',
     lines: [
       'take-payment/open-hold-resume-void',
       'dispense-prescriptions/use-counter-without-counter',
     ],
   },
   'pharmacySales.counterReceiptWhatsApp': {
-    gate: 'requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt, assigned branch or ADMIN',
+    gate: 'requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt, branch reach (assigned, owner or all-branches holder)',
     lines: [
       'take-payment/open-hold-resume-void',
       'dispense-prescriptions/use-counter-without-counter',
@@ -2351,7 +2371,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacySales.createPromotion': {
-    gate: "capabilityProcedure('pharmacy:manage') + promotionScope (assigned branch or ADMIN)",
+    gate: "capabilityProcedure('pharmacy:manage') + promotionScope (branch reach (assigned, owner or all-branches holder))",
     lines: ['run-branches/create-view-switch-off'],
   },
   'pharmacySales.customerDirectory': {
@@ -2359,14 +2379,14 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacySales.customerSnapshot': {
-    gate: 'assignedBranchScope then requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt (points history limited to assigned branches unless ADMIN)',
+    gate: 'assignedBranchScope then requireCounterReceiptAccess default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt (points history limited to assigned branches unless owner or all-branches holder)',
     lines: [
       'take-payment/open-hold-resume-void',
       'dispense-prescriptions/use-counter-without-counter',
     ],
   },
   'pharmacySales.dailyClose': {
-    gate: 'requireCloseAccess -> ADMIN, pharmacy:close, or pharmacy:manage at assigned branch unless close DENIED',
+    gate: 'requireCloseAccess -> at a branch the person reaches: ADMIN, pharmacy:close, or pharmacy:manage unless close DENIED',
     lines: [
       'close-the-day/review-reconciliation-close-day',
       'run-branches/close-day-branches-unless',
@@ -2377,14 +2397,14 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'workspace administrators only (admin:access)',
   },
   'pharmacySales.dayCloseBranches': {
-    gate: 'dayCloseBranchIds -> ADMIN or pharmacy:close (all branches), else pharmacy:manage assigned branches unless pharmacy:close DENIED',
+    gate: 'dayCloseBranchIds -> every branch for the owner or an all-branches holder, otherwise the assigned branches (ADMIN or pharmacy:close; pharmacy:manage unless pharmacy:close DENIED)',
     lines: [
       'close-the-day/review-reconciliation-close-day',
       'run-branches/close-day-branches-unless',
     ],
   },
   'pharmacySales.dayEndHour': {
-    gate: 'protectedProcedure + requireDrawerManagerAccess -> pharmacy:manage (counter family not DENIED), assigned branch or ADMIN',
+    gate: 'protectedProcedure + requireDrawerManagerAccess -> pharmacy:manage (counter family not DENIED), branch reach (assigned, owner or all-branches holder)',
     lines: ['run-branches/set-when-business-day'],
   },
   'pharmacySales.dayReopenAccess': {
@@ -2396,7 +2416,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['take-payment/take-payment-branches-by'],
   },
   'pharmacySales.demandAggregate': {
-    gate: 'requireDrawerManagerAccess -> pharmacy:manage, assigned branch or ADMIN',
+    gate: 'requireDrawerManagerAccess -> pharmacy:manage, branch reach (assigned, owner or all-branches holder)',
     lines: ['run-branches/see-demand-lostsales-restockrecovery'],
   },
   'pharmacySales.disablePromotion': {
@@ -2415,11 +2435,11 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['take-payment/see-till-approvers', 'dispense-prescriptions/see-till-approvers'],
   },
   'pharmacySales.discountBillLine': {
-    gate: 'protectedProcedure; requireCounterReceiptAccess(canonical true) -> pharmacy:counter, assigned branch or ADMIN; bill owner or manager; DISCOUNT approval',
+    gate: 'protectedProcedure; requireCounterReceiptAccess(canonical true) -> pharmacy:counter, branch reach (assigned, owner or all-branches holder); bill owner or manager; DISCOUNT approval',
     lines: ['take-payment/take-payment-branches-by'],
   },
   'pharmacySales.applyBillDiscount': {
-    gate: "requireCartWriteAccess (pharmacy:counter or pharmacy:dispense, assigned branch or ADMIN) + the owner's whole-bill discount switch on; approved as an item discount: the operator's own pharmacy:discount, or a pharmacy:manage approver's approval code (solo: the sole approver's own approval code); removing it (zero) needs no approval",
+    gate: "requireCartWriteAccess (pharmacy:counter or pharmacy:dispense, branch reach (assigned, owner or all-branches holder)) + the owner's whole-bill discount switch on; approved as an item discount: the operator's own pharmacy:discount, or a pharmacy:manage approver's approval code (solo: the sole approver's own approval code); removing it (zero) needs no approval",
     lines: [
       'take-payment/whole-bill-discount',
       'dispense-prescriptions/whole-bill-discount',
@@ -2436,38 +2456,38 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'any signed-in member of the workspace (read-only; canChange is true only for the owner)',
   },
   'pharmacySales.discountPolicy': {
-    gate: "marginScopeFor(['pharmacy:manage']) -> assigned branch or ADMIN",
+    gate: "marginScopeFor(['pharmacy:manage']) -> branch reach (assigned, owner or all-branches holder)",
     lines: ['run-branches/see-discount-policy-log'],
   },
   'pharmacySales.discountSuggestions': {
-    gate: "marginScopeFor(['pharmacy:dispense','pharmacy:manage']) -> assigned branch or ADMIN",
+    gate: "marginScopeFor(['pharmacy:dispense','pharmacy:manage']) -> branch reach (assigned, owner or all-branches holder)",
     lines: [
       'dispense-prescriptions/see-brand-margins-branch',
       'run-branches/see-discount-policy-log',
     ],
   },
   'pharmacySales.drawerCashiers': {
-    gate: 'requireDrawerManagerAccess -> pharmacy:manage, assigned branch or ADMIN',
+    gate: 'requireDrawerManagerAccess -> pharmacy:manage, branch reach (assigned, owner or all-branches holder)',
     lines: ['run-branches/run-cash-drawers-branches'],
   },
   'pharmacySales.drawerMovement': {
-    gate: 'requireDrawerManagerAccess -> pharmacy:manage, assigned branch or ADMIN',
+    gate: 'requireDrawerManagerAccess -> pharmacy:manage, branch reach (assigned, owner or all-branches holder)',
     lines: ['run-branches/run-cash-drawers-branches'],
   },
   'pharmacySales.drawerStatus': {
     gate: 'assignedBranchScope only; no capability checked',
-    none: 'any signed-in member assigned to the branch (or a workspace administrator); no permission action is checked',
+    none: 'any signed-in member assigned to the branch (or the owner or an all-branches holder); no permission action is checked',
   },
   'pharmacySales.fefoOverrideApprovers': {
-    gate: 'requireCartWriteAccess -> pharmacy:counter or exact pharmacy:dispense (counter family not DENIED) at assigned branch or ADMIN',
+    gate: 'requireCartWriteAccess -> pharmacy:counter or exact pharmacy:dispense (counter family not DENIED) at branch reach (assigned, owner or all-branches holder)',
     lines: ['take-payment/see-till-approvers', 'dispense-prescriptions/see-till-approvers'],
   },
   'pharmacySales.handoverDrawer': {
-    gate: 'requireDrawerManagerAccess -> pharmacy:manage, assigned branch or ADMIN',
+    gate: 'requireDrawerManagerAccess -> pharmacy:manage, branch reach (assigned, owner or all-branches holder)',
     lines: ['run-branches/run-cash-drawers-branches'],
   },
   'pharmacySales.higherMarginBrandMix': {
-    gate: "marginScopeFor(['pharmacy:procurement','pharmacy:dispense','pharmacy:manage']) -> assigned branch or ADMIN",
+    gate: "marginScopeFor(['pharmacy:procurement','pharmacy:dispense','pharmacy:manage']) -> branch reach (assigned, owner or all-branches holder)",
     lines: [
       'receive-stock/see-highermargin-brand-suggestions',
       'dispense-prescriptions/see-brand-margins-branch',
@@ -2475,7 +2495,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacySales.khataAccounts': {
-    gate: 'khataScope read -> pharmacy:counter, or reports:financial (read only); counter family excl. dispense; assigned branch or ADMIN',
+    gate: 'khataScope read -> pharmacy:counter, or reports:financial (read only); counter family excl. dispense; branch reach (assigned, owner or all-branches holder)',
     lines: [
       'take-payment/view-khata-accounts-statements',
       'financial-reports/view-customer-khata-accounts',
@@ -2519,7 +2539,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['take-payment/follow-up-outofstock-requests'],
   },
   'pharmacySales.lookupReceiptByNumber': {
-    gate: 'counterReceiptGrant default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt; searches assigned branches (ADMIN audited exception)',
+    gate: 'counterReceiptGrant default -> pharmacy:counter, pharmacy:dispense or legacy pharmacy:receipt; searches assigned branches (owner or all-branches holder: audited exception)',
     lines: [
       'take-payment/open-hold-resume-void',
       'dispense-prescriptions/use-counter-without-counter',
@@ -2530,7 +2550,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['run-branches/see-demand-lostsales-restockrecovery'],
   },
   'pharmacySales.manualPaymentSettings': {
-    gate: 'session ADMIN: branch in org; otherwise requireCounterReceiptAccess(canonical true) -> pharmacy:counter, assigned branch',
+    gate: 'session ADMIN who reaches the branch (assigned, owner or all-branches holder): branch in org; otherwise requireCounterReceiptAccess(canonical true) -> pharmacy:counter, assigned branch',
     lines: ['take-payment/take-payment-branches-by'],
   },
   'pharmacySales.openBills': {
@@ -2590,7 +2610,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacySales.reopenDay': {
-    gate: 'requireDrawerManagerAccess -> pharmacy:manage, assigned branch or ADMIN, plus own approval code',
+    gate: 'requireDrawerManagerAccess -> pharmacy:manage, branch reach (assigned, owner or all-branches holder), plus own approval code',
     lines: ['run-branches/reopen-closed-day-branches'],
   },
   'pharmacySales.restockRecoveryReport': {
@@ -2598,7 +2618,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['run-branches/see-demand-lostsales-restockrecovery'],
   },
   'pharmacySales.removeLine': {
-    gate: "protectedProcedure + requireCartWriteAccess (pharmacy:counter or pharmacy:dispense, assigned branch or ADMIN), the addLine builder and gate; Rx/restricted line -> pharmacy:dispense; another's bill -> pharmacy:manage (as a void); refused for a paid, held or closed bill and a controlled or prescription line; on a cash-shift branch refused between shifts (the payment rule) and for a bill whose shift has closed",
+    gate: "protectedProcedure + requireCartWriteAccess (pharmacy:counter or pharmacy:dispense, branch reach (assigned, owner or all-branches holder)), the addLine builder and gate; Rx/restricted line -> pharmacy:dispense; another's bill -> pharmacy:manage (as a void); refused for a paid, held or closed bill and a controlled or prescription line; on a cash-shift branch refused between shifts (the payment rule) and for a bill whose shift has closed",
     lines: [
       'take-payment/ring-up-medicines',
       'dispense-prescriptions/ring-up-medicines-without-counter',
@@ -2625,7 +2645,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     ],
   },
   'pharmacySales.returnLines': {
-    gate: 'requireCounterReceiptAccess default as returnLine/returnAndRefund (receipt, dispensing or counter capability family; DENY wins), assigned branch or ADMIN AND pharmacy:manage AND own approval code; khata refund needs pharmacy:counter; controlled line needs pharmacy:dispense + witness approval code',
+    gate: 'requireCounterReceiptAccess default as returnLine/returnAndRefund (receipt, dispensing or counter capability family; DENY wins), branch reach (assigned, owner or all-branches holder) AND pharmacy:manage AND own approval code; khata refund needs pharmacy:counter; controlled line needs pharmacy:dispense + witness approval code',
     lines: [
       'run-branches/refund-sales-take-returns',
       'take-payment/open-hold-resume-void',
@@ -2674,7 +2694,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     none: 'owner only, with a fresh approval code',
   },
   'pharmacySales.saveDayEndHour': {
-    gate: 'auditedProtectedProcedure + requireDrawerManagerAccess -> pharmacy:manage (counter family not DENIED), assigned branch or ADMIN; revision-checked and audited; no PIN',
+    gate: 'auditedProtectedProcedure + requireDrawerManagerAccess -> pharmacy:manage (counter family not DENIED), branch reach (assigned, owner or all-branches holder); revision-checked and audited; no PIN',
     lines: ['run-branches/set-when-business-day'],
   },
   'pharmacySales.saveDiscountMaximum': {
@@ -2730,7 +2750,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
   },
   'pharmacySales.substituteProposals': {
     gate: 'assignedBranchScope only; no capability checked',
-    none: 'any signed-in member assigned to the branch (or a workspace administrator); no permission action is checked',
+    none: 'any signed-in member assigned to the branch (or the owner or an all-branches holder); no permission action is checked',
   },
   'pharmacySales.tender': {
     gate: "non-khata -> pharmacy:counter (canonical), cash into another's till only for pharmacy:manage, wallet needs customer's prepaid PIN; khata -> khataScope write (pharmacy:counter), over limit -> a pharmacy:manage approver's approval code (or sole manager password re-auth)",

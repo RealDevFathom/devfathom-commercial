@@ -15,6 +15,7 @@ import { Stat } from '@/components/ui/stat';
 import { StatusPill } from '@/components/ui/status-pill';
 import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule } from '@/lib/entitlements';
+import { readBrandMixAccess } from '@/lib/pharmacy/brand-mix-access';
 import { actorCanProcure } from '@/lib/pharmacy/procurement-access';
 import { formatLotExpiry } from '@/lib/pharmacy/product-class';
 import type { PurchaseReturnDetail, PurchasingWorkspace } from '@/lib/pharmacy/purchasing-console';
@@ -92,6 +93,7 @@ export default async function PharmacyReturnsPage({
   const query = await searchParams;
   const notice = noticeFrom(query);
   const ctx = await tenantContext();
+  const brandMix = await readBrandMixAccess(ctx);
   if (!ctx)
     return <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled={false} />;
   const moduleEnabled = hasModule(ctx.entitlements, 'pharmacy-procurement');
@@ -136,7 +138,7 @@ export default async function PharmacyReturnsPage({
     workspace = await caller.workspace();
   } catch {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <LoadFailure detail="The returns board could not load its pickers." retryHref={ROUTE} />
       </Frame>
     );
@@ -152,7 +154,7 @@ export default async function PharmacyReturnsPage({
     : workspace.branches;
   if (workspace.branches.length > 0 && branches.length === 0) {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <UnassignedBranchState surface="Returns & claims" />
       </Frame>
     );
@@ -161,14 +163,14 @@ export default async function PharmacyReturnsPage({
   const assignedOnly = branches.length < workspace.branches.length;
   if (scope.kind === 'none') {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <NoBranchState surface="Returns & claims" />
       </Frame>
     );
   }
   if (scope.kind === 'unchosen') {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <ChooseBranchState branches={scope.branches} route={ROUTE} surface="Returns & claims" />
       </Frame>
     );
@@ -191,7 +193,7 @@ export default async function PharmacyReturnsPage({
     ]);
   } catch {
     return (
-      <Frame assignedOnly={assignedOnly} branch={scope} notice={notice}>
+      <Frame brandMix={brandMix} assignedOnly={assignedOnly} branch={scope} notice={notice}>
         <LoadFailure
           detail="Returns for this branch could not be read. This read failure does not confirm or undo earlier changes. Check their outcomes before retrying."
           retryHref={`${ROUTE}?branch=${encodeURIComponent(branchId)}`}
@@ -479,7 +481,7 @@ export default async function PharmacyReturnsPage({
   }
 
   return (
-    <Frame assignedOnly={assignedOnly} branch={scope} notice={notice}>
+    <Frame brandMix={brandMix} assignedOnly={assignedOnly} branch={scope} notice={notice}>
       {legacy && (
         <SectionCard
           title="Controlled stock sent back to a supplier before the register recorded returns"
@@ -927,11 +929,13 @@ export default async function PharmacyReturnsPage({
 // ---------------------------------------------------------------------------
 
 function Frame({
+  brandMix = false,
   assignedOnly = false,
   branch,
   notice,
   children,
 }: {
+  brandMix?: boolean;
   /** The workspace has more active branches than the operator is assigned to. */
   assignedOnly?: boolean;
   branch?: ReturnType<typeof resolveBranch>;
@@ -941,7 +945,7 @@ function Frame({
   return (
     <PurchasingOutcomeScope>
       <PurchasingHeader heading={HEADING} description={DESCRIPTION} />
-      <PurchasingTabs active={ROUTE} />
+      <PurchasingTabs active={ROUTE} brandMix={brandMix} />
       {branch?.kind === 'resolved' ? (
         <div className="flex flex-wrap items-end justify-between gap-3">
           <p className="text-sm text-text-muted">

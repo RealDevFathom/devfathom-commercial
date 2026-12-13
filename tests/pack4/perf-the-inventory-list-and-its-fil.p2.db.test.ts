@@ -393,6 +393,7 @@ describeP2('P2 branch inventory, paged and ordered by expiry and lot creation', 
         sellableUnits: scenario.count,
         expiredUnits: 0,
         heldUnits: 0,
+        recalledUnits: 0,
       });
     });
     if (scenario.name === 'primary branch') {

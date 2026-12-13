@@ -5,6 +5,7 @@ import {
   formatWorkspaceDateTime,
   ianaTimezone,
   isIanaTimezone,
+  pharmacyShopTimezone,
   workspaceDateRange,
   workspaceInstantFromInput,
   workspaceMinuteInput,
@@ -175,5 +176,21 @@ describe('workspaceDateOffset', () => {
     expect(workspaceDateOffset('Europe/London', -179, now)).toBe('2025-12-31');
     expect(workspaceDateOffset('Europe/London', -90, now)).toBe('2026-03-30');
     expect(workspaceDateOffset(undefined, 1, now)).toBe('2026-06-28');
+  });
+});
+
+describe('pharmacyShopTimezone', () => {
+  it('falls back to Asia/Karachi for null, undefined and an empty string', () => {
+    expect(pharmacyShopTimezone(null)).toBe('Asia/Karachi');
+    expect(pharmacyShopTimezone(undefined)).toBe('Asia/Karachi');
+    expect(pharmacyShopTimezone('')).toBe('Asia/Karachi');
+  });
+
+  it('keeps a stored zone, and an empty string shows the same time as null', () => {
+    expect(pharmacyShopTimezone('Europe/London')).toBe('Europe/London');
+    expect(formatWorkspaceDateTime(instant, pharmacyShopTimezone(''))).toBe(
+      formatWorkspaceDateTime(instant, pharmacyShopTimezone(null))
+    );
+    expect(formatWorkspaceDateTime(instant, pharmacyShopTimezone(''))).toMatch(/PKT$/);
   });
 });

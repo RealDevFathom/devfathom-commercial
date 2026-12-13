@@ -5,6 +5,7 @@ import {
   COUNTER_RECEIPT_STRINGS,
   counterReceiptTotals,
   formatMinor,
+  formatMinorGrouped,
   formatReceiptExpiry,
   formatShortExpiry,
   localizeReceiptNumber,
@@ -60,6 +61,17 @@ function receipt(overrides: Partial<CounterReceipt> = {}): CounterReceipt {
     ...overrides,
   };
 }
+
+describe('formatMinorGrouped', () => {
+  it('groups thousands and keeps two decimals', () => {
+    expect(formatMinorGrouped(123_456_750)).toBe('1,234,567.50');
+    expect(formatMinorGrouped(-123_456_750)).toBe('-1,234,567.50');
+    expect(formatMinorGrouped(99_999)).toBe('999.99');
+    expect(formatMinorGrouped(100_000)).toBe('1,000.00');
+    expect(formatMinorGrouped(Number.NaN)).toBe('0.00');
+    expect(formatMinorGrouped(123_456_750, 'ur')).toBe('۱٬۲۳۴٬۵۶۷٫۵۰');
+  });
+});
 
 describe('formatMinor', () => {
   it('renders minor units exactly, without floating point', () => {

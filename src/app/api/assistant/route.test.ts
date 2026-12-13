@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __setRouterDependenciesForTests } from '@/lib/ai/router';
 
 const mocks = vi.hoisted(() => ({
   actor: vi.fn(),
@@ -60,6 +61,8 @@ function approval(toolName: string) {
 }
 
 beforeEach(async () => {
+  // No platform Force: the legacy provider's availability reads the shared policy.
+  __setRouterDependenciesForTests({ storedSettings: async () => null });
   vi.stubEnv('AI_PROVIDER', 'google');
   vi.stubEnv('AI_MODEL', 'inert-model');
   vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'inert-test-key');
@@ -79,6 +82,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  __setRouterDependenciesForTests(null);
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -316,7 +320,7 @@ describe('company AskFathom chat gate', () => {
       expect(mocks.db).toHaveBeenCalledExactlyOnceWith('server-org');
       expect(mocks.findOrganization).toHaveBeenCalledExactlyOnceWith({
         where: { id: 'server-org' },
-        select: { id: true, askFathomEnabled: true },
+        select: { id: true, askFathomEnabled: true, isDemo: true },
       });
       expectNoToolsOrProvider();
     }
@@ -368,6 +372,18 @@ describe('company AskFathom chat gate', () => {
     mocks.actor.mockResolvedValue({
       ...actor(),
       organization: { ...actor().organization, isDemo: true },
+    });
+    const response = await POST(request({ messages: [user] }));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'Not available in demo.' });
+    expectNoToolsOrProvider();
+  });
+
+  it('refuses a demo workspace the shared availability check reports, with the same 403', async () => {
+    mocks.findOrganization.mockResolvedValue({
+      id: 'server-org',
+      askFathomEnabled: true,
+      isDemo: true,
     });
     const response = await POST(request({ messages: [user] }));
     expect(response.status).toBe(403);

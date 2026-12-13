@@ -50,8 +50,6 @@ const screens: Screen[] = [
   {
     slug: 'tax-profile-review',
     title: 'Tax profile review',
-    // The comparison section visibly prints its internal screen identifier.
-    findings: { 'internal copy': 'The comparison eyebrow displays an internal identifier.' },
     action: { role: 'button', name: 'Compare recorded evidence' },
   },
   {

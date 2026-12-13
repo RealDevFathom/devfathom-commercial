@@ -17,19 +17,19 @@ function counts() {
   };
 }
 
-it('documents both current readings of the same stored carton', () => {
-  expect(counts()).toEqual({ receiving: 200, counter: [40] });
+it('reads the stored carton as 200 units in both receiving and the counter', () => {
+  expect(counts()).toEqual({ receiving: 200, counter: [200] });
 });
 
-it.fails(
-  'receiving and counter agree on the carton size (pending the pack hierarchy decision)',
-  () => {
-    const { receiving, counter } = counts();
-    expect(counter).toEqual([receiving]);
-  }
-);
+it('receiving and counter agree on the carton size', () => {
+  const { receiving, counter } = counts();
+  expect(counter).toEqual([receiving]);
+});
 
-// These counts and chains match develop's receiving behavior at cf3ac38f.
+// T3e: receiving sizes every level by `basePackUnitsDownChain`, the counter's rule.
+// A UNIT-leaf chain counts each level inside its parent (BOX1 > STRIP10 > UNIT10 is
+// 100 / 10 / 1; the top level's own value is not used, so CARTON5 is 4 x 10 x 10 = 400);
+// a container leaf or a UNIT1 leaf multiplies down (200 / 40 / 10, 100 / 10 / 1).
 it.each([
   [
     'BOX1 > STRIP10 > UNIT10',
@@ -38,7 +38,7 @@ it.each([
       ['STRIP', 10],
       ['UNIT', 10],
     ],
-    [100, 100, 10],
+    [100, 10, 1],
   ],
   [
     'CARTON5 > BOX4 > STRIP10 > UNIT10',
@@ -48,7 +48,7 @@ it.each([
       ['STRIP', 10],
       ['UNIT', 10],
     ],
-    [2000, 400, 100, 10],
+    [400, 100, 10, 1],
   ],
   [
     'BOX10 > STRIP10 > UNIT1',
@@ -68,7 +68,7 @@ it.each([
     ],
     [200, 40, 10],
   ],
-] as const)('preserves develop receiving conversions for %s', (_name, layout, expectedCounts) => {
+] as const)('sizes every level of %s by the shared rule', (_name, layout, expectedCounts) => {
   const chain = layout.map(([level, unitsPerParent]) => ({
     packLevelId: level,
     level,
@@ -87,7 +87,10 @@ it.each([
       packLevelId,
       level,
       canonicalUnitsPerPack: expectedCounts[index],
-      chain: chain.slice(index),
+      chain: chain.slice(index).map((step, offset) => ({
+        ...step,
+        canonicalUnitsPerPack: expectedCounts[index + offset],
+      })),
     }))
   );
 });

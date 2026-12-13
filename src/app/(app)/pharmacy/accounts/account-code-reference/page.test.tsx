@@ -1,5 +1,11 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
+// the person reaches every branch the page lists.
+vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
+  reachedBranchFilter: async () => () => true,
+}));
 
 const mocks = vi.hoisted(() => ({
   actor: vi.fn(),

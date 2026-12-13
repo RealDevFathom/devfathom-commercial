@@ -64,7 +64,7 @@ describe('DEV-854 legacy NARCOTICS class', () => {
     expect(buckets(0)).toEqual(['MISSING_BATCH', 'MISSING_EXPIRY']);
   });
 
-  it('sets matching catalogue medicines controlled at import, leaving other rows alone', async () => {
+  it('sets matching catalog medicines controlled at import, leaving other rows alone', async () => {
     const db = {
       $queryRaw: vi
         .fn()

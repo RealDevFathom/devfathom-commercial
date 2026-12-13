@@ -236,6 +236,28 @@ function cellAt(
   return index === undefined ? undefined : cells[index];
 }
 
+/**
+ * One distinct `rawPayload` key per header position. A repeated header keeps its
+ * first occurrence as-is and suffixes the later ones (`Qty`, `Qty (2)`, `Qty (3)`),
+ * skipping any suffix a real header already uses, so no column's cells are ever
+ * overwritten and every original header text that was unique stays unchanged.
+ */
+function rawPayloadKeys(headers: readonly string[]): string[] {
+  const taken = new Set(headers);
+  const seen = new Set<string>();
+  return headers.map((header) => {
+    if (!seen.has(header)) {
+      seen.add(header);
+      return header;
+    }
+    let n = 2;
+    while (taken.has(`${header} (${n})`) || seen.has(`${header} (${n})`)) n += 1;
+    const key = `${header} (${n})`;
+    seen.add(key);
+    return key;
+  });
+}
+
 function buildRow(
   table: SourceTable,
   columnMap: ColumnMap,
@@ -244,8 +266,8 @@ function buildRow(
   quantityUnit: QuantityUnit | null
 ): ProfiledRow {
   const rawPayload: Record<string, string> = {};
-  table.headers.forEach((header, position) => {
-    rawPayload[header] = cells[position] ?? '';
+  rawPayloadKeys(table.headers).forEach((key, position) => {
+    rawPayload[key] = cells[position] ?? '';
   });
 
   const productName = readText(cellAt(columnMap, cells, 'product'));

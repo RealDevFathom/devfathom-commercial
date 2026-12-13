@@ -121,6 +121,26 @@ async function assertControlledLinesCheckedWhileOn(
     throw new PharmacyRxReferenceError('CONTROLLED_LINE_UNCHECKED');
 }
 
+/**
+ * A fill reversed by the void of its sale no longer uses up quantity or a repeat. Its sequence
+ * number stays an audit ordinal that is never reused, and the database trigger applies the same
+ * arithmetic when a fill is inserted.
+ */
+export function activeFillUsage(
+  fills: ReadonlyArray<{ quantityCanonicalUnits: number; reversedAt?: Date | null }>
+): { filled: number; events: number } {
+  const active = fills.filter((fill) => fill.reversedAt == null);
+  return {
+    filled: active.reduce((sum, fill) => sum + fill.quantityCanonicalUnits, 0),
+    events: active.length,
+  };
+}
+
+/** The next fill number: one above the highest ever recorded, reversed fills included. */
+export function nextFillSequence(fills: ReadonlyArray<{ fillSequence: number }>): number {
+  return fills.reduce((maximum, fill) => Math.max(maximum, fill.fillSequence), 0) + 1;
+}
+
 export type PrescriptionReference = { prescriptionLineId: string; patientId: string };
 
 /**
@@ -165,7 +185,7 @@ export async function resolvePrescriptionReference(
       prescription: {
         select: { patientId: true, validFrom: true, validUntil: true, authorizedRepeats: true },
       },
-      fills: { select: { quantityCanonicalUnits: true } },
+      fills: { select: { quantityCanonicalUnits: true, fillSequence: true, reversedAt: true } },
     },
   });
   if (!line) throw new PharmacyRxReferenceError('PRESCRIPTION_NOT_FOUND');
@@ -192,12 +212,12 @@ export async function resolvePrescriptionReference(
     )
   )
     throw new PharmacyRxReferenceError('PRESCRIPTION_NOT_IN_DATE');
-  const filled = line.fills.reduce((sum, fill) => sum + fill.quantityCanonicalUnits, 0);
+  const { filled, events } = activeFillUsage(line.fills);
   if (
     !Number.isSafeInteger(input.units) ||
     input.units <= 0 ||
     filled + input.units > line.authorizedCanonicalUnits ||
-    line.fills.length > line.prescription.authorizedRepeats
+    events > line.prescription.authorizedRepeats
   )
     throw new PharmacyRxReferenceError('PRESCRIPTION_EXHAUSTED');
   return { prescriptionLineId: line.id, patientId: line.prescription.patientId };
@@ -283,7 +303,7 @@ export async function recordCompletedPrescriptionReference(
       prescription: {
         select: { patientId: true, validFrom: true, validUntil: true, authorizedRepeats: true },
       },
-      fills: { select: { quantityCanonicalUnits: true } },
+      fills: { select: { quantityCanonicalUnits: true, fillSequence: true, reversedAt: true } },
     },
   });
   if (!line) throw new PharmacyRxReferenceError('PRESCRIPTION_NOT_FOUND');
@@ -311,12 +331,12 @@ export async function recordCompletedPrescriptionReference(
     )
   )
     throw new PharmacyRxReferenceError('PRESCRIPTION_NOT_IN_DATE');
-  const filled = line.fills.reduce((sum, fill) => sum + fill.quantityCanonicalUnits, 0);
+  const { filled, events } = activeFillUsage(line.fills);
   if (
     !Number.isSafeInteger(input.canonicalUnits) ||
     input.canonicalUnits <= 0 ||
     filled + input.canonicalUnits > line.authorizedCanonicalUnits ||
-    line.fills.length > line.prescription.authorizedRepeats
+    events > line.prescription.authorizedRepeats
   )
     throw new PharmacyRxReferenceError('PRESCRIPTION_EXHAUSTED');
   await db.prescriptionFill.create({
@@ -325,10 +345,35 @@ export async function recordCompletedPrescriptionReference(
       // DEV-962: the dispensing branch, so only it records this fill's refill reminder.
       branchId: scope.branchId,
       prescriptionLineId: input.prescriptionLineId,
-      fillSequence: line.fills.length + 1,
+      saleLineId: input.id,
+      fillSequence: nextFillSequence(line.fills),
       quantityCanonicalUnits: input.canonicalUnits,
       dispensedByUserId: scope.actorId,
       idempotencyKey,
     },
   });
+}
+
+/**
+ * A voided sale gives back the prescription quantity and repeats its fills held. Each fill bound
+ * to a line of the sale is marked reversed once; the row stays as the audit record. Call it
+ * after the sale's VOIDED event is written, in the same transaction: the database refuses the
+ * change for a sale that is not void, for a different actor than the VOIDED event's, or outside
+ * that transaction. Returns how many fills were released.
+ */
+export async function reverseSaleFills(
+  db: ScopedDb,
+  scope: { organizationId: string; branchId: string; actorId: string },
+  saleId: string
+): Promise<number> {
+  return db.$executeRaw(Prisma.sql`
+    UPDATE pharmacy_prescription_fills fill
+       SET "reversedAt" = now(), "reversedByUserId" = ${scope.actorId}
+      FROM pharmacy_sale_lines line
+     WHERE line."organizationId" = ${scope.organizationId}
+       AND line."branchId" = ${scope.branchId}
+       AND line."saleId" = ${saleId}
+       AND fill."organizationId" = line."organizationId"
+       AND fill."saleLineId" = line.id
+       AND fill."reversedAt" IS NULL`);
 }

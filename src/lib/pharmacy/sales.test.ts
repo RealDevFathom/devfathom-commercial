@@ -5,6 +5,7 @@ import {
   addRestockInterest,
   captureSafeRestockArrival,
   changeSaleStatus,
+  demandAggregate,
   linkRestockRecoveries,
   PharmacySaleError,
   priceFromLot,
@@ -66,6 +67,8 @@ describe('POS sale voiding', () => {
     const db = {
       // DEV-825: reversals lock their balance rows first.
       $queryRaw: async () => [],
+      // A void also releases the bill's prescription fills (none in these bills).
+      $executeRaw: async () => 0,
       pharmacySale: {
         findFirst: async () => ({ id: 'sale-a', status, lines: [] }),
         // Keeps this regression runnable against the original implementation:
@@ -164,6 +167,8 @@ describe('POS sale voiding', () => {
     const db = {
       // DEV-825: reversals lock their balance rows first.
       $queryRaw: async () => [],
+      // A void also releases the bill's prescription fills (none in these bills).
+      $executeRaw: async () => 0,
       pharmacySale: {
         findFirst: async () => ({ id: 'sale-held', status, lines: [] }),
         updateMany: async ({
@@ -235,6 +240,8 @@ describe('POS sale voiding', () => {
     const db = {
       // DEV-825: reversals lock their balance rows first.
       $queryRaw: async () => [],
+      // A void also releases the bill's prescription fills (none in these bills).
+      $executeRaw: async () => 0,
       pharmacySale: {
         findFirst: async () => ({ id: 'sale-held', status, lines: [] }),
         updateMany: async ({
@@ -465,6 +472,8 @@ describe('POS sale voiding', () => {
   ])('lets %s void a held bill', async (_who, createdByUserId, actorIsManager) => {
     let status = 'HELD';
     const db = {
+      // A void also releases the bill's prescription fills (none in this bill).
+      $executeRaw: async () => 0,
       pharmacySale: {
         findFirst: async () => ({ id: 'sale-a', status, createdByUserId, lines: [] }),
         updateMany: async ({ data }: { data: { status: string } }) => {
@@ -508,6 +517,8 @@ describe('POS sale voiding', () => {
     let medicineReads = 0;
     const db = {
       $queryRaw: vi.fn(async () => []),
+      // A void also releases the bill's prescription fills (none in these bills).
+      $executeRaw: vi.fn(async () => 0),
       pharmacySaleLine: { findFirst: vi.fn(async () => null) },
       pharmacySale: {
         findFirst: async () => ({ id: 'sale-a', status: 'OPEN' }),
@@ -542,6 +553,8 @@ describe('DEV-819 voucher uses on a voided bill', () => {
     let status = 'OPEN';
     const released: unknown[] = [];
     const db = {
+      // A void also releases the bill's prescription fills (none in this bill).
+      $executeRaw: async () => 0,
       pharmacySale: {
         findFirst: async () => ({
           id: 'sale-a',
@@ -626,6 +639,9 @@ describe('DEV-27 voucher scoping at the POS', () => {
       issuer?: Record<string, unknown> | null;
       taken?: number;
       branchActive?: boolean;
+      assigned?: boolean;
+      reachRole?: { key: string; isSystem: boolean; permissions: never[] };
+      reachOverrides?: { capability: string; effect: string }[];
     } = {}
   ) {
     const state = {
@@ -646,6 +662,11 @@ describe('DEV-27 voucher scoping at the POS', () => {
       medicine: { findFirst: async () => ({ id: 'medicine-a', saleable: true, ...medicine }) },
       pharmacyBranch: {
         findFirst: async () => (options.branchActive === false ? null : { id: 'branch-a' }),
+        findMany: async () => [{ id: 'branch-a' }],
+      },
+      // OW3: the issuer reaches the branch by an assignment unless the test says otherwise.
+      pharmacyBranchAssignment: {
+        findMany: async () => (options.assigned === false ? [] : [{ branchId: 'branch-a' }]),
       },
       // DEV-830: the stored pack setup the server derives the line multiplier from.
       packLevel: {
@@ -654,7 +675,16 @@ describe('DEV-27 voucher scoping at the POS', () => {
         ],
       },
       user: {
-        findFirst: async () => issuerRow,
+        // `branchReach` selects the role and overrides; the member check selects neither.
+        findFirst: async (args?: { select?: { permissionOverrides?: unknown } }) =>
+          issuerRow && args?.select?.permissionOverrides
+            ? {
+                status: issuerRow.status,
+                role: issuerRow.role,
+                organizationRole: options.reachRole ?? null,
+                permissionOverrides: options.reachOverrides ?? [],
+              }
+            : issuerRow,
         findUnique: async () =>
           issuerRow ? { organizationRole: null, permissionOverrides: [] } : null,
       },
@@ -800,6 +830,28 @@ describe('DEV-27 voucher scoping at the POS', () => {
       expect(db.state.useWhere).toBeUndefined();
       expect(db.state.allocations).toBe(0);
     }
+  });
+
+  // OW3: the issuer must reach the branch; role ADMIN alone does not cross branches.
+  it('refuses a voucher whose mere administrator issuer is not assigned to the branch', async () => {
+    const db = voucherDb(frontShop, storedVoucher, { assigned: false });
+    await expect(addSaleLine(db as never, scope, line)).rejects.toThrow(
+      new PharmacySaleError('VOUCHER_INVALID')
+    );
+    expect(db.state.useWhere).toBeUndefined();
+    expect(db.state.allocations).toBe(0);
+  });
+
+  it.each([
+    ['owner', { reachRole: { key: 'owner', isSystem: true, permissions: [] } }],
+    [
+      'non-owner holder of the all-branches grant',
+      { reachOverrides: [{ capability: 'pharmacy:all-branches', effect: 'ALLOW' }] },
+    ],
+  ])('passes the issuer check for the %s without an assignment', async (_who, reach) => {
+    const db = voucherDb(frontShop, storedVoucher, { assigned: false, ...reach });
+    await addSaleLine(db as never, scope, line).catch(() => undefined);
+    expect(db.state.useWhere).toBeDefined();
   });
 
   it('DEV-819: refuses a voucher above the value cap that the issuer approved alone', async () => {
@@ -1597,5 +1649,24 @@ describe('POS-10 recovered alternate', () => {
     };
     await recoverDemandWithAlternate(db as never, scope, 'demand-a', 'line-a');
     expect(update).toMatchObject({ data: { status: 'RECOVERED', recoveredSaleLineId: 'line-a' } });
+  });
+});
+
+describe('QA pack 05: lost-demand report wording', () => {
+  it('describes the method and confidence in plain sentences, with no requirement codes', async () => {
+    const db = {
+      unfulfilledDemandEvent: { groupBy: vi.fn(async () => []) },
+      medicine: { findMany: vi.fn(async () => []) },
+    };
+    const report = await demandAggregate(
+      db as never,
+      { organizationId: 'org-1', branchId: 'branch-1' },
+      new Date('2026-11-01T00:00:00Z'),
+      new Date('2026-12-01T00:00:00Z')
+    );
+    for (const text of [report.method, report.confidence]) {
+      expect(text).not.toMatch(/POS-\d+|observed-events-only/);
+      expect(text).toMatch(/\s/);
+    }
   });
 });

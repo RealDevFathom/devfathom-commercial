@@ -32,7 +32,7 @@ import { syntheticLegacyCatalogue } from './fixtures/synthetic-legacy-catalogue'
 const FIXTURE = readFileSync(
   join(process.cwd(), 'src/lib/pharmacy/migration/fixtures/legacy-catalogue-export-synthetic.csv')
 );
-describe('legacy catalogue export headers', () => {
+describe('legacy catalog export headers', () => {
   it('maps Name, PackUnits, saleprice, purprice and QTY without manual picking', async () => {
     const table = await parseStagingUpload('legacy.csv', FIXTURE);
 
@@ -88,12 +88,12 @@ describe('legacy catalogue export headers', () => {
 });
 
 describe('catalogue-sized staging upload', () => {
-  const catalogue = Buffer.from(syntheticLegacyCatalogue(18_933));
+  const catalog = Buffer.from(syntheticLegacyCatalogue(18_933));
 
   it('accepts the 18,933-row pilot size that the opening-stock limits refuse', async () => {
-    await expect(parseOwnerUpload('legacy.csv', catalogue)).rejects.toThrow();
+    await expect(parseOwnerUpload('legacy.csv', catalog)).rejects.toThrow();
 
-    const table = await parseStagingUpload('legacy.csv', catalogue);
+    const table = await parseStagingUpload('legacy.csv', catalog);
     expect(table.rows).toHaveLength(18_933);
     const result = profileTable(excelCsvProfiler, table, { quantityUnit: 'PACKS' });
     expect(result.rows).toHaveLength(18_933);
@@ -103,7 +103,7 @@ describe('catalogue-sized staging upload', () => {
   });
 
   it('fits one request once compressed, and restores the exact original bytes', async () => {
-    const encoded = await encodeStagingFile(new Uint8Array(catalogue));
+    const encoded = await encodeStagingFile(new Uint8Array(catalog));
     expect(encoded?.encoding).toBe('gzip');
     expect(Buffer.from(encoded!.content, 'base64').length).toBeLessThanOrEqual(
       STAGING_MAX_UPLOAD_BYTES
@@ -111,8 +111,8 @@ describe('catalogue-sized staging upload', () => {
     expect(
       stagingUploadInput.parse({ ...encoded, fileName: 'legacy.csv', branchId: 'b' })
     ).toBeTruthy();
-    expect(stagingSourceBytes(encoded!).equals(catalogue)).toBe(true);
-    expect(gunzipSync(Buffer.from(encoded!.content, 'base64')).equals(catalogue)).toBe(true);
+    expect(stagingSourceBytes(encoded!).equals(catalog)).toBe(true);
+    expect(gunzipSync(Buffer.from(encoded!.content, 'base64')).equals(catalog)).toBe(true);
   });
 
   it('refuses more rows than one staged batch holds', async () => {

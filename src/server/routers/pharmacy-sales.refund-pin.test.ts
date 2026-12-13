@@ -105,6 +105,13 @@ function fixture(
         organizationRole: { permissions: rules },
         permissionOverrides: [],
       }),
+      // OW3: branchReach reads the live user row; the actor is assigned to branch-a.
+      findFirst: vi.fn().mockResolvedValue({
+        status: 'ACTIVE',
+        role: 'EMPLOYEE',
+        organizationRole: { key: 'staff', isSystem: false, permissions: rules },
+        permissionOverrides: [],
+      }),
     },
     pharmacyBranch: {
       findFirst: vi.fn().mockResolvedValue({ id: 'branch-a' }),

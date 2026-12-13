@@ -13,7 +13,7 @@
  */
 import { randomBytes } from 'node:crypto';
 
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { workspaceToday } from '@/lib/timezone';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
@@ -88,6 +88,16 @@ async function movementRows(drawerSessionId: string, org = ORG) {
 const KEY = 'drawer-key-0001';
 
 describeIfDatabase('pharmacy drawer movement idempotency, against PostgreSQL', () => {
+  // Rule sets are global and append-only, so the suite closes the ones it seeded.
+  afterAll(async () => {
+    const { pharmacyRegulatoryFixture, retirePharmacyRegulatoryRules } =
+      await import('@/lib/test-support/pharmacy-regulatory');
+    await retirePharmacyRegulatoryRules(
+      (run) => withPlatformDb(run),
+      [BRANCH_A, BRANCH_A2, BRANCH_B].map((id) => pharmacyRegulatoryFixture(id).rules.id)
+    );
+  });
+
   beforeAll(async () => {
     const scoped = await import('@/lib/tenancy/scoped-db');
     withTenantDb = scoped.withTenantDb;
@@ -148,6 +158,16 @@ describeIfDatabase('pharmacy drawer movement idempotency, against PostgreSQL', (
         });
       });
     }
+    // A branch that cannot sell cannot open a drawer, so every branch here carries a licence.
+    const { seedPharmacyRegulatoryProfile } =
+      await import('@/lib/test-support/pharmacy-regulatory');
+    for (const [org, , branches] of setup)
+      for (const id of branches)
+        await seedPharmacyRegulatoryProfile(
+          (run) => withPlatformDb(run),
+          (run) => withTenantDb(org, run),
+          id
+        );
     const open = async (org: string, actor: string, branchId: string) => {
       const drawer = await asAdmin(
         (c) =>

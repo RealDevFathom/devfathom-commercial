@@ -11,7 +11,15 @@ import {
 } from './expiry-board';
 import { EXPIRY_CLAIM_MAX_POSITIONS } from '@/lib/pharmacy/expiry-claim';
 
-afterEach(cleanup);
+const zone = vi.hoisted(() => ({ value: 'UTC' }));
+vi.mock('@/components/entitlements-provider', () => ({
+  useWorkspaceTimeZone: () => zone.value,
+}));
+
+afterEach(() => {
+  cleanup();
+  zone.value = 'UTC';
+});
 
 const row: ExpiryBoardRow = {
   key: 'lot_1:location_1',
@@ -422,5 +430,81 @@ describe('P09: the quarantine action follows what the server admits', () => {
         'Quarantining stock needs Manage stock or Controlled medicines and safety — ask an owner.'
       )
     ).toBeInTheDocument();
+  });
+});
+
+describe('QA pack 09 expiry board', () => {
+  const opening: ExpiryBoardRow = {
+    ...row,
+    supplierName: 'OPENING',
+    suggestedSupplierId: null,
+    markdown: null,
+    returnWindowOpensAt: null,
+    returnDeadlineAt: null,
+  };
+
+  it('shows an opening lot as opening stock and asks for a supplier instead of pre-filling one', () => {
+    const { container } = render(<ExpiryBoard {...props} rows={[opening]} />);
+    expect(screen.getAllByText(/Opening stock \(no supplier recorded\)/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Add the supplier in Purchasing/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/called OPENING/)).not.toBeInTheDocument();
+    const supplier = container.querySelector<HTMLSelectElement>('select[name="supplierId"]')!;
+    expect(supplier.value).toBe('');
+    expect(supplier).toBeRequired();
+    expect(supplier.options[0]!.textContent).toBe('Choose a supplier');
+  });
+
+  it('keeps the matched supplier pre-selected for an ordinary lot', () => {
+    const { container } = render(<ExpiryBoard {...props} />);
+    const supplier = container.querySelector<HTMLSelectElement>('select[name="supplierId"]')!;
+    expect(supplier.value).toBe('supplier_1');
+  });
+
+  it('draws the lot list inside one card, not a card inside a card', () => {
+    render(<ExpiryBoard {...props} />);
+    const group = screen.getByRole('region', { name: 'Branch distributor' });
+    expect(group.className).not.toMatch(/(^|\s)border(\s|$)/);
+    expect(group.className).not.toContain('bg-surface-raised');
+    expect(group.className).not.toMatch(/\brounded-/);
+  });
+
+  it('gives the four row controls the 44 px touch size', () => {
+    render(
+      <ExpiryBoard
+        {...props}
+        rows={[
+          {
+            ...row,
+            markdownEligible: true,
+            markdown: null,
+            returnDraft: null,
+            batchState: 'ACTIVE',
+          },
+        ]}
+      />
+    );
+    for (const name of [
+      'Draft mark-down',
+      'Draft supplier return',
+      'Quarantine units',
+      'Draft return claim',
+    ]) {
+      const button = screen.queryByRole('button', { name });
+      if (button) expect(button).toHaveClass('h-11');
+    }
+    const found = ['Draft mark-down', 'Draft supplier return', 'Draft return claim'].filter(
+      (name) => screen.queryByRole('button', { name })
+    );
+    expect(found).toEqual(['Draft mark-down', 'Draft supplier return', 'Draft return claim']);
+  });
+
+  it('names the printable CSV by the workspace day at 02:00 Karachi', () => {
+    zone.value = 'Asia/Karachi';
+    render(<ExpiryBoard {...props} view="print" generatedAt="2026-10-28T21:00:00.000Z" />);
+    // 02:00 PKT on 29 October is still 28 October in UTC.
+    expect(screen.getByRole('link', { name: 'Download CSV' })).toHaveAttribute(
+      'download',
+      'near-expiry-2026-10-29.csv'
+    );
   });
 });

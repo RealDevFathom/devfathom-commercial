@@ -50,6 +50,7 @@ vi.mock('@/lib/storage', () => ({ deleteUpload: vi.fn(), putUpload: vi.fn() }));
 vi.mock('@/lib/pharmacy/counter-evidence', () => ({ stillDataUrl: mocks.still }));
 vi.mock('@/lib/restaurant/camera-credentials', () => ({ sealCameraCredential: mocks.seal }));
 
+import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 import type { TRPCContext } from '../trpc';
 import { pharmacyCamerasRouter } from './pharmacy-cameras';
 
@@ -63,10 +64,18 @@ const cameraRow = {
   gateway: activeGateway,
 };
 
+let reachKind: ReachKind = 'owner';
+let reachAssigned: string[] = [];
+
 function makeDb() {
   return {
     user: {
       findUnique: vi.fn(async () => ({ organizationRole: null, permissionOverrides: [] })),
+      // OW3: the live row `branchReach` reads; the default caller is the owner.
+      findFirst: vi.fn(async () => reachUserRow(reachKind)),
+    },
+    pharmacyBranchAssignment: {
+      findMany: vi.fn(async () => reachAssigned.map((branchId) => ({ branchId }))),
     },
     pharmacyBranch: {
       findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
@@ -130,6 +139,8 @@ function caller(overrides: { organizationId?: string; role?: string } = {}) {
 }
 
 beforeEach(() => {
+  reachKind = 'owner';
+  reachAssigned = [];
   db = makeDb();
   mocks.hasModule.mockReset().mockReturnValue(true);
   mocks.runtime.available = true;

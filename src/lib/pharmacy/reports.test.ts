@@ -3,6 +3,7 @@ import type { Prisma } from '@/generated/prisma/client';
 import {
   PHARMACY_METRIC_CONTRACT,
   pharmacyReportCatalog,
+  moneyCountsFromRow,
   readPharmacyOwnerCommandCentre,
   validatePharmacyReportFilters,
 } from './reports';
@@ -330,6 +331,117 @@ describe('PH-RPT aggregate corrections', () => {
     expect(metrics.recommendedOrders).toBe(0);
   });
 
+  it('reads a 3,000,000,000 paisa total as a plain number, not a 32-bit overflow', async () => {
+    expect(
+      moneyCountsFromRow({
+        salesMinor: BigInt(3_000_000_000),
+        marginMinor: '1200000000',
+        cashMinor: BigInt(3_000_000_000),
+        refundsMinor: BigInt(0),
+        cashVarianceMinor: null,
+      })
+    ).toEqual({
+      salesMinor: 3_000_000_000,
+      marginMinor: 1_200_000_000,
+      cashMinor: 3_000_000_000,
+      refundsMinor: 0,
+      cashVarianceMinor: null,
+    });
+    expect(() =>
+      moneyCountsFromRow({
+        salesMinor: BigInt('1152921504606846976'),
+        marginMinor: null,
+        cashMinor: null,
+        refundsMinor: null,
+        cashVarianceMinor: null,
+      })
+    ).toThrow(/too large/);
+    // The command centre sums in bigint, so nothing above 21,474,836.47 PKR is cut off.
+    const queryRaw = vi.fn().mockImplementation(async (query: { strings: readonly string[] }) => {
+      const sql = query.strings.join('?');
+      if (sql.includes('AS "salesMinor"'))
+        return [
+          {
+            salesMinor: BigInt(3_000_000_000),
+            marginMinor: null,
+            cashMinor: BigInt(3_000_000_000),
+            refundsMinor: BigInt(0),
+            cashVarianceMinor: null,
+          },
+        ];
+      if (sql.includes('AS "evaluatedBranches"')) return [{ evaluatedBranches: 1 }];
+      return [];
+    });
+    const result = await readPharmacyOwnerCommandCentre(
+      {
+        $queryRaw: queryRaw,
+        pharmacyRecallNotice: { count: vi.fn().mockResolvedValue(0) },
+        pharmacySupplierClaim: { count: vi.fn().mockResolvedValue(0) },
+        pharmacyReceivingException: { count: vi.fn().mockResolvedValue(0) },
+        branchRegulatoryProfile: { count: vi.fn().mockResolvedValue(0) },
+      } as never,
+      { branchIds: ['branch_1'], from: '2026-09-04', to: '2026-09-04' }
+    );
+    expect(result.metrics.salesMinor).toBe(3_000_000_000);
+    expect(result.metrics.cashMinor).toBe(3_000_000_000);
+    const moneySql = queryRaw.mock.calls
+      .map(([q]) => (q as { strings: readonly string[] }).strings.join('?'))
+      .find((sql) => sql.includes('AS "salesMinor"'))!;
+    expect(moneySql).not.toMatch(/::int AS "(cash|refunds|cashVariance|sales|margin)Minor"/);
+    expect(moneySql).toContain('::bigint AS "cashMinor"');
+  });
+
+  it('skips a reopened close when it works out the cash shortage', async () => {
+    const queryRaw = vi.fn().mockResolvedValue([]);
+    await readPharmacyOwnerCommandCentre(
+      {
+        $queryRaw: queryRaw,
+        pharmacyRecallNotice: { count: vi.fn().mockResolvedValue(0) },
+        pharmacySupplierClaim: { count: vi.fn().mockResolvedValue(0) },
+        pharmacyReceivingException: { count: vi.fn().mockResolvedValue(0) },
+        branchRegulatoryProfile: { count: vi.fn().mockResolvedValue(0) },
+      } as never,
+      { branchIds: ['branch_1'], from: '2026-09-04', to: '2026-09-04' }
+    );
+    const moneySql = queryRaw.mock.calls
+      .map(([q]) => (q as { strings: readonly string[] }).strings.join('?'))
+      .find((sql) => sql.includes('"cashVarianceMinor"'))!;
+    expect(moneySql).toContain('"pharmacy_day_reopens" reopen');
+  });
+
+  it('on the dashboard names the branches not calculated yet and still shows the known count', async () => {
+    const queryRaw = vi.fn().mockImplementation(async (query: unknown) => {
+      const strings = Array.isArray(query) ? query : (query as { strings: string[] }).strings;
+      const sql = strings.join('?');
+      if (sql.includes('AS events')) return [{ events: 0 }];
+      if (sql.includes('AS "evaluatedBranches"'))
+        return [{ evaluatedBranches: 1, ids: ['gulberg'] }];
+      if (sql.includes('FROM "pharmacy_stock_signals" s'))
+        return [{ branchId: 'gulberg', open: 286, recommended: 12 }];
+      return [];
+    });
+    const result = await readPharmacyOwnerCommandCentre(
+      {
+        $queryRaw: queryRaw,
+        pharmacyRecallNotice: { count: vi.fn().mockResolvedValue(0) },
+        pharmacySupplierClaim: { count: vi.fn().mockResolvedValue(0) },
+        pharmacyReceivingException: { count: vi.fn().mockResolvedValue(0) },
+        branchRegulatoryProfile: { count: vi.fn().mockResolvedValue(0) },
+      } as never,
+      { branchIds: ['gulberg', 'johar'], from: '2026-09-04', to: '2026-09-04' },
+      new Date('2026-09-04T10:00:00Z')
+    );
+    expect(result.metrics.openStockSignals).toBe(286);
+    expect(result.metrics.recommendedOrders).toBe(12);
+    expect(result).toMatchObject({
+      reorderByBranch: [
+        { branchId: 'gulberg', count: 286 },
+        { branchId: 'johar', count: null },
+      ],
+      signalsNotCalculatedBranchIds: ['johar'],
+    });
+  });
+
   it.each([30, 60, 90, 180])(
     'limits the %i-day valuation to available active future-expiry stock',
     async (days) => {
@@ -338,11 +450,11 @@ describe('PH-RPT aggregate corrections', () => {
         sql.includes('FROM "pharmacy_stock_balances" bal')
       )!;
       expect(sql).toContain(
-        `CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '${days} days' THEN bal."onHandUnits"*lot."unitCostMinor" ELSE 0 END),0)::int AS "d${days}"`
+        `CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '${days} days' THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d${days}"`
       );
       // Eligibility belongs inside each valuation CASE so quarantine remains counted.
       expect(sql).toContain(
-        `CASE WHEN bal."disposition"='QUARANTINE' OR b."state"='QUARANTINED' THEN bal."onHandUnits" ELSE 0 END`
+        `CASE WHEN bal."disposition"='QUARANTINE' OR b."state"='QUARANTINED' THEN bal."onHandUnits"::bigint ELSE 0 END`
       );
       expect(sql).toContain('bal."branchId" IN (?,?) AND bal."onHandUnits">0');
       expect(sql).toContain(

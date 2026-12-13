@@ -318,7 +318,9 @@ export async function processBackInStockNotices(
     if (outcome === 'SENT') result.sent += 1;
     else if (outcome === 'PREPARED') result.prepared += 1;
     else if (outcome === 'UNKNOWN') result.unknown += 1;
-    else result.failed += 1;
+    else if (outcome === 'FAILED') result.failed += 1;
+    // DUPLICATE: already sent or being sent elsewhere; nothing more to do.
+    else result.duplicate += 1;
   }
 
   // Recovery linking needs no sender or template, and runs in quiet hours too.

@@ -37,6 +37,7 @@ vi.mock('@/server/audit', () => ({
   recordTrpcAudit: vi.fn(),
 }));
 
+import { withReach } from '../../../tests/helpers/branch-reach-fakes';
 import { pharmacyMarketingRouter } from './pharmacy-marketing';
 
 const pinHash = hashSync('1234', 4);
@@ -78,7 +79,7 @@ function setup(role = 'ADMIN') {
     failedAttempts: 0,
     lockedUntil: null as Date | null,
   };
-  const db = {
+  const plainDb = {
     organization: {
       findUnique: vi.fn(async () => ({
         id: 'org-a',
@@ -183,6 +184,11 @@ function setup(role = 'ADMIN') {
     }),
     $transaction: vi.fn(),
   };
+  // OW4: a role ADMIN assigned to branch-a, the branch these tests work at.
+  const db = withReach(plainDb as never, 'admin', {
+    branches: ['branch-a'],
+    assigned: ['branch-a'],
+  }) as typeof plainDb;
   db.$transaction.mockImplementation((work) => work(db));
   const ctx = {
     db,

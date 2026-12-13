@@ -193,6 +193,9 @@ describe('transfers take stock locks in the global order', () => {
         })),
         update: vi.fn(async () => ({ id: 'transfer', dispatchedAt: new Date() })),
       },
+      pharmacyStockBalance: {
+        findFirst: vi.fn(async () => ({ onHandUnits: 10, sealedPacks: 10, looseUnits: 10 })),
+      },
       pharmacyStockMovement: { create: movementCreate(trace) },
     };
     await dispatchTransfer(db as never, scope, 'transfer', 'dispatch');

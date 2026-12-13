@@ -26,7 +26,9 @@ import { CARD_TERMINAL_STALE_AFTER_MS, CARD_TERMINAL_TIMEOUT_MS } from './timing
 
 export { CARD_TERMINAL_STALE_AFTER_MS } from './timing';
 
-const SWEPT_STATUSES = OPEN_ATTEMPT_STATUSES.filter((status) => status !== 'MANUAL_REVIEW');
+const SWEPT_STATUSES = OPEN_ATTEMPT_STATUSES.filter(
+  (status) => status !== 'MANUAL_REVIEW' && status !== 'LATE_APPROVAL_REVIEW'
+);
 
 export type CardTerminalSweepCandidate = {
   organizationId: string;

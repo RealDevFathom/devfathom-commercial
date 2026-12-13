@@ -63,3 +63,22 @@ describe('assertHoldsCapabilities with wildcard grants', () => {
     ).resolves.toBeUndefined();
   });
 });
+
+describe('OW2: the all-branches ability is never put on a role', () => {
+  it.each([true, false])('refuses it for any editor, owner or not (owner: %s)', async (owner) => {
+    mocks.owner = owner;
+    await expect(
+      assertHoldsCapabilities(user, {} as never, ['pharmacy:all-branches'])
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: expect.stringContaining('never to a role'),
+    });
+  });
+  it('refuses it among other capabilities, and does not affect a wildcard', async () => {
+    mocks.owner = true;
+    await expect(
+      assertHoldsCapabilities(user, {} as never, ['finance:read', 'pharmacy:all-branches'])
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(assertHoldsCapabilities(user, {} as never, ['*'])).resolves.toBeUndefined();
+  });
+});

@@ -116,7 +116,12 @@ export function WinBackPreviewView({
                     </li>
                   ))}
                 </ul>
-                <div className="hidden overflow-x-auto lg:block">
+                <div
+                  role="region"
+                  aria-label="Customers who would be contacted"
+                  tabIndex={0}
+                  className="hidden overflow-x-auto lg:block focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
                   <table className="w-full text-sm">
                     <caption className="sr-only">Customers who would be contacted</caption>
                     <thead className="font-mono text-xs uppercase text-text-muted">

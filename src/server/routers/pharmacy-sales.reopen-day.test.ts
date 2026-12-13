@@ -41,6 +41,7 @@ import {
 import { annotateAudit } from '@/server/audit';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 const BRANCH = 'branch-1';
@@ -86,14 +87,14 @@ function fixture(
     pharmacyBranchAssignment: {
       findMany: vi.fn(async () => assigned.map((branchId) => ({ branchId }))),
     },
-    user: {
+    user: withReachUser({
       findUnique: vi.fn(async () => ({
         status: 'ACTIVE',
         organizationId: 'org-1',
         organizationRole: { permissions: rules },
         permissionOverrides: overrides,
       })),
-    },
+    }),
     pharmacyDrawerSession: { findFirst: vi.fn().mockResolvedValue(null) },
     pharmacyDailyClose: {
       findFirst: vi.fn().mockResolvedValue({ id: 'close-1', reopen: null }),

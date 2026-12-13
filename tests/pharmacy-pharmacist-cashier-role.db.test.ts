@@ -19,7 +19,15 @@ const migration = readFileSync(
 )
   .replace(/^BEGIN;$/m, '')
   .replace(/^COMMIT;$/m, '');
-const template = PHARMACY_ROLE_TEMPLATES.find((role) => role.key === 'pharmacist-cashier')!;
+const fullTemplate = PHARMACY_ROLE_TEMPLATES.find((role) => role.key === 'pharmacist-cashier')!;
+// DEV-958: `pharmacy:shift-close` joined this template later; 20261208000700 backfills it.
+// QA pack 08: the two `sop:*` grants joined later still; 20261208005000 backfills them.
+const template = {
+  ...fullTemplate,
+  capabilities: fullTemplate.capabilities.filter(
+    (capability) => capability !== 'pharmacy:shift-close' && !capability.startsWith('sop:')
+  ),
+};
 
 async function role(organizationId: string) {
   const rows = await client.query<{

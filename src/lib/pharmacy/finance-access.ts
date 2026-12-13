@@ -5,7 +5,6 @@ import {
 } from '@/lib/abac/pharmacy-finance-actions';
 import { hasModule } from '@/lib/entitlements';
 import { isSessionUsable } from '@/lib/auth/session-state';
-import { assignedRegisterBranchIds } from './controlled-register';
 import { TRPCError } from '@trpc/server';
 import type { TRPCContext } from '@/server/trpc';
 import { can, subjectFromSession, type CanOptions } from '@/lib/abac';
@@ -52,30 +51,6 @@ export async function requirePharmacyFinance(
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Finance permission is required.' });
 }
 
-/** Admission inside the tenant is independent of the finance grant. */
-export async function requireFinanceBranchAssignment(
-  ctx: Pick<TRPCContext, 'session' | 'db' | 'entitlements' | 'organization'>,
-  branchId: string
-) {
-  const user = ctx.session?.user;
-  const org = ctx.entitlements.organizationId;
-  if (
-    !user?.id ||
-    !org ||
-    org !== ctx.organization?.id ||
-    (user.organizationId && user.organizationId !== org)
-  )
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'Organization is outside your finance scope.',
-    });
-  if (
-    user.role !== 'ADMIN' &&
-    !(await assignedRegisterBranchIds(ctx.db, org, user.id)).includes(branchId)
-  )
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your finance scope.' });
-}
-
 /** The old administrator view and the licensed member view use the same branch picker. */
 export async function canOpenPharmacyFinance(
   ctx: Pick<TRPCContext, 'session' | 'db' | 'organization' | 'entitlements' | 'requestMeta'>
@@ -95,19 +70,6 @@ export async function canOpenPharmacyFinance(
       ip: ctx.requestMeta?.ip ?? null,
     }))
   );
-}
-
-export function financeBranchWhere(
-  organizationId: string,
-  user: { role?: string | null; id: string }
-) {
-  return {
-    organizationId,
-    active: true,
-    ...(user.role === 'ADMIN'
-      ? {}
-      : { branchAssignments: { some: { organizationId, userId: user.id, active: true } } }),
-  };
 }
 
 export async function canReadPharmacyLedger(ctx: TRPCContext) {

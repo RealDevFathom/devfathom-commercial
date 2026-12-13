@@ -145,7 +145,8 @@ export async function captureRefillReminder(
     }),
   ]);
   if (!branch) throw new RefillSupportError('BRANCH_NOT_FOUND');
-  if (!fill) throw new RefillSupportError('FILL_NOT_FOUND');
+  // A fill reversed by a voided sale was never dispensed, so it cannot start a reminder.
+  if (!fill || fill.reversedAt) throw new RefillSupportError('FILL_NOT_FOUND');
 
   const consent = await db.patientConsent.findFirst({
     where: {

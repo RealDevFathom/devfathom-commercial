@@ -312,11 +312,6 @@ test('journey 13: a manager records a short shift and carries the count into day
   await test.step('The live Counter report must show the closed shortage without a reload', async () => {
     const report = page.getByRole('region', { name: `Shift 1 · ${manager.name}`, exact: true });
     await expect(report).toBeVisible();
-    // Develop bug: LastShiftReport reuses CloseShift's fresh OPEN query. The close callback
-    // only invalidates drawerStatus (counter-console.tsx:4770), not shiftReport
-    // (counter-cash-shift-panel.tsx:130). Mark only this assertion after day/DB checks so
-    // a regression elsewhere is still unexpected. Remove when the live report refreshes.
-    test.fail(true, 'The Counter report stays Open after the shortage was saved');
     await expect(report.getByText('Closed · Short PKR 1.50', { exact: true })).toBeVisible();
   });
 });

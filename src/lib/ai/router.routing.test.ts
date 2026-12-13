@@ -250,6 +250,8 @@ const stored = (overrides: Partial<StoredAISettings>): StoredAISettings => ({
   ...overrides,
 });
 
+const BEDROCK_FIRST: Provider[] = ['bedrock', 'anthropic', 'openai'];
+
 const generate = (
   env: Record<string, string | undefined> = ENV,
   feature = 'ask-fathom',
@@ -343,8 +345,8 @@ describe('routing policy', () => {
   it.each([
     ['Auto', {}, ['anthropic', 'openai', 'bedrock']],
     ['Auto', { AI_PROVIDER: 'openai' }, ['openai', 'anthropic', 'bedrock']],
-    ['ForceBedrock', { AI_PROVIDER: 'openai' }, ['bedrock', 'anthropic', 'openai']],
-    ['ForceOpenAI', {}, ['openai', 'anthropic', 'bedrock']],
+    ['ForceBedrock', { AI_PROVIDER: 'openai' }, ['bedrock']],
+    ['ForceOpenAI', {}, ['openai']],
     ['Disabled', {}, []],
   ] as const)('mode %s with %j tries %j', (mode, env, expected) => {
     expect(candidateChain(resolveRoutingSettings(stored({ mode }), env), env)).toEqual(expected);
@@ -800,7 +802,8 @@ describe('workloads', () => {
 
     const forcedElsewhere = setup({ stored: stored({ mode: 'ForceOpenAI' }) });
     await generate(ENV, 'weekly-owner-summary');
-    expect(models(forcedElsewhere.calls)).toEqual(['anthropic:claude-opus-5-5']);
+    // A forced provider is exclusive for every workload, the pinned one included.
+    expect(providers(forcedElsewhere.calls)).toEqual(['openai']);
 
     const disabled = setup({ stored: stored({ mode: 'Disabled' }) });
     await expect(generate(ENV, 'weekly-owner-summary')).rejects.toMatchObject({
@@ -1010,7 +1013,7 @@ describe('streaming failover before the first output', () => {
   it('fails over when Bedrock answers 200 and then throttles before any output', async () => {
     quiet();
     const { calls, log, sleeps, recorded } = setup({
-      stored: stored({ mode: 'ForceBedrock' }),
+      stored: stored({ providerOrder: BEDROCK_FIRST }),
       behaviours: { bedrock: { parts: bedrockException('throttlingException') } },
     });
     await expect(routedStreamText().text).resolves.toBe('streamed from anthropic');
@@ -1026,7 +1029,7 @@ describe('streaming failover before the first output', () => {
     async (exception) => {
       quiet();
       const { calls } = setup({
-        stored: stored({ mode: 'ForceBedrock' }),
+        stored: stored({ providerOrder: BEDROCK_FIRST }),
         behaviours: { bedrock: { parts: bedrockException(exception) } },
       });
       await expect(routedStreamText().text).resolves.toBe('streamed from anthropic');
@@ -1254,11 +1257,18 @@ describe('prompts with images and Bedrock', () => {
     });
   });
 
-  it('skips a forced Bedrock for an image prompt and uses the next provider', async () => {
+  it('skips a first-in-order Bedrock for an image prompt and uses the next provider', async () => {
     quiet();
-    const { calls } = setup({ stored: stored({ mode: 'ForceBedrock' }) });
+    const { calls } = setup({ stored: stored({ providerOrder: BEDROCK_FIRST }) });
     await expect(imagePrompt()).resolves.toMatchObject({ text: 'answer from anthropic' });
     expect(providers(calls)).toEqual(['anthropic']);
+  });
+
+  it('fails a forced Bedrock for an image prompt instead of using another provider', async () => {
+    quiet();
+    const { calls } = setup({ stored: stored({ mode: 'ForceBedrock' }) });
+    await expect(imagePrompt()).rejects.toMatchObject({ name: 'AIUnavailableError' });
+    expect(calls).toEqual([]);
   });
 
   it('still sends text prompts to Bedrock', async () => {

@@ -191,8 +191,7 @@ describe('Excel/CSV header adapter', () => {
     );
   });
 
-  // buildRow keys evidence by header text, so the second identical header overwrites the first cell.
-  it.fails('preserves both source cells when a spreadsheet repeats an identical header', () => {
+  it('preserves both source cells when a spreadsheet repeats an identical header', () => {
     const result = profileTable(excelCsvProfiler, {
       headers: ['Product', 'Product'],
       rows: [['Synthetic first', 'Synthetic second']],

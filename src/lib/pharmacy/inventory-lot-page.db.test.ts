@@ -277,7 +277,12 @@ describeIfDatabase('P2c paged inventory lots', () => {
       )
     );
     // Available: L2 70 + L3 60 + L4 20 = 150 sellable; L1 50 expired; held 30 + 20 + 10.
-    expect(totals).toEqual({ sellableUnits: 150, expiredUnits: 50, heldUnits: 60 });
+    expect(totals).toEqual({
+      sellableUnits: 150,
+      expiredUnits: 50,
+      heldUnits: 60,
+      recalledUnits: 0,
+    });
   });
 
   it('pages without overlap or gap and clamps a page past the end', async () => {
@@ -315,7 +320,12 @@ describeIfDatabase('P2c paged inventory lots', () => {
         READ_AT
       )
     );
-    expect(totals).toEqual({ sellableUnits: 0, expiredUnits: 0, heldUnits: 0 });
+    expect(totals).toEqual({
+      sellableUnits: 0,
+      expiredUnits: 0,
+      heldUnits: 0,
+      recalledUnits: 0,
+    });
   });
 
   it('names the lot a draft receipt copies its pack from, only within the branch', async () => {
@@ -509,5 +519,34 @@ describeIfDatabase('P2c lot pickers reach any lot of a large branch', () => {
       )
     );
     expect(foreign.rows).toEqual([]);
+  });
+});
+
+describeIfDatabase('QA pack 08 recalled stock in the unit totals', () => {
+  it('counts units on a recalled batch as held, never as available', async () => {
+    const org = await tenant('recalled');
+    const totals = await deps.withTenantDb(org, async (db) => {
+      const site = await branch(db, org, 'r1', ['Gamma', 'Delta']);
+      await lot(db, site, 'Gamma', 200, 40);
+      await lot(db, site, 'Delta', 200, 25);
+      const recalled = await db.pharmacyManufacturingBatch.findFirstOrThrow({
+        where: { organizationId: org, medicineId: site.medicines.Gamma!.id },
+      });
+      await db.pharmacyManufacturingBatch.update({
+        where: { id: recalled.id },
+        data: { state: 'RECALLED', stateReason: 'pack 08 test', stateChangedAt: new Date() },
+      });
+      return deps.page.readInventoryStockTotals(
+        db,
+        { organizationId: org, branchId: site.branchId },
+        READ_AT
+      );
+    });
+    expect(totals).toEqual({
+      sellableUnits: 25,
+      expiredUnits: 0,
+      heldUnits: 40,
+      recalledUnits: 40,
+    });
   });
 });

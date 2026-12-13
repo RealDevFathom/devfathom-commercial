@@ -34,7 +34,7 @@ describe('DEV-41 remaining disabled explanations in dialogs', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: /Open bills/ }));
     const list = screen.getByRole('list', { name: 'Open and held bills' });
-    for (const name of ['Resume', 'Void']) {
+    for (const name of [/^Resume/, /^Void bill/]) {
       const button = within(list).getByRole('button', { name });
       expect(button).toBeDisabled();
       expect(button).toHaveAccessibleDescription(
@@ -45,7 +45,7 @@ describe('DEV-41 remaining disabled explanations in dialogs', () => {
       fireEvent.click(button);
     }
     if (paid)
-      expect(within(list).getByRole('button', { name: 'Void' })).toHaveAccessibleDescription(
+      expect(within(list).getByRole('button', { name: /^Void bill/ })).toHaveAccessibleDescription(
         expect.stringContaining('must refund it')
       );
     expect(onResume).not.toHaveBeenCalled();
@@ -66,11 +66,11 @@ describe('DEV-41 remaining disabled explanations in dialogs', () => {
       />
     );
     fireEvent.click(screen.getByRole('button', { name: /Open bills/ }));
-    expect(screen.getByRole('button', { name: 'On this counter' })).toHaveAccessibleDescription(
+    expect(screen.getByRole('button', { name: /^On this counter/ })).toHaveAccessibleDescription(
       'This bill is already on this counter.'
     );
-    expect(screen.getByRole('button', { name: 'Void' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Void' })).not.toHaveAccessibleDescription();
+    expect(screen.getByRole('button', { name: /^Void bill/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Void bill/ })).not.toHaveAccessibleDescription();
   });
 
   it('explains the required void reason, including Other, then clears the explanation', () => {

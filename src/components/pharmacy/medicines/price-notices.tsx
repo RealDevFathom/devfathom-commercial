@@ -1,7 +1,8 @@
 'use client';
 
 import { useState } from 'react';
-import { Button } from '@/components/ui/button';
+import Link from 'next/link';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
@@ -109,8 +110,11 @@ export function PriceNoticesView({
   const [page, setPage] = useState(1);
   if (forbidden)
     return (
-      <SectionCard title="Price review permission required" titleLevel={2}>
-        <p role="alert">Ask your administrator for pharmacy safety access.</p>
+      <SectionCard title="You cannot open price notices" titleLevel={2}>
+        <p role="alert">You cannot open price notices. Ask the owner.</p>
+        <Link href="/pharmacy/counter" className={`${buttonVariants({ variant: 'outline' })} mt-4`}>
+          Back to the Counter
+        </Link>
       </SectionCard>
     );
   if (loading)
@@ -215,7 +219,7 @@ export function PriceNoticesView({
             >
               <table className="w-full text-sm">
                 <caption className="sr-only">Current pack variance, PKR</caption>
-                <thead className="border-b border-border-default text-left font-mono text-xs uppercase">
+                <thead className="border-b border-border-default text-left font-mono text-xs tracking-wide text-text-muted uppercase">
                   <tr>
                     {[
                       'Medicine / presentation',
@@ -340,7 +344,7 @@ export function PriceNoticesView({
           >
             <table className="w-full text-sm">
               <caption className="sr-only">Mapped pack price notices, PKR</caption>
-              <thead className="border-b border-border-default text-left font-mono text-xs uppercase">
+              <thead className="border-b border-border-default text-left font-mono text-xs tracking-wide text-text-muted uppercase">
                 <tr>
                   {[
                     'Medicine / presentation',
@@ -487,7 +491,7 @@ export function PriceOverridesView({
           >
             <table className="w-full text-sm">
               <caption className="sr-only">Preserved branch override versions, PKR</caption>
-              <thead className="border-b border-border-default text-left font-mono text-xs uppercase">
+              <thead className="border-b border-border-default text-left font-mono text-xs tracking-wide text-text-muted uppercase">
                 <tr>
                   {[
                     'Branch',

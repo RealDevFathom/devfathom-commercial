@@ -21,6 +21,7 @@ import { previewOwnerImport, commitOwnerImport } from '@/lib/pharmacy/migration/
 import { recordTrpcAudit } from '../audit';
 import { pharmacyOwnerImportRouter } from './pharmacy-owner-import';
 import { router, type TRPCContext } from '../trpc';
+import { withReach } from '../../../tests/helpers/branch-reach-fakes';
 
 const root = router({ pharmacyOwnerImport: pharmacyOwnerImportRouter });
 const payload = {
@@ -33,19 +34,23 @@ const payload = {
   confirmed: true as const,
 };
 function makeDb() {
-  return {
-    user: {
-      findUnique: vi.fn().mockResolvedValue({ organizationRole: null, permissionOverrides: [] }),
-      // The tenant owner (an ADMIN with no role yet) reaches every branch.
-      findFirst: vi.fn().mockResolvedValue({ organizationRole: null }),
+  return withReach(
+    {
+      user: {
+        findUnique: vi.fn().mockResolvedValue({ organizationRole: null, permissionOverrides: [] }),
+      },
+      pharmacyBranch: { findMany: vi.fn().mockResolvedValue([{ id: 'branch_a', name: 'A' }]) },
+      pharmacyStockLocation: {
+        findMany: vi
+          .fn()
+          .mockResolvedValue([{ id: 'location_a', branchId: 'branch_a', name: 'Store' }]),
+      },
+      // The owner by the one rule: all-capability access (the system Owner role) AND role ADMIN,
+      // answered through the branch-reach resolver's reads below.
     },
-    pharmacyBranch: { findMany: vi.fn().mockResolvedValue([{ id: 'branch_a', name: 'A' }]) },
-    pharmacyStockLocation: {
-      findMany: vi
-        .fn()
-        .mockResolvedValue([{ id: 'location_a', branchId: 'branch_a', name: 'Store' }]),
-    },
-  };
+    'owner',
+    { branches: ['branch_a'] }
+  );
 }
 let db = makeDb();
 function caller(

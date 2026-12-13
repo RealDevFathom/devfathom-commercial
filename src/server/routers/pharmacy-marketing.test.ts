@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   growthGenerate: vi.fn(),
   organization: vi.fn(),
   branch: vi.fn(),
+  branchList: vi.fn(),
   history: vi.fn(),
   transaction: vi.fn(),
   settings: vi.fn(),
@@ -21,6 +22,15 @@ const mocks = vi.hoisted(() => ({
   capture: vi.fn(),
   audit: vi.fn(),
   freshTransaction: vi.fn(),
+  updatePolicy: vi.fn(),
+  resumePolicy: vi.fn(),
+}));
+vi.mock('@/lib/pharmacy/marketing-send-policy', async () => ({
+  ...(await vi.importActual<typeof import('@/lib/pharmacy/marketing-send-policy')>(
+    '@/lib/pharmacy/marketing-send-policy'
+  )),
+  updateMarketingSendPolicy: mocks.updatePolicy,
+  resumeMarketingSending: mocks.resumePolicy,
 }));
 vi.mock('@/lib/tenancy/scoped-db', () => ({
   createTenantDb: vi.fn(),
@@ -67,17 +77,23 @@ vi.mock('@/lib/ai/growth-recommendations', async () => ({
   )),
   generateGrowthRecommendations: mocks.growthGenerate,
 }));
+import { withReach, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 import { pharmacyMarketingRouter } from './pharmacy-marketing';
 import { WhatsAppComplianceError } from '@/lib/pharmacy/marketing-service';
 import { lintWhatsAppMessage } from '@/lib/pharmacy/whatsapp/compliance-linter';
-function caller(role = 'ADMIN') {
-  const transactionDb = {
-    user: { findFirst: mocks.actor, findUnique: mocks.permissions },
-    $queryRaw: mocks.branchMatch,
-    organization: { findUnique: mocks.organization },
-    pharmacyBranch: { findFirst: mocks.branch },
-    auditLog: { create: mocks.audit },
-  };
+/** OW4: by default a role ADMIN assigned to branch-a only. */
+function caller(role = 'ADMIN', who: { kind?: ReachKind; assigned?: string[] } = {}) {
+  const transactionDb = withReach(
+    {
+      user: { findFirst: mocks.actor, findUnique: mocks.permissions },
+      $queryRaw: mocks.branchMatch,
+      organization: { findUnique: mocks.organization },
+      pharmacyBranch: { findFirst: mocks.branch, findMany: mocks.branchList },
+      auditLog: { create: mocks.audit },
+    } as never,
+    who.kind ?? 'admin',
+    { branches: ['branch-a', 'branch-b'], assigned: who.assigned ?? ['branch-a'] }
+  ) as Record<string, unknown>;
   const db = { ...transactionDb, $transaction: mocks.transaction };
   mocks.transaction.mockImplementation((fn) => fn(transactionDb));
   return pharmacyMarketingRouter.createCaller({
@@ -453,6 +469,26 @@ describe('marketing send policy procedures (DEV-24)', () => {
       expect(mocks.transaction).not.toHaveBeenCalled();
     }
   );
+  it('OW4b: refuses an assigned administrator both writes on the organisation-wide policy', async () => {
+    await expect(caller('ADMIN').updateSendPolicy(settings)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: expect.stringContaining('apply to every branch'),
+    });
+    await expect(caller('ADMIN').resumeSending(input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: expect.stringContaining('apply to every branch'),
+    });
+    expect(mocks.updatePolicy).not.toHaveBeenCalled();
+    expect(mocks.resumePolicy).not.toHaveBeenCalled();
+  });
+  it.each(['owner', 'holder'] as const)('OW4b: lets the %s change the policy', async (kind) => {
+    mocks.updatePolicy.mockResolvedValue({ ok: true });
+    mocks.resumePolicy.mockResolvedValue({ ok: true });
+    await caller('ADMIN', { kind }).updateSendPolicy(settings);
+    await caller('ADMIN', { kind }).resumeSending(input);
+    expect(mocks.updatePolicy).toHaveBeenCalledTimes(1);
+    expect(mocks.resumePolicy).toHaveBeenCalledTimes(1);
+  });
   it('rejects a weekly cap above the monthly cap before any transaction', async () => {
     await expect(caller().updateSendPolicy({ ...settings, weeklyMax: 3 })).rejects.toThrow();
     expect(mocks.transaction).not.toHaveBeenCalled();
@@ -590,5 +626,63 @@ describe('marketing follows the admin permission, not the session role (DEV-965)
   it('still lets an ADMIN with no rules about it open Marketing', async () => {
     mocks.permissions.mockResolvedValue({ organizationRole: null, permissionOverrides: [] });
     await expect(caller('ADMIN').history(input)).resolves.toEqual({ campaigns: [] });
+  });
+});
+
+describe('marketing branch reach (OW4)', () => {
+  const other = { branchId: 'branch-b' };
+  const refusal = {
+    code: 'FORBIDDEN',
+    message: 'An active pharmacy branch is required. Activate a branch or ask for access to one.',
+  };
+
+  it.each([
+    ['history', (api: ReturnType<typeof caller>) => api.history(other)],
+    ['sendPolicy', (api: ReturnType<typeof caller>) => api.sendPolicy(other)],
+    ['growthHistory', (api: ReturnType<typeof caller>) => api.growthHistory(other)],
+    ['basketHistory', (api: ReturnType<typeof caller>) => api.basketHistory(other)],
+  ] as const)('%s refuses an administrator assigned only to another branch', async (_n, run) => {
+    mocks.branch.mockResolvedValue({ id: 'branch-b' });
+    await expect(run(caller())).rejects.toMatchObject(refusal);
+    expect(mocks.history).not.toHaveBeenCalled();
+    expect(mocks.growthHistory).not.toHaveBeenCalled();
+  });
+
+  it('refuses an administrator with no assignment, though they hold admin:access', async () => {
+    await expect(caller('ADMIN', { assigned: [] }).history(input)).rejects.toMatchObject(refusal);
+    expect(mocks.history).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'holder'] as const)(
+    'admits the %s at a branch they are not assigned to',
+    async (kind) => {
+      mocks.branch.mockResolvedValue({ id: 'branch-b' });
+      await caller('ADMIN', { kind, assigned: [] }).history(other);
+      expect(mocks.history).toHaveBeenCalled();
+    }
+  );
+
+  it('admits an assigned administrator at their own branch only', async () => {
+    await caller().history(input);
+    expect(mocks.history).toHaveBeenCalledTimes(1);
+    mocks.branch.mockResolvedValue({ id: 'branch-b' });
+    await expect(caller().history(other)).rejects.toMatchObject(refusal);
+    expect(mocks.history).toHaveBeenCalledTimes(1);
+  });
+
+  it('growth work re-checks reach inside its own transaction', async () => {
+    mocks.branch.mockResolvedValue({ id: 'branch-b' });
+    await expect(caller().growthHistory(other)).rejects.toMatchObject(refusal);
+    expect(mocks.growthHistory).not.toHaveBeenCalled();
+  });
+
+  it('the branch list shows only reached branches', async () => {
+    mocks.branchList.mockResolvedValue([{ id: 'branch-a', name: 'Main' }]);
+    await expect(caller().branches()).resolves.toEqual([{ id: 'branch-a', name: 'Main' }]);
+    expect(mocks.branchList).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org-a', active: true, id: { in: ['branch-a'] } },
+      })
+    );
   });
 });

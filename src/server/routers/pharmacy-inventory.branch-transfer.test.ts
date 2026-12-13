@@ -173,6 +173,11 @@ function makeDb(options: Options = {}) {
       createMany: vi.fn().mockResolvedValue({ count: 1 }),
       update: vi.fn().mockResolvedValue({}),
     },
+    pharmacyStockBalance: {
+      findFirst: vi
+        .fn()
+        .mockResolvedValue({ onHandUnits: 1100, sealedPacks: 100, looseUnits: 100 }),
+    },
     pharmacyStockMovement: {
       create: vi.fn(async ({ data }: { data: object }) => ({
         id: 'movement',

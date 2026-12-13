@@ -50,6 +50,7 @@ import { onHand } from '@/lib/pharmacy/stock-ledger';
 import { recordTrpcAudit } from '@/server/audit';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 
@@ -90,7 +91,7 @@ function fixture(requireApprovalAuthenticator = false) {
     },
     // DEV-607: addLine admits only an active counter member assigned to the branch.
     // #520: the override approver is the session actor, resolved from the database.
-    user: {
+    user: withReachUser({
       findUnique: vi.fn(async () => ({
         status: 'ACTIVE',
         organizationId: 'org-1',
@@ -103,7 +104,7 @@ function fixture(requireApprovalAuthenticator = false) {
         status: 'ACTIVE',
         role: 'EMPLOYEE',
       })),
-    },
+    }),
     pharmacyBranchAssignment: { findMany: vi.fn(async () => [{ branchId: 'branch-1' }]) },
     pharmacyInventoryLot: { findMany: lotRead },
     // Integrated tip: addLine first reads the medicine to route controlled lines; these are not.

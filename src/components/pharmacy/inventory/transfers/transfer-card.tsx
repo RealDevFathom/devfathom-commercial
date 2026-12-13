@@ -25,8 +25,12 @@ import {
   type TransferBoardRow,
 } from './transfer-presentation';
 import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
+import { formatWorkspaceDate, pharmacyShopTimezone } from '@/lib/timezone';
 
-const when = (value: Date | string) =>
+/** A day on the workspace's own calendar, so work after midnight is not filed under yesterday. */
+const when = (value: Date | string, timeZone: string) => formatWorkspaceDate(value, timeZone);
+
+const lotDay = (value: Date | string) =>
   new Intl.DateTimeFormat('en-PK', { dateStyle: 'medium' }).format(new Date(value));
 
 /** One transfer: what moves, where it stands, and the next step this branch owns. */
@@ -38,7 +42,10 @@ export function TransferCard({
   action,
   soloApprover = false,
   approvalKind,
+  timeZone = pharmacyShopTimezone(undefined),
 }: {
+  /** The workspace time zone; the shop default when the page does not pass one. */
+  timeZone?: string;
   transfer: TransferBoardRow;
   branchId: string;
   currentUserId: string;
@@ -71,11 +78,12 @@ export function TransferCard({
             {transfer.toBranch.name ?? 'Destination branch'}
           </h3>
           <p className="mt-1 text-xs text-text-muted">
-            {transfer.status === 'DRAFT' ? 'Requested' : 'Allocated'} {when(transfer.createdAt)}
+            {transfer.status === 'DRAFT' ? 'Requested' : 'Allocated'}{' '}
+            {when(transfer.createdAt, timeZone)}
             {transfer.allocatedByName ? ` by ${transfer.allocatedByName}` : ''}
             {transfer.approvedByName ? ` · approved by ${transfer.approvedByName}` : ''}
-            {transfer.dispatchedAt ? ` · dispatched ${when(transfer.dispatchedAt)}` : ''}
-            {transfer.receivedAt ? ` · closed ${when(transfer.receivedAt)}` : ''}
+            {transfer.dispatchedAt ? ` · dispatched ${when(transfer.dispatchedAt, timeZone)}` : ''}
+            {transfer.receivedAt ? ` · closed ${when(transfer.receivedAt, timeZone)}` : ''}
             {transfer.receivedByName ? ` by ${transfer.receivedByName}` : ''}
           </p>
           {transfer.fromLicenceNumber && transfer.toLicenceNumber ? (
@@ -91,53 +99,59 @@ export function TransferCard({
         />
       </div>
 
-      <div className="mt-4 overflow-x-auto">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Medicine / batch</TableHead>
-              <TableHead>Expiry</TableHead>
-              <TableHead>Pick → put</TableHead>
-              <TableHead className="text-right">Sent</TableHead>
-              <TableHead className="text-right">Received</TableHead>
-              <TableHead className="text-right">Variance</TableHead>
+      <Table
+        containerProps={{
+          role: 'region',
+          'aria-label': `Lines of transfer ${reference}`,
+          tabIndex: 0,
+          className:
+            'mt-4 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+        }}
+      >
+        <TableHeader>
+          <TableRow>
+            <TableHead>Medicine / batch</TableHead>
+            <TableHead>Expiry</TableHead>
+            <TableHead>Pick → put</TableHead>
+            <TableHead className="text-right">Sent</TableHead>
+            <TableHead className="text-right">Received</TableHead>
+            <TableHead className="text-right">Variance</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {transfer.lines.map((line) => (
+            <TableRow key={line.id}>
+              <TableCell>
+                <span className="font-medium text-text-strong">{line.medicineName}</span>
+                <span className="block text-xs text-text-muted">
+                  {batchPhrase(line.batchNumber)}
+                </span>
+              </TableCell>
+              <TableCell>{formatLotExpiry(line.expiresAt, lotDay)}</TableCell>
+              <TableCell className="text-sm">
+                {line.sourceLocation?.name ?? 'Unknown'} →{' '}
+                {line.destinationLocation?.name ?? 'Unknown'}
+              </TableCell>
+              <TableCell className="text-right tabular-nums">
+                {line.quantityUnits}
+                <span className="block text-xs text-text-muted">
+                  {line.sealedPacks} sealed + {line.looseUnits} loose
+                </span>
+              </TableCell>
+              <TableCell className="text-right tabular-nums">{line.receivedUnits}</TableCell>
+              <TableCell className="text-right tabular-nums">
+                {line.varianceUnits > 0 ? (
+                  <span className="text-warning" title={line.varianceReason ?? undefined}>
+                    −{line.varianceUnits} written off
+                  </span>
+                ) : (
+                  '—'
+                )}
+              </TableCell>
             </TableRow>
-          </TableHeader>
-          <TableBody>
-            {transfer.lines.map((line) => (
-              <TableRow key={line.id}>
-                <TableCell>
-                  <span className="font-medium text-text-strong">{line.medicineName}</span>
-                  <span className="block text-xs text-text-muted">
-                    {batchPhrase(line.batchNumber)}
-                  </span>
-                </TableCell>
-                <TableCell>{formatLotExpiry(line.expiresAt, when)}</TableCell>
-                <TableCell className="text-sm">
-                  {line.sourceLocation?.name ?? 'Unknown'} →{' '}
-                  {line.destinationLocation?.name ?? 'Unknown'}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {line.quantityUnits}
-                  <span className="block text-xs text-text-muted">
-                    {line.sealedPacks} sealed + {line.looseUnits} loose
-                  </span>
-                </TableCell>
-                <TableCell className="text-right tabular-nums">{line.receivedUnits}</TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {line.varianceUnits > 0 ? (
-                    <span className="text-warning" title={line.varianceReason ?? undefined}>
-                      −{line.varianceUnits} written off
-                    </span>
-                  ) : (
-                    '—'
-                  )}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
+          ))}
+        </TableBody>
+      </Table>
 
       <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
         {SLIP_STATUSES.has(transfer.status) ? (

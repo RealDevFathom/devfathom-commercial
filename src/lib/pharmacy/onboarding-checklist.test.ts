@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BRANCH_CANNOT_SELL_MESSAGE } from './approval-status';
 import { readFileSync } from 'node:fs';
 import { VERTICALS } from '@/lib/vertical-catalog';
 
@@ -80,6 +81,61 @@ describe('pharmacy onboarding checklist', () => {
     expect(met.state).toBe('DONE');
     expect(met.why).toBe(PHARMACY_GATE_GUIDANCE.PREMISES_AND_LICENCES.done);
     expect(met.blocksActivation).toBe(false);
+  });
+
+  describe('Step 4 counts every active branch (QA 11.09)', () => {
+    const row = (branchLicence?: { operating: number; total: number }, context = {}) => {
+      const readiness = {
+        ...evaluateReadiness('org_1', [], {}),
+        ...(branchLicence ? { branchLicence } : {}),
+      };
+      return pharmacyOnboardingChecklist(readiness, context).items.find(
+        (item) => item.key === 'PREMISES_AND_LICENCES'
+      )!;
+    };
+
+    it('shows "n of m branches" and the shared sentence when some branches cannot sell', () => {
+      const { why } = row({ operating: 2, total: 3 });
+      expect(why).toContain('2 of 3 branches can sell today.');
+      expect(why).toContain(BRANCH_CANNOT_SELL_MESSAGE);
+      expect(why).toContain(PHARMACY_GATE_GUIDANCE.PREMISES_AND_LICENCES.todo);
+    });
+
+    it('shows the count without the sentence when every branch can sell', () => {
+      const { why } = row({ operating: 3, total: 3 });
+      expect(why).toContain('3 of 3 branches can sell today.');
+      expect(why).not.toContain(BRANCH_CANNOT_SELL_MESSAGE);
+    });
+
+    it('keeps the expired-licence guidance beside the count', () => {
+      const { why } = row(
+        { operating: 0, total: 1 },
+        {
+          at: new Date('2026-10-21T00:00:00.000Z'),
+          licenceValidTo: new Date('2026-10-20T00:00:00.000Z'),
+        }
+      );
+      expect(why).toContain('0 of 1 branch can sell today.');
+      expect(why).toContain('The branch licence expired on 2026-10-20.');
+    });
+
+    it('leaves the row as it was when no count was taken or no branch is active', () => {
+      expect(row().why).toBe(PHARMACY_GATE_GUIDANCE.PREMISES_AND_LICENCES.todo);
+      expect(row({ operating: 0, total: 0 }).why).toBe(
+        PHARMACY_GATE_GUIDANCE.PREMISES_AND_LICENCES.todo
+      );
+    });
+
+    it('does not change any other step', () => {
+      const withCount = pharmacyOnboardingChecklist({
+        ...evaluateReadiness('org_1', [], {}),
+        branchLicence: { operating: 1, total: 2 },
+      });
+      const without = pharmacyOnboardingChecklist(evaluateReadiness('org_1', [], {}));
+      expect(withCount.items.filter((item) => item.key !== 'PREMISES_AND_LICENCES')).toEqual(
+        without.items.filter((item) => item.key !== 'PREMISES_AND_LICENCES')
+      );
+    });
   });
 
   it('names an expired licence date in the blocked premises and licences step', () => {

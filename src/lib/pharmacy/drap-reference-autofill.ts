@@ -473,7 +473,7 @@ export function registrationIdentityConflicts(
 
 export const ADD_MEDICINE_FORM_SOURCE = 'add-medicine-form';
 export const ADD_MEDICINE_FORM_RIGHTS: ConnectorRights = {
-  acquisition: 'Entered by an authorized catalogue editor',
+  acquisition: 'Entered by an authorized catalog editor',
   cache: 'Tenant-controlled operational cache',
   redistribution: 'Not permitted outside the tenant workspace',
   deletion: 'Subject to tenant retention and legal-hold policy',

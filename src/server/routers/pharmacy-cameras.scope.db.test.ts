@@ -27,6 +27,8 @@ describe.skipIf(!databaseUrl)('configured pharmacy camera scope on PostgreSQL', 
   const foreignOrganizationId = `camera-scope-foreign-${suffix}`;
   const managerId = `scope-manager-${suffix}`;
   const adminId = `scope-admin-${suffix}`;
+  const ownerId = `scope-owner-${suffix}`;
+  const holderId = `scope-holder-${suffix}`;
   const branchA = `branch-a-${suffix}`; // manager is assigned here
   const branchB = `branch-b-${suffix}`; // sibling, manager is not assigned
   const branchClosed = `branch-closed-${suffix}`; // inactive
@@ -55,7 +57,11 @@ describe.skipIf(!databaseUrl)('configured pharmacy camera scope on PostgreSQL', 
       status: 'ACTIVE',
     }) as const;
   const manager = person(managerId, 'EMPLOYEE');
+  // OW3: role ADMIN alone reaches only assigned branches; the owner and the holder of the
+  // personal all-branches grant reach every active one.
   const admin = person(adminId, 'ADMIN');
+  const owner = person(ownerId, 'ADMIN');
+  const holder = person(holderId, 'EMPLOYEE');
   const support = {
     supportSessionId: `support-${suffix}`,
     organizationId,
@@ -114,8 +120,28 @@ describe.skipIf(!databaseUrl)('configured pharmacy camera scope on PostgreSQL', 
           permissions: { create: { organizationId, capability: 'admin:access', effect: 'ALLOW' } },
         },
       });
-      for (const user of [manager, admin])
-        await db.user.create({ data: { ...user, organizationRoleId: role.id } });
+      const ownerRole = await db.organizationRole.create({
+        data: {
+          organizationId,
+          key: 'owner',
+          name: 'Owner',
+          isSystem: true,
+          permissions: { create: { organizationId, capability: 'admin:access', effect: 'ALLOW' } },
+        },
+      });
+      for (const user of [manager, admin, owner, holder])
+        await db.user.create({
+          data: { ...user, organizationRoleId: user.id === ownerId ? ownerRole.id : role.id },
+        });
+      await db.userPermissionOverride.create({
+        data: {
+          organizationId,
+          userId: holderId,
+          capability: 'pharmacy:all-branches',
+          effect: 'ALLOW',
+          reason: 'OW3 personal all-branches grant',
+        },
+      });
       await db.pharmacyBranch.createMany({
         data: [branchA, branchB, branchClosed].map((id) => ({
           id,
@@ -284,14 +310,27 @@ describe.skipIf(!databaseUrl)('configured pharmacy camera scope on PostgreSQL', 
       expect(result.cameras.map((c) => c.id)).toEqual([cameraA]);
     });
 
-    it('lets a role ADMIN see every active branch, gateway and camera of the organisation only', async () => {
+    it('shows a mere role ADMIN with no assignment no branch, gateway or camera', async () => {
       const result = await as(admin)((api) => api.workspace());
-      expect(result.branches.map((b) => b.id).sort()).toEqual([branchA, branchB].sort());
-      expect(result.gateways.map((g) => g.id).sort()).toEqual([gatewayA, gatewayB].sort());
-      expect(result.cameras.map((c) => c.id).sort()).toEqual([cameraA, cameraB].sort());
-      expect(JSON.stringify(result)).not.toContain(foreignBranch);
-      expect(JSON.stringify(result)).not.toContain(foreignCamera);
+      expect(result.branches).toEqual([]);
+      expect(result.gateways).toEqual([]);
+      expect(result.cameras).toEqual([]);
     });
+
+    it.each([
+      ['the owner', owner],
+      ['a holder of the all-branches grant', holder],
+    ])(
+      'lets %s see every active branch, gateway and camera of the organisation only',
+      async (_label, user) => {
+        const result = await as(user)((api) => api.workspace());
+        expect(result.branches.map((b) => b.id).sort()).toEqual([branchA, branchB].sort());
+        expect(result.gateways.map((g) => g.id).sort()).toEqual([gatewayA, gatewayB].sort());
+        expect(result.cameras.map((c) => c.id).sort()).toEqual([cameraA, cameraB].sort());
+        expect(JSON.stringify(result)).not.toContain(foreignBranch);
+        expect(JSON.stringify(result)).not.toContain(foreignCamera);
+      }
+    );
 
     it('refuses a support session in configured mode', async () => {
       await expect(as(manager, true)((api) => api.workspace())).rejects.toMatchObject({
@@ -392,10 +431,23 @@ describe.skipIf(!databaseUrl)('configured pharmacy camera scope on PostgreSQL', 
       ).resolves.toEqual({ days: 21, gateways: 1 });
     });
 
-    it('a role ADMIN gets the specific refusal for a camera that is missing', async () => {
+    it.each([
+      ['the owner', owner],
+      ['a holder of the all-branches grant', holder],
+    ])('%s gets the specific refusal for a camera that is missing', async (_label, user) => {
       await expect(
-        as(admin)((api) => api.configure({ cameraId: absentCamera, preset: null, enabled: false }))
+        as(user)((api) => api.configure({ cameraId: absentCamera, preset: null, enabled: false }))
       ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    });
+
+    it('a mere role ADMIN gets the same uniform refusal for a sibling camera as for a missing one', async () => {
+      const before = await snapshot();
+      const call = (cameraId: string) =>
+        as(admin)((api) => api.configure({ cameraId, preset: 'COUNTER', enabled: true }));
+      const absent = await refusal(call(absentCamera));
+      expect(await refusal(call(cameraB))).toEqual(absent);
+      expect(await refusal(call(cameraA))).toEqual(absent);
+      expect(await snapshot()).toEqual(before);
     });
   });
 });

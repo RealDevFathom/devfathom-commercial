@@ -801,3 +801,63 @@ describe('owner chart dashboard', () => {
     expect(screen.queryByRole('heading', { name: 'Branches today' })).toBeNull();
   });
 });
+
+describe('QA pack 09 dashboard numbers', () => {
+  const stockWidget = (container: HTMLElement) =>
+    within(container.querySelector<HTMLElement>('[data-widget="stock"]')!);
+
+  it('shows the known stock-alert count and names the branches not calculated yet', () => {
+    state.branches = query({
+      branches: [
+        { id: 'g1', name: 'Gulberg' },
+        { id: 'j1', name: 'Johar Town' },
+      ],
+    });
+    state.command = query({
+      freshness: { asOf: '2026-09-04T10:00:00Z', source: 'transactional pharmacy ledgers' },
+      permissions: { operational: true, financial: false },
+      metrics: { openStockSignals: 286, recommendedOrders: 12 },
+      reorderByBranch: [
+        { branchId: 'g1', count: 286 },
+        { branchId: 'j1', count: null },
+      ],
+      signalsNotCalculatedBranchIds: ['j1'],
+    });
+    const { container } = render(<PharmacyDashboardContent role="ADMIN" />);
+    const stock = stockWidget(container);
+    expect(stock.getByText('286')).toBeVisible();
+    expect(stock.queryByText('Not calculated yet')).not.toBeInTheDocument();
+    expect(stock.getAllByText('286 at Gulberg; Johar Town not calculated yet')).toHaveLength(1);
+    expect(stock.getByText('12 at Gulberg; Johar Town not calculated yet')).toBeVisible();
+  });
+
+  it('prints "As of" on the workspace clock, not the browser clock', () => {
+    state.zone = 'Asia/Karachi';
+    try {
+      state.command = query({
+        freshness: { asOf: '2026-09-04T20:30:00Z', source: 'transactional pharmacy ledgers' },
+        permissions: { operational: true, financial: false },
+        metrics: {},
+      });
+      render(<PharmacyDashboardContent role="ADMIN" />);
+      expect(
+        screen.getByText('As of 5 Sep 2026, 1:30 AM PKT · transactional pharmacy ledgers')
+      ).toBeVisible();
+    } finally {
+      state.zone = 'UTC';
+    }
+  });
+
+  it('gives Edit dashboard and Open report a 44 px touch target', () => {
+    state.catalog = query({
+      metrics: CATALOG_METRICS.map((metric) => ({ ...metric, drillThrough: '/pharmacy/reports' })),
+      reports: [],
+      permissions: { operational: true, financial: false },
+    });
+    render(<PharmacyDashboardContent role="ADMIN" />);
+    expect(screen.getByRole('button', { name: 'Edit dashboard' })).toHaveClass('h-11');
+    const links = screen.getAllByRole('link', { name: /^Open report:/ });
+    expect(links.length).toBeGreaterThan(0);
+    for (const link of links) expect(link).toHaveClass('h-11');
+  });
+});

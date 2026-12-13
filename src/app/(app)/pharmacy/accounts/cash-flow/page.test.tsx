@@ -2,6 +2,12 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { TRPCError } from '@trpc/server';
 import { redirect } from 'next/navigation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
+// the person reaches every branch the page lists.
+vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
+  reachedBranchFilter: async () => () => true,
+}));
 
 const mocks = vi.hoisted(() => ({
   actor: vi.fn(),
@@ -53,7 +59,11 @@ async function show(query = filters) {
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.actor.mockResolvedValue({ session: {}, organization: { id: scope.organizationId } });
-  mocks.context.mockResolvedValue({ db, entitlements: { organizationId: scope.organizationId } });
+  mocks.context.mockResolvedValue({
+    db,
+    entitlements: { organizationId: scope.organizationId },
+    session: { user: { id: 'user-1' } },
+  });
   mocks.branches.mockResolvedValue([{ id: scope.branchId, name: 'Main branch' }]);
   db.$transaction.mockImplementation((run: (client: unknown) => unknown) => run(tx));
   mocks.financialStatements.mockResolvedValue({ scope, accounts });
@@ -176,8 +186,8 @@ describe('cash-flow page', () => {
         .getAllByRole('listitem')
         .map((li) => li.textContent)
     ).toEqual([
-      'CASH · DEBIT · PKR 9007199254740993.12',
-      'SALES_CLEARING · CREDIT · PKR 9007199254740993.12',
+      'Cash · DEBIT · PKR 9007199254740993.12',
+      'Sales clearing · CREDIT · PKR 9007199254740993.12',
     ]);
   });
 
@@ -187,6 +197,16 @@ describe('cash-flow page', () => {
     expect(mocks.financialStatements).not.toHaveBeenCalled();
     expect(mocks.projection).not.toHaveBeenCalled();
   });
+
+  it.each([{ from: '2026-04-31' }, { to: '2026-02-30' }, { from: '2025-02-29', to: '2026-02-28' }])(
+    'shows date guidance for the impossible calendar day %o',
+    async (override) => {
+      await show({ ...filters, ...override });
+      expect(screen.getByRole('alert')).toHaveTextContent(/valid date window of at most 92 days/);
+      expect(mocks.financialStatements).not.toHaveBeenCalled();
+      expect(mocks.projection).not.toHaveBeenCalled();
+    }
+  );
 
   it('shows date guidance for a rejected report window', async () => {
     mocks.financialStatements.mockRejectedValue(new TRPCError({ code: 'BAD_REQUEST' }));
@@ -237,5 +257,12 @@ describe('cash-flow page', () => {
     expect(screen.getByText('Scope and period (PKT)')).toBeVisible();
     expect(screen.getByLabelText('From (PKT)')).toBeVisible();
     expect(screen.getByLabelText('To (included)')).toBeVisible();
+  });
+
+  it('states the 92-day limit beside the date fields and makes both date boxes 44 px tall', async () => {
+    await show();
+    expect(screen.getByText('Up to 92 days.')).toBeVisible();
+    expect(screen.getByLabelText(/^From/)).toHaveClass('min-h-11');
+    expect(screen.getByLabelText(/^To/)).toHaveClass('min-h-11');
   });
 });

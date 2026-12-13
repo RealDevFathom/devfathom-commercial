@@ -88,7 +88,7 @@ export function OwnPinSettings({ onboardingHref }: { onboardingHref?: string }) 
       >
         <div className="space-y-4">
           <p className="text-sm text-text-muted">
-            Approvals ask for your own PIN: confirming your medicine import, approving catalogue
+            Approvals ask for your own PIN: confirming your medicine import, approving catalog
             edits, discounts and refunds, changing the maximum discount and downloading your data.
             Nobody else can see your PIN, and it is never shown again after you save it.
           </p>

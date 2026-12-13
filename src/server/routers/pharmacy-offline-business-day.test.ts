@@ -156,6 +156,8 @@ function db(timezone: string | null, businessDayEndsAtHistory = 0) {
     pharmacyBranch: { findFirst: vi.fn(async () => ({ businessDayEndsAtHistory })) },
     pharmacyInventoryLot: {
       findMany: vi.fn(async () => [{ id: 'lot_1', batch: { state: 'ACTIVE' } }]),
+      // T3e review 3: the replay's lot-size check reads the named lot; none is stored here.
+      findFirst: vi.fn(async () => null),
     },
     pharmacyOfflineCommand: { findFirst: vi.fn(async () => null) },
     pharmacySale: {

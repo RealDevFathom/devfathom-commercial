@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 
 const mocks = vi.hoisted(() => ({
+  branchReach: vi.fn(),
   repeatRead: vi.fn().mockResolvedValue({ horizons: [] }),
   marketingRead: vi.fn().mockResolvedValue({}),
   can: vi.fn<typeof import('@/lib/abac').can>(async () => false),
@@ -136,6 +137,27 @@ vi.mock('@/server/audit', () => ({
   recordTrpcAudit: vi.fn(),
 }));
 
+/**
+ * OW4: the reports in this file are tested for what they do with the branches a person reaches;
+ * the resolver itself has its own tests and database tests. Here the person is the owner
+ * (organisation-wide) unless a test says otherwise with `reachOnly(...)`.
+ */
+vi.mock('@/lib/pharmacy/branch-admission', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/branch-admission')>()),
+  branchReach: mocks.branchReach,
+}));
+const EVERY_BRANCH = ['branch_1', 'branch_2', 'assigned', 'other', 'branch-a', 'branch-b'];
+function reachOnly(...branchIds: string[]) {
+  mocks.branchReach.mockResolvedValue({ organisationWide: false, reason: null, branchIds });
+}
+function reachEverything() {
+  mocks.branchReach.mockResolvedValue({
+    organisationWide: true,
+    reason: 'owner',
+    branchIds: EVERY_BRANCH,
+  });
+}
+
 import { hasModule } from '@/lib/entitlements';
 import type { TRPCContext } from '../trpc';
 import * as ownerTrading from '@/lib/pharmacy/owner-trading';
@@ -166,7 +188,8 @@ function context(role = 'ADMIN', audit: TRPCContext['audit'] = { detail: {} }) {
       update: mocks.reportUpdate,
       updateManyAndReturn: mocks.reportUpdateManyAndReturn,
     },
-    pharmacyOwnerDigestSetting: { upsert: mocks.settingUpsert },
+    pharmacyOwnerDigestSetting: { upsert: mocks.settingUpsert, findMany: async () => [] },
+    pharmacyOwnerDigestCapture: { findMany: async () => [] },
     pharmacySeasonalWindow: {
       create: mocks.windowCreate,
       count: mocks.windowCount,
@@ -257,6 +280,7 @@ describe('normal Reports daily work pack', () => {
       horizonDays: 5,
       method: 'RECENT_MEAN' as const,
     };
+    reachOnly('branch_1');
     const api = caller('EMPLOYEE');
     await api.replenishment(input);
     expect(mocks.replenishment).toHaveBeenCalledWith(
@@ -360,6 +384,7 @@ beforeEach(() => {
   mocks.branchFindFirst.mockReset();
   mocks.assignmentFindMany.mockReset().mockResolvedValue([]);
   mocks.transaction.mockImplementation((run) => run(mocks.comparisonTx));
+  reachEverything();
 });
 
 describe('pharmacy administrator report bootstrap (#434)', () => {
@@ -408,6 +433,63 @@ describe('pharmacyReports.branches role scope (DEV-20)', () => {
       select: { id: true, name: true, businessDayEndsAtHistory: true },
     });
     expect(mocks.assignmentFindMany).not.toHaveBeenCalled();
+  });
+
+  // OW5: the grant says what a person may read; the branches they reach say where.
+  describe('an operational-report holder reaches only the branches they reach', () => {
+    beforeEach(() => {
+      mocks.can.mockImplementation(async (_subject, action) => action === 'reports:operational');
+      mocks.branchFindMany.mockResolvedValue([
+        { id: 'branch_1', name: 'Main', businessDayEndsAtHistory: [] },
+        { id: 'branch_2', name: 'Second', businessDayEndsAtHistory: [] },
+      ]);
+    });
+
+    it('lists only the assigned branch for a holder who is not organisation-wide', async () => {
+      reachOnly('branch_1');
+      const { branches } = await caller().branches();
+      expect(branches.map((branch) => branch.id)).toEqual(['branch_1']);
+    });
+
+    it('lists every active branch for a holder who works at every branch', async () => {
+      reachEverything();
+      const { branches } = await caller().branches();
+      expect(branches.map((branch) => branch.id)).toEqual(['branch_1', 'branch_2']);
+    });
+
+    it('refuses a holder who reaches no branch, whatever the grant', async () => {
+      reachOnly();
+      await expect(caller().catalog()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+
+    it('reads a branch-bound report only for a reached branch', async () => {
+      reachOnly('branch_1');
+      mocks.saleFindMany.mockResolvedValue([]);
+      const staff = { from: '2026-09-01', to: '2026-09-02' };
+      await expect(
+        caller().staffingSuggestions({ ...staff, branchId: 'branch_2' })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(
+        caller().staffingSuggestions({ ...staff, branchId: 'branch_1' })
+      ).resolves.toBeDefined();
+      await expect(caller().seasonalCalendar({ branchId: 'branch_2' })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    });
+
+    it('agrees with the assistant: the same branches for the same person', async () => {
+      // The assistant tool asks `reachedBranchIds` for the branches it may answer about.
+      const { reachedBranchIds } = await import('@/lib/pharmacy/finance-branch-reach');
+      for (const reached of [['branch_1'], ['branch_1', 'branch_2'], []]) {
+        reachOnly(...reached);
+        const assistant = await reachedBranchIds(context().db as never, {
+          organizationId: 'org_1',
+          actorId: 'user_admin',
+        });
+        const router = reached.length ? await caller().branches() : { branches: [] };
+        expect(router.branches.map((branch) => branch.id)).toEqual(assistant);
+      }
+    });
   });
 
   it('sends each branch day-end change as a day and an hour, never the member who made it', async () => {
@@ -575,6 +657,7 @@ describe('pharmacy owner digest capability boundary', () => {
     ]);
     mocks.userFindFirst.mockResolvedValue(null);
     mocks.assignmentFindMany.mockResolvedValue([{ branchId: 'branch_1' }]);
+    reachOnly('branch_1');
     mocks.comparisonRead.mockResolvedValue({ rows: [] });
     await caller().branchComparison({
       from: '2026-10-01',
@@ -667,12 +750,14 @@ describe('pharmacy owner digest capability boundary', () => {
       { id: 'other', name: 'Sibling' },
     ]);
     mocks.assignmentFindMany.mockResolvedValue([{ branchId: 'branch_1' }]);
+    reachOnly('branch_1');
     await caller('EMPLOYEE').branchComparison({ from: '2026-10-01', to: '2026-10-07' });
     expect(
       mocks.comparisonRead.mock.calls[0][1].branches.map((branch: { id: string }) => branch.id)
     ).toEqual(['branch_1']);
   });
   it('refuses branch comparison to a financial reader without an admitted branch', async () => {
+    reachOnly();
     mocks.can.mockResolvedValue(true);
     mocks.branchFindMany.mockResolvedValue([{ id: 'branch_1', name: 'Main' }]);
     await expect(
@@ -1379,6 +1464,7 @@ describe('repeat purchasing authorization', () => {
     expect(mocks.repeatRead).not.toHaveBeenCalled();
   });
   it('denies non-admin role despite capabilities', async () => {
+    reachOnly();
     await expect(caller('EMPLOYEE').repeatPurchasing(input)).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
@@ -1817,9 +1903,13 @@ describe('category growth report input boundaries', () => {
   });
 
   it('rejects more than 100 authorized branches before SQL', async () => {
-    mocks.branchFindMany.mockResolvedValue(
-      Array.from({ length: 101 }, (_, i) => ({ id: `b${i}`, name: `Branch ${i}` }))
-    );
+    const many = Array.from({ length: 101 }, (_, i) => ({ id: `b${i}`, name: `Branch ${i}` }));
+    mocks.branchFindMany.mockResolvedValue(many);
+    mocks.branchReach.mockResolvedValue({
+      organisationWide: true,
+      reason: 'owner',
+      branchIds: many.map((branch) => branch.id),
+    });
     await expect(caller().categoryGrowth(input)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mocks.queryRaw).not.toHaveBeenCalled();
   });
@@ -2022,6 +2112,7 @@ describe('owner dashboard effective access', () => {
     ]);
   });
   it('limits a Finance employee with delegated dashboard administration to admitted branches', async () => {
+    reachOnly('assigned');
     mocks.can.mockImplementation(async (_subject, action) =>
       ['reports:operational', 'reports:financial', 'admin:access'].includes(action)
     );
@@ -2041,8 +2132,8 @@ describe('owner dashboard effective access', () => {
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
-  it.each(['owner', 'administrator', 'employee'] as const)(
-    'requests whole-business stock only for an unfiltered owner or administrator (%s)',
+  it.each(['owner', 'holder', 'administrator', 'employee'] as const)(
+    'requests whole-business stock only for an unfiltered owner or all-branches holder (%s)',
     async (role) => {
       if (role === 'owner') {
         mocks.userFindFirst.mockResolvedValue({
@@ -2052,10 +2143,26 @@ describe('owner dashboard effective access', () => {
           permissionOverrides: [],
         });
       }
+      // OW4: only organisation-wide reach (the owner, or the all-branches grant) is the whole
+      // business. A mere administrator (admin:access) and an employee reach only what they are
+      // assigned to.
+      if (role === 'owner')
+        mocks.branchReach.mockResolvedValue({
+          organisationWide: true,
+          reason: 'owner',
+          branchIds: EVERY_BRANCH,
+        });
+      else if (role === 'holder')
+        mocks.branchReach.mockResolvedValue({
+          organisationWide: true,
+          reason: 'all-branches-holder',
+          branchIds: EVERY_BRANCH,
+        });
+      else reachOnly('assigned');
       mocks.can.mockImplementation(
         async (_subject, action) =>
           ['reports:operational', 'reports:financial'].includes(action) ||
-          (role === 'administrator' && action === 'admin:access')
+          (role !== 'employee' && action === 'admin:access')
       );
       const ctx = context(role === 'employee' ? 'EMPLOYEE' : 'ADMIN');
       const api = pharmacyReportsRouter.createCaller({
@@ -2067,11 +2174,12 @@ describe('owner dashboard effective access', () => {
         await api.ownerTrading({ section: 'stock' });
         await api.ownerTrading({ section: 'stock', branchId: 'assigned' });
         const [all, selected] = read.mock.calls;
+        const wholeBusiness = role === 'owner' || role === 'holder';
         expect(all[2].map((b) => b.id)).toEqual(
-          role === 'employee' ? ['assigned'] : ['assigned', 'other']
+          wholeBusiness ? ['assigned', 'other'] : ['assigned']
         );
         expect(all[5]).toEqual(
-          role === 'employee' ? undefined : { timeZone: 'Asia/Karachi', at: expect.any(Date) }
+          wholeBusiness ? { timeZone: 'Asia/Karachi', at: expect.any(Date) } : undefined
         );
         expect(selected[2].map((b) => b.id)).toEqual(['assigned']);
         expect(selected[5]).toBeUndefined();
@@ -2080,11 +2188,16 @@ describe('owner dashboard effective access', () => {
       }
     }
   );
-  it('admits a tenant administrator with admin:access to all active tenant branches without conferring ownership or finance', async () => {
+  it('admits an all-branches holder to all active tenant branches without conferring ownership or finance', async () => {
     mocks.can.mockImplementation(
       async (_subject, action) => action === 'reports:operational' || action === 'admin:access'
     );
-    const api = caller('ADMIN');
+    mocks.branchReach.mockResolvedValue({
+      organisationWide: true,
+      reason: 'all-branches-holder',
+      branchIds: EVERY_BRANCH,
+    });
+    const api = caller('EMPLOYEE');
     expect(await api.branches({ dashboard: true })).toMatchObject({
       organizationId: 'org_1',
       owner: false,
@@ -2095,7 +2208,41 @@ describe('owner dashboard effective access', () => {
       expect.objectContaining({ where: { organizationId: 'org_1', active: true } })
     );
   });
+  it('OW4b: the dashboard administrator flag is admin:access, not reach', async () => {
+    mocks.branchReach.mockResolvedValue({
+      organisationWide: true,
+      reason: 'all-branches-holder',
+      branchIds: EVERY_BRANCH,
+    });
+    mocks.can.mockImplementation(async (_subject, action) => action === 'reports:operational');
+    expect(await caller('EMPLOYEE').branches({ dashboard: true })).toMatchObject({
+      administrator: false,
+      branches: [{ id: 'assigned' }, { id: 'other' }],
+    });
+    mocks.can.mockImplementation(
+      async (_subject, action) => action === 'reports:operational' || action === 'admin:access'
+    );
+    expect(await caller('EMPLOYEE').branches({ dashboard: true })).toMatchObject({
+      administrator: true,
+    });
+  });
+  it('shows a mere admin:access holder only the branches they reach, never the whole business', async () => {
+    mocks.can.mockImplementation(
+      async (_subject, action) => action === 'reports:operational' || action === 'admin:access'
+    );
+    reachOnly('assigned');
+    const api = caller('EMPLOYEE');
+    expect((await api.branches({ dashboard: true })).branches.map((b) => b.id)).toEqual([
+      'assigned',
+    ]);
+    await expect(api.ownerTrading({ section: 'summary', branchId: 'other' })).rejects.toMatchObject(
+      { code: 'FORBIDDEN' }
+    );
+    reachOnly();
+    expect((await api.branches({ dashboard: true })).branches).toEqual([]);
+  });
   it('restricts a titled administrator to assignments and returns operational sections without monetary values', async () => {
+    reachOnly('assigned');
     const dashboard = caller();
     const scope = await dashboard.branches({ dashboard: true });
     expect(scope.branches.map((b) => b.id)).toEqual(['assigned']);
@@ -2124,6 +2271,7 @@ describe('owner dashboard effective access', () => {
       async (_subject, action) => action === 'reports:operational' || action === 'reports:financial'
     );
     mocks.queryRaw.mockResolvedValue([{ label: 'Medicine', value: 250 }]);
+    reachOnly('assigned');
     const employee = caller('EMPLOYEE');
     expect((await employee.branches({ dashboard: true })).branches.map((b) => b.id)).toEqual([
       'assigned',
@@ -2177,6 +2325,7 @@ describe('dashboard sales authorization', () => {
       permissionOverrides: [],
     });
     mocks.assignmentFindMany.mockResolvedValue([{ branchId: 'assigned' }]);
+    reachOnly('assigned');
     mocks.branchFindMany.mockResolvedValue([
       { id: 'assigned', name: 'Main' },
       { id: 'other', name: 'Other' },
@@ -2199,5 +2348,98 @@ describe('dashboard sales authorization', () => {
       expect.objectContaining({ view: 'live' })
     );
     read.mockRestore();
+  });
+});
+
+describe('OW4 owner-level report gates reach only the branches the person reaches', () => {
+  const period = { from: '2026-11-13', to: '2026-11-19' };
+  beforeEach(() => {
+    mocks.can.mockResolvedValue(true);
+    vi.mocked(hasModule).mockReturnValue(true);
+    mocks.branchFindMany.mockResolvedValue([
+      { id: 'branch_1', name: 'Main' },
+      { id: 'branch_2', name: 'Other' },
+    ]);
+    mocks.marketingRead.mockClear();
+  });
+
+  it('an unfiltered owner-level report covers only the reached branches for a mere administrator', async () => {
+    reachOnly('branch_1');
+    await caller().marketing(period);
+    expect(mocks.marketingRead).toHaveBeenCalledWith(
+      expect.anything(),
+      'org_1',
+      { ...period, branchIds: ['branch_1'] },
+      undefined
+    );
+  });
+
+  it('the owner and an all-branches holder read every branch', async () => {
+    for (const reason of ['owner', 'all-branches-holder'] as const) {
+      mocks.marketingRead.mockClear();
+      mocks.branchReach.mockResolvedValue({
+        organisationWide: true,
+        reason,
+        branchIds: ['branch_1', 'branch_2'],
+      });
+      await caller().marketing(period);
+      expect(mocks.marketingRead).toHaveBeenCalledWith(
+        expect.anything(),
+        'org_1',
+        { ...period, branchIds: ['branch_1', 'branch_2'] },
+        undefined
+      );
+    }
+  });
+
+  it('an owner-level report for a branch the administrator is not assigned to is refused before any read', async () => {
+    reachOnly('branch_1');
+    await expect(caller().marketing({ ...period, branchId: 'branch_2' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Branch is outside your report scope.',
+    });
+    expect(mocks.marketingRead).not.toHaveBeenCalled();
+  });
+
+  it('an administrator with no assignment gets no owner-level report at all', async () => {
+    reachOnly();
+    await expect(caller().marketing(period)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mocks.marketingRead).not.toHaveBeenCalled();
+  });
+
+  it('winBackPreview, the anomaly decisions and the seasonal edits need the branch to be reached', async () => {
+    reachOnly('branch_1');
+    const api = caller();
+    const refusal = { code: 'FORBIDDEN', message: 'Branch is outside your report scope.' };
+    await expect(api.winBackPreview({ branchId: 'branch_2', page: 1 })).rejects.toMatchObject(
+      refusal
+    );
+    await expect(
+      api.acknowledgeAnomaly({ branchId: 'branch_2', signalId: 's1', reason: 'seen it' })
+    ).rejects.toMatchObject(refusal);
+    await expect(
+      api.deleteSeasonalWindow({ branchId: 'branch_2', id: 'w1' })
+    ).rejects.toMatchObject(refusal);
+  });
+
+  it('the digest settings list only reached branches and refuse an unreached one', async () => {
+    reachOnly('branch_1');
+    const api = caller();
+    const overview = await api.digestOverview();
+    expect(overview.branches.map((branch) => branch.id)).toEqual(['branch_1']);
+    await expect(
+      api.updateDigestSetting({ branchId: 'branch_2', enabled: true, time: '08:00' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
+    expect(mocks.settingUpsert).not.toHaveBeenCalled();
+  });
+
+  it('the branch comparison covers only reached branches', async () => {
+    reachOnly('branch_1');
+    mocks.comparisonRead.mockResolvedValue({ rows: [] });
+    await caller().branchComparison({ from: '2026-10-01', to: '2026-10-07' });
+    expect(mocks.comparisonRead).toHaveBeenCalledWith(
+      mocks.comparisonTx,
+      expect.objectContaining({ branches: [expect.objectContaining({ id: 'branch_1' })] })
+    );
   });
 });

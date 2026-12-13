@@ -609,9 +609,11 @@ describe('custom ABAC decisions', () => {
       'pharmacy:discount',
       // OW1: work at every branch. Exact grant only, default deny.
       'pharmacy:all-branches',
+      // DEV-958: close a cash shift. Granted by role, default deny.
+      'pharmacy:shift-close',
     ] as const satisfies readonly Action[];
 
-    expect(ALL_ACTIONS.filter((action) => !action.startsWith('hotel:'))).toHaveLength(54);
+    expect(ALL_ACTIONS.filter((action) => !action.startsWith('hotel:'))).toHaveLength(55);
     for (const action of actions) {
       expect(ALL_ACTIONS).toContain(action);
       expect(POLICIES[action]).toHaveLength(0);

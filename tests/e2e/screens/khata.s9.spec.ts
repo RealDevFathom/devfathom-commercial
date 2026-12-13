@@ -322,11 +322,14 @@ test('seeded cashier gets Khata or the standard Khata no-access state, never a p
     await expect(page).toHaveURL(new URL(route, baseURL).href);
     const main = page.getByRole('main');
     const ledger = main.getByRole('button', { name: 'Show branch', exact: true });
-    const denied = main.getByRole('heading', { name: 'Khata access required', exact: true });
+    const denied = main.getByRole('heading', {
+      name: 'This screen is not open to your role',
+      exact: true,
+    });
     await expect(ledger.or(denied)).toBeVisible();
     if (await denied.isVisible()) {
       await expect(main.getByRole('alert')).toHaveText(
-        'An authorized owner and the Pharmacy counter package are required.'
+        'You do not have access to Khata (who owes what). To get it, ask the owner.'
       );
     }
     await expect(main.getByRole('heading', { name: 'Khata unavailable', exact: true })).toHaveCount(

@@ -37,6 +37,7 @@ import { isAssistantAvailable, useAssistant } from '@/lib/assistant-store';
 import { trpc } from '@/lib/trpc';
 import { formatDistanceToNow } from 'date-fns';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { FathomMark } from '@/components/brand/logo';
 import type { TenantBrand } from '@/lib/tenant-brand';
 import { TopbarBreadcrumbs } from './topbar-breadcrumbs';
@@ -106,7 +107,7 @@ const getInitials = (name: string) =>
 /** The workspace mark and name, linking to the dashboard. */
 export function WorkspaceBrandLink({
   brand,
-  subtitle = 'Company workspace',
+  subtitle,
   textClassName = 'hidden leading-tight sm:block',
   className,
 }: {
@@ -116,6 +117,9 @@ export function WorkspaceBrandLink({
   /** Extra classes for the link, e.g. the counter's 44px touch target (DEV-1005). */
   className?: string;
 }) {
+  const { vertical } = useEntitlements();
+  const workspaceLabel =
+    subtitle ?? (vertical === 'PHARMACY' ? 'Pharmacy workspace' : 'Company workspace');
   return (
     <Link
       href="/dashboard"
@@ -141,7 +145,7 @@ export function WorkspaceBrandLink({
         <span className="block text-sm font-semibold tracking-[-0.03em] text-foreground">
           {brand?.displayName ?? 'DevFathom'}
         </span>
-        <span className="block text-xs text-muted-foreground">{subtitle}</span>
+        <span className="block text-xs text-muted-foreground">{workspaceLabel}</span>
       </div>
     </Link>
   );
@@ -221,7 +225,9 @@ export function WorkspaceSearch({ compact = false }: { compact?: boolean } = {})
         className={cn('studio-search', compact && 'lg:w-11! lg:justify-center! lg:px-0!')}
       >
         <Search className="h-4 w-4 shrink-0" />
-        <span className="sr-only">Search company hub</span>
+        <span className="sr-only">
+          {vertical === 'PHARMACY' ? 'Search the pharmacy' : 'Search company hub'}
+        </span>
         <span
           aria-hidden="true"
           className={cn(
@@ -716,115 +722,137 @@ function NotificationBellView({
   onMarkAllRead: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const { vertical } = useEntitlements();
+  // The pharmacy workspace is used on touch screens: its bell is the 44px size and its
+  // panel text is never under 12px. Every other workspace keeps its compact bell.
+  const pharmacy = vertical === 'PHARMACY';
+  const bigTarget = touchTarget || pharmacy;
+  const smallText = pharmacy ? 'text-xs' : 'text-[11px]';
   const unreadCount = notifications.filter((notification) => !notification.isRead).length;
 
+  // The shared popover closes on Escape, on a press outside and when focus leaves, and puts
+  // focus back on the bell.
   return (
-    <div className="relative">
-      <button
-        onClick={() => setOpen(!open)}
-        className={`relative flex ${touchTarget ? 'size-11' : 'h-9 w-9'} items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        className={`relative flex ${bigTarget ? 'size-11' : 'h-9 w-9'} items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
         aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'}
-        aria-expanded={open}
       >
         <Bell className="h-[18px] w-[18px]" />
         {unreadCount > 0 && (
-          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground">
+          <span
+            className={cn(
+              'absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-bold text-primary-foreground',
+              pharmacy ? 'text-xs' : 'text-[10px]'
+            )}
+          >
             {unreadCount}
           </span>
         )}
-      </button>
+      </PopoverTrigger>
 
-      {open && (
+      <PopoverContent
+        align="end"
+        sideOffset={8}
+        className="w-[min(20rem,calc(100vw-2rem))] gap-0 rounded-lg border border-border-default bg-card p-0 shadow-lg"
+      >
         <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 top-full z-50 mt-2 w-[min(20rem,calc(100vw-2rem))] rounded-lg border border-border-default bg-card shadow-lg">
-            <div className="flex items-center justify-between border-b border-border/60 px-4 py-3">
-              <h3 className="text-sm font-semibold text-foreground">Notifications</h3>
-              {unreadCount > 0 && (
-                <button
-                  onClick={onMarkAllRead}
-                  className="flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
-                >
-                  <CheckCheck className="h-3 w-3" />
-                  Mark all read
-                </button>
-              )}
-            </div>
-            <div className="max-h-80 overflow-y-auto">
-              {!notifications?.length ? (
-                <div className="py-10 text-center">
-                  <Bell className="mx-auto h-8 w-8 text-muted-foreground/20" />
-                  <p className="mt-2 text-xs text-muted-foreground">{emptyMessage}</p>
-                  {emptyDetail && (
-                    <p className="mx-auto mt-1 max-w-[15rem] text-[11px] text-muted-foreground/70">
-                      {emptyDetail}
-                    </p>
-                  )}
-                </div>
-              ) : (
-                notifications.slice(0, 10).map((n) => {
-                  const href = notificationHref(n);
-                  const className = cn(
-                    'flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-secondary/50 border-b border-border/40 last:border-0',
-                    !n.isRead && 'bg-primary/[0.05]',
-                    href &&
-                      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring'
-                  );
-                  const markRead = () => {
-                    if (!n.isRead) onMarkRead(n.id);
-                  };
-                  const content = (
-                    <>
-                      {!n.isRead && (
-                        <div className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-primary" />
-                      )}
-                      <div className={cn('flex-1 min-w-0', n.isRead && 'ml-5')}>
-                        <p
-                          className={cn(
-                            'text-xs',
-                            n.isRead ? 'text-muted-foreground' : 'text-foreground font-medium'
-                          )}
-                        >
-                          {n.title}
-                        </p>
-                        <p
-                          className={cn(
-                            'text-[11px] text-muted-foreground mt-0.5',
-                            href ? 'wrap-break-word' : 'truncate'
-                          )}
-                        >
-                          {n.message}
-                        </p>
-                        <p className="text-[10px] text-muted-foreground/50 mt-1">
-                          {formatDistanceToNow(new Date(n.createdAt), { addSuffix: true })}
-                        </p>
-                      </div>
-                    </>
-                  );
-                  return href ? (
-                    <Link
-                      key={n.id}
-                      href={href}
-                      prefetch={false}
-                      className={className}
-                      onClick={() => {
-                        markRead();
-                        setOpen(false);
-                      }}
-                    >
-                      {content}
-                    </Link>
-                  ) : (
-                    <button key={n.id} type="button" className={className} onClick={markRead}>
-                      {content}
-                    </button>
-                  );
-                })
-              )}
-            </div>
+          <div className="flex items-center justify-between border-b border-border/60 px-4 py-3">
+            <h3 className="text-sm font-semibold text-foreground">Notifications</h3>
+            {unreadCount > 0 && (
+              <button
+                onClick={onMarkAllRead}
+                className={cn(
+                  'flex items-center gap-1 font-medium text-primary hover:underline',
+                  smallText
+                )}
+              >
+                <CheckCheck className="h-3 w-3" />
+                Mark all read
+              </button>
+            )}
+          </div>
+          <div className="max-h-80 overflow-y-auto">
+            {!notifications?.length ? (
+              <div className="py-10 text-center">
+                <Bell className="mx-auto h-8 w-8 text-muted-foreground/20" />
+                <p className="mt-2 text-xs text-muted-foreground">{emptyMessage}</p>
+                {emptyDetail && (
+                  <p
+                    className={cn('mx-auto mt-1 max-w-[15rem] text-muted-foreground/70', smallText)}
+                  >
+                    {emptyDetail}
+                  </p>
+                )}
+              </div>
+            ) : (
+              notifications.slice(0, 10).map((n) => {
+                const href = notificationHref(n);
+                const className = cn(
+                  'flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-secondary/50 border-b border-border/40 last:border-0',
+                  !n.isRead && 'bg-primary/[0.05]',
+                  href &&
+                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring'
+                );
+                const markRead = () => {
+                  if (!n.isRead) onMarkRead(n.id);
+                };
+                const content = (
+                  <>
+                    {!n.isRead && (
+                      <div className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-primary" />
+                    )}
+                    <div className={cn('flex-1 min-w-0', n.isRead && 'ml-5')}>
+                      <p
+                        className={cn(
+                          'text-xs',
+                          n.isRead ? 'text-muted-foreground' : 'text-foreground font-medium'
+                        )}
+                      >
+                        {n.title}
+                      </p>
+                      <p
+                        className={cn(
+                          smallText + ' text-muted-foreground mt-0.5',
+                          href ? 'wrap-break-word' : 'truncate'
+                        )}
+                      >
+                        {n.message}
+                      </p>
+                      <p
+                        className={cn(
+                          pharmacy ? 'text-xs' : 'text-[10px]',
+                          'text-muted-foreground/50 mt-1'
+                        )}
+                      >
+                        {formatDistanceToNow(new Date(n.createdAt), { addSuffix: true })}
+                      </p>
+                    </div>
+                  </>
+                );
+                return href ? (
+                  <Link
+                    key={n.id}
+                    href={href}
+                    prefetch={false}
+                    className={className}
+                    onClick={() => {
+                      markRead();
+                      setOpen(false);
+                    }}
+                  >
+                    {content}
+                  </Link>
+                ) : (
+                  <button key={n.id} type="button" className={className} onClick={markRead}>
+                    {content}
+                  </button>
+                );
+              })
+            )}
           </div>
         </>
-      )}
-    </div>
+      </PopoverContent>
+    </Popover>
   );
 }

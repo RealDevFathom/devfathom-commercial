@@ -335,12 +335,17 @@ export function readInventoryLotPage(
 }
 
 export type InventoryStockTotals = {
-  /** Available units on lots whose known expiry has not passed. */
+  /** Available units on lots that may be sold: active batch, known expiry not passed. */
   sellableUnits: number;
-  /** Available units on lots whose known expiry has passed. */
+  /** Available units on active-batch lots whose known expiry has passed. */
   expiredUnits: number;
-  /** Units held in any disposition other than available. */
+  /**
+   * Units held in any disposition other than available, plus every unit on a batch that is
+   * recalled or quarantined (it cannot be sold, whatever its shelf disposition says).
+   */
   heldUnits: number;
+  /** The part of the held units that sits on a recalled batch. */
+  recalledUnits: number;
 };
 
 /** Unit totals for the whole branch, computed by one aggregate query. */
@@ -350,13 +355,23 @@ export async function readInventoryStockTotals(
   now: Date = new Date()
 ): Promise<InventoryStockTotals> {
   const [row] = await db.$queryRaw<
-    { sellable: bigint | null; expired: bigint | null; held: bigint | null }[]
+    {
+      sellable: bigint | null;
+      expired: bigint | null;
+      held: bigint | null;
+      recalled: bigint | null;
+    }[]
   >(Prisma.sql`SELECT
       sum(bal."onHandUnits") FILTER (WHERE bal."disposition" = 'AVAILABLE' AND bal."onHandUnits" > 0
+        AND b."state" = 'ACTIVE'
         AND (b."expiresAt" IS NULL OR b."expiresAt" > ${now})) AS "sellable",
       sum(bal."onHandUnits") FILTER (WHERE bal."disposition" = 'AVAILABLE' AND bal."onHandUnits" > 0
+        AND b."state" = 'ACTIVE'
         AND b."expiresAt" <= ${now}) AS "expired",
-      sum(bal."onHandUnits") FILTER (WHERE bal."disposition" <> 'AVAILABLE') AS "held"
+      sum(bal."onHandUnits") FILTER (WHERE bal."disposition" <> 'AVAILABLE'
+        OR (bal."onHandUnits" > 0 AND b."state" <> 'ACTIVE')) AS "held",
+      sum(bal."onHandUnits") FILTER (WHERE b."state" = 'RECALLED' AND bal."onHandUnits" > 0)
+        AS "recalled"
     FROM "pharmacy_stock_balances" bal
     JOIN "pharmacy_inventory_lots" l
       ON l."organizationId" = bal."organizationId" AND l."branchId" = bal."branchId"
@@ -368,6 +383,7 @@ export async function readInventoryStockTotals(
     sellableUnits: Number(row?.sellable ?? 0),
     expiredUnits: Number(row?.expired ?? 0),
     heldUnits: Number(row?.held ?? 0),
+    recalledUnits: Number(row?.recalled ?? 0),
   };
 }
 

@@ -26,7 +26,7 @@
  */
 import { randomBytes } from 'node:crypto';
 
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { workspaceToday } from '@/lib/timezone';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
@@ -61,6 +61,14 @@ type Refusal = { code: string; message: string };
 const NOT_IN_WORKSPACE: Refusal = {
   code: 'BAD_REQUEST',
   message: 'That record is not in this workspace.',
+};
+/**
+ * OW5: the close family decides on branch reach first, so a deactivated, foreign or unknown
+ * branch (which nobody reaches) is refused with the day-close refusal, the same for all three.
+ */
+const DAY_CLOSE_REFUSED: Refusal = {
+  code: 'FORBIDDEN',
+  message: 'Day-close permission is required to reconcile and close a day.',
 };
 /** The same refusal, as the counter's receipt-access path words it. */
 const OUTSIDE: Refusal = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
@@ -137,6 +145,15 @@ async function rowsFor(branchId: string, organizationId = ORG) {
 }
 
 describeIfDatabase('pharmacy drawer and close procedures, against PostgreSQL', () => {
+  // Rule sets are global and append-only, so the suite closes the ones it seeded.
+  afterAll(async () => {
+    const { pharmacyRegulatoryFixture, retirePharmacyRegulatoryRules } =
+      await import('@/lib/test-support/pharmacy-regulatory');
+    await retirePharmacyRegulatoryRules(
+      (run) => withPlatformDb(run),
+      [ACTIVE, RETIRED].map((id) => pharmacyRegulatoryFixture(id).rules.id)
+    );
+  });
   beforeAll(async () => {
     const scoped = await import('@/lib/tenancy/scoped-db');
     withTenantDb = scoped.withTenantDb;
@@ -161,10 +178,19 @@ describeIfDatabase('pharmacy drawer and close procedures, against PostgreSQL', (
     await createBranch(ORG, ACTIVE);
     await createBranch(ORG, RETIRED);
     await createBranch(OTHER_ORG, FOREIGN);
+    // A branch that cannot sell cannot open a drawer, so the active branch carries a licence.
+    const { seedPharmacyRegulatoryProfile } =
+      await import('@/lib/test-support/pharmacy-regulatory');
+    for (const branchId of [ACTIVE, RETIRED])
+      await seedPharmacyRegulatoryProfile(
+        (run) => withPlatformDb(run),
+        (run) => withTenantDb(ORG, run),
+        branchId
+      );
     await withTenantDb(ORG, async (db) => {
       await seedDepartments(db, [ORG], ['LEADERSHIP']);
       // The drawers need a counter grant and an assignment (DEV-279). The administrator
-      // stays role-less, the legacy owner shape, and gets pharmacy:counter as a user
+      // stays role-less and gets pharmacy:counter as a user
       // override. Upsert, so this also works when an earlier step created the row.
       await db.user.upsert({
         where: { id: ACTOR },
@@ -244,8 +270,8 @@ describeIfDatabase('pharmacy drawer and close procedures, against PostgreSQL', (
         (c) => c.closeDrawer({ branchId, drawerSessionId, countedCashMinor: 500 }),
         OUTSIDE,
       ],
-      ['dailyClose', (c) => c.dailyClose({ branchId, businessDate }), NOT_IN_WORKSPACE],
-      ['closePreview', (c) => c.closePreview({ branchId, businessDate }), NOT_IN_WORKSPACE],
+      ['dailyClose', (c) => c.dailyClose({ branchId, businessDate }), DAY_CLOSE_REFUSED],
+      ['closePreview', (c) => c.closePreview({ branchId, businessDate }), DAY_CLOSE_REFUSED],
       [
         'closeDay',
         (c) =>
@@ -256,7 +282,7 @@ describeIfDatabase('pharmacy drawer and close procedures, against PostgreSQL', (
             counts: [{ drawerSessionId, countedCashMinor: 500 }],
             varianceNote: 'Counted',
           }),
-        NOT_IN_WORKSPACE,
+        DAY_CLOSE_REFUSED,
       ],
       // The tender and the refund move cash through the same drawer.
       [

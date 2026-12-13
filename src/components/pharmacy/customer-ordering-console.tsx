@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
+import { useOwnApprovalInput } from './own-approval-copy';
 import { DeliveryEvidenceForm } from './delivery-evidence-form';
 import { trpc } from '@/lib/trpc';
 import { formatOrderDateTime, formatOrderMoney } from '@/lib/pharmacy/customer-order-format';
@@ -20,6 +21,13 @@ import type { AppRouter } from '@/server/routers/_app';
 type Outputs = inferRouterOutputs<AppRouter>;
 type CatalogItem = Outputs['pharmacyOrdering']['catalog'][number];
 type CustomerOrder = NonNullable<Outputs['pharmacyOrdering']['mine'][number]>;
+type StaffOrder = Outputs['pharmacyOrdering']['staffQueue'][number];
+type CollectionClosure = {
+  reason: string;
+  managerPin?: string;
+  deviceId?: string;
+  verifiedLotIds?: string[];
+};
 type CartLine = CatalogItem & { quantity: number };
 type Notice = { tone: 'success' | 'danger' | 'neutral'; message: string };
 
@@ -32,13 +40,109 @@ export function customerOrderingErrorMessage(error: { message: string }) {
     ITEM_NOT_ORDERABLE: 'That item is not available for customer ordering.',
     INSUFFICIENT_STOCK: 'Stock changed before placement. Review the basket and try again.',
     INVALID_STATE: 'That order has already moved to another stage. Refresh and try again.',
-    RUNNER_REQUIRED: 'Assign a staff runner before dispatch.',
+    RUNNER_REQUIRED: 'This person cannot deliver for this branch',
+    INVALID_FULFILLMENT: 'This action does not apply to this collection or delivery order.',
+    COLLECTION_REASON_REQUIRED: 'Enter a short reason for closing this collection.',
+    REFUND_DRAWER_REQUIRED: 'Enter the open till device ID for the cash refund.',
+    COLLECTION_LOTS_REQUIRED:
+      'Check the lot IDs on every uncollected pack. Resolve any unidentified returns at the counter first.',
+    PAYMENT_RECONCILIATION_REQUIRED:
+      'Reconcile the original provider payment at the counter before closing this order.',
+    STAFF_ACCESS_REQUIRED: 'Only staff assigned to this branch can close this collection.',
     SALE_NOT_COMPLETED: 'Complete the linked counter sale before completing this order.',
+    CUSTOMER_NOT_FOUND: 'That customer could not be found. Check the customer and try again.',
+    ORDER_NOT_FOUND: 'That order could not be found. Refresh and try again.',
+    RESERVATION_UNAVAILABLE: 'The stock held for this order is no longer available.',
+    INVALID_DELIVERY_DISTANCE: 'That address is outside the delivery distance for this branch.',
+    REQUEST_KEY_CONFLICT:
+      'This basket changed after an earlier attempt was already placed. Check My orders before placing it again.',
   };
-  return messages[error.message] ?? error.message;
+  const known = messages[error.message];
+  if (known) return known;
+  // A bare code word is never shown to staff; ordinary sentences pass through.
+  return /^[A-Z][A-Z0-9_]{2,}$/.test(error.message)
+    ? 'That could not be done. Nothing was changed. Try again.'
+    : error.message;
 }
 
-function OrderCard({
+function UncollectedForm({
+  order,
+  pending,
+  onClose,
+}: {
+  order: CustomerOrder & Partial<Pick<StaffOrder, 'counterSale'>>;
+  pending: boolean;
+  onClose: (closure: CollectionClosure) => void;
+}) {
+  const [reason, setReason] = useState('');
+  const [deviceId, setDeviceId] = useState('');
+  const [managerPin, setManagerPin] = useState('');
+  const [lots, setLots] = useState('');
+  const approval = useOwnApprovalInput();
+  return (
+    <form
+      className="mt-4 grid gap-3 border-t border-border-subtle pt-3 sm:grid-cols-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (pending || !reason.trim()) return;
+        onClose({
+          reason: reason.trim(),
+          ...(deviceId.trim() ? { deviceId: deviceId.trim() } : {}),
+          ...(managerPin ? { managerPin } : {}),
+          ...(lots.trim() ? { verifiedLotIds: lots.trim().split(/[\s,]+/) } : {}),
+        });
+        setManagerPin('');
+      }}
+    >
+      <Label className="grid gap-1 sm:col-span-2">
+        Reason for non-collection
+        <Input
+          required
+          maxLength={160}
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+        />
+      </Label>
+      {order.counterSaleId && order.counterSale?.status !== 'VOID' ? (
+        <>
+          <Label className="grid gap-1">
+            Open till device ID for a cash refund
+            <Input value={deviceId} onChange={(event) => setDeviceId(event.target.value)} />
+          </Label>
+          <Label className="grid gap-1">
+            {approval.label} for a refund
+            <Input
+              type="password"
+              autoComplete="off"
+              inputMode="numeric"
+              pattern={approval.pattern}
+              maxLength={approval.maxLength}
+              value={managerPin}
+              onChange={(event) => setManagerPin(event.target.value)}
+            />
+          </Label>
+          {order.counterSale?.status === 'COMPLETED' ? (
+            <Label className="grid gap-1 sm:col-span-2">
+              Lot IDs verified on the uncollected packs (separate with spaces)
+              <Input value={lots} onChange={(event) => setLots(event.target.value)} />
+            </Label>
+          ) : null}
+        </>
+      ) : null}
+      <Button
+        type="submit"
+        variant="outline"
+        size="lg"
+        className="justify-self-start"
+        disabled={pending || !reason.trim()}
+      >
+        Not collected
+      </Button>
+    </form>
+  );
+}
+
+export function OrderCard({
   order,
   staff,
   runnerUserId,
@@ -48,11 +152,11 @@ function OrderCard({
   runners,
   currency,
 }: {
-  order: CustomerOrder;
+  order: CustomerOrder & Partial<Pick<StaffOrder, 'counterSale'>>;
   staff: boolean;
   runnerUserId: string;
   onRunnerChange: (value: string) => void;
-  onAction: (action: string, order: CustomerOrder) => void;
+  onAction: (action: string, order: CustomerOrder, closure?: CollectionClosure) => void;
   pending: string | null;
   runners: Array<{ id: string; name: string }>;
   currency: string;
@@ -111,7 +215,10 @@ function OrderCard({
       <ol aria-label="Order tracking" className="mt-3 space-y-1 text-sm text-text-muted">
         {order.events.map((event) => (
           <li key={event.id}>
-            {event.kind.replaceAll('_', ' ')} · {formatOrderDateTime(event.occurredAt, timeZone)}
+            {event.kind === 'CANCELLED' && event.fromStatus === 'READY_FOR_COLLECTION'
+              ? 'Not collected'
+              : event.kind.replaceAll('_', ' ')}{' '}
+            · {formatOrderDateTime(event.occurredAt, timeZone)}
           </li>
         ))}
         {order.deliveryEvidence.map((event) => (
@@ -120,15 +227,27 @@ function OrderCard({
           </li>
         ))}
       </ol>
-      {staff && ['READY_FOR_COLLECTION', 'OUT_FOR_DELIVERY', 'COMPLETED'].includes(order.status) ? (
+      {staff && order.fulfillment === 'COLLECT' && order.status === 'READY_FOR_COLLECTION' ? (
+        <UncollectedForm
+          order={order}
+          pending={pending !== null}
+          onClose={(closure) => onAction('notCollected', order, closure)}
+        />
+      ) : null}
+      {staff &&
+      order.fulfillment === 'DELIVER' &&
+      ['READY_FOR_COLLECTION', 'OUT_FOR_DELIVERY', 'COMPLETED'].includes(order.status) ? (
         <DeliveryEvidenceForm branchId={order.branchId} orderId={order.id} currency={currency} />
       ) : null}
       {order.runner ? (
         <p className="mt-3 text-xs text-text-muted">Runner: {order.runner.name}</p>
       ) : null}
-      {['PROPOSED', 'ACCEPTED', 'PACKING'].includes(order.status) ? (
+      {['PROPOSED', 'ACCEPTED', 'PACKING', 'READY_FOR_COLLECTION'].includes(order.status) ? (
         <p className="mt-3 text-xs text-text-muted">
-          Reservation expires {formatOrderDateTime(order.reservationExpiresAt, timeZone)}
+          {order.status === 'READY_FOR_COLLECTION'
+            ? 'Original reservation deadline'
+            : 'Reservation expires'}{' '}
+          {formatOrderDateTime(order.reservationExpiresAt, timeZone)}
         </p>
       ) : null}
       {staff && next ? (
@@ -168,7 +287,8 @@ function OrderCard({
                       ? 'Start counter sale'
                       : 'Complete order'}
           </Button>
-          {['PROPOSED', 'ACCEPTED', 'PACKING'].includes(order.status) ? (
+          {['PROPOSED', 'ACCEPTED', 'PACKING', 'READY_FOR_COLLECTION'].includes(order.status) &&
+          !order.counterSaleId ? (
             <>
               <Button
                 variant="destructive"
@@ -232,8 +352,17 @@ export function PharmacyCustomerOrderingConsole() {
     { enabled: Boolean(branchId), retry: false }
   );
   const customersQuery = trpc.pharmacyOrdering.customers.useQuery(undefined, { retry: false });
-  const runnersQuery = trpc.pharmacyOrdering.runners.useQuery(undefined, { retry: false });
+  const runnersQuery = trpc.pharmacyOrdering.runners.useQuery(
+    { branchId },
+    { enabled: Boolean(branchId) && staffQueueQuery.isSuccess, retry: false }
+  );
   const staff = staffQueueQuery.isSuccess;
+  // A refusal means this person is not staff; any other failure means the queue did not load.
+  const staffDenied =
+    staffQueueQuery.error?.data?.code === 'FORBIDDEN' ||
+    staffQueueQuery.error?.data?.code === 'UNAUTHORIZED';
+  const staffLoadFailed = staffQueueQuery.isError && !staffDenied;
+  const ordersQuery = staff || staffLoadFailed ? staffQueueQuery : mineQuery;
   const currency = branchesQuery.data?.currency ?? 'PKR';
 
   const place = trpc.pharmacyOrdering.place.useMutation();
@@ -311,7 +440,7 @@ export function PharmacyCustomerOrderingConsole() {
     }
   }
 
-  async function staffAction(action: string, order: CustomerOrder) {
+  async function staffAction(action: string, order: CustomerOrder, closure?: CollectionClosure) {
     setPending(`${action}:${order.id}`);
     setNotice(null);
     try {
@@ -327,7 +456,9 @@ export function PharmacyCustomerOrderingConsole() {
         await transition.mutateAsync({
           branchId,
           orderId: order.id,
-          action: action as 'accept' | 'pack' | 'ready' | 'dispatch' | 'cancel' | 'expire',
+          action: action as
+            'accept' | 'pack' | 'ready' | 'dispatch' | 'cancel' | 'expire' | 'notCollected',
+          ...closure,
           ...(action === 'dispatch' ? { runnerUserId: runnerByOrder[order.id] } : {}),
         });
       }
@@ -347,11 +478,11 @@ export function PharmacyCustomerOrderingConsole() {
       <div className="min-w-0 space-y-6">
         <SectionCard
           eyebrow="Storefront"
-          title="Orderable pharmacy catalogue"
+          title="Orderable pharmacy catalog"
           titleLevel={2}
           actions={
             <label className="relative block min-w-52">
-              <span className="sr-only">Search catalogue</span>
+              <span className="sr-only">Search catalog</span>
               <Search aria-hidden className="absolute top-2.5 left-3 size-4 text-text-muted" />
               <Input
                 className="pl-9"
@@ -362,6 +493,21 @@ export function PharmacyCustomerOrderingConsole() {
             </label>
           }
         >
+          {branchesQuery.isError ? (
+            <div role="alert" className="mb-4">
+              <p className="text-sm text-destructive">
+                The branches could not be loaded. Nothing was changed.
+              </p>
+              <Button
+                className="mt-3"
+                variant="outline"
+                size="touch"
+                onClick={() => void branchesQuery.refetch()}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : null}
           <div className="mb-4 grid gap-3 sm:grid-cols-2">
             <div>
               <Label htmlFor="order-branch">Fulfilling branch</Label>
@@ -407,7 +553,7 @@ export function PharmacyCustomerOrderingConsole() {
               role="alert"
               className="rounded-md border border-destructive/30 bg-destructive/5 p-6"
             >
-              <p className="text-sm text-destructive">Catalogue could not be loaded.</p>
+              <p className="text-sm text-destructive">Catalog could not be loaded.</p>
               <Button
                 className="mt-3"
                 variant="outline"
@@ -435,7 +581,7 @@ export function PharmacyCustomerOrderingConsole() {
                     <StatusPill
                       status="in stock"
                       tone="success"
-                      label={`${item.availablePacks} packs`}
+                      label={`${item.availablePacks} ${item.availablePacks === 1 ? 'pack' : 'packs'}`}
                     />
                   </div>
                   <div className="mt-4 flex items-center justify-between">
@@ -459,10 +605,24 @@ export function PharmacyCustomerOrderingConsole() {
 
         <SectionCard
           eyebrow="Orders"
-          title={staff ? 'Branch fulfilment queue' : 'Your orders'}
+          title={staff || staffLoadFailed ? 'Branch fulfilment queue' : 'Your orders'}
           titleLevel={2}
         >
-          {(staff ? staffQueueQuery : mineQuery).isLoading ? (
+          {ordersQuery.isError ? (
+            <div role="alert">
+              <p className="text-sm text-destructive">
+                The orders could not be loaded. Nothing was changed.
+              </p>
+              <Button
+                className="mt-3"
+                variant="outline"
+                size="touch"
+                onClick={() => void ordersQuery.refetch()}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : ordersQuery.isLoading ? (
             <p className="text-sm text-text-muted">Loading orders…</p>
           ) : (staff ? staffQueueQuery.data : mineQuery.data)?.length ? (
             <div className="space-y-3">
@@ -475,7 +635,7 @@ export function PharmacyCustomerOrderingConsole() {
                   onRunnerChange={(value) =>
                     setRunnerByOrder((current) => ({ ...current, [order.id]: value }))
                   }
-                  onAction={(action, selected) => void staffAction(action, selected)}
+                  onAction={staffAction}
                   pending={pending}
                   runners={runnersQuery.data ?? []}
                   currency={currency}

@@ -200,7 +200,7 @@ describe('MED-06 connector router boundary', () => {
         source: {
           connectorId: 'manual-file',
           label: 'Manual CSV / Excel',
-          fileName: 'catalogue.csv',
+          fileName: 'catalog.csv',
           batchId: 'batch-m',
           rowSourceKey: `row-${id}`,
           rights: MANUAL_FILE_RIGHTS,

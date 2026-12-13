@@ -2,7 +2,7 @@
 /**
  * OW1: the all-branches grant, on real tables, as the restricted runtime role with forced
  * row-level security. Only the owner gives or takes it away (owner-only, fresh PIN, audit row
- * in the same transaction, never in a support session), and `resolveBranchReach` answers from
+ * in the same transaction, never in a support session), and `branchReach` answers from
  * the same rows. Skipped (never silently passed) without the database URLs.
  */
 import { randomUUID } from 'node:crypto';
@@ -46,6 +46,8 @@ const MEMBERS: Member[] = [
   { key: 'manager', org: orgA, role: 'ADMIN', template: 'manager', pin: true },
   // Administrator access through a personal exception only.
   { key: 'exadmin', org: orgA, role: 'EMPLOYEE', template: 'cashier' },
+  // OW2: holds the grant and can open the team screen, but is not the owner.
+  { key: 'holder', org: orgA, role: 'EMPLOYEE', template: 'cashier', pin: true },
   { key: 'cashier', org: orgA, role: 'EMPLOYEE', template: 'cashier' },
   { key: 'cashier2', org: orgA, role: 'EMPLOYEE', template: 'cashier' },
   { key: 'denied', org: orgA, role: 'EMPLOYEE', template: 'cashier' },
@@ -89,9 +91,15 @@ const ACTION = 'pharmacy:all-branches';
         ])
       )[0].failedAttempts as number;
     async function reach(org: string, who: string, as = who) {
-      const { resolveBranchReach } = await import('@/lib/pharmacy/branch-reach');
+      const { branchReach } = await import('@/lib/pharmacy/branch-admission');
       const { createTenantDb } = await import('@/lib/tenancy/scoped-db');
-      return resolveBranchReach(createTenantDb(org, id(as)), { organizationId: org, id: id(who) });
+      const found = await branchReach(createTenantDb(org, id(as)), {
+        organizationId: org,
+        actorId: id(who),
+      });
+      return found.organisationWide
+        ? ({ kind: 'all', branchIds: found.branchIds } as const)
+        : ({ kind: 'assigned', branchIds: found.branchIds } as const);
     }
     const tick = (editor: string, target: string, ticked: boolean, pin: string | null = PIN) =>
       admin(editor).setMemberSubRole({
@@ -161,8 +169,18 @@ const ACTION = 'pharmacy:all-branches';
         }
       }
       await c.query(
-        `INSERT INTO user_permission_overrides (id,"organizationId","userId",capability,effect,reason,"updatedAt") VALUES ($1,$2,$3,'admin:access','ALLOW','fixture',now()), ($4,$2,$5,'pharmacy:*','DENY','fixture',now())`,
-        [id('exadmin_admin'), orgA, id('exadmin'), id('denied_deny'), id('denied')]
+        `INSERT INTO user_permission_overrides (id,"organizationId","userId",capability,effect,reason,"updatedAt") VALUES ($1,$2,$3,'admin:access','ALLOW','fixture',now()), ($4,$2,$5,'pharmacy:*','DENY','fixture',now()), ($6,$2,$7,'admin:access','ALLOW','fixture',now()), ($8,$2,$7,$9,'ALLOW','fixture',now())`,
+        [
+          id('exadmin_admin'),
+          orgA,
+          id('exadmin'),
+          id('denied_deny'),
+          id('denied'),
+          id('holder_admin'),
+          id('holder'),
+          id('holder_grant'),
+          ACTION,
+        ]
       );
       const assign = (key: string, org: string, branch: string, who: string, active: boolean) =>
         c.query(
@@ -233,8 +251,8 @@ const ACTION = 'pharmacy:all-branches';
 
     describe('who works at every branch, before any grant', () => {
       it('gives the owner every branch, and only assigned branches to everyone else', async () => {
-        expect(await reach(orgA, 'owner')).toEqual({ kind: 'all' });
-        expect(await reach(orgA, 'owner2')).toEqual({ kind: 'all' });
+        expect((await reach(orgA, 'owner')).kind).toBe('all');
+        expect((await reach(orgA, 'owner2')).kind).toBe('all');
         // An administrator without `*`, and an admin:access holder, stay at their branches.
         expect(await reach(orgA, 'manager')).toEqual({
           kind: 'assigned',
@@ -279,9 +297,9 @@ const ACTION = 'pharmacy:all-branches';
           actorId: id('owner'),
           metadata: { subRole: SUB_ROLE, ticked: true },
         });
-        const { canActAtBranch } = await import('@/lib/pharmacy/branch-reach');
+        const canActAtBranch = (r: { branchIds: string[] }, b: string) => r.branchIds.includes(b);
         const granted = await reach(orgA, 'cashier');
-        expect(granted).toEqual({ kind: 'all' });
+        expect(granted.kind).toBe('all');
         // A branch created afterwards is covered with no further change.
         await rows(
           `INSERT INTO pharmacy_branches (id,"organizationId",code,name,"addressLine",city,"provinceCode","updatedAt") VALUES ($1,$2,$1,$1,'Synthetic','Lahore','PB',now())`,
@@ -375,7 +393,7 @@ const ACTION = 'pharmacy:all-branches';
           });
         expect(await overrides('owner2')).toEqual([]);
         expect(await audits('owner2')).toEqual([]);
-        expect(await reach(orgA, 'owner2')).toEqual({ kind: 'all' });
+        expect((await reach(orgA, 'owner2')).kind).toBe('all');
       });
 
       it('does not reach another organisation’s people', async () => {
@@ -431,6 +449,125 @@ const ACTION = 'pharmacy:all-branches';
           [id('gone_allow'), orgA, id('gone'), ACTION]
         );
         expect(await reach(orgA, 'gone')).toEqual({ kind: 'assigned', branchIds: [] });
+      });
+    });
+
+    describe('OW2: only the owner (definition A) gives or takes it, and never on a role', () => {
+      it('lets a holder who is not the owner neither give nor take it, for anyone, themselves included', async () => {
+        expect((await reach(orgA, 'holder')).kind).toBe('all');
+        // Someone who already holds it, and someone who does not.
+        await rows(
+          `INSERT INTO user_permission_overrides (id,"organizationId","userId",capability,effect,reason,"updatedAt") VALUES ($1,$2,$3,$4,'ALLOW','fixture',now()) ON CONFLICT ("userId",capability) DO UPDATE SET effect='ALLOW', "expiresAt"=NULL`,
+          [id('cashier2_held'), orgA, id('cashier2'), ACTION]
+        );
+        const state = async () => ({
+          cashier: await overrides('cashier'),
+          cashier2: await overrides('cashier2'),
+          holder: await overrides('holder'),
+          owner2: await overrides('owner2'),
+          audits: (await audits('cashier2')).length + (await audits('cashier')).length,
+        });
+        const before = await state();
+        for (const [target, ticked] of [
+          ['cashier', true],
+          ['holder', true],
+          ['holder', false],
+          ['cashier2', false],
+          ['owner2', false],
+        ] as const)
+          await expect(tick('holder', target, ticked)).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+        expect(await state()).toEqual(before);
+        expect(await overrides('holder')).toEqual([{ capability: ACTION, effect: 'ALLOW' }]);
+        expect((await reach(orgA, 'holder')).kind).toBe('all');
+        await rows(`DELETE FROM user_permission_overrides WHERE "userId"=$1 AND capability=$2`, [
+          id('cashier2'),
+          ACTION,
+        ]);
+      });
+
+      it('refuses to tick it on a role, and to create or edit a role carrying it', async () => {
+        const roleId = id('custom_role');
+        await rows(
+          `INSERT INTO organization_departments (id,"organizationId",key,name,"updatedAt") VALUES ($1,$2,'PHARMACY','Pharmacy OW2',now()) ON CONFLICT DO NOTHING`,
+          [id('dept_upper'), orgA]
+        );
+        await rows(
+          `INSERT INTO organization_roles (id,"organizationId",key,name,"isSystem","updatedAt") VALUES ($1,$2,'custom_ow2','Custom OW2',false,now())`,
+          [roleId, orgA]
+        );
+        await expect(
+          admin('owner').setRoleSubRole({ roleId, subRoleKey: SUB_ROLE, ticked: true, pin: PIN })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        await expect(
+          admin('owner').upsertRole({
+            id: roleId,
+            key: 'custom_ow2',
+            name: 'Custom OW2',
+            description: null,
+            permissions: [{ capability: ACTION, effect: 'ALLOW' }],
+            pin: PIN,
+          })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        await expect(
+          admin('owner').upsertRole({
+            key: 'brand_new_ow2',
+            name: 'Brand new OW2',
+            description: null,
+            permissions: [{ capability: ACTION, effect: 'ALLOW' }],
+            pin: PIN,
+          })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(
+          await rows(
+            `SELECT 1 FROM organization_role_permissions WHERE capability=$1 AND "organizationId"=$2`,
+            [ACTION, orgA]
+          )
+        ).toEqual([]);
+        expect(
+          await rows(
+            `SELECT 1 FROM organization_roles WHERE key='brand_new_ow2' AND "organizationId"=$1`,
+            [orgA]
+          )
+        ).toEqual([]);
+      });
+
+      it('refuses to move a person onto a role that already carries it, and the resolver ignores it', async () => {
+        const roleId = id('custom_role');
+        await rows(
+          `INSERT INTO organization_role_permissions (id,"organizationId","organizationRoleId",capability,effect) VALUES ($1,$2,$3,$4,'ALLOW')`,
+          [id('custom_role_perm'), orgA, roleId, ACTION]
+        );
+        await expect(
+          admin('owner').updateMember({
+            id: id('cashier2'),
+            role: 'EMPLOYEE',
+            status: 'ACTIVE',
+            organizationRoleId: roleId,
+            title: 'Staff',
+            department: 'PHARMACY',
+            pin: PIN,
+          })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        // Even if it got there some other way, the role gives no reach.
+        await rows(`UPDATE users SET "organizationRoleId"=$1 WHERE id=$2`, [
+          roleId,
+          id('cashier2'),
+        ]);
+        expect(await reach(orgA, 'cashier2')).toEqual({ kind: 'assigned', branchIds: [] });
+        const { branchReach } = await import('@/lib/pharmacy/branch-admission');
+        const { createTenantDb } = await import('@/lib/tenancy/scoped-db');
+        expect(
+          await branchReach(createTenantDb(orgA, id('cashier2')), {
+            organizationId: orgA,
+            actorId: id('cashier2'),
+          })
+        ).toMatchObject({ organisationWide: false });
+        await rows(`UPDATE users SET "organizationRoleId"=$1 WHERE id=$2`, [
+          `${orgA}_role_cashier`,
+          id('cashier2'),
+        ]);
       });
     });
   }

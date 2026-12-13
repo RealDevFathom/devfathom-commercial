@@ -32,7 +32,9 @@ const answers: FbrTier1Answers = {
   annualTurnoverRupees: 20_000_000,
 };
 
-function status(savedAnswers: FbrTier1Answers | null): ComponentProps<typeof FbrTier1Check>['initial'] {
+function status(
+  savedAnswers: FbrTier1Answers | null
+): ComponentProps<typeof FbrTier1Check>['initial'] {
   return {
     criteria: FBR_TIER1_CRITERIA,
     disclaimer: FBR_TIER1_DISCLAIMER,
@@ -54,6 +56,16 @@ afterEach(cleanup);
 beforeEach(() => vi.clearAllMocks());
 
 describe('FBR Tier-1 self-check UI regressions', () => {
+  it('renders the not-tax-advice card without compact padding (QA 11.07)', () => {
+    render(<FbrTier1Check initial={status(null)} />);
+    const card = screen
+      .getByRole('heading', { name: 'Not tax advice' })
+      .closest('[data-slot="section-card"]');
+    expect(card).not.toBeNull();
+    expect(card).not.toHaveClass('p-2');
+    expect(card).toHaveClass('p-5');
+  });
+
   it.each([
     null,
     answers,
@@ -66,6 +78,23 @@ describe('FBR Tier-1 self-check UI regressions', () => {
       initial.latest?.evaluation.headline ?? 'Not answered'
     );
     expect(screen.getByRole('link').getAttribute('href')).toBe('/pharmacy/regulatory/fbr-tier-1');
+  });
+
+  it('prints the answered and recheck days on the workspace calendar', () => {
+    const initial = status(answers);
+    const late = {
+      ...initial,
+      latest: {
+        ...initial.latest!,
+        // 02:00 on 1 November in Karachi is still 31 October in UTC.
+        assessedAt: new Date('2026-10-31T21:00:00Z'),
+        recheckDueAt: new Date('2027-10-31T21:00:00Z'),
+      },
+    };
+    render(<FbrTier1Summary status={late} timeZone="Asia/Karachi" />);
+    expect(screen.getByText(/Last answered 1 Nov 2026/)).toHaveTextContent(
+      'Ask again by 1 Nov 2027.'
+    );
   });
 
   it('renders verdict and criterion pill labels and links to official setup instructions', () => {
@@ -91,9 +120,8 @@ describe('FBR Tier-1 self-check UI regressions', () => {
   it('submits all answers to the server without a client-computed result', () => {
     const { container } = render(<FbrTier1Check initial={status(null)} />);
     for (const group of screen.getAllByRole('group')) {
-      const choice = group.querySelector('input')?.getAttribute('name') === 'bankCardPos'
-        ? 'Yes'
-        : 'No';
+      const choice =
+        group.querySelector('input')?.getAttribute('name') === 'bankCardPos' ? 'Yes' : 'No';
       fireEvent.click(within(group).getByRole('radio', { name: choice }));
     }
     fireEvent.change(screen.getByLabelText(/total electricity bill/), {

@@ -18,6 +18,8 @@ import {
 import { readPharmacyReceiptFormat, PharmacyReceiptPrintError } from '@/lib/pharmacy/receipt-print';
 import { RawPrintValidationError } from '@/lib/restaurant/printing/contract';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { reachesBranch, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
+import type { TRPCContext } from '../trpc';
 
 import { adminProcedure, auditedProtectedProcedure, router } from '../trpc';
 import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
@@ -111,6 +113,25 @@ function thermalFormatMismatch(
     : null;
 }
 
+/**
+ * OW4: bridge administration (`admin:access`) says what a person may do; the branch must also be
+ * one they reach (assigned, the owner, or an all-branches holder). A role ADMIN alone reaches
+ * nothing. Refused with the same message as a branch that does not exist.
+ */
+async function bridgeBranchScope(ctx: TRPCContext, branchId: string) {
+  const scope = await branchScopeOrForbidden(ctx, branchId);
+  if (
+    !(await reachesBranch(
+      ctx.db,
+      { organizationId: scope.organizationId, actorId: scope.actorId },
+      scope.branchId,
+      SWITCHED_PATH_REACH
+    ))
+  )
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+  return scope;
+}
+
 export const pharmacyPrintingRouter = router({
   /** Bridge health for counter staff. No printer address, no credential. */
   printerStatus: auditedProtectedProcedure
@@ -131,7 +152,7 @@ export const pharmacyPrintingRouter = router({
   bridges: adminProcedure
     .input(z.object({ branchId: id }).strict())
     .query(async ({ ctx, input }) => {
-      const scope = await branchScopeOrForbidden(ctx, input.branchId);
+      const scope = await bridgeBranchScope(ctx, input.branchId);
       const now = new Date();
       return (await listPharmacyPrintBridges(ctx.db, scope)).map((bridge) => ({
         ...bridgeView(bridge, now),
@@ -156,7 +177,7 @@ export const pharmacyPrintingRouter = router({
         .strict()
     )
     .mutation(async ({ ctx, input }) => {
-      const scope = await branchScopeOrForbidden(ctx, input.branchId);
+      const scope = await bridgeBranchScope(ctx, input.branchId);
       try {
         const { bridge, credential } = await enrollPharmacyPrintBridge(ctx.db, scope, input);
         return {
@@ -174,7 +195,7 @@ export const pharmacyPrintingRouter = router({
     .meta(refuseSupportSession)
     .input(z.object({ branchId: id, bridgeId: id }).strict())
     .mutation(async ({ ctx, input }) => {
-      const scope = await branchScopeOrForbidden(ctx, input.branchId);
+      const scope = await bridgeBranchScope(ctx, input.branchId);
       try {
         const bridge = await revokePharmacyPrintBridge(ctx.db, scope, input.bridgeId, new Date());
         return { bridgeId: bridge.id, status: bridge.status };

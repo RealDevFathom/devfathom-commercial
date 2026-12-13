@@ -19,6 +19,9 @@ import { trpc } from '@/lib/trpc';
 import { browserUuid } from '@/lib/browser-uuid';
 import { counterErrorMessage } from '@/lib/pharmacy/counter-messages';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
+import { tenderTypeLabel } from '@/lib/pharmacy/finance-labels';
+import { formatShopTime } from '@/lib/pharmacy/plain-language';
+import { workspaceTimezone } from '@/lib/timezone';
 import { amountInputError, amountInputToMinor } from '@/lib/money-input';
 import { formatLotExpiry } from '@/lib/pharmacy/product-class';
 import {
@@ -33,6 +36,9 @@ import {
   serializePrintDocument,
 } from '@/lib/browser-print/print-window';
 import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
+
+/** The payment method named in the manual-reversal wording, as the receipt names it. */
+const CASH_LABEL = tenderTypeLabel('CASH');
 
 const returnInputSchema = z.object({
   branchId: z.string(),
@@ -152,6 +158,51 @@ const REASONS = [
   ['OTHER', 'Other — explain in inspection'],
 ] as const;
 
+/** The picker's wording for a stored reason code; free text passes through. */
+function reasonText(code: string): string {
+  return REASONS.find(([value]) => value === code)?.[1] ?? code;
+}
+/** "1 unit", "10 units": no raw count words like "base units" at the counter. */
+function unitCount(count: number): string {
+  return `${count} ${count === 1 ? 'unit' : 'units'}`;
+}
+
+/** The returns and refunds block on a reprinted receipt; times read in the shop's zone. */
+export function returnsAppendixText(
+  data: {
+    lines: Array<{ id: string; name?: string | null }>;
+    returns: Array<{
+      createdAt: Date | string;
+      reason: string;
+      lines: Array<{ saleLineId: string; canonicalUnits: number; integrityDecision: string }>;
+    }>;
+    tenders: Array<{
+      type: string;
+      refunds: Array<{ amountMinor: number; reason: string }>;
+    }>;
+  },
+  timeZone?: string | null
+): string {
+  return (
+    '\nRETURNS & REFUNDS\n' +
+    data.returns
+      .map(
+        (row) =>
+          `${formatShopTime(row.createdAt, workspaceTimezone(timeZone))} ${reasonText(row.reason)}\n${row.lines.map((item) => `${data.lines.find((l) => l.id === item.saleLineId)?.name ?? 'Item'}: ${unitCount(item.canonicalUnits)} · ${item.integrityDecision}`).join('\n')}`
+      )
+      .join('\n') +
+    '\n' +
+    data.tenders
+      .flatMap((row) =>
+        row.refunds.map(
+          (item) =>
+            `${tenderTypeLabel(row.type)}: PKR ${formatMinor(item.amountMinor)} · ${reasonText(item.reason)}`
+        )
+      )
+      .join('\n')
+  );
+}
+
 type Props = {
   branchId: string;
   organizationId: string;
@@ -160,6 +211,8 @@ type Props = {
   businessDate: () => Date;
   /** DEV-647: managers and owners only. The server enforces the same rule. */
   refundAuthorized?: boolean;
+  /** The shop's (workspace) time zone for times on the reprint. */
+  timeZone?: string | null;
   /** DEV-977 phase 3 (Counter v2 C6): closes the returns sheet from the no-permission card. */
   onDismiss?: () => void;
 };
@@ -277,6 +330,7 @@ export function ReturnForm({
   businessDate,
   refundAuthorized = false,
   onDismiss,
+  timeZone,
 }: Props) {
   const approvalCopy = useCounterApprovalCopy();
   const storageKey = `pharmacy-return:${organizationId}:${accountId}:${branchId}`;
@@ -599,10 +653,10 @@ export function ReturnForm({
             ? 'Selected returns recorded. No refund issued.'
             : `Selected returns recorded and refunded: PKR ${formatMinor(refundedMinor)}.`
           : next.kind === 'return'
-            ? 'Return recorded. Enter your PIN again and choose an original tender to refund.'
+            ? 'Return recorded. Enter your PIN again and choose how it was paid to refund.'
             : next.kind === 'returnRefund'
-              ? `Return recorded and refunded${refundedMinor === undefined ? '' : `: PKR ${formatMinor(refundedMinor)}`}. Loyalty tender refunds restore redeemed points. Reprint the receipt below.`
-              : 'Refund recorded. Loyalty tender refunds restore redeemed points. Reprint the receipt below.'
+              ? `Return recorded and refunded${refundedMinor === undefined ? '' : `: PKR ${formatMinor(refundedMinor)}`}. Refunds of points payments give the points back. Reprint the receipt below.`
+              : 'Refund recorded. Refunds of points payments give the points back. Reprint the receipt below.'
       );
     } catch (cause) {
       const code = (cause as { data?: { code?: string } })?.data?.code;
@@ -753,22 +807,7 @@ export function ReturnForm({
         buildCounterBrowserReceipt(receipt.data, 'en', 'THERMAL', true)
       );
       const appendix = doc.createElement('pre');
-      appendix.textContent =
-        '\nRETURNS & REFUNDS\n' +
-        data.returns
-          .map(
-            (row) =>
-              `${row.createdAt.toISOString()} ${row.reason}\n${row.lines.map((item) => `${data.lines.find((l) => l.id === item.saleLineId)?.name ?? 'Item'}: ${item.canonicalUnits} units · ${item.integrityDecision}`).join('\n')}`
-          )
-          .join('\n') +
-        '\n' +
-        data.tenders
-          .flatMap((row) =>
-            row.refunds.map(
-              (item) => `${row.type}: PKR ${formatMinor(item.amountMinor)} · ${item.reason}`
-            )
-          )
-          .join('\n');
+      appendix.textContent = returnsAppendixText(data, timeZone);
       doc.body.append(appendix);
       await printInWindow(serializePrintDocument(doc), {
         features: 'popup,width=480,height=720',
@@ -783,7 +822,7 @@ export function ReturnForm({
 
   const quantitySummary = line
     ? perSold > 1
-      ? `${units} base units (${Math.floor(units / perSold)} ${Math.floor(units / perSold) === 1 ? soldNoun : soldPlural}${units % perSold ? ` + ${units % perSold} loose` : ''})`
+      ? `${unitCount(units)} (${Math.floor(units / perSold)} ${Math.floor(units / perSold) === 1 ? soldNoun : soldPlural}${units % perSold ? ` + ${units % perSold} loose` : ''})`
       : `${units} ${units === 1 ? soldNoun : soldPlural}`
     : '';
 
@@ -1089,10 +1128,10 @@ export function ReturnForm({
                     ? 'Choose the sold line to return.'
                     : unitsValid
                       ? `Returning ${quantitySummary}.`
-                      : `Enter between 1 and ${maximumUnits} base units.`}{' '}
+                      : `Enter between 1 and ${unitCount(maximumUnits)}.`}{' '}
                   {line &&
                     perSold > 1 &&
-                    `One sold ${soldNoun} contains ${line.canonicalUnitsPerSaleUnit} base units.`}
+                    `One sold ${soldNoun} contains ${unitCount(line.canonicalUnitsPerSaleUnit)}.`}
                 </p>
                 <Label htmlFor="return-lot">Returned lot / batch</Label>
                 <select
@@ -1191,14 +1230,14 @@ export function ReturnForm({
                     setReturnManual(false);
                   }}
                 >
-                  <option value="">Choose tender</option>
+                  <option value="">Choose how it was paid</option>
                   {data.tenders.map((row) => (
                     <option
                       key={row.id}
                       value={row.id}
                       disabled={row.refundedMinor >= row.amountMinor}
                     >
-                      {row.prepaid ? 'Prepaid balance' : row.type} · PKR{' '}
+                      {row.prepaid ? 'Prepaid balance' : tenderTypeLabel(row.type)} · PKR{' '}
                       {formatMinor(row.amountMinor - row.refundedMinor)} remaining
                     </option>
                   ))}
@@ -1262,8 +1301,9 @@ export function ReturnForm({
                           checked={returnManual}
                           onChange={(event) => setReturnManual(event.target.checked)}
                         />
-                        No provider refund adapter is configured. Issue CASH from this drawer;
-                        manual reversal required. I will reconcile the original provider separately.
+                        No provider refund adapter is configured. Issue {CASH_LABEL} from this
+                        drawer; manual reversal required. I will reconcile the original provider
+                        separately.
                       </label>
                     )}
                   </>
@@ -1319,7 +1359,7 @@ export function ReturnForm({
                 options={REASONS.map(([value, label]) => ({ value, label }))}
                 onChange={setRefundReason}
               />
-              <Label htmlFor="refund-tender">Original tender</Label>
+              <Label htmlFor="refund-tender">Paid with</Label>
               <select
                 id="refund-tender"
                 className={selectClass}
@@ -1329,14 +1369,14 @@ export function ReturnForm({
                   setManual(false);
                 }}
               >
-                <option value="">Choose tender</option>
+                <option value="">Choose how it was paid</option>
                 {data.tenders.map((row) => (
                   <option
                     key={row.id}
                     value={row.id}
                     disabled={row.refundedMinor >= row.amountMinor}
                   >
-                    {row.prepaid ? 'Prepaid balance' : row.type} · PKR{' '}
+                    {row.prepaid ? 'Prepaid balance' : tenderTypeLabel(row.type)} · PKR{' '}
                     {formatMinor(row.amountMinor - row.refundedMinor)} remaining
                   </option>
                 ))}
@@ -1357,8 +1397,8 @@ export function ReturnForm({
                 </p>
               ) : null}
               <p className="text-sm text-text-muted">
-                Refund up to PKR {formatMinor(available)} on this tender. Repeat with another
-                original tender for a mixed payment. Loyalty refunds restore redeemed points.
+                Refund up to PKR {formatMinor(available)} on this payment. Repeat with another
+                payment for a mixed payment. Points refunds give the points back.
               </p>
               {tender?.prepaid && <p className="text-sm">{PREPAID_REFUND_NOTE}</p>}
               {manualRequired && (
@@ -1368,8 +1408,8 @@ export function ReturnForm({
                     checked={manual}
                     onChange={(event) => setManual(event.target.checked)}
                   />
-                  No provider refund adapter is configured. Issue CASH from this drawer; manual
-                  reversal required. I will reconcile the original provider separately.
+                  No provider refund adapter is configured. Issue {CASH_LABEL} from this drawer;
+                  manual reversal required. I will reconcile the original provider separately.
                 </label>
               )}
               <Button
@@ -1414,17 +1454,17 @@ export function ReturnForm({
             {data.returns.length === 0 && <p>No returns recorded.</p>}
             {data.returns.map((row) => (
               <p key={row.id}>
-                {row.reason}:{' '}
+                {reasonText(row.reason)}:{' '}
                 {row.lines
-                  .map((item) => `${item.canonicalUnits} units · ${item.integrityDecision}`)
+                  .map((item) => `${unitCount(item.canonicalUnits)} · ${item.integrityDecision}`)
                   .join(', ')}
               </p>
             ))}
             {data.tenders.flatMap((row) =>
               row.refunds.map((item) => (
                 <p key={item.id}>
-                  {row.type} refund: PKR {formatMinor(item.amountMinor)}
-                  {item.manualReversalRequired ? ' · CASH — manual reversal required' : ''}
+                  {tenderTypeLabel(row.type)} refund: PKR {formatMinor(item.amountMinor)}
+                  {item.manualReversalRequired ? ` · ${CASH_LABEL} — manual reversal required` : ''}
                 </p>
               ))
             )}

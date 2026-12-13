@@ -291,6 +291,7 @@ describe('DEV-942 prepaid tier upfront amount', () => {
   function typeAmount(input: string) {
     const view = render(
       <TierSettingsForm
+        version={0}
         tiers={[{ name: 'Gold', upfrontMinor: 500000, discountBasisPoints: 500 }]}
         refundable={false}
       />
@@ -304,6 +305,7 @@ describe('DEV-942 prepaid tier upfront amount', () => {
   it('sends a saved tier amount unchanged', async () => {
     render(
       <TierSettingsForm
+        version={0}
         tiers={[{ name: 'Gold', upfrontMinor: 150050, discountBasisPoints: 500 }]}
         refundable={false}
       />
@@ -336,6 +338,7 @@ describe('DEV-942 prepaid tier upfront amount', () => {
   it('shows no amount alert before a save is tried', () => {
     render(
       <TierSettingsForm
+        version={0}
         tiers={[{ name: 'Gold', upfrontMinor: 500000, discountBasisPoints: 500 }]}
         refundable={false}
       />

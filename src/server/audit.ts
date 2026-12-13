@@ -929,6 +929,7 @@ const SECRET_INPUT_PATHS: ReadonlySet<string> = new Set([
   'approvalAuthenticator.confirmEnrollment',
   'approvalAuthenticator.useRecoveryCode',
   'approvalAuthenticator.resetForMember',
+  'approvalAuthenticator.regenerateRecoveryCodes',
   'approvalAuthenticator.setRequired',
   // Keep pasted bearer values out of failed cutovers. The resolver records verified IDs.
   'organizationAdmin.scheduleScimRetirement',

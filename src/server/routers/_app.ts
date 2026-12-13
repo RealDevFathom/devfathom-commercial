@@ -74,6 +74,7 @@ import { pharmacySopRouter } from './pharmacy-sop';
 import { pharmacyPrintingRouter } from './pharmacy-printing';
 import { pharmacySalesRouter } from './pharmacy-sales';
 import { pharmacyCardTerminalRouter } from './pharmacy-card-terminal';
+import { pharmacyProviderRefundsRouter } from './pharmacy-provider-refunds';
 import { pharmacyBranchAssignmentsRouter } from './pharmacy-branch-assignments';
 import { pharmacyReportsRouter } from './pharmacy-reports';
 import { pharmacyFinanceRouter } from './pharmacy-finance';
@@ -160,6 +161,7 @@ export const appRouter = router({
   pharmacySop: pharmacySopRouter,
   pharmacySales: pharmacySalesRouter,
   pharmacyCardTerminal: pharmacyCardTerminalRouter,
+  pharmacyProviderRefunds: pharmacyProviderRefundsRouter,
   pharmacyPrinting: pharmacyPrintingRouter,
   pharmacyBranchAssignments: pharmacyBranchAssignmentsRouter,
   pharmacyReports: pharmacyReportsRouter,

@@ -75,7 +75,9 @@ describe('DEV-77 true profit section', () => {
       to: '2026-11-08T00:00:00.000Z',
       by: 'item',
     });
-    expect(view.textContent).toContain('Example tablets (med_a)');
+    expect(view.textContent).toContain('Example tablets');
+    expect(view.textContent).not.toContain('(med_a)');
+    expect(view.textContent).not.toContain('med_a');
     expect(view.textContent).toContain('True profit');
     expect(view.textContent).toContain('190.00');
     expect(view.textContent).toContain('Landed COGS');

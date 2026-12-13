@@ -32,17 +32,23 @@ export function LotSearch({
   const [term, setTerm] = useState(search);
   const applied = useRef(search);
   const paramsRef = useRef(params);
+  // The address of the latest navigation this component started and the URL has not shown yet.
+  // A change built while it is pending starts from it, so a slower, older navigation (the
+  // search) can never be built over by a newer one (the location) from a stale URL.
+  const pending = useRef<string | null>(null);
   useEffect(() => {
     paramsRef.current = params;
+    if (pending.current !== null && params.toString() === pending.current) pending.current = null;
   });
 
   const go = (change: { q?: string; loc?: string }) => {
-    const next = new URLSearchParams(paramsRef.current.toString());
+    const next = new URLSearchParams(pending.current ?? paramsRef.current.toString());
     for (const key of PAGE_KEYS) next.delete(key);
     for (const [key, value] of Object.entries(change)) {
       if (value) next.set(key, value);
       else next.delete(key);
     }
+    pending.current = next.toString();
     router.replace(`${pathname}?${next}`);
   };
 

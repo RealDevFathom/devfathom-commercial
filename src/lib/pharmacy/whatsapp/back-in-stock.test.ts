@@ -50,6 +50,12 @@ vi.mock('@/lib/tenancy/scoped-db', () => {
     pharmacyCustomer: { findFirst: async () => store.customer },
     patientConsent: { findFirst: async () => store.consent },
     pharmacyMessageLog: {
+      updateMany: async (args: never) =>
+        (store as { denyAuthority?: boolean }).denyAuthority
+          ? { count: 0 }
+          : (
+              await import('../../../../tests/support/whatsapp-message-log-store')
+            ).applySendAuthorityUpdate(store.logs, args),
       createManyAndReturn: async ({ data }: { data: Array<Omit<LogRow, 'id'>> }) => {
         const row = data[0]!;
         if (store.logs.some((log) => log.dedupeKey === row.dedupeKey)) return [];
@@ -155,6 +161,19 @@ describe('DEV-79 back-in-stock WhatsApp notices', () => {
       'back-in-stock:n2',
     ]);
     expect(again.duplicate).toBe(2);
+  });
+
+  it('counts a notice another attempt already holds as a duplicate: no send, no failure', async () => {
+    store.notices = [notice('n1', 3)];
+    const provider = new MockWhatsAppProvider(config);
+    (store as { denyAuthority?: boolean }).denyAuthority = true;
+    try {
+      const result = await processBackInStockNotices({ now: NOW, config, provider, policy });
+      expect(result).toMatchObject({ duplicate: 1, sent: 0, prepared: 0, unknown: 0, failed: 0 });
+      expect(provider.calls).toEqual([]);
+    } finally {
+      (store as { denyAuthority?: boolean }).denyAuthority = false;
+    }
   });
 
   it('never sends a notice for a request older than 14 days', async () => {

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -42,7 +42,7 @@ vi.mock('@/lib/trpc', () => ({
   },
 }));
 
-import { NotificationBell } from './topbar';
+import { NotificationBell, WorkspaceBrandLink } from './topbar';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -139,7 +139,7 @@ describe('NotificationBell vertical routing', () => {
 
   it.each(['https://example.test/updates', '//example.test/updates', '/\\example.test/updates'])(
     'keeps unsupported destinations as mark-read buttons (%s)',
-    (entityId) => {
+    async (entityId) => {
       mocks.vertical = 'AGENCY';
       mocks.teamQuery.mockReturnValue({
         data: [
@@ -157,7 +157,10 @@ describe('NotificationBell vertical routing', () => {
 
       render(<NotificationBell />);
       fireEvent.click(screen.getByRole('button', { name: 'Notifications, 1 unread' }));
-      expect(screen.getByRole('button', { name: /Read an update/ })).toBeVisible();
+      // The popover positions itself first, so it becomes visible a moment after opening.
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: /Read an update/ })).toBeVisible()
+      );
       expect(screen.queryByRole('link', { name: /Read an update/ })).not.toBeInTheDocument();
     }
   );
@@ -357,5 +360,74 @@ describe('Team notification bell without an HR entitlement', () => {
     expect(
       screen.queryByText('Notifications are not part of this workspace’s plan')
     ).not.toBeInTheDocument();
+  });
+});
+
+/** DEV QA pack 12 (12.01): the bell panel closes like every other popover. */
+describe('Notifications panel behaves like a popover', () => {
+  beforeEach(() => {
+    mocks.vertical = 'PHARMACY';
+    mocks.enabledModules = ['pharmacy-core', 'hr'];
+    mocks.teamQuery.mockReturnValue({ data: [], error: null });
+  });
+
+  it('closes on Escape and returns focus to the bell', async () => {
+    render(<NotificationBell />);
+    const bell = screen.getByRole('button', { name: 'Notifications' });
+    fireEvent.click(bell);
+    expect(screen.getByText('No notifications')).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    });
+    await waitFor(() => expect(screen.queryByText('No notifications')).not.toBeInTheDocument());
+    await waitFor(() => expect(bell).toHaveFocus());
+  });
+
+  it('closes on a press outside the panel', async () => {
+    render(
+      <div>
+        <button type="button">Elsewhere</button>
+        <NotificationBell />
+      </div>
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
+    expect(screen.getByText('No notifications')).toBeInTheDocument();
+    const outside = screen.getByRole('button', { name: 'Elsewhere' });
+    await act(async () => {
+      fireEvent.pointerDown(outside);
+      fireEvent.mouseDown(outside);
+      fireEvent.pointerUp(outside);
+      fireEvent.mouseUp(outside);
+      fireEvent.click(outside);
+    });
+    await waitFor(() => expect(screen.queryByText('No notifications')).not.toBeInTheDocument());
+  });
+
+  it('is 44px in the pharmacy workspace by default and stays compact elsewhere', () => {
+    const view = render(<NotificationBell />);
+    expect(screen.getByRole('button', { name: 'Notifications' })).toHaveClass('size-11');
+    view.unmount();
+    mocks.vertical = 'HOSPITALITY';
+    render(<NotificationBell />);
+    expect(screen.getByRole('button', { name: 'Notifications' })).toHaveClass('h-9', 'w-9');
+  });
+});
+
+describe('Workspace label under the logo (QA pack 12)', () => {
+  it.each([
+    ['PHARMACY', 'Pharmacy workspace'],
+    ['AGENCY', 'Company workspace'],
+    ['RESTAURANT', 'Company workspace'],
+    ['HOSPITALITY', 'Company workspace'],
+  ])('is vertical-aware: %s shows %s', (vertical, label) => {
+    mocks.vertical = vertical;
+    render(<WorkspaceBrandLink />);
+    expect(screen.getByText(label)).toBeInTheDocument();
+  });
+
+  it('lets a screen set its own label', () => {
+    mocks.vertical = 'PHARMACY';
+    render(<WorkspaceBrandLink subtitle="Counter" />);
+    expect(screen.getByText('Counter')).toBeInTheDocument();
   });
 });

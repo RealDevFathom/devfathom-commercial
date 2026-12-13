@@ -66,7 +66,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'view-khata-accounts-statements',
-        text: "View khata accounts and statements, sign customers up for khata, record repayments and charge sales to khata at their branches (going over the limit needs a manager's authenticator code (or PIN, if the owner turned the authenticator off))",
+        text: "Use khata inside a bill only: sign a customer up for khata, charge the sale to their khata and record a repayment at their branches (going over the limit needs a manager's authenticator code (or PIN, if the owner turned the authenticator off)). The Khata screen itself is for the owner",
         sites: { 'src/server/routers/pharmacy-sales.ts': 1 },
       },
       {
@@ -139,8 +139,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     allows: [
       {
         id: 'work-customer-order-queue',
-        text: 'Work the customer order queue at their branches: accept, pack, dispatch, cancel and complete orders, assign delivery runners, record delivery cash, and send customers a sign-in link',
-        sites: { 'src/server/routers/pharmacy-ordering.ts': 2 },
+        text: 'Work the customer order queue at their branches: accept, pack, dispatch, cancel and complete orders, close uncollected orders at an assigned branch, assign eligible delivery runners, record delivery cash, and send customers a sign-in link',
+        sites: {
+          'src/server/routers/pharmacy-ordering.ts': 2,
+          'src/lib/pharmacy/customer-ordering.ts': 1,
+        },
       },
       {
         id: 'create-pause-cancel-repeatrefill',
@@ -366,7 +369,10 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'see-brand-margins-branch',
         text: 'See brand margins at their branch: discount suggestions and higher-margin brand ranking',
-        sites: { 'src/server/routers/pharmacy-sales.ts': 3 },
+        sites: {
+          'src/server/routers/pharmacy-sales.ts': 3,
+          'src/lib/pharmacy/brand-mix-access.ts': 1,
+        },
       },
       {
         id: 'redeem-customers-loyalty-points',
@@ -465,13 +471,13 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
   },
   {
     key: 'review-catalogue',
-    label: 'Approve medicine catalogue changes',
+    label: 'Approve medicine catalog changes',
     homeRole: 'pharmacist',
     actions: ['pharmacy:catalogue-review'],
     allows: [
       {
         id: 'approve-reject-others-catalogue',
-        text: "Approve or reject others' catalogue edits, which applies them (prices, packs, printed MRP, barcodes, ingredients), and publish or withdraw reviewed medicines",
+        text: "Approve or reject others' catalog edits, which applies them (prices, packs, printed MRP, barcodes, ingredients), and publish or withdraw reviewed medicines",
         sites: { 'src/server/routers/pharmacy-medicine.ts': 1 },
       },
       {
@@ -493,14 +499,27 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
   },
   {
     key: 'close-the-day',
-    label: 'Close the day for every branch',
+    label: 'Close the day at assigned branches',
     homeRole: 'pharmacist',
     actions: ['pharmacy:close'],
     allows: [
       {
         id: 'review-reconciliation-close-day',
-        text: 'Review the reconciliation and close the day at every branch, with or without a branch assignment',
+        text: 'Review the reconciliation and close the day at the branches you are assigned to. Only the owner, or someone the owner gave all-branches access, can close at every branch',
         sites: { 'src/server/routers/pharmacy-sales.ts': 3 },
+      },
+    ],
+  },
+  {
+    key: 'close-cash-shift',
+    label: 'Close a cash shift',
+    homeRole: 'cashier',
+    actions: ['pharmacy:shift-close'],
+    allows: [
+      {
+        id: 'close-a-shift-with-count',
+        text: "At a branch that closes cash every shift, count the cash and close a shift (their own, or anyone's at their branches with Manage their branches). Closing the whole day is Close the day. Where the count is over or short by more than the owner's limit, another manager or owner must approve with their PIN",
+        sites: { 'src/server/routers/pharmacy-sales.ts': 1 },
       },
     ],
   },
@@ -567,7 +586,10 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'see-brand-margins-highermargin',
         text: 'See brand margins and higher-margin brand suggestions at their branches',
-        sites: { 'src/server/routers/pharmacy-sales.ts': 3 },
+        sites: {
+          'src/server/routers/pharmacy-sales.ts': 3,
+          'src/lib/pharmacy/brand-mix-access.ts': 1,
+        },
       },
       {
         id: 'create-view-switch-off',
@@ -614,7 +636,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'workspace-administrator-finance-access',
-        text: 'As a workspace administrator with finance access through a grant or as the workspace owner: approve supplier credit set-offs and reverse supplier invoices and payments with their authenticator code (or PIN, if the owner turned the authenticator off)',
+        text: 'As a workspace administrator with finance access through a grant or as the workspace owner, at a branch you work at (every branch for the owner or someone given work at every branch): approve supplier credit set-offs and reverse supplier invoices and payments with their authenticator code (or PIN, if the owner turned the authenticator off)',
         sites: { 'src/server/routers/pharmacy-ap-invoices.ts': 1 },
       },
       {
@@ -634,7 +656,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'reject-undo-credit-set-offs',
-        text: 'As a workspace administrator with finance access through a grant or as the workspace owner: reject a supplier credit set-off, or undo an approved one with their authenticator code (or PIN, if the owner turned the authenticator off)',
+        text: 'As a workspace administrator with finance access through a grant or as the workspace owner, at a branch you work at: reject a supplier credit set-off, or undo an approved one with their authenticator code (or PIN, if the owner turned the authenticator off)',
         sites: {},
       },
       {
@@ -770,7 +792,10 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'see-highermargin-brand-suggestions',
         text: 'See higher-margin brand suggestions, with cost and margin, for their branches',
-        sites: { 'src/server/routers/pharmacy-sales.ts': 1 },
+        sites: {
+          'src/server/routers/pharmacy-sales.ts': 1,
+          'src/lib/pharmacy/brand-mix-access.ts': 1,
+        },
       },
       {
         id: 'import-supplier-price-lists',
@@ -880,7 +905,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'workspace-administrator-reach-stock',
-        text: 'As a workspace administrator, reach stock at every branch, with each access logged',
+        text: 'As the owner or someone given work at every branch, reach stock at every branch, with each access logged',
         sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
       },
       {
@@ -1193,7 +1218,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'manage-recalls-whole-pharmacy',
-        text: 'Manage recalls for the whole pharmacy, see recall contact lists, block batches and quarantine stock at any branch. Closing a recall leaves its batches blocked until an authorized pharmacist explicitly releases each batch. The release records who cleared it and when, and cannot override another open recall',
+        text: 'Manage recalls, see recall contact lists, block batches and quarantine stock. You acknowledge a recall and quarantine stock at the branches you are assigned to. You raise, confirm, dismiss, reverse or close a recall, or block a batch, only when you work at every branch it reaches (the owner and anyone the owner gave all-branches access work at every branch). Closing a recall leaves its batches blocked until an authorized pharmacist explicitly releases each batch. The release records who cleared it and when, and cannot override another open recall',
         sites: { 'src/server/routers/pharmacy-inventory.ts': 1 },
       },
       {
@@ -1211,7 +1236,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'trace-recall-their-branches',
-        text: "Trace a recall's stock and units sold at their branches; a workspace administrator with Manage stock sees every branch",
+        text: "Trace a recall's stock and units sold at their branches; the owner, or someone given work at every branch, with Manage stock sees every branch",
         sites: {},
       },
       {
@@ -1243,13 +1268,13 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
   },
   {
     key: 'suggest-catalogue-edits',
-    label: 'Suggest medicine catalogue changes',
+    label: 'Suggest medicine catalog changes',
     homeRole: 'owner',
     actions: ['pharmacy:catalogue-edit'],
     allows: [
       {
         id: 'only-workspace-administrator-add',
-        text: 'Only as a workspace administrator: add new medicines as unsaleable drafts and propose catalogue changes for review',
+        text: 'Only as a workspace administrator: add new medicines as unsaleable drafts and propose catalog changes for review',
         sites: { 'src/server/routers/pharmacy-medicine.ts': 1 },
       },
       {
@@ -1259,7 +1284,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'owner-approve-no-reviewer',
-        text: 'As the owner and a workspace administrator, while nobody else can review: approve catalogue changes, review medicine details and publish or withdraw medicines, approving with a fresh authenticator code (or PIN, if the owner turned the authenticator off)',
+        text: 'As the owner and a workspace administrator, while nobody else can review: approve catalog changes, review medicine details and publish or withdraw medicines, approving with a fresh authenticator code (or PIN, if the owner turned the authenticator off)',
         sites: {},
       },
     ],
@@ -1278,6 +1303,10 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     ],
   },
 ];
+
+/** The one line that says what a workspace administrator has beyond the ticks. */
+export const PHARMACY_ADMINISTRATOR_ADDS =
+  'A workspace administrator does not need these ticks: they also work at every branch, close and reopen the day, reset staff PINs and change workspace settings.';
 
 export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
   Record<string, Readonly<Record<string, NonGrantingSite>>>
@@ -1325,6 +1354,12 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
       reason: 'comment describing the finance check',
     },
   },
+  'pharmacy:shift-close': {
+    'src/server/routers/pharmacy-access.ts': {
+      count: 2,
+      reason: 'comment and the list the counter reads to turn Close shift off',
+    },
+  },
   'pharmacy:counter': {
     'src/server/routers/pharmacy-access.ts': { count: 3, reason: 'comment and the menu list' },
     'src/lib/pharmacy/accounts/ap-reversal-approvers.ts': {
@@ -1351,6 +1386,7 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
   },
   'pharmacy:orders': {
     'src/server/routers/pharmacy-purchasing.ts': { count: 1, reason: 'comment' },
+    'src/server/routers/pharmacy-access.ts': { count: 2, reason: 'comment and the menu list' },
     'src/lib/pharmacy/procurement-access.ts': { count: 1, reason: 'comment' },
   },
   'sop:complete': {
@@ -1544,6 +1580,10 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
     'src/server/routers/pharmacy-access.ts': { count: 2, reason: 'comment and the menu list' },
     'src/server/routers/pharmacy-inventory.ts': { count: 7, reason: 'comments' },
     'src/lib/pharmacy/staff-home.ts': { count: 1, reason: 'home-page link' },
+    'src/lib/pharmacy/imported-stock.ts': {
+      count: 1,
+      reason: 'page guard for the imported stock reference read',
+    },
     'src/app/(app)/pharmacy/inventory/labels/page.tsx': {
       count: 1,
       reason: 'page guard; the procedures behind the page check separately',
@@ -1621,10 +1661,6 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
     'src/app/(app)/dashboard/page.tsx': {
       count: 2,
       reason: 'home-screen choice; the data comes from checked procedures',
-    },
-    'src/app/(app)/pharmacy/reports/page.tsx': {
-      count: 1,
-      reason: 'page guard; the procedures behind the page check separately',
     },
     'src/app/(app)/pharmacy/accounts/account-code-reference/page.tsx': {
       count: 1,

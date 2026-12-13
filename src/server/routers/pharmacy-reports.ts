@@ -8,6 +8,7 @@ import {
   readSupplierPosition,
 } from '@/lib/pharmacy/owner-watch';
 import { isLiveOrganizationOwner } from '@/lib/pharmacy/owner-data-export';
+import { branchReach, GROUP_B_REACH, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import { canReadPharmacyLedger, canAccessPharmacyFinance } from '@/lib/pharmacy/finance-access';
 import { dashboardPeriods, readDailyTrade, readOwnerTrading } from '@/lib/pharmacy/owner-trading';
 import { readRepeatPurchasing, validateRepeatFilters } from '@/lib/pharmacy/repeat-purchasing';
@@ -97,26 +98,36 @@ import {
 const reports = capabilityProcedure('reports:operational');
 
 /**
- * DEV-505: who may read the operational reports, and over which branches.
- * `reports:operational` keeps its organization-wide reach (Owner, Owner /
- * Operator, Auditor). A Manager (`pharmacy:manage`) reads the same operational
- * reports for the active branches they are assigned to and no others, unless
- * `reports:operational` is explicitly denied to them. The Manager template does
- * not carry `reports:operational` itself, so this never widens the finance,
- * accounts or digest surfaces that grant reaches organization-wide.
+ * DEV-505 / OW5: who may read the operational reports, and over which branches. The
+ * `reports:operational` grant says what a person may read; the branches are the ones they reach
+ * (`branchReach`): `'ALL'` only for someone who works at every branch (the owner, or an
+ * all-branches holder), otherwise the active branches they are assigned to, even for a holder of
+ * the grant. A Manager (`pharmacy:manage`) without the grant reads the same reports for their
+ * assigned branches, unless `reports:operational` is explicitly denied. The Manager template does
+ * not carry `reports:operational` itself, so this never widens the finance, accounts or digest
+ * surfaces that grant reaches.
  */
-export async function pharmacyReportAccess(ctx: TRPCContext): Promise<'ALL' | string[]> {
+export async function pharmacyReportAccessDetail(
+  ctx: TRPCContext
+): Promise<{ granted: boolean; branches: 'ALL' | string[] }> {
   const user = ctx.session?.user;
-  if (!user?.id) return [];
-  if (
-    await can(subjectFromSession(user), 'reports:operational', undefined, {
-      db: ctx.db,
-      source: 'TRPC',
-      ip: ctx.requestMeta.ip,
-    })
-  )
-    return 'ALL';
-  return managerBranchIds(ctx, 'reports:operational');
+  if (!user?.id) return { granted: false, branches: [] };
+  const granted = await can(subjectFromSession(user), 'reports:operational', undefined, {
+    db: ctx.db,
+    source: 'TRPC',
+    ip: ctx.requestMeta.ip,
+  });
+  const organizationId = ctx.entitlements?.organizationId;
+  if (granted) {
+    if (!organizationId || user.organizationId !== organizationId) return { granted, branches: [] };
+    const reach = await reportReach(ctx, organizationId);
+    return { granted, branches: reach.organisationWide ? 'ALL' : reach.branchIds };
+  }
+  return { granted, branches: await managerBranchIds(ctx, 'reports:operational') };
+}
+
+export async function pharmacyReportAccess(ctx: TRPCContext): Promise<'ALL' | string[]> {
+  return (await pharmacyReportAccessDetail(ctx)).branches;
 }
 
 /** Operational reports a Manager may also run, narrowed to their branches. */
@@ -139,25 +150,75 @@ async function reportScope(ctx: TRPCContext, reportBranches: 'ALL' | string[]) {
     branches: available.branches.filter((branch) => reportBranches.includes(branch.id)),
   };
 }
-async function dashboardScope(ctx: TRPCContext, reportBranches: 'ALL' | string[]) {
+/**
+ * OW4: the branches a person reaches (`branchReach`): every active branch for the owner or an
+ * all-branches holder, otherwise their assigned active branches. A role ADMIN or `admin:access`
+ * alone reaches none. Used by every report gate that was "owner or administrator".
+ */
+async function reportReach(ctx: TRPCContext, organizationId: string) {
+  return branchReach(
+    ctx.db,
+    { organizationId, actorId: ctx.session!.user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
+}
+
+/** `scope` narrowed to the branches the person reaches, for the owner-level report gates. */
+async function ownerScope(ctx: TRPCContext) {
+  const available = await scope(ctx);
+  const reach = await reportReach(ctx, available.organizationId);
+  return {
+    ...available,
+    branches: available.branches.filter((branch) => reach.branchIds.includes(branch.id)),
+    wholeBusiness: reach.organisationWide,
+  };
+}
+
+async function dashboardScope(
+  ctx: TRPCContext,
+  reportBranches: 'ALL' | string[],
+  financialScope = false
+) {
   const available = await scope(ctx);
   const user = ctx.session?.user;
   if (!user?.id || user.organizationId !== available.organizationId)
     return { ...available, branches: [], owner: false, wholeBusiness: false, unassigned: false };
-  const owner = await isLiveOrganizationOwner(ctx.db, available.organizationId, user.id);
-  if (
-    owner ||
-    (user.role === 'ADMIN' &&
-      (await can(subjectFromSession(user), 'admin:access', undefined, {
-        db: ctx.db,
-        source: 'TRPC',
-        ip: ctx.requestMeta.ip,
-      })))
-  )
-    return { ...available, owner, administrator: true, wholeBusiness: true, unassigned: false };
-  const assigned = new Set(
-    await assignedRegisterBranchIds(ctx.db, available.organizationId, user.id)
-  );
+  // Consolidated monetary totals include inactive branches and branchless postings.
+  // The converted grant only counts for those totals once the owner has kept it.
+  const reach = financialScope
+    ? await branchReach(
+        ctx.db,
+        { organizationId: available.organizationId, actorId: user.id },
+        undefined,
+        GROUP_B_REACH
+      )
+    : await reportReach(ctx, available.organizationId);
+  // `administrator` is the `admin:access` decision, not reach: an all-branches holder who does
+  // not hold administrator access is not an administrator. Reach below only decides the branches.
+  const administrator = await can(subjectFromSession(user), 'admin:access', undefined, {
+    db: ctx.db,
+    source: 'TRPC',
+    ip: ctx.requestMeta.ip,
+  });
+  // OW4: the whole business only for organisation-wide reach (the owner or an all-branches
+  // holder). An administrator who is not organisation-wide sees the branches they reach.
+  if (reach.organisationWide) {
+    const owner = await isLiveOrganizationOwner(ctx.db, available.organizationId, user.id);
+    return { ...available, owner, administrator, wholeBusiness: true, unassigned: false };
+  }
+  if (administrator) {
+    const branches = available.branches.filter((branch) => reach.branchIds.includes(branch.id));
+    return {
+      ...available,
+      branches,
+      owner: false,
+      administrator: true,
+      wholeBusiness: false,
+      unassigned: branches.length === 0,
+    };
+  }
+  const assigned = new Set(reach.branchIds);
   const branches = available.branches.filter(
     (branch) =>
       assigned.has(branch.id) && (reportBranches === 'ALL' || reportBranches.includes(branch.id))
@@ -345,21 +406,8 @@ async function financialReaderBranches(ctx: TRPCContext): Promise<'ALL' | string
       code: 'FORBIDDEN',
       message: 'Organization is outside your report scope.',
     });
-  return user.role === 'ADMIN' ? 'ALL' : assignedRegisterBranchIds(ctx.db, org, user.id);
-}
-
-/** Operational-only readers retain their existing scope. Monetary reports follow admission. */
-async function financeBoundReportBranches(ctx: TRPCContext, branches: 'ALL' | string[]) {
-  const user = ctx.session!.user;
-  if (branches !== 'ALL' || user.role === 'ADMIN') return branches;
-  const subject = subjectFromSession(user);
-  const options = { db: ctx.db, source: 'TRPC' as const, ip: ctx.requestMeta.ip };
-  if (
-    (await can(subject, 'reports:financial', undefined, options)) ||
-    (await can(subject, 'finance:read', undefined, options))
-  )
-    return financialReaderBranches(ctx);
-  return branches;
+  const reach = await reportReach(ctx, org);
+  return reach.organisationWide ? 'ALL' : reach.branchIds;
 }
 
 async function financialReportFilters(ctx: TRPCContext, input: z.infer<typeof filters>) {
@@ -386,7 +434,7 @@ function reportDimensions(input: z.infer<typeof filters>) {
 }
 
 async function requireOwnerBranch(ctx: TRPCContext, branchId: string) {
-  const available = await scope(ctx);
+  const available = await ownerScope(ctx);
   if (ctx.session!.user.role !== 'ADMIN')
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
   if (!available.branches.some((branch) => branch.id === branchId))
@@ -394,7 +442,7 @@ async function requireOwnerBranch(ctx: TRPCContext, branchId: string) {
 }
 
 async function requireReportBranch(ctx: TRPCContext, branchId: string) {
-  const available = await scope(ctx);
+  const available = await ownerScope(ctx);
   if (!available.branches.some((branch) => branch.id === branchId))
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
   return { organizationId: available.organizationId, branchId };
@@ -857,8 +905,9 @@ export const pharmacyReportsRouter = router({
     }),
   /**
    * DEV-20: every pharmacy dashboard reads this list, so it never refuses a signed-in member
-   * of the licensed workspace. Operational-report holders see every active branch; anyone
-   * else sees only the active branches they are assigned to (possibly none). A session that
+   * of the licensed workspace. The branches listed are the ones the person reaches: every
+   * active branch for the owner or an all-branches holder, otherwise only the active branches
+   * they are assigned to (possibly none); holding the operational-reports permission does not widen it. A session that
    * does not belong to this organization gets an empty list.
    */
   branches: auditedProtectedProcedure
@@ -879,7 +928,7 @@ export const pharmacyReportsRouter = router({
       // the branches their reports are scoped to.
       const access = await pharmacyReportAccess(ctx);
       if (input?.dashboard) return dashboardScope(ctx, access);
-      const reportBranches = await financeBoundReportBranches(ctx, access);
+      const reportBranches = access;
       if (reportBranches === 'ALL' || reportBranches.length)
         return reportScope(ctx, reportBranches);
       const assigned = await assignedRegisterBranchIds(ctx.db, organizationId, user.id);
@@ -903,10 +952,7 @@ export const pharmacyReportsRouter = router({
     .input(pharmacyReplenishmentReportInput)
     .query(async ({ ctx, input }) => {
       // Existing capability middleware denies before report reads; scope enforces licensing.
-      const available = await reportScope(
-        ctx,
-        await financeBoundReportBranches(ctx, ctx.reportBranches)
-      );
+      const available = await reportScope(ctx, ctx.reportBranches);
       if (!available.branches.some((branch) => branch.id === input.branchId))
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
       const financial = await can(
@@ -1117,7 +1163,7 @@ export const pharmacyReportsRouter = router({
       if (input.dashboard && ctx.session.user.role !== 'ADMIN')
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
       const available = input.dashboard
-        ? await dashboardScope(ctx, await pharmacyReportAccess(ctx))
+        ? await dashboardScope(ctx, await pharmacyReportAccess(ctx), true)
         : await reportScope(ctx, await financialReaderBranches(ctx));
       const branches = input.branchIds
         ? available.branches.filter((branch) => input.branchIds!.includes(branch.id))
@@ -1164,7 +1210,7 @@ export const pharmacyReportsRouter = router({
         .strict()
     )
     .query(async ({ ctx, input }) => {
-      const available = await scope(ctx);
+      const available = await ownerScope(ctx);
       if (!available.branches.some((branch) => branch.id === input.branchId))
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
       try {
@@ -1349,7 +1395,7 @@ export const pharmacyReportsRouter = router({
     }),
   dashboardTrade: branchReports.input(dashboardPeriodInput).query(async ({ ctx, input }) => {
     await requireFinancialReports(ctx);
-    const available = await dashboardScope(ctx, ctx.reportBranches);
+    const available = await dashboardScope(ctx, ctx.reportBranches, true);
     const branches = available.branches.filter((b) => !input.branchId || b.id === input.branchId);
     if (!branches.length)
       throw new TRPCError({
@@ -1374,7 +1420,7 @@ export const pharmacyReportsRouter = router({
     )
     .query(async ({ ctx, input }) => {
       await requireFinancialReports(ctx);
-      const available = await dashboardScope(ctx, ctx.reportBranches);
+      const available = await dashboardScope(ctx, ctx.reportBranches, true);
       const branches = available.branches.filter((b) => !input.branchId || b.id === input.branchId);
       if (!branches.length)
         throw new TRPCError({
@@ -1413,7 +1459,13 @@ export const pharmacyReportsRouter = router({
         .strict()
     )
     .query(async ({ ctx, input }) => {
-      const available = await dashboardScope(ctx, ctx.reportBranches);
+      const financial = await can(
+        subjectFromSession(ctx.session!.user),
+        'reports:financial',
+        undefined,
+        { db: ctx.db }
+      );
+      const available = await dashboardScope(ctx, ctx.reportBranches, financial);
       const branches = input.branchId
         ? available.branches.filter((b) => b.id === input.branchId)
         : available.branches;
@@ -1422,12 +1474,6 @@ export const pharmacyReportsRouter = router({
           code: 'FORBIDDEN',
           message: 'Branch is outside your dashboard scope.',
         });
-      const financial = await can(
-        subjectFromSession(ctx.session!.user),
-        'reports:financial',
-        undefined,
-        { db: ctx.db }
-      );
       const at = new Date();
       return readOwnerTrading(
         ctx.db,
@@ -1435,7 +1481,7 @@ export const pharmacyReportsRouter = router({
         dashboardPeriods(branches, ctx.organization?.timezone, at),
         input.section,
         financial,
-        available.wholeBusiness && !input.branchId
+        financial && available.wholeBusiness && !input.branchId
           ? { timeZone: ctx.organization?.timezone, at }
           : undefined
       );
@@ -1443,9 +1489,7 @@ export const pharmacyReportsRouter = router({
   commandCentre: branchReports
     .input(filters.extend({ dashboard: z.literal(true).optional() }))
     .query(async ({ ctx, input }) => {
-      const reportBranches = input.dashboard
-        ? ctx.reportBranches
-        : await financeBoundReportBranches(ctx, ctx.reportBranches);
+      const reportBranches = ctx.reportBranches;
       const available = input.dashboard
         ? await dashboardScope(ctx, ctx.reportBranches)
         : await reportScope(ctx, reportBranches);
@@ -1631,12 +1675,13 @@ export const pharmacyReportsRouter = router({
   }),
   digestOverview: reports.query(async ({ ctx }) => {
     await requireFinancialReports(ctx);
-    const available = await scope(ctx);
+    const available = await ownerScope(ctx);
     if (ctx.session!.user.role !== 'ADMIN')
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
+    const reached = available.branches.map((branch) => branch.id);
     const [settings, history] = await Promise.all([
       ctx.db.pharmacyOwnerDigestSetting.findMany({
-        where: { userId: ctx.session!.user.id },
+        where: { userId: ctx.session!.user.id, branchId: { in: reached } },
         orderBy: { branch: { name: 'asc' } },
         select: {
           branchId: true,
@@ -1647,7 +1692,7 @@ export const pharmacyReportsRouter = router({
         },
       }),
       ctx.db.pharmacyOwnerDigestCapture.findMany({
-        where: { userId: ctx.session!.user.id },
+        where: { userId: ctx.session!.user.id, branchId: { in: reached } },
         orderBy: { capturedAt: 'desc' },
         take: 30,
         select: {
@@ -1672,7 +1717,7 @@ export const pharmacyReportsRouter = router({
   }),
   updateDigestSetting: reports.input(digestSetting).mutation(async ({ ctx, input }) => {
     await requireFinancialReports(ctx);
-    const available = await scope(ctx);
+    const available = await ownerScope(ctx);
     if (ctx.session!.user.role !== 'ADMIN')
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
     if (!available.branches.some((branch) => branch.id === input.branchId))

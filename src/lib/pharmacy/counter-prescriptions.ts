@@ -138,7 +138,8 @@ export async function readCounterPatientPanel(
               authorizedCanonicalUnits: true,
               medicine: { select: { productName: true } },
               presentation: { select: { presentation: true } },
-              fills: { select: { quantityCanonicalUnits: true } },
+              // A fill reversed by a voided sale no longer uses up the line.
+              fills: { where: { reversedAt: null }, select: { quantityCanonicalUnits: true } },
               pharmacistReviewItems: {
                 select: {
                   decisions: {

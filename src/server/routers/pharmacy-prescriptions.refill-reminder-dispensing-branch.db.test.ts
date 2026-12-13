@@ -68,6 +68,8 @@ const X = {
   north: `br962_north_${suffix}`,
   south: `br962_south_${suffix}`,
   owner: `u962_owner_${suffix}`,
+  admin: `u962_admin_${suffix}`,
+  holder: `u962_holder_${suffix}`,
   pharmacist: `u962_north_${suffix}`,
   southPharmacist: `u962_south_${suffix}`,
 };
@@ -86,6 +88,8 @@ let yFill = '';
 
 type Actor = { userId: string; tenantRole: 'ADMIN' | 'EMPLOYEE' };
 const OWNER: Actor = { userId: X.owner, tenantRole: 'ADMIN' };
+const ADMIN_ONLY: Actor = { userId: X.admin, tenantRole: 'ADMIN' };
+const HOLDER: Actor = { userId: X.holder, tenantRole: 'EMPLOYEE' };
 const PHARMACIST: Actor = { userId: X.pharmacist, tenantRole: 'EMPLOYEE' };
 const SOUTH: Actor = { userId: X.southPharmacist, tenantRole: 'EMPLOYEE' };
 
@@ -190,13 +194,17 @@ beforeAll(async () => {
       await seedDepartments(tx, [X.org], ['LEADERSHIP']);
       for (const [userId, tenantRole] of [
         [X.owner, 'ADMIN'],
+        [X.admin, 'ADMIN'],
+        [X.holder, 'EMPLOYEE'],
         [X.pharmacist, 'EMPLOYEE'],
         [X.southPharmacist, 'EMPLOYEE'],
       ] as const) {
         await tx.organizationRole.create({
           data: {
             id: `role_${userId}`,
-            key: `role_${userId}`,
+            // OW3: the owner holds the system owner role; everyone else an ordinary role.
+            key: userId === X.owner ? 'owner' : `role_${userId}`,
+            isSystem: userId === X.owner,
             name: userId,
             permissions: {
               create: ['pharmacy:dispense', 'pharmacy:prescriptions'].map((capability) => ({
@@ -219,6 +227,14 @@ beforeAll(async () => {
           },
         });
       }
+      await tx.userPermissionOverride.create({
+        data: {
+          userId: X.holder,
+          capability: 'pharmacy:all-branches',
+          effect: 'ALLOW',
+          reason: 'OW3 personal all-branches grant',
+        },
+      });
       for (const [id, code] of [
         [X.north, 'NOR'],
         [X.south, 'SOU'],
@@ -269,14 +285,14 @@ beforeAll(async () => {
           sourceFileRef: `paper:${suffix}`,
           validFrom: new Date('2026-01-01T00:00:00.000Z'),
           validUntil: new Date('2099-01-01T00:00:00.000Z'),
-          authorizedRepeats: 5,
+          authorizedRepeats: 7,
           capturedByUserId: X.pharmacist,
           lines: {
             create: {
               lineNumber: 1,
               medicineId: medicine.id,
               presentationId: medicine.presentations[0]!.id,
-              authorizedCanonicalUnits: 200,
+              authorizedCanonicalUnits: 400,
               directions: 'Take one tablet twice a day',
             },
           },
@@ -299,13 +315,13 @@ beforeAll(async () => {
     },
     { userId: X.owner, timeout: 60_000 }
   );
-  // The north pharmacist dispenses four fills at north. DEV-1056 removed the standalone fill
+  // The north pharmacist dispenses six fills at north. DEV-1056 removed the standalone fill
   // route (it recorded a fill with no sale and no stock movement), so the rows are written
   // as the counter sale writes them: by the runtime role, inside the tenant.
   await withTenantDb(
     X.org,
     async (tx) => {
-      for (let sequence = 2; sequence <= 5; sequence += 1) {
+      for (let sequence = 2; sequence <= 7; sequence += 1) {
         const fill = await tx.prescriptionFill.create({
           data: {
             id: `fill962_${sequence}_${suffix}`,
@@ -447,7 +463,7 @@ describeIfDatabase(
       ]);
     });
 
-    it('accepts an organisation admin at another branch than the one that dispensed the fill', async () => {
+    it('accepts the organisation owner at another branch than the one that dispensed the fill', async () => {
       const fillId = fills[2]!;
       await expect(
         as(OWNER, (api) => api.captureRefillReminder(reminder(X.south, fillId)))
@@ -457,7 +473,29 @@ describeIfDatabase(
       ]);
     });
 
-    it('leaves a fill with no recorded dispensing branch to an organisation admin', async () => {
+    it('refuses a mere ADMIN at a branch they are not assigned to, leaving the slot free', async () => {
+      const fillId = fills[4]!;
+      await expect(
+        settle(as(ADMIN_ONLY, (api) => api.captureRefillReminder(reminder(X.south, fillId))))
+      ).resolves.toEqual(OUTSIDE_SCOPE);
+      await expect(
+        settle(as(ADMIN_ONLY, (api) => api.captureRefillReminder(reminder(X.north, legacyFill))))
+      ).resolves.toEqual(OUTSIDE_SCOPE);
+      expect(await remindersFor(fillId)).toEqual([]);
+      expect(await remindersFor(legacyFill)).toEqual([]);
+    });
+
+    it('accepts a holder of the personal all-branches grant at another branch than the one that dispensed the fill', async () => {
+      const fillId = fills[5]!;
+      await expect(
+        as(HOLDER, (api) => api.captureRefillReminder(reminder(X.south, fillId)))
+      ).resolves.toMatchObject({ branchId: X.south, capturedByUserId: X.holder });
+      expect(await remindersFor(fillId)).toEqual([
+        { branchId: X.south, capturedByUserId: X.holder },
+      ]);
+    });
+
+    it('leaves a fill with no recorded dispensing branch to an organisation owner', async () => {
       await expect(
         settle(as(PHARMACIST, (api) => api.captureRefillReminder(reminder(X.north, legacyFill))))
       ).resolves.toEqual(BRANCH_UNKNOWN);

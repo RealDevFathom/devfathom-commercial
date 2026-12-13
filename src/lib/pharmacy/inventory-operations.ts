@@ -28,8 +28,11 @@ import {
   type QuarantineReleaseRights,
 } from './quarantine-holds';
 import type { LedgerScope } from './stock-ledger';
+import { recallBranchesToAcknowledge, recallUntrackedBranchIds } from './untracked-stock';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
 import { hasKnownExpiryPassed } from './unrecorded-batch';
+import { workspaceTimezone } from '@/lib/timezone';
+import { RECALL_NOT_OPEN_REFUSAL, RECALL_NOTHING_HERE_REFUSAL } from './recall-refusal';
 
 /** Serialize recall-authority decisions that can overlap at batch or medicine scope. */
 export async function lockRecallAuthority(db: ScopedDb, organizationId: string) {
@@ -41,6 +44,12 @@ export async function lockRecallAuthority(db: ScopedDb, organizationId: string) 
 export class OpenRecallConflictError extends Error {
   constructor() {
     super('Close the open recall before reactivating this batch.');
+  }
+}
+
+export class BatchAlreadyReleasedError extends Error {
+  constructor() {
+    super('This batch has already been released. Refresh the page to see who released it.');
   }
 }
 
@@ -62,6 +71,9 @@ export async function setManufacturingBatchState(
     where: { id: input.manufacturingBatchId, organizationId },
   });
   if (!batch) throw new PharmacyInventoryError('NOT_FOUND');
+
+  // A repeat release never rewrites the first releaser or the time of the first release.
+  if (input.state === 'ACTIVE' && batch.state === 'ACTIVE') throw new BatchAlreadyReleasedError();
 
   if (input.state === 'ACTIVE') {
     const batchRecalls = await db.pharmacyRecallNotice.count({
@@ -99,6 +111,32 @@ export async function setManufacturingBatchState(
       ...release,
     },
   });
+  // The release reason, releaser and time are stored in this same transaction, so a release can
+  // never commit without them (the request audit entry is written after commit, outside it).
+  if (release)
+    await db.auditLog.create({
+      data: {
+        organizationId,
+        actorId: release.releasedById,
+        actorType: 'USER',
+        source: 'TRPC',
+        category: 'PHARMACY',
+        operation: 'UPDATE',
+        action: 'pharmacy.batch.release',
+        targetType: 'PharmacyManufacturingBatch',
+        targetId: batch.id,
+        outcome: 'SUCCESS',
+        description: `Released recalled batch. Reason: ${input.reason ?? ''}`,
+        metadata: {
+          manufacturingBatchId: batch.id,
+          previousState: batch.state,
+          reason: input.reason ?? null,
+          releasedById: release.releasedById,
+          releasedByName: release.releasedByName,
+          releasedAt: release.releasedAt.toISOString(),
+        },
+      },
+    });
   // DEV-957: a recalled or quarantined batch is off sale everywhere, so no counter may
   // keep selling it offline. Safety wins: its open quotas go, never the other way round.
   if (input.state !== 'ACTIVE')
@@ -194,7 +232,7 @@ async function removalArrangement(
   stockLocationId: string,
   units: number,
   unitsPerPack: number,
-  disposition: 'AVAILABLE' | 'QUARANTINE' | 'DAMAGED' = 'AVAILABLE',
+  disposition: 'AVAILABLE' | 'QUARANTINE' | 'DAMAGED' | 'IN_TRANSIT' = 'AVAILABLE',
   balancesLocked = false
 ) {
   const balance =
@@ -1164,7 +1202,16 @@ export async function dispatchTransfer(
       { inventoryLotId: line.sourceLotId, stockLocationId: line.sourceStockLocationId },
       { freeUnits: Number(balance.onHandUnits), units: line.quantityUnits, action: 'dispatched' }
     );
-    const a = arrangementFor(line.quantityUnits, balance.unitsPerPack);
+    // The units leave the shelf the way the shelf actually holds them (loose first, whole
+    // packs for the rest), so the sealed and loose counts never go below zero.
+    const a = await removalArrangement(
+      db,
+      scope,
+      line.sourceLotId,
+      line.sourceStockLocationId,
+      line.quantityUnits,
+      balance.unitsPerPack
+    );
     const common = {
       organizationId: scope.organizationId,
       branchId: scope.branchId,
@@ -1237,6 +1284,16 @@ export async function receiveTransferLine(
     where: { id: line.sourceLotId },
     include: { batch: true },
   });
+  // What leaves transit is taken from the split the transit bucket really holds.
+  const out = await removalArrangement(
+    db,
+    { ...scope, branchId: transfer.fromBranchId },
+    source.id,
+    line.sourceStockLocationId,
+    input.receivedUnits,
+    source.unitsPerPack,
+    'IN_TRANSIT'
+  );
   const a = arrangementFor(input.receivedUnits, source.unitsPerPack);
   await db.pharmacyStockMovement.create({
     data: {
@@ -1247,8 +1304,8 @@ export async function receiveTransferLine(
       kind: 'TRANSFER_OUT',
       disposition: 'IN_TRANSIT',
       quantityUnits: -input.receivedUnits,
-      sealedPackDelta: -a.sealedPacks,
-      looseUnitDelta: -a.looseUnits,
+      sealedPackDelta: -out.sealedPacks,
+      looseUnitDelta: -out.looseUnits,
       actorId: scope.actorId,
       idempotencyKey: `${input.idempotencyKeyPrefix}:transit-out`,
     },
@@ -1421,11 +1478,11 @@ export async function acknowledgeRecall(db: ScopedDb, scope: LedgerScope, notice
     WHERE id = ${noticeId} AND "organizationId" = ${scope.organizationId}
     FOR UPDATE
   `);
-  if (!lockedNotice) throw new PharmacyInventoryError('INVALID_STATE');
+  if (!lockedNotice) throw new PharmacyInventoryError('INVALID_STATE', RECALL_NOT_OPEN_REFUSAL);
   const notice = await db.pharmacyRecallNotice.findFirst({
     where: { id: noticeId, organizationId: scope.organizationId, status: 'OPEN' },
   });
-  if (!notice) throw new PharmacyInventoryError('INVALID_STATE');
+  if (!notice) throw new PharmacyInventoryError('INVALID_STATE', RECALL_NOT_OPEN_REFUSAL);
   const affectedLot = await db.pharmacyInventoryLot.findFirst({
     where: {
       organizationId: scope.organizationId,
@@ -1436,7 +1493,15 @@ export async function acknowledgeRecall(db: ScopedDb, scope: LedgerScope, notice
     },
     select: { id: true },
   });
-  if (!affectedLot) throw new PharmacyInventoryError('INVALID_STATE');
+  // A batch recall also reaches a branch that holds only untracked stock of the medicine: the
+  // recall screen lists it, so it must be able to acknowledge it (same rule as that list).
+  if (
+    !affectedLot &&
+    !(await recallUntrackedBranchIds(db, scope.organizationId, notice, [scope.branchId])).length
+  )
+    throw new PharmacyInventoryError('INVALID_STATE', RECALL_NOTHING_HERE_REFUSAL);
+  // A repeat acknowledgement is refused by the unique (notice, branch) constraint, which the
+  // router reports as CONFLICT exactly as before; the screen words it (recallStateRefusal).
   return db.pharmacyRecallAcknowledgement.create({
     data: {
       organizationId: scope.organizationId,
@@ -1490,22 +1555,22 @@ export async function closeRecall(
         AND lot."manufacturingBatchId" IN (${Prisma.join(lockedBatches.map(({ id }) => id))})`,
     { lot: 'update' }
   );
+  // RC3: only an ACTIVE branch has to acknowledge. Nobody can acknowledge for an inactive branch
+  // (it is refused as unknown), so counting one would keep the recall open forever. The person
+  // closing still has to reach every active branch the recall touches (checked by the caller).
+  const activeBranch = { branch: { organizationId: scope.organizationId, active: true } };
   const affectedLots = {
     organizationId: scope.organizationId,
+    ...activeBranch,
     ...(notice.batchId
       ? { manufacturingBatchId: notice.batchId }
       : { batch: { medicineId: notice.medicineId! } }),
   };
-  const affectedBranches = await db.pharmacyInventoryLot.findMany({
-    where: {
-      ...affectedLots,
-      balances: { some: { onHandUnits: { gt: 0 } } },
-    },
-    distinct: ['branchId'],
-    select: { branchId: true },
-  });
   const acknowledgedBranches = new Set(notice.acknowledgements.map(({ branchId }) => branchId));
-  if (affectedBranches.some(({ branchId }) => !acknowledgedBranches.has(branchId)))
+  // The one list the recall screen also reads: holding branches plus branches with untracked stock
+  // (on hand or already quarantined), active ones only.
+  const mustAcknowledge = await recallBranchesToAcknowledge(db, scope.organizationId, notice);
+  if ([...mustAcknowledge].some((branchId) => !acknowledgedBranches.has(branchId)))
     throw new PharmacyInventoryError('INVALID_STATE');
   if (!acknowledgedBranches.size) {
     // A registered batch can be recalled before receipt. No branch can
@@ -1609,8 +1674,15 @@ export function exactSafeNumber(value: bigint, what: string): number {
 export async function nearExpiryBoard(
   db: ScopedDb,
   scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
-  at: Date
+  at: Date,
+  timeZone?: string | null
 ) {
+  // Windows are whole calendar days on the organisation's clock (see near-expiry-alerts.ts),
+  // counted from the last sellable instant (expiresAt - 1 ms, because expiresAt is the exclusive
+  // boundary). A lot printed to expire today is 0 days away and in every window; a lot with
+  // expiresAt <= at is expired and sale-blocked and is in none. The plain range on expiresAt is a
+  // superset window so an index can narrow the rows before the exact calendar-day predicate.
+  const zone = workspaceTimezone(timeZone);
   // Batches are bounded once to the widest (180 day) window; each window is then a FILTER over
   // that set. Both joins carry organisation and branch, so no other tenant's or branch's row
   // can reach a bucket even if a key were ever reused.
@@ -1622,7 +1694,7 @@ export async function nearExpiryBoard(
       withinSupplierReturnWindow: boolean;
     }>
   >(
-    Prisma.sql`WITH windows(days) AS (VALUES (30),(60),(90),(180)), scoped AS (SELECT mb."expiresAt" AS "expiresAt", b."onHandUnits"::bigint AS units, b."onHandUnits"::bigint*l."unitCostMinor"::bigint AS value, EXISTS(SELECT 1 FROM "pharmacy_supplier_claims" c WHERE c."organizationId"=l."organizationId" AND c."branchId"=l."branchId" AND c."inventoryLotId"=l.id AND c.status='RESERVED' AND c."returnBy">=${at}::timestamp) AS claimed FROM "pharmacy_manufacturing_batches" mb JOIN "pharmacy_inventory_lots" l ON l."organizationId"=mb."organizationId" AND l."manufacturingBatchId"=mb.id AND l."branchId"=${scope.branchId} LEFT JOIN "pharmacy_stock_balances" b ON b."organizationId"=l."organizationId" AND b."branchId"=l."branchId" AND b."inventoryLotId"=l.id AND b.disposition='AVAILABLE' WHERE mb."organizationId"=${scope.organizationId} AND mb."expiresAt">${at}::timestamp AND mb."expiresAt"<=(${at}::timestamp+make_interval(days=>180))) SELECT w.days AS "bucketDays",COALESCE(SUM(s.units) FILTER (WHERE s."expiresAt"<=(${at}::timestamp+make_interval(days=>w.days))),0)::bigint AS units,COALESCE(SUM(s.value) FILTER (WHERE s."expiresAt"<=(${at}::timestamp+make_interval(days=>w.days))),0)::bigint AS "valueAtRiskMinor",COALESCE(bool_or(s.claimed) FILTER (WHERE s."expiresAt"<=(${at}::timestamp+make_interval(days=>w.days))),false) AS "withinSupplierReturnWindow" FROM windows w LEFT JOIN scoped s ON true GROUP BY w.days ORDER BY w.days`
+    Prisma.sql`WITH windows(days) AS (VALUES (30),(60),(90),(180)), scoped AS (SELECT ((((mb."expiresAt" - interval '1 millisecond') AT TIME ZONE 'UTC') AT TIME ZONE ${zone})::date - ((${at}::timestamp AT TIME ZONE 'UTC') AT TIME ZONE ${zone})::date) AS "daysLeft", b."onHandUnits"::bigint AS units, b."onHandUnits"::bigint*l."unitCostMinor"::bigint AS value, EXISTS(SELECT 1 FROM "pharmacy_supplier_claims" c WHERE c."organizationId"=l."organizationId" AND c."branchId"=l."branchId" AND c."inventoryLotId"=l.id AND c.status='RESERVED' AND c."returnBy">=${at}::timestamp) AS claimed FROM "pharmacy_manufacturing_batches" mb JOIN "pharmacy_inventory_lots" l ON l."organizationId"=mb."organizationId" AND l."manufacturingBatchId"=mb.id AND l."branchId"=${scope.branchId} LEFT JOIN "pharmacy_stock_balances" b ON b."organizationId"=l."organizationId" AND b."branchId"=l."branchId" AND b."inventoryLotId"=l.id AND b.disposition='AVAILABLE' WHERE mb."organizationId"=${scope.organizationId} AND mb."expiresAt">${at}::timestamp AND mb."expiresAt"<=(${at}::timestamp+make_interval(days=>182)) AND ((((mb."expiresAt" - interval '1 millisecond') AT TIME ZONE 'UTC') AT TIME ZONE ${zone})::date - ((${at}::timestamp AT TIME ZONE 'UTC') AT TIME ZONE ${zone})::date) BETWEEN 0 AND 180) SELECT w.days AS "bucketDays",COALESCE(SUM(s.units) FILTER (WHERE s."daysLeft"<=w.days),0)::bigint AS units,COALESCE(SUM(s.value) FILTER (WHERE s."daysLeft"<=w.days),0)::bigint AS "valueAtRiskMinor",COALESCE(bool_or(s.claimed) FILTER (WHERE s."daysLeft"<=w.days),false) AS "withinSupplierReturnWindow" FROM windows w LEFT JOIN scoped s ON true GROUP BY w.days ORDER BY w.days`
   );
   return rows.map((row) => ({
     bucketDays: Number(row.bucketDays),

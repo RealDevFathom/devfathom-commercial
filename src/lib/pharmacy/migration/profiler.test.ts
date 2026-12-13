@@ -471,3 +471,23 @@ describe('unrecorded quantity mapping', () => {
     expect(result.rows[0]!.rawPayload.__quantity_unit).toBe('UNITS');
   });
 });
+
+describe('repeated headers never overwrite an earlier column', () => {
+  it('keeps both cells, with the repeat suffixed, and every row sees both', () => {
+    const table = parseDelimitedText('Product,Qty,Qty\nExample Tablet,5,7\n');
+    const result = profileTable(excelCsvProfiler, table, { quantityUnit: 'UNITS' });
+    expect(result.rows[0]?.rawPayload).toEqual({
+      Product: 'Example Tablet',
+      Qty: '5',
+      'Qty (2)': '7',
+    });
+  });
+
+  it('does not collide with a header that already looks like the suffix', () => {
+    const table = parseDelimitedText('Product,Qty,Qty (2),Qty\nExample Tablet,1,2,3\n');
+    const result = profileTable(excelCsvProfiler, table, { quantityUnit: 'UNITS' });
+    const payload = result.rows[0]?.rawPayload ?? {};
+    expect(Object.keys(payload)).toHaveLength(4);
+    expect(Object.values(payload).sort()).toEqual(['1', '2', '3', 'Example Tablet']);
+  });
+});

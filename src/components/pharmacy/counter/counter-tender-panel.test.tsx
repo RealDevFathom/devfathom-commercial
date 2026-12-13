@@ -179,7 +179,8 @@ describe('DEV-714 tender buttons', () => {
 
   it('flags only the Cash button when the drawer is closed and keeps other tenders usable', async () => {
     const { props } = setup({ drawerOpen: false });
-    const message = 'Open the cash drawer to take cash. Other tenders do not need the drawer.';
+    const message =
+      'Open the cash drawer to take cash. Other payment methods do not need the drawer.';
     expect(tenderButton('CASH')).toHaveAccessibleDescription(message);
     for (const type of ['CARD', 'BANK_TRANSFER', 'KHATA'])
       expect(tenderButton(type)).not.toHaveAccessibleDescription();
@@ -257,6 +258,15 @@ describe('#710 Raast / wallet counter controls', () => {
       );
     }
   );
+  it('QA 07.12: explains the missing payer details in shop words', () => {
+    setup({
+      manualSettings: { RAAST: { destination: 'Till 123', allowReferenceSkip: false } },
+    });
+    chooseTender('RAAST');
+    const button = screen.getByRole('button', { name: 'Take payment' });
+    expect(button).toHaveAccessibleDescription(/4–6 digits of the transaction number/);
+    expect(button).not.toHaveAccessibleDescription(/reference skip|transaction ID digits/);
+  });
   it('shows an explicit skip only when branch policy allows it', async () => {
     const { props } = setup({
       manualSettings: { RAAST: { destination: 'Till 123', allowReferenceSkip: true } },

@@ -28,7 +28,7 @@ it.each([
   ['/pharmacy/counter/close', ['Pharmacy', 'Counter', 'Day close']],
   ['/pharmacy/settings/cameras', ['Pharmacy', 'Settings', 'Cameras']],
   ['/pharmacy/accounts/liquidity-kpi', ['Pharmacy', 'Accounts', 'Posted cash coverage']],
-  ['/pharmacy/settings/provider-refunds', ['Pharmacy', 'Settings', 'Provider Refunds']],
+  ['/pharmacy/settings/provider-refunds', ['Pharmacy', 'Settings', 'Provider refund account']],
   [`/pharmacy/prescriptions/${id}`, ['Pharmacy', 'Prescriptions', id]],
 ])('labels %s', (pathname, labels) => {
   navigation.pathname = pathname;

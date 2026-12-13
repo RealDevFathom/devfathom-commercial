@@ -88,7 +88,7 @@ async function bulkBranch(): Promise<Made> {
         id: branchId,
         organizationId: ORG,
         code: branchId,
-        name: 'Catalogue branch',
+        name: 'Catalog branch',
         addressLine: '1 Test Road',
         city: 'Lahore',
         provinceCode: 'PB',
@@ -261,10 +261,20 @@ beforeAll(async () => {
         reason: 'Offline counter test',
       },
     });
+    // OW3: this operator works at every fixture branch through the personal all-branches grant
+    // (role ADMIN alone reaches only assigned branches).
+    await db.userPermissionOverride.create({
+      data: {
+        userId: ACTOR,
+        capability: 'pharmacy:all-branches',
+        effect: 'ALLOW',
+        reason: 'Offline counter test operator reaches every branch',
+      },
+    });
   });
 }, 180_000);
 
-describeIfDatabase('offline counter catalogue is not truncated at 1,000', () => {
+describeIfDatabase('offline counter catalog is not truncated at 1,000', () => {
   it('signs every stocked medicine and lot, stocked first, and says it is complete', async () => {
     const made = await bulkBranch();
     const body = await snapshotOf(made);

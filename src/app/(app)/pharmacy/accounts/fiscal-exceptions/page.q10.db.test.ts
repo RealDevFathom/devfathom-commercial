@@ -131,6 +131,11 @@ suite('fiscal evidence with real PostgreSQL branch and date predicates', () => {
           },
         });
       }
+      // OW4: the register offers and reads only the branches the person reaches; a role ADMIN
+      // works at the active branch they are assigned to.
+      await db.pharmacyBranchAssignment.create({
+        data: { organizationId, branchId: main, userId: admin.id },
+      });
       for (const [localReference, createdAt] of [
         ['Q10-LATE-DOCUMENT', new Date('2026-11-30T18:30:00Z')],
         ['Q10-NEXT-DAY', new Date('2026-11-30T19:00:00Z')],

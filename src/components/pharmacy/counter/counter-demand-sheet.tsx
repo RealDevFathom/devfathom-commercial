@@ -181,7 +181,7 @@ function DemandForm({ branchId, saleId, query, medicines, customer, disabled, on
         </label>
         {!eligible && (
           <p className="text-sm text-text-muted">
-            Select a catalogue medicine and link the customer for a restock reminder.
+            Select a catalog medicine and link the customer for a restock reminder.
           </p>
         )}
         {notify && eligible && (

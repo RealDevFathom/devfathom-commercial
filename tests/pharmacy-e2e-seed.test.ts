@@ -59,7 +59,12 @@ describe('Pharmacy E2E seed', () => {
     };
     visit(seedFunction('seedCashier'));
 
-    expect(grantedCapabilities).toEqual(['pharmacy:counter', 'pharmacy:orders']);
+    // DEV-958: the seeded cashier closes their own shift, which now has its own permission.
+    expect(grantedCapabilities).toEqual([
+      'pharmacy:counter',
+      'pharmacy:shift-close',
+      'pharmacy:orders',
+    ]);
   });
   test('only ever names the dotted counter capability to delete it', () => {
     const dotted: string[] = [];

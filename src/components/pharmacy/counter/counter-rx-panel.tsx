@@ -19,6 +19,7 @@ import { useCounterApprovalCopy } from './counter-approval-copy';
 import { CounterDuplicateSaltAcknowledge } from './counter-duplicate-salt-acknowledge';
 import type { CounterAlert } from '@/lib/pharmacy/counter-alerts';
 import type { CounterPatientPanel } from '@/lib/pharmacy/counter-prescriptions';
+import { counterErrorMessage } from '@/lib/pharmacy/counter-messages';
 import { formatReceiptDate } from '@/lib/pharmacy/counter-receipt';
 import type { RxOcrPrefill } from '@/lib/pharmacy/rx-ocr';
 import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
@@ -506,6 +507,56 @@ function CounterRxPhotoCapture({
   );
 }
 
+/**
+ * The patient's dispensing consent: the pill, and for a patient with none on file a button that
+ * records it in person at the counter. Only the recording call is made here; the consent
+ * wording the patient agrees to is the pharmacy's own.
+ */
+function PatientConsent({
+  patientId,
+  onFile,
+  disabled,
+}: {
+  patientId: string;
+  onFile: boolean;
+  disabled: boolean;
+}) {
+  const utils = trpc.useUtils();
+  const record = trpc.pharmacyPrescriptions.recordConsent.useMutation();
+  const [recorded, setRecorded] = useState(false);
+  if (onFile || recorded)
+    return <StatusPill status="consent" tone="success" label="Dispensing consent" />;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <StatusPill status="no-consent" tone="warning" label="No consent on file" />
+      <Button
+        type="button"
+        variant="outline"
+        size="touch"
+        disabled={disabled || record.isPending}
+        onClick={() =>
+          record.mutate(
+            { patientId, purpose: 'DISPENSING', channel: 'IN_PERSON', granted: true },
+            {
+              onSuccess: () => {
+                setRecorded(true);
+                void utils.pharmacyPrescriptions.counterPatientPanel.invalidate();
+              },
+            }
+          )
+        }
+      >
+        {record.isPending ? 'Recording…' : 'Record dispensing consent'}
+      </Button>
+      {record.error ? (
+        <span role="alert" className="text-xs text-destructive">
+          {counterErrorMessage(record.error)}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 export type CounterRxPanelProps = {
   controlled?: {
     prescriptionLineId: string;
@@ -515,6 +566,8 @@ export type CounterRxPanelProps = {
     loading: boolean;
     error: boolean;
     patientAddress: string | null;
+    /** The medicine being sold; when given, only prescription lines for it are offered. */
+    medicineId?: string;
     rxSerialWritten: boolean;
     emergency: boolean;
     prescriberName: string;
@@ -608,9 +661,9 @@ export const CounterRxPanel = forwardRef<HTMLDivElement, CounterRxPanelProps>(
         className="min-w-0 space-y-5 rounded-lg focus-visible:outline-2 focus-visible:outline-ring"
       >
         <section aria-label="Safety blocks" className="space-y-3">
-          <h4 className="font-mono text-xs tracking-wide text-text-muted uppercase">
+          <h3 className="font-mono text-xs tracking-wide text-text-muted uppercase">
             Safety blocks
-          </h4>
+          </h3>
           {blocks.length === 0 ? (
             <p className="text-sm text-text-muted">
               Safety checks run before payment. Any reported blocks appear here.
@@ -641,9 +694,9 @@ export const CounterRxPanel = forwardRef<HTMLDivElement, CounterRxPanelProps>(
             aria-label="Counselling and notices"
             className="space-y-3 border-t border-border-subtle pt-5"
           >
-            <h4 className="font-mono text-xs tracking-wide text-text-muted uppercase">
+            <h3 className="font-mono text-xs tracking-wide text-text-muted uppercase">
               Counselling and notices
-            </h4>
+            </h3>
             {advice.length > 0 ? (
               <ul aria-label="Clinical advice" className="space-y-2">
                 {advice.map((alert) => (
@@ -694,7 +747,7 @@ export const CounterRxPanel = forwardRef<HTMLDivElement, CounterRxPanelProps>(
           aria-label="Patient and prescriptions"
           className="space-y-3 border-t border-border-subtle pt-5"
         >
-          <h4 className="font-mono text-xs tracking-wide text-text-muted uppercase">Patient</h4>
+          <h3 className="font-mono text-xs tracking-wide text-text-muted uppercase">Patient</h3>
 
           {state === 'denied' ? (
             <p className="text-sm text-text-muted" role="status">
@@ -711,11 +764,12 @@ export const CounterRxPanel = forwardRef<HTMLDivElement, CounterRxPanelProps>(
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
-                  {patient.dispensingConsent ? (
-                    <StatusPill status="consent" tone="success" label="Dispensing consent" />
-                  ) : (
-                    <StatusPill status="no-consent" tone="warning" label="No consent on file" />
-                  )}
+                  <PatientConsent
+                    key={patient.patientId}
+                    patientId={patient.patientId}
+                    onFile={patient.dispensingConsent}
+                    disabled={disabled}
+                  />
                 </div>
               </div>
 
@@ -973,9 +1027,9 @@ export function CounterControlledAuthorization({
         {inSheet ? null : (
           <>
             <Eyebrow className="block">Controlled medicine · online only</Eyebrow>
-            <h4 className="text-base font-semibold text-text-strong">
+            <h3 className="text-base font-semibold text-text-strong">
               Controlled medicine authorization
-            </h4>
+            </h3>
           </>
         )}
         <p className="text-xs text-text-muted">{approvalCopy.controlledIntro}</p>
@@ -999,9 +1053,9 @@ export function CounterControlledAuthorization({
         ]}
       />
       <section aria-labelledby="controlled-step-patient" className="space-y-2.5">
-        <h5 id="controlled-step-patient" className="text-[15px] font-semibold text-text-strong">
+        <h4 id="controlled-step-patient" className="text-[15px] font-semibold text-text-strong">
           1 · Patient
-        </h5>
+        </h4>
         <Label className="text-xs text-text-muted" htmlFor="controlled-address">
           Patient address
         </Label>
@@ -1023,12 +1077,12 @@ export function CounterControlledAuthorization({
         aria-labelledby="controlled-step-prescription"
         className="space-y-2.5 border-t border-border-subtle pt-4"
       >
-        <h5
+        <h4
           id="controlled-step-prescription"
           className="text-[15px] font-semibold text-text-strong"
         >
           2 · Prescription
-        </h5>
+        </h4>
         <Label htmlFor="controlled-prescription">Prescription line</Label>
         <select
           id="controlled-prescription"
@@ -1041,11 +1095,16 @@ export function CounterControlledAuthorization({
           {patient?.prescriptions
             .filter((rx) => rx.inDate)
             .flatMap((rx) =>
-              rx.lines.map((line) => (
-                <option key={line.prescriptionLineId} value={line.prescriptionLineId}>
-                  {line.medicineName} · {rx.prescriberName} · {line.remainingAuthorizedUnits} units
-                </option>
-              ))
+              rx.lines
+                .filter(
+                  (line) => !controlled.medicineId || line.medicineId === controlled.medicineId
+                )
+                .map((line) => (
+                  <option key={line.prescriptionLineId} value={line.prescriptionLineId}>
+                    {line.medicineName} · {rx.prescriberName} · {line.remainingAuthorizedUnits}{' '}
+                    units
+                  </option>
+                ))
             )}
         </select>
         <label
@@ -1096,7 +1155,7 @@ export function CounterControlledAuthorization({
             disabled={disabled}
             onChange={(event) => controlled.onChange('rxSerialWritten', event.target.checked)}
           />
-          Register serial written on the prescription
+          I wrote the register number on the prescription
         </label>
         <Label className="text-xs text-text-muted" htmlFor="controlled-ref-serial">
           Earlier register serial
@@ -1114,9 +1173,9 @@ export function CounterControlledAuthorization({
         aria-labelledby="controlled-step-pharmacist"
         className="space-y-2.5 border-t border-border-subtle pt-4"
       >
-        <h5 id="controlled-step-pharmacist" className="text-[15px] font-semibold text-text-strong">
+        <h4 id="controlled-step-pharmacist" className="text-[15px] font-semibold text-text-strong">
           3 · Approving pharmacist
-        </h5>
+        </h4>
         <Label htmlFor="controlled-pharmacist">Approving pharmacist</Label>
         <select
           id="controlled-pharmacist"

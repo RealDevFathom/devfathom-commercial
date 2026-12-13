@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   fetching: false,
   mutationClose: null as Record<string, unknown> | null,
   mutationError: null as Error | null,
+  refundReviewAccess: { isPending: false, error: null } as unknown,
   drawerId: 'd',
   branches: [{ id: 'b', name: 'Main' }],
   /** The server's day-close refusal, if any (DEV-505). */
@@ -79,6 +80,7 @@ vi.mock('@/components/entitlements-provider', () => ({
 }));
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    pharmacyProviderRefunds: { open: { useQuery: () => mocks.refundReviewAccess } },
     useUtils: () => ({
       pharmacySales: { tradingDayStatus: { invalidate: mocks.invalidateTradingDay } },
     }),
@@ -218,6 +220,7 @@ beforeEach(() => {
   mocks.fetching = false;
   mocks.mutationClose = null;
   mocks.mutationError = null;
+  mocks.refundReviewAccess = { isPending: false, error: null };
   mocks.drawerId = 'd';
   mocks.zone = WORKSPACE_ZONE;
   mocks.role = 'ADMIN';
@@ -254,6 +257,29 @@ beforeEach(() => {
   mocks.printZReport.mockReset();
 });
 describe('day-close console', () => {
+  it('DEV-1073: a close refused for an unsettled refund links a manager to the refunds screen', () => {
+    mocks.mutationError = new Error('PROVIDER_REFUND_OPEN');
+    render(<PharmacyDayCloseConsole />);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'A card or wallet refund is not settled yet'
+    );
+    expect(screen.getByRole('alert')).not.toHaveTextContent('PROVIDER_REFUND_OPEN');
+    expect(
+      screen.getByRole('link', { name: 'Review refunds waiting for a person' })
+    ).toHaveAttribute(
+      'href',
+      expect.stringMatching(/^\/pharmacy\/accounts\/refund-reviews\?branch=/)
+    );
+  });
+
+  it('DEV-1073: the same refusal names no link to a person who may not open the screen', () => {
+    mocks.mutationError = new Error('PROVIDER_REFUND_OPEN');
+    mocks.refundReviewAccess = { isPending: false, error: { data: { code: 'FORBIDDEN' } } };
+    render(<PharmacyDayCloseConsole />);
+    expect(screen.getByText('Ask a manager or owner to review it, then try again.')).toBeVisible();
+    expect(screen.queryByRole('link', { name: /Review refunds/ })).toBeNull();
+  });
+
   it('does not read browser drafts during server rendering', () => {
     const read = vi.spyOn(Storage.prototype, 'getItem');
     expect(renderToString(<PharmacyDayCloseConsole />)).toContain('Day close');
@@ -506,7 +532,7 @@ describe('day-close console', () => {
       ],
     };
     render(<PharmacyDayCloseConsole />);
-    const card = screen.getByRole('list', { name: 'CARD confirmed by' });
+    const card = screen.getByRole('list', { name: 'Card confirmed by' });
     expect(card).toHaveTextContent('Confirmed by Ayesha Karim · 1 payment · 2.50 USD');
     expect(card).toHaveTextContent('Confirmed by Bilal Shah · 2 payments · 10.50 USD');
     expect(screen.queryByRole('list', { name: 'CASH confirmed by' })).not.toBeInTheDocument();
@@ -644,7 +670,7 @@ describe('day-close console', () => {
     render(<PharmacyDayCloseConsole />);
     expect(screen.getByRole('heading', { level: 1, name: 'Day close' })).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent(
-      'This day-close screen requires day-close permission. Ask your workspace administrator to review your day-close permission.'
+      'This day-close screen requires day-close permission. Ask the owner to give you day-close access.'
     );
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Close and lock day' })).not.toBeInTheDocument();
@@ -658,11 +684,13 @@ describe('day-close console', () => {
     mocks.accessCapabilities = ['pharmacy:procurement', 'pharmacy:close'];
     mocks.branches = [{ id: 'assigned', name: 'Assigned branch' }];
     render(<PharmacyDayCloseConsole />);
-    const branch = screen.getByRole('combobox');
-    expect(branch).toHaveValue('assigned');
-    expect(Array.from((branch as HTMLSelectElement).options).map((o) => o.value)).toEqual([
-      'assigned',
-    ]);
+    const branch = screen.getByRole('combobox', { name: 'Branch' });
+    expect(branch).toHaveTextContent('Assigned branch');
+    const native = document.querySelector<HTMLSelectElement>(
+      'select[data-slot="select-native-control"]'
+    )!;
+    expect(native).toHaveValue('assigned');
+    expect(Array.from(native.options).map((o) => o.value)).toEqual(['assigned']);
     expect(mocks.previewInput).toHaveBeenCalledWith(
       expect.objectContaining({ branchId: 'assigned' })
     );
@@ -677,7 +705,7 @@ describe('day-close console', () => {
     };
     render(<PharmacyDayCloseConsole />);
     expect(screen.getByRole('status')).toHaveTextContent(
-      'This day-close screen requires day-close permission. Ask your workspace administrator to review your day-close permission.'
+      'This day-close screen requires day-close permission. Ask the owner to give you day-close access.'
     );
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
     expect(mocks.previewInput).not.toHaveBeenCalled();
@@ -1242,7 +1270,7 @@ describe('day-close console', () => {
     expect(
       screen.getByText('4 refunds totalling USD 900.00 have no matching stock-return record.')
     ).toBeInTheDocument();
-    expect(screen.getByText(/Nothing is posted, reopened or sent/)).toBeInTheDocument();
+    expect(screen.getByText(/This check changes nothing/)).toBeInTheDocument();
     // Read-only: the panel offers no action beyond the existing close controls.
     const panel = screen.getByText('Cash-close check').closest('[data-slot="section-card"]');
     expect(
@@ -1275,7 +1303,7 @@ describe('day-close console', () => {
       { id: 'b2', name: 'Second' },
     ];
     render(<PharmacyDayCloseConsole initial={{ branch: 'b2', date: '2026-09-20' }} />);
-    expect(screen.getByLabelText('Branch')).toHaveValue('b2');
+    expect(screen.getByRole('combobox', { name: 'Branch' })).toHaveTextContent('Second');
     expect(screen.getByLabelText('Business date')).toHaveValue('2026-09-20');
     expect(mocks.previewInput).toHaveBeenLastCalledWith({
       branchId: 'b2',
@@ -1284,7 +1312,7 @@ describe('day-close console', () => {
   });
   it('falls back to defaults for an unknown branch or malformed day in the link', () => {
     render(<PharmacyDayCloseConsole initial={{ branch: 'foreign', date: 'yesterday' }} />);
-    expect(screen.getByLabelText('Branch')).toHaveValue('b');
+    expect(screen.getByRole('combobox', { name: 'Branch' })).toHaveTextContent('Main');
     expect(screen.getByLabelText('Business date')).toHaveValue(workspaceToday(WORKSPACE_ZONE));
   });
 });
@@ -1305,6 +1333,15 @@ describe('day-close open bills warning (DEV-623)', () => {
     render(<PharmacyDayCloseConsole />);
 
     expect(screen.queryByText(/still unpaid/)).not.toBeInTheDocument();
+  });
+
+  it('words the warning for an earlier day as bills opened later', () => {
+    expect(openBillsWarning({ open: 2, held: 1 }, false)).toMatch(
+      /^3 bills opened later are still unpaid/
+    );
+    expect(openBillsWarning({ open: 1, held: 0 }, false)).toMatch(
+      /^1 bill opened later is still unpaid/
+    );
   });
 
   it('words a single bill in the singular', () => {

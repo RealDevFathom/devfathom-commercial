@@ -782,7 +782,7 @@ async function planIntegrated(
     line.medicineId === request.medicineId &&
       line.packLevelId === request.packLevelId &&
       line.stockLocationId === request.integration!.stockLocationId &&
-      line.batchNumber.startsWith(namespace) &&
+      line.batchNumber?.startsWith(namespace) &&
       !line.inventoryLotId &&
       line.purchaseOrderLine?.purchaseOrderId === order.id,
     'ACTUAL_PREPARED_LINE_REQUIRED'

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { oversizedRequest } from '../../../../../tests/fixtures/bounded-request';
 
 const m = vi.hoisted(() => ({
+  timezone: null as string | null,
   actor: vi.fn(),
   audit: vi.fn(),
   userFindFirst: vi.fn(),
@@ -56,7 +57,7 @@ vi.mock('@/lib/tenancy/scoped-db', () => ({
 vi.mock('@/server/trpc', () => ({
   createTRPCContext: async () => ({
     session: m.session,
-    organization: { id: 'org-a' },
+    organization: { id: 'org-a', timezone: m.timezone },
     entitlements: { organizationId: 'org-a', enabledModules: ['pharmacy-core'] },
     requestMeta: { ip: '127.0.0.1', userAgent: 'vitest' },
     db: {
@@ -140,6 +141,7 @@ const finished = (finishedAt: Date) => ({
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  m.timezone = null;
   m.approvalRequired = false;
   m.approvalMode.mockReset().mockImplementation(async () => ({
     requireApprovalAuthenticator: m.approvalRequired,
@@ -283,6 +285,20 @@ describe('owner data export route', () => {
     const response = await POST(post());
     expect(response.status).toBe(200);
     expect(m.jobCreate).not.toHaveBeenCalled();
+  });
+
+  it('names the archive by the workspace day, not the UTC day', async () => {
+    const finishedAt = new Date(Date.now() - 60 * 60_000);
+    // Pick a zone whose calendar day differs from the UTC day at this moment.
+    m.timezone = finishedAt.getUTCHours() < 11 ? 'Pacific/Pago_Pago' : 'Pacific/Kiritimati';
+    const local = new Intl.DateTimeFormat('en-CA', { timeZone: m.timezone }).format(finishedAt);
+    expect(local).not.toBe(finishedAt.toISOString().slice(0, 10));
+    m.jobFindFirst.mockResolvedValue(finished(finishedAt));
+    m.getUploadStream.mockResolvedValue(stream('PK-archive'));
+    const response = await POST(download());
+    expect(response.headers.get('content-disposition')).toContain(
+      `devfathom-data-export-${local}.zip`
+    );
   });
 
   it('downloads a finished archive within 24 hours and audits the download', async () => {

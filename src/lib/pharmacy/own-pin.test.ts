@@ -419,4 +419,13 @@ describe('PIN reset authority', () => {
       "Only the owner can reset this person's PIN."
     );
   });
+
+  it('in pharmacy the owner rule is all-capability access AND role ADMIN: a non-administrator on the Owner template cannot reset an administrator or the owner', async () => {
+    const { db } = fakeDb();
+    const templateOwner = { ...owner, id: 'template-owner', role: 'EMPLOYEE' };
+    const realOwner = { ...owner, id: 'real-owner', role: 'ADMIN' };
+    const message = "Only the owner can reset this person's PIN.";
+    await expect(pinResetDenial(db, templateOwner, admin, 'business-a')).resolves.toBe(message);
+    await expect(pinResetDenial(db, templateOwner, realOwner, 'business-a')).resolves.toBe(message);
+  });
 });

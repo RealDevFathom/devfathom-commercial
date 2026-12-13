@@ -14,7 +14,7 @@ import {
   saleUnitOptions,
   type SaleUnitOption,
 } from './counter-pricing';
-import { isEffective, packConversions, salePackUnits } from './pack-conversion';
+import { isEffective, lotPackSizeToday, packUnitsToday } from './pack-conversion';
 
 export type AuditPackLevel = {
   id: string;
@@ -84,26 +84,21 @@ function effectiveLevelFor(
   );
 }
 
+/** The levels of the presentation `packLevelId` belongs to. */
+function presentationLevels(levels: readonly AuditPackLevel[], packLevelId: string) {
+  const target = levels.find((x) => x.id === packLevelId);
+  return target === undefined
+    ? []
+    : levels.filter((l) => l.presentationId === target.presentationId);
+}
+
 /** What the counter and receiving each say about one pack level today. */
 export function resolvePackSizes(
   levels: readonly AuditPackLevel[],
   packLevelId: string,
   at: Date
 ): { counterUnits: number | null; receivingUnits: number | null } {
-  const scoped = levels.filter((l) => {
-    const target = levels.find((x) => x.id === packLevelId);
-    return target !== undefined && l.presentationId === target.presentationId;
-  });
-  let counterUnits: number | null = null;
-  try {
-    counterUnits = salePackUnits(toSaleLevels(scoped), packLevelId, at);
-  } catch {
-    counterUnits = null;
-  }
-  const receivingUnits =
-    packConversions(scoped, at).find((c) => c.packLevelId === packLevelId)?.canonicalUnitsPerPack ??
-    null;
-  return { counterUnits, receivingUnits };
+  return packUnitsToday(presentationLevels(levels, packLevelId), packLevelId, at);
 }
 
 /**
@@ -143,16 +138,22 @@ export function findPackSizeMismatches(input: {
     }
   }
   for (const lot of lots) {
+    // The same check the counter and the sale allocator refuse a mis-sized lot by.
+    const today = lotPackSizeToday({
+      packLevels: presentationLevels(levels, lot.packLevelId),
+      packLevelId: lot.packLevelId,
+      unitsPerPack: lot.unitsPerPack,
+      at,
+    });
     const level =
-      effectiveLevelFor(levels, lot.packLevelId, at) ??
+      levels.find((l) => l.id === today.effectivePackLevelId) ??
       levels.find((l) => l.id === lot.packLevelId);
     if (!level) continue;
-    const { counterUnits, receivingUnits } = effectiveLevelFor(levels, lot.packLevelId, at)
-      ? resolvePackSizes(levels, level.id, at)
-      : { counterUnits: null, receivingUnits: null };
+    const { counterUnits, receivingUnits } = today;
     const reasons: PackSizeFinding['reasons'] = [];
     if (counterUnits !== receivingUnits) reasons.push('COUNTER_VS_RECEIVING');
-    if (lot.unitsPerPack !== counterUnits || lot.unitsPerPack !== receivingUnits) {
+    // Mis-sized (sold only as its sealed pack), or a level a reader cannot size today.
+    if (today.misSized || counterUnits === null || receivingUnits === null) {
       reasons.push('LOT_VS_TODAY');
     }
     if (reasons.length === 0) continue;

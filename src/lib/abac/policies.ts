@@ -74,6 +74,9 @@ export const ALL_ACTIONS = [
   'menu:import', // R-lane WHA-194: OCR menu import — upload, review queue, confirmed catalog import
   'pharmacy:counter',
   'pharmacy:close',
+  // DEV-958: close a cash shift (a count, a variance note, a manager's approval). Separate from
+  // `pharmacy:close`, which closes the day. Branch reach and the counter or manager gate still apply.
+  'pharmacy:shift-close',
   'pharmacy:manage',
   'pharmacy:procurement',
   // PUR-02: approve and send a purchase order. Separate from raising one, so the
@@ -262,6 +265,7 @@ export const POLICIES: Record<Action, Policy[]> = {
   'menu:import': [],
   'pharmacy:counter': [],
   'pharmacy:close': [],
+  'pharmacy:shift-close': [],
   'pharmacy:manage': [],
   // Tenant administrators without an assigned organization role retain the
   // purchasing and Goods-in access they had before pharmacy capabilities became

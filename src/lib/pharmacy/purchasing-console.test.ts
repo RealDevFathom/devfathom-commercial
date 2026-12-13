@@ -4,6 +4,7 @@ import {
   listGoodsReceipts,
   listPurchaseReturns,
   listSupplierCredits,
+  approversForReceivingBranch,
   purchasingWorkspace,
   type PurchasingReadBounds,
 } from './purchasing-console';
@@ -106,6 +107,152 @@ it('offers only procurement staff with approval capability, with approval DENY t
   expect(db.pharmacyBranchAssignment.findMany).toHaveBeenCalledWith({
     where: { organizationId: 'org', userId: 'approver', active: true },
     select: { branchId: true },
+  });
+});
+
+describe('goods-receiving approver list (DEV-277)', () => {
+  const rights = (...caps: string[]) => ({
+    permissions: caps.map((capability) => ({ capability, effect: 'ALLOW' })),
+  });
+  const person = (
+    id: string,
+    caps: string[],
+    extra: Record<string, unknown> = {}
+  ): Record<string, unknown> => ({
+    id,
+    name: id,
+    email: `${id}@test.invalid`,
+    status: 'ACTIVE',
+    role: 'EMPLOYEE',
+    organizationRole: rights(...caps),
+    permissionOverrides: [],
+    ...extra,
+  });
+  const both = ['pharmacy:procurement', 'pharmacy:procurement-approve'];
+
+  async function build(users: Record<string, unknown>[], assignments: Record<string, string[]>) {
+    const db = {
+      pharmacyBranch: { findMany: vi.fn().mockResolvedValue([{ id: 'main' }, { id: 'north' }]) },
+      pharmacyBranchAssignment: {
+        findMany: vi.fn(async ({ where }) =>
+          (assignments[where.userId] ?? []).map((branchId) => ({ branchId }))
+        ),
+      },
+      pharmacyStockLocation: { findMany: vi.fn().mockResolvedValue([]) },
+      medicine: { findMany: vi.fn().mockResolvedValue([]) },
+      pharmacySupplier: { findMany: vi.fn().mockResolvedValue([]) },
+      organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'UTC' }) },
+      user: {
+        findMany: vi.fn().mockResolvedValue(users),
+        // The real lookup only finds ACTIVE users, as the server's own check does.
+        findUnique: vi.fn(
+          async ({ where }) =>
+            users.find((user) => user.id === where.id && user.status === where.status) ??
+            (where.status ? null : (users.find((user) => user.id === where.id) ?? null))
+        ),
+      },
+    };
+    const workspace = await purchasingWorkspace(db as unknown as ScopedDb, {
+      organizationId: 'org',
+      actorId: 'receiver',
+    });
+    return { workspace, db };
+  }
+  const offered = (workspace: Awaited<ReturnType<typeof build>>['workspace'], branch: string) =>
+    approversForReceivingBranch(workspace.procurementApprovers, branch, 'receiver').map(
+      (user) => user.id
+    );
+
+  it('does not offer someone who can only dispense, and does offer a holder of both rights', async () => {
+    const { workspace } = await build(
+      [
+        person('dispenser', ['pharmacy:dispense']),
+        person('buyer-only', ['pharmacy:procurement']),
+        person('approver', both),
+      ],
+      { dispenser: ['main'], 'buyer-only': ['main'], approver: ['main'] }
+    );
+    expect(offered(workspace, 'main')).toEqual(['approver']);
+    // The controlled-medicine witness list is unchanged: it still follows dispensing.
+    expect(workspace.approvers.map((user) => user.id)).toContain('dispenser');
+  });
+
+  it('offers a person only at the branches they are assigned to', async () => {
+    const { workspace } = await build([person('approver', both)], { approver: ['north'] });
+    expect(offered(workspace, 'north')).toEqual(['approver']);
+    expect(offered(workspace, 'main')).toEqual([]);
+  });
+
+  it('does not offer an inactive person', async () => {
+    const { workspace } = await build([person('gone', both, { status: 'INACTIVE' })], {
+      gone: ['main'],
+    });
+    expect(offered(workspace, 'main')).toEqual([]);
+  });
+
+  it('does not offer someone whose approval code is locked, until the lock ends', async () => {
+    const lockedUntil = new Date(Date.now() + 10 * 60_000);
+    const profile = (until: Date | null) => [
+      { credentials: [{ id: 'cred-1', lockedUntil: until }] },
+    ];
+    const { workspace } = await build(
+      [
+        person('locked', both, { restaurantStaffProfiles: profile(lockedUntil) }),
+        person('lapsed', both, { restaurantStaffProfiles: profile(new Date(Date.now() - 1000)) }),
+        person('clean', both, { restaurantStaffProfiles: profile(null) }),
+      ],
+      { locked: ['main'], lapsed: ['main'], clean: ['main'] }
+    );
+    expect(offered(workspace, 'main')).toEqual(['lapsed', 'clean']);
+  });
+
+  it('never lists the person receiving, except a sole owner at a branch where they may approve alone', async () => {
+    const { workspace } = await build([person('receiver', both), person('approver', both)], {
+      receiver: ['main'],
+      approver: ['main'],
+    });
+    expect(offered(workspace, 'main')).toEqual(['approver']);
+  });
+
+  it('offers the owner at every branch', async () => {
+    const owner = person('owner', ['*'], {
+      role: 'ADMIN',
+      organizationRole: {
+        key: 'owner',
+        isSystem: true,
+        permissions: [{ capability: '*', effect: 'ALLOW' }],
+      },
+    });
+    const { workspace } = await build([owner], {});
+    expect(offered(workspace, 'main')).toEqual(['owner']);
+    expect(offered(workspace, 'north')).toEqual(['owner']);
+  });
+
+  describe('approversForReceivingBranch', () => {
+    const people = [
+      { id: 'a', name: 'A', email: 'a@x', branchIds: ['main'] },
+      { id: 'b', name: 'B', email: 'b@x', branchIds: ['north'] },
+      { id: 'me', name: 'Me', email: 'me@x', branchIds: ['main', 'north'] },
+      { id: 'solo', name: 'Solo', email: 's@x', branchIds: ['main'], soloBranchIds: ['main'] },
+    ];
+    it('keeps the chosen branch only and drops the receiver', () => {
+      expect(approversForReceivingBranch(people, 'main', 'me').map((p) => p.id)).toEqual([
+        'a',
+        'solo',
+      ]);
+      expect(approversForReceivingBranch(people, 'north', 'me').map((p) => p.id)).toEqual(['b']);
+    });
+    it('keeps the receiver only at a branch where they may approve alone', () => {
+      expect(approversForReceivingBranch(people, 'main', 'solo').map((p) => p.id)).toEqual([
+        'a',
+        'me',
+        'solo',
+      ]);
+      expect(approversForReceivingBranch(people, 'north', 'solo').map((p) => p.id)).toEqual([
+        'b',
+        'me',
+      ]);
+    });
   });
 });
 

@@ -87,7 +87,9 @@ describe('receipt pricing and identity', () => {
 
   it('keeps zero, signed gross, and maximum safe minor units exact', () => {
     expect(exactReceiptPriceBreakdown(Number.MAX_SAFE_INTEGER, 0)).toBe('9007199254740991 × 0.00');
-    expect(exactReceiptPriceBreakdown(1, Number.MAX_SAFE_INTEGER)).toBe('1 × 90071992547409.91');
+    expect(exactReceiptPriceBreakdown(1, Number.MAX_SAFE_INTEGER)).toBe(
+      '1 × 90,071,992,547,409.91'
+    );
     expect(exactReceiptPriceBreakdown(2, -2)).toBe('2 × -0.01');
     expect(exactReceiptPriceBreakdown(2, -3, 'x')).toBe('2 - -0.03');
     expect(exactReceiptPriceBreakdown(2, 3, '×', 'ur')).toBe('2 · ۰٫۰۳');
@@ -215,7 +217,7 @@ describe('recorded Z-report preview', () => {
     expect(preview.split('\n')).toEqual(
       expect.arrayContaining([
         'Business date: 2026-06-02',
-        '#3 · test-close',
+        '#3',
         'Net sales: -0.25',
         'Counted cash: 0.00',
         'Variance: -0.30',
@@ -230,6 +232,33 @@ describe('recorded Z-report preview', () => {
       )
     ).toContain(
       'Variance note: Synthetic count note\nProvisional — migration reconciliation pending'
+    );
+  });
+
+  it('prints plain payment names and one row per drawer, never the internal id', () => {
+    const preview = buildCounterZReportPreview(
+      {
+        ...report,
+        tenderTotals: [
+          { type: 'CREDIT', amountMinor: 100, refundMinor: 0, netMinor: 100 },
+          { type: 'BANK_TRANSFER', amountMinor: 200, refundMinor: 0, netMinor: 200 },
+        ],
+        drawers: [
+          { cashier: 'Ayesha', expectedMinor: 125_000, countedMinor: 120_000 },
+          { cashier: null, expectedMinor: 5_000, countedMinor: null },
+        ],
+      },
+      'en'
+    );
+    expect(preview).not.toContain('test-close');
+    expect(preview).toContain('Khata: 1.00');
+    expect(preview).toContain('Bank transfer: 2.00');
+    expect(preview).not.toMatch(/CREDIT|BANK_TRANSFER/);
+    expect(preview).toContain(
+      'Ayesha · Expected cash: 1,250.00 · Counted cash: 1,200.00 · Variance: -50.00'
+    );
+    expect(preview).toContain(
+      'Unknown cashier · Expected cash: 50.00 · Counted cash: — · Variance: —'
     );
   });
 
@@ -251,8 +280,8 @@ describe('recorded Z-report preview', () => {
       },
       'ur'
     );
-    expect(preview).toContain('CARD_TERMINAL: ۱٫۰۰ · واپسی: ۱٫۲۵ · خالص: -۰٫۲۵');
-    expect(preview).toContain('تصدیق کنندہ Test Operator · ۱۲ · ۹۰۰۷۱۹۹۲۵۴۷۴۰۹٫۹۱');
+    expect(preview).toContain('Card terminal: ۱٫۰۰ · واپسی: ۱٫۲۵ · خالص: -۰٫۲۵');
+    expect(preview).toContain('تصدیق کنندہ Test Operator · ۱۲ · ۹۰٬۰۷۱٬۹۹۲٬۵۴۷٬۴۰۹٫۹۱');
     expect(buildCounterZReportPreview({ ...report, tenderTotals: [] }, 'en')).toBe(
       buildCounterZReportPreview(report, 'en')
     );

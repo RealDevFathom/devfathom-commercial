@@ -190,11 +190,22 @@ function caller(db: ScopedDb, organizationId: string, actor: string, support = f
 }
 
 async function seedMembers(db: ScopedDb, organizationId: string) {
+  // OW4 fixture decision: the three working actors are mere administrators with only the grants
+  // these procedures name. A `*` grant on a role ADMIN is the owner (organisation-wide), which
+  // would hide the branch rule, so it is given to `owner` alone.
   const role = await db.organizationRole.create({
     data: { organizationId, key: 'd2', name: 'D2 synthetic role' },
   });
+  await db.organizationRolePermission.createMany({
+    data: ['admin:access', 'finance:read', 'finance:manage', 'pharmacy:manage'].map(
+      (capability) => ({ organizationId, organizationRoleId: role.id, capability, effect: 'ALLOW' })
+    ),
+  });
+  const ownerRole = await db.organizationRole.create({
+    data: { organizationId, key: 'd2-owner', name: 'D2 owner role' },
+  });
   await db.organizationRolePermission.create({
-    data: { organizationId, organizationRoleId: role.id, capability: '*', effect: 'ALLOW' },
+    data: { organizationId, organizationRoleId: ownerRole.id, capability: '*', effect: 'ALLOW' },
   });
   await db.organizationDepartment.create({ data: { organizationId, key: 'D2', name: 'D2' } });
   for (const suffix of ['-branch', '-alternative']) {
@@ -210,13 +221,13 @@ async function seedMembers(db: ScopedDb, organizationId: string) {
       },
     });
   }
-  for (const actor of ['writer', 'manager', 'unassigned']) {
+  for (const actor of ['writer', 'manager', 'unassigned', 'owner', 'holder']) {
     const userId = organizationId + '-' + actor;
     await db.user.create({
       data: {
         id: userId,
         organizationId,
-        organizationRoleId: role.id,
+        organizationRoleId: actor === 'owner' ? ownerRole.id : role.id,
         name: 'D2 ' + actor,
         email: userId + '@example.invalid',
         department: 'D2',
@@ -227,11 +238,24 @@ async function seedMembers(db: ScopedDb, organizationId: string) {
     await db.pharmacyBranchAssignment.create({
       data: {
         organizationId,
-        branchId: organizationId + (actor === 'unassigned' ? '-alternative' : '-branch'),
+        // `owner` and `holder` are assigned elsewhere only: their reach at `-branch` comes from
+        // being the owner and from the all-branches grant.
+        branchId:
+          organizationId +
+          (['unassigned', 'owner', 'holder'].includes(actor) ? '-alternative' : '-branch'),
         userId,
       },
     });
   }
+  await db.userPermissionOverride.create({
+    data: {
+      organizationId,
+      userId: organizationId + '-holder',
+      capability: 'pharmacy:all-branches',
+      effect: 'ALLOW',
+      reason: 'D2 owner-given all-branches access',
+    },
+  });
 }
 
 // Roll back even on assertion failure, including immutable financial entries and their audits.
@@ -400,6 +424,7 @@ describe.skipIf(!runtime)('D2 pharmacy AP invoices', () => {
           expect(await snapshot(db)).toEqual(before);
           expect(unknown).toEqual(scopeError);
           expect([unknown?.message, 'D2 unscoped branch lookup fenced']).toContain(known?.message);
+          expect(known).toEqual(scopeError);
           if (mutations.has(name)) {
             // A missing branch guarantees that a missing support check cannot reach a write.
             supportResult = await refusal(() =>
@@ -411,14 +436,28 @@ describe.skipIf(!runtime)('D2 pharmacy AP invoices', () => {
         });
       });
 
-      // Intended: the ADMIN gate admits any active branch of the organization (pharmacy-procedure-gates.ts:18-19), so the branch lookup carries no assignment predicate.
-      it('looks the branch up organisation-wide for an unassigned administrator', () => {
-        expect(known).toEqual({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'D2 unscoped branch lookup fenced',
-        });
+      // OW4: a mere administrator assigned to another branch is refused before any branch lookup,
+      // exactly like an absent branch (the old pin asserted the unscoped organisation-wide lookup).
+      it('refuses an unassigned administrator exactly like an absent branch', () => {
+        expect(known).toEqual(scopeError);
         expect(unknown).toEqual(scopeError);
       });
+
+      // The owner and the all-branches holder are admitted at a branch they are not assigned to.
+      it.each(['owner', 'holder'] as const)(
+        'reaches the branch for the %s who is not assigned to it',
+        async (who) => {
+          await fixture(async (db) => {
+            const c = caller(db, org, who);
+            if (name === 'list' || name === 'aging')
+              await expect(invoke(c, branch, {} as Targets)).resolves.toBeDefined();
+            else {
+              const refused = await refusal(() => invoke(c, branch, absent));
+              expect(refused).not.toEqual(scopeError);
+            }
+          });
+        }
+      );
 
       const rights = [
         'admin:access',

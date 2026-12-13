@@ -5,9 +5,9 @@
  * real router, each call in its own tenant transaction the way each HTTP request
  * runs. A cashier holds an active assignment to Main Branch and an inactive one
  * to DHA Branch, both active branches of one organization. Every counter read
- * of DHA is refused by the real assignment query; Main is read; a session ADMIN
- * of the organization still reads DHA; another organization's branch stays
- * invisible.
+ * of DHA is refused by the real assignment query; Main is read; the owner and a holder
+ * of the personal all-branches grant read DHA, a mere session ADMIN does not; another
+ * organization's branch stays invisible.
  *
  * Requires TEST_DATABASE_URL: a disposable, migrated database reached as the
  * restricted runtime role (neither SUPERUSER nor BYPASSRLS — asserted first).
@@ -39,6 +39,8 @@ const DHA = `counter_read_dha_${suffix}`;
 const FOREIGN = `counter_read_foreign_${suffix}`;
 const CASHIER = `counter_read_cashier_${suffix}`;
 const OWNER = `counter_read_owner_${suffix}`;
+const ADMIN = `counter_read_admin_${suffix}`;
+const HOLDER = `counter_read_holder_${suffix}`;
 const DEVICE = 'counter-device-1';
 const OUTSIDE = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
 const NOT_IN_WORKSPACE = { code: 'BAD_REQUEST', message: 'That record is not in this workspace.' };
@@ -152,9 +154,15 @@ describeIfDatabase('pharmacy counter reads and branch assignment, against Postgr
     await createBranch(OTHER_ORG, FOREIGN);
     await withTenantDb(ORG, async (db) => {
       await seedDepartments(db, [ORG], ['LEADERSHIP']);
+      // OW3: the owner holds the system owner role.
+      const ownerRole = await db.organizationRole.create({
+        data: { key: 'owner', name: 'Owner', isSystem: true },
+      });
       for (const [id, role] of [
         [CASHIER, 'EMPLOYEE'],
         [OWNER, 'ADMIN'],
+        [ADMIN, 'ADMIN'],
+        [HOLDER, 'EMPLOYEE'],
       ] as const) {
         await db.user.create({
           data: {
@@ -164,10 +172,19 @@ describeIfDatabase('pharmacy counter reads and branch assignment, against Postgr
             department: 'LEADERSHIP',
             title: 'Counter',
             role,
+            ...(id === OWNER ? { organizationRoleId: ownerRole.id } : {}),
           },
         });
       }
-      // Main is the cashier's branch; the DHA assignment was ended. The owner has none.
+      await db.userPermissionOverride.create({
+        data: {
+          userId: HOLDER,
+          capability: 'pharmacy:all-branches',
+          effect: 'ALLOW',
+          reason: 'OW3 personal all-branches grant',
+        },
+      });
+      // Main is the cashier's branch; the DHA assignment was ended. The owner, the mere admin and the holder have none.
       await db.pharmacyBranchAssignment.createMany({
         data: [
           { userId: CASHIER, branchId: MAIN },
@@ -193,9 +210,18 @@ describeIfDatabase('pharmacy counter reads and branch assignment, against Postgr
     ).resolves.toEqual({ openDrawer: null, operatingCashier: null });
   });
 
-  it('lets the organization’s session ADMIN read a branch without an assignment', async () => {
+  it('refuses a mere session ADMIN a branch without an assignment', async () => {
     await expect(
-      as(OWNER, 'ADMIN', (c) => c.drawerStatus({ branchId: DHA, deviceId: DEVICE }))
+      as(ADMIN, 'ADMIN', (c) => c.drawerStatus({ branchId: DHA, deviceId: DEVICE }))
+    ).rejects.toMatchObject(OUTSIDE);
+  });
+
+  it.each([
+    ['the owner', OWNER, 'ADMIN'],
+    ['a holder of the all-branches grant', HOLDER, 'EMPLOYEE'],
+  ] as const)('lets %s read a branch without an assignment', async (_label, userId, role) => {
+    await expect(
+      as(userId, role, (c) => c.drawerStatus({ branchId: DHA, deviceId: DEVICE }))
     ).resolves.toEqual({ openDrawer: null, operatingCashier: null });
   });
 

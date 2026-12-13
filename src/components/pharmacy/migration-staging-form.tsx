@@ -106,7 +106,7 @@ export function MigrationStagingForm({ branchId, route }: { branchId: string; ro
           ? `This file was already staged with the same columns: ${count(result.data.rowCount)} rows. No duplicate batch was created. `
           : `${count(result.data.rowCount)} rows staged for review with ${count(result.data.exceptionCount)} exceptions. `) +
           `${result.data.controlledFromClass} set as controlled from legacy class NARCOTICS` +
-          ` (${result.data.controlledMedicinesFlagged} catalogue ${result.data.controlledMedicinesFlagged === 1 ? 'medicine' : 'medicines'} flagged). ` +
+          ` (${result.data.controlledMedicinesFlagged} catalog ${result.data.controlledMedicinesFlagged === 1 ? 'medicine' : 'medicines'} flagged). ` +
           (result.data.controlledReviewMessage ? result.data.controlledReviewMessage + '. ' : '') +
           (result.data.controlledSkippedCorrected
             ? `${result.data.controlledSkippedCorrected} skipped: a person had already corrected ${result.data.controlledSkippedCorrected === 1 ? 'that medicine' : 'those medicines'} to not controlled. `
@@ -128,7 +128,7 @@ export function MigrationStagingForm({ branchId, route }: { branchId: string; ro
     <SectionCard title="Stage a source file" titleLevel={2}>
       <p className="text-sm text-text-muted">
         Upload a CSV or XLSX product list with up to {count(STAGING_MAX_ROWS)} rows (
-        {MAX_FILE_LABEL}), such as a full catalogue export from your previous system. When the file
+        {MAX_FILE_LABEL}), such as a full catalog export from your previous system. When the file
         has a quantity column, choose what it counts; a list of medicines without stock needs no
         quantity column. Staging creates unverified evidence, not sellable stock, and staging the
         same file again with the same columns reuses its batch.

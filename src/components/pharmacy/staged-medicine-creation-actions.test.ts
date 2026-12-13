@@ -62,13 +62,13 @@ describe('DEV-1002 creation step answers in plain words', () => {
     });
     mocks.run.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
     expect(await runStagedMedicineCreationStep('batch_1')).toEqual({
-      error: 'You need catalogue edit or review permission for this.',
+      error: 'You need catalog edit or review permission for this.',
     });
   });
 
   it('passes the "many rows refused for one reason" stop through in plain words', async () => {
     const message =
-      'Creating stopped: many rows were refused for the same reason: a value is not accepted by the catalogue. Nothing was recorded for these rows, and medicines already created are kept. Tell your administrator.';
+      'Creating stopped: many rows were refused for the same reason: a value is not accepted by the catalog. Nothing was recorded for these rows, and medicines already created are kept. Tell your administrator.';
     mocks.run.mockRejectedValueOnce(new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message }));
     expect(await runStagedMedicineCreationStep('batch_1')).toEqual({ error: message });
   });
@@ -81,7 +81,7 @@ describe('DEV-1002 creation step answers in plain words', () => {
         id: `row_${index}`,
         rowNumber: 18_001 + index,
         productName: `Fixture ${index}`,
-        notCreatedReason: 'A value in this row is not accepted by the catalogue.',
+        notCreatedReason: 'A value in this row is not accepted by the catalog.',
       })),
     });
     const listed = await readNotCreatedStagedRows(selection);
@@ -92,12 +92,12 @@ describe('DEV-1002 creation step answers in plain words', () => {
       rowId: 'row_0',
       rowNumber: 18_001,
       productName: 'Fixture 0',
-      reason: 'A value in this row is not accepted by the catalogue.',
+      reason: 'A value in this row is not accepted by the catalog.',
     });
     // Whoever may not read the staged review gets no rows.
     mocks.rows.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
     expect(await readNotCreatedStagedRows(selection)).toEqual({
-      error: 'You need catalogue edit or review permission for this.',
+      error: 'You need catalog edit or review permission for this.',
     });
   });
 });

@@ -2,6 +2,7 @@ import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import Link from 'next/link';
 import { redirect, unstable_rethrow } from 'next/navigation';
 import { TRPCError } from '@trpc/server';
+import { NoAccessCard } from '@/components/pharmacy/no-access-card';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { Button } from '@/components/ui/button';
@@ -141,19 +142,18 @@ export default async function KhataPage({
     return (
       <div className="min-w-0 space-y-6">
         {header}
-        <SectionCard
-          title={data.denied ? 'Khata access required' : 'Khata unavailable'}
-          titleLevel={2}
-        >
-          <p role="alert">
-            {data.denied
-              ? 'An authorized owner and the Pharmacy counter package are required.'
-              : 'The Khata ledger could not be loaded. Check the branch selection, then retry.'}
-          </p>
-          <Link className={linkClass} href="/pharmacy/khata">
-            Reset selection and retry
-          </Link>
-        </SectionCard>
+        {data.denied ? (
+          <NoAccessCard what="Khata (who owes what)" />
+        ) : (
+          <SectionCard title="Khata unavailable" titleLevel={2}>
+            <p role="alert">
+              The Khata ledger could not be loaded. Check the branch selection, then retry.
+            </p>
+            <Link className={linkClass} href="/pharmacy/khata">
+              Reset selection and retry
+            </Link>
+          </SectionCard>
+        )}
       </div>
     );
   if (data.state === 'empty')
@@ -210,7 +210,12 @@ export default async function KhataPage({
 
       <SectionCard title={`Who owes what · ${branchName}`} titleLevel={2}>
         {accounts.length ? (
-          <div className="overflow-x-auto" role="region" aria-label="Khata accounts" tabIndex={0}>
+          <div
+            className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            role="region"
+            aria-label="Khata accounts"
+            tabIndex={0}
+          >
             <table className="w-full text-sm">
               <caption className="sr-only">
                 Khata balances at {branchName}, largest balance first

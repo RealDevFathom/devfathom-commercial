@@ -450,7 +450,7 @@ async function maySetStockThresholds(ctx: TRPCContext, branchId: string) {
 }
 
 const STAGED_CREATION_ACCESS_REFUSAL =
-  'Only a catalogue editor or reviewer can check or create medicines from this file. Ask the pharmacy owner for catalogue edit or review access.';
+  'Only a catalog editor or reviewer can check or create medicines from this file. Ask the pharmacy owner for catalog edit or review access.';
 
 async function requireStagedReviewBranch(ctx: TRPCContext, reorderBranchId?: string | null) {
   const branches = await admittedInventoryBranchIds(ctx);
@@ -458,7 +458,7 @@ async function requireStagedReviewBranch(ctx: TRPCContext, reorderBranchId?: str
     throw new TRPCError({
       code: 'FORBIDDEN',
       message:
-        'This import needs a catalogue reviewer assigned to an active branch covered by the request. Ask the pharmacy owner to check the branch assignment.',
+        'This import needs a catalog reviewer assigned to an active branch covered by the request. Ask the pharmacy owner to check the branch assignment.',
     });
 }
 
@@ -496,7 +496,7 @@ async function queueCatalogueCommand(
   if (!medicine)
     throw new TRPCError({
       code: 'NOT_FOUND',
-      message: 'Catalogue item not found.',
+      message: 'Catalog item not found.',
     });
   return ctx.db.pharmacyCatalogueEdit.create({
     data: {
@@ -519,7 +519,7 @@ async function applyCatalogueCommand(
   if (!catalogueCommands.includes(operation as CatalogueCommand))
     throw new TRPCError({
       code: 'BAD_REQUEST',
-      message: 'Unsupported catalogue edit.',
+      message: 'Unsupported catalog edit.',
     });
   const replayContext = {
     ...ctx,
@@ -549,7 +549,7 @@ const reviewerProcedure = auditedProtectedProcedure.use(async ({ ctx, next }) =>
   if (!access.reviewer && !access.ownerFallback)
     throw new TRPCError({
       code: 'FORBIDDEN',
-      message: 'Reviewing and publishing catalogue changes needs the catalogue review permission.',
+      message: 'Reviewing and publishing catalog changes needs the catalog review permission.',
     });
   return next({ ctx: { catalogueOwnerFallback: !access.reviewer } });
 });
@@ -602,7 +602,7 @@ export const pharmacyMedicineRouter = router({
       throw new TRPCError({
         code: 'FORBIDDEN',
         message:
-          'Your role cannot open the catalogue queue. Ask a catalogue editor to submit the change or a catalogue reviewer to decide it.',
+          'Your role cannot open the catalog queue. Ask a catalog editor to submit the change or a catalog reviewer to decide it.',
       });
     // DEV-976: the screen asks for the approver's own PIN only on edits they submitted.
     return (await listPendingCatalogueEdits(ctx.db)).map((edit) => ({
@@ -624,7 +624,7 @@ export const pharmacyMedicineRouter = router({
       throw new TRPCError({
         code: 'FORBIDDEN',
         message:
-          'Ask a catalogue reviewer to decide this edit. When nobody else holds catalogue review permission, a pharmacy owner can approve it with their own approval code or PIN.',
+          'Ask a catalog reviewer to decide this edit. When nobody else holds catalog review permission, a pharmacy owner can approve it with their own approval code or PIN.',
       });
     const scope = { organizationId, actorId: user.id, actorOrganizationId: user.organizationId };
     // The check decideCatalogueEdit makes when the approver submitted the edit.
@@ -707,7 +707,7 @@ export const pharmacyMedicineRouter = router({
         throw new TRPCError({
           code: 'FORBIDDEN',
           message:
-            'Ask a catalogue reviewer to decide this edit. When nobody else holds catalogue review permission, a pharmacy owner can approve it with their own approval code or PIN.',
+            'Ask a catalog reviewer to decide this edit. When nobody else holds catalog review permission, a pharmacy owner can approve it with their own approval code or PIN.',
         });
       const authority = access.reviewer ? REVIEWER_AUTHORITY : SOLO_OWNER_AUTHORITY;
       return decideCatalogueEdit(
@@ -1144,12 +1144,12 @@ export const pharmacyMedicineRouter = router({
           if (ids.length > 1)
             throw new TRPCError({
               code: 'CONFLICT',
-              message: `More than one catalogue medicine carries DRAP registration number ${registration}. Resolve them before confirming this row.`,
+              message: `More than one catalog medicine carries DRAP registration number ${registration}. Resolve them before confirming this row.`,
             });
           if (medicine && ids.length === 1 && ids[0] !== medicine.id)
             throw new TRPCError({
               code: 'CONFLICT',
-              message: `Another catalogue medicine carries DRAP registration number ${registration}. Resolve it before confirming this row.`,
+              message: `Another catalog medicine carries DRAP registration number ${registration}. Resolve it before confirming this row.`,
             });
           if (!medicine && ids.length === 1)
             medicine = await tx.medicine.findFirst({ where: { id: ids[0]! } });
@@ -1186,7 +1186,7 @@ export const pharmacyMedicineRouter = router({
           if (conflicts.length)
             throw new TRPCError({
               code: 'CONFLICT',
-              message: `This DRAP row does not match ${medicine.productName}, already in the catalogue with registration number ${registration ?? 'none'}: the ${conflicts.join(', ')} differ. Reject the row, or correct the catalogue medicine first.`,
+              message: `This DRAP row does not match ${medicine.productName}, already in the catalog with registration number ${registration ?? 'none'}: the ${conflicts.join(', ')} differ. Reject the row, or correct the catalog medicine first.`,
             });
           // The same product: descriptive fields are filled in, the name and registration kept, so
           // the row's spelling of either is not recorded as accepted.
@@ -1385,7 +1385,7 @@ export const pharmacyMedicineRouter = router({
    */
   createStagedMedicines: contextualCapabilityProcedure(
     catalogueCommandAuthority,
-    'An administrator with catalogue edit access can submit this import. Ask the pharmacy owner to assign an editor to submit it or a reviewer to approve it.'
+    'An administrator with catalog edit access can submit this import. Ask the pharmacy owner to assign an editor to submit it or a reviewer to approve it.'
   )
     .input(
       z
@@ -1500,7 +1500,7 @@ export const pharmacyMedicineRouter = router({
   /** The proposal exposes staged rows only while pending. Its signer can resume an approved file. */
   proposedImport: capabilityProcedure(
     CATALOGUE_REVIEW_ACTION,
-    'Only a catalogue reviewer can inspect the proposed medicines. Ask the pharmacy owner to assign a reviewer.'
+    'Only a catalog reviewer can inspect the proposed medicines. Ask the pharmacy owner to assign a reviewer.'
   )
     .input(
       z
@@ -1542,8 +1542,8 @@ export const pharmacyMedicineRouter = router({
         })
         .safeParse(proposal?.changes);
       const unavailable = input.approvedByMe
-        ? 'This file needs an approved request signed by you. Ask its catalogue editor to check the approval.'
-        : 'This import is no longer awaiting review here. Ask the catalogue editor to check the request.';
+        ? 'This file needs an approved request signed by you. Ask its catalog editor to check the approval.'
+        : 'This import is no longer awaiting review here. Ask the catalog editor to check the request.';
       if (!request.success) throw new TRPCError({ code: 'NOT_FOUND', message: unavailable });
       const { batchId, sourceSha256, reorderBranchId } = request.data.json;
       await requireStagedReviewBranch(ctx, reorderBranchId);
@@ -1660,7 +1660,7 @@ export const pharmacyMedicineRouter = router({
             throw new TRPCError({
               code: 'PRECONDITION_FAILED',
               message:
-                'Creating these medicines needs an approved request first. Ask a catalogue reviewer to approve this import.',
+                'Creating these medicines needs an approved request first. Ask a catalog reviewer to approve this import.',
             });
           // P05a: the reorder levels become safety stock at the approved branch, so the
           // person running the creation must be its owner or assigned to it.
@@ -1900,7 +1900,7 @@ export const pharmacyMedicineRouter = router({
         if ((await findMedicinesByRegistration(db, organizationId, registration)).length)
           throw new TRPCError({
             code: 'CONFLICT',
-            message: 'A medicine with this DRAP registration number is already in the catalogue.',
+            message: 'A medicine with this DRAP registration number is already in the catalog.',
           });
         const chosen = { ...draft, rx: flags.rx!, controlled: flags.controlled! };
         // The DRAP row is left untouched (its guard allows only a decision). Confirming it later

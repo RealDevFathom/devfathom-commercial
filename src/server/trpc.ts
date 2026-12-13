@@ -35,6 +35,7 @@ import { isPrismaError, mapPrismaError } from '@/server/trpc-database-errors';
 import { mapAccountingPeriodError } from '@/server/trpc-period-errors';
 import { refusalReasonOf } from '@/server/refusal-reason';
 import { tagProcedureGate, type ProcedureGateTag } from '@/server/procedure-gate-tag';
+import { runInBranchReachScope } from '@/lib/pharmacy/branch-reach-scope';
 
 /**
  * The fetch adapter passes `{ req }` to createContext; the RSC SSR helper calls
@@ -211,7 +212,8 @@ function gated<M extends { _middlewares: readonly object[] }>(
  * BAD_REQUEST `PERIOD_CLOSED` on every router that can post a journal entry.
  */
 const mapDatabaseErrors = t.middleware(async ({ next }) => {
-  const result = await next();
+  // OW3: one request scope per procedure call for the branch-reach memo.
+  const result = await runInBranchReachScope(() => next());
   if (result.ok) return result;
   const mapped = mapAccountingPeriodError(result.error) ?? mapPrismaError(result.error);
   if (mapped) throw mapped;

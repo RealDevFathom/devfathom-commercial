@@ -1,4 +1,6 @@
 'use client';
+import { useWorkspaceTimeZone } from '@/components/entitlements-provider';
+import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
 import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
 import { trpc } from '@/lib/trpc';
@@ -9,6 +11,7 @@ import { Label } from '@/components/ui/label';
 import { SectionCard } from '@/components/ui/section-card';
 import { SelectField } from '@/components/ui/select-field';
 import { StatusPill } from '@/components/ui/status-pill';
+import { PendingTerminalReviews } from '@/components/pharmacy/counter/counter-card-terminal-review';
 import { useApprovalSecretKind } from '@/components/pharmacy/own-approval-copy';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { parseMajorToMinor } from '@/lib/pharmacy/khata-payment-slip';
@@ -37,7 +40,8 @@ const actions: Record<Action, string> = {
 };
 const money = (value: number | null) =>
   value === null ? 'Verify statement amount' : 'PKR ' + formatMinor(value);
-const date = (value: Date) => new Date(value).toISOString().slice(0, 10);
+/** The day on the workspace's own calendar, as YYYY-MM-DD. */
+const date = (value: Date, timeZone: string) => pharmacyCalendarDay(timeZone, new Date(value));
 function status(row: Row) {
   if (row.historical) return 'Historical review';
   if (row.kind === 'DECLINED') return row.refundId ? 'Tender refund reversed' : 'No refund owed';
@@ -125,6 +129,17 @@ function BranchRefunds({ branchId }: { branchId: string }) {
   const correction: Action = row?.kind === 'OWED' ? 'DECLINED' : 'OWED';
   return (
     <div className="space-y-6">
+      {data.pendingApprovals?.length > 0 && (
+        <SectionCard title="Payments awaiting review" titleLevel={2}>
+          <PendingTerminalReviews
+            branchId={branchId}
+            reviews={data.pendingApprovals}
+            onResolved={async () => {
+              await list.refetch();
+            }}
+          />
+        </SectionCard>
+      )}
       <SectionCard title="Refunds and review decisions" titleLevel={2}>
         {rows.length === 0 ? (
           <p>No card provider refunds or completed reviews at this branch.</p>
@@ -402,6 +417,7 @@ function RefundForm({
   );
 }
 function History({ branchId, attemptKey }: { branchId: string; attemptKey: string }) {
+  const timeZone = useWorkspaceTimeZone();
   const history = trpc.pharmacyCardTerminal.reviewHistory.useQuery(
     { branchId, attemptKey },
     { retry: false }
@@ -425,8 +441,8 @@ function History({ branchId, attemptKey }: { branchId: string; attemptKey: strin
               const query = new URLSearchParams({
                 branchId,
                 entryId: e.journalId ?? '',
-                fromDate: date(new Date(postingTime - 86400000)),
-                toDate: date(new Date(postingTime + 86400000)),
+                fromDate: date(new Date(postingTime - 86400000), timeZone),
+                toDate: date(new Date(postingTime + 86400000), timeZone),
                 fromTime: '00:00',
                 toTime: '23:59:59',
               });
@@ -441,11 +457,11 @@ function History({ branchId, attemptKey }: { branchId: string; attemptKey: strin
                     · {money(e.amountMinor)}
                   </p>
                   <p>
-                    {date(e.createdAt)} · {e.actorName} · {e.reason}
+                    {date(e.createdAt, timeZone)} · {e.actorName} · {e.reason}
                   </p>
                   <p>
                     Provider reference {e.slipRef}
-                    {e.settledOn ? ' · Settled ' + date(e.settledOn) : ''}
+                    {e.settledOn ? ' · Settled ' + date(e.settledOn, timeZone) : ''}
                   </p>
                   {e.selfApproved && <p>Self-approved by sole owner.</p>}
                   {e.secondApproverName && <p>Approved by {e.secondApproverName}</p>}

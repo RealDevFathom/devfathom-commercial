@@ -1,8 +1,16 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ASK_OWNER_OR_MANAGER, COUNTER_SETUP_GUIDANCE } from '@/lib/pharmacy/counter-setup';
-import { PHARMACY_AWAITING_APPROVAL_MESSAGE } from '@/lib/pharmacy/approval-status';
+import {
+  ASK_OWNER_OR_MANAGER,
+  ASK_THE_OWNER,
+  COUNTER_SETUP_GUIDANCE,
+  PROFILE_WAITS_FOR_DEVFATHOM,
+} from '@/lib/pharmacy/counter-setup';
+import {
+  BRANCH_CANNOT_SELL_MESSAGE,
+  PHARMACY_AWAITING_APPROVAL_MESSAGE,
+} from '@/lib/pharmacy/approval-status';
 import { clearCounterReadinessOkay } from '@/lib/pharmacy/counter-readiness-okay';
 import { CounterSaleReadiness, CounterSetupNextStep } from './counter-sale-readiness';
 
@@ -45,6 +53,66 @@ describe('CounterSaleReadiness', () => {
     expect(panel).not.toHaveTextContent('PROFILE_MISSING');
   });
 
+  it('says DevFathom must confirm first for a missing profile on a provisional province (QA 11.08)', () => {
+    render(
+      <CounterSaleReadiness
+        readiness={{ ...readiness, ruleSetProvisional: true }}
+        branchId="branch-1"
+        onCheckAgain={vi.fn()}
+        rememberFor={who}
+      />
+    );
+    const panel = screen.getByRole('region', { name: 'This counter cannot sell yet' });
+    expect(within(panel).getByText(PROFILE_WAITS_FOR_DEVFATHOM)).toBeVisible();
+    expect(
+      within(panel).queryByRole('link', { name: 'Add the branch regulatory profile' })
+    ).toBeNull();
+  });
+
+  it('keeps the licence link for a missing profile on a confirmed province (QA 11.08)', () => {
+    render(
+      <CounterSaleReadiness
+        readiness={{ ...readiness, ruleSetProvisional: false }}
+        branchId="branch-1"
+        onCheckAgain={vi.fn()}
+        rememberFor={who}
+      />
+    );
+    const panel = screen.getByRole('region', { name: 'This counter cannot sell yet' });
+    expect(within(panel).queryByText(PROFILE_WAITS_FOR_DEVFATHOM)).toBeNull();
+    expect(
+      within(panel).getByRole('link', { name: 'Add the branch regulatory profile' })
+    ).toBeVisible();
+  });
+
+  it('opens with the shared branch sentence when the branch itself is not cleared (QA 11.09)', () => {
+    render(
+      <CounterSaleReadiness
+        readiness={readiness}
+        branchId="branch-1"
+        onCheckAgain={vi.fn()}
+        rememberFor={who}
+      />
+    );
+    const panel = screen.getByRole('region', { name: 'This counter cannot sell yet' });
+    expect(within(panel).getByText(BRANCH_CANNOT_SELL_MESSAGE)).toBeVisible();
+  });
+
+  it.each([['BRANCH_NOT_ASSIGNED'], ['ORGANIZATION_NOT_ACTIVE']])(
+    'leaves the branch sentence out when the gap is %s, which is not the branch’s standing',
+    (reason) => {
+      render(
+        <CounterSaleReadiness
+          readiness={{ ...readiness, blockers: [reason], warnings: [] }}
+          branchId="branch-1"
+          onCheckAgain={vi.fn()}
+          rememberFor={who}
+        />
+      );
+      expect(screen.queryByText(BRANCH_CANNOT_SELL_MESSAGE)).toBeNull();
+    }
+  );
+
   it('leaves the drawer to the counter’s own opening step', () => {
     render(
       <CounterSaleReadiness
@@ -57,7 +125,7 @@ describe('CounterSaleReadiness', () => {
     expect(screen.queryByText(COUNTER_SETUP_GUIDANCE.DRAWER_NOT_OPEN.message)).toBeNull();
   });
 
-  it('tells anyone who cannot fix setup to ask their owner or manager, with no link', () => {
+  it('tells anyone who cannot fix setup who to ask, with no link: the owner for a licence gap', () => {
     render(
       <CounterSaleReadiness
         readiness={{ ...readiness, canFixSetup: false }}
@@ -66,7 +134,9 @@ describe('CounterSaleReadiness', () => {
         rememberFor={who}
       />
     );
-    expect(screen.getAllByText(ASK_OWNER_OR_MANAGER)).toHaveLength(2);
+    // PROFILE_MISSING is a licence gap only the owner can clear; the PIN gap keeps the general line.
+    expect(screen.getAllByText(ASK_THE_OWNER)).toHaveLength(1);
+    expect(screen.getAllByText(ASK_OWNER_OR_MANAGER)).toHaveLength(1);
     expect(screen.queryByRole('link')).toBeNull();
   });
 

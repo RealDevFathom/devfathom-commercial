@@ -1,4 +1,5 @@
-import { canOpenPharmacyFinance, financeBranchWhere } from '@/lib/pharmacy/finance-access';
+import { canOpenPharmacyFinance } from '@/lib/pharmacy/finance-access';
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import {
   isPharmacyActionForbidden,
   PHARMACY_FINANCE_ACCESS_DENIED_MESSAGE,
@@ -100,11 +101,17 @@ export default async function ChequeMaturityPage({
     );
   }
 
-  const branches = await ctx.db.pharmacyBranch.findMany({
-    where: financeBranchWhere(ctx.entitlements.organizationId, user),
-    orderBy: { name: 'asc' },
-    select: { id: true, name: true },
+  const reaches = await reachedBranchFilter(ctx.db, {
+    organizationId: ctx.entitlements.organizationId,
+    actorId: ctx.session!.user.id,
   });
+  const branches = (
+    await ctx.db.pharmacyBranch.findMany({
+      where: { organizationId: ctx.entitlements.organizationId, active: true },
+      orderBy: { name: 'asc' },
+      select: { id: true, name: true },
+    })
+  ).filter((branch) => reaches(branch.id));
   const branchId =
     typeof requested === 'string'
       ? requested
@@ -234,7 +241,15 @@ export default async function ChequeMaturityPage({
 
 function EvidenceTable({ rows }: { rows: ReturnType<typeof chequeMaturityEvidence> }) {
   return (
-    <Table>
+    <Table
+      containerProps={{
+        role: 'region',
+        'aria-label': 'Cheque evidence',
+        tabIndex: 0,
+        className:
+          'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+      }}
+    >
       <TableHeader>
         <TableRow>
           <TableHead>{screenCopy.cheques.dueDateUtc}</TableHead>

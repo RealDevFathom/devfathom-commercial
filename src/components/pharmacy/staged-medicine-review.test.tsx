@@ -39,7 +39,7 @@ vi.mock('@/components/pharmacy/add-medicine-form', () => ({
   AddMedicineForm: () => <div>Add medicine form</div>,
 }));
 vi.mock('@/components/pharmacy/catalogue-approval-queue', () => ({
-  CatalogueApprovalQueue: () => <div>Catalogue approval queue</div>,
+  CatalogueApprovalQueue: () => <div>Catalog approval queue</div>,
 }));
 import MedicinePage from '@/app/(app)/pharmacy/medicines/page';
 import Page from '@/app/(app)/pharmacy/medicines/staged/page';
@@ -51,7 +51,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.context.mockResolvedValue({ session: { user: { role: 'ADMIN' } } });
   mocks.creation.mockResolvedValue({
-    error: 'You need catalogue edit or review permission for this.',
+    error: 'You need catalog edit or review permission for this.',
   });
   mocks.branches.mockResolvedValue([{ id: 'branch_a', name: 'Branch A' }]);
   mocks.batches.mockResolvedValue({ batches: [], total: 0 });
@@ -65,12 +65,12 @@ beforeEach(() => {
   });
 });
 describe('staged medicine review UI', () => {
-  it('shows staged review within the normal medicine catalogue', async () => {
+  it('shows staged review within the normal medicine catalog', async () => {
     render(await MedicinePage({}));
-    expect(screen.getByRole('heading', { name: 'Medicine catalogue', level: 1 })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Medicine catalog', level: 1 })).toBeTruthy();
     expect(mocks.batches).toHaveBeenCalledWith({ branchId: 'branch_a', page: 1 });
     expect(screen.getByText('Existing workbench')).toBeTruthy();
-    expect(screen.getByText('Catalogue approval queue')).toBeVisible();
+    expect(screen.getByText('Catalog approval queue')).toBeVisible();
   });
   it('builds the request context once and starts explicit-selection loads concurrently', async () => {
     let releaseBranches: (value: unknown) => void = () => undefined;
@@ -150,7 +150,7 @@ describe('staged medicine review UI', () => {
     expect(screen.getByText('Source SHA256 recorded on row')).toBeTruthy();
     expect(screen.getByText('Unrecorded source checksum')).toBeTruthy();
     expect(screen.getByText('not recorded (staged as raw count)')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'All open exceptions in this batch' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Open review items in this file' })).toBeTruthy();
     expect(screen.getAllByText('1.0000').length).toBeGreaterThan(0);
     expect(screen.getAllByText('1.000000').length).toBeGreaterThan(0);
     expect(screen.getByRole('link', { name: '<script>Example</script>' })).toHaveAttribute(
@@ -165,7 +165,7 @@ describe('staged medicine review UI', () => {
     expect(screen.getAllByText('Staged — unverified').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Not reviewed yet').length).toBeGreaterThan(0);
     expect(screen.getByText(/waiting for review/)).toBeTruthy();
-    expect(screen.getByText(/done by a catalogue editor or reviewer/)).toBeTruthy();
+    expect(screen.getByText(/done by a catalog editor or reviewer/)).toBeTruthy();
     expect(screen.queryByText(/use “Create medicines” below/)).toBeNull();
     expect(screen.queryByText(/not available on this screen yet/)).toBeNull();
     expect(screen.getByText('MRP (the sale price printed on the pack)')).toBeTruthy();
@@ -178,7 +178,48 @@ describe('staged medicine review UI', () => {
     expect(listCells.map((c) => c.textContent)).toContain('1');
     expect(within(screen.getAllByRole('table')[0]!).queryByText('1.0000')).toBeNull();
   });
-  it('tells a catalogue editor to create medicines and shows plain words, never raw codes', async () => {
+  it('after creation says stock is not added yet, links to the stock import and hides the file hash', async () => {
+    mocks.creation.mockResolvedValue({
+      data: {
+        candidates: 3,
+        done: 3,
+        remaining: 0,
+        notCreated: 0,
+        request: { id: 'req', status: 'APPROVED' },
+      },
+    });
+    mocks.rows.mockResolvedValue({
+      candidateCount: 3,
+      total: 0,
+      page: 1,
+      pageSize: 25,
+      rows: [],
+      exceptions: [],
+      batch: {
+        source: { fileName: 'old.csv', contentHash: 'f'.repeat(64) },
+        profilerVersion: 'profiler-9',
+      },
+    });
+    const { container } = render(
+      await Page({
+        searchParams: Promise.resolve({
+          branchId: 'branch_a',
+          sourceId: 'source_a',
+          batchId: 'batch_a',
+        }),
+      })
+    );
+    expect(screen.getByText(/3 medicines created; stock not added yet\./)).toBeTruthy();
+    expect(container.textContent).not.toMatch(/cannot be sold/);
+    const intro = screen.getByText(/3 medicines created; stock not added yet\./);
+    expect(within(intro).getByRole('link', { name: 'Import opening stock' })).toHaveAttribute(
+      'href',
+      '/pharmacy/inventory/import'
+    );
+    expect(container.textContent).not.toContain('f'.repeat(64));
+    expect(container.textContent).not.toContain('profiler-9');
+  });
+  it('tells a catalog editor to create medicines and shows plain words, never raw codes', async () => {
     mocks.creation.mockResolvedValue({ data: { candidates: 1 } });
     const row = stagedReference(
       {
@@ -217,7 +258,7 @@ describe('staged medicine review UI', () => {
       })
     );
     expect(screen.getByText(/use “Create medicines” below/)).toBeTruthy();
-    expect(screen.getByText(/before you create catalogue medicines/)).toBeTruthy();
+    expect(screen.getByText(/before you create catalog medicines/)).toBeTruthy();
     expect(
       screen.getByText('Another medicine has almost the same name: kept separate')
     ).toBeTruthy();
@@ -238,7 +279,15 @@ describe('staged medicine review UI', () => {
   it('renders permission denial without candidate content', async () => {
     mocks.branches.mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
     render(await Page({ searchParams: Promise.resolve({}) }));
-    expect(screen.getByRole('heading', { name: 'Review permission required' })).toBeTruthy();
+    expect(
+      screen.getByRole('heading', { name: 'You cannot open the staged medicine list' })
+    ).toBeTruthy();
+    expect(
+      screen.getByText('You cannot open the staged medicine list. Ask the owner.')
+    ).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Back to the Counter' }).getAttribute('href')).toBe(
+      '/pharmacy/counter'
+    );
     expect(mocks.rows).not.toHaveBeenCalled();
   });
   it('provides loading status and retry error state', () => {

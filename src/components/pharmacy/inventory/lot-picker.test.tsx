@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { LOT_LOOKUP_DEBOUNCE_MS, LotPicker } from './lot-picker';
+import { LOT_LOOKUP_DEBOUNCE_MS, LOT_PICKER_RESULT_CAP, LotPicker } from './lot-picker';
 
 const initial = [{ value: 'lot-1:loc', label: 'Alpha · B1 · Main' }];
 const deep = [{ value: 'lot-9000:loc', label: 'Omega · B9000 · Main' }];
@@ -105,5 +105,24 @@ describe('LotPicker', () => {
     await act(async () => first(deep));
     expect(labels()).toContain('Beta · B2 · Main');
     expect(labels()).not.toContain('Omega · B9000 · Main');
+  });
+
+  it('says so, plainly, when the 20-result cap is reached', async () => {
+    const many = Array.from({ length: LOT_PICKER_RESULT_CAP }, (_, index) => ({
+      value: `lot-${index}:loc`,
+      label: `Lot ${index}`,
+    }));
+    mount(vi.fn().mockResolvedValue(many));
+    type('Lot');
+    await settle();
+    expect(screen.getByText('Showing the first 20. Type more to narrow.')).toBeVisible();
+  });
+
+  it('keeps the count for fewer matches than the cap', async () => {
+    mount(vi.fn().mockResolvedValue(deep));
+    type('Omega');
+    await settle();
+    expect(screen.getByText('1 match')).toBeVisible();
+    expect(screen.queryByText(/Showing the first/)).not.toBeInTheDocument();
   });
 });

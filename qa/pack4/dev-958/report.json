@@ -1,0 +1,238 @@
+[
+  {
+    "screen": "onboarding",
+    "width": 375,
+    "theme": "light",
+    "url": "/pharmacy",
+    "h1": ["Onboarding"],
+    "overflowX": 0,
+    "focusRing": "rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, oklab(0.544776 0.140534 0.0877107 / 0.3) 0px 0px 0px 3px, rgba(0, 0, 0, 0) 0px 0px 0px 0px",
+    "files": [
+      {
+        "file": "onboarding-375-light.png",
+        "pixelWidth": 686,
+        "pixelHeight": 3376,
+        "bytes": 131941
+      }
+    ],
+    "minTarget": 44,
+    "minContrast": 5.27
+  },
+  {
+    "screen": "role-editor",
+    "width": 375,
+    "theme": "light",
+    "url": "/organization",
+    "h1": ["Fathom Pharmacy E2E"],
+    "overflowX": 0,
+    "lineOverflow": false,
+    "files": [],
+    "minContrast": 5.27
+  },
+  {
+    "screen": "onboarding",
+    "width": 375,
+    "theme": "dark",
+    "url": "/pharmacy",
+    "h1": ["Onboarding"],
+    "overflowX": 0,
+    "focusRing": "rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, oklab(0.721195 0.148993 0.0904715 / 0.3) 0px 0px 0px 3px, rgba(0, 0, 0, 0) 0px 0px 0px 0px",
+    "files": [
+      {
+        "file": "onboarding-375-dark-focus.png",
+        "pixelWidth": 686,
+        "pixelHeight": 3376,
+        "bytes": 130583
+      }
+    ],
+    "minTarget": 44,
+    "minContrast": 6.6
+  },
+  {
+    "screen": "role-editor",
+    "width": 375,
+    "theme": "dark",
+    "url": "/organization",
+    "h1": ["Fathom Pharmacy E2E"],
+    "overflowX": 0,
+    "lineOverflow": false,
+    "files": [
+      {
+        "file": "role-editor-375-dark.png",
+        "pixelWidth": 602,
+        "pixelHeight": 518,
+        "bytes": 19997
+      }
+    ],
+    "minContrast": 6.6
+  },
+  {
+    "screen": "onboarding",
+    "width": 1440,
+    "theme": "light",
+    "url": "/pharmacy",
+    "h1": ["Onboarding"],
+    "overflowX": 0,
+    "focusRing": "rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, oklab(0.544776 0.140534 0.0877107 / 0.3) 0px 0px 0px 3px, rgba(0, 0, 0, 0) 0px 0px 0px 0px",
+    "files": [],
+    "minTarget": 44,
+    "minContrast": 5.27
+  },
+  {
+    "screen": "role-editor",
+    "width": 1440,
+    "theme": "light",
+    "url": "/organization",
+    "h1": ["Fathom Pharmacy E2E"],
+    "overflowX": 0,
+    "lineOverflow": false,
+    "files": [
+      {
+        "file": "role-editor-1440-light.png",
+        "pixelWidth": 413,
+        "pixelHeight": 199,
+        "bytes": 8235
+      }
+    ],
+    "minContrast": 5.27
+  },
+  {
+    "screen": "onboarding",
+    "width": 1440,
+    "theme": "dark",
+    "url": "/pharmacy",
+    "h1": ["Onboarding"],
+    "overflowX": 0,
+    "focusRing": "rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, oklab(0.721195 0.148993 0.0904715 / 0.3) 0px 0px 0px 3px, rgba(0, 0, 0, 0) 0px 0px 0px 0px",
+    "files": [
+      {
+        "file": "onboarding-1440-dark.png",
+        "pixelWidth": 1330,
+        "pixelHeight": 1055,
+        "bytes": 56917
+      }
+    ],
+    "minTarget": 44,
+    "minContrast": 6.6
+  },
+  {
+    "screen": "role-editor",
+    "width": 1440,
+    "theme": "dark",
+    "url": "/organization",
+    "h1": ["Fathom Pharmacy E2E"],
+    "overflowX": 0,
+    "lineOverflow": false,
+    "files": [],
+    "minContrast": 6.6
+  },
+  {
+    "screen": "counter-denied",
+    "width": 375,
+    "theme": "light",
+    "url": "/pharmacy/counter",
+    "h1": ["Counter"],
+    "overflowX": 0,
+    "files": [
+      {
+        "file": "counter-denied-375-light.png",
+        "pixelWidth": 686,
+        "pixelHeight": 300,
+        "bytes": 12970
+      }
+    ],
+    "minTarget": 44,
+    "minContrast": 4.66
+  },
+  {
+    "screen": "counter-denied",
+    "width": 375,
+    "theme": "dark",
+    "url": "/pharmacy/counter",
+    "h1": ["Counter"],
+    "overflowX": 0,
+    "files": [],
+    "minTarget": 44,
+    "minContrast": 7.54
+  },
+  {
+    "screen": "counter-denied",
+    "width": 1440,
+    "theme": "light",
+    "url": "/pharmacy/counter",
+    "h1": ["Counter"],
+    "overflowX": 0,
+    "files": [],
+    "minTarget": 44,
+    "minContrast": 4.66
+  },
+  {
+    "screen": "counter-denied",
+    "width": 1440,
+    "theme": "dark",
+    "url": "/pharmacy/counter",
+    "h1": ["Counter"],
+    "overflowX": 0,
+    "files": [
+      {
+        "file": "counter-denied-1440-dark.png",
+        "pixelWidth": 965,
+        "pixelHeight": 102,
+        "bytes": 6289
+      }
+    ],
+    "minTarget": 44,
+    "minContrast": 7.54
+  },
+  {
+    "screen": "counter-allowed",
+    "width": 375,
+    "theme": "light",
+    "url": "/pharmacy/counter",
+    "h1": ["Counter"],
+    "overflowX": 0,
+    "files": [],
+    "minTarget": 44,
+    "minContrast": 16.7
+  },
+  {
+    "screen": "counter-allowed",
+    "width": 375,
+    "theme": "dark",
+    "url": "/pharmacy/counter",
+    "h1": ["Counter"],
+    "overflowX": 0,
+    "files": [
+      {
+        "file": "counter-allowed-375-dark.png",
+        "pixelWidth": 686,
+        "pixelHeight": 196,
+        "bytes": 6620
+      }
+    ],
+    "minTarget": 44,
+    "minContrast": 16.55
+  },
+  {
+    "screen": "counter-allowed",
+    "width": 1440,
+    "theme": "light",
+    "url": "/pharmacy/counter",
+    "h1": ["Counter"],
+    "overflowX": 0,
+    "files": [],
+    "minTarget": 44,
+    "minContrast": 16.7
+  },
+  {
+    "screen": "counter-allowed",
+    "width": 1440,
+    "theme": "dark",
+    "url": "/pharmacy/counter",
+    "h1": ["Counter"],
+    "overflowX": 0,
+    "files": [],
+    "minTarget": 44,
+    "minContrast": 16.55
+  }
+]

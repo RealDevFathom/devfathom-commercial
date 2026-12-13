@@ -43,10 +43,8 @@ import {
   PHARMACY_FINANCE_MANAGE,
   PHARMACY_FINANCE_READ,
 } from '@/lib/abac/pharmacy-finance-actions';
-import {
-  canManagePharmacyAccounts,
-  requireFinanceBranchAssignment,
-} from '@/lib/pharmacy/finance-access';
+import { canManagePharmacyAccounts } from '@/lib/pharmacy/finance-access';
+import { requireFinanceBranchReach } from '@/lib/pharmacy/finance-branch-reach';
 import { pharmacyFinanceGate, pharmacyFinanceMemberProcedure } from '../pharmacy-finance-gate';
 import { assertInOrganization } from '../org-refs';
 import { contextualCapabilityProcedure, router, type TRPCContext } from '../trpc';
@@ -70,11 +68,7 @@ const bookkeepingProcedure = pharmacyFinanceMemberProcedure
     return next({ ctx });
   })
   .use(pharmacyFinanceGate(PHARMACY_FINANCE_READ))
-  .input(z.object({ branchId: id }))
-  .use(async ({ ctx, input, next }) => {
-    await requireFinanceBranchAssignment(ctx, input.branchId);
-    return next();
-  });
+  .input(z.object({ branchId: id }));
 
 const bookkeepingMutation = bookkeepingProcedure.use(pharmacyFinanceGate(PHARMACY_FINANCE_MANAGE));
 
@@ -140,7 +134,12 @@ async function resolveReportScope(ctx: TRPCContext, branchId: string): Promise<R
       message: 'Organization is outside your report scope.',
     });
   }
-  await requireFinanceBranchAssignment(ctx, branchId);
+  await requireFinanceBranchReach(
+    ctx.db,
+    { organizationId, actorId: ctx.session?.user?.id ?? '' },
+    branchId,
+    financeScopeRefusal(ctx, 'FORBIDDEN', 'Branch is outside your report scope.')
+  );
   const branch = await ctx.db.pharmacyBranch.findFirst({
     where: { organizationId, id: branchId, active: true },
     select: { id: true },
@@ -212,10 +211,22 @@ function txDb(tx: unknown) {
   return tx as ScopedDb;
 }
 
+function financeScopeRefusal(ctx: TRPCContext, code: TRPCError['code'], message: string) {
+  return ctx.session?.user.role === 'ADMIN'
+    ? { code, message }
+    : { code: 'FORBIDDEN' as const, message: 'Branch is outside your finance scope.' };
+}
+
 async function scope(ctx: TRPCContext, branchId: string) {
   const organizationId = ctx.entitlements.organizationId;
   const actorId = ctx.session?.user?.id;
   if (!actorId) throw new TRPCError({ code: 'UNAUTHORIZED' });
+  await requireFinanceBranchReach(
+    ctx.db,
+    { organizationId, actorId },
+    branchId,
+    financeScopeRefusal(ctx, 'BAD_REQUEST', 'That record is not in this workspace.')
+  );
   await assertInOrganization(ctx.db.pharmacyBranch, organizationId, [branchId], { active: true });
   return { organizationId, branchId, actorId };
 }
@@ -226,10 +237,13 @@ function fail(error: unknown): never {
       code:
         error.reason === 'NOT_FOUND'
           ? 'NOT_FOUND'
-          : error.reason === 'IDEMPOTENCY_CONFLICT'
+          : error.reason === 'IDEMPOTENCY_CONFLICT' || error.reason === 'PROVIDER_REFUND_OPEN'
             ? 'CONFLICT'
             : 'BAD_REQUEST',
-      message: error.reason,
+      message:
+        error.reason === 'PROVIDER_REFUND_OPEN'
+          ? 'A card or wallet refund in this period is not settled yet. A manager must settle it before the period closes.'
+          : error.reason,
     });
   }
   throw error;
@@ -471,6 +485,12 @@ export const pharmacyFinanceRouter = router({
     .input(z.object({ branchId: id }))
     .query(async ({ ctx, input }) => {
       const organizationId = ctx.entitlements.organizationId;
+      await requireFinanceBranchReach(
+        ctx.db,
+        { organizationId, actorId: ctx.session.user.id },
+        input.branchId,
+        { code: 'NOT_FOUND', message: 'Branch not found.' }
+      );
       const branch = await ctx.db.pharmacyBranch.findFirst({
         where: { organizationId, id: input.branchId, active: true },
         select: { id: true, name: true },
@@ -611,7 +631,7 @@ export const pharmacyFinanceRouter = router({
           code: 'FORBIDDEN',
           message: 'Only an administrator can change the supplier payment approval limit.',
         });
-      const organizationId = ctx.entitlements.organizationId;
+      const { organizationId } = await scope(ctx, input.branchId);
       return ctx.db.$transaction(async (tx) => {
         const [previous] = await tx.$queryRaw<
           { limitMinor: number | null; pettyCashAllowanceMinor: number }[]

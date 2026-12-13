@@ -1,3 +1,4 @@
+import { withReach } from '../../../../tests/helpers/branch-reach-fakes';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
@@ -52,10 +53,17 @@ const check = {
 
 function execute(role = 'ADMIN', enabledModules = ['pharmacy-reports']) {
   const tools = buildPharmacyReportTools(
-    createAssistantHelpers({ organizationId: 'org_1', userId: 'user_1', role, enabledModules }, {
-      pharmacyBranch: { findMany: branchFindMany },
-      organization: { findUnique: organizationFindUnique },
-    } as never)
+    createAssistantHelpers(
+      { organizationId: 'org_1', userId: 'user_1', role, enabledModules },
+      withReach(
+        {
+          pharmacyBranch: { findMany: branchFindMany },
+          organization: { findUnique: organizationFindUnique },
+        } as never,
+        'admin',
+        { branches: ['branch_1', 'branch_2'], assigned: ['branch_1', 'branch_2'] }
+      )
+    )
   );
   return tools.askPharmacyCashCloseCheck?.execute as
     ((input: unknown) => Promise<Record<string, unknown>>) | undefined;
@@ -181,7 +189,11 @@ describe('Ask Fathom cash-close anomaly check (#728)', () => {
         }),
         expect.objectContaining({
           kind: 'ACTOR_CONCENTRATION',
-          exactNumbers: expect.objectContaining({ actorEvents: 4, totalEvents: 5, shareBps: 8_000 }),
+          exactNumbers: expect.objectContaining({
+            actorEvents: 4,
+            totalEvents: 5,
+            shareBps: 8_000,
+          }),
           explanation: '4 of 5 refunds and voids (80.00%) were recorded by team member 1.',
         }),
       ])

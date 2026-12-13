@@ -18,6 +18,18 @@ import {
 } from '@/lib/approver-pin-guess-budget';
 
 export const SOLO_OWNER_POLICY = 'PHARMACY_SOLO_OWNER_PIN';
+
+/**
+ * The approval rule an approval was recorded under, in plain words for the order page.
+ * The stored codes stay as they are; an unknown code reads as a plain approval.
+ */
+export function approvalPolicyLabel(policy: string): string {
+  if (policy === SEGREGATION_OF_DUTIES_POLICY)
+    return 'the rule that someone other than the requester approves';
+  if (policy === SOLO_OWNER_POLICY) return 'the owner approving alone with their PIN';
+  return 'the normal approval rule';
+}
+
 export const APPROVAL_BLOCKED = 'An authorized approver must enter a valid PIN.';
 
 /** Count people, not just qualified approvers: an unqualified second staff member

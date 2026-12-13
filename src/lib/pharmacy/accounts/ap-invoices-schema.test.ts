@@ -90,8 +90,7 @@ describe('AP invoice wire contracts', () => {
     refuses(apAgingSchema, { ...branch, asOf: '2024-04-31' }, ['asOf']);
   });
 
-  // The caller checks the text shape and date window, but does not verify the calendar day.
-  it.fails('flags an impossible aging day before it is forwarded to the schema', () => {
+  it('flags an impossible aging day before it is forwarded to the schema', () => {
     expect(
       parseAgingQuery(
         { branch: branch.branchId, asOf: '2024-04-31' },

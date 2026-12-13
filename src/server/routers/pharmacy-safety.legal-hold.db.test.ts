@@ -168,6 +168,12 @@ describeIfDatabase('R29 legal holds and retention classes under PostgreSQL', () 
          VALUES ($1,$2,NULL,'Retention Owner',$3,'ADMIN','LEADERSHIP','Owner',now(),'ACTIVE',now(),now())`,
         [user, org, `${user}@example.test`]
       );
+      // The owner by the one owner rule: role ADMIN with all-capability access (`*`).
+      await owner.query(
+        `INSERT INTO user_permission_overrides (id, "organizationId", "userId", capability, effect, reason, "updatedAt")
+         VALUES ($1,$2,$3,'*','ALLOW','Owner fixture',now())`,
+        [`${user}_all`, org, user]
+      );
       // A real AUDIT-class record of this tenant (synthetic).
       await owner.query(
         `INSERT INTO audit_logs ("id","organizationId","source","category","action")

@@ -50,6 +50,7 @@ vi.mock('@/lib/storage', () => ({ deleteUpload: vi.fn(), putUpload: vi.fn() }));
 vi.mock('@/lib/pharmacy/counter-evidence', () => ({ stillDataUrl: vi.fn() }));
 vi.mock('@/lib/restaurant/camera-credentials', () => ({ sealCameraCredential: mocks.seal }));
 
+import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 import type { TRPCContext } from '../trpc';
 import { pharmacyCamerasRouter } from './pharmacy-cameras';
 import { verticalForModuleKey } from '@/lib/module-catalog';
@@ -118,6 +119,8 @@ let grants: Grant[];
 let assignments: Assignment[];
 let gateways: Gateway[];
 let grantSeq = 0;
+// OW3: what the live user row says about each caller (branchReach reads it); default is staff.
+let reachKinds: Record<string, ReachKind>;
 
 function grantMatches(g: Grant, where: Where) {
   for (const key of ['id', 'organizationId', 'cameraId', 'viewerId'] as const)
@@ -131,10 +134,13 @@ function grantMatches(g: Grant, where: Where) {
 function makeDb() {
   return {
     user: {
+      findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
+        reachUserRow(reachKinds[where.id] ?? 'staff')
+      ),
       // A non-ADMIN session reaches the console only through an explicit
       // admin:access role grant; branch scope is then decided by assignment.
       findUnique: vi.fn(async ({ where }: { where: Where }) =>
-        where.id === 'manager_1'
+        ['manager_1', 'viewer_1'].includes(where.id as string)
           ? {
               organizationRole: { permissions: [{ capability: 'admin:access', effect: 'ALLOW' }] },
               permissionOverrides: [],
@@ -152,9 +158,27 @@ function makeDb() {
         );
         return hit ? { id: hit.id } : null;
       }),
-      findMany: vi.fn(async () => []),
+      // The active branches of the organization (what branchReach lists for the owner/holder).
+      findMany: vi.fn(async ({ where }: { where: Where }) =>
+        BRANCHES.filter(
+          (b) => b.organizationId === where.organizationId && b.active === where.active
+        ).map((b) => ({ id: b.id }))
+      ),
     },
     pharmacyBranchAssignment: {
+      findMany: vi.fn(async ({ where }: { where: Where }) =>
+        assignments
+          .filter(
+            (a) =>
+              a.organizationId === where.organizationId &&
+              a.userId === where.userId &&
+              a.active === where.active &&
+              BRANCHES.some(
+                (b) => b.id === a.branchId && b.organizationId === a.organizationId && b.active
+              )
+          )
+          .map((a) => ({ branchId: a.branchId }))
+      ),
       findFirst: vi.fn(async ({ where }: { where: Where }) => {
         const hit = assignments.find(
           (a) =>
@@ -265,6 +289,7 @@ beforeEach(() => {
   cameras = [cameraRow()];
   grants = [];
   assignments = [];
+  reachKinds = { owner_1: 'owner', manager_1: 'staff' };
   gateways = [];
   grantSeq = 0;
   db = makeDb();
@@ -856,5 +881,44 @@ describe('configured workspace', () => {
     } finally {
       delete (mocks.runtime as unknown as { snapshots?: unknown }).snapshots;
     }
+  });
+});
+
+// OW3: where a person may work is decided by branch reach alone. Role ADMIN is not the owner and
+// does not cross branches; the owner and a holder of the personal all-branches grant do.
+describe('branch reach (OW3)', () => {
+  const enrol = { branchId: 'branch_a', name: 'Main', retentionDays: 7, baseUrl: BASE };
+
+  it('refuses a mere ADMIN at a branch they are not assigned to, and admits them once assigned', async () => {
+    reachKinds.admin_1 = 'admin';
+    const admin = caller({ userId: 'admin_1', role: 'ADMIN' });
+    await expect(admin.enrollGateway(enrol)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(db.cameraGateway.create).not.toHaveBeenCalled();
+    await expect(admin.issueLiveViewGrant({ cameraId: 'cam_1' })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    await expect(admin.issueViewerGrant({ cameraId: 'cam_1' })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(db.cameraStreamGrant.create).not.toHaveBeenCalled();
+    assignments.push({
+      organizationId: 'org_a',
+      branchId: 'branch_a',
+      userId: 'admin_1',
+      active: true,
+    });
+    await expect(admin.enrollGateway(enrol)).resolves.toMatchObject({ id: 'gw_new' });
+  });
+
+  it.each<[string, ReachKind, string]>([
+    ['the owner', 'owner', 'ADMIN'],
+    ['a non-owner holding the personal all-branches grant', 'holder', 'MANAGER'],
+  ])('admits %s at a branch they are not assigned to', async (_label, kind, role) => {
+    reachKinds.viewer_1 = kind;
+    const viewer = caller({ userId: 'viewer_1', role });
+    await expect(viewer.enrollGateway(enrol)).resolves.toMatchObject({ id: 'gw_new' });
+    await expect(viewer.issueLiveViewGrant({ cameraId: 'cam_1' })).resolves.toMatchObject({
+      grantId: 'grant_1',
+    });
   });
 });

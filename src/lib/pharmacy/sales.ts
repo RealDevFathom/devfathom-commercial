@@ -59,6 +59,7 @@ import {
   allocateReservedForSale,
   lockMedicineBalances,
   reverseMovements,
+  saleLineLotFitsFor,
 } from './stock-ledger';
 import {
   claimSoldPackSerial,
@@ -72,6 +73,7 @@ import {
 import type { LedgerScope, ReservedSaleAllocation } from './stock-ledger';
 import { recordQuarantineHold } from './quarantine-holds';
 import { postSaleReturnEntry, postUnidentifiedSaleReturnEntry } from './finance-postings';
+import { reverseSaleFills } from './rx-prescription-reference';
 import { releaseVoidedSaleRedemptions } from './loyalty-void-release';
 import { anyCardTerminalTender } from './card-terminal/open-attempts';
 import {
@@ -897,6 +899,11 @@ async function addSaleLineWithAllocation(
     at: new Date(),
     idempotencyKeyPrefix: `sale:${input.idempotencyKey}`,
     override,
+    // T3e: the line's level, size and kind decide which lots may serve it
+    // (`saleLineLotFits`); a mis-sized lot serves only its own sealed pack.
+    canonicalUnitsPerSaleUnit: input.canonicalUnitsPerSaleUnit,
+    packLevelId: input.packLevelId,
+    saleUnit: input.saleUnit,
   };
   const allocation = reservation
     ? await allocateReservedForSale(db, scope, allocationInput, input.packLevelId, reservation)
@@ -1652,18 +1659,21 @@ export async function changeSaleLine(
 /**
  * DEV-821: who is changing a bill's status, decided by the caller. Required on every
  * call, so no caller can void without stating it. A counter user may void only a
- * bill they created unless they are a manager or owner. A failed delivery that the
- * delivery path has already authorized voids its own order sale.
+ * bill they created unless they are a manager or owner. A failed delivery or uncollected
+ * order may void its own linked sale after the order workflow authorizes the action.
  */
 export type SaleTransitionAuthority =
-  { kind: 'COUNTER'; actorIsManager: boolean } | { kind: 'FAILED_DELIVERY_RETURN' };
+  | { kind: 'COUNTER'; actorIsManager: boolean }
+  | { kind: 'FAILED_DELIVERY_RETURN' }
+  | { kind: 'UNCOLLECTED_ORDER' };
 
 function mayVoidSale(
   authority: SaleTransitionAuthority | undefined,
   sale: { createdByUserId: string },
   scope: LedgerScope
 ) {
-  if (authority?.kind === 'FAILED_DELIVERY_RETURN') return true;
+  if (authority?.kind === 'FAILED_DELIVERY_RETURN' || authority?.kind === 'UNCOLLECTED_ORDER')
+    return true;
   if (authority?.kind !== 'COUNTER') return false;
   return authority.actorIsManager || sale.createdByUserId === scope.actorId;
 }
@@ -1820,6 +1830,9 @@ export async function changeSaleStatus(
   }
 
   await event(db, scope, saleId, kind, reason, eventPayload);
+  // A voided sale gives back the prescription quantity its fills used. This runs after the VOIDED
+  // event: the database accepts a reversal only for a void sale, by the actor on that event.
+  if (action === 'void') await reverseSaleFills(db, scope, saleId);
   return saleInScope(db, scope, saleId);
 }
 
@@ -2344,6 +2357,8 @@ export async function returnSaleLine(
     )
   );
   for (const { allocation, units, money } of plan.slices) {
+    let sealedPacksBack = 0;
+    let sealedUnitsPerPack = 1;
     if (disposition === 'RESTOCK') {
       const lot = await db.pharmacyInventoryLot.findFirst({
         where: {
@@ -2369,6 +2384,30 @@ export async function returnSaleLine(
         !location
       )
         throw new PharmacySaleError('UNSAFE_STOCK');
+      // T3g: a lot the line could draw only whole sealed packs from (`saleLineLotFits`, e.g. a
+      // lot received at a different pack size) takes its returned whole packs back as sealed
+      // packs, so that lot can sell them again. A part pack stays loose, as before.
+      const fit = (
+        await saleLineLotFitsFor(
+          db,
+          scope,
+          {
+            packLevelId: line.packLevelId,
+            canonicalUnitsPerSaleUnit: line.canonicalUnitsPerSaleUnit,
+            saleUnit: line.saleUnit,
+          },
+          [
+            {
+              inventoryLotId: lot.id,
+              packLevelId: lot.packLevelId,
+              unitsPerPack: lot.unitsPerPack,
+            },
+          ],
+          new Date()
+        )
+      ).get(lot.id);
+      if (fit?.fit === 'WHOLE_PACKS') sealedPacksBack = Math.floor(units / lot.unitsPerPack);
+      sealedUnitsPerPack = lot.unitsPerPack;
     }
     const stockLocationId =
       disposition === 'RESTOCK' ? allocation.stockLocationId : quarantineLocationId!;
@@ -2381,7 +2420,8 @@ export async function returnSaleLine(
         kind: 'RETURN',
         disposition: disposition === 'RESTOCK' ? 'AVAILABLE' : 'QUARANTINE',
         quantityUnits: units,
-        looseUnitDelta: units,
+        sealedPackDelta: sealedPacksBack,
+        looseUnitDelta: units - sealedPacksBack * sealedUnitsPerPack,
         actorId: scope.actorId,
         reason: input.reason,
         idempotencyKey: `${input.idempotencyKey}:${allocation.id}`,
@@ -2857,10 +2897,10 @@ export async function demandAggregate(
   const names = new Map(medicines.map((medicine) => [medicine.id, medicine.productName]));
   return {
     label: 'Estimate',
-    method: 'Explicit POS-10 events grouped by requested item and cause',
+    method: 'Requests staff recorded at the counter, grouped by item and reason',
     window: { from, to },
     exclusions: ['searches without an explicit event', 'abandoned carts'],
-    confidence: 'observed-events-only',
+    confidence: 'Only requests staff wrote down are counted, so the real figure may be higher',
     rows: rows.map((row) => ({
       ...row,
       medicineName: row.requestedMedicineId ? (names.get(row.requestedMedicineId) ?? null) : null,

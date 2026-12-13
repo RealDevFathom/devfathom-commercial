@@ -122,6 +122,25 @@ const closesOf = (scope: Scope) =>
   );
 
 describeDatabase('pharmacy day close on migrated PostgreSQL', () => {
+  it('does not warn about an open or held bill that has no lines', async () => {
+    const day = await openDay('emptybill');
+    await tenant(day.scope, async (db) => {
+      for (const status of ['OPEN', 'HELD'] as const)
+        await db.pharmacySale.create({
+          data: {
+            organizationId: day.scope.organizationId,
+            branchId: day.scope.branchId,
+            status,
+            createdByUserId: day.scope.actorId,
+          },
+        });
+    });
+    const preview = await tenant(day.scope, (db) =>
+      dayClose.readPharmacyClose(db, day.scope, businessDate)
+    );
+    expect(preview.openBills).toEqual({ open: 0, held: 0 });
+  });
+
   it('refuses to close a day that has not started and writes nothing', async () => {
     const day = await openDay('future');
     const future = new Date('2099-01-01T00:00:00.000Z');

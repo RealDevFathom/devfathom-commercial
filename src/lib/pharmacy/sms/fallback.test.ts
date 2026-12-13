@@ -93,6 +93,12 @@ vi.mock('@/lib/tenancy/scoped-db', () => {
           .sort((left, right) => right.version - left.version)[0] ?? null,
     },
     pharmacyMessageLog: {
+      updateMany: async (args: never) =>
+        (store as { denyAuthority?: boolean }).denyAuthority
+          ? { count: 0 }
+          : (
+              await import('../../../../tests/support/whatsapp-message-log-store')
+            ).applySendAuthorityUpdate(store.logs, args),
       findFirst: async ({
         where,
       }: {
@@ -368,6 +374,32 @@ describe('refill reminders with SMS fallback', () => {
     });
     expect(transient).toMatchObject({ unknown: 1, sms: { prepared: 0 } });
     expect(transientSms.calls).toEqual([]);
+  });
+});
+
+describe('an SMS another attempt already holds', () => {
+  it('counts as a duplicate: the provider is not called and nothing fails', async () => {
+    store.customers = [customer(null)];
+    store.consents = [consent('SMS')];
+    const whatsapp = new MockWhatsAppProvider(whatsappConfig);
+    const sms = new MockSmsProvider(smsConfig);
+    (store as { denyAuthority?: boolean }).denyAuthority = true;
+    try {
+      const result = await processDueWhatsAppRefillReminders({
+        now: NOW,
+        config: whatsappConfig,
+        provider: whatsapp,
+        smsConfig,
+        smsProvider: sms,
+      });
+      expect(result).toMatchObject({
+        sms: { duplicate: 1, prepared: 0, sent: 0, unknown: 0, failed: 0 },
+      });
+      expect(sms.calls).toEqual([]);
+      expect(whatsapp.calls).toEqual([]);
+    } finally {
+      (store as { denyAuthority?: boolean }).denyAuthority = false;
+    }
   });
 });
 

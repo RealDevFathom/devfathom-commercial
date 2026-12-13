@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { PHARMACY_PROCEDURE_GATES } from '@/lib/abac/pharmacy-procedure-gates';
+import { RECALL_ACKNOWLEDGE_REFUSAL } from '@/lib/pharmacy/recall-branch-reach';
 import { SUPPORT_SESSION_REFUSED_MESSAGE } from '@/lib/tenancy/support-session-rule';
 
 import {
@@ -17,7 +18,9 @@ if (url) process.env.DATABASE_URL = url;
 const permission = { code: 'FORBIDDEN', message: 'You do not have permission for this action.' };
 const branchRefusal = { code: 'NOT_FOUND', message: 'NOT_FOUND' };
 const workspaceRefusal = { code: 'NOT_FOUND', message: 'NOT_FOUND' };
-// These two keep the tenant-only scope lookup, which this change leaves as it was.
+// These two keep the tenant-only scope lookup first, so another tenant's branch reads the same.
+// Both then also need branch reach: quarantinePart (OW5, asserted below with the not-found refusal)
+// and acknowledgeRecall (RC3, asserted below with its plain-words refusal).
 const tenantOnlyScope = ['quarantinePart', 'acknowledgeRecall'];
 const tenantOnlyRefusal = {
   code: 'BAD_REQUEST',
@@ -32,6 +35,7 @@ const tenantWide: Name[] = [
   'confirmDrapRecall',
   'dismissDrapRecall',
   'drapRecallActions',
+  'drapRecallUntrackedStock',
   'reverseDrapRecall',
   'registerBatch',
   'setBatchState',
@@ -50,6 +54,7 @@ const safety: Name[] = [
   'confirmDrapRecall',
   'dismissDrapRecall',
   'drapRecallActions',
+  'drapRecallUntrackedStock',
   'reverseDrapRecall',
   'setBatchState',
   'quarantinePart',
@@ -72,6 +77,7 @@ const queries: Name[] = [
   ...reads,
   'drapRecallQueue',
   'drapRecallActions',
+  'drapRecallUntrackedStock',
   'recallTrace',
   'coldChainSensors',
   'branchTransferSettings',
@@ -150,7 +156,7 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
     }
   );
 
-  it.each(branchNames.filter((name) => !wholePharmacy.includes(name)))(
+  it.each(branchNames.filter((name) => name !== 'acknowledgeRecall'))(
     '%s hides both existing and absent stock records at an unassigned branch',
     async (name) => {
       await scenario(async ({ db, api, branch, target, org }) => {
@@ -165,31 +171,73 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
     }
   );
 
-  describe.each(wholePharmacy)('%s branch admission', (name) => {
+  describe.each(wholePharmacy.filter((name) => name !== 'acknowledgeRecall'))(
+    '%s branch admission',
+    (name) => {
+      let outcome: unknown;
+      let ledgerCalls = -1;
+      beforeAll(async () => {
+        const ledger = await import('@/lib/pharmacy/inventory-operations');
+        const stopped = 'D9 stopped before ledger access';
+        const stop = vi
+          .spyOn(ledger, name as 'acknowledgeRecall' | 'quarantinePart')
+          .mockRejectedValue(new Error(stopped));
+        try {
+          await scenario(async ({ api, db, branch, target, org }) => {
+            const before = await writes(db);
+            outcome = await call(
+              api('unassigned'),
+              name,
+              branch,
+              target,
+              org + '-unassigned'
+            ).catch((e: unknown) => e);
+            ledgerCalls = stop.mock.calls.length;
+            if (stop.mock.calls.length) expect(outcome).toMatchObject({ message: stopped });
+            expect(await writes(db)).toEqual(before);
+          });
+        } finally {
+          stop.mockRestore();
+        }
+      });
+      // OW5: a safety holder who does not reach the branch is refused before the ledger runs.
+      it('refuses before the ledger receives any input', () => {
+        expect(outcome).toMatchObject(branchRefusal);
+        expect(ledgerCalls).toBe(0);
+      });
+    }
+  );
+
+  // RC3: acknowledging a recall needs reach over the branch (the owner and an all-branches holder
+  // reach every branch), so an unassigned member is refused in plain words before the ledger runs.
+  describe('acknowledgeRecall branch admission', () => {
     let outcome: unknown;
+    let ledgerCalls = -1;
     beforeAll(async () => {
       const ledger = await import('@/lib/pharmacy/inventory-operations');
       const stopped = 'D9 stopped before ledger access';
-      const stop = vi
-        .spyOn(ledger, name as 'acknowledgeRecall' | 'quarantinePart')
-        .mockRejectedValue(new Error(stopped));
+      const stop = vi.spyOn(ledger, 'acknowledgeRecall').mockRejectedValue(new Error(stopped));
       try {
         await scenario(async ({ api, db, branch, target, org }) => {
           const before = await writes(db);
-          outcome = await call(api('unassigned'), name, branch, target, org + '-unassigned').catch(
-            (e: unknown) => e
-          );
-          if (stop.mock.calls.length) expect(outcome).toMatchObject({ message: stopped });
+          outcome = await call(
+            api('unassigned'),
+            'acknowledgeRecall',
+            branch,
+            target,
+            org + '-unassigned'
+          ).catch((e: unknown) => e);
+          ledgerCalls = stop.mock.calls.length;
           expect(await writes(db)).toEqual(before);
         });
       } finally {
         stop.mockRestore();
       }
     });
-    // The regulatory resolver checks the tenant, then hands an unassigned branch to the ledger.
-    it.fails('refuses before the ledger receives any input', () =>
-      expect(outcome).toMatchObject(branchRefusal)
-    );
+    it('refuses before the ledger receives any input', () => {
+      expect(ledgerCalls).toBe(0);
+      expect(outcome).toMatchObject({ code: 'FORBIDDEN', message: RECALL_ACKNOWLEDGE_REFUSAL });
+    });
   });
 
   describe('branch identifier opacity', () => {
@@ -266,8 +314,8 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
         }
       });
     });
-    // The regulatory query reads branch stock tenant-wide without applying the member’s assignments.
-    it.fails('shows zero units from an unassigned branch', () => expect(outsideUnits).toBe(0));
+    // RC3: the query is limited to the member's own branches, so an unassigned member reads none.
+    it('shows zero units from an unassigned branch', () => expect(outsideUnits).toBe(0));
   });
 
   it.each(supportProtected)('%s refuses support before any business write', async (name) => {
@@ -279,6 +327,30 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
       expect(await writes(db)).toEqual(before);
     });
   });
+
+  // J23: the stock reads the inventory page makes need pharmacy:inventory, not just a branch.
+  it.each([
+    'nearExpiryBoard',
+    'inventoryLotPage',
+    'expiryBoardLots',
+    'temperatureZoneStatuses',
+  ] as const)(
+    '%s refuses a member with neither stock right and serves pharmacy:inventory or pharmacy:safety',
+    async (name) => {
+      await scenario(async ({ db, api, branch, target, org }) => {
+        const before = await writes(db);
+        await expect(
+          call(api('neither'), name, branch, target, org + '-neither')
+        ).rejects.toMatchObject(permission);
+        for (const member of ['inventory', 'safety'] as const) {
+          await expect(
+            call(api(member), name, branch, target, org + '-' + member)
+          ).resolves.toBeDefined();
+        }
+        expect(await writes(db)).toEqual(before);
+      });
+    }
+  );
 
   describe.each(mutationNames.filter((name) => !supportProtected.includes(name)))(
     '%s support session',
@@ -331,7 +403,7 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
   it('keeps stock values private on the operational expiry board', async () => {
     await scenario(async ({ api, db, branch, target }) => {
       const before = await writes(db);
-      const board = await api('neither').expiryBoardLots({ branchId: branch });
+      const board = await api('inventory').expiryBoardLots({ branchId: branch });
       expect(board).toMatchObject({
         costVisible: false,
         riskBuckets: [],

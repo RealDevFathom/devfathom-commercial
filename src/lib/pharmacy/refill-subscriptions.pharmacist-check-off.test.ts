@@ -160,7 +160,10 @@ function fakeDb(
     // DEV-631: today's business day, and whether its latest close still stands.
     organization: { findUnique: async () => ({ timezone: 'UTC' }) },
     // DEV-958A: the branch's "day ends at" hour; none stored reads as midnight.
-    pharmacyBranch: { findFirst: async () => null },
+    pharmacyBranch: {
+      findFirst: async () => null,
+      findMany: vi.fn(async () => [{ id: 'branch' }]),
+    },
     pharmacyDailyClose: { findFirst: vi.fn(async () => options.dayClose ?? null) },
     pharmacyCustomer: {
       findFirst: async () => ({
@@ -221,11 +224,23 @@ function fakeDb(
       ],
     },
     pharmacySale: { update: record('sale.update') },
+    // T3e review 3: the sale-line lot rule reads the stored levels; none are stored here.
+    packLevel: { findMany: vi.fn(async () => []) },
     user: {
-      findFirst: async () => ({ id: 'pharmacist', organizationId: 'org', status: 'ACTIVE' }),
+      findFirst: async () => ({
+        id: 'pharmacist',
+        organizationId: 'org',
+        status: 'ACTIVE',
+        // OW3: branch reach reads these off the live row.
+        organizationRole: null,
+        permissionOverrides: [],
+      }),
     },
     // DEV-941: the pharmacist works at this branch.
     pharmacyBranchAssignment: {
+      findMany: vi.fn(async ({ where }: { where: { userId: string } }) =>
+        where.userId === 'pharmacist' ? [{ branchId: 'branch' }] : []
+      ),
       findFirst: vi.fn(async ({ where }: { where: { userId: string; branchId: string } }) =>
         where.userId === 'pharmacist' && where.branchId === 'branch' ? { branchId: 'branch' } : null
       ),

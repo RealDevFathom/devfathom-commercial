@@ -49,6 +49,9 @@ const ids = {
   cashier: `user_rcpt_c_${suffix}`,
   unassigned: `user_rcpt_u_${suffix}`,
   admin: `user_rcpt_admin_${suffix}`,
+  mereAdmin: `user_rcpt_mere_${suffix}`,
+  owner: `user_rcpt_owner_${suffix}`,
+  roleOwner: `role_rcpt_own_${suffix}`,
   counterAdmin: `user_rcpt_cadmin_${suffix}`,
   roleCounterAdmin: `role_rcpt_ca_${suffix}`,
   outsider: `user_rcpt_x_${suffix}`,
@@ -225,12 +228,24 @@ beforeAll(async () => {
         },
       });
     }
+    // OW3: the owner holds the system owner role.
+    await tx.organizationRole.create({
+      data: {
+        id: ids.roleOwner,
+        key: 'owner',
+        name: 'Owner',
+        isSystem: true,
+        permissions: { create: [{ capability: '*', effect: 'ALLOW' }] },
+      },
+    });
     const people = [
       { id: ids.dispenser, roleId: ids.roleDispense, name: 'Dispenser' },
       { id: ids.receiptClerk, roleId: ids.roleReceipt, name: 'Receipt' },
       { id: ids.cashier, roleId: ids.roleCashier, name: 'Cashier' },
       { id: ids.unassigned, roleId: ids.roleDispense, name: 'Unassigned' },
       { id: ids.admin, roleId: ids.roleDispense, name: 'Admin', role: 'ADMIN' as const },
+      { id: ids.mereAdmin, roleId: ids.roleDispense, name: 'Mere admin', role: 'ADMIN' as const },
+      { id: ids.owner, roleId: ids.roleOwner, name: 'Owner', role: 'ADMIN' as const },
       {
         id: ids.counterAdmin,
         roleId: ids.roleCounterAdmin,
@@ -251,6 +266,16 @@ beforeAll(async () => {
         },
       });
     }
+    // OW3: these two administrators work across branches through the personal all-branches
+    // grant (role ADMIN alone reaches only assigned branches); the `mereAdmin` has no grant.
+    await tx.userPermissionOverride.createMany({
+      data: [ids.admin, ids.counterAdmin].map((userId) => ({
+        userId,
+        capability: 'pharmacy:all-branches',
+        effect: 'ALLOW' as const,
+        reason: 'OW3 personal all-branches grant',
+      })),
+    });
     await tx.pharmacyBranchAssignment.createMany({
       data: [
         { userId: ids.dispenser, branchId: ids.branchA },
@@ -961,24 +986,45 @@ describeIfDatabase('counter receipt authorization against Postgres', () => {
       }
     );
 
-    await act(ids.orgA, { id: ids.admin, role: 'ADMIN', organizationId: ids.orgA }, async (api) => {
-      await expect(
-        api.lookupReceiptByNumber({ branchId: ids.branchB, receiptNumber: 7 })
-      ).resolves.toEqual([expect.objectContaining({ id: ids.saleB })]);
-    });
+    // A mere role ADMIN with no assignment reaches no branch (OW3): nothing is found at B.
+    await act(
+      ids.orgA,
+      { id: ids.mereAdmin, role: 'ADMIN', organizationId: ids.orgA },
+      async (api) => {
+        await expect(
+          api.lookupReceiptByNumber({ branchId: ids.branchB, receiptNumber: 7 })
+        ).resolves.toEqual([]);
+        await expect(
+          api.counterReceipt({ branchId: ids.branchB, saleId: ids.saleB })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
+      }
+    );
+    // The owner and a holder of the all-branches grant reach branch B without an assignment.
+    for (const userId of [ids.owner, ids.admin]) {
+      await act(ids.orgA, { id: userId, role: 'ADMIN', organizationId: ids.orgA }, async (api) => {
+        await expect(
+          api.lookupReceiptByNumber({ branchId: ids.branchB, receiptNumber: 7 })
+        ).resolves.toEqual([expect.objectContaining({ id: ids.saleB })]);
+      });
+    }
     await withTenantDb(ids.orgA, (tx) =>
       tx.pharmacyBranchAssignment.create({
-        data: { userId: ids.admin, branchId: ids.branchA },
+        data: { userId: ids.mereAdmin, branchId: ids.branchA },
       })
     );
-    await act(ids.orgA, { id: ids.admin, role: 'ADMIN', organizationId: ids.orgA }, async (api) => {
-      await expect(
-        api.lookupReceiptByNumber({ branchId: ids.branchB, receiptNumber: 7 })
-      ).resolves.toEqual([
-        expect.objectContaining({ id: ids.saleB }),
-        expect.objectContaining({ id: ids.saleA }),
-      ]);
-    });
+    await act(
+      ids.orgA,
+      { id: ids.mereAdmin, role: 'ADMIN', organizationId: ids.orgA },
+      async (api) => {
+        await expect(
+          api.lookupReceiptByNumber({ branchId: ids.branchA, receiptNumber: 7 })
+        ).resolves.toEqual([expect.objectContaining({ id: ids.saleA })]);
+        // Assigned to A only, the mere ADMIN still finds nothing at B.
+        await expect(
+          api.lookupReceiptByNumber({ branchId: ids.branchB, receiptNumber: 7 })
+        ).resolves.toEqual([]);
+      }
+    );
 
     await act(
       ids.orgA,

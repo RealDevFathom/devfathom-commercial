@@ -73,6 +73,7 @@ vi.mock('@/lib/pharmacy/pack-authentication-operations', () => ({
   authenticatePharmacyPack: reads.authenticatePharmacyPack,
 }));
 
+import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
 
@@ -166,7 +167,11 @@ function scopeOf(read: Read) {
   return calls[0]![1];
 }
 
-function caller(role: 'EMPLOYEE' | 'ADMIN' = 'EMPLOYEE'): Caller {
+/** OW3: who the live user row says the caller is (`branchReach` reads it for everyone). */
+let reachKind: ReachKind = 'staff';
+
+function caller(role: 'EMPLOYEE' | 'ADMIN' = 'EMPLOYEE', kind?: ReachKind): Caller {
+  reachKind = kind ?? (role === 'ADMIN' ? 'admin' : 'staff');
   return app.createCaller({
     db,
     entitlements: { organizationId: 'org-1', enabledModules: ['pharmacy-counter'], modules: [] },
@@ -183,12 +188,15 @@ function caller(role: 'EMPLOYEE' | 'ADMIN' = 'EMPLOYEE'): Caller {
 
 beforeEach(() => {
   for (const read of Object.values(reads)) read.mockClear();
+  reachKind = 'staff';
   db = {
     $transaction: vi.fn(async (callback: (tx: unknown) => unknown) => callback(db)),
     // Main and DHA are both active branches of the cashier's organization.
     pharmacyBranch: {
-      findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
-        where.id.in.filter((id) => activeBranches.has(id)).map((id) => ({ id }))
+      findMany: vi.fn(async ({ where }: { where: { id?: { in: string[] } } }) =>
+        (where.id ? where.id.in.filter((id) => activeBranches.has(id)) : [...activeBranches])
+          .sort()
+          .map((id) => ({ id }))
       ),
       findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
         activeBranches.has(where.id) ? { id: where.id } : null
@@ -218,7 +226,8 @@ beforeEach(() => {
         },
         permissionOverrides: [],
       })),
-      findFirst: vi.fn(async () => null),
+      // OW3: the live row `branchReach` reads, for the kind of person the test named.
+      findFirst: vi.fn(async () => reachUserRow(reachKind)),
     },
   };
 });
@@ -230,7 +239,6 @@ describe('counter reads stay inside the cashier’s branch assignment (DEV-876)'
       await expect(run(caller(), DHA)).rejects.toMatchObject(OUTSIDE);
       expect(reads[read]).not.toHaveBeenCalled();
       expect(db.pharmacyInventoryLot.findMany).not.toHaveBeenCalled();
-      expect(db.user.findFirst).not.toHaveBeenCalled();
     }
   );
 
@@ -255,12 +263,21 @@ describe('counter reads stay inside the cashier’s branch assignment (DEV-876)'
   );
 
   it.each(procedures)(
-    '%s lets a session ADMIN of the organization read an unassigned branch',
+    '%s refuses a role ADMIN who is not assigned to the branch and holds no all-branches grant',
     async (_name, read, run) => {
-      await expect(run(caller('ADMIN'), DHA)).resolves.toBeDefined();
-      expect(scopeOf(read)).toMatchObject({ organizationId: 'org-1', branchId: DHA });
+      await expect(run(caller('ADMIN'), DHA)).rejects.toMatchObject(OUTSIDE);
+      expect(reads[read]).not.toHaveBeenCalled();
     }
   );
+
+  it.each(
+    procedures.flatMap((row) =>
+      (['owner', 'holder'] as const).map((kind) => [...row, kind] as const)
+    )
+  )('%s lets the %s read an unassigned branch', async (_name, read, run, kind) => {
+    await expect(run(caller('ADMIN', kind), DHA)).resolves.toBeDefined();
+    expect(scopeOf(read)).toMatchObject({ organizationId: 'org-1', branchId: DHA });
+  });
 });
 
 describe('the counter customer snapshot limits points history by branch (DEV-909)', () => {
@@ -272,7 +289,8 @@ describe('the counter customer snapshot limits points history by branch (DEV-909
   it('shows staff, managers included, the history of their assigned branches only', async () => {
     await expect(snapshot(caller(), MAIN)).resolves.toBeDefined();
     expect(visibleBranches()).toEqual([MAIN]);
-    expect(db.pharmacyBranchAssignment.findMany).toHaveBeenLastCalledWith({
+    // The reach read (memoised for the call) is made once, ahead of the receipt-grant read.
+    expect(db.pharmacyBranchAssignment.findMany).toHaveBeenCalledWith({
       where: {
         organizationId: 'org-1',
         userId: 'cashier-1',
@@ -280,11 +298,17 @@ describe('the counter customer snapshot limits points history by branch (DEV-909
         branch: { organizationId: 'org-1', active: true },
       },
       select: { branchId: true },
+      orderBy: { branchId: 'asc' },
     });
   });
 
-  it('shows a session ADMIN of the organization every branch', async () => {
-    await expect(snapshot(caller('ADMIN'), DHA)).resolves.toBeDefined();
+  it('shows a role ADMIN with no all-branches grant the history of their assigned branches only', async () => {
+    await expect(snapshot(caller('ADMIN'), MAIN)).resolves.toBeDefined();
+    expect(visibleBranches()).toEqual([MAIN]);
+  });
+
+  it.each(['owner', 'holder'] as const)('shows the %s every branch', async (kind) => {
+    await expect(snapshot(caller('ADMIN', kind), DHA)).resolves.toBeDefined();
     expect(reads.readCustomerSnapshot.mock.calls[0]).toHaveLength(5);
     expect(visibleBranches()).toBeUndefined();
   });

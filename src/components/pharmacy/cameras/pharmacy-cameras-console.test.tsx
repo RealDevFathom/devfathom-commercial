@@ -127,7 +127,11 @@ describe('PharmacyCamerasConsole availability and access', () => {
   it('states the module is unavailable without querying cameras', () => {
     mocks.modules = [];
     render(<PharmacyCamerasConsole />);
-    expect(screen.getByRole('status')).toHaveTextContent('not enabled for your organization');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'You do not have access to Pharmacy cameras'
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('ask a workspace administrator');
+    expect(screen.queryByRole('link', { name: /retry|try again/i })).not.toBeInTheDocument();
     expect(mocks.workspace).toHaveBeenCalledWith(undefined, { enabled: false, retry: false });
   });
 
@@ -140,7 +144,14 @@ describe('PharmacyCamerasConsole availability and access', () => {
       refetch: vi.fn(),
     });
     render(<PharmacyCamerasConsole />);
-    expect(screen.getByRole('alert')).toHaveTextContent('pharmacy owners only');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'You do not have access to Camera settings'
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('ask the owner');
+    expect(screen.getByRole('link', { name: 'Back to dashboard' })).toHaveAttribute(
+      'href',
+      '/dashboard'
+    );
     expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
   });
 

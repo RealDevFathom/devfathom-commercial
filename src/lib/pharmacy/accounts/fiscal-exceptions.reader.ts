@@ -3,8 +3,8 @@ import 'server-only';
 import { TRPCError } from '@trpc/server';
 import { can, subjectFromSession } from '@/lib/abac';
 import { evaluateSessionUser, temporaryPasswordBlocks } from '@/lib/auth/session-state';
-import { financeBranchWhere, requireFinanceBranchAssignment } from '@/lib/pharmacy/finance-access';
 import { hasModule } from '@/lib/entitlements';
+import { branchReach, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import { pharmacyBusinessDayRange } from '@/lib/pharmacy/business-day';
 import type { TRPCContext } from '@/server/trpc';
 import {
@@ -97,8 +97,15 @@ export async function readFiscalExceptionBranches(ctx: FiscalExceptionContext) {
   const { organizationId, user } = await requireFiscalExceptionReportAccess(ctx);
   await requireActiveFiscalExceptionOrganization(ctx, organizationId);
   await requireFiscalExceptionMode(ctx, organizationId);
+  // OW4: only the branches the person reaches (assigned, the owner, or an all-branches holder).
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId, actorId: ctx.session!.user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
   const branches = await ctx.db.pharmacyBranch.findMany({
-    where: financeBranchWhere(organizationId, user),
+    where: { organizationId, active: true, id: { in: reach.branchIds } },
     orderBy: [{ name: 'asc' }, { id: 'asc' }],
     select: { id: true, name: true },
   });
@@ -120,12 +127,19 @@ export async function readFiscalExceptions(
         'Choose an active branch, real calendar dates at most 92 days apart (the end date is not included), and a bounded page.',
     });
   const filters = parsed.data;
-  await requireFinanceBranchAssignment(ctx, filters.branchId);
   await requireActiveFiscalExceptionOrganization(ctx, organizationId);
-  const branchRow = await ctx.db.pharmacyBranch.findFirst({
-    where: { organizationId, id: filters.branchId, active: true },
-    select: { id: true, name: true, businessDayEndsAtHistory: true },
-  });
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId, actorId: ctx.session!.user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
+  const branchRow = !reach.branchIds.includes(filters.branchId)
+    ? null
+    : await ctx.db.pharmacyBranch.findFirst({
+        where: { organizationId, id: filters.branchId, active: true },
+        select: { id: true, name: true, businessDayEndsAtHistory: true },
+      });
   const branch = branchRow ? { id: branchRow.id, name: branchRow.name } : null;
   if (!branch)
     throw new TRPCError({

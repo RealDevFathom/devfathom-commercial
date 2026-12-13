@@ -71,6 +71,7 @@ import type { TenantBrand } from '@/lib/tenant-brand';
 import { isModuleGranted, moduleForPath, verticalForModuleKey } from '@/lib/module-catalog';
 import type { EntitlementView } from '@/lib/module-catalog';
 import type { Action } from '@/lib/abac/policies';
+import { pharmacyReportsMenuName } from '@/lib/pharmacy/plain-language';
 
 type NavGroup = 'Workspace' | 'Restaurant' | 'Pharmacy' | 'Hospitality' | 'Firm';
 
@@ -380,14 +381,25 @@ export const navigation: NavItem[] = [
     // The customer order desk is opened from the counter.
     activePrefixes: ['/pharmacy/orders'],
   },
+  // A member granted `pharmacy:orders` alone (no counter) still reaches the customer order desk.
+  {
+    label: 'Customer orders',
+    href: '/pharmacy/orders',
+    icon: ReceiptText,
+    group: 'Pharmacy',
+    module: 'pharmacy-counter',
+    pharmacyCapabilities: ['pharmacy:orders'],
+  },
   // DEV-240: stock control belongs to inventory staff and managers; a cashier or
-  // pharmacist without either grant is not offered it.
+  // pharmacist without either grant is not offered it. The page itself also admits Pharmacy
+  // Safety (that is where safety quarantine is released and safety recalls are acknowledged),
+  // so a safety holder is offered the link too.
   {
     label: 'Inventory',
     href: '/pharmacy/inventory',
     icon: PackageSearch,
     adminOnly: true,
-    memberCapabilities: ['pharmacy:inventory', 'pharmacy:manage'],
+    memberCapabilities: ['pharmacy:inventory', 'pharmacy:manage', 'pharmacy:safety'],
     group: 'Pharmacy',
   },
   {
@@ -409,7 +421,7 @@ export const navigation: NavItem[] = [
     activePrefixes: ['/pharmacy/accounts'],
   },
   {
-    label: 'Reports & Insights',
+    label: pharmacyReportsMenuName,
     href: '/pharmacy/reports',
     icon: BarChart3,
     group: 'Pharmacy',
@@ -705,6 +717,7 @@ const PHARMACY_MENUS: readonly PharmacyMenu[] = [
     icon: Monitor,
     hrefs: [
       '/pharmacy/counter',
+      '/pharmacy/orders',
       '/pharmacy/counter/close',
       '/pharmacy/khata',
       '/pharmacy/loyalty',
@@ -1031,8 +1044,13 @@ export function Sidebar({
             <span className="font-display text-[15px] font-semibold tracking-[-0.025em] text-sidebar-accent-foreground">
               {brand?.displayName ?? 'DevFathom'}
             </span>
-            <span className="font-mono text-[9px] uppercase tracking-[0.2em] text-sidebar-foreground/55">
-              Company workspace
+            <span
+              className={cn(
+                'font-mono uppercase tracking-[0.2em] text-sidebar-foreground/55',
+                pharmacy ? 'text-xs' : 'text-[9px]'
+              )}
+            >
+              {pharmacy ? 'Pharmacy workspace' : 'Company workspace'}
             </span>
           </div>
         )}
@@ -1058,7 +1076,7 @@ export function Sidebar({
                 <p
                   className={cn(
                     'px-2 pb-2 font-mono font-semibold uppercase text-sidebar-foreground/45',
-                    pharmacy ? 'text-[11px] tracking-[0.16em]' : 'text-[9px] tracking-[0.2em]'
+                    pharmacy ? 'text-xs tracking-[0.16em]' : 'text-[9px] tracking-[0.2em]'
                   )}
                 >
                   {heading}
@@ -1153,7 +1171,9 @@ export function Sidebar({
         <button
           onClick={toggleCollapsed}
           className={cn(
-            'mx-3 mb-3 flex min-h-11 items-center rounded-xl p-2 font-mono text-[9px] uppercase tracking-[0.16em] text-sidebar-foreground/55 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring',
+            'mx-3 mb-3 flex min-h-11 items-center rounded-xl p-2 font-mono uppercase tracking-[0.16em] text-sidebar-foreground/55 transition-colors',
+            pharmacy ? 'text-xs' : 'text-[9px]',
+            ' hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring',
             collapsed ? 'justify-center' : 'justify-between px-3'
           )}
           aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
@@ -1184,7 +1204,12 @@ export function Sidebar({
                 <span className="truncate text-sm font-medium text-sidebar-accent-foreground">
                   Offline
                 </span>
-                <span className="truncate font-mono text-[11px] text-sidebar-foreground/50">
+                <span
+                  className={cn(
+                    'truncate font-mono text-sidebar-foreground/50',
+                    pharmacy ? 'text-xs' : 'text-[11px]'
+                  )}
+                >
                   Sign-in not checked
                 </span>
               </div>
@@ -1204,7 +1229,12 @@ export function Sidebar({
                 <span className="truncate text-sm font-medium text-sidebar-accent-foreground">
                   {session.user.name}
                 </span>
-                <span className="truncate font-mono text-[11px] text-sidebar-foreground/50">
+                <span
+                  className={cn(
+                    'truncate font-mono text-sidebar-foreground/50',
+                    pharmacy ? 'text-xs' : 'text-[11px]'
+                  )}
+                >
                   {session.user.title}
                 </span>
               </div>
@@ -1226,7 +1256,7 @@ export function TopNavigation({ pharmacyOnboarding = false }: { pharmacyOnboardi
 }
 
 const topNavigationPill =
-  'group relative isolate flex h-9 shrink-0 items-center gap-2 rounded-full px-3.5 text-sm font-medium text-text-muted transition-colors hover:bg-muted hover:text-text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+  'group relative isolate flex min-h-11 shrink-0 items-center gap-2 rounded-full px-3.5 text-sm font-medium text-text-muted transition-colors hover:bg-muted hover:text-text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 function ActivePill() {
   return (

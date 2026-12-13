@@ -72,6 +72,10 @@ vi.mock('@/lib/tenancy/scoped-db', () => {
     pharmacyCustomerOrder: { findFirst: async () => null },
     pharmacyBranch: { findMany: async () => [{ id: 'branch-1', name: 'Gulberg' }] },
     pharmacyMessageLog: {
+      updateMany: async (args: never) =>
+        (
+          await import('../../../../tests/support/whatsapp-message-log-store')
+        ).applySendAuthorityUpdate(store.logs, args),
       createManyAndReturn: async ({ data }: { data: Array<Record<string, unknown>> }) => {
         const row = data[0]!;
         if (store.logs.some((log) => log.dedupeKey === row.dedupeKey)) return [];
@@ -304,8 +308,16 @@ describe('handleInboundWhatsAppMessage consent gate', () => {
     const at = new Date('2026-10-06T09:00:00Z');
     const sms = { ...recordedConsent('MARKETING', true, at), id: 'sms', channel: 'SMS' };
     const email = { ...recordedConsent('MARKETING', true, at), id: 'email', channel: 'EMAIL' };
-    const loyalty = { ...recordedConsent('MARKETING', true, at), id: 'loyalty', purpose: 'LOYALTY' };
-    const reminders = { ...recordedConsent('REMINDERS', true, at), id: 'reminders', channel: 'SMS' };
+    const loyalty = {
+      ...recordedConsent('MARKETING', true, at),
+      id: 'loyalty',
+      purpose: 'LOYALTY',
+    };
+    const reminders = {
+      ...recordedConsent('REMINDERS', true, at),
+      id: 'reminders',
+      channel: 'SMS',
+    };
     store.consents = [sms, email, loyalty, reminders];
     await expect(handleInboundWhatsAppMessage('org_a', provider, message('STOP'))).resolves.toBe(
       'OPTED_OUT'

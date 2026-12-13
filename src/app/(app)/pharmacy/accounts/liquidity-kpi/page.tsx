@@ -289,7 +289,12 @@ function CoverageRows({ rows }: { rows: LiquidityKpiCurrency[] }) {
           );
         })}
       </div>
-      <div className="mt-4 hidden overflow-x-auto sm:block">
+      <div
+        role="region"
+        aria-label="Liquidity by currency"
+        tabIndex={0}
+        className="mt-4 hidden overflow-x-auto sm:block focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      >
         <table className="w-full text-sm tabular-nums">
           <thead className="font-mono text-xs uppercase">
             <tr>
@@ -344,13 +349,13 @@ function Results({
         {LIQUIDITY_KPI_COVERAGE}
       </p>
       <p className="mt-2 text-sm text-text-muted">
-        Coverage = (CASH + BANK) ÷ (accounts payable + goods-received accrual + card provider
+        Coverage = (cash + bank) ÷ (accounts payable + goods-received accrual + card provider
         refunds payable), each currency separately. This is a posted-ledger indicator, not a
         solvency, current or quick ratio, and currencies are never converted or combined.
       </p>
       {kpi.empty ? (
         <p className="mt-4 text-sm">
-          No posted CASH, BANK, accounts payable, goods-received accrual or provider refund
+          No posted cash, bank, accounts payable, goods-received accrual or provider refund
           liability rows were returned; this does not prove zero balances.
         </p>
       ) : (

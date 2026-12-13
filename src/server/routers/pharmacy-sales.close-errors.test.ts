@@ -51,8 +51,8 @@ function fixture() {
     $queryRaw: vi.fn().mockResolvedValue([]),
     pharmacyBranch: {
       // `scopeFor`: the branch is an active branch of the organization.
-      findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
-        where.id.in.map((id) => ({ id }))
+      findMany: vi.fn(async ({ where }: { where: { id?: { in: string[] } } }) =>
+        (where.id?.in ?? [BRANCH]).map((id) => ({ id }))
       ),
       // The close read's own branch lookup.
       findFirst: vi.fn().mockResolvedValue({ id: BRANCH, name: 'Main' }),
@@ -66,6 +66,7 @@ function fixture() {
     },
     // DEV-743: no card-terminal payment is open on the day unless a test says so.
     pharmacyCardTerminalAttempt: { count: vi.fn().mockResolvedValue(0) },
+    pharmacyProviderRefundAttempt: { count: vi.fn().mockResolvedValue(0) },
     pharmacyDrawerSession: {
       count: vi.fn().mockResolvedValue(0),
       findFirst: vi.fn().mockResolvedValue(null),
@@ -77,7 +78,21 @@ function fixture() {
     pharmacyRefund: { findMany: vi.fn().mockResolvedValue([]) },
     // The close read and cut total the day's tenders by type (Z-report split).
     pharmacyTender: { findMany: vi.fn().mockResolvedValue([]) },
-    user: { findMany: vi.fn().mockResolvedValue([{ id: 'actor-1', name: 'Ayesha Karim' }]) },
+    user: {
+      findMany: vi.fn().mockResolvedValue([{ id: 'actor-1', name: 'Ayesha Karim' }]),
+      // The owner (role ADMIN with all-capability access) reaches every active branch.
+      findFirst: vi.fn().mockResolvedValue({
+        status: 'ACTIVE',
+        role: 'ADMIN',
+        organizationRole: {
+          key: 'custom',
+          isSystem: false,
+          permissions: [{ capability: '*', effect: 'ALLOW' }],
+        },
+        permissionOverrides: [],
+      }),
+    },
+    pharmacyBranchAssignment: { findMany: vi.fn().mockResolvedValue([]) },
   };
   const caller = app.createCaller({
     db,
@@ -114,6 +129,15 @@ describe('pharmacy close family refusals', () => {
     await expect(f.caller.dailyClose({ branchId: BRANCH, businessDate })).rejects.toMatchObject({
       code: 'CONFLICT',
       message: 'CARD_TERMINAL_PAYMENT_OPEN',
+    });
+    expect(f.db.pharmacyDailyClose.create).not.toHaveBeenCalled();
+  });
+
+  it('answers a daily close with a provider refund not settled as a CONFLICT, writing no close', async () => {
+    f.db.pharmacyProviderRefundAttempt.count.mockResolvedValue(1);
+    await expect(f.caller.dailyClose({ branchId: BRANCH, businessDate })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'PROVIDER_REFUND_OPEN',
     });
     expect(f.db.pharmacyDailyClose.create).not.toHaveBeenCalled();
   });

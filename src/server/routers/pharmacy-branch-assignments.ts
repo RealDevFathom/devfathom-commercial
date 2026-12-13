@@ -7,6 +7,7 @@ import { OPEN_ATTEMPT_STATUSES } from '@/lib/pharmacy/card-terminal/open-attempt
 import { ACTIVE_STATUSES } from '@/lib/auth/session-state';
 import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
 import { annotateAudit } from '@/server/audit';
+import { branchReach, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 
 import { adminProcedure, assertModuleLicensed, router, type TRPCContext } from '../trpc';
 import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
@@ -97,7 +98,47 @@ async function isOwner(
       },
     },
   });
-  return Boolean(actor && hasAllCapabilityAccess(actor));
+  // Owner means all-capability access AND role ADMIN, as `assertCanKeepConvertedBranchAccess`
+  // and the branch reach rule define it.
+  return Boolean(actor && actor.role === 'ADMIN' && hasAllCapabilityAccess(actor));
+}
+
+export const BRANCH_ASSIGNMENT_AUTHORITY_REFUSAL =
+  'Only the owner, or someone the owner has given all-branch access, can change who works at a branch.';
+/**
+ * For someone whose all-branches access was written by the administrator conversion and the owner
+ * has not kept yet: the same refusal, and the plain way out. Assigning never counts such access.
+ */
+export const BRANCH_ASSIGNMENT_AWAITING_OWNER_REFUSAL =
+  'Your all-branch access is waiting for the owner to confirm it. Ask the owner to open Team and choose Keep access. If your pharmacy has no owner yet, ask DevFathom support to set one.';
+export const BRANCH_ASSIGNMENT_SELF_REFUSAL = 'You cannot assign yourself to a branch.';
+
+/**
+ * OW4: who may assign or unassign. `admin:access` says who may open the screen; changing who
+ * works at a branch is the owner's power, and the owner can hand it on only through the exact
+ * all-branches grant. A role ADMIN or an `admin:access` holder alone may not. The
+ * narrow reach is used on purpose: a grant the administrator conversion wrote and the owner has
+ * not yet kept does not let anyone hand reach on to others.
+ * The returned reach is the widest the person may give: they can never assign someone to a branch
+ * they do not reach themselves.
+ */
+async function assignmentAuthority(ctx: TRPCContext, organizationId: string) {
+  const actor = { organizationId, actorId: ctx.session!.user.id };
+  const reach = await branchReach(ctx.db, actor);
+  if (!reach.organisationWide) {
+    // Not loosened: this only chooses which plain refusal to give. A conversion grant that is
+    // still waiting for the owner counts for nothing here, so say who can confirm it.
+    const waiting = await branchReach(ctx.db, actor, undefined, {
+      countUnacknowledgedConversion: true,
+    });
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: waiting.organisationWide
+        ? BRANCH_ASSIGNMENT_AWAITING_OWNER_REFUSAL
+        : BRANCH_ASSIGNMENT_AUTHORITY_REFUSAL,
+    });
+  }
+  return reach;
 }
 
 export const pharmacyBranchAssignmentsRouter = router({
@@ -249,9 +290,23 @@ export const pharmacyBranchAssignmentsRouter = router({
 
   list: adminProcedure.query(async ({ ctx }) => {
     const organizationId = pharmacyOrganizationId(ctx);
+    // OW4: only the branches the person reaches (every branch for the owner or an all-branches
+    // holder), and only the assignments at those branches.
+    const reach = await branchReach(
+      ctx.db,
+      { organizationId, actorId: ctx.session!.user.id },
+      undefined,
+      SWITCHED_PATH_REACH
+    );
+    const reached = { in: reach.branchIds };
+    // The same narrow decision `assign` and `unassign` make, so the screen can hide what the
+    // server would refuse. The server still decides.
+    const mayAssign = (await branchReach(ctx.db, { organizationId, actorId: ctx.session!.user.id }))
+      .organisationWide;
+    const currentUserId = ctx.session!.user.id;
     const [branches, people, rows] = await Promise.all([
       ctx.db.pharmacyBranch.findMany({
-        where: { organizationId, active: true },
+        where: { organizationId, active: true, id: reached },
         select: { id: true, code: true, name: true },
         orderBy: { name: 'asc' },
       }),
@@ -264,13 +319,13 @@ export const pharmacyBranchAssignmentsRouter = router({
         orderBy: { name: 'asc' },
       }),
       ctx.db.pharmacyBranchAssignment.findMany({
-        where: { organizationId, active: true },
+        where: { organizationId, active: true, branchId: reached },
         select: { id: true, branchId: true, userId: true },
         orderBy: { createdAt: 'asc' },
       }),
     ]);
     const members = people.flatMap((person) =>
-      mayAssignPharmacyBranch(person.organizationRole)
+      mayAssignPharmacyBranch(person.organizationRole) && person.id !== currentUserId
         ? [
             {
               id: person.id,
@@ -282,8 +337,15 @@ export const pharmacyBranchAssignmentsRouter = router({
         : []
     );
     const branchName = new Map(branches.map((branch) => [branch.id, branch.name]));
-    const memberName = new Map(members.map((member) => [member.id, member.name]));
+    // The caller is left out of the dropdown, not out of the list: their own assignments still show.
+    const memberName = new Map(
+      people
+        .filter((person) => mayAssignPharmacyBranch(person.organizationRole))
+        .map((person) => [person.id, person.name])
+    );
     return {
+      mayAssign,
+      currentUserId,
       branches,
       members,
       assignments: rows.flatMap((row) => {
@@ -315,11 +377,12 @@ export const pharmacyBranchAssignmentsRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const organizationId = pharmacyOrganizationId(ctx);
-      const branch = await ctx.db.pharmacyBranch.findFirst({
-        where: { id: input.branchId, organizationId, active: true },
-        select: { id: true },
-      });
-      if (!branch) {
+      const reach = await assignmentAuthority(ctx, organizationId);
+      // Nobody, the owner included, gives themselves a branch: a person's own reach is set by
+      // someone else.
+      if (input.userId === ctx.session!.user.id)
+        throw new TRPCError({ code: 'FORBIDDEN', message: BRANCH_ASSIGNMENT_SELF_REFUSAL });
+      if (!reach.branchIds.includes(input.branchId)) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your scope.' });
       }
       const member = await assignableMember(ctx, organizationId, input.userId);
@@ -359,11 +422,14 @@ export const pharmacyBranchAssignmentsRouter = router({
     .input(z.object({ assignmentId: z.string().trim().min(1).max(128) }).strict())
     .mutation(async ({ ctx, input }) => {
       const organizationId = pharmacyOrganizationId(ctx);
+      const reach = await assignmentAuthority(ctx, organizationId);
       const row = await ctx.db.pharmacyBranchAssignment.findFirst({
         where: { id: input.assignmentId, organizationId, active: true },
         select: { id: true, branchId: true, userId: true },
       });
-      if (!row) throw new TRPCError({ code: 'NOT_FOUND', message: 'Assignment was not found.' });
+      // A branch outside the person's reach reads as absent.
+      if (!row || !reach.branchIds.includes(row.branchId))
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Assignment was not found.' });
       await ctx.db.pharmacyBranchAssignment.update({
         where: { id: row.id },
         data: { active: false },

@@ -61,10 +61,25 @@ describe('migration natural keys', () => {
     expect(naturalKey(targets.PARTY, 'A-B')).not.toBe(naturalKey(targets.PARTY, 'AB'));
   });
 
-  // Known bug: the unescaped separator makes the profiler flag distinct products as duplicates.
-  it.fails('keeps a literal pipe in a product name distinct from a name/pack boundary', () => {
+  it('keeps a literal pipe in a product name distinct from a name/pack boundary', () => {
     expect(naturalKey(targets.PRODUCT, 'Sample|Box')).not.toBe(
       naturalKey(targets.PRODUCT, 'Sample', 'Box')
     );
+  });
+
+  it('keeps pipe and backslash collisions apart in every position', () => {
+    const p = targets.PRODUCT;
+    expect(naturalKey(p, 'a|b', 'c')).not.toBe(naturalKey(p, 'a', 'b|c'));
+    expect(naturalKey(p, 'a\\', 'b')).not.toBe(naturalKey(p, 'a', '\\b'));
+    expect(naturalKey(p, 'a\\|b')).not.toBe(naturalKey(p, 'a\\', 'b'));
+    expect(naturalKey(p, 'a|b')).not.toBe(naturalKey(p, 'a\\|b'));
+  });
+
+  it('yields the previously persisted key for values with no pipe and no backslash', () => {
+    expect(naturalKey(targets.PRODUCT, 'Disprin 300mg', '20 Tabs')).toBe(
+      'med.product:disprin 300mg|20 tabs'
+    );
+    expect(naturalKey(targets.PARTY, 'Muller & Phipps')).toBe('party:muller & phipps');
+    expect(naturalKey(targets.BARCODE, '00042')).toBe('med.barcode:00042');
   });
 });

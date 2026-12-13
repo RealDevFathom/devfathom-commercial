@@ -7,6 +7,7 @@ import { SectionCard } from '@/components/ui/section-card';
 import { Stat } from '@/components/ui/stat';
 import { StatusPill } from '@/components/ui/status-pill';
 import { hasModule } from '@/lib/entitlements';
+import { readBrandMixAccess } from '@/lib/pharmacy/brand-mix-access';
 import { readPharmacyAdviceAccess } from '@/lib/pharmacy/advice-access';
 import { actorCanProcure } from '@/lib/pharmacy/procurement-access';
 import { ChooseBranchState, resolveBranch } from './_components/branch-scope';
@@ -99,6 +100,7 @@ export default async function PharmacyPurchasingPage({
   const requestedBranch = param(query, 'branch');
   const notice = noticeFrom(query);
   const ctx = await tenantContext();
+  const brandMix = await readBrandMixAccess(ctx);
   if (!ctx)
     return <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled={false} />;
   const moduleEnabled = hasModule(ctx.entitlements, 'pharmacy-procurement');
@@ -130,7 +132,7 @@ export default async function PharmacyPurchasingPage({
     return (
       <div className="min-w-0 space-y-6">
         <PurchasingHeader heading={HEADING} description={DESCRIPTION} />
-        <PurchasingTabs active={PURCHASING_ROUTE} />
+        <PurchasingTabs active={PURCHASING_ROUTE} brandMix={brandMix} />
         <SectionCard title="This surface could not load" titleLevel={2}>
           <p className="text-sm text-text-muted" role="status">
             Purchasing could not read this workspace. Retry only reloads purchasing records.
@@ -237,7 +239,7 @@ export default async function PharmacyPurchasingPage({
   return (
     <div className="min-w-0 space-y-6">
       <PurchasingHeader heading={HEADING} description={DESCRIPTION} />
-      <PurchasingTabs active={PURCHASING_ROUTE} />
+      <PurchasingTabs active={PURCHASING_ROUTE} brandMix={brandMix} />
       <NoticeBanner notice={notice} />
 
       {unmet.length > 0 ? (

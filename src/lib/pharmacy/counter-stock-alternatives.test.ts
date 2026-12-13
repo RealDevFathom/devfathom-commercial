@@ -51,6 +51,8 @@ function fixture(
     stockLocationId: 'rack-a',
     disposition: 'AVAILABLE',
     onHandUnits: 30,
+    // The stored arrangement of those 30 units in the lot's sealed packs.
+    sealedPacks: Math.floor(30 / entry.unitsPerPack),
   }));
   type Args = {
     where: {

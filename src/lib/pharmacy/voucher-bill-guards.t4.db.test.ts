@@ -7,7 +7,11 @@ import { pharmacyMarketingRouter } from '@/server/routers/pharmacy-marketing';
 import { pharmacySalesRouter } from '@/server/routers/pharmacy-sales';
 import type { TRPCContext } from '@/server/trpc';
 import { applyBillDiscount } from './bill-discount-service';
-import { assertVoucherIssuerRights, VoucherIssuerRevoked } from './voucher-controls';
+import {
+  assertVoucherIssuerRights,
+  mayIssueVoucher,
+  VoucherIssuerRevoked,
+} from './voucher-controls';
 
 const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
@@ -16,6 +20,7 @@ const branchId = randomUUID();
 const owner = randomUUID();
 const cashier = randomUUID();
 const manager = randomUUID();
+const mereAdmin = randomUUID();
 const saleId = randomUUID();
 
 function context(id: string, role: 'ADMIN' | 'EMPLOYEE') {
@@ -82,6 +87,7 @@ describe.skipIf(!url)('T4 voucher and bill guards', () => {
         [owner, 'ADMIN'],
         [cashier, 'EMPLOYEE'],
         [manager, 'EMPLOYEE'],
+        [mereAdmin, 'ADMIN'],
       ] as const)
         await db.user.create({
           data: {
@@ -95,6 +101,16 @@ describe.skipIf(!url)('T4 voucher and bill guards', () => {
             department: 'LEADERSHIP',
           },
         });
+      // OW3: the ADMIN issuer works across branches by the personal grant, not by role ADMIN.
+      await db.userPermissionOverride.create({
+        data: {
+          organizationId,
+          userId: owner,
+          capability: 'pharmacy:all-branches',
+          effect: 'ALLOW',
+          reason: 'OW3 personal all-branches grant',
+        },
+      });
       await db.userPermissionOverride.create({
         data: {
           organizationId,
@@ -149,7 +165,48 @@ describe.skipIf(!url)('T4 voucher and bill guards', () => {
     });
   });
 
+  it('lets the holder of the all-branches grant issue at the branch, and a mere ADMIN not', async () => {
+    const may = (actorId: string) =>
+      withTenantDb(organizationId, (db) => mayIssueVoucher(db, organizationId, branchId, actorId));
+    await expect(may(owner)).resolves.toBe(true);
+    await expect(may(mereAdmin)).resolves.toBe(false);
+  });
+
   it('keeps an administrative marketing grant alone from issuing a voucher', async () => {
+    const grant = await withTenantDb(organizationId, (db) =>
+      db.userPermissionOverride.create({
+        data: {
+          organizationId,
+          userId: cashier,
+          capability: 'admin:access',
+          effect: 'ALLOW',
+          reason: 'Fixture marketing access',
+        },
+      })
+    );
+    // OW4: marketing also needs the branch to be one the person reaches, so the cashier works at
+    // branch A for this case: the grant alone still does not make them the owner.
+    const assignment = await withTenantDb(organizationId, (db) =>
+      db.pharmacyBranchAssignment.create({
+        data: { organizationId, branchId, userId: cashier },
+      })
+    );
+    try {
+      await expect(issue(context(cashier, 'EMPLOYEE'))).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'An active workspace owner is required to issue vouchers.',
+      });
+    } finally {
+      await withTenantDb(organizationId, (db) =>
+        db.pharmacyBranchAssignment.delete({ where: { id: assignment.id } })
+      );
+      await withTenantDb(organizationId, (db) =>
+        db.userPermissionOverride.delete({ where: { id: grant.id } })
+      );
+    }
+  });
+
+  it('refuses the same administrative marketing grant at a branch the cashier does not work at', async () => {
     const grant = await withTenantDb(organizationId, (db) =>
       db.userPermissionOverride.create({
         data: {
@@ -164,7 +221,8 @@ describe.skipIf(!url)('T4 voucher and bill guards', () => {
     try {
       await expect(issue(context(cashier, 'EMPLOYEE'))).rejects.toMatchObject({
         code: 'FORBIDDEN',
-        message: 'An active workspace owner is required to issue vouchers.',
+        message:
+          'An active pharmacy branch is required. Activate a branch or ask for access to one.',
       });
     } finally {
       await withTenantDb(organizationId, (db) =>

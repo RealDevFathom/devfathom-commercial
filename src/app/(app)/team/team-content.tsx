@@ -32,6 +32,7 @@ import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@/server/routers/_app';
 import { cn } from '@/lib/utils';
 import { MemberAccessButton } from './member-access-panel';
+import { ConvertedBranchAccessNotice } from './converted-branch-access-notice';
 import { formatDistanceToNow } from 'date-fns';
 
 type TeamMember = inferRouterOutputs<AppRouter>['team']['getAll'][number];
@@ -112,7 +113,9 @@ export function TeamContent() {
         heading="Team"
         description={
           canReadDirectory
-            ? `${memberCountLabel(team?.length ?? 0)} across ${departments.length} departments.`
+            ? entitlements.vertical === 'PHARMACY'
+              ? `${memberCountLabel(team?.length ?? 0)} in this pharmacy.`
+              : `${memberCountLabel(team?.length ?? 0)} across ${departments.length} departments.`
             : `${memberCountLabel(members?.length ?? entitlements.activeSeats)} in this workspace.`
         }
         actions={
@@ -127,6 +130,10 @@ export function TeamContent() {
           ) : undefined
         }
       />
+
+      {canManageMembers && entitlements.vertical === 'PHARMACY' ? (
+        <ConvertedBranchAccessNotice />
+      ) : null}
 
       {/* Toolbar */}
       {canReadDirectory ? (

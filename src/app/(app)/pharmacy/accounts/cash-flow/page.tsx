@@ -1,3 +1,4 @@
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { PHARMACY_COPY, SHOP_SCREEN_COPY as screenCopy } from '@/lib/pharmacy/plain-language';
 import { ReportDetails } from '@/components/pharmacy/report-details';
@@ -12,6 +13,7 @@ import { Input } from '@/components/ui/input';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { loadCashFlowProjection } from '@/lib/pharmacy/accounts/cash-flow';
+import { financeAccountLabel } from '@/lib/finance/account-labels';
 import { financeEntryDescription } from '@/lib/finance/source-labels';
 import { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 import { createTRPCContext } from '@/server/trpc';
@@ -55,11 +57,17 @@ export default async function CashFlowPage({
       organization: actor.organization,
       support: actor.support,
     });
-    branches = await ctx.db.pharmacyBranch.findMany({
-      where: { organizationId: ctx.entitlements.organizationId, active: true },
-      orderBy: { name: 'asc' },
-      select: { id: true, name: true },
+    const reaches = await reachedBranchFilter(ctx.db, {
+      organizationId: ctx.entitlements.organizationId,
+      actorId: ctx.session!.user.id,
     });
+    branches = (
+      await ctx.db.pharmacyBranch.findMany({
+        where: { organizationId: ctx.entitlements.organizationId, active: true },
+        orderBy: { name: 'asc' },
+        select: { id: true, name: true },
+      })
+    ).filter((branch) => reaches(branch.id));
     branchId ??= branches[0]?.id;
     const selectedBranchId = branchId;
     if (selectedBranchId) {
@@ -67,10 +75,11 @@ export default async function CashFlowPage({
       if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) {
         throw new TRPCError({ code: 'BAD_REQUEST' });
       }
-      if (
-        !Number.isFinite(Date.parse(`${from}T00:00:00Z`)) ||
-        !Number.isFinite(Date.parse(`${to}T00:00:00Z`))
-      ) {
+      const realDay = (day: string) => {
+        const parsed = new Date(`${day}T00:00:00.000Z`);
+        return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === day;
+      };
+      if (!realDay(from) || !realDay(to)) {
         throw new TRPCError({ code: 'BAD_REQUEST' });
       }
       // Include both picked days on the organization clock. The readers take a
@@ -156,16 +165,17 @@ export default async function CashFlowPage({
           </label>
           <label className="grid gap-2 text-sm">
             {screenCopy.dateWindow.from} ({zone})
-            <Input type="date" name="from" defaultValue={from} required />
+            <Input type="date" name="from" defaultValue={from} className="min-h-11" required />
           </label>
           <label className="grid gap-2 text-sm">
             To (included)
-            <Input type="date" name="to" defaultValue={to} required />
+            <Input type="date" name="to" defaultValue={to} className="min-h-11" required />
           </label>
           <Button type="submit" className="min-h-11">
             {screenCopy.cashFlow.showCashFlow}
           </Button>
         </form>
+        <p className="mt-3 text-sm text-text-muted">Up to 92 days.</p>
       </SectionCard>
       {!projection ? (
         <SectionCard title={screenCopy.cashFlow.projectionUnavailable}>
@@ -185,7 +195,12 @@ export default async function CashFlowPage({
                 {screenCopy.cashFlow.discrepancyIsCanonicalCashPlusBankAccountClosing}
               </p>
             </ReportDetails>
-            <div className="overflow-x-auto">
+            <div
+              role="region"
+              aria-label="Opening and closing cash"
+              tabIndex={0}
+              className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            >
               <table className="mt-4 w-full text-sm">
                 <thead className="font-mono text-xs uppercase">
                   <tr>
@@ -275,7 +290,8 @@ export default async function CashFlowPage({
                 >
                   {entry.lines.map((line, index) => (
                     <li key={`${line.accountCode}:${line.side}:${index}`} className="font-mono">
-                      {line.accountCode} · {line.side} · {entry.currency} {money(line.amountMinor)}
+                      {financeAccountLabel(line.accountCode)} · {line.side} · {entry.currency}{' '}
+                      {money(line.amountMinor)}
                     </li>
                   ))}
                 </ul>
