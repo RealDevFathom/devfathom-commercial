@@ -15,8 +15,9 @@ import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import { clientIp, rateLimit, refundRateLimit, reserveRateLimit } from '@/lib/rate-limit';
 import { hashDeviceSecret } from '@/lib/retail-terminal/device-secret';
 import {
-  enrollPharmacyCounter,
+  confirmPharmacyCounterEnrollment,
   PharmacyDeviceError,
+  preparePharmacyCounterEnrollment,
   rotatePharmacyCounterSecret,
   revokePharmacyCounter,
   resolvePharmacyCounterBySecret,
@@ -145,9 +146,11 @@ function deviceRefusal(error: unknown): never {
       code:
         error.reason === 'NOT_FOUND'
           ? 'NOT_FOUND'
-          : error.reason === 'INVALID_NAME'
+          : error.reason === 'INVALID_NAME' || error.reason === 'INVALID_ENROLLMENT'
             ? 'BAD_REQUEST'
-            : 'CONFLICT',
+            : error.reason === 'ENROLLMENT_UNAVAILABLE'
+              ? 'SERVICE_UNAVAILABLE'
+              : 'CONFLICT',
       message: error.reason,
     });
   }
@@ -440,7 +443,12 @@ export const pharmacyOfflineRouter = router({
     ),
   enroll: adminProcedure
     .meta(refuseSupportSession)
-    .input(branchInput.extend({ name: z.string().trim().min(1).max(100) }))
+    .input(
+      branchInput.extend({
+        name: z.string().trim().min(1).max(100),
+        enrollmentToken: z.string().max(180).optional(),
+      })
+    )
     .mutation(({ ctx, input }) =>
       ctx.db.$transaction(async (tx) => {
         const db = tx as ScopedDb;
@@ -450,10 +458,21 @@ export const pharmacyOfflineRouter = router({
           actorId: ctx.session.user.id,
         };
         await managedBranch(db, ctx.session.user, scope.organizationId, scope.branchId);
-        const { device, secret } = await enrollPharmacyCounter(db, scope, input).catch(
-          deviceRefusal
-        );
-        return { device: { id: device.id, name: device.name, branchId: device.branchId }, secret };
+        try {
+          if (input.enrollmentToken === undefined) {
+            return {
+              stage: 'prepared' as const,
+              ...preparePharmacyCounterEnrollment(scope, input.name),
+            };
+          }
+          const device = await confirmPharmacyCounterEnrollment(db, scope, {
+            name: input.name,
+            enrollmentToken: input.enrollmentToken,
+          });
+          return { stage: 'enrolled' as const, device };
+        } catch (error) {
+          return deviceRefusal(error);
+        }
       })
     ),
   rotate: adminProcedure
