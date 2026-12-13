@@ -363,8 +363,8 @@ beforeAll(async () => {
         `INSERT INTO organizations (id,slug,"legalName","displayName",vertical,status,currency,"deploymentMode","requireApprovalAuthenticator","createdAt","updatedAt") VALUES ($1,$2,'AP approver fixture','AP approver fixture','PHARMACY','ACTIVE','PKR','SHARED',false,now(),now())`,
         [org, slug]
       );
-      // The shared scenarios exercise a business that disabled both defaults. The separate
-      // newly provisioned organization retains the database defaults for its regression.
+      // Disable the petty-cash allowance for the shared scenarios and explicitly leave the
+      // supplier limit unset. The separate organization keeps its provisioning defaults.
       if (org === organizationId)
         await client.query(
           'UPDATE organizations SET "supplierPaymentApprovalLimitMinor"=NULL,"pettyCashAllowanceMinor"=0 WHERE id=$1',
@@ -1254,7 +1254,7 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
       message: 'Administrator access is required to reopen a locked period.',
     });
   });
-  it('gives a new business the 50,000 and 5,000 rupee payment defaults', async () => {
+  it('leaves a new business supplier limit unset and defaults petty cash to 5,000 rupees', async () => {
     const { withTenantDb } = await import('@/lib/tenancy/scoped-db');
     expect(
       await withTenantDb(otherOrganizationId, (db) =>
@@ -1263,7 +1263,7 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
           select: { supplierPaymentApprovalLimitMinor: true, pettyCashAllowanceMinor: true },
         })
       )
-    ).toEqual({ supplierPaymentApprovalLimitMinor: 5_000_000, pettyCashAllowanceMinor: 500_000 });
+    ).toEqual({ supplierPaymentApprovalLimitMinor: null, pettyCashAllowanceMinor: 500_000 });
   });
   describe('supplier payment approval limit', () => {
     let pharmacyFinanceRouter: (typeof import('@/server/routers/pharmacy-finance'))['pharmacyFinanceRouter'];
@@ -1348,6 +1348,84 @@ describeDb('DEV-1034 employee finance jobs at an admitted branch', () => {
         }),
       }));
     const emptyApPayment = { settlements: [], transactions: [], journals: [], approvals: [] };
+
+    it('finds a backdated pending payment outside the recent 50 only by its exact branch-scoped reference', async () => {
+      const recentAt = new Date('2026-11-01T12:00:00Z');
+      const occurredAt = new Date('2026-10-01T12:00:00Z');
+      const draft = await api(financeEmployee).post({
+        branchId,
+        reference: id('backdated-draft'),
+        counterpartyName: 'Synthetic supplier',
+        kind: 'SUPPLIER_PAYMENT',
+        amountMinor: 100,
+        occurredAt,
+        idempotencyKey: id('backdated-key'),
+      });
+      expect(draft.status).toBe('PENDING');
+      await inTenant((db) =>
+        db.pharmacyBookkeepingTransaction.createMany({
+          data: Array.from({ length: 51 }, (_, i) => ({
+            organizationId,
+            branchId,
+            reference: id(`newer-${i}`),
+            kind: 'CUSTOMER_RECEIPT',
+            status: 'CANCELLED',
+            amountMinor: 100,
+            occurredAt: new Date(recentAt.getTime() + i * 60_000),
+            idempotencyKey: id(`newer-${i}`),
+            createdByUserId: userId(financeEmployee),
+          })),
+        })
+      );
+      const hidden = [
+        { org: organizationId, branch: otherBranchId, ref: id('branch-only-draft') },
+        { org: otherOrganizationId, branch: id('branch_b'), ref: id('tenant-only-draft') },
+      ];
+      for (const { org, branch, ref } of hidden) {
+        await deps.withTenantDb(org, (db) =>
+          db.pharmacyBookkeepingTransaction.create({
+            data: {
+              organizationId: org,
+              branchId: branch,
+              reference: ref,
+              kind: 'SUPPLIER_PAYMENT',
+              status: 'PENDING',
+              amountMinor: 100,
+              occurredAt,
+              idempotencyKey: ref,
+              createdByUserId: userId(financeEmployee),
+              supplierDraftFunding: 'BANK',
+            },
+          })
+        );
+      }
+      const payer = api(financePayer);
+      const recent = await payer.workspace({ branchId });
+      expect(recent.transactions).toHaveLength(50);
+      expect(recent.transactions.map((transaction) => transaction.id)).not.toContain(draft.id);
+      const find = (draftReference: string) => payer.workspace({ branchId, draftReference });
+      const found = await find(draft.reference);
+      expect(found.transactions.map((row) => row.id).sort()).toEqual(
+        recent.transactions.map((row) => row.id).sort()
+      );
+      expect(found.pendingDraft).toMatchObject({ id: draft.id, status: 'PENDING' });
+      for (const ref of [draft.reference.slice(1), ...hidden.map(({ ref }) => ref)]) {
+        expect((await find(ref)).pendingDraft).toBeNull();
+      }
+      await expect(
+        payer.workspace({ branchId: otherBranchId, draftReference: hidden[0].ref })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      const posted = await pay(found.pendingDraft!.id);
+      expect(posted).toMatchObject({ status: 'POSTED', id: draft.id });
+      expect((await find(draft.reference)).pendingDraft).toBeNull();
+      expect(
+        await inTenant((db) =>
+          db.financeJournalEntry.count({
+            where: { organizationId, branchId, sourceId: draft.id },
+          })
+        )
+      ).toBe(1);
+    });
 
     it('restricts changes to administrators and audits the previous and new amount', async () => {
       await expect(

@@ -100,8 +100,16 @@ const taxRateFromPercent = (value: string): TaxRate => {
   const decimals = all.slice(-scale).replace(/0+$/, '');
   return { status: 'OK', rate: decimals ? `${integer}.${decimals}` : integer };
 };
-const destination = (branchId: string, notice: string, kind: 'success' | 'error' = 'success') =>
-  `${route}?${new URLSearchParams({ branch: branchId, notice, kind })}`;
+const destination = (
+  branchId: string,
+  notice: string,
+  kind: 'success' | 'error' = 'success',
+  draftReference?: string
+) => {
+  const params = new URLSearchParams({ branch: branchId, notice, kind });
+  if (draftReference) params.set('draftReference', draftReference);
+  return `${route}?${params}`;
+};
 
 async function tenantContext() {
   const actor = await resolveTenantActor();
@@ -128,6 +136,7 @@ export default async function PharmacyFinancePage({
     ledgerBy?: string;
     profitBy?: string;
     journalPage?: string;
+    draftReference?: string | string[];
   }>;
 }) {
   const query = await searchParams;
@@ -186,9 +195,15 @@ export default async function PharmacyFinancePage({
     );
   }
   const caller = pharmacyFinanceRouter.createCaller(ctx);
+  const referenceQuery =
+    typeof query.draftReference === 'string' ? query.draftReference.trim() : '';
+  const draftReference = referenceQuery.length <= 80 ? referenceQuery : '';
   let workspace: Awaited<ReturnType<typeof caller.workspace>>;
   try {
-    workspace = await caller.workspace({ branchId: branch.id });
+    workspace = await caller.workspace({
+      branchId: branch.id,
+      ...(draftReference && { draftReference }),
+    });
   } catch (error) {
     const denied = isPharmacyActionForbidden(error);
     return (
@@ -273,7 +288,9 @@ export default async function PharmacyFinancePage({
             branchId,
             transaction.status === 'PENDING'
               ? 'Payment draft saved for approval.'
-              : 'Transaction posted and journal balanced.'
+              : 'Transaction posted and journal balanced.',
+            'success',
+            transaction.status === 'PENDING' ? transaction.reference : undefined
           )
         );
       }
@@ -395,7 +412,11 @@ export default async function PharmacyFinancePage({
             (isPharmacyActionForbidden(error)
               ? PHARMACY_FINANCE_MANAGE_DENIED_MESSAGE
               : pharmacyActionErrorMessage('finance')),
-          'error'
+          'error',
+          branchId === branch.id &&
+            (action === 'postSupplierDraft' || action === 'cancelOutflowDraft')
+            ? draftReference
+            : undefined
         )
       );
     }
@@ -414,6 +435,159 @@ export default async function PharmacyFinancePage({
   // includes today; valuation stays independent.
   const ledgerFrom = query.ledgerFrom ?? pharmacyBusinessDayOffset(clock, -30, now);
   const ledgerTo = query.ledgerTo ?? pharmacyBusinessDayOffset(clock, 1, now);
+  type TransactionRow =
+    (typeof workspace.transactions)[number] | NonNullable<typeof workspace.pendingDraft>;
+  const transactionTable = (items: TransactionRow[], accessibleName: string) => (
+    <Table
+      containerProps={{
+        role: 'region',
+        'aria-label': accessibleName,
+        tabIndex: 0,
+        className: 'focus-visible:outline-2 focus-visible:outline-ring',
+      }}
+    >
+      <TableHeader>
+        <TableRow>
+          <TableHead>Reference</TableHead>
+          <TableHead>Workflow</TableHead>
+          <TableHead>Counterparty</TableHead>
+          <TableHead className="text-right">Amount</TableHead>
+          <TableHead>Status</TableHead>
+          <TableHead>Action</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {items.map((item) => (
+          <TableRow key={item.id}>
+            <TableCell>{item.reference}</TableCell>
+            <TableCell>{label(item.kind)}</TableCell>
+            <TableCell>{item.counterpartyName ?? '—'}</TableCell>
+            <TableCell className="text-right tabular-nums">
+              {money(item.amountMinor, item.currency)}
+            </TableCell>
+            <TableCell>
+              <StatusPill
+                status={label(item.status)}
+                tone={
+                  item.status === 'POSTED'
+                    ? 'success'
+                    : item.status === 'REVERSED' || item.status === 'CANCELLED'
+                      ? 'danger'
+                      : 'warning'
+                }
+              />
+            </TableCell>
+            <TableCell>
+              {item.status === 'PENDING' && item.supplierDraftFunding ? (
+                <>
+                  <form action={perform} className="grid gap-2">
+                    <input type="hidden" name="action" value="postSupplierDraft" />
+                    <input type="hidden" name="branchId" value={branch.id} />
+                    <input type="hidden" name="draftId" value={item.id} />
+                    {!(
+                      item.kind === 'SUPPLIER_PAYMENT' && workspace.maySelfApproveSupplierPayment
+                    ) && (
+                      <>
+                        <label className="text-sm">
+                          Approving administrator’s email (when required)
+                          <Input name="approverEmail" type="email" autoComplete="off" />
+                        </label>
+                        <label className="text-sm">
+                          Administrator approval PIN or code (when required)
+                          <Input
+                            name="pin"
+                            type="password"
+                            autoComplete="off"
+                            inputMode="numeric"
+                            maxLength={8}
+                          />
+                        </label>
+                      </>
+                    )}
+                    <Button size="touch" type="submit" disabled={!workspace.mayManageAccounts}>
+                      Post payment
+                    </Button>
+                  </form>
+                  {(isAdmin || item.createdByUserId === actorId) && (
+                    <Dialog>
+                      <DialogTrigger
+                        render={
+                          <Button
+                            size="touch"
+                            type="button"
+                            variant="outline"
+                            disabled={!workspace.mayManageAccounts}
+                          />
+                        }
+                      >
+                        Cancel draft
+                      </DialogTrigger>
+                      <DialogContent>
+                        <DialogHeader>
+                          <DialogTitle>Cancel payment draft?</DialogTitle>
+                          <DialogDescription>
+                            {item.reference} will be cancelled permanently.
+                          </DialogDescription>
+                        </DialogHeader>
+                        <form action={perform}>
+                          <input type="hidden" name="action" value="cancelOutflowDraft" />
+                          <input type="hidden" name="branchId" value={branch.id} />
+                          <input type="hidden" name="draftId" value={item.id} />
+                          <Button
+                            size="touch"
+                            type="submit"
+                            variant="destructive"
+                            disabled={!workspace.mayManageAccounts}
+                          >
+                            Confirm cancellation
+                          </Button>
+                        </form>
+                      </DialogContent>
+                    </Dialog>
+                  )}
+                </>
+              ) : item.status === 'POSTED' && isCounterKhataRepayment(item) ? (
+                <span className="text-sm text-text-muted">
+                  Counter khata receipt: also settled the khata and drawer, so it is not reversed
+                  here.
+                </span>
+              ) : item.status === 'POSTED' && isNativeApSettlementTransaction(item) ? (
+                <span className="text-sm text-text-muted">
+                  Supplier expense invoice payment: reverse it through the invoice settlement so the
+                  invoice balance stays correct.
+                </span>
+              ) : item.status === 'POSTED' ? (
+                <form action={perform} className="flex min-w-72 gap-2">
+                  <input type="hidden" name="action" value="reverse" />
+                  <input type="hidden" name="branchId" value={branch.id} />
+                  <input type="hidden" name="transactionId" value={item.id} />
+                  <Input
+                    className="min-h-11"
+                    name="reason"
+                    required
+                    placeholder="Reversal reason"
+                  />
+                  <Button
+                    size="touch"
+                    disabled={!workspace.mayManageAccounts}
+                    type="submit"
+                    variant="destructive"
+                  >
+                    Reverse
+                  </Button>
+                </form>
+              ) : (
+                'Audit retained'
+              )}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+  const pendingDraft = workspace.pendingDraft;
+  const draftInRecent =
+    pendingDraft && workspace.transactions.some((item) => item.id === pendingDraft.id);
   return (
     <div className="min-w-0 space-y-6">
       <PageHeader
@@ -466,6 +640,7 @@ export default async function PharmacyFinancePage({
           ['#finance-margin', 'Margin comparison'],
           ['#finance-settings', 'Settings'],
           ['#finance-settlement', 'Settlement and money movement'],
+          ['#pending-payment-drafts', 'Find a payment draft'],
           ['#finance-tax', 'Tax profile'],
         ].map(([href, text]) => (
           <a
@@ -898,159 +1073,43 @@ export default async function PharmacyFinancePage({
           </SectionCard>
         </div>
       </div>
+      <SectionCard
+        id="pending-payment-drafts"
+        title="Find a pending payment draft"
+        className="space-y-4"
+      >
+        <form
+          action={`${route}#pending-payment-drafts`}
+          method="get"
+          className="flex flex-wrap items-end gap-3"
+        >
+          <input type="hidden" name="branch" value={branch.id} />
+          <label className="w-full min-w-0 space-y-1 text-sm sm:w-72">
+            <span>Exact payment reference</span>
+            <Input name="draftReference" required maxLength={80} defaultValue={draftReference} />
+          </label>
+          <Button size="touch" type="submit" variant="outline">
+            Find draft
+          </Button>
+        </form>
+        {pendingDraft && !draftInRecent ? (
+          transactionTable([pendingDraft], 'Pending payment draft result')
+        ) : referenceQuery ? (
+          <p role="status" className="text-sm text-text-muted">
+            {draftInRecent
+              ? 'This draft is in Recent transactions below.'
+              : 'No pending payment draft with that reference in this branch.'}
+          </p>
+        ) : (
+          <p className="text-sm text-text-muted">
+            Use the payment reference to find a draft, even if its date is outside Recent
+            transactions.
+          </p>
+        )}
+      </SectionCard>
       <SectionCard title="Recent transactions" eyebrow="Balanced shared journal">
         {workspace.transactions.length ? (
-          <Table
-            containerProps={{
-              role: 'region',
-              'aria-label': 'Recent transactions',
-              tabIndex: 0,
-              className: 'focus-visible:outline-2 focus-visible:outline-ring',
-            }}
-          >
-            <TableHeader>
-              <TableRow>
-                <TableHead>Reference</TableHead>
-                <TableHead>Workflow</TableHead>
-                <TableHead>Counterparty</TableHead>
-                <TableHead className="text-right">Amount</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Action</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {workspace.transactions.map((item) => (
-                <TableRow key={item.id}>
-                  <TableCell>{item.reference}</TableCell>
-                  <TableCell>{label(item.kind)}</TableCell>
-                  <TableCell>{item.counterpartyName ?? '—'}</TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {money(item.amountMinor, item.currency)}
-                  </TableCell>
-                  <TableCell>
-                    <StatusPill
-                      status={label(item.status)}
-                      tone={
-                        item.status === 'POSTED'
-                          ? 'success'
-                          : item.status === 'REVERSED' || item.status === 'CANCELLED'
-                            ? 'danger'
-                            : 'warning'
-                      }
-                    />
-                  </TableCell>
-                  <TableCell>
-                    {item.status === 'PENDING' && item.supplierDraftFunding ? (
-                      <>
-                        <form action={perform} className="grid gap-2">
-                          <input type="hidden" name="action" value="postSupplierDraft" />
-                          <input type="hidden" name="branchId" value={branch.id} />
-                          <input type="hidden" name="draftId" value={item.id} />
-                          {!(
-                            item.kind === 'SUPPLIER_PAYMENT' &&
-                            workspace.maySelfApproveSupplierPayment
-                          ) && (
-                            <>
-                              <label className="text-sm">
-                                Approving administrator’s email (when required)
-                                <Input name="approverEmail" type="email" autoComplete="off" />
-                              </label>
-                              <label className="text-sm">
-                                Administrator approval PIN or code (when required)
-                                <Input
-                                  name="pin"
-                                  type="password"
-                                  autoComplete="off"
-                                  inputMode="numeric"
-                                  maxLength={8}
-                                />
-                              </label>
-                            </>
-                          )}
-                          <Button
-                            size="touch"
-                            type="submit"
-                            disabled={!workspace.mayManageAccounts}
-                          >
-                            Post payment
-                          </Button>
-                        </form>
-                        {(isAdmin || item.createdByUserId === actorId) && (
-                          <Dialog>
-                            <DialogTrigger
-                              render={
-                                <Button
-                                  size="touch"
-                                  type="button"
-                                  variant="outline"
-                                  disabled={!workspace.mayManageAccounts}
-                                />
-                              }
-                            >
-                              Cancel draft
-                            </DialogTrigger>
-                            <DialogContent>
-                              <DialogHeader>
-                                <DialogTitle>Cancel payment draft?</DialogTitle>
-                                <DialogDescription>
-                                  {item.reference} will be cancelled permanently.
-                                </DialogDescription>
-                              </DialogHeader>
-                              <form action={perform}>
-                                <input type="hidden" name="action" value="cancelOutflowDraft" />
-                                <input type="hidden" name="branchId" value={branch.id} />
-                                <input type="hidden" name="draftId" value={item.id} />
-                                <Button
-                                  size="touch"
-                                  type="submit"
-                                  variant="destructive"
-                                  disabled={!workspace.mayManageAccounts}
-                                >
-                                  Confirm cancellation
-                                </Button>
-                              </form>
-                            </DialogContent>
-                          </Dialog>
-                        )}
-                      </>
-                    ) : item.status === 'POSTED' && isCounterKhataRepayment(item) ? (
-                      <span className="text-sm text-text-muted">
-                        Counter khata receipt: also settled the khata and drawer, so it is not
-                        reversed here.
-                      </span>
-                    ) : item.status === 'POSTED' && isNativeApSettlementTransaction(item) ? (
-                      <span className="text-sm text-text-muted">
-                        Supplier expense invoice payment: reverse it through the invoice settlement
-                        so the invoice balance stays correct.
-                      </span>
-                    ) : item.status === 'POSTED' ? (
-                      <form action={perform} className="flex min-w-72 gap-2">
-                        <input type="hidden" name="action" value="reverse" />
-                        <input type="hidden" name="branchId" value={branch.id} />
-                        <input type="hidden" name="transactionId" value={item.id} />
-                        <Input
-                          className="min-h-11"
-                          name="reason"
-                          required
-                          placeholder="Reversal reason"
-                        />
-                        <Button
-                          size="touch"
-                          disabled={!workspace.mayManageAccounts}
-                          type="submit"
-                          variant="destructive"
-                        >
-                          Reverse
-                        </Button>
-                      </form>
-                    ) : (
-                      'Audit retained'
-                    )}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          transactionTable(workspace.transactions, 'Recent transactions')
         ) : (
           <p className="p-5 text-sm text-text-muted">
             No transactions yet. Use “Record money movement” to post the first balanced entry.

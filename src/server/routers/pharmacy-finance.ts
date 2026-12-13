@@ -482,7 +482,7 @@ export const pharmacyFinanceRouter = router({
     }),
 
   workspace: bookkeepingProcedure
-    .input(z.object({ branchId: id }))
+    .input(z.object({ branchId: id, draftReference: z.string().trim().min(1).max(80).optional() }))
     .query(async ({ ctx, input }) => {
       const organizationId = ctx.entitlements.organizationId;
       await requireFinanceBranchReach(
@@ -498,6 +498,7 @@ export const pharmacyFinanceRouter = router({
       if (!branch) throw new TRPCError({ code: 'NOT_FOUND', message: 'Branch not found.' });
       const [
         transactions,
+        pendingDraft,
         periods,
         bankLines,
         taxProfiles,
@@ -510,6 +511,18 @@ export const pharmacyFinanceRouter = router({
           orderBy: { occurredAt: 'desc' },
           take: 50,
         }),
+        input.draftReference
+          ? ctx.db.pharmacyBookkeepingTransaction.findUnique({
+              where: {
+                organizationId_reference: { organizationId, reference: input.draftReference },
+                branchId: branch.id,
+                status: 'PENDING',
+                kind: { in: [...outflowKinds] },
+                supplierDraftFunding: { not: null },
+                journalEntryId: null,
+              },
+            })
+          : null,
         ctx.db.pharmacyAccountingPeriod.findMany({
           where: { organizationId, branchId: branch.id },
           orderBy: { startsAt: 'desc' },
@@ -562,6 +575,7 @@ export const pharmacyFinanceRouter = router({
           (await canSelfApproveSupplierPayment(ctx.db, organizationId, ctx.session.user.id)),
         branch,
         transactions,
+        pendingDraft,
         periods,
         bankLines,
         taxProfiles,

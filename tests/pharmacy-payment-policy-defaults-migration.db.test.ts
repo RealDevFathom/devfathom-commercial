@@ -12,7 +12,7 @@ const sql = readFileSync(
 );
 
 it.skipIf(!url)(
-  'backfills bounded batches without an exclusive table lock or heap rewrite, and preserves an explicit unset on replay',
+  'leaves legacy, new, and explicitly cleared supplier limits unset without rewriting rows, including on replay',
   async () => {
     assertDisposableRlsDatabase(url!);
     const db = new Client({ connectionString: url });
@@ -28,6 +28,8 @@ it.skipIf(!url)(
       CREATE TEMP TABLE observed (size integer, exclusive boolean);
       INSERT INTO organizations (id) SELECT i::text FROM generate_series(1,1201) i;
       INSERT INTO organizations VALUES ('preset',413,20);
+      INSERT INTO organizations VALUES ('cleared',712,25);
+      UPDATE organizations SET "supplierPaymentApprovalLimitMinor"=NULL WHERE id='cleared';
       CREATE FUNCTION pg_temp.observe_batch() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
           INSERT INTO observed SELECT count(*), EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND relation=TG_RELID AND mode='AccessExclusiveLock' AND granted) FROM changed;
@@ -38,14 +40,6 @@ it.skipIf(!url)(
         (await db.query("SELECT pg_relation_filenode('organizations'::regclass) AS id")).rows[0].id;
       const original = await filenode();
       await db.query(sql);
-      expect(
-        (
-          await db.query(
-            'SELECT bool_or(exclusive) AS exclusive, max(size) AS largest, sum(size)::int AS updated FROM observed'
-          )
-        ).rows
-      ).toEqual([{ exclusive: false, largest: 500, updated: 1201 }]);
-      expect(await filenode()).toBe(original);
       await db.query("INSERT INTO organizations(id) VALUES ('new')");
       const amounts = async (id: string) =>
         (
@@ -54,15 +48,24 @@ it.skipIf(!url)(
             [id]
           )
         ).rows[0];
-      expect(await amounts('1')).toEqual({ lim: 5000000, allowance: 0 });
+      expect(await amounts('1')).toEqual({ lim: null, allowance: 0 });
       expect(await amounts('preset')).toEqual({ lim: 413, allowance: 20 });
-      expect(await amounts('new')).toEqual({ lim: 5000000, allowance: 500000 });
-      await db.query(
-        `UPDATE organizations SET "supplierPaymentApprovalLimitMinor"=NULL WHERE id='new'; TRUNCATE observed`
-      );
-      await db.query(sql);
+      expect(await amounts('cleared')).toEqual({ lim: null, allowance: 25 });
       expect(await amounts('new')).toEqual({ lim: null, allowance: 500000 });
       expect((await db.query('SELECT * FROM observed')).rows).toEqual([]);
+      expect(await filenode()).toBe(original);
+      await db.query(
+        `UPDATE organizations SET "supplierPaymentApprovalLimitMinor"=222 WHERE id='new';
+         UPDATE organizations SET "supplierPaymentApprovalLimitMinor"=NULL WHERE id='new';
+         TRUNCATE observed`
+      );
+      await db.query(sql);
+      expect(await amounts('1')).toEqual({ lim: null, allowance: 0 });
+      expect(await amounts('preset')).toEqual({ lim: 413, allowance: 20 });
+      expect(await amounts('cleared')).toEqual({ lim: null, allowance: 25 });
+      expect(await amounts('new')).toEqual({ lim: null, allowance: 500000 });
+      expect((await db.query('SELECT * FROM observed')).rows).toEqual([]);
+      expect(await filenode()).toBe(original);
     } finally {
       try {
         await db.query('ROLLBACK');
