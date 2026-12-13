@@ -144,7 +144,9 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
 
   const { data: teamMembers } = trpc.team.getRoster.useQuery();
   const [addingToColumn, setAddingToColumn] = useState<string | null>(null);
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [selectedTask, setSelectedTask] = useState<{ id: string; opener: HTMLElement } | null>(
+    null
+  );
   const [addingColumn, setAddingColumn] = useState(false);
   const [newColumnName, setNewColumnName] = useState('');
   const [editingColumnId, setEditingColumnId] = useState<string | null>(null);
@@ -345,8 +347,8 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
 
   // Stable selection handler so memoized children don't re-render on every change.
   const handleSelectTask = useCallback(
-    (taskId: string) => setSelectedTaskId(taskId),
-    [setSelectedTaskId]
+    (id: string, opener: HTMLElement) => setSelectedTask({ id, opener }),
+    []
   );
 
   // Compute unique assignees and labels from board data for filter options
@@ -772,13 +774,25 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
                                             ref={taskProvided.innerRef}
                                             {...(taskProvided.draggableProps as HTMLAttributes<HTMLDivElement>)}
                                             {...(taskProvided.dragHandleProps as HTMLAttributes<HTMLDivElement>)}
-                                            onClick={() =>
+                                            onClick={(event) =>
                                               selectionMode
                                                 ? toggleSelect(task.id)
-                                                : handleSelectTask(task.id)
+                                                : handleSelectTask(task.id, event.currentTarget)
                                             }
+                                            onKeyDown={(event) => {
+                                              // Keep Space available to the keyboard drag handle.
+                                              if (
+                                                event.key === 'Enter' &&
+                                                event.target === event.currentTarget &&
+                                                !taskSnapshot.isDragging
+                                              ) {
+                                                event.preventDefault();
+                                                if (selectionMode) toggleSelect(task.id);
+                                                else handleSelectTask(task.id, event.currentTarget);
+                                              }
+                                            }}
                                             className={cn(
-                                              'group/card relative rounded-xl border bg-card p-3.5 cursor-pointer transition-all',
+                                              'group/card relative rounded-xl border bg-card p-3.5 cursor-pointer transition-all focus-visible:outline-2 focus-visible:outline-ring',
                                               isSelected
                                                 ? 'border-primary ring-2 ring-primary/30'
                                                 : 'border-border/60',
@@ -1071,11 +1085,12 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
       )}
 
       {/* Task detail slide-over */}
-      {selectedTaskId && (
+      {selectedTask && (
         <TaskDetailSheet
-          taskId={selectedTaskId}
+          taskId={selectedTask.id}
           boardId={boardId}
-          onClose={() => setSelectedTaskId(null)}
+          opener={selectedTask.opener}
+          onClose={() => setSelectedTask(null)}
         />
       )}
     </>
