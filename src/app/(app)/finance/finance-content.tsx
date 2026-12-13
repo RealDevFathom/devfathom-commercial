@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { memo, useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useId, useMemo, useState } from 'react';
 import dynamic from 'next/dynamic';
 import {
   DollarSign,
@@ -348,6 +348,7 @@ const TransactionRow = memo(function TransactionRow({
   t: TransactionData;
   onInvalidate: () => void;
 }) {
+  const dateId = useId();
   const [isEditing, setIsEditing] = useState(false);
   const timeZone = useWorkspaceTimeZone();
   const [eDesc, setEDesc] = useState('');
@@ -388,7 +389,11 @@ const TransactionRow = memo(function TransactionRow({
             />
           </div>
           <div>
+            <label htmlFor={dateId} className="sr-only">
+              Date
+            </label>
             <input
+              id={dateId}
               type="date"
               value={eDate}
               onChange={(e) => setEDate(e.target.value)}
@@ -399,6 +404,7 @@ const TransactionRow = memo(function TransactionRow({
         {t.type === 'EXPENSE' && (
           <div className="mt-2">
             <StudioSelect
+              aria-label="Category"
               value={eCategory}
               onChange={(e) => setECategory(e.target.value)}
               className="rounded-lg border border-border bg-background px-2 py-1 text-xs text-foreground focus:border-primary focus:outline-none"
@@ -494,6 +500,7 @@ const TransactionRow = memo(function TransactionRow({
             <Pencil className="h-3.5 w-3.5" />
           </button>
           <button
+            aria-label={`Delete transaction: ${t.description}`}
             onClick={() => deleteTransaction.mutate({ id: t.id })}
             className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground/0 group-hover:text-muted-foreground hover:!text-red-500 hover:!bg-red-500/10 transition-all shrink-0"
           >
@@ -513,6 +520,7 @@ const MAX_MONEY = 9_999_999_999.99;
    Add Transaction Form
    ============================================ */
 function AddTransactionForm({ onClose }: { onClose: () => void }) {
+  const fieldId = useId();
   const timeZone = useWorkspaceTimeZone();
   const utils = trpc.useUtils();
   const { data: projects } = trpc.projects.getAll.useQuery();
@@ -557,7 +565,11 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
       <CardContent className="p-5 space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-foreground">New Transaction</h3>
-          <button onClick={onClose} className="text-muted-foreground hover:text-foreground">
+          <button
+            aria-label="Close new transaction"
+            onClick={onClose}
+            className="text-muted-foreground hover:text-foreground"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -584,8 +596,14 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Amount *</label>
+            <label
+              htmlFor={`${fieldId}-amount`}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Amount *
+            </label>
             <input
+              id={`${fieldId}-amount`}
               type="number"
               step="0.01"
               min="0"
@@ -605,8 +623,14 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
             )}
           </div>
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Date</label>
+            <label
+              htmlFor={`${fieldId}-date`}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Date
+            </label>
             <input
+              id={`${fieldId}-date`}
               type="date"
               value={date}
               onChange={(e) => setDate(e.target.value)}
@@ -616,8 +640,14 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-foreground mb-1">Description *</label>
+          <label
+            htmlFor={`${fieldId}-description`}
+            className="block text-xs font-medium text-foreground mb-1"
+          >
+            Description *
+          </label>
           <input
+            id={`${fieldId}-description`}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="Payment for..."
@@ -628,8 +658,14 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {type === 'EXPENSE' && (
             <div>
-              <label className="block text-xs font-medium text-foreground mb-1">Category</label>
+              <label
+                htmlFor={`${fieldId}-category`}
+                className="block text-xs font-medium text-foreground mb-1"
+              >
+                Category
+              </label>
               <StudioSelect
+                id={`${fieldId}-category`}
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
                 className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -644,8 +680,14 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
             </div>
           )}
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Project</label>
+            <label
+              htmlFor={`${fieldId}-project`}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Project
+            </label>
             <StudioSelect
+              id={`${fieldId}-project`}
               value={projectId}
               onChange={(e) => setProjectId(e.target.value)}
               className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -659,8 +701,14 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
             </StudioSelect>
           </div>
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Client</label>
+            <label
+              htmlFor={`${fieldId}-client`}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Client
+            </label>
             <StudioSelect
+              id={`${fieldId}-client`}
               value={clientId}
               onChange={(e) => setClientId(e.target.value)}
               className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -712,6 +760,7 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
    Recurring Expenses Tab
    ============================================ */
 function RecurringTab() {
+  const fieldId = useId();
   const timeZone = useWorkspaceTimeZone();
   const utils = trpc.useUtils();
   // Query lives here so it only fires when the Recurring tab mounts.
@@ -857,6 +906,7 @@ function RecurringTab() {
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-foreground">New Recurring Expense</h3>
               <button
+                aria-label="Close new recurring expense"
                 onClick={() => setShowAdd(false)}
                 className="text-muted-foreground hover:text-foreground"
               >
@@ -865,8 +915,14 @@ function RecurringTab() {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Name *</label>
+                <label
+                  htmlFor={`${fieldId}-name`}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Name *
+                </label>
                 <input
+                  id={`${fieldId}-name`}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. AWS Cloud Services"
@@ -874,8 +930,14 @@ function RecurringTab() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Vendor</label>
+                <label
+                  htmlFor={`${fieldId}-vendor`}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Vendor
+                </label>
                 <input
+                  id={`${fieldId}-vendor`}
                   value={vendorName}
                   onChange={(e) => setVendorName(e.target.value)}
                   placeholder="e.g. Amazon"
@@ -885,8 +947,14 @@ function RecurringTab() {
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Amount *</label>
+                <label
+                  htmlFor={`${fieldId}-amount`}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Amount *
+                </label>
                 <input
+                  id={`${fieldId}-amount`}
                   type="number"
                   step="0.01"
                   value={amount}
@@ -896,8 +964,14 @@ function RecurringTab() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Category</label>
+                <label
+                  htmlFor={`${fieldId}-category`}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Category
+                </label>
                 <StudioSelect
+                  id={`${fieldId}-category`}
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
                   className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -910,8 +984,14 @@ function RecurringTab() {
                 </StudioSelect>
               </div>
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Interval</label>
+                <label
+                  htmlFor={`${fieldId}-interval`}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Interval
+                </label>
                 <StudioSelect
+                  id={`${fieldId}-interval`}
                   value={interval}
                   onChange={(e) => setInterval(e.target.value)}
                   className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -922,8 +1002,14 @@ function RecurringTab() {
                 </StudioSelect>
               </div>
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Next Due *</label>
+                <label
+                  htmlFor={`${fieldId}-next-due`}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Next Due *
+                </label>
                 <input
+                  id={`${fieldId}-next-due`}
                   type="date"
                   value={nextDueDate}
                   onChange={(e) => setNextDueDate(e.target.value)}
@@ -1320,6 +1406,7 @@ function AddPaymentForm({
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('');
   const [note, setNote] = useState('');
+  const fieldId = useId();
   const timeZone = useWorkspaceTimeZone();
   const [paidAt, setPaidAt] = useState(() => workspaceToday(timeZone));
 
@@ -1356,10 +1443,14 @@ function AddPaymentForm({
       </div>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <div>
-          <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
+          <label
+            htmlFor={`${fieldId}-amount`}
+            className="mb-1 block text-[11px] font-medium text-muted-foreground"
+          >
             Amount ({currency}) *
           </label>
           <input
+            id={`${fieldId}-amount`}
             type="number"
             step="0.01"
             min="0"
@@ -1376,8 +1467,14 @@ function AddPaymentForm({
           />
         </div>
         <div>
-          <label className="mb-1 block text-[11px] font-medium text-muted-foreground">Method</label>
+          <label
+            htmlFor={`${fieldId}-method`}
+            className="mb-1 block text-[11px] font-medium text-muted-foreground"
+          >
+            Method
+          </label>
           <input
+            id={`${fieldId}-method`}
             value={method}
             onChange={(e) => setMethod(e.target.value)}
             placeholder="Bank transfer"
@@ -1385,8 +1482,14 @@ function AddPaymentForm({
           />
         </div>
         <div>
-          <label className="mb-1 block text-[11px] font-medium text-muted-foreground">Date</label>
+          <label
+            htmlFor={`${fieldId}-date`}
+            className="mb-1 block text-[11px] font-medium text-muted-foreground"
+          >
+            Date
+          </label>
           <input
+            id={`${fieldId}-date`}
             type="date"
             value={paidAt}
             onChange={(e) => setPaidAt(e.target.value)}
