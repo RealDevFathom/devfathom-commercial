@@ -50,9 +50,16 @@ vi.mock('./setup-form', () => ({
 
 import ApprovalAuthenticatorSetupPage from './page';
 
-const actor = (user: Record<string, unknown>) => ({
+const actor = (
+  user: Record<string, unknown>,
+  vertical: 'PHARMACY' | 'RESTAURANT' = 'PHARMACY'
+) => ({
   session: { user: { id: 'user_1', ...user } },
-  organization: { id: 'org_1', displayName: 'Green Cross Pharmacy' },
+  organization: {
+    id: 'org_1',
+    displayName: vertical === 'PHARMACY' ? 'Green Cross Pharmacy' : 'Test Kitchen',
+    vertical,
+  },
 });
 
 describe('DEV-961 approval authenticator set-up page', () => {
@@ -119,6 +126,24 @@ describe('QA pack 04: set-up page words', () => {
       screen.getByText('No smartphone? Ask your owner, who can switch the pharmacy to PINs.')
     ).toBeTruthy();
     expect(screen.queryByText(/An administrator reset your authenticator/)).toBeNull();
+  });
+
+  it('shows restaurant PIN guidance to an owner who still needs to enroll', async () => {
+    mocks.owner = true;
+    mocks.resolveTenantActor.mockResolvedValue(
+      actor({ approvalAuthenticatorSetupRequired: true }, 'RESTAURANT')
+    );
+    try {
+      render(await ApprovalAuthenticatorSetupPage());
+      expect(
+        screen.getByText('No smartphone? Ask your owner, who can switch the restaurant to PINs.')
+      ).toBeTruthy();
+      expect(screen.queryByText(/switch the pharmacy to PINs/)).toBeNull();
+      expect(screen.getByText(/Your account opens once the app is set up/)).toBeTruthy();
+      expect(screen.getByRole('form', { name: 'Start set-up' }).dataset.owner).toBe('true');
+    } finally {
+      mocks.owner = false;
+    }
   });
 
   it('04.08: says an administrator reset the authenticator when that happened', async () => {
