@@ -773,6 +773,29 @@ describe('owner chart dashboard', () => {
     expect(screen.queryByRole('button', { name: 'All branches' })).toBeNull();
     expect(screen.queryByRole('heading', { name: 'Branches today' })).toBeNull();
   });
+  it('keeps the chart but does not rank a best day for a period with zero sales', () => {
+    state.search = 'view=live&preset=last-month';
+    state.series = state.series.map((point) => ({
+      ...point,
+      salesMinor: 0,
+      marginMinor: 0,
+      refundsMinor: 0,
+    }));
+    show();
+    const chart = within(screen.getByRole('region', { name: 'Sales and margin by day' }));
+    expect(chart.queryByText(/was the best day/i)).not.toBeInTheDocument();
+    expect(chart.getByText('No sales recorded in this period.')).toBeVisible();
+    expect(chart.getAllByRole('button', { name: /sales Rs\s0/ })).toHaveLength(30);
+    expect(chart.getByText('Average per day')).toBeVisible();
+    expect(chart.getByRole('status')).toHaveTextContent('Sales Rs 0');
+  });
+  it('keeps the average and best day when the selected period has sales', () => {
+    state.search = 'view=live&preset=last-month';
+    show();
+    const chart = screen.getByRole('region', { name: 'Sales and margin by day' });
+    expect(chart).toHaveTextContent('A typical day brings in Rs 115. Fri 30 Oct was the best day.');
+    expect(chart).not.toHaveTextContent('No sales recorded in this period.');
+  });
   it('shows an empty trading day and no invented comparison for a new business', () => {
     state.series = [{ ...state.series[0]!, salesMinor: 0, marginMinor: 0, refundsMinor: 0 }];
     state.command = query({
@@ -781,9 +804,9 @@ describe('owner chart dashboard', () => {
       freshness: { asOf: new Date().toISOString() },
     });
     show();
-    expect(screen.getByText('The chart shows the selected trading period.')).toBeVisible();
+    expect(screen.getByText('No sales recorded in this period.')).toBeVisible();
     expect(screen.getAllByText('Rs 0').length).toBeGreaterThan(0);
-    expect(screen.queryByText(/A normal day brings/)).toBeNull();
+    expect(screen.queryByText(/was the best day/i)).not.toBeInTheDocument();
   });
   it('withholds every chart with monetary data even when a previous query carries cached values', () => {
     state.catalog = query({
