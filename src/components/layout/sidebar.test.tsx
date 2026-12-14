@@ -478,6 +478,10 @@ describe.each(['mobile', 'desktop'] as const)('%s Pharmacy navigation', (surface
   it('offers the Finance role template the Reports destination it can open (DEV-519)', () => {
     const finance = PHARMACY_ROLE_TEMPLATES.find((role) => role.key === 'finance')!;
     renderNavigation({ role: 'MEMBER', capabilities: [...finance.capabilities] });
+    expect(screen.getByRole('link', { name: (name) => name.endsWith('Finance') })).toHaveAttribute(
+      'href',
+      '/pharmacy/finance'
+    );
     expect(screen.getByRole('link', { name: /Reports & Insights$/ })).toHaveAttribute(
       'href',
       '/pharmacy/reports'
