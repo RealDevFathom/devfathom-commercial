@@ -494,6 +494,7 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
 
           {/* Priority filter */}
           <StudioSelect
+            aria-label="Filter by priority"
             value={filterPriority}
             onChange={(e) => setFilterPriority(e.target.value)}
             className={cn(
@@ -512,6 +513,7 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
 
           {/* Assignee filter */}
           <StudioSelect
+            aria-label="Filter by assignee"
             value={filterAssignee}
             onChange={(e) => setFilterAssignee(e.target.value)}
             className={cn(
@@ -532,6 +534,7 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
           {/* Label filter */}
           {allLabels.length > 0 && (
             <StudioSelect
+              aria-label="Filter by label"
               value={filterLabel}
               onChange={(e) => setFilterLabel(e.target.value)}
               className={cn(
@@ -707,6 +710,7 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
                                   </button>
                                   <button
                                     onClick={() => setAddingToColumn(column.id)}
+                                    aria-label={`Add task to ${column.name}`}
                                     className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
                                   >
                                     <Plus className="h-4 w-4" />
