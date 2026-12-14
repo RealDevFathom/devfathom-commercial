@@ -11,6 +11,7 @@ import {
   type LifecycleAction,
   type OrganizationIdentityConnection,
   type OrganizationStatus,
+  type PlatformInvoice,
   type PlatformJob,
   type PrismaClient,
 } from '@/generated/prisma/client';
@@ -3997,11 +3998,19 @@ async function runCommand(
           failureReason: optionalText.optional(),
         })
         .parse(payload);
-      const invoice = await db.platformInvoice.findUnique({
-        where: { id: input.invoiceId },
-        select: { id: true, organizationId: true, total: true },
-      });
+      // Serialize settlement for this invoice before inserting or summing payments.
+      const [invoice] = await db.$queryRaw<
+        Pick<PlatformInvoice, 'id' | 'organizationId' | 'currency' | 'total'>[]
+      >`
+        SELECT id, "organizationId", currency, total
+        FROM platform_invoices
+        WHERE id = ${input.invoiceId}
+        FOR NO KEY UPDATE
+      `;
       if (!invoice) throw new PlatformSecurityError('Invoice not found.', 400);
+      if (input.currency !== invoice.currency) {
+        throw new PlatformSecurityError('Payment currency must match the invoice currency.', 400);
+      }
       const saved = await db.platformPayment.create({
         data: {
           ...input,
@@ -4009,18 +4018,23 @@ async function runCommand(
           paidAt: input.status === 'SUCCEEDED' ? new Date() : null,
         },
       });
-      const paid = await db.platformPayment.aggregate({
-        where: { invoiceId: invoice.id, status: 'SUCCEEDED' },
-        _sum: { amount: true },
-      });
-      const paidAmount = Number(paid._sum.amount ?? 0);
-      await db.platformInvoice.update({
-        where: { id: invoice.id },
-        data: {
-          status: paidAmount >= Number(invoice.total) ? 'PAID' : 'PARTIALLY_PAID',
-          paidAt: paidAmount >= Number(invoice.total) ? new Date() : null,
-        },
-      });
+      if (saved.status === 'SUCCEEDED' && saved.amount.gt(0)) {
+        // Historical payments in another currency cannot contribute to settlement either.
+        const { _sum } = await db.platformPayment.aggregate({
+          where: { invoiceId: invoice.id, currency: invoice.currency, status: 'SUCCEEDED' },
+          _sum: { amount: true },
+        });
+        if (_sum.amount?.gt(0)) {
+          const settledInFull = _sum.amount.gte(invoice.total);
+          await db.platformInvoice.update({
+            where: { id: invoice.id },
+            data: {
+              status: settledInFull ? 'PAID' : 'PARTIALLY_PAID',
+              paidAt: settledInFull ? saved.paidAt : null,
+            },
+          });
+        }
+      }
       return {
         targetType: 'PlatformPayment',
         targetId: saved.id,
