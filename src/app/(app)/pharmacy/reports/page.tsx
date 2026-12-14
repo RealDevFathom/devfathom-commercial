@@ -630,7 +630,7 @@ export default async function PharmacyReportsPage({
                 Win-back preview
               </Link>
             ) : null}
-            {catalog.permissions.owner ? (
+            {catalog.permissions.financial ? (
               <Link
                 href={`/pharmacy/reports/branch-comparison?${new URLSearchParams({ from, to })}`}
                 className={buttonVariants({ variant: 'outline', size: 'lg' })}

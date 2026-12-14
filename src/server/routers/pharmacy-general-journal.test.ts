@@ -60,14 +60,15 @@ function caller(
   context: Partial<TRPCContext> = {},
   who: { kind?: ReachKind; assigned?: string[] } = {}
 ) {
+  const member = context.session?.user.role === 'EMPLOYEE';
   return pharmacyGeneralJournalRouter.createCaller({
     db: withReach(
       {
         $transaction: mocks.transaction,
         pharmacyBranch: { findFirst: mocks.branchFindFirst },
       } as never,
-      who.kind ?? 'admin',
-      { branches: ['branch_1', 'branch_2'], assigned: who.assigned ?? ['branch_1'] }
+      who.kind ?? (member ? 'staff' : 'admin'),
+      { branches: ['branch_1', 'branch_2'], assigned: who.assigned ?? (member ? [] : ['branch_1']) }
     ),
     entitlements: { organizationId: 'org_1', enabledModules: ['pharmacy-finance'], modules: [] },
     session: {
