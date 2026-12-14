@@ -69,7 +69,15 @@ it.each([
       expectedMinor: null,
       observedMinor: null,
     };
-    const exceptions = [priceConflict, shortage];
+    const humanDetail = 'Manual price reference 25000 / 24850';
+    const humanConflict = {
+      ...priceConflict,
+      id: 'manual-1',
+      detail: humanDetail,
+      expectedMinor: 18,
+      observedMinor: 12,
+    };
+    const exceptions = [priceConflict, shortage, humanConflict];
     caller.mockResolvedValue({
       workspace: async () => ({
         branches: [{ id: 'branch-1', name: 'Synthetic branch', code: 'SYN' }],
@@ -119,6 +127,8 @@ it.each([
     expect(within(receipt).getByText(`PRICE_CONFLICT · ${status} · ${description}`)).toBeVisible();
     expect(screen.getByText(shortage.detail)).toBeVisible();
     expect(within(receipt).getByText(`SHORTAGE · ${status} · ${shortage.detail}`)).toBeVisible();
+    expect(screen.getByText(humanDetail, { exact: true })).toBeVisible();
+    expect(within(receipt).getByText(`PRICE_CONFLICT · ${status} · ${humanDetail}`)).toBeVisible();
     expect(screen.queryByText(priceConflict.detail, { exact: false })).not.toBeInTheDocument();
   }
 );

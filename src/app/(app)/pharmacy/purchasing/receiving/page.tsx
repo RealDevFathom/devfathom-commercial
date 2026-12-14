@@ -1835,7 +1835,12 @@ function receivingExceptionDescription(
 ) {
   const { kind, detail, expectedMinor, observedMinor } = exception;
   // The saved description contains raw minor units, including on historical receipts.
-  if (kind === 'PRICE_CONFLICT' && expectedMinor != null && observedMinor != null) {
+  if (
+    kind === 'PRICE_CONFLICT' &&
+    expectedMinor != null &&
+    observedMinor != null &&
+    detail === `Ordered at ${expectedMinor} per pack; invoiced at ${observedMinor}.`
+  ) {
     return `Ordered at ${money(expectedMinor)} per pack; invoiced at ${money(observedMinor)}.`;
   }
   return detail;
