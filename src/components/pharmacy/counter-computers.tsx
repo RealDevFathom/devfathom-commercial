@@ -145,10 +145,20 @@ function EnrolThisComputer({
   const [name, setName] = useState('');
   const [notice, setNotice] = useState<Notice | null>(null);
   const busy = useRef(false);
+  // Keep the secret only in this form's memory until binding. An uncertain
+  // confirmation retries the same ticket without asking for a second secret.
+  const pending = useRef<{
+    organizationId: string;
+    branchId: string;
+    name: string;
+    enrollmentToken: string;
+    secret: string;
+  } | null>(null);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy.current || !name.trim()) return;
+    const counterName = name.trim();
+    if (busy.current || !counterName) return;
     busy.current = true;
     setNotice(null);
     try {
@@ -159,7 +169,28 @@ function EnrolThisComputer({
         });
         return;
       }
-      const result = await enroll.mutateAsync({ branchId, name: name.trim() });
+      const input = { branchId, name: counterName };
+      let attempt = pending.current;
+      if (
+        !attempt ||
+        attempt.organizationId !== organizationId ||
+        attempt.branchId !== branchId ||
+        attempt.name !== counterName
+      ) {
+        const prepared = await enroll.mutateAsync(input);
+        if (prepared.stage !== 'prepared') throw new Error('Enrollment was not prepared');
+        attempt = pending.current = {
+          organizationId,
+          ...input,
+          enrollmentToken: prepared.enrollmentToken,
+          secret: prepared.secret,
+        };
+      }
+      const result = await enroll.mutateAsync({
+        ...input,
+        enrollmentToken: attempt.enrollmentToken,
+      });
+      if (result.stage !== 'enrolled') throw new Error('Enrollment was not confirmed');
       const enrolment: CounterEnrolment = {
         organizationId,
         branchId: result.device.branchId,
@@ -168,29 +199,45 @@ function EnrolThisComputer({
         enrolledAt: new Date().toISOString(),
       };
       try {
-        await adoptSecretOnThisComputer(result.secret, enrolment);
+        await adoptSecretOnThisComputer(attempt.secret, enrolment);
       } catch (error) {
         // Never leave a usable counter nobody holds: revoke the one just made.
-        await revoke.mutateAsync({ branchId, deviceId: result.device.id }).catch(() => undefined);
+        const revoked = await revoke.mutateAsync({ branchId, deviceId: result.device.id }).then(
+          () => true,
+          () => false
+        );
+        if (revoked) pending.current = null;
         setNotice({
           tone: 'alert',
-          text: `${counterSetupMessage(error)} Enrolment did not finish on this computer, so the new counter was revoked.`,
+          text: `${counterSetupMessage(error)} ${
+            revoked
+              ? 'Enrolment did not finish on this computer, so the new counter was revoked.'
+              : 'Enrolment did not finish on this computer. Retry here or check the counter list.'
+          }`,
         });
         return;
       }
+      pending.current = null;
       setName('');
       // This form unmounts once the browser is enrolled, so the parent says it.
       onDone(
         `This computer is now the counter ${enrolment.name} of ${branchName}. Prepare it for offline below.`
       );
     } catch (error) {
-      setNotice({
-        tone: 'alert',
-        text: errorText(
-          error,
-          'This computer was not enrolled. Check the connection and try again.'
-        ),
-      });
+      const refusal = error as { message?: string; data?: { code?: string } } | null;
+      if (refusal?.data?.code === 'CONFLICT' && refusal.message === 'STALE_ENROLLMENT') {
+        // This ticket cannot complete. Prepare a new one only on the next submit.
+        pending.current = null;
+        setNotice({
+          tone: 'alert',
+          text: 'This enrolment can no longer be completed. Check the counter list. To start a new enrolment, select Enrol this computer again.',
+        });
+      } else {
+        setNotice({
+          tone: 'alert',
+          text: errorText(error, 'Enrolment did not finish. Check the connection and retry here.'),
+        });
+      }
     } finally {
       busy.current = false;
       enroll.reset();
