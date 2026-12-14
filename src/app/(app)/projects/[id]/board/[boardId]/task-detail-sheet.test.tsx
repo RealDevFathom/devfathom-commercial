@@ -21,8 +21,8 @@ vi.mock('@/lib/trpc', () => ({
                     title: 'Synthetic task',
                     description: null,
                     column: { name: 'To do', board: { projectId: 'project' } },
-                    assignees: [],
-                    labels: [],
+                    assignees: [{ user: { id: 'assignee', name: 'Casey' } }],
+                    labels: [{ label: { id: 'label', name: 'Review', color: '#123A38' } }],
                     checklists: [],
                     comments: [],
                     attachments: [],
@@ -68,6 +68,18 @@ function openTask() {
 }
 
 afterEach(() => vi.restoreAllMocks());
+
+it('names task actions and connects each date field to its purpose', () => {
+  openTask();
+
+  expect(screen.getByLabelText('Due Date')).toHaveAttribute('type', 'date');
+  expect(screen.getByLabelText('Time entry date')).toHaveAttribute('type', 'date');
+  expect(screen.getByRole('button', { name: 'Remove Review label' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Remove Casey from assignees' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Add checklist' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Log time' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Post comment' })).toBeDisabled();
+});
 
 describe('board task sheet dismissal', () => {
   it('opens a named modal, focuses Close, and returns to the opener on Escape', async () => {
