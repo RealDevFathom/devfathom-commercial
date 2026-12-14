@@ -851,3 +851,53 @@ describe('team heading count (QA pack 12)', () => {
     expect(screen.getByText('1 team member across 1 departments.')).toBeVisible();
   });
 });
+
+describe('team directory accessibility', () => {
+  beforeEach(() => {
+    state.modules = ['admin', 'hr'];
+    state.directory.mockReturnValue({
+      data: [
+        {
+          id: 'casey',
+          name: 'Casey Brooks',
+          title: 'Designer',
+          department: 'DESIGN',
+          role: 'EMPLOYEE',
+          _count: { projectMembers: 0, assignedTasks: 0 },
+        },
+        {
+          id: 'sam',
+          name: 'Sam Patel',
+          title: 'Engineer',
+          department: 'ENGINEERING',
+          role: 'EMPLOYEE',
+          _count: { projectMembers: 0, assignedTasks: 0 },
+        },
+      ],
+      isLoading: false,
+    } as never);
+  });
+
+  it('puts member names directly below the Team heading without changing their links', () => {
+    render(<TeamContent />);
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Team' })).toBeVisible();
+    expect(screen.getAllByRole('heading', { level: 2 })).toEqual([
+      screen.getByRole('heading', { level: 2, name: 'Casey Brooks' }),
+      screen.getByRole('heading', { level: 2, name: 'Sam Patel' }),
+    ]);
+    expect(screen.getByRole('link', { name: /Casey Brooks/ })).toHaveAttribute(
+      'href',
+      '/team/casey'
+    );
+  });
+
+  it('keeps the empty results heading at level two after filtering', () => {
+    render(<TeamContent />);
+    fireEvent.change(screen.getByPlaceholderText('Search by name or role...'), {
+      target: { value: 'No such member' },
+    });
+
+    expect(screen.getByRole('heading', { level: 2, name: 'No team members found' })).toBeVisible();
+  });
+});
