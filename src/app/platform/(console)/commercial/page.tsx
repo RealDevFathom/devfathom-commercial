@@ -1,9 +1,11 @@
 import { Plus } from 'lucide-react';
+import Link from 'next/link';
 import {
   PlatformCommandButton,
   PlatformCommandForm,
 } from '@/components/platform/platform-command-form';
 import { PlatformPageHeading, PlatformStatus } from '@/components/platform/platform-ui';
+import { buttonVariants } from '@/components/ui/button';
 import { withPlatformDb } from '@/lib/tenancy/scoped-db';
 import { requirePlatformRead } from '@/lib/platform/page-access';
 
@@ -122,6 +124,14 @@ export default async function CommercialPage() {
         eyebrow="Commercial / contract ledger"
         title="Commercial control"
         description="Contract value, seats, modules, expiry, grace, renewals, invoices, and cash application in one auditable ledger."
+        action={
+          <Link
+            href="/platform/commercial/paid-review"
+            className={buttonVariants({ variant: 'outline', size: 'touch' })}
+          >
+            Review historical Paid invoices
+          </Link>
+        }
       />
 
       <section className="mt-7 grid gap-px overflow-hidden rounded-lg border border-border-subtle bg-border-subtle shadow-none md:grid-cols-3">
