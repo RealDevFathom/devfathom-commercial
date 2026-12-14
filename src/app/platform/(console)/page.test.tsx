@@ -30,15 +30,13 @@ beforeEach(() => {
     run({
       organization: { groupBy: mocks.groupBy, findMany: vi.fn().mockResolvedValue([]) },
       platformContract: {
-        aggregate: vi.fn().mockResolvedValue({ _sum: { value: 0 }, _count: { _all: 0 } }),
+        groupBy: vi.fn().mockResolvedValue([]),
         findMany: vi.fn().mockResolvedValue([]),
       },
       platformOpportunity: {
         aggregate: vi.fn().mockResolvedValue({ _sum: { estimatedValue: 0 }, _count: 0 }),
       },
-      platformInvoice: {
-        aggregate: vi.fn().mockResolvedValue({ _sum: { total: 0 }, _count: { _all: 0 } }),
-      },
+      $queryRaw: vi.fn().mockResolvedValue([]),
       platformJob: { groupBy: vi.fn().mockResolvedValue([]) },
     })
   );

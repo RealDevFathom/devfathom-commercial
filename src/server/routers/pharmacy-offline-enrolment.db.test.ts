@@ -17,13 +17,13 @@ vi.mock('@/lib/pharmacy/offline-cash-selling', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/pharmacy/offline-cash-selling')>();
   return {
     ...actual,
-    readOfflineCashSelling: vi.fn(async (...args: Parameters<typeof actual.readOfflineCashSelling>) =>
-      selling.on ? { enabled: true, available: true } : actual.readOfflineCashSelling(...args)
+    readOfflineCashSelling: vi.fn(
+      async (...args: Parameters<typeof actual.readOfflineCashSelling>) =>
+        selling.on ? { enabled: true, available: true } : actual.readOfflineCashSelling(...args)
     ),
     counterSetAsidesInForce: vi.fn(async () => selling.on),
   };
 });
-
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 if (databaseUrl) process.env.DATABASE_URL = databaseUrl;
@@ -95,6 +95,21 @@ function mounted() {
 }
 type Api = ReturnType<ReturnType<typeof mounted>['createCaller']>;
 type OfflineCaller = ReturnType<(typeof offlineRouter)['createCaller']>;
+
+type EnrollmentInput = { branchId: string; name: string };
+
+async function prepareEnrollment(api: OfflineCaller, input: EnrollmentInput) {
+  const prepared = await api.enroll(input);
+  if (prepared.stage !== 'prepared') throw new Error('expected a prepared enrollment');
+  return prepared;
+}
+
+async function enrollForTest(api: OfflineCaller, input: EnrollmentInput) {
+  const { secret, enrollmentToken } = await prepareEnrollment(api, input);
+  const result = await api.enroll({ ...input, enrollmentToken });
+  if (result.stage !== 'enrolled') throw new Error('expected a confirmed enrollment');
+  return { device: result.device, secret };
+}
 
 function act<T>(user: Person, run: (api: OfflineCaller) => Promise<T>): Promise<T> {
   return withTenantDb(
@@ -387,9 +402,164 @@ afterAll(async () => {
 });
 
 describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABAC)', () => {
+  it('recovers the original row after response loss and allows a separate same-name enrollment', async () => {
+    const input = { branchId: ids.branchA, name: 'Interrupted enrollment' };
+    const prepared = await act(ownerA, (api) => prepareEnrollment(api, input));
+    const rows = () =>
+      withTenantDb(ids.orgA, (db) =>
+        db.pharmacyRegisteredDevice.findMany({ where: input, orderBy: { id: 'asc' } })
+      );
+    expect(await rows()).toEqual([]);
+
+    const confirmation = { ...input, enrollmentToken: prepared.enrollmentToken };
+    // Model a response lost after the first transaction committed.
+    await act(ownerA, (api) => api.enroll(confirmation));
+    const [original] = await rows();
+    expect(original).toMatchObject({ status: 'ACTIVE', enrolledByActorId: ownerA.id });
+    const retry = await act(ownerA, (api) => api.enroll(confirmation));
+    expect(retry).toEqual({ stage: 'enrolled', device: { id: original!.id, ...input } });
+    expect(await rows()).toEqual([original]);
+    await withTenantDb(ids.orgA, async (db) => {
+      expect((await devices.resolvePharmacyCounterBySecret(db, prepared.secret))?.id).toBe(
+        original!.id
+      );
+      const audits = await db.auditLog.findMany({ where: { action: 'pharmacyOffline.enroll' } });
+      expect(JSON.stringify(audits)).not.toContain(prepared.enrollmentToken);
+      expect(JSON.stringify(audits)).not.toContain(prepared.secret);
+    });
+
+    const distinct = await act(ownerA, (api) => enrollForTest(api, input));
+    expect(distinct.secret).not.toBe(prepared.secret);
+    expect(distinct.device.id).not.toBe(original!.id);
+    expect((await rows()).map((row) => row.id).sort()).toEqual(
+      [original!.id, distinct.device.id].sort()
+    );
+  });
+
+  it('rejects expired uncommitted tickets but recovers a still-active committed enrollment', async () => {
+    const branchId = ids.branchA;
+    const uncommitted = { branchId, name: 'Expired uncommitted enrollment' };
+    const committed = { branchId, name: 'Expired committed enrollment' };
+    const rows = () =>
+      withTenantDb(ids.orgA, (db) =>
+        db.pharmacyRegisteredDevice.findMany({
+          where: { branchId, name: { in: [uncommitted.name, committed.name] } },
+        })
+      );
+    const issuedAt = Date.now();
+    // Advance application time without faking any database or runner timers.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(issuedAt);
+      const unusedTicket = await act(ownerA, (api) => prepareEnrollment(api, uncommitted));
+      const usedTicket = await act(ownerA, (api) => prepareEnrollment(api, committed));
+      const confirm = { ...committed, enrollmentToken: usedTicket.enrollmentToken };
+      const enrolled = await act(ownerA, (api) => api.enroll(confirm));
+      if (enrolled.stage !== 'enrolled') throw new Error('expected a confirmed enrollment');
+      const originalRows = await rows();
+      expect(originalRows).toHaveLength(1);
+      expect(originalRows[0]).toMatchObject({ id: enrolled.device.id, status: 'ACTIVE' });
+
+      // Past the ten-minute ticket lifetime, but well within the device credential's.
+      vi.setSystemTime(issuedAt + 11 * 60_000);
+      await expect(
+        act(ownerA, (api) =>
+          api.enroll({ ...uncommitted, enrollmentToken: unusedTicket.enrollmentToken })
+        )
+      ).rejects.toMatchObject({ code: 'CONFLICT', message: 'STALE_ENROLLMENT' });
+      await expect(act(ownerA, (api) => api.enroll(confirm))).resolves.toEqual({
+        stage: 'enrolled',
+        device: enrolled.device,
+      });
+      expect(await rows()).toEqual(originalRows);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('serializes concurrent confirmations at the PostgreSQL primary key', async () => {
+    const input = { branchId: ids.branchA, name: 'Concurrent enrollment' };
+    const { enrollmentToken } = await act(ownerA, (api) => prepareEnrollment(api, input));
+    const inserted = latch();
+    const release = latch();
+    const confirm = (api: OfflineCaller) => api.enroll({ ...input, enrollmentToken });
+    const first = act(ownerA, async (api) => {
+      const result = await confirm(api).finally(inserted.open);
+      await release.opened;
+      return result;
+    });
+    void first.catch(() => inserted.open());
+    await inserted.opened;
+    const second = act(ownerA, confirm);
+    try {
+      expect(await stillWaiting(second)).toBe(true);
+    } finally {
+      release.open();
+      await Promise.allSettled([first, second]);
+    }
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(firstResult.stage).toBe('enrolled');
+    expect(secondResult).toEqual(firstResult);
+    expect(
+      await withTenantDb(ids.orgA, (db) => db.pharmacyRegisteredDevice.count({ where: input }))
+    ).toBe(1);
+  });
+
+  it('keeps the enrollment scoped to its tenant, branch, manager, and name', async () => {
+    const input = { branchId: ids.branchA2, name: 'Scoped enrollment' };
+    const { enrollmentToken } = await act(ownerA, (api) => prepareEnrollment(api, input));
+    const confirm = { ...input, enrollmentToken };
+    for (const [actor, attempt, code] of [
+      [ownerA, { ...confirm, branchId: ids.branchA }, 'BAD_REQUEST'],
+      [ownerA, { ...confirm, name: 'Altered name' }, 'BAD_REQUEST'],
+      [managerA, confirm, 'BAD_REQUEST'],
+      [ownerB, { ...confirm, branchId: ids.branchB }, 'BAD_REQUEST'],
+      [ownerB, confirm, 'FORBIDDEN'],
+      [cashierA, confirm, 'FORBIDDEN'],
+    ] as const) {
+      await expect(act(actor, (api) => api.enroll(attempt))).rejects.toMatchObject({ code });
+    }
+    for (const org of [ids.orgA, ids.orgB]) {
+      expect(
+        await withTenantDb(org, (db) =>
+          db.pharmacyRegisteredDevice.count({
+            where: { name: { in: [input.name, 'Altered name'] } },
+          })
+        )
+      ).toBe(0);
+    }
+    expect(await act(ownerA, (api) => api.enroll(confirm))).toMatchObject({ stage: 'enrolled' });
+  });
+
+  it('does not replace a rotated key or reactivate a revoked counter on retry', async () => {
+    for (const operation of ['rotate', 'revoke'] as const) {
+      const input = { branchId: ids.branchA, name: 'Enrollment before ' + operation };
+      const { enrollmentToken, secret } = await act(ownerA, (api) => prepareEnrollment(api, input));
+      const confirm = { ...input, enrollmentToken };
+      const enrolled = await act(ownerA, (api) => api.enroll(confirm));
+      if (enrolled.stage !== 'enrolled') throw new Error('expected a confirmed enrollment');
+      const target = { branchId: input.branchId, deviceId: enrolled.device.id };
+      if (operation === 'rotate') await act(ownerA, (api) => api.rotate(target));
+      else await act(ownerA, (api) => api.revoke(target));
+      const rows = () =>
+        withTenantDb(ids.orgA, (db) => db.pharmacyRegisteredDevice.findMany({ where: input }));
+      const afterChange = await rows();
+      expect(afterChange).toHaveLength(1);
+      await expect(act(ownerA, (api) => api.enroll(confirm))).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: 'STALE_ENROLLMENT',
+      });
+      expect(await rows()).toEqual(afterChange);
+      await withTenantDb(ids.orgA, async (db) => {
+        const original = await devices.resolvePharmacyCounterBySecret(db, secret);
+        expect(original?.status ?? null).toBe(operation === 'revoke' ? 'REVOKED' : null);
+      });
+    }
+  });
+
   it('enrols for the owner, returns the secret once and never lists it', async () => {
     const enrolled = await act(ownerA, (api) =>
-      api.enroll({ branchId: ids.branchA, name: 'Front counter' })
+      enrollForTest(api, { branchId: ids.branchA, name: 'Front counter' })
     );
     expect(enrolled.secret).toMatch(/^pcd_[A-Za-z0-9_-]{43}$/);
     expect(enrolled.device).toEqual({
@@ -412,7 +582,7 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
 
   it('rotates: the new secret works and the old one never resolves again', async () => {
     const enrolled = await act(ownerA, (api) =>
-      api.enroll({ branchId: ids.branchA, name: 'Rotating counter' })
+      enrollForTest(api, { branchId: ids.branchA, name: 'Rotating counter' })
     );
     const rotated = await act(ownerA, (api) =>
       api.rotate({ branchId: ids.branchA, deviceId: enrolled.device.id })
@@ -428,7 +598,7 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
 
   it('revokes, and refuses to rotate a revoked counter', async () => {
     const enrolled = await act(ownerA, (api) =>
-      api.enroll({ branchId: ids.branchA, name: 'Lost counter' })
+      enrollForTest(api, { branchId: ids.branchA, name: 'Lost counter' })
     );
     const revoked = await act(ownerA, (api) =>
       api.revoke({ branchId: ids.branchA, deviceId: enrolled.device.id })
@@ -445,10 +615,10 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
 
   it('refuses enrol, rotate, revoke, the list and the plan to a cashier', async () => {
     const enrolled = await act(ownerA, (api) =>
-      api.enroll({ branchId: ids.branchA, name: 'Cashier target' })
+      enrollForTest(api, { branchId: ids.branchA, name: 'Cashier target' })
     );
     const attempts: Array<(api: OfflineCaller) => Promise<unknown>> = [
-      (api) => api.enroll({ branchId: ids.branchA, name: 'Sneaky' }),
+      (api) => enrollForTest(api, { branchId: ids.branchA, name: 'Sneaky' }),
       (api) => api.rotate({ branchId: ids.branchA, deviceId: enrolled.device.id }),
       (api) => api.revoke({ branchId: ids.branchA, deviceId: enrolled.device.id }),
       (api) => api.counters({ branchId: ids.branchA }),
@@ -470,10 +640,12 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
 
   it("refuses another tenant's owner on this tenant's branch and counters", async () => {
     const enrolled = await act(ownerA, (api) =>
-      api.enroll({ branchId: ids.branchA, name: 'Tenant A counter' })
+      enrollForTest(api, { branchId: ids.branchA, name: 'Tenant A counter' })
     );
     expect(
-      await refusal(act(ownerB, (api) => api.enroll({ branchId: ids.branchA, name: 'Cross' })))
+      await refusal(
+        act(ownerB, (api) => enrollForTest(api, { branchId: ids.branchA, name: 'Cross' }))
+      )
     ).toMatchObject({ code: 'FORBIDDEN', message: 'branch_unavailable' });
     expect(
       await refusal(act(ownerB, (api) => api.counters({ branchId: ids.branchA })))
@@ -497,55 +669,75 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
   });
 
   it('DEV-957 phase 2: the receipt-number gap report is for an assigned administrator of this tenant only', async () => {
-    expect(await refusal(act(cashierA, (api) => api.receiptNumberGaps({ branchId: ids.branchA })))).toMatchObject({
+    expect(
+      await refusal(act(cashierA, (api) => api.receiptNumberGaps({ branchId: ids.branchA })))
+    ).toMatchObject({
       code: 'FORBIDDEN',
     });
-    expect(await refusal(act(managerA, (api) => api.receiptNumberGaps({ branchId: ids.branchA })))).toMatchObject({
+    expect(
+      await refusal(act(managerA, (api) => api.receiptNumberGaps({ branchId: ids.branchA })))
+    ).toMatchObject({
       code: 'FORBIDDEN',
       message: 'branch_unavailable',
     });
-    expect(await refusal(act(ownerB, (api) => api.receiptNumberGaps({ branchId: ids.branchA })))).toMatchObject({
+    expect(
+      await refusal(act(ownerB, (api) => api.receiptNumberGaps({ branchId: ids.branchA })))
+    ).toMatchObject({
       code: 'FORBIDDEN',
     });
-    expect(Array.isArray(await act(ownerA, (api) => api.receiptNumberGaps({ branchId: ids.branchA })))).toBe(true);
+    expect(
+      Array.isArray(await act(ownerA, (api) => api.receiptNumberGaps({ branchId: ids.branchA })))
+    ).toBe(true);
   });
 
   it('DEV-957 phase 2 (review B1): offline cash selling is off, and nobody can switch it on', async () => {
     // The product state: off, and not available (no test override).
     selling.on = false;
     try {
-    expect(await act(ownerA, (api) => api.offlineCashSelling({ branchId: ids.branchA }))).toEqual({
-      enabled: false,
-      available: false,
-      message: 'Offline cash selling becomes available when sending offline sales to the server is ready.',
-    });
-    // Refused for everyone, the organisation's administrator included; nothing is written.
-    expect(
-      await refusal(act(ownerA, (api) => api.setOfflineCashSelling({ branchId: ids.branchA, enabled: true })))
-    ).toMatchObject({
-      code: 'PRECONDITION_FAILED',
-      message: 'Offline cash selling becomes available when sending offline sales to the server is ready.',
-    });
-    for (const person of [cashierA, ownerB])
+      expect(await act(ownerA, (api) => api.offlineCashSelling({ branchId: ids.branchA }))).toEqual(
+        {
+          enabled: false,
+          available: false,
+          message:
+            'Offline cash selling becomes available when sending offline sales to the server is ready.',
+        }
+      );
+      // Refused for everyone, the organisation's administrator included; nothing is written.
       expect(
-        await refusal(act(person, (api) => api.setOfflineCashSelling({ branchId: ids.branchA, enabled: true })))
-      ).toMatchObject({ code: 'FORBIDDEN' });
-    expect(
-      await refusal(act(managerA, (api) => api.offlineCashSelling({ branchId: ids.branchA })))
-    ).toMatchObject({ code: 'FORBIDDEN', message: 'branch_unavailable' });
-    // Every price list a counter is signed says so.
-    expect(await act(ownerA, (api) => api.offlineCashSelling({ branchId: ids.branchA }))).toMatchObject({
-      enabled: false,
-    });
-    // Review round 2: and nothing is proposed to be set aside for a counter.
-    const counter = await act(ownerA, (api) =>
-      api.enroll({ branchId: ids.branchA, name: 'Switch-off counter' })
-    );
-    expect(
-      await act(ownerA, (api) =>
-        api.preparationPlan({ branchId: ids.branchA, deviceId: counter.device.id })
-      )
-    ).toMatchObject({ lots: [], settingAside: false });
+        await refusal(
+          act(ownerA, (api) => api.setOfflineCashSelling({ branchId: ids.branchA, enabled: true }))
+        )
+      ).toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message:
+          'Offline cash selling becomes available when sending offline sales to the server is ready.',
+      });
+      for (const person of [cashierA, ownerB])
+        expect(
+          await refusal(
+            act(person, (api) =>
+              api.setOfflineCashSelling({ branchId: ids.branchA, enabled: true })
+            )
+          )
+        ).toMatchObject({ code: 'FORBIDDEN' });
+      expect(
+        await refusal(act(managerA, (api) => api.offlineCashSelling({ branchId: ids.branchA })))
+      ).toMatchObject({ code: 'FORBIDDEN', message: 'branch_unavailable' });
+      // Every price list a counter is signed says so.
+      expect(
+        await act(ownerA, (api) => api.offlineCashSelling({ branchId: ids.branchA }))
+      ).toMatchObject({
+        enabled: false,
+      });
+      // Review round 2: and nothing is proposed to be set aside for a counter.
+      const counter = await act(ownerA, (api) =>
+        enrollForTest(api, { branchId: ids.branchA, name: 'Switch-off counter' })
+      );
+      expect(
+        await act(ownerA, (api) =>
+          api.preparationPlan({ branchId: ids.branchA, deviceId: counter.device.id })
+        )
+      ).toMatchObject({ lots: [], settingAside: false });
     } finally {
       selling.on = true;
     }
@@ -553,7 +745,7 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
 
   it('DEV-957 phase 2 (review B2): a manager records what was done with an unsent sale a revoked counter kept, audited', async () => {
     const counter = await act(ownerA, (api) =>
-      api.enroll({ branchId: ids.branchA, name: 'Kept-sales counter' })
+      enrollForTest(api, { branchId: ids.branchA, name: 'Kept-sales counter' })
     );
     await act(ownerA, (api) => api.revoke({ branchId: ids.branchA, deviceId: counter.device.id }));
     const input = {
@@ -569,18 +761,24 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
       note: 'Entered as bill 4512',
     };
     // Not a cashier, not an unassigned manager, not another tenant.
-    expect(await refusal(act(cashierA, (api) => api.recordUnsentOfflineSale(input)))).toMatchObject({
-      code: 'FORBIDDEN',
-    });
-    expect(await refusal(act(managerA, (api) => api.recordUnsentOfflineSale(input)))).toMatchObject({
-      code: 'FORBIDDEN',
-      message: 'branch_unavailable',
-    });
+    expect(await refusal(act(cashierA, (api) => api.recordUnsentOfflineSale(input)))).toMatchObject(
+      {
+        code: 'FORBIDDEN',
+      }
+    );
+    expect(await refusal(act(managerA, (api) => api.recordUnsentOfflineSale(input)))).toMatchObject(
+      {
+        code: 'FORBIDDEN',
+        message: 'branch_unavailable',
+      }
+    );
     expect(await refusal(act(ownerB, (api) => api.recordUnsentOfflineSale(input)))).toMatchObject({
       code: 'FORBIDDEN',
     });
     expect(
-      await refusal(act(ownerA, (api) => api.recordUnsentOfflineSale({ ...input, deviceId: 'no_such_counter' })))
+      await refusal(
+        act(ownerA, (api) => api.recordUnsentOfflineSale({ ...input, deviceId: 'no_such_counter' }))
+      )
     ).toMatchObject({ code: 'NOT_FOUND' });
     expect(await act(ownerA, (api) => api.recordUnsentOfflineSale(input))).toEqual({
       recorded: true,
@@ -650,7 +848,7 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
 
   it('refuses a non-ADMIN with admin:access at a branch they are not assigned to (branch_unavailable)', async () => {
     const attempts: Array<(api: OfflineCaller) => Promise<unknown>> = [
-      (api) => api.enroll({ branchId: ids.branchA, name: 'Unassigned manager' }),
+      (api) => enrollForTest(api, { branchId: ids.branchA, name: 'Unassigned manager' }),
       (api) => api.counters({ branchId: ids.branchA }),
     ];
     for (const attempt of attempts)
@@ -659,7 +857,7 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
         message: 'branch_unavailable',
       });
     const atOwnBranch = await act(managerA, (api) =>
-      api.enroll({ branchId: ids.branchA2, name: 'Assigned manager counter' })
+      enrollForTest(api, { branchId: ids.branchA2, name: 'Assigned manager counter' })
     );
     expect(atOwnBranch.device.branchId).toBe(ids.branchA2);
     const unassigned = await withTenantDb(ids.orgA, (tx) =>
@@ -670,7 +868,7 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
 
   it('refuses a branch id that is absent exactly as one the manager is not assigned to', async () => {
     const attempts: Array<(branchId: string) => (api: OfflineCaller) => Promise<unknown>> = [
-      (branchId) => (api) => api.enroll({ branchId, name: 'Absent branch counter' }),
+      (branchId) => (api) => enrollForTest(api, { branchId, name: 'Absent branch counter' }),
       (branchId) => (api) => api.counters({ branchId }),
     ];
     for (const attempt of attempts) {
@@ -688,10 +886,10 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
     const { grantDeviceLotQuota } = await import('@/lib/pharmacy/offline-quotas');
     const lot = await stock('release', {}, { units: 12 });
     const first = await act(ownerA, (api) =>
-      api.enroll({ branchId: ids.branchA, name: 'Releasing counter' })
+      enrollForTest(api, { branchId: ids.branchA, name: 'Releasing counter' })
     );
     const second = await act(ownerA, (api) =>
-      api.enroll({ branchId: ids.branchA, name: 'Receiving counter' })
+      enrollForTest(api, { branchId: ids.branchA, name: 'Receiving counter' })
     );
     const scope = { organizationId: ids.orgA, branchId: ids.branchA, actorId: ids.ownerA };
     const bucket = { inventoryLotId: lot.lotId, stockLocationId: locationId };
@@ -779,7 +977,10 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
       expect(after.revokedHolds).toBe(0);
       const free = after.onHand - after.heldByAll;
       const other = await act(ownerA, (api) =>
-        api.enroll({ branchId: ids.branchA, name: `Other counter ${randomUUID().slice(0, 6)}` })
+        enrollForTest(api, {
+          branchId: ids.branchA,
+          name: `Other counter ${randomUUID().slice(0, 6)}`,
+        })
       );
       const grant = (units: number) =>
         withTenantDb(ids.orgA, (tx) =>
@@ -800,7 +1001,7 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
       const { grantDeviceLotQuota } = await import('@/lib/pharmacy/offline-quotas');
       const lot = await stock('race-a', {}, { units: 8 });
       const counter = await act(ownerA, (api) =>
-        api.enroll({ branchId: ids.branchA, name: 'Racing counter A' })
+        enrollForTest(api, { branchId: ids.branchA, name: 'Racing counter A' })
       );
       const checked = latch();
       const go = latch();
@@ -838,7 +1039,7 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
       const { grantDeviceLotQuota } = await import('@/lib/pharmacy/offline-quotas');
       const lot = await stock('race-b', {}, { units: 8 });
       const counter = await act(ownerA, (api) =>
-        api.enroll({ branchId: ids.branchA, name: 'Racing counter B' })
+        enrollForTest(api, { branchId: ids.branchA, name: 'Racing counter B' })
       );
       const revokedRow = latch();
       const go = latch();
@@ -879,7 +1080,7 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
     it('a receipt block reserved while the revoke is in progress waits and is refused', async () => {
       const { reserveReceiptNumberBlock } = await import('@/lib/pharmacy/offline-receipt-leases');
       const counter = await act(ownerA, (api) =>
-        api.enroll({ branchId: ids.branchA, name: 'Racing counter C' })
+        enrollForTest(api, { branchId: ids.branchA, name: 'Racing counter C' })
       );
       const revokedRow = latch();
       const go = latch();
@@ -916,10 +1117,10 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
 
   it('plans only safe over-the-counter stock, at half on hand capped at 20, net of other counters', async () => {
     const counter = await act(ownerA, (api) =>
-      api.enroll({ branchId: ids.branchA, name: 'Planning counter' })
+      enrollForTest(api, { branchId: ids.branchA, name: 'Planning counter' })
     );
     const other = await act(ownerA, (api) =>
-      api.enroll({ branchId: ids.branchA, name: 'Other counter' })
+      enrollForTest(api, { branchId: ids.branchA, name: 'Other counter' })
     );
     const otc = await stock('otc', {}, { units: 30 });
     const big = await stock('big', {}, { units: 100 });
@@ -970,7 +1171,7 @@ describeIfDatabase('DEV-957 counter enrolment procedures (runtime role, real ABA
 describeIfDatabase('DEV-957 phase 3 credential rotation', () => {
   it('rotates a prepared counter with its own valid session and replaces the old credential', async () => {
     const { device, secret } = await act(ownerA, (api) =>
-      api.enroll({ branchId: ids.branchA, name: 'Local rotation fixture' })
+      enrollForTest(api, { branchId: ids.branchA, name: 'Local rotation fixture' })
     );
     const { reserveReceiptNumberBlock } = await import('@/lib/pharmacy/offline-receipt-leases');
     await withTenantDb(ids.orgA, (db) =>
@@ -1021,7 +1222,7 @@ describeIfDatabase('DEV-957 phase 3 credential rotation', () => {
 
   it('keeps the current credential when a different computer tries to rotate a prepared counter', async () => {
     const enrolled = await act(ownerA, (api) =>
-      api.enroll({ branchId: ids.branchA, name: 'Prepared counter' })
+      enrollForTest(api, { branchId: ids.branchA, name: 'Prepared counter' })
     );
     const { reserveReceiptNumberBlock } = await import('@/lib/pharmacy/offline-receipt-leases');
     await withTenantDb(ids.orgA, (db) =>

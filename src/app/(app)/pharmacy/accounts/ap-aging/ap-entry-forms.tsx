@@ -202,12 +202,14 @@ export function PayApInvoiceForm({
   initialKey,
   now,
   invoices,
+  maySelfApproveSupplierPayment = false,
 }: {
   branchId: string;
   initialKey: string;
   /** The workspace wall-clock minute (`YYYY-MM-DDTHH:mm`) when the page rendered. */
   now: string;
   invoices: readonly PayableInvoice[];
+  maySelfApproveSupplierPayment?: boolean;
 }) {
   const { key, formKey, state, onSubmit, pending, invalid } = useEntryAction(
     payApInvoiceFromForm,
@@ -259,6 +261,24 @@ export function PayApInvoiceForm({
             <option value="BANK">Bank</option>
           </StudioSelect>
         </label>
+        {!maySelfApproveSupplierPayment && (
+          <>
+            <label className="text-sm">
+              Approving administrator’s email (when required)
+              <Input name="approverEmail" type="email" autoComplete="off" />
+            </label>
+            <label className="text-sm">
+              Administrator approval PIN or code (when required)
+              <Input
+                type="password"
+                name="pin"
+                autoComplete="off"
+                inputMode="numeric"
+                maxLength={8}
+              />
+            </label>
+          </>
+        )}
         <label className={fieldClass}>
           Payment reference
           <Input
