@@ -210,6 +210,7 @@ export function DailyChart({
       : unit === 'month'
         ? currentDate.slice(0, 7) + '-01'
         : currentDate);
+  const noSales = days.length > 0 && days.every((day) => day.salesMinor === 0);
   const complete = days.filter((day) => day.date !== currentBucket);
   const avg =
     complete.length && points.length >= 14
@@ -233,6 +234,8 @@ export function DailyChart({
           <p>
             {!fullPeriod && today?.salesMinor === 0 ? (
               'No sales yet today.'
+            ) : noSales ? (
+              'No sales recorded in this period.'
             ) : avg != null && best ? (
               <>
                 A typical {unit} brings in <b>{money(avg)}</b>. {labelFor(best.date)} was the best{' '}
