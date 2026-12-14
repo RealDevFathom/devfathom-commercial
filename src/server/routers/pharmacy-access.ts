@@ -1,3 +1,6 @@
+import { canAccessPharmacyFinance } from '@/lib/pharmacy/finance-access';
+import { reachedBranchIds } from '@/lib/pharmacy/finance-branch-reach';
+import { hasModule } from '@/lib/entitlements';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { can, subjectFromSession } from '@/lib/abac';
@@ -40,6 +43,7 @@ export const PHARMACY_NAVIGATION_CAPABILITIES = [
   'pharmacy:safety',
   'pharmacy:inventory',
   'pharmacy:manage',
+  'finance:read',
   'pharmacy:shift-close',
 ] as const satisfies readonly Action[];
 
@@ -81,6 +85,19 @@ export const pharmacyAccessRouter = router({
             const { granted, branches } = await pharmacyReportAccessDetail(ctx);
             allowed = branches === 'ALL' || branches.length > 0;
             reportsGranted = granted && allowed;
+          } else if (capability === 'finance:read') {
+            allowed =
+              hasModule(ctx.entitlements, 'pharmacy-finance') &&
+              (await canAccessPharmacyFinance(user, options));
+            if (allowed && user.role !== 'ADMIN') {
+              const org = ctx.entitlements.organizationId;
+              allowed = Boolean(
+                org &&
+                ctx.organization?.id === org &&
+                (!user.organizationId || user.organizationId === org) &&
+                (await reachedBranchIds(ctx.db, { organizationId: org, actorId: user.id })).length
+              );
+            }
           } else allowed = await can(subject, capability, undefined, options);
           return allowed ? capability : null;
         })

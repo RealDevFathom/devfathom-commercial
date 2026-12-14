@@ -29,6 +29,12 @@ describe('recorded cheque maturity evidence', () => {
     expect(chequeMaturityMonths(rows)).toEqual([{ month: '2026-10', entries: [rows[0]] }]);
   });
 
+  it('excludes pending and cancelled drafts from issued cheque maturities', () => {
+    expect(
+      chequeMaturityEvidence([cheque({ status: 'PENDING' }), cheque({ status: 'CANCELLED' })])
+    ).toEqual([]);
+  });
+
   it('keeps PDC, cleared, bounced, reversed and unknown states distinct', () => {
     expect(
       chequeMaturityEvidence([

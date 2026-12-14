@@ -2,7 +2,7 @@
  * CEO-JVCORE-20261025: authorization and audit for the pharmacy general
  * journal.
  *
- * The router's base procedure already runs the audited `admin:access` ABAC
+ * The router's base procedure already runs the audited member capability
  * check and records an independent tRPC audit row for every call, allowed or
  * denied. This module adds what a prefixless server caller (a page) would
  * otherwise skip, all BEFORE any voucher row is read:
@@ -45,7 +45,6 @@ export async function authorizeGeneralJournal(
 ): Promise<GeneralJournalScope> {
   const user = ctx.session?.user;
   if (!user?.id) throw new TRPCError({ code: 'UNAUTHORIZED' });
-  if (user.role !== 'ADMIN') forbidden('Owner finance access is required.');
   const organizationId = ctx.entitlements?.organizationId;
   if (
     !organizationId ||
