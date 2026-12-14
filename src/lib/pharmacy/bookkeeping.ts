@@ -1,3 +1,11 @@
+import {
+  outflowPolicy,
+  type OutflowPosting,
+  identifyOutflowSupplier,
+  isPaymentOutflow,
+  outflowKinds,
+} from './accounts/outflow-policy';
+import { authorizeSupplierPayment } from './accounts/supplier-payment-approval';
 import { pharmacyCalendarDayRange } from './business-day';
 import type {
   Currency,
@@ -132,7 +140,10 @@ export function isNativeApSettlementTransaction(transaction: { idempotencyKey: s
 }
 
 /** Internal capability passed only by the native AP settlement commands. */
-export type NativeApSettlementCapability = { nativeApSettlement?: true };
+export type NativeApSettlementCapability = {
+  nativeApSettlement?: true;
+  approvedPosting?: OutflowPosting;
+};
 
 /**
  * DEV-877: an operational caller that already serializes on its own row lock
@@ -192,7 +203,8 @@ export async function postBookkeepingTransaction(
   db: ScopedDb,
   scope: BookkeepingScope,
   input: PostBookkeepingInput,
-  options: NativeApSettlementCapability & OperationalPostingOption = {}
+  options: NativeApSettlementCapability &
+    OperationalPostingOption & { saveOutflowDraft?: true } = {}
 ) {
   if (isNativeApSettlementTransaction(input) && !options.nativeApSettlement)
     throw new PharmacyBookkeepingError('NATIVE_AP_SETTLEMENT');
@@ -211,18 +223,25 @@ export async function postBookkeepingTransaction(
   }
   if (allocated > input.amountMinor) throw new PharmacyBookkeepingError('INVALID_ALLOCATION');
 
-  // The key is unique per organisation, so look it up organisation-wide: a record at
-  // another branch, or one posted with a different payload, is a conflict and posts nothing.
+  const funding = input.fundingAccount ?? (input.kind === 'PETTY_CASH' ? 'CASH' : 'BANK');
+  // The key is unique per organisation. Return only a same-branch replay
+  // for an identical posting, without exposing a record from another branch.
   const replay = await db.pharmacyBookkeepingTransaction.findFirst({
     where: { organizationId: scope.organizationId, idempotencyKey: input.idempotencyKey },
     include: { allocations: true },
   });
   if (replay) {
-    if (replay.branchId !== scope.branchId || !samePostingPayload(replay, input))
+    if (
+      replay.branchId !== scope.branchId ||
+      !samePostingPayload(replay, input) ||
+      (options.saveOutflowDraft &&
+        (replay.createdByUserId !== scope.actorId || replay.supplierDraftFunding !== funding))
+    )
       throw new PharmacyBookkeepingError('IDEMPOTENCY_CONFLICT');
-    // The funding account decides the journal lines but is not stored on the transaction,
-    // so compare the stored journal legs with the legs this request would post.
-    if (replay.journalEntryId) {
+
+    // A draft stores its funding explicitly. For direct postings, compare the
+    // journal legs since their funding account is not stored on the transaction.
+    if (replay.journalEntryId && !options.saveOutflowDraft) {
       const storedLines = await db.financeJournalLine.findMany({
         where: { organizationId: scope.organizationId, entryId: replay.journalEntryId },
         select: { accountCode: true, side: true, amountMinor: true },
@@ -248,11 +267,17 @@ export async function postBookkeepingTransaction(
       occurredAt: input.occurredAt,
       idempotencyKey: input.idempotencyKey,
       counterpartyName: input.counterpartyName,
+      outflowSupplierId: options.approvedPosting
+        ? options.approvedPosting.supplierId
+        : isPaymentOutflow(input.kind)
+          ? await identifyOutflowSupplier(db, scope.organizationId, input.counterpartyName)
+          : null,
       memo: input.memo,
       bankReference: input.bankReference,
       chequeNumber: input.chequeNumber,
       chequeDueAt: input.chequeDueAt,
       chequeStatus: input.kind === 'CHEQUE' ? (input.chequeStatus ?? 'PDC') : 'NONE',
+      ...(options.saveOutflowDraft ? { supplierDraftFunding: funding } : {}),
       createdByUserId: scope.actorId,
       allocations: {
         create: allocations,
@@ -260,9 +285,39 @@ export async function postBookkeepingTransaction(
     },
     include: { allocations: true },
   });
+  if (options.saveOutflowDraft) {
+    if (input.kind !== 'EXPENSE' && input.kind !== 'PETTY_CASH') return transaction;
+    const policy = await outflowPolicy(db, scope, {
+      ...transaction,
+      recordedBy: transaction.createdByUserId,
+    });
+    if (
+      !policy.withinAllowance ||
+      policy.aboveLimit ||
+      transaction.currency !== policy.currency.trim().toUpperCase()
+    )
+      return transaction;
+    return postRecordedTransaction(db, scope, input, transaction.id, policy.postedAt);
+  }
+  return postRecordedTransaction(
+    db,
+    scope,
+    input,
+    transaction.id,
+    options.approvedPosting?.postedAt
+  );
+}
+
+async function postRecordedTransaction(
+  db: ScopedDb,
+  scope: BookkeepingScope,
+  input: PostBookkeepingInput,
+  transactionId: string,
+  postedAt = new Date()
+) {
   const entry = await postJournalEntry(db, scope, {
     sourceKind: 'PHARMACY_BOOKKEEPING_TRANSACTION',
-    sourceId: transaction.id,
+    sourceId: transactionId,
     description: `${input.kind.replaceAll('_', ' ').toLowerCase()} ${input.reference}`,
     occurredAt: input.occurredAt,
     idempotencyKey: `bookkeeping:${input.idempotencyKey}`,
@@ -271,10 +326,72 @@ export async function postBookkeepingTransaction(
     lines: bookkeepingJournalLines(input).map((line) => ({ ...line, branchId: scope.branchId })),
   });
   return db.pharmacyBookkeepingTransaction.update({
-    where: { id: transaction.id },
-    data: { status: 'POSTED', postedAt: new Date(), journalEntryId: entry.id },
+    where: { id: transactionId },
+    data: { status: 'POSTED', postedAt, journalEntryId: entry.id },
     include: { allocations: true },
   });
+}
+
+export async function postSupplierPaymentDraft(
+  db: ScopedDb,
+  scope: BookkeepingScope,
+  draftId: string,
+  approval: { pin?: string; approverEmail?: string }
+) {
+  await lockPharmacyLedgerScope(db, scope);
+  const draft = await db.pharmacyBookkeepingTransaction.findFirst({
+    where: {
+      id: draftId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      kind: { in: [...outflowKinds] },
+    },
+    include: { allocations: true },
+  });
+  if (
+    !draft ||
+    (draft.supplierDraftFunding !== 'BANK' && draft.supplierDraftFunding !== 'CASH') ||
+    isNativeApSettlementTransaction(draft)
+  )
+    throw new PharmacyBookkeepingError('NOT_FOUND');
+  if (draft.status === 'POSTED' && draft.journalEntryId) {
+    const posted = await db.financeJournalEntry.findFirst({
+      where: {
+        id: draft.journalEntryId,
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        actorId: scope.actorId,
+      },
+      select: { id: true },
+    });
+    if (!posted) throw new PharmacyBookkeepingError('INVALID_STATE');
+    return draft;
+  }
+  if (draft.status !== 'PENDING' || draft.journalEntryId)
+    throw new PharmacyBookkeepingError('INVALID_STATE');
+  await assertPeriodOpen(db, scope, draft.occurredAt);
+  const posting = await authorizeSupplierPayment(
+    db,
+    scope,
+    {
+      currency: draft.currency,
+      counterpartyName: draft.counterpartyName,
+      outflowSupplierId: draft.outflowSupplierId,
+      kind: draft.kind,
+      recordedBy: draft.createdByUserId,
+      amountMinor: draft.amountMinor,
+      reference: draft.reference,
+      action: 'pharmacyFinance.postSupplierPaymentDraft',
+    },
+    approval
+  );
+  return postRecordedTransaction(
+    db,
+    scope,
+    { ...draft, fundingAccount: draft.supplierDraftFunding },
+    draft.id,
+    posting.postedAt
+  );
 }
 
 /**
