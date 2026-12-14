@@ -795,7 +795,9 @@ export default async function PharmacyReceivingPage({
                     tone={exception.status === 'RESOLVED' ? 'success' : 'warning'}
                   />
                 </div>
-                <p className="mt-1 text-sm text-text-body">{exception.detail}</p>
+                <p className="mt-1 text-sm text-text-body">
+                  {receivingExceptionDescription(exception)}
+                </p>
                 <p className="mt-1 text-xs text-text-muted">
                   {exception.goodsReceipt.reference} · {exception.goodsReceipt.supplier.name} ·
                   raised {dateTime(exception.raisedAt, ctx.organization?.timezone)}
@@ -1828,6 +1830,22 @@ function CaptureFieldset({
   );
 }
 
+function receivingExceptionDescription(
+  exception: Pick<ReceivingExceptionRow, 'kind' | 'detail' | 'expectedMinor' | 'observedMinor'>
+) {
+  const { kind, detail, expectedMinor, observedMinor } = exception;
+  // The saved description contains raw minor units, including on historical receipts.
+  if (
+    kind === 'PRICE_CONFLICT' &&
+    expectedMinor != null &&
+    observedMinor != null &&
+    detail === `Ordered at ${expectedMinor} per pack; invoiced at ${observedMinor}.`
+  ) {
+    return `Ordered at ${money(expectedMinor)} per pack; invoiced at ${money(observedMinor)}.`;
+  }
+  return detail;
+}
+
 function ReceiptDetail({
   approvalKind,
   approverNames,
@@ -1943,7 +1961,7 @@ function ReceiptDetail({
           <ul className="mt-2 space-y-1">
             {receipt.exceptions.map((exception) => (
               <li className="text-xs text-text-muted" key={exception.id}>
-                {exception.kind} · {exception.status} · {exception.detail}
+                {exception.kind} · {exception.status} · {receivingExceptionDescription(exception)}
               </li>
             ))}
           </ul>
