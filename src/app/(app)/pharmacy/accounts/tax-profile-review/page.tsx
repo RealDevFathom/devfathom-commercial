@@ -1,4 +1,4 @@
-import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
+import { branchReach, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import {
   isPharmacyActionForbidden,
   PHARMACY_FINANCE_ACCESS_DENIED_MESSAGE,
@@ -28,23 +28,39 @@ export default async function TaxProfileReviewPage({
 }) {
   const query = await searchParams;
   const ctx = await reviewContext();
-  if (!ctx || !(await canReview(ctx))) return <Denied />;
+  if (!ctx?.session?.user || !(await canReview(ctx))) return <Denied />;
   const organizationId = ctx.entitlements.organizationId;
-  const reaches = await reachedBranchFilter(ctx.db, {
-    organizationId,
-    actorId: ctx.session!.user.id,
-  });
+  const user = ctx.session.user;
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId, actorId: user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
+  const assignedOnly = user.role !== 'ADMIN' && !reach.organisationWide;
+  const active = { organizationId, active: true };
   const activeBranches = await ctx.db.pharmacyBranch.findMany({
-    where: { organizationId, active: true },
+    // Keep unassigned branch names out of this picker query for assignment-only employees.
+    // The live reach decision still controls which branches can be offered.
+    where: assignedOnly
+      ? {
+          ...active,
+          branchAssignments: { some: { organizationId, active: true, userId: user.id } },
+        }
+      : active,
     orderBy: { name: 'asc' },
     select: { id: true, name: true },
   });
-  const branches = activeBranches.filter((branch) => reaches(branch.id));
+  const reachedIds = new Set(reach.branchIds);
+  const branches = activeBranches.filter((branch) => reachedIds.has(branch.id));
   const branch = branches.find(({ id }) => id === query.branch) ?? branches[0];
-  if (!branch)
+  if (!branch) {
+    const hasActiveBranch =
+      activeBranches.length > 0 ||
+      (assignedOnly && (await ctx.db.pharmacyBranch.count({ where: active })) > 0);
     return (
       <Shell>
-        {activeBranches.length > 0 ? (
+        {hasActiveBranch ? (
           <SectionCard title="No branch assigned to you">
             You are not assigned to any branch yet. Ask the owner to assign you to one in Settings{' '}
             {'>'} Branches.
@@ -56,6 +72,7 @@ export default async function TaxProfileReviewPage({
         )}
       </Shell>
     );
+  }
 
   let profiles: TaxProfileReviewDto[] = [];
   let loadFailed = false;

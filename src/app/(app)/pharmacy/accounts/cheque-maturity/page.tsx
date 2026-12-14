@@ -1,3 +1,4 @@
+import { canOpenPharmacyFinance } from '@/lib/pharmacy/finance-access';
 import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import {
   isPharmacyActionForbidden,
@@ -80,7 +81,7 @@ export default async function ChequeMaturityPage({
   if (
     !ctx ||
     !user?.id ||
-    user.role !== 'ADMIN' ||
+    !(await canOpenPharmacyFinance(ctx)) ||
     ctx.organization?.id !== ctx.entitlements.organizationId ||
     !hasModule(ctx.entitlements, 'pharmacy-finance') ||
     !hasModule(ctx.entitlements, 'pharmacy-reports') ||
