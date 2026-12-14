@@ -366,30 +366,35 @@ export async function readReorderFacts(
     ), candidates AS (
       SELECT "medicineId", sold."soldUnits", levels."reorderLevelUnits"
       FROM sold FULL JOIN levels USING ("medicineId")
-    ), on_hand AS (
-      -- Sellable cover only, by the same rules the counter allocates with
-      -- (stock-ledger + inventory.blockReasonFor): AVAILABLE bucket of an ACTIVE,
-      -- unexpired batch on a received lot, net of supplier-claim and restock
-      -- reservations, never below zero per bucket.
-      SELECT b."medicineId", SUM(GREATEST(sb."onHandUnits" - COALESCE((
-        SELECT SUM(claim."reservedUnits") FROM pharmacy_supplier_claims claim
-        WHERE claim."organizationId"=sb."organizationId" AND claim."branchId"=sb."branchId"
-          AND claim."inventoryLotId"=sb."inventoryLotId" AND claim.status='RESERVED'
-      ),0) - COALESCE((
-        SELECT SUM(reservation."reservedUnits") FROM pharmacy_restock_reservations reservation
-        WHERE reservation."organizationId"=sb."organizationId" AND reservation."branchId"=sb."branchId"
-          AND reservation."inventoryLotId"=sb."inventoryLotId" AND reservation."stockLocationId"=sb."stockLocationId"
-          AND reservation.status='RESERVED'
-      ),0),0))::bigint AS "onHandUnits"
-      FROM pharmacy_stock_balances sb
-      JOIN pharmacy_inventory_lots lot ON lot."organizationId"=sb."organizationId" AND lot."branchId"=sb."branchId" AND lot.id=sb."inventoryLotId"
-      JOIN pharmacy_manufacturing_batches b ON b."organizationId"=lot."organizationId" AND b.id=lot."manufacturingBatchId"
-      WHERE sb."organizationId"=${organizationId} AND sb."branchId"=${branchId}
-        AND sb.disposition='AVAILABLE' AND sb."onHandUnits">0
-        AND b.state='ACTIVE' AND (b."expiresAt" IS NULL OR b."expiresAt">${readAt})
-        AND lot."receivedAt" IS NOT NULL AND lot."receivedAt"<=${readAt}
-        AND b."medicineId" IN (SELECT "medicineId" FROM candidates)
-      GROUP BY b."medicineId"
+    ), candidates_with_stock AS MATERIALIZED (
+      -- Keep the indexed per-medicine stock lookup separate from the order joins.
+      -- This gives each candidate one stock total without visiting unrelated lots.
+      SELECT s.*, oh."onHandUnits"
+      FROM candidates s
+      CROSS JOIN LATERAL (
+        -- Sellable cover only, by the same rules the counter allocates with
+        -- (stock-ledger + inventory.blockReasonFor): AVAILABLE bucket of an ACTIVE,
+        -- unexpired batch on a received lot, net of supplier-claim and restock
+        -- reservations, never below zero per bucket.
+        SELECT SUM(GREATEST(sb."onHandUnits" - COALESCE((
+          SELECT SUM(claim."reservedUnits") FROM pharmacy_supplier_claims claim
+          WHERE claim."organizationId"=sb."organizationId" AND claim."branchId"=sb."branchId"
+            AND claim."inventoryLotId"=sb."inventoryLotId" AND claim.status='RESERVED'
+        ),0) - COALESCE((
+          SELECT SUM(reservation."reservedUnits") FROM pharmacy_restock_reservations reservation
+          WHERE reservation."organizationId"=sb."organizationId" AND reservation."branchId"=sb."branchId"
+            AND reservation."inventoryLotId"=sb."inventoryLotId" AND reservation."stockLocationId"=sb."stockLocationId"
+            AND reservation.status='RESERVED'
+        ),0),0))::bigint AS "onHandUnits"
+        FROM pharmacy_stock_balances sb
+        JOIN pharmacy_inventory_lots lot ON lot."organizationId"=sb."organizationId" AND lot."branchId"=sb."branchId" AND lot.id=sb."inventoryLotId"
+        JOIN pharmacy_manufacturing_batches b ON b."organizationId"=lot."organizationId" AND b.id=lot."manufacturingBatchId"
+        WHERE sb."organizationId"=${organizationId} AND sb."branchId"=${branchId}
+          AND sb.disposition='AVAILABLE' AND sb."onHandUnits">0
+          AND b.state='ACTIVE' AND (b."expiresAt" IS NULL OR b."expiresAt">${readAt})
+          AND lot."receivedAt" IS NOT NULL AND lot."receivedAt"<=${readAt}
+          AND b."medicineId"=s."medicineId"
+      ) oh
     ), inbound AS (
       SELECT ol."medicineId", SUM(GREATEST(
         ol."orderedCanonicalUnits"+ol."bonusCanonicalUnits"-COALESCE((
@@ -428,13 +433,12 @@ export async function readReorderFacts(
       GROUP BY "supplierId"
     )
     SELECT s."medicineId", m."productName" AS "medicineName", s."soldUnits", s."reorderLevelUnits",
-      oh."onHandUnits", ib."inboundUnits", ll."supplierId", sup.name AS "supplierName",
+      s."onHandUnits", ib."inboundUnits", ll."supplierId", sup.name AS "supplierName",
       sup.active AS "supplierActive", ll."packLevelId", ll."canonicalUnitsPerPack",
       ll."listPricePerPackMinor", ll."discountBps", ll."taxBps", ll."taxCreditable",
       ll."lineLeadTimeDays", sl."observedLeadTimeDays"
-    FROM candidates s
+    FROM candidates_with_stock s
     JOIN pharmacy_medicines m ON m."organizationId"=${organizationId} AND m.id=s."medicineId"
-    LEFT JOIN on_hand oh ON oh."medicineId"=s."medicineId"
     LEFT JOIN inbound ib ON ib."medicineId"=s."medicineId"
     LEFT JOIN last_line ll ON ll."medicineId"=s."medicineId"
     LEFT JOIN pharmacy_suppliers sup ON sup."organizationId"=${organizationId} AND sup.id=ll."supplierId"
@@ -451,8 +455,8 @@ export async function readReorderFacts(
         ) / ${policy.windowDays})
       ) AS "targetUnits"
     ) target
-    WHERE target."targetUnits" > COALESCE(oh."onHandUnits", 0) + COALESCE(ib."inboundUnits", 0)
-    ORDER BY COALESCE(oh."onHandUnits", 0) / NULLIF(target."targetUnits", 0),
+    WHERE target."targetUnits" > COALESCE(s."onHandUnits", 0) + COALESCE(ib."inboundUnits", 0)
+    ORDER BY COALESCE(s."onHandUnits", 0) / NULLIF(target."targetUnits", 0),
       m."productName", s."medicineId"
     LIMIT ${REORDER_MAX_DRAFT_LINES + 1}
   `);

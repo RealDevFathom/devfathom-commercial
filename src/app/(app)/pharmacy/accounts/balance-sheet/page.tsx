@@ -1,3 +1,4 @@
+import { canOpenPharmacyFinance } from '@/lib/pharmacy/finance-access';
 import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import type { Metadata } from 'next';
 import { PageHeader } from '@/components/ui/page-header';
@@ -27,7 +28,7 @@ export default async function PharmacyBalanceSheetPage({
 }) {
   const query = await searchParams;
   const ctx = await tenantContext();
-  if (!ctx?.session?.user || ctx.session.user.role !== 'ADMIN') {
+  if (!ctx?.session?.user || !(await canOpenPharmacyFinance(ctx))) {
     return (
       <div className="min-w-0 space-y-6">
         <PageHeader
@@ -37,7 +38,7 @@ export default async function PharmacyBalanceSheetPage({
         />
         <SectionCard title="Permission required">
           <p className="text-sm text-text-muted">
-            Administrator financial-report access is required.
+            Finance and financial-report access are required.
           </p>
         </SectionCard>
       </div>

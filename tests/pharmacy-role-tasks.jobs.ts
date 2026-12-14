@@ -328,20 +328,37 @@ export function tasks(f: PharmacyFixture) {
       ).toMatchObject({ status: 'CLOSED', countedCashMinor });
     },
     async supplierPayment() {
-      const posted = await subject.pharmacyFinance.post({
+      const draft = await subject.pharmacyFinance.post({
         branchId,
         kind: 'SUPPLIER_PAYMENT',
+        currency: 'USD',
         amountMinor: 1000,
         idempotencyKey: randomUUID(),
         reference: randomUUID(),
         occurredAt: new Date(),
         counterpartyName: f.supplier.name,
       });
+      expect(draft.status).toBe('PENDING');
+      const payment = { branchId, draftId: draft.id };
+      if (f.role === 'finance')
+        await expect(
+          subject.pharmacyFinance.postSupplierPaymentDraft(payment)
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Someone else must post a payment you recorded.',
+        });
+      const payer = f.role === 'finance' ? as('accountant') : subject;
+      const posted = await payer.pharmacyFinance.postSupplierPaymentDraft(payment);
       expect(
         await tenant((db) =>
           db.pharmacyBookkeepingTransaction.findFirstOrThrow({ where: { id: posted.id } })
         )
-      ).toMatchObject({ kind: 'SUPPLIER_PAYMENT', amountMinor: 1000 });
+      ).toMatchObject({
+        kind: 'SUPPLIER_PAYMENT',
+        amountMinor: 1000,
+        status: 'POSTED',
+        journalEntryId: expect.any(String),
+      });
     },
     async reports() {
       const day = businessDate.toISOString().slice(0, 10);
@@ -353,7 +370,7 @@ export function tasks(f: PharmacyFixture) {
       });
       expect(report.mode).toBe('read-only-preparation');
       const kinds = ['stock-dashboard', 'stock-digest'];
-      if (f.role === 'owner' || f.role === 'owner-operator')
+      if (f.role === 'owner' || f.role === 'owner-operator' || f.role === 'finance')
         kinds.push('anomalies', 'expiry', 'supplier-credit');
       expect(report.sources.map((source) => source.kind)).toEqual(kinds);
       expect(
