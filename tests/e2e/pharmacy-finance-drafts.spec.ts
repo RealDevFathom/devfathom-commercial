@@ -151,9 +151,11 @@ test('duplicate expense retains the draft and focuses its error without a second
   const post = movement.getByRole('button', { name: 'Post transaction' });
   const reference = `QA-EXP-${randomUUID()}`;
   await select(movement, 'Workflow', 'Expense');
+  await select(movement, 'Currency', 'PKR');
   await field(movement, 'reference').fill(reference);
   await field(movement, 'amount').fill('25.50');
   await field(movement, 'occurredAt').fill('2026-09-02');
+  await field(movement, 'counterpartyName').fill('QA power company');
   const before = await financeRows();
   await post.press('Enter');
   await expect(page.getByText('Transaction posted and journal balanced.')).toBeVisible({
@@ -176,6 +178,7 @@ test('duplicate expense retains the draft and focuses its error without a second
   };
   for (const [name, value] of Object.entries(draft)) await field(movement, name).fill(value);
   await select(movement, 'Workflow', 'Expense');
+  await select(movement, 'Currency', 'PKR');
   await select(movement, 'Pay from / receive into', 'Cash / petty cash');
   await post.press('Enter');
 
@@ -183,10 +186,56 @@ test('duplicate expense retains the draft and focuses its error without a second
     movement,
     'The finance action could not be completed. Review the fields and try again.'
   );
-  await expectDraft(movement, { ...draft, transactionKind: 'EXPENSE', fundingAccount: 'CASH' });
+  await expectDraft(movement, {
+    ...draft,
+    transactionKind: 'EXPENSE',
+    currency: 'PKR',
+    fundingAccount: 'CASH',
+  });
   await expect.soft(movement.getByRole('combobox', { name: 'Workflow' })).toContainText('Expense');
   await expect
     .soft(movement.getByRole('combobox', { name: 'Pay from / receive into' }))
     .toContainText('Cash / petty cash');
   expect(await financeRows()).toEqual(posted);
+});
+
+test('tax refusal keeps the native redirect without JavaScript and creates no rows', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  const native = await browser.newContext({
+    baseURL,
+    javaScriptEnabled: false,
+    storageState: await page.context().storageState(),
+  });
+  try {
+    const nativePage = await native.newPage();
+    await nativePage.goto(financePath);
+    const tax = section(nativePage, 'Publish tax profile');
+    for (const [name, value] of Object.entries({
+      profileName: 'QA native tax refusal',
+      approvalReference: 'QA-NATIVE-APPROVAL',
+      effectiveFrom: '2099-07-01',
+      medicineHs: '3004',
+      frontShopHs: '3304',
+      rate: '101',
+    })) {
+      await field(tax, name).fill(value);
+    }
+    const before = await financeRows();
+    await tax.getByRole('button', { name: 'Publish approved version' }).click();
+    await expect(nativePage).toHaveURL(
+      (url) =>
+        url.searchParams.get('branch') === PHARMACY_E2E.branchId &&
+        url.searchParams.get('kind') === 'error' &&
+        url.searchParams.get('notice') === 'The tax rate must be between 0 and 100 percent.'
+    );
+    await expect(
+      nativePage.getByRole('alert').filter({ hasText: 'The tax rate must be between' })
+    ).toBeVisible();
+    expect(await financeRows()).toEqual(before);
+  } finally {
+    await native.close();
+  }
 });

@@ -86,7 +86,24 @@ import type { TRPCContext } from '../trpc';
 import { withReach, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 import { pharmacyApInvoicesRouter } from './pharmacy-ap-invoices';
 
-const TX = { tx: true };
+const TX = {
+  tx: true,
+  user: { findFirst: async () => ({ id: 'owner_1', role: 'ADMIN', status: 'ACTIVE' }) },
+  auditLog: { create: async () => ({}) },
+  $queryRaw: async (query: TemplateStringsArray | { strings: readonly string[] }) => {
+    const parts = 'strings' in query ? query.strings : query;
+    if (parts.join('?').includes('FROM pharmacy_suppliers')) return [{ id: 'supplier_1' }];
+    return [{ limitMinor: null, currency: 'PKR', timezone: 'UTC', pettyCashAllowanceMinor: 0 }];
+  },
+  pharmacyApInvoiceSettlement: { findFirst: async () => null },
+  pharmacyApInvoice: {
+    findFirst: async () => ({
+      createdByUserId: 'another-maker',
+      currency: 'PKR',
+      payeeName: 'Synthetic supplier',
+    }),
+  },
+};
 /** The command a reversal reaches: everything but the PIN, which the router checks. */
 const withoutPin = (input: object) =>
   Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'pin'));
@@ -99,18 +116,23 @@ function caller(
   context: Partial<TRPCContext> = {},
   who: { kind?: ReachKind; assigned?: string[] } = {}
 ) {
+  const member = context.session?.user.role === 'EMPLOYEE';
   return pharmacyApInvoicesRouter.createCaller({
     db: withReach(
       {
         $transaction: mocks.transaction,
+        user: TX.user,
         pharmacyBranch: { findFirst: mocks.branchFindFirst },
         pharmacySupplierCredit: { findMany: mocks.creditFindMany },
         pharmacyApCreditSetOff: { groupBy: mocks.setOffGroupBy },
         pharmacyApInvoiceSettlement: { findFirst: mocks.settlementFindFirst },
         pharmacyApInvoice: { findFirst: mocks.invoiceFindFirst },
       } as never,
-      who.kind ?? 'admin',
-      { branches: ['branch_1', 'branch_2', 'branch_x'], assigned: who.assigned ?? ['branch_1'] }
+      who.kind ?? (member ? 'staff' : 'admin'),
+      {
+        branches: ['branch_1', 'branch_2', 'branch_x'],
+        assigned: who.assigned ?? (member ? [] : ['branch_1']),
+      }
     ),
     entitlements: { organizationId: 'org_1', enabledModules: ['pharmacy-finance'], modules: [] },
     session: {
@@ -394,7 +416,11 @@ describe('pharmacyApInvoices router — atomic audit', () => {
           expect.objectContaining({ soleApprover: expect.any(Function) })
         );
       } else {
-        expect(domain).toHaveBeenCalledWith(TX, scope, input);
+        const evidence =
+          domain === mocks.pay
+            ? [expect.any(Date), { postedAt: expect.any(Date), supplierId: 'supplier_1' }]
+            : [];
+        expect(domain).toHaveBeenCalledWith(TX, scope, input, ...evidence);
       }
       expect(mocks.recordAudit).toHaveBeenCalledWith(
         expect.objectContaining({ operation: 'EXECUTE', action, targetId, outcome: 'SUCCESS' }),

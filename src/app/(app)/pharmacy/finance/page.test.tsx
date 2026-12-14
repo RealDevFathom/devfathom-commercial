@@ -330,6 +330,35 @@ describe('DEV-103 native AP payments in recent transactions', () => {
   });
 });
 
+it('keeps one set of payment actions when an exact draft lookup also matches a recent row', async () => {
+  const pendingDraft = {
+    id: 'txn_pending',
+    reference: 'PAY-RECENT',
+    kind: 'SUPPLIER_PAYMENT',
+    amountMinor: 1000,
+    currency: 'PKR',
+    status: 'PENDING',
+    supplierDraftFunding: 'BANK',
+  };
+  mocks.workspace.mockResolvedValue({
+    ...(await mocks.workspace()),
+    pendingDraft,
+    transactions: [pendingDraft],
+  });
+  const html = renderToStaticMarkup(
+    await PharmacyFinancePage({
+      searchParams: Promise.resolve({ branch: 'branch_1', draftReference: 'PAY-RECENT' }),
+    })
+  );
+  expect(mocks.workspace).toHaveBeenLastCalledWith({
+    branchId: 'branch_1',
+    draftReference: 'PAY-RECENT',
+  });
+  expect(html).toContain('This draft is in Recent transactions below.');
+  expect(html.match(/>Post payment<\/button>/g)).toHaveLength(1);
+  expect(html.match(/>Cancel draft<\/button>/g)).toHaveLength(1);
+});
+
 describe('QA pack 02: finance page layout and labels', () => {
   const render = async (query: Record<string, string> = {}) =>
     renderToStaticMarkup(await PharmacyFinancePage({ searchParams: Promise.resolve(query) }));
