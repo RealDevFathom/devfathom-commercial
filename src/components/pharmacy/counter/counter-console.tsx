@@ -471,7 +471,11 @@ export function looksLikeScanPrefix(text: string): boolean {
 const UNKNOWN_TENDER_MESSAGE =
   'Payment outcome is unknown. The original attempt is saved in this browser. Check payment outcome before taking more money. Refreshing the bill will not retry the payment.';
 
-type ConsoleProps = { initialSaleId?: string | null; initialBranchId?: string };
+type ConsoleProps = {
+  initialSaleId?: string | null;
+  initialBranchId?: string;
+  initialKhataAccountId?: string;
+};
 
 /** DEV-977: a key named beside the control it drives (Counter v2 keycap). */
 const KEYCAP_CLASS =
@@ -702,6 +706,7 @@ function isRetryablePrintAuditError(error: unknown): boolean {
 function ScopedPharmacyCounterConsole({
   initialSaleId = null,
   initialBranchId = '',
+  initialKhataAccountId,
   organizationId,
   accountId,
   evidenceAuthorized = false,
@@ -4521,6 +4526,9 @@ function ScopedPharmacyCounterConsole({
           {canSettlePayments ? (
             <CounterKhataPaymentPanel
               branchId={branchId}
+              initialFamilyAccountId={
+                branchId === initialBranchId ? initialKhataAccountId : undefined
+              }
               organizationId={organizationId}
               accountId={accountId}
               deviceId={currentCounterDeviceId}
