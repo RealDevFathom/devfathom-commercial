@@ -343,6 +343,157 @@ describeIfDatabase('P2c paged inventory lots', () => {
   });
 });
 
+describeIfDatabase('text-filtered inventory page', () => {
+  it('keeps one ordered row per matching lot through filtering and page clamping', async () => {
+    const org = await tenant('search');
+    const otherOrg = await tenant('search_other');
+    const literal = 'QA%_\\mix';
+    type LotSpec = {
+      key: string;
+      medicine: string;
+      batch?: string;
+      supplier?: string;
+      expiresAt?: Date | null;
+      locations?: string[];
+    };
+    const idOf = (key: string) => `${suffix}-search-${key}`;
+    async function seed(db: ScopedDb, site: Site, spec: LotSpec) {
+      const id = idOf(spec.key);
+      const { id: medicineId, packLevelId } = site.medicines[spec.medicine]!;
+      const batch = await db.pharmacyManufacturingBatch.create({
+        data: {
+          organizationId: site.organizationId,
+          medicineId,
+          batchNumber: spec.batch ?? 'Regular batch',
+          expiresAt: spec.expiresAt === undefined ? inDays(90) : spec.expiresAt,
+        },
+      });
+      await db.pharmacyInventoryLot.create({
+        data: {
+          id,
+          organizationId: site.organizationId,
+          branchId: site.branchId,
+          manufacturingBatchId: batch.id,
+          packLevelId,
+          supplierName: spec.supplier ?? 'Regular supplier',
+          supplierInvoiceRef: id,
+          unitsPerPack: 10,
+          unitCostMinor: 100,
+          printedMrpMinor: 200,
+          createdAt: NOW,
+        },
+      });
+      await db.pharmacyStockMovement.createMany({
+        data: (spec.locations ?? [site.locationId]).map((stockLocationId) => ({
+          organizationId: site.organizationId,
+          branchId: site.branchId,
+          inventoryLotId: id,
+          stockLocationId,
+          kind: 'RECEIPT',
+          disposition: 'AVAILABLE',
+          quantityUnits: 10,
+          sealedPackDelta: 1,
+          actorId: 'user_p2c',
+          idempotencyKey: `${id}-${stockLocationId}`,
+        })),
+      });
+    }
+    const { main, annex, rack } = await deps.withTenantDb(org, async (db) => {
+      const main = await branch(db, org, 'text_main', [
+        `Alpha ${literal}`,
+        'Bravo',
+        'Charlie',
+        'Delta',
+        'Expired',
+        'Without stock',
+        'Zulu QAbXmix',
+      ]);
+      const annex = await branch(db, org, 'text_annex', [`Alpha ${literal}`]);
+      const rack = await db.pharmacyStockLocation.create({
+        data: {
+          organizationId: org,
+          branchId: main.branchId,
+          code: 'SIDE',
+          name: 'Side',
+          kind: 'STORE',
+        },
+      });
+      await db.medicine.update({
+        where: { id: main.medicines.Bravo!.id },
+        data: { brandName: literal },
+      });
+      await seed(db, main, { key: 'product', medicine: `Alpha ${literal}` });
+      await seed(db, main, {
+        key: 'brand',
+        medicine: 'Bravo',
+        locations: [main.locationId, rack.id],
+      });
+      await seed(db, main, { key: 'batch', medicine: 'Charlie', batch: literal, expiresAt: null });
+      for (const key of ['supplier-b', 'supplier-a']) {
+        await seed(db, main, { key, medicine: 'Delta', batch: key, supplier: literal });
+      }
+      await seed(db, main, {
+        key: 'expired',
+        medicine: 'Expired',
+        supplier: literal,
+        expiresAt: READ_AT,
+      });
+      await seed(db, main, {
+        key: 'without-stock',
+        medicine: 'Without stock',
+        supplier: literal,
+        locations: [],
+      });
+      await seed(db, main, { key: 'wildcard-decoy', medicine: 'Zulu QAbXmix' });
+      await seed(db, annex, { key: 'annex', medicine: `Alpha ${literal}` });
+      return { main, annex, rack };
+    });
+    const foreign = await deps.withTenantDb(otherOrg, async (db) => {
+      const site = await branch(db, otherOrg, 'text_foreign', [`Alpha ${literal}`]);
+      await seed(db, site, { key: 'foreign', medicine: `Alpha ${literal}` });
+      return site;
+    });
+    const filtered = {
+      status: 'sellable',
+      search: literal.toLowerCase(),
+      sort: 'medicine',
+    } as const;
+    await deps.withTenantDb(org, async (db) => {
+      const read = (
+        { organizationId, branchId }: Site,
+        input: Parameters<Deps['page']['readInventoryLotPage']>[2] = {}
+      ) =>
+        deps.page.readInventoryLotPage(
+          db,
+          { organizationId, branchId },
+          { ...filtered, ...input },
+          READ_AT
+        );
+      const ids = (page: Awaited<ReturnType<typeof read>>) => page.rows.map((row) => row.id);
+      for (const [requested, page, keys] of [
+        [1, 1, ['product', 'brand']],
+        [2, 2, ['batch', 'supplier-a']],
+        [3, 3, ['supplier-b']],
+        [401, 3, ['supplier-b']],
+      ] as const) {
+        const result = await read(main, { page: requested, pageSize: 2 });
+        expect(result).toMatchObject({ total: 5, page, pageCount: 3, hasMore: page < 3 });
+        expect(ids(result)).toEqual(keys.map(idOf));
+      }
+      const atRack = await read(main, { locationId: rack.id });
+      expect(atRack.total).toBe(1);
+      expect(ids(atRack)).toEqual([idOf('brand')]);
+      expect(atRack.rows[0]!.balances).toHaveLength(2);
+      expect(
+        ids(await read(main, { locationId: rack.id, medicineId: main.medicines.Bravo!.id }))
+      ).toEqual([idOf('brand')]);
+      expect(ids(await read(main, { status: 'expired' }))).toEqual([idOf('expired')]);
+      expect(ids(await read(annex))).toEqual([idOf('annex')]);
+      expect(await read(foreign)).toMatchObject({ total: 0, rows: [] });
+    });
+  });
+});
+
 describeIfDatabase('P2c lot pickers reach any lot of a large branch', () => {
   const BULK = 130; // three pages of 50
   const DEEP = 117; // lot number on the third page in earliest-expiry order

@@ -208,7 +208,18 @@ const mutations = {
   string,
   (c: Caller, branchId: string, target: Targets) => Promise<{ id: string }>
 >;
-const operations = { ...queries, ...mutations } satisfies Record<keyof Caller, unknown>;
+const operations = { ...queries, ...mutations };
+const addedOperations = {
+  cancelOutflowDraft: (c, branchId) => c.cancelOutflowDraft({ branchId, draftId: absent }),
+  postSupplierPaymentDraft: (c, branchId) =>
+    c.postSupplierPaymentDraft({ branchId, draftId: absent }),
+  setSupplierPaymentLimit: (c, branchId) =>
+    c.setSupplierPaymentLimit({ branchId, limitMinor: 100 }),
+} satisfies Record<
+  Exclude<keyof Caller, keyof typeof operations>,
+  (c: Caller, branchId: string) => Promise<unknown>
+>;
+const allOperations = { ...operations, ...addedOperations } satisfies Record<keyof Caller, unknown>;
 type Procedure = keyof typeof operations;
 
 const documents = new Map<string, Targets>();
@@ -461,7 +472,8 @@ cases('D7 pharmacy finance under runtime RLS', () => {
   let checkNoChange = true;
 
   it('covers every real procedure and every catalog entry', () => {
-    const names = Object.keys(operations).sort();
+    const names = Object.keys(allOperations).sort();
+    expect(names).toHaveLength(20);
     expect(Object.keys(finance._def.procedures).sort()).toEqual(names);
     expect(
       Object.keys(PHARMACY_PROCEDURE_GATES)
@@ -469,6 +481,19 @@ cases('D7 pharmacy finance under runtime RLS', () => {
         .sort()
     ).toEqual(names.map((n) => 'pharmacyFinance.' + n));
   });
+
+  for (const [name, invoke] of Object.entries(addedOperations)) {
+    it(name + ' refuses an explicit finance:manage DENY', async () => {
+      await db.userPermissionOverride.update({
+        where: { userId_capability: { userId: actor, capability: 'finance:manage' } },
+        data: { effect: 'DENY' },
+      });
+      expect(await refusal(invoke(caller(), assigned))).toEqual({
+        code: 'FORBIDDEN',
+        message: denialMessage('finance:manage'),
+      });
+    });
+  }
 
   for (const name of Object.keys(operations) as Procedure[]) {
     const call = operations[name];

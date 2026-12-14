@@ -37,7 +37,7 @@ const denied = () =>
   new TRPCError({
     code: 'FORBIDDEN',
     message:
-      'An active pharmacy workspace, ADMIN access, Reports access and both report capabilities are required.',
+      'An active pharmacy workspace, Reports access, branch admission and both report capabilities are required.',
   });
 
 /** The fiscal report prerequisites shared by the evidence reader and its branch picker. */
@@ -53,7 +53,6 @@ async function requireFiscalExceptionReportAccess(ctx: FiscalExceptionContext) {
     ctx.organization.status !== 'ACTIVE' ||
     ctx.organization.vertical !== 'PHARMACY' ||
     ctx.entitlements.organizationId !== organizationId ||
-    user.role !== 'ADMIN' ||
     !hasModule(ctx.entitlements, 'pharmacy-reports')
   )
     throw denied();
@@ -69,7 +68,7 @@ async function requireFiscalExceptionReportAccess(ctx: FiscalExceptionContext) {
     )
       throw denied();
   }
-  return organizationId;
+  return { organizationId, user };
 }
 
 async function requireActiveFiscalExceptionOrganization(
@@ -95,7 +94,7 @@ async function requireFiscalExceptionMode(ctx: FiscalExceptionContext, organizat
 
 /** List branch names after the same session, workspace and report checks as evidence reads. */
 export async function readFiscalExceptionBranches(ctx: FiscalExceptionContext) {
-  const organizationId = await requireFiscalExceptionReportAccess(ctx);
+  const { organizationId, user } = await requireFiscalExceptionReportAccess(ctx);
   await requireActiveFiscalExceptionOrganization(ctx, organizationId);
   await requireFiscalExceptionMode(ctx, organizationId);
   // OW4: only the branches the person reaches (assigned, the owner, or an all-branches holder).
@@ -105,11 +104,13 @@ export async function readFiscalExceptionBranches(ctx: FiscalExceptionContext) {
     undefined,
     SWITCHED_PATH_REACH
   );
-  return ctx.db.pharmacyBranch.findMany({
+  const branches = await ctx.db.pharmacyBranch.findMany({
     where: { organizationId, active: true, id: { in: reach.branchIds } },
     orderBy: [{ name: 'asc' }, { id: 'asc' }],
     select: { id: true, name: true },
   });
+  if (user.role !== 'ADMIN' && branches.length === 0) throw denied();
+  return branches;
 }
 
 /** Stem-local detail reader. All access checks precede fiscal/configuration reads. */
@@ -117,7 +118,7 @@ export async function readFiscalExceptions(
   ctx: FiscalExceptionContext,
   input: unknown
 ): Promise<FiscalExceptionRegister> {
-  const organizationId = await requireFiscalExceptionReportAccess(ctx);
+  const { organizationId } = await requireFiscalExceptionReportAccess(ctx);
   const parsed = fiscalExceptionInput.safeParse(input);
   if (!parsed.success)
     throw new TRPCError({

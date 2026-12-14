@@ -335,6 +335,23 @@ describe('exact posted-journal lookup', () => {
   });
 });
 
+it('lets an admitted Finance employee look up a journal entry', async () => {
+  mocks.can.mockImplementation(async (_subject, action) =>
+    ['finance:read', 'reports:operational', 'reports:financial'].includes(action)
+  );
+  await expect(
+    caller(
+      {
+        session: {
+          expires: 'later',
+          user: { id: 'accountant', role: 'EMPLOYEE', status: 'ACTIVE', organizationId: 'org_1' },
+        } as TRPCContext['session'],
+      },
+      { kind: 'staff', assigned: [input.branchId] }
+    ).lookup(input)
+  ).resolves.toEqual({ status: 'NOT_FOUND' });
+});
+
 describe('posted-journal lookup branch reach (OW4)', () => {
   const refusal = { code: 'FORBIDDEN', message: 'Branch is outside your report scope.' };
 
