@@ -79,6 +79,20 @@ describe('DEV-103 supplier expense invoice entry form', () => {
 });
 
 describe('DEV-103 supplier expense payment entry form', () => {
+  it('does not present approval fields to a payer who can self-approve', () => {
+    render(
+      <PayApInvoiceForm
+        branchId="branch_1"
+        initialKey="ap-payment:owner-key"
+        now="2026-11-15T10:30"
+        invoices={[]}
+        maySelfApproveSupplierPayment
+      />
+    );
+    expect(screen.queryByLabelText(/approving administrator’s email/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/administrator approval PIN or code/i)).not.toBeInTheDocument();
+  });
+
   it('offers only the invoices it is given and sends the chosen one', async () => {
     mocks.pay.mockResolvedValueOnce({ status: 'saved', message: 'Payment recorded.' });
     const { container } = render(

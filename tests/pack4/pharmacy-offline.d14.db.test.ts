@@ -16,7 +16,7 @@ const target = { branchId: home + '-main', deviceId: home + '-device' };
 const absent = { branchId: prefix + '-absent-branch', deviceId: prefix + '-absent-device' };
 
 type Actor = 'owner' | 'foreignOwner' | 'manager' | 'cashier';
-type Target = typeof target;
+type Target = typeof target & { enrollmentToken?: string };
 let scope: typeof import('@/lib/tenancy/scoped-db');
 async function mount() {
   const { router } = await import('@/server/trpc');
@@ -45,7 +45,12 @@ const calls = {
       outcome: 'OTHER',
       note: 'Fixture entry',
     }),
-  enroll: (c, t) => c.enroll({ branchId: t.branchId, name: 'D14 fixture counter' }),
+  enroll: (c, t) =>
+    c.enroll({
+      branchId: t.branchId,
+      name: 'D14 fixture counter',
+      enrollmentToken: t.enrollmentToken,
+    }),
   rotate: (c, t) => c.rotate(t),
   revoke: (c, t) => c.revoke(t),
 } satisfies Record<keyof Caller, (caller: Caller, input: Target) => Promise<unknown>>;
@@ -419,57 +424,53 @@ describe.skipIf(!databaseUrl)('D14 pharmacy offline router', () => {
     }
   );
 
-  // Enrolment inserts another device on a manual retry (still pinned). Intended: a second rotation writes another credential, so the owner can replace a lost secret.
-  for (const procedure of ['enroll', 'rotate'] as const) {
-    const retryCheck = procedure === 'rotate' ? dbTest : dbTest.fails;
-    retryCheck(
-      procedure +
-        (procedure === 'rotate'
-          ? ' writes a fresh credential for each identical owner request'
-          : ' performs only one device write for two identical manager requests'),
-      async ({ tx }) => {
-        const before = await state(tx);
-        await call(tx, 'owner', procedure);
-        const afterFirst = await state(tx);
-        const device =
-          procedure === 'enroll'
-            ? afterFirst.home.devices.find((d) => d.name === 'D14 fixture counter')
-            : afterFirst.home.devices.find((d) => d.id === target.deviceId);
-        expect(device).toBeDefined();
-        expect(afterFirst.home.devices).not.toEqual(before.home.devices);
-        // A repeat write returns the first row from the stand-in. The database never
-        // receives a duplicate enrolment or a second credential replacement.
-        let repeatedWrites = 0;
-        const wrap = insideTransaction((db) => {
-          const devices = new Proxy(db.pharmacyRegisteredDevice, {
-            get(delegate, method) {
-              if (method === 'create' || method === 'update')
-                return async () => {
-                  repeatedWrites++;
-                  return device;
-                };
-              return Reflect.get(delegate, method);
-            },
-          });
-          const guarded: ScopedDb = new Proxy(db, {
-            get(target, key) {
-              if (key === 'pharmacyRegisteredDevice') return devices;
-              if (key === '$transaction')
-                return (run: (inner: ScopedDb) => Promise<unknown>) => run(guarded);
-              return Reflect.get(target, key);
-            },
-          });
-          return guarded;
-        });
-        const denied = await refusal(call(tx, 'owner', procedure, target, { wrap }));
-        if (denied) expect(['FORBIDDEN', 'CONFLICT']).toContain(denied.code);
-        expect(await state(tx)).toEqual(afterFirst);
-        // A second rotation is intended: it replaces the credential once more and returns no refusal.
-        if (procedure === 'rotate') expect(denied).toBeNull();
-        expect(repeatedWrites).toBe(procedure === 'rotate' ? 1 : 0);
-      }
-    );
-  }
+  dbTest('enroll confirms the same ticket twice with only one device row', async ({ tx }) => {
+    const before = await state(tx);
+    const prepared = (await call(tx, 'owner', 'enroll')) as Awaited<ReturnType<Caller['enroll']>>;
+    if (prepared.stage !== 'prepared') throw new Error('expected a prepared enrollment');
+    expect(await state(tx)).toEqual(before);
+
+    const confirmation = { ...target, enrollmentToken: prepared.enrollmentToken };
+    const first = await call(tx, 'owner', 'enroll', confirmation);
+    const afterFirst = await state(tx);
+    expect(afterFirst.home.devices).toHaveLength(before.home.devices.length + 1);
+    expect(await call(tx, 'owner', 'enroll', confirmation)).toEqual(first);
+    expect(await state(tx)).toEqual(afterFirst);
+  });
+
+  dbTest('rotate writes a fresh credential for each identical owner request', async ({ tx }) => {
+    const before = await state(tx);
+    await call(tx, 'owner', 'rotate');
+    const afterFirst = await state(tx);
+    const device = afterFirst.home.devices.find((d) => d.id === target.deviceId);
+    expect(device).toBeDefined();
+    expect(afterFirst.home.devices).not.toEqual(before.home.devices);
+    let repeatedWrites = 0;
+    const wrap = insideTransaction((db) => {
+      const devices = new Proxy(db.pharmacyRegisteredDevice, {
+        get(delegate, method) {
+          if (method === 'update')
+            return async () => {
+              repeatedWrites++;
+              return device;
+            };
+          return Reflect.get(delegate, method);
+        },
+      });
+      const guarded: ScopedDb = new Proxy(db, {
+        get(target, key) {
+          if (key === 'pharmacyRegisteredDevice') return devices;
+          if (key === '$transaction')
+            return (run: (inner: ScopedDb) => Promise<unknown>) => run(guarded);
+          return Reflect.get(target, key);
+        },
+      });
+      return guarded;
+    });
+    expect(await refusal(call(tx, 'owner', 'rotate', target, { wrap }))).toBeNull();
+    expect(await state(tx)).toEqual(afterFirst);
+    expect(repeatedWrites).toBe(1);
+  });
 
   dbTest(
     'repeating the owner request to keep offline cash selling off is a no-op',

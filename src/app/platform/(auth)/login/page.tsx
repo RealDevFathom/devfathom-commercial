@@ -34,11 +34,11 @@ export default async function PlatformLoginPage() {
             <p className="mb-6 font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-text-on-accent">
               The platform desk
             </p>
-            <h1 className="font-display text-[clamp(3rem,5vw,5.5rem)] leading-[0.91] font-semibold tracking-[-0.065em] text-white">
+            <p className="font-display text-[clamp(3rem,5vw,5.5rem)] leading-[0.91] font-semibold tracking-[-0.065em] text-white">
               <span className="block">Run every</span>
               <span className="block">workspace.</span>
               <span className="block text-sidebar-primary">See every move.</span>
-            </h1>
+            </p>
             <p className="mt-7 max-w-md text-base leading-relaxed text-white/65">
               Organizations, contracts, modules, and deployments—controlled from one audited
               operating record.
@@ -72,9 +72,9 @@ export default async function PlatformLoginPage() {
               <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-accent-brand">
                 Secure platform access
               </p>
-              <h2 className="mt-3 font-display text-[clamp(2rem,4vw,2.7rem)] font-semibold tracking-[-0.05em] text-foreground">
+              <h1 className="mt-3 font-display text-[clamp(2rem,4vw,2.7rem)] font-semibold tracking-[-0.05em] text-foreground">
                 Open the control desk
-              </h2>
+              </h1>
               <p className="mt-2 max-w-sm text-sm leading-relaxed text-muted-foreground">
                 Use your internal operator account. Sessions close after eight hours.
               </p>
