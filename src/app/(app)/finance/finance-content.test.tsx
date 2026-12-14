@@ -1,6 +1,8 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { FinanceContent } from './finance-content';
+
+const saveTransaction = vi.hoisted(() => vi.fn<(onSuccess: () => void) => void>());
 
 vi.mock('./invoices-tab', () => ({ InvoicesTab: () => null }));
 vi.mock('@/components/finance/invoice-manage-panel', () => ({ InvoiceManagePanel: () => null }));
@@ -19,7 +21,12 @@ vi.mock('@/lib/trpc', () => {
   };
   return {
     trpc: {
-      useUtils: () => ({}),
+      useUtils: () => ({
+        finance: {
+          getTransactions: { invalidate: vi.fn() },
+          getFinancialSummary: { invalidate: vi.fn() },
+        },
+      }),
       clients: { getAll: empty },
       projects: { getAll: empty },
       finance: {
@@ -60,7 +67,11 @@ vi.mock('@/lib/trpc', () => {
         createRecurringExpense: mutation,
         deleteRecurringExpense: mutation,
         postDueRecurringExpenses: mutation,
-        createTransaction: mutation,
+        createTransaction: {
+          useMutation: ({ onSuccess }: { onSuccess: () => void }) => ({
+            mutate: () => saveTransaction(onSuccess),
+          }),
+        },
         deleteTransaction: mutation,
         updateTransaction: mutation,
         markOverdueInvoices: mutation,
@@ -105,6 +116,40 @@ it('associates the new transaction labels with inputs and interactive selects', 
   }
   openButton('Close new transaction');
   expect(screen.queryByLabelText('Date')).not.toBeInTheDocument();
+});
+
+it.each(['Close new transaction', 'Cancel'])(
+  'returns focus to Add Transaction after %s',
+  (action) => {
+    render(<FinanceContent />);
+    const trigger = screen.getByRole('button', { name: 'Add Transaction' });
+    fireEvent.click(trigger);
+    const dismiss = screen.getByRole('button', { name: action });
+    dismiss.focus();
+    fireEvent.click(dismiss);
+    expect(screen.queryByText('New Transaction')).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  }
+);
+
+it('does not steal focus when a pending transaction save succeeds', () => {
+  saveTransaction.mockClear();
+  render(<FinanceContent />);
+  openButton('Add Transaction');
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'Amount *' }), {
+    target: { value: '12' },
+  });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Description *' }), {
+    target: { value: 'Synthetic payment' },
+  });
+  openButton('Save Transaction');
+  expect(saveTransaction).toHaveBeenCalledOnce();
+
+  const otherControl = screen.getByRole('button', { name: 'Export CSV' });
+  otherControl.focus();
+  act(() => saveTransaction.mock.calls[0]![0]());
+  expect(screen.queryByText('New Transaction')).not.toBeInTheDocument();
+  expect(otherControl).toHaveFocus();
 });
 
 it('associates labels with the new recurring expense controls', () => {

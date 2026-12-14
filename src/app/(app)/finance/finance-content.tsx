@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { memo, useCallback, useId, useMemo, useState } from 'react';
+import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import {
   DollarSign,
@@ -227,6 +227,7 @@ function TransactionsTab({
 }) {
   const utils = trpc.useUtils();
   const [showAdd, setShowAdd] = useState(false);
+  const addTransactionTrigger = useRef<HTMLButtonElement>(null);
   const timeZone = useWorkspaceTimeZone();
   const [filter, setFilter] = useState<'ALL' | 'INCOME' | 'EXPENSE'>('ALL');
 
@@ -301,6 +302,7 @@ function TransactionsTab({
             Export CSV
           </button>
           <button
+            ref={addTransactionTrigger}
             onClick={() => setShowAdd(true)}
             className="flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground transition-all hover:bg-primary-hover active:scale-[0.98]"
           >
@@ -310,7 +312,15 @@ function TransactionsTab({
         </div>
       </div>
 
-      {showAdd && <AddTransactionForm onClose={() => setShowAdd(false)} />}
+      {showAdd && (
+        <AddTransactionForm
+          onDismiss={() => {
+            setShowAdd(false);
+            addTransactionTrigger.current?.focus();
+          }}
+          onSaved={() => setShowAdd(false)}
+        />
+      )}
 
       <Card className="border-border/60">
         <CardContent className="p-0">
@@ -519,7 +529,13 @@ const MAX_MONEY = 9_999_999_999.99;
 /* ============================================
    Add Transaction Form
    ============================================ */
-function AddTransactionForm({ onClose }: { onClose: () => void }) {
+function AddTransactionForm({
+  onDismiss,
+  onSaved,
+}: {
+  onDismiss: () => void;
+  onSaved: () => void;
+}) {
   const fieldId = useId();
   const timeZone = useWorkspaceTimeZone();
   const utils = trpc.useUtils();
@@ -530,7 +546,7 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
     onSuccess: () => {
       utils.finance.getTransactions.invalidate();
       utils.finance.getFinancialSummary.invalidate();
-      onClose();
+      onSaved();
     },
   });
 
@@ -567,7 +583,7 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
           <h3 className="text-sm font-semibold text-foreground">New Transaction</h3>
           <button
             aria-label="Close new transaction"
-            onClick={onClose}
+            onClick={onDismiss}
             className="text-muted-foreground hover:text-foreground"
           >
             <X className="h-4 w-4" />
@@ -729,7 +745,7 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
 
         <div className="flex justify-end gap-2 pt-1">
           <button
-            onClick={onClose}
+            onClick={onDismiss}
             className="rounded-xl px-4 py-2 text-xs font-medium text-muted-foreground hover:text-foreground"
           >
             Cancel
