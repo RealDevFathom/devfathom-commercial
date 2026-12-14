@@ -208,13 +208,19 @@ describe('DEV-958A a change of the hour keeps every earlier day as it was', () =
     // 05:30 on 20 Nov: 20 Nov. 00:30 on 21 Nov: still 20 Nov.
     expect(pharmacyBusinessDay(raised, at('2026-11-20T00:30:00.000Z'))).toBe('2026-11-20');
     expect(pharmacyBusinessDay(raised, at('2026-11-20T19:30:00.000Z'))).toBe('2026-11-20');
-    for (const clock of [raised, loweredAgain])
+    for (const clock of [raised, loweredAgain]) {
+      const ranges = new Map<string, ReturnType<typeof pharmacyBusinessDayRange>>();
       for (let hour = 0; hour < 24 * 20; hour += 5) {
         const instant = new Date(Date.parse('2026-11-12T00:15:00.000Z') + hour * 3_600_000);
         const day = pharmacyBusinessDay(clock, instant);
-        const range = pharmacyBusinessDayRange(day, day, clock);
+        let range = ranges.get(day);
+        if (!range) {
+          range = pharmacyBusinessDayRange(day, day, clock);
+          ranges.set(day, range);
+        }
         expect(instant >= range.from && instant < range.to).toBe(true);
       }
+    }
     expect(pharmacyDayEndHourOn(raised, '2026-11-19')).toBe(0);
     expect(pharmacyDayEndHourOn(raised, '2026-11-20')).toBe(5);
   });
