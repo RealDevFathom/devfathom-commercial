@@ -189,7 +189,7 @@ test('current billing and Audit readers see a read-only review with no ledger ch
   await page.keyboard.press('Tab');
   await expect(region).toBeFocused();
   await page.goto(`${path}?before=invalid*cursor`);
-  await expect(page.getByRole('alert')).toHaveText(
+  await expect(page.getByRole('main').getByRole('alert')).toHaveText(
     'This link does not identify a valid batch of Paid invoices.'
   );
 
