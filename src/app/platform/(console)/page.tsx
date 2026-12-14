@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { ArrowUpRight, Building2, CircleDollarSign, Clock3, ServerCog } from 'lucide-react';
 import { withPlatformDb } from '@/lib/tenancy/scoped-db';
+import { ALL_VERTICALS, VERTICALS } from '@/lib/vertical-catalog';
 import { requirePlatformRead } from '@/lib/platform/page-access';
 import { readActiveContractValues, readReceivables } from '@/lib/platform/commercial-reporting';
 import { formatPlatformMoney, PlatformMoneyTotals } from '@/components/platform/platform-money';
@@ -8,7 +9,6 @@ import { PlatformPageHeading, PlatformStatus } from '@/components/platform/platf
 import { SectionCard } from '@/components/ui/section-card';
 import { Stat } from '@/components/ui/stat';
 
-const verticals = ['AGENCY', 'RESTAURANT', 'PHARMACY'] as const;
 const lifecycleStatuses = [
   'PROSPECT',
   'ONBOARDING',
@@ -214,14 +214,14 @@ export default async function PlatformOverviewPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border-subtle">
-              {verticals.map((vertical) => {
+              {ALL_VERTICALS.map((vertical) => {
                 const counts = data.organizationCounts.filter(
                   (entry) => entry.vertical === vertical
                 );
                 return (
                   <tr key={vertical}>
                     <th scope="row" className="px-3 py-4 text-left font-semibold">
-                      {vertical.charAt(0) + vertical.slice(1).toLowerCase()}
+                      {VERTICALS[vertical].label}
                     </th>
                     <td className="px-3 py-4 font-semibold">
                       {counts.reduce((total, entry) => total + entry._count._all, 0)}

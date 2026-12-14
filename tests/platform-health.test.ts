@@ -30,7 +30,7 @@ vi.mock('@/server/trpc', () => ({
   router: (procedures: unknown) => procedures,
   publicProcedure: { input: () => ({ query: () => ({}) }) },
 }));
-import { readPlatformHealth } from '@/server/routers/platform-health';
+import { healthFilters, readPlatformHealth } from '@/server/routers/platform-health';
 
 const db = mocks.db;
 const now = new Date('2026-10-02T02:00:00Z');
@@ -91,6 +91,34 @@ describe('platform health source reader', () => {
       expect(db.organization.findMany).not.toHaveBeenCalled();
     }
   );
+  it('filters the existing read-only health sources to Hospitality and retains both checks', async () => {
+    const hotel = { id: 'org_hotel', displayName: 'Hotel', vertical: 'HOSPITALITY' };
+    db.organization.findMany.mockResolvedValue([hotel]);
+    const result = await readPlatformHealth(healthFilters.parse({ vertical: 'HOSPITALITY' }));
+
+    expect(mocks.capability.mock.calls.map((call) => call[1])).toEqual([
+      'jobs:read',
+      'organizations:read',
+    ]);
+    expect(mocks.capability.mock.invocationCallOrder[1]).toBeLessThan(
+      mocks.scope.mock.invocationCallOrder[0]
+    );
+    expect(db.organization.findMany).toHaveBeenCalledExactlyOnceWith({
+      where: { status: { not: 'PURGED' }, vertical: 'HOSPITALITY' },
+      select: { id: true, displayName: true, vertical: true },
+      orderBy: [{ displayName: 'asc' }, { id: 'asc' }],
+    });
+    expect(db.platformJob.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({ where: visible(['org_hotel']) })
+    );
+    expect(db.camera.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: visible(['org_hotel']) })
+    );
+    expect(result.organizations).toEqual([hotel]);
+    expect(result.integrations).toHaveLength(5);
+    expect(result.integrations.every((row) => row.organizationId === hotel.id)).toBe(true);
+  });
+
   it('combines legacy restaurant and generic pharmacy camera observations', async () => {
     db.restaurantCamera.findMany.mockResolvedValue([
       { organizationId: 'org_restaurant', enabled: true, lastSeenAt: now },
