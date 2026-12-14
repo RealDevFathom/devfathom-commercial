@@ -12,6 +12,7 @@ const orgA = `org_khata_a_${suffix}`;
 const orgB = `org_khata_b_${suffix}`;
 let tenant: typeof import('@/lib/tenancy/scoped-db').withTenantDb;
 let khata: typeof import('./family-khata');
+let searchRepayments: typeof import('./khata-repayment').searchKhataRepaymentAccounts;
 type Fixture = {
   organizationId: string;
   branchId: string;
@@ -119,6 +120,7 @@ beforeAll(async () => {
   if (!url) return;
   tenant = (await import('@/lib/tenancy/scoped-db')).withTenantDb;
   khata = await import('./family-khata');
+  ({ searchKhataRepaymentAccounts: searchRepayments } = await import('./khata-repayment'));
   a = await fixture(orgA, 'A');
   sibling = await fixture(orgA, 'Sibling');
   foreign = await fixture(orgB, 'Foreign');
@@ -143,6 +145,36 @@ suite('family Khata restricted PostgreSQL', () => {
       const statement = await khata.readSaleKhataStatement(db, a, a.saleId, a.familyAccountId);
       expect(statement.entries).toHaveLength(12);
       expect(JSON.stringify(statement)).not.toContain('Private clinical name');
+    });
+  });
+  it('finds the exact family beyond the default picker limit without crossing branch or tenant', async () => {
+    await inScope(a, async (db) => {
+      const account = await db.pharmacyFamilyAccount.findUniqueOrThrow({
+        where: { id: a.familyAccountId },
+      });
+      await db.pharmacyFamilyAccount.createMany({
+        data: Array.from({ length: 20 }, (_, index) => ({
+          organizationId: a.organizationId,
+          branchId: a.branchId,
+          payerCustomerId: account.payerCustomerId,
+          displayName: `Earlier family ${index}`,
+        })),
+      });
+      expect(await searchRepayments(db, a, '')).not.toContainEqual(
+        expect.objectContaining({ id: a.familyAccountId })
+      );
+      await expect(searchRepayments(db, a, '', a.familyAccountId)).resolves.toEqual([
+        {
+          id: a.familyAccountId,
+          displayName: 'Family',
+          creditLimitMinor: 1000,
+          phoneLast4: null,
+          balanceMinor: 600,
+        },
+      ]);
+      for (const other of [sibling, foreign]) {
+        await expect(searchRepayments(db, a, '', other.familyAccountId)).resolves.toEqual([]);
+      }
     });
   });
   it('rejects sibling-branch substitution and enforces tenant RLS even without a tenant predicate', async () => {

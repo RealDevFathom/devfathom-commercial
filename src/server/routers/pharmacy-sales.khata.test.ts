@@ -1534,7 +1534,28 @@ describe('K4 counter khata repayment (DEV-731)', () => {
     expect(searchKhataRepaymentAccounts).toHaveBeenCalledExactlyOnceWith(
       f.db,
       counterScope,
-      'Khan'
+      'Khan',
+      undefined
+    );
+  });
+
+  it('looks up an exact family only after confirming the assigned branch', async () => {
+    vi.mocked(searchKhataRepaymentAccounts).mockResolvedValue([]);
+    const f = fixture();
+    f.user.role = 'EMPLOYEE';
+    const input = { branchId: 'branch-a', familyAccountId: 'family-a' };
+    f.db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch-b' }]);
+    await expect(f.caller().khataPaymentAccounts(input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(searchKhataRepaymentAccounts).not.toHaveBeenCalled();
+    f.db.pharmacyBranchAssignment.findMany.mockResolvedValue([{ branchId: 'branch-a' }]);
+    await expect(f.caller().khataPaymentAccounts(input)).resolves.toEqual([]);
+    expect(searchKhataRepaymentAccounts).toHaveBeenCalledExactlyOnceWith(
+      f.db,
+      counterScope,
+      '',
+      'family-a'
     );
   });
 
