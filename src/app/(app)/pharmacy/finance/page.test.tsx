@@ -330,6 +330,35 @@ describe('DEV-103 native AP payments in recent transactions', () => {
   });
 });
 
+it('keeps one set of payment actions when an exact draft lookup also matches a recent row', async () => {
+  const pendingDraft = {
+    id: 'txn_pending',
+    reference: 'PAY-RECENT',
+    kind: 'SUPPLIER_PAYMENT',
+    amountMinor: 1000,
+    currency: 'PKR',
+    status: 'PENDING',
+    supplierDraftFunding: 'BANK',
+  };
+  mocks.workspace.mockResolvedValue({
+    ...(await mocks.workspace()),
+    pendingDraft,
+    transactions: [pendingDraft],
+  });
+  const html = renderToStaticMarkup(
+    await PharmacyFinancePage({
+      searchParams: Promise.resolve({ branch: 'branch_1', draftReference: 'PAY-RECENT' }),
+    })
+  );
+  expect(mocks.workspace).toHaveBeenLastCalledWith({
+    branchId: 'branch_1',
+    draftReference: 'PAY-RECENT',
+  });
+  expect(html).toContain('This draft is in Recent transactions below.');
+  expect(html.match(/>Post payment<\/button>/g)).toHaveLength(1);
+  expect(html.match(/>Cancel draft<\/button>/g)).toHaveLength(1);
+});
+
 describe('QA pack 02: finance page layout and labels', () => {
   const render = async (query: Record<string, string> = {}) =>
     renderToStaticMarkup(await PharmacyFinancePage({ searchParams: Promise.resolve(query) }));
@@ -406,12 +435,13 @@ describe('QA pack 02: finance page layout and labels', () => {
 describe('DEV-942 typed finance amounts', () => {
   async function performAction() {
     const tree = await PharmacyFinancePage({ searchParams: Promise.resolve({}) });
-    let perform: ((data: FormData) => Promise<void>) | undefined;
+    type Perform = (data: FormData, inline?: true) => Promise<void | { message: string }>;
+    let perform: Perform | undefined;
     function visit(node: ReactNode) {
       Children.forEach(node, (child) => {
         if (!isValidElement<{ children?: ReactNode; action?: unknown }>(child)) return;
         if (child.type === 'form' && typeof child.props.action === 'function')
-          perform = child.props.action as (data: FormData) => Promise<void>;
+          perform = child.props.action as Perform;
         else visit(child.props.children);
       });
     }
@@ -419,6 +449,35 @@ describe('DEV-942 typed finance amounts', () => {
     if (!perform) throw new Error('Expected the finance posting action');
     return perform;
   }
+
+  it('returns the invalid rate refusal in place instead of navigating away from the tax draft', async () => {
+    const perform = await performAction();
+    const data = new FormData();
+    data.set('branchId', 'branch_1');
+    data.set('action', 'tax');
+    data.set('rate', '101');
+
+    await expect(perform(data, true)).resolves.toEqual({
+      message: 'The tax rate must be between 0 and 100 percent.',
+    });
+    expect(mocks.publishTaxProfile).not.toHaveBeenCalled();
+  });
+
+  it('returns a safe refusal in place when the expense cannot post', async () => {
+    const perform = await performAction();
+    const data = new FormData();
+    data.set('branchId', 'branch_1');
+    data.set('action', 'post');
+    data.set('transactionKind', 'EXPENSE');
+    data.set('amount', '42');
+    data.set('occurredAt', '2026-09-03');
+    mocks.post.mockRejectedValueOnce(new Error('Synthetic duplicate reference detail'));
+
+    await expect(perform(data, true)).resolves.toEqual({
+      message: 'The finance action could not be completed. Review the fields and try again.',
+    });
+    expect(mocks.post).toHaveBeenCalledTimes(1);
+  });
 
   async function notice(fields: Record<string, string>) {
     const perform = await performAction();

@@ -1,7 +1,18 @@
+import { validPayeeCharacters, payeeCharacterMessage } from '@/lib/pharmacy/accounts/payment-payee';
+import {
+  Dialog,
+  DialogTrigger,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from '@/components/ui/dialog';
+import { canOpenPharmacyFinance } from '@/lib/pharmacy/finance-access';
 import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { formatWorkspaceDate, workspaceInstantFromInput } from '@/lib/timezone';
 import { browserUuid } from '@/lib/browser-uuid';
+import { FinanceDraftForm } from './draft-form';
 import { FinancialStatements } from './financial-statements';
 import { Suspense } from 'react';
 import { MarginComparisonSection } from './margin-comparison';
@@ -23,6 +34,7 @@ import { StatusPill } from '@/components/ui/status-pill';
 import {
   pharmacyActionErrorMessage,
   isPharmacyActionForbidden,
+  supplierPaymentRefusalNotice,
   PHARMACY_FINANCE_ACCESS_DENIED_MESSAGE,
   PHARMACY_FINANCE_MANAGE_DENIED_MESSAGE,
 } from '@/lib/pharmacy/action-error-message';
@@ -54,8 +66,8 @@ const label = (value: string) =>
     .toLowerCase()
     .replaceAll('_', ' ')
     .replace(/^./, (c) => c.toUpperCase());
-const money = (minor: number) =>
-  `PKR ${(minor / 100).toLocaleString('en-PK', { minimumFractionDigits: 2 })}`;
+const money = (minor: number, currency = 'PKR') =>
+  `${currency} ${(minor / 100).toLocaleString('en-PK', { minimumFractionDigits: 2 })}`;
 /**
  * Staff type a percentage (18); the rule stores a fraction (0.18) as a plain decimal string with up
  * to 6 places (the server's rule). A value the server cannot store (not a number, over 100, or
@@ -89,8 +101,16 @@ const taxRateFromPercent = (value: string): TaxRate => {
   const decimals = all.slice(-scale).replace(/0+$/, '');
   return { status: 'OK', rate: decimals ? `${integer}.${decimals}` : integer };
 };
-const destination = (branchId: string, notice: string, kind: 'success' | 'error' = 'success') =>
-  `${route}?${new URLSearchParams({ branch: branchId, notice, kind })}`;
+const destination = (
+  branchId: string,
+  notice: string,
+  kind: 'success' | 'error' = 'success',
+  draftReference?: string
+) => {
+  const params = new URLSearchParams({ branch: branchId, notice, kind });
+  if (draftReference) params.set('draftReference', draftReference);
+  return `${route}?${params}`;
+};
 
 async function tenantContext() {
   const actor = await resolveTenantActor();
@@ -117,11 +137,12 @@ export default async function PharmacyFinancePage({
     ledgerBy?: string;
     profitBy?: string;
     journalPage?: string;
+    draftReference?: string | string[];
   }>;
 }) {
   const query = await searchParams;
   const ctx = await tenantContext();
-  if (!ctx?.session?.user || ctx.session.user.role !== 'ADMIN') {
+  if (!ctx?.session?.user || !(await canOpenPharmacyFinance(ctx))) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -130,13 +151,13 @@ export default async function PharmacyFinancePage({
           description="Bookkeeping, reconciliation, close, and tax profile controls."
         />
         <SectionCard title="Permission required">
-          <p className="text-sm text-text-muted">
-            An organization administrator must perform financial postings and approve tax versions.
-          </p>
+          <p className="text-sm text-text-muted">Ask your workspace owner for finance access.</p>
         </SectionCard>
       </div>
     );
   }
+  const actorId = ctx.session.user.id;
+  const isAdmin = ctx.session.user.role === 'ADMIN';
   const organizationId = ctx.entitlements.organizationId;
   const reaches = await reachedBranchFilter(ctx.db, {
     organizationId,
@@ -175,9 +196,15 @@ export default async function PharmacyFinancePage({
     );
   }
   const caller = pharmacyFinanceRouter.createCaller(ctx);
+  const referenceQuery =
+    typeof query.draftReference === 'string' ? query.draftReference.trim() : '';
+  const draftReference = referenceQuery.length <= 80 ? referenceQuery : '';
   let workspace: Awaited<ReturnType<typeof caller.workspace>>;
   try {
-    workspace = await caller.workspace({ branchId: branch.id });
+    workspace = await caller.workspace({
+      branchId: branch.id,
+      ...(draftReference && { draftReference }),
+    });
   } catch (error) {
     const denied = isPharmacyActionForbidden(error);
     return (
@@ -198,10 +225,16 @@ export default async function PharmacyFinancePage({
     );
   }
 
-  async function perform(data: FormData) {
+  async function perform(data: FormData): Promise<void>;
+  async function perform(data: FormData, inline: true): Promise<{ message: string }>;
+  async function perform(data: FormData, inline?: true): Promise<void | { message: string }> {
     'use server';
     const branchId = field(data, 'branchId');
     const action = field(data, 'action');
+    const refused = (message: string) =>
+      inline && (action === 'post' || action === 'tax')
+        ? { message }
+        : redirect(destination(branchId || branch.id, message, 'error'));
     // DEV-942: a typed amount the shared reader refuses is explained and nothing is sent.
     const typedAmount = (amount: FinanceAmount) => {
       if (amount.status === 'REFUSED')
@@ -210,14 +243,30 @@ export default async function PharmacyFinancePage({
     };
     try {
       const actionCtx = await tenantContext();
-      if (!actionCtx?.session?.user || actionCtx.session.user.role !== 'ADMIN')
-        throw new Error('Administrator access is required.');
+      if (!actionCtx?.session?.user || !(await canOpenPharmacyFinance(actionCtx)))
+        throw new Error('Finance permission is required.');
       const localNoon = (key: string) =>
         new Date(
           workspaceInstantFromInput(`${field(data, key)}T12:00`, actionCtx.organization?.timezone)
         );
       const actionCaller = pharmacyFinanceRouter.createCaller(actionCtx);
+      if (action === 'supplierLimit') {
+        const raw = field(data, 'limit');
+        const limitMinor = raw === '' ? null : typedAmount(financeAmountMinor(raw));
+        const pettyCashAllowanceMinor = typedAmount(financeAmountMinor(field(data, 'allowance')));
+        await actionCaller.setSupplierPaymentLimit({
+          branchId,
+          limitMinor,
+          pettyCashAllowanceMinor,
+        });
+        redirect(destination(branchId, 'Supplier payment approval limit saved.'));
+      }
       if (action === 'post') {
+        const name = String(data.get('counterpartyName') ?? '');
+        if (!validPayeeCharacters(name))
+          redirect(destination(branchId, payeeCharacterMessage, 'error'));
+        const amount = financeAmountMinor(field(data, 'amount'));
+        if (amount.status === 'REFUSED') return refused(amount.message);
         const kind = field(data, 'transactionKind') as
           | 'SUPPLIER_PAYMENT'
           | 'CUSTOMER_RECEIPT'
@@ -227,11 +276,12 @@ export default async function PharmacyFinancePage({
           | 'SETTLEMENT'
           | 'VOUCHER'
           | 'CHEQUE';
-        await actionCaller.post({
+        const transaction = await actionCaller.post({
           branchId,
           reference: field(data, 'reference'),
           kind,
-          amountMinor: typedAmount(financeAmountMinor(field(data, 'amount'))),
+          currency: field(data, 'currency') as 'USD' | 'PKR',
+          amountMinor: amount.minor,
           occurredAt: localNoon('occurredAt'),
           idempotencyKey: browserUuid(),
           counterpartyName: field(data, 'counterpartyName') || undefined,
@@ -241,6 +291,28 @@ export default async function PharmacyFinancePage({
           chequeDueAt: field(data, 'chequeDueAt') ? localNoon('chequeDueAt') : undefined,
           fundingAccount: field(data, 'fundingAccount') === 'CASH' ? 'CASH' : 'BANK',
           allocations: [],
+        });
+        redirect(
+          destination(
+            branchId,
+            transaction.status === 'PENDING'
+              ? 'Payment draft saved for approval.'
+              : 'Transaction posted and journal balanced.',
+            'success',
+            transaction.status === 'PENDING' ? transaction.reference : undefined
+          )
+        );
+      }
+      if (action === 'cancelOutflowDraft') {
+        await actionCaller.cancelOutflowDraft({ branchId, draftId: field(data, 'draftId') });
+        redirect(destination(branchId, 'Payment draft cancelled.'));
+      }
+      if (action === 'postSupplierDraft') {
+        await actionCaller.postSupplierPaymentDraft({
+          branchId,
+          draftId: field(data, 'draftId'),
+          pin: field(data, 'pin') || undefined,
+          approverEmail: field(data, 'approverEmail') || undefined,
         });
         redirect(destination(branchId, 'Transaction posted and journal balanced.'));
       }
@@ -315,8 +387,7 @@ export default async function PharmacyFinancePage({
       }
       if (action === 'tax') {
         const taxRate = taxRateFromPercent(field(data, 'rate'));
-        if (taxRate.status === 'REFUSED')
-          redirect(destination(branchId || branch.id, taxRate.message, 'error'));
+        if (taxRate.status === 'REFUSED') return refused(taxRate.message);
         const common = {
           priceMode: field(data, 'priceMode') as 'INCLUSIVE' | 'EXCLUSIVE',
           rate: taxRate.rate,
@@ -342,18 +413,27 @@ export default async function PharmacyFinancePage({
       // Preserve Next.js control-flow errors without trusting a user/provider-controlled
       // `digest` property as proof that an arbitrary thrown value is a framework error.
       unstable_rethrow(error);
+      const message =
+        supplierPaymentRefusalNotice(error) ??
+        (isPharmacyActionForbidden(error)
+          ? PHARMACY_FINANCE_MANAGE_DENIED_MESSAGE
+          : pharmacyActionErrorMessage('finance'));
+      if (inline && (action === 'post' || action === 'tax')) return { message };
       redirect(
         destination(
           branchId || branch.id,
-          isPharmacyActionForbidden(error)
-            ? PHARMACY_FINANCE_MANAGE_DENIED_MESSAGE
-            : pharmacyActionErrorMessage('finance'),
-          'error'
+          message,
+          'error',
+          branchId === branch.id &&
+            (action === 'postSupplierDraft' || action === 'cancelOutflowDraft')
+            ? draftReference
+            : undefined
         )
       );
     }
   }
 
+  const limit = workspace.supplierPaymentApprovalLimitMinor;
   const now = new Date();
   const timeZone = ctx.organization?.timezone;
   const dated = (value: Date | string) => formatWorkspaceDate(value, timeZone);
@@ -366,6 +446,159 @@ export default async function PharmacyFinancePage({
   // includes today; valuation stays independent.
   const ledgerFrom = query.ledgerFrom ?? pharmacyBusinessDayOffset(clock, -30, now);
   const ledgerTo = query.ledgerTo ?? pharmacyBusinessDayOffset(clock, 1, now);
+  type TransactionRow =
+    (typeof workspace.transactions)[number] | NonNullable<typeof workspace.pendingDraft>;
+  const transactionTable = (items: TransactionRow[], accessibleName: string) => (
+    <Table
+      containerProps={{
+        role: 'region',
+        'aria-label': accessibleName,
+        tabIndex: 0,
+        className: 'focus-visible:outline-2 focus-visible:outline-ring',
+      }}
+    >
+      <TableHeader>
+        <TableRow>
+          <TableHead>Reference</TableHead>
+          <TableHead>Workflow</TableHead>
+          <TableHead>Counterparty</TableHead>
+          <TableHead className="text-right">Amount</TableHead>
+          <TableHead>Status</TableHead>
+          <TableHead>Action</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {items.map((item) => (
+          <TableRow key={item.id}>
+            <TableCell>{item.reference}</TableCell>
+            <TableCell>{label(item.kind)}</TableCell>
+            <TableCell>{item.counterpartyName ?? '—'}</TableCell>
+            <TableCell className="text-right tabular-nums">
+              {money(item.amountMinor, item.currency)}
+            </TableCell>
+            <TableCell>
+              <StatusPill
+                status={label(item.status)}
+                tone={
+                  item.status === 'POSTED'
+                    ? 'success'
+                    : item.status === 'REVERSED' || item.status === 'CANCELLED'
+                      ? 'danger'
+                      : 'warning'
+                }
+              />
+            </TableCell>
+            <TableCell>
+              {item.status === 'PENDING' && item.supplierDraftFunding ? (
+                <>
+                  <form action={perform} className="grid gap-2">
+                    <input type="hidden" name="action" value="postSupplierDraft" />
+                    <input type="hidden" name="branchId" value={branch.id} />
+                    <input type="hidden" name="draftId" value={item.id} />
+                    {!(
+                      item.kind === 'SUPPLIER_PAYMENT' && workspace.maySelfApproveSupplierPayment
+                    ) && (
+                      <>
+                        <label className="text-sm">
+                          Approving administrator’s email (when required)
+                          <Input name="approverEmail" type="email" autoComplete="off" />
+                        </label>
+                        <label className="text-sm">
+                          Administrator approval PIN or code (when required)
+                          <Input
+                            name="pin"
+                            type="password"
+                            autoComplete="off"
+                            inputMode="numeric"
+                            maxLength={8}
+                          />
+                        </label>
+                      </>
+                    )}
+                    <Button size="touch" type="submit" disabled={!workspace.mayManageAccounts}>
+                      Post payment
+                    </Button>
+                  </form>
+                  {(isAdmin || item.createdByUserId === actorId) && (
+                    <Dialog>
+                      <DialogTrigger
+                        render={
+                          <Button
+                            size="touch"
+                            type="button"
+                            variant="outline"
+                            disabled={!workspace.mayManageAccounts}
+                          />
+                        }
+                      >
+                        Cancel draft
+                      </DialogTrigger>
+                      <DialogContent>
+                        <DialogHeader>
+                          <DialogTitle>Cancel payment draft?</DialogTitle>
+                          <DialogDescription>
+                            {item.reference} will be cancelled permanently.
+                          </DialogDescription>
+                        </DialogHeader>
+                        <form action={perform}>
+                          <input type="hidden" name="action" value="cancelOutflowDraft" />
+                          <input type="hidden" name="branchId" value={branch.id} />
+                          <input type="hidden" name="draftId" value={item.id} />
+                          <Button
+                            size="touch"
+                            type="submit"
+                            variant="destructive"
+                            disabled={!workspace.mayManageAccounts}
+                          >
+                            Confirm cancellation
+                          </Button>
+                        </form>
+                      </DialogContent>
+                    </Dialog>
+                  )}
+                </>
+              ) : item.status === 'POSTED' && isCounterKhataRepayment(item) ? (
+                <span className="text-sm text-text-muted">
+                  Counter khata receipt: also settled the khata and drawer, so it is not reversed
+                  here.
+                </span>
+              ) : item.status === 'POSTED' && isNativeApSettlementTransaction(item) ? (
+                <span className="text-sm text-text-muted">
+                  Supplier expense invoice payment: reverse it through the invoice settlement so the
+                  invoice balance stays correct.
+                </span>
+              ) : item.status === 'POSTED' ? (
+                <form action={perform} className="flex min-w-72 gap-2">
+                  <input type="hidden" name="action" value="reverse" />
+                  <input type="hidden" name="branchId" value={branch.id} />
+                  <input type="hidden" name="transactionId" value={item.id} />
+                  <Input
+                    className="min-h-11"
+                    name="reason"
+                    required
+                    placeholder="Reversal reason"
+                  />
+                  <Button
+                    size="touch"
+                    disabled={!workspace.mayManageAccounts}
+                    type="submit"
+                    variant="destructive"
+                  >
+                    Reverse
+                  </Button>
+                </form>
+              ) : (
+                'Audit retained'
+              )}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+  const pendingDraft = workspace.pendingDraft;
+  const draftInRecent =
+    pendingDraft && workspace.transactions.some((item) => item.id === pendingDraft.id);
   return (
     <div className="min-w-0 space-y-6">
       <PageHeader
@@ -418,6 +651,7 @@ export default async function PharmacyFinancePage({
           ['#finance-margin', 'Margin comparison'],
           ['#finance-settings', 'Settings'],
           ['#finance-settlement', 'Settlement and money movement'],
+          ['#pending-payment-drafts', 'Find a payment draft'],
           ['#finance-tax', 'Tax profile'],
         ].map(([href, text]) => (
           <a
@@ -523,13 +757,49 @@ export default async function PharmacyFinancePage({
           <p className="text-sm text-text-muted">{PHARMACY_FINANCE_MANAGE_DENIED_MESSAGE}</p>
         </SectionCard>
       )}
-      <div id="finance-settings" className="scroll-mt-4 space-y-6">
-        <ManualPaymentSettingsPanel key={branch.id} branchId={branch.id} />
-        <KhataReminderSettingsPanel key={`khata-reminders-${branch.id}`} branchId={branch.id} />
-        <DiscountMaximumPanel key={`discount-maximum-${branch.id}`} branchId={branch.id} />
-        <DayEndHourPanel key={`day-end-hour-${branch.id}`} branchId={branch.id} />
-        <BillDiscountSettingPanel key={`bill-discount-${branch.id}`} branchId={branch.id} />
-      </div>
+      {isAdmin && (
+        <div id="finance-settings" className="scroll-mt-4 space-y-6">
+          <ManualPaymentSettingsPanel key={branch.id} branchId={branch.id} />
+          <KhataReminderSettingsPanel key={`khata-reminders-${branch.id}`} branchId={branch.id} />
+          <DiscountMaximumPanel key={`discount-maximum-${branch.id}`} branchId={branch.id} />
+          <DayEndHourPanel key={`day-end-hour-${branch.id}`} branchId={branch.id} />
+          <BillDiscountSettingPanel key={`bill-discount-${branch.id}`} branchId={branch.id} />
+          <SectionCard title="Supplier payment approval">
+            <form action={perform} className="grid gap-3">
+              <input type="hidden" name="branchId" value={branch.id} />
+              <input type="hidden" name="action" value="supplierLimit" />
+              <label className="text-sm">
+                Supplier payments above this amount need an administrator’s approval.
+                <Input
+                  type="number"
+                  name="limit"
+                  min="0"
+                  step="0.01"
+                  defaultValue={limit == null ? '' : (limit / 100).toFixed(2)}
+                />
+              </label>
+              <p className="text-sm text-text-muted">
+                Leave empty for no daily limit. The limit applies to each payee in the reporting
+                currency. Other currencies always need administrator approval.
+              </p>
+              <label className="text-sm">
+                Daily petty-cash allowance per recorder at each branch
+                <Input
+                  type="number"
+                  name="allowance"
+                  min="0"
+                  required
+                  step="0.01"
+                  defaultValue={((workspace.pettyCashAllowanceMinor ?? 0) / 100).toFixed(2)}
+                />
+              </label>
+              <Button size="touch" disabled={!workspace.mayManageAccounts} type="submit">
+                Save approval limit
+              </Button>
+            </form>
+          </SectionCard>
+        </div>
+      )}
       <div id="finance-settlement" className="scroll-mt-4">
         <SectionCard
           title="Create POS settlement batch"
@@ -635,7 +905,11 @@ export default async function PharmacyFinancePage({
         </SectionCard>
         <div className="grid gap-6 xl:grid-cols-2">
           <SectionCard title="Record money movement" eyebrow="Cash and bank">
-            <form action={perform} className="grid gap-4 sm:grid-cols-2">
+            <FinanceDraftForm
+              key={branch.id}
+              performAction={perform}
+              className="grid gap-4 sm:grid-cols-2"
+            >
               <input type="hidden" name="action" value="post" />
               <input type="hidden" name="branchId" value={branch.id} />
               <label className="text-sm text-text-body">
@@ -658,6 +932,16 @@ export default async function PharmacyFinancePage({
                 </StudioSelect>
               </label>
               <label className="text-sm text-text-body">
+                Currency
+                <StudioSelect
+                  name="currency"
+                  defaultValue={ctx.organization?.currency === 'USD' ? 'USD' : 'PKR'}
+                >
+                  <option value="PKR">PKR</option>
+                  <option value="USD">USD</option>
+                </StudioSelect>
+              </label>
+              <label className="text-sm text-text-body">
                 Reference
                 <Input
                   className="mt-1 min-h-11"
@@ -667,7 +951,7 @@ export default async function PharmacyFinancePage({
                 />
               </label>
               <label className="text-sm text-text-body">
-                Amount (PKR)
+                Amount in selected currency
                 <Input
                   className="mt-1 min-h-11"
                   name="amount"
@@ -726,7 +1010,7 @@ export default async function PharmacyFinancePage({
               >
                 Post transaction
               </Button>
-            </form>
+            </FinanceDraftForm>
           </SectionCard>
           <SectionCard title="Close accounting period" eyebrow="Controlled close">
             <form action={perform} className="grid gap-4 sm:grid-cols-2">
@@ -767,25 +1051,27 @@ export default async function PharmacyFinancePage({
                       />
                     </div>
                     {period.status === 'CLOSED' ? (
-                      <form action={perform} className="mt-3 flex flex-wrap gap-2">
-                        <input type="hidden" name="action" value="reopen" />
-                        <input type="hidden" name="branchId" value={branch.id} />
-                        <input type="hidden" name="periodId" value={period.id} />
-                        <Input
-                          className="min-h-11 flex-1"
-                          name="reason"
-                          required
-                          placeholder="Reason for controlled reopen"
-                        />
-                        <Button
-                          size="touch"
-                          disabled={!workspace.mayManageAccounts}
-                          type="submit"
-                          variant="secondary"
-                        >
-                          Reopen
-                        </Button>
-                      </form>
+                      isAdmin && (
+                        <form action={perform} className="mt-3 flex flex-wrap gap-2">
+                          <input type="hidden" name="action" value="reopen" />
+                          <input type="hidden" name="branchId" value={branch.id} />
+                          <input type="hidden" name="periodId" value={period.id} />
+                          <Input
+                            className="min-h-11 flex-1"
+                            name="reason"
+                            required
+                            placeholder="Reason for controlled reopen"
+                          />
+                          <Button
+                            size="touch"
+                            disabled={!workspace.mayManageAccounts}
+                            type="submit"
+                            variant="secondary"
+                          >
+                            Reopen
+                          </Button>
+                        </form>
+                      )
                     ) : (
                       <p className="mt-2 text-xs text-text-muted">
                         Reopened: {period.reopenReason}
@@ -802,87 +1088,43 @@ export default async function PharmacyFinancePage({
           </SectionCard>
         </div>
       </div>
+      <SectionCard
+        id="pending-payment-drafts"
+        title="Find a pending payment draft"
+        className="space-y-4"
+      >
+        <form
+          action={`${route}#pending-payment-drafts`}
+          method="get"
+          className="flex flex-wrap items-end gap-3"
+        >
+          <input type="hidden" name="branch" value={branch.id} />
+          <label className="w-full min-w-0 space-y-1 text-sm sm:w-72">
+            <span>Exact payment reference</span>
+            <Input name="draftReference" required maxLength={80} defaultValue={draftReference} />
+          </label>
+          <Button size="touch" type="submit" variant="outline">
+            Find draft
+          </Button>
+        </form>
+        {pendingDraft && !draftInRecent ? (
+          transactionTable([pendingDraft], 'Pending payment draft result')
+        ) : referenceQuery ? (
+          <p role="status" className="text-sm text-text-muted">
+            {draftInRecent
+              ? 'This draft is in Recent transactions below.'
+              : 'No pending payment draft with that reference in this branch.'}
+          </p>
+        ) : (
+          <p className="text-sm text-text-muted">
+            Use the payment reference to find a draft, even if its date is outside Recent
+            transactions.
+          </p>
+        )}
+      </SectionCard>
       <SectionCard title="Recent transactions" eyebrow="Balanced shared journal">
         {workspace.transactions.length ? (
-          <Table
-            containerProps={{
-              role: 'region',
-              'aria-label': 'Recent transactions',
-              tabIndex: 0,
-              className:
-                'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
-            }}
-          >
-            <TableHeader>
-              <TableRow>
-                <TableHead>Reference</TableHead>
-                <TableHead>Workflow</TableHead>
-                <TableHead>Counterparty</TableHead>
-                <TableHead className="text-right">Amount</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Action</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {workspace.transactions.map((item) => (
-                <TableRow key={item.id}>
-                  <TableCell>{item.reference}</TableCell>
-                  <TableCell>{label(item.kind)}</TableCell>
-                  <TableCell>{item.counterpartyName ?? '—'}</TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {money(item.amountMinor)}
-                  </TableCell>
-                  <TableCell>
-                    <StatusPill
-                      status={label(item.status)}
-                      tone={
-                        item.status === 'POSTED'
-                          ? 'success'
-                          : item.status === 'REVERSED'
-                            ? 'danger'
-                            : 'warning'
-                      }
-                    />
-                  </TableCell>
-                  <TableCell>
-                    {item.status === 'POSTED' && isCounterKhataRepayment(item) ? (
-                      <span className="text-sm text-text-muted">
-                        Counter khata receipt: also settled the khata and drawer, so it is not
-                        reversed here.
-                      </span>
-                    ) : item.status === 'POSTED' && isNativeApSettlementTransaction(item) ? (
-                      <span className="text-sm text-text-muted">
-                        Supplier expense invoice payment: reverse it through the invoice settlement
-                        so the invoice balance stays correct.
-                      </span>
-                    ) : item.status === 'POSTED' ? (
-                      <form action={perform} className="flex min-w-72 gap-2">
-                        <input type="hidden" name="action" value="reverse" />
-                        <input type="hidden" name="branchId" value={branch.id} />
-                        <input type="hidden" name="transactionId" value={item.id} />
-                        <Input
-                          className="min-h-11"
-                          name="reason"
-                          required
-                          placeholder="Reversal reason"
-                        />
-                        <Button
-                          size="touch"
-                          disabled={!workspace.mayManageAccounts}
-                          type="submit"
-                          variant="destructive"
-                        >
-                          Reverse
-                        </Button>
-                      </form>
-                    ) : (
-                      'Audit retained'
-                    )}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          transactionTable(workspace.transactions, 'Recent transactions')
         ) : (
           <p className="p-5 text-sm text-text-muted">
             No transactions yet. Use “Record money movement” to post the first balanced entry.
@@ -997,7 +1239,7 @@ export default async function PharmacyFinancePage({
                     .filter((t) => t.status === 'POSTED')
                     .map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.reference} · {money(t.amountMinor)}
+                        {t.reference} · {money(t.amountMinor, t.currency)}
                       </option>
                     ))}
                 </StudioSelect>
@@ -1025,7 +1267,7 @@ export default async function PharmacyFinancePage({
         </SectionCard>
         <SectionCard
           id="finance-tax"
-          title="Publish tax profile"
+          title={isAdmin ? 'Publish tax profile' : 'Tax profiles'}
           eyebrow="Tax · Accountant approval"
         >
           <a
@@ -1034,66 +1276,72 @@ export default async function PharmacyFinancePage({
           >
             Review recorded tax profile versions
           </a>
-          <form action={perform} className="grid gap-3 sm:grid-cols-2">
-            <input type="hidden" name="action" value="tax" />
-            <input type="hidden" name="branchId" value={branch.id} />
-            <label className="text-sm">
-              Profile name
-              <Input className="mt-1 min-h-11" name="profileName" required />
-            </label>
-            <label className="text-sm">
-              Accountant approval reference
-              <Input className="mt-1 min-h-11" name="approvalReference" required />
-            </label>
-            <label className="text-sm">
-              Effective from
-              <Input className="mt-1 min-h-11" name="effectiveFrom" type="date" required />
-            </label>
-            <label className="text-sm">
-              Effective to (optional)
-              <Input className="mt-1 min-h-11" name="effectiveTo" type="date" />
-            </label>
-            <label className="text-sm">
-              Medicine PCT / HS code
-              <Input className="mt-1 min-h-11" name="medicineHs" required />
-            </label>
-            <label className="text-sm">
-              Front-shop PCT / HS code
-              <Input className="mt-1 min-h-11" name="frontShopHs" required />
-            </label>
-            <label className="text-sm">
-              Tax rate (%)
-              <Input
-                className="mt-1 min-h-11"
-                name="rate"
-                required
-                inputMode="decimal"
-                placeholder="18"
-              />
-            </label>
-            <label className="text-sm">
-              Price mode
-              <StudioSelect className={inputClass} name="priceMode">
-                <option value="INCLUSIVE">Tax inclusive</option>
-                <option value="EXCLUSIVE">Tax exclusive</option>
-              </StudioSelect>
-            </label>
-            <label className="text-sm sm:col-span-2">
-              SRO reference (always provisional)
-              <Input className="mt-1 min-h-11" name="sroReference" />
-              <span className="mt-1 block text-xs text-text-muted">
-                Verify against the final gazette before operational use.
-              </span>
-            </label>
-            <Button
-              size="touch"
-              disabled={!workspace.mayManageAccounts}
-              type="submit"
-              className="sm:col-span-2"
+          {isAdmin && (
+            <FinanceDraftForm
+              key={branch.id}
+              performAction={perform}
+              className="grid gap-3 sm:grid-cols-2"
             >
-              Publish approved version
-            </Button>
-          </form>
+              <input type="hidden" name="action" value="tax" />
+              <input type="hidden" name="branchId" value={branch.id} />
+              <label className="text-sm">
+                Profile name
+                <Input className="mt-1 min-h-11" name="profileName" required />
+              </label>
+              <label className="text-sm">
+                Accountant approval reference
+                <Input className="mt-1 min-h-11" name="approvalReference" required />
+              </label>
+              <label className="text-sm">
+                Effective from
+                <Input className="mt-1 min-h-11" name="effectiveFrom" type="date" required />
+              </label>
+              <label className="text-sm">
+                Effective to (optional)
+                <Input className="mt-1 min-h-11" name="effectiveTo" type="date" />
+              </label>
+              <label className="text-sm">
+                Medicine PCT / HS code
+                <Input className="mt-1 min-h-11" name="medicineHs" required />
+              </label>
+              <label className="text-sm">
+                Front-shop PCT / HS code
+                <Input className="mt-1 min-h-11" name="frontShopHs" required />
+              </label>
+              <label className="text-sm">
+                Tax rate (%)
+                <Input
+                  className="mt-1 min-h-11"
+                  name="rate"
+                  required
+                  inputMode="decimal"
+                  placeholder="18"
+                />
+              </label>
+              <label className="text-sm">
+                Price mode
+                <StudioSelect className={inputClass} name="priceMode">
+                  <option value="INCLUSIVE">Tax inclusive</option>
+                  <option value="EXCLUSIVE">Tax exclusive</option>
+                </StudioSelect>
+              </label>
+              <label className="text-sm sm:col-span-2">
+                SRO reference (always provisional)
+                <Input className="mt-1 min-h-11" name="sroReference" />
+                <span className="mt-1 block text-xs text-text-muted">
+                  Verify against the final gazette before operational use.
+                </span>
+              </label>
+              <Button
+                size="touch"
+                disabled={!workspace.mayManageAccounts}
+                type="submit"
+                className="sm:col-span-2"
+              >
+                Publish approved version
+              </Button>
+            </FinanceDraftForm>
+          )}
           <div className="mt-5 space-y-2">
             {workspace.taxProfiles.length ? (
               workspace.taxProfiles.map((profile) => (

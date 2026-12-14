@@ -1152,6 +1152,11 @@ function InvoicePaymentsPanel() {
     utils.finance.getFinancialSummary.invalidate();
   }, [utils]);
 
+  const invalidatePayment = useCallback(() => {
+    invalidate();
+    utils.finance.getTransactions.invalidate();
+  }, [invalidate, utils]);
+
   const [overdueMsg, setOverdueMsg] = useState<string | null>(null);
   const markOverdue = trpc.finance.markOverdueInvoices.useMutation({
     onSuccess: (r) => {
@@ -1222,7 +1227,7 @@ function InvoicePaymentsPanel() {
         ) : (
           <div className="divide-y divide-border/60">
             {payable.map((inv) => (
-              <InvoicePaymentRow key={inv.id} inv={inv} onInvalidate={invalidate} />
+              <InvoicePaymentRow key={inv.id} inv={inv} onInvalidate={invalidatePayment} />
             ))}
           </div>
         )}

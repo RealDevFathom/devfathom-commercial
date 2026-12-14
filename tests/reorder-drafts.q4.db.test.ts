@@ -16,15 +16,38 @@ it.skipIf(!url)(
   async () => {
     const { withTenantDb, withPlatformDb } = await import('@/lib/tenancy/scoped-db');
     const { receiveLot } = await import('@/lib/pharmacy/stock-ledger');
+    const { pharmacyPurchasingRouter } = await import('@/server/routers/pharmacy-purchasing');
     await assertRlsEnforcingRole(withPlatformDb);
     const organizationId = 'q4_' + randomUUID();
     const policy = { windowDays: 28, coverDays: 14 };
+    const foreignBranch = await withTenantDb(`${organizationId}_other`, async (db) => {
+      const otherId = `${organizationId}_other`;
+      await db.organization.create({
+        data: {
+          id: otherId,
+          slug: otherId,
+          legalName: 'Other Q4',
+          displayName: 'Other Q4',
+          vertical: 'PHARMACY',
+        },
+      });
+      return db.pharmacyBranch.create({
+        data: {
+          organizationId: otherId,
+          code: 'other',
+          name: 'Other',
+          addressLine: 'QA Road',
+          city: 'Sample',
+          provinceCode: 'PB',
+        },
+      });
+    });
     const now = new Date();
     const yesterday = new Date(now.getTime() - 86_400_000);
     const pastExpiry = new Date(now.getTime() - 43_200_000);
     const futureExpiry = new Date('2099-01-01');
     await withTenantDb(organizationId, async (db) => {
-      await db.organization.create({
+      const organization = await db.organization.create({
         data: {
           id: organizationId,
           slug: organizationId,
@@ -32,6 +55,60 @@ it.skipIf(!url)(
           displayName: 'Q4',
           vertical: 'PHARMACY',
         },
+      });
+      const department = await db.organizationDepartment.create({
+        data: { organizationId, key: 'PHARMACY', name: 'Pharmacy' },
+      });
+      const buyer = await db.user.create({
+        data: {
+          organizationId,
+          name: 'Q4 buyer',
+          email: `${organizationId}@example.test`,
+          department: department.key,
+          title: 'Buyer',
+          role: 'EMPLOYEE',
+          status: 'ACTIVE',
+          permissionOverrides: {
+            create: [
+              {
+                organizationId,
+                capability: 'pharmacy:procurement',
+                effect: 'ALLOW',
+                reason: 'Q4 test buyer',
+              },
+            ],
+          },
+        },
+      });
+      const caller = pharmacyPurchasingRouter.createCaller({
+        db,
+        session: {
+          expires: 'later',
+          user: {
+            id: buyer.id,
+            organizationId: organization.id,
+            organizationSlug: organization.slug,
+            organizationStatus: organization.status,
+            name: buyer.name,
+            email: buyer.email,
+            role: buyer.role,
+            department: buyer.department,
+            title: buyer.title,
+            status: buyer.status,
+          },
+        },
+        organization,
+        entitlements: {
+          organizationId,
+          enabledModules: ['pharmacy-procurement'],
+          modules: [],
+          limits: {},
+          seatLimit: 10,
+          activeSeats: 1,
+        },
+        support: null,
+        requestMeta: { ip: null, userAgent: null },
+        audit: { detail: {} },
       });
       const medicine = await db.medicine.create({
         data: {
@@ -210,30 +287,60 @@ it.skipIf(!url)(
           const location = await db.pharmacyStockLocation.create({
             data: { organizationId, branchId, name: 'Store', code: 'STORE', kind: 'STORE' },
           });
-          await receiveLot(
-            db,
-            { organizationId, branchId, actorId: 'buyer' },
-            {
-              manufacturingBatchId: stockedBatch.id,
-              packLevelId: pack.id,
-              stockLocationId: location.id,
-              unitsPerPack: 6,
-              supplierName: supplier.name,
-              supplierInvoiceRef: code,
-              unitCostMinor: 30,
-              printedMrpMinor: 50,
-              receivedExpiresAt: expiresAt,
-              receivedExpiryPrecision: 'DAY',
-              quantityUnits: units,
-              idempotencyKey: code,
-              receivedAt: yesterday,
-            }
-          );
+          const receiving = {
+            organizationId,
+            branchId,
+            actorId: buyer.id,
+          };
+          const receipt = {
+            manufacturingBatchId: stockedBatch.id,
+            packLevelId: pack.id,
+            stockLocationId: location.id,
+            unitsPerPack: 6,
+            supplierName: supplier.name,
+            supplierInvoiceRef: code,
+            unitCostMinor: 30,
+            printedMrpMinor: 50,
+            receivedExpiresAt: expiresAt,
+            receivedExpiryPrecision: 'DAY' as const,
+            quantityUnits: code === 'low' ? 1 : units,
+            idempotencyKey: code,
+            receivedAt: yesterday,
+          };
+          await receiveLot(db, receiving, receipt);
+          if (code === 'low') {
+            const hold = await db.pharmacyStockLocation.create({
+              data: { organizationId, branchId, code: 'HOLD', name: 'Hold', kind: 'QUARANTINE' },
+            });
+            // Sum two sellable lots for one candidate without counting held units on the same lot.
+            await receiveLot(db, receiving, {
+              ...receipt,
+              quantityUnits: 2,
+              supplierInvoiceRef: 'low-second',
+              idempotencyKey: 'low-second',
+              quarantine: {
+                stockLocationId: hold.id,
+                units: 12,
+                idempotencyKey: 'low-held',
+                reason: 'Fixture hold',
+              },
+            });
+          }
         }
       }
       for (const { code, branchId, units, packs, reason, sold = 0, expired } of branches) {
         const facts = await readReorderFacts(db, { organizationId, branchId }, policy, now);
         const plan = planReorderDrafts(facts, policy);
+        if (['low', 'expired', 'sales', 'inbound'].includes(code)) {
+          await db.pharmacyBranchAssignment.create({
+            data: { organizationId, branchId, userId: buyer.id },
+          });
+          // Real router authorization and reader on the same scoped PostgreSQL transaction.
+          expect(await caller.reorderDrafts({ branchId, ...policy })).toEqual({
+            branchId,
+            ...plan,
+          });
+        }
         const lines = plan.drafts.flatMap((draft) => draft.lines);
         if (packs === null) {
           expect(lines, code).toEqual([]);
@@ -250,6 +357,15 @@ it.skipIf(!url)(
           });
           expect(lines[0]!.explanation.toLowerCase()).toContain(reason);
         }
+      }
+      for (const branchId of [
+        branches.find(({ code }) => code === 'covered')!.branchId,
+        foreignBranch.id,
+      ]) {
+        await expect(caller.reorderDrafts({ branchId, ...policy })).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Branch is outside your scope.',
+        });
       }
       const { branchId } = branches.find(({ code }) => code === 'low')!;
       // The existing Sample Q4 has 3/10 stock cover. These medicines have zero
@@ -275,6 +391,7 @@ it.skipIf(!url)(
       const scope = { organizationId, branchId };
       const capped = planReorderDrafts(await readReorderFacts(db, scope, policy, now), policy);
       expect(capped).toMatchObject({ truncated: true, drafts: [] });
+      expect(await caller.reorderDrafts({ branchId, ...policy })).toEqual({ branchId, ...capped });
       expect(capped.unassigned.map(({ medicineId }) => medicineId)).toEqual(
         zeroCover.map(({ id }) => id)
       );
