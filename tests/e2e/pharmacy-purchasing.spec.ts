@@ -81,6 +81,69 @@ test('the overview reports a workspace that is ready to receive', async ({ page 
   await expect(page.getByRole('link', { name: /Goods in/ }).first()).toBeVisible();
 });
 
+for (const colorScheme of ['light', 'dark'] as const) {
+  for (const reducedMotion of ['no-preference', 'reduce'] as const) {
+    test(`the active purchasing link survives resize and keyboard navigation (${colorScheme}, ${reducedMotion})`, async ({
+      page,
+    }) => {
+      await page.addInitScript((theme) => localStorage.setItem('theme', theme), colorScheme);
+      await page.emulateMedia({ colorScheme, reducedMotion });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(`${ROUTE}/receiving`);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
+      await chooseSelectField(page.getByRole('combobox', { name: 'Purchase order', exact: true }), {
+        label: `${seededPurchaseOrder()} — ${FIXTURE.supplier.name} (1 lines)`,
+      });
+      await page.getByRole('button', { name: 'Open order', exact: true }).click();
+
+      const draft = page.getByLabel('Receipt reference');
+      await draft.fill('Unsaved resize check');
+      const receivingUrl = page.url();
+      const rail = page.getByRole('navigation', { name: 'Purchasing surfaces' });
+      const current = rail.getByRole('link', { name: 'Goods in', exact: true });
+      await expect(current).toHaveAttribute('aria-current', 'page');
+      await expect(current).toHaveAttribute('href', /\/receiving\?branch=.+/);
+      const currentHref = (await current.getAttribute('href'))!;
+      const overview = rail.getByRole('link', { name: 'Overview' });
+
+      for (const width of [1440, 1024, 768, 375, 1440, 375]) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect.poll(() => current.evaluate(linkFitsRail)).toBe(true);
+        await expect(draft).toBeFocused();
+        await expect(current).toHaveAttribute('href', currentHref);
+        await expect
+          .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+          .toBe(true);
+      }
+
+      await current.focus();
+      for (const name of ['Reorder', 'Requisitions & orders', 'Suppliers', 'Overview']) {
+        await page.keyboard.press('Shift+Tab');
+        const focused = rail.getByRole('link', { name, exact: true });
+        await expect(focused).toBeFocused();
+        await expect.poll(() => focused.evaluate(linkFitsRail)).toBe(true);
+      }
+      for (const width of [768, 375]) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect(overview).toBeFocused();
+        await expect.poll(() => overview.evaluate(linkFitsRail)).toBe(true);
+      }
+
+      await page.keyboard.press('Shift+Tab');
+      await expect(rail.locator(':focus')).toHaveCount(0);
+      await expect.poll(() => current.evaluate(linkFitsRail)).toBe(true);
+      await expect(page).toHaveURL(receivingUrl);
+      await expect(draft).toHaveValue('Unsaved resize check');
+    });
+  }
+}
+
+function linkFitsRail(link: HTMLElement) {
+  const rail = link.closest('nav')!.getBoundingClientRect();
+  const tab = link.getBoundingClientRect();
+  return tab.width > 0 && tab.left >= rail.left - 1 && tab.right <= rail.right + 1;
+}
+
 test('PO → receive → exception → resolve → stock visible', async ({ page }, testInfo) => {
   const purchaseOrderReference = seededPurchaseOrder();
   const receiptReference = reference(FIXTURE.receipt.reference, testInfo);
