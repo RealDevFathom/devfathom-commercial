@@ -667,6 +667,59 @@ describe('error states (UX rule 9)', () => {
 });
 
 describe('goods-in bench (PUR-02/04/05)', () => {
+  it.each([
+    ['SHORTAGE', 'PRICE_CONFLICT'],
+    ['PRICE_CONFLICT', 'SHORTAGE'],
+  ])(
+    'keeps the settlement label and validation in its own form (%s before %s)',
+    async (first, second) => {
+      mocks.createCaller.mockReturnValue(
+        callerStub({
+          receivingExceptionQueue: vi.fn().mockResolvedValue(
+            [first, second].map((kind) => ({
+              id: `match-${kind}`,
+              kind,
+              status: 'OPEN',
+              detail: `Review ${kind}`,
+              raisedAt: new Date('2026-12-01T10:00:00Z'),
+              goodsReceiptId: 'receipt-1',
+              goodsReceipt: { reference: 'GRN-1', supplier: { name: 'Synthetic supplier' } },
+              goodsReceiptLine: { batchNumber: 'LOT-1', medicine: { productName: 'Test item' } },
+            }))
+          ),
+        })
+      );
+
+      render(await ReceivingPage({ searchParams: params({ branch: 'branch-1' }) }));
+      const rows = screen
+        .getAllByRole('listitem')
+        .filter((row) => row.textContent?.includes('GRN-1'));
+      expect(rows).toHaveLength(2);
+      const controls = rows.map((row, index) => {
+        expect(row.textContent).toContain(`Review ${[first, second][index]}`);
+        const input = row.querySelector<HTMLInputElement>('input[name="resolutionNote"]')!;
+        const label = row.querySelector<HTMLLabelElement>('label')!;
+        expect(label.control).toBe(input);
+        expect(new FormData(input.form!).get('receivingExceptionId')).toBe(
+          `match-${[first, second][index]}`
+        );
+        const hint = document.getElementById(input.getAttribute('aria-describedby')!);
+        expect(hint?.textContent).toContain('The recorded quantities never change.');
+        expect(row.contains(hint)).toBe(true);
+        return input;
+      });
+      expect(controls[0]!.id).not.toBe(controls[1]!.id);
+
+      fireEvent.invalid(controls[1]!);
+      const error = await within(rows[1]!).findByRole('alert');
+      expect(controls[1]!.getAttribute('aria-describedby')?.split(' ')).toContain(error.id);
+      expect(controls[1]!.getAttribute('aria-invalid')).toBe('true');
+      expect(document.activeElement).toBe(controls[1]);
+      expect(controls[0]!.getAttribute('aria-invalid')).toBe('false');
+      expect(within(rows[0]!).queryByRole('alert')).toBeNull();
+    }
+  );
+
   it('reports an unresolvable scan rather than silently matching nothing', async () => {
     mocks.createCaller.mockReturnValue(
       callerStub({

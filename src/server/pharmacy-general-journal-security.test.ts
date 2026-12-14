@@ -78,11 +78,15 @@ describe('authorizeGeneralJournal', () => {
     [
       'a non-owner role',
       () =>
-        ctx({
-          session: {
-            user: { id: 'u', role: 'EMPLOYEE', status: 'ACTIVE', organizationId: 'org_1' },
+        ctx(
+          {
+            session: {
+              user: { id: 'u', role: 'EMPLOYEE', status: 'ACTIVE', organizationId: 'org_1' },
+            },
           },
-        }),
+          'staff',
+          []
+        ),
     ],
     ['a mismatched organization', () => ctx({ organization: { id: 'org_2' } })],
     [

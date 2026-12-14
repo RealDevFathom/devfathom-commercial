@@ -465,12 +465,14 @@ const requireLicensedModule = t.middleware(async ({ ctx, next, path }) => {
   return next();
 });
 
+type CapabilityRefusalMessage = string | ((action: Action) => string | undefined);
+
 /** The refusal for a missing capability, shared by every capability guard below. */
-function capabilityRefusal(action: Action, refusalMessage?: string) {
+function capabilityRefusal(action: Action, refusalMessage?: CapabilityRefusalMessage) {
   return new TRPCError({
     code: 'FORBIDDEN',
     message:
-      refusalMessage ??
+      (typeof refusalMessage === 'function' ? refusalMessage(action) : refusalMessage) ??
       (action === 'pharmacy:dispense'
         ? 'Selling a prescription-only or restricted medicine needs the pharmacist dispensing permission.'
         : 'You do not have permission for this action.'),
@@ -488,7 +490,7 @@ async function assertCapabilities(
   path: string,
   type: 'query' | 'mutation' | 'subscription',
   actions: readonly Action[],
-  refusalMessage?: string,
+  refusalMessage?: CapabilityRefusalMessage,
   mode: 'all' | 'any' = 'all'
 ): Promise<Session> {
   const session = ctx.session;
@@ -666,7 +668,7 @@ export function anyCapabilityProcedure(
  */
 export function contextualCapabilityProcedure(
   select: (ctx: TRPCContext) => readonly Action[],
-  refusalMessage?: string
+  refusalMessage?: CapabilityRefusalMessage
 ) {
   return baseProcedure
     .use(auditAll)

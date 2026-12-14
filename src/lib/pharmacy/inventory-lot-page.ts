@@ -83,18 +83,28 @@ function fromClause(input: NormalizedInventoryLotPageInput, ordered: boolean): P
   }`;
 }
 
-function holds(values: readonly string[] | null, locationId: string | null) {
-  const parts = [
-    Prisma.sql`bal."organizationId" = l."organizationId"`,
-    Prisma.sql`bal."branchId" = l."branchId"`,
-    Prisma.sql`bal."inventoryLotId" = l."id"`,
-  ];
+function holds(values: readonly string[] | null, locationId: string | null, scope?: Scope) {
+  const parts = scope
+    ? [
+        Prisma.sql`bal."organizationId" = ${scope.organizationId}`,
+        Prisma.sql`bal."branchId" = ${scope.branchId}`,
+      ]
+    : [
+        Prisma.sql`bal."organizationId" = l."organizationId"`,
+        Prisma.sql`bal."branchId" = l."branchId"`,
+        Prisma.sql`bal."inventoryLotId" = l."id"`,
+      ];
   if (values) {
     parts.push(Prisma.sql`bal."disposition" IN (${dispositions(values)})`);
     parts.push(Prisma.sql`bal."onHandUnits" > 0`);
   }
   if (locationId) parts.push(Prisma.sql`bal."stockLocationId" = ${locationId}`);
-  return Prisma.sql`EXISTS (SELECT 1 FROM "pharmacy_stock_balances" bal WHERE ${Prisma.join(parts, ' AND ')})`;
+  const balances = Prisma.sql`FROM "pharmacy_stock_balances" bal WHERE ${Prisma.join(parts, ' AND ')}`;
+  if (!scope) return Prisma.sql`EXISTS (SELECT 1 ${balances})`;
+  // The cross-table text match has to visit candidate lots anyway. IS TRUE keeps this as
+  // a membership subplan (which PostgreSQL can hash once) rather than a semi-join that can
+  // drive the search from balances and repeat a lot index lookup for each stocked lot.
+  return Prisma.sql`(l."id" IN (SELECT bal."inventoryLotId" ${balances})) IS TRUE`;
 }
 
 /**
@@ -112,19 +122,21 @@ export function inventoryLotConditions(
     Prisma.sql`l."branchId" = ${scope.branchId}`,
   ];
   const { status, locationId } = input;
+  // An explicit medicine already gives the planner a selective indexed path into its lots.
+  const stock = (values: readonly string[] | null) =>
+    holds(values, locationId, input.search && !input.medicineId ? scope : undefined);
   if (status === 'sellable') {
-    where.push(holds(['AVAILABLE'], locationId));
+    where.push(stock(['AVAILABLE']));
     where.push(Prisma.sql`(b."expiresAt" IS NULL OR b."expiresAt" > ${now})`);
   } else if (status === 'expired') {
-    where.push(holds(['AVAILABLE'], locationId));
+    where.push(stock(['AVAILABLE']));
     where.push(Prisma.sql`b."expiresAt" <= ${now}`);
-  } else if (status === 'quarantined') where.push(holds(['QUARANTINE'], locationId));
-  else if (status === 'damaged') where.push(holds(['DAMAGED'], locationId));
-  else if (status === 'held') where.push(holds(['QUARANTINE', 'DAMAGED'], locationId));
-  else if (status === 'available') where.push(holds(['AVAILABLE'], locationId));
-  else if (status === 'stocked')
-    where.push(holds(['AVAILABLE', 'QUARANTINE', 'DAMAGED'], locationId));
-  else if (locationId) where.push(holds(null, locationId));
+  } else if (status === 'quarantined') where.push(stock(['QUARANTINE']));
+  else if (status === 'damaged') where.push(stock(['DAMAGED']));
+  else if (status === 'held') where.push(stock(['QUARANTINE', 'DAMAGED']));
+  else if (status === 'available') where.push(stock(['AVAILABLE']));
+  else if (status === 'stocked') where.push(stock(['AVAILABLE', 'QUARANTINE', 'DAMAGED']));
+  else if (locationId) where.push(stock(null));
   if (input.medicineId) where.push(Prisma.sql`b."medicineId" = ${input.medicineId}`);
   if (input.search) {
     const like = `%${escapeLike(input.search)}%`;

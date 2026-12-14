@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils';
 import { FathomMark } from '@/components/brand/logo';
 import { PageTransition } from '@/components/motion/page-transition';
 import { useTheme } from '@/components/theme-provider';
+import { Button } from '@/components/ui/button';
 
 const groupOrder: PlatformNavGroup[] = ['Operations', 'Revenue', 'Governance'];
 
@@ -36,13 +37,15 @@ function PlatformDrawer({
   onClose,
   onNavigate,
   onSignOut,
+  signOutPending,
 }: {
   identity: PlatformIdentity;
   nav: ReturnType<typeof platformNavigationFor>;
   pathname: string;
   onClose: (event: React.MouseEvent<HTMLElement>) => void;
   onNavigate: () => void;
-  onSignOut: () => void;
+  onSignOut: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  signOutPending: boolean;
 }) {
   return (
     <aside
@@ -129,7 +132,8 @@ function PlatformDrawer({
         <button
           type="button"
           onClick={onSignOut}
-          className="mt-4 flex min-h-11 w-full items-center gap-2 rounded-xl px-3 text-xs text-sidebar-foreground/70 transition hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+          disabled={signOutPending}
+          className="mt-4 flex min-h-11 w-full items-center gap-2 rounded-xl px-3 text-xs text-sidebar-foreground/70 transition hover:bg-sidebar-accent hover:text-sidebar-accent-foreground disabled:opacity-50"
         >
           <LogOut className="size-4" aria-hidden="true" />
           Sign out
@@ -147,6 +151,8 @@ export function PlatformShell({
   children: React.ReactNode;
 }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [signOutPending, setSignOutPending] = useState(false);
+  const [signOutFailed, setSignOutFailed] = useState(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const restoreMenuFocus = useRef(false);
   const pathname = usePathname();
@@ -188,10 +194,23 @@ export function PlatformShell({
   }
 
   async function signOut() {
-    await fetch('/api/platform/session', {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-    });
+    if (signOutPending) return;
+    setSignOutPending(true);
+
+    try {
+      const response = await fetch('/api/platform/session', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const confirmation: { success?: unknown } | null = response.ok ? await response.json() : null;
+      if (confirmation?.success !== true) throw new Error('Sign-out was not confirmed');
+    } catch {
+      setSignOutFailed(true);
+      setSignOutPending(false);
+      return;
+    }
+
+    setSignOutFailed(false);
     router.replace('/platform/login');
     router.refresh();
   }
@@ -222,7 +241,11 @@ export function PlatformShell({
               // A navigation link is leaving this view, so the trigger it would
               // restore to is about to be re-rendered for the next route.
               onNavigate={() => closeMobileMenu({ restoreFocus: false })}
-              onSignOut={() => void signOut()}
+              onSignOut={(event) => {
+                handleCloseClick(event);
+                void signOut();
+              }}
+              signOutPending={signOutPending}
             />
           </div>
         </>
@@ -295,13 +318,35 @@ export function PlatformShell({
             <button
               type="button"
               onClick={() => void signOut()}
-              className="studio-icon-button hidden sm:flex"
+              disabled={signOutPending}
+              className="studio-icon-button hidden disabled:opacity-50 sm:flex"
               aria-label="Sign out"
             >
               <LogOut className="size-4" />
             </button>
           </div>
         </header>
+
+        {signOutFailed ? (
+          <div className="mx-4 my-2 flex flex-wrap items-center justify-between gap-2 rounded-control border border-destructive/30 bg-destructive/10 px-3 py-2 sm:mx-6 xl:mx-8">
+            <p role="alert" className="text-sm font-medium text-destructive">
+              Sign-out was not confirmed. You may still be signed in.
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="touch"
+              disabled={signOutPending}
+              onClick={() => void signOut()}
+            >
+              {signOutPending ? 'Signing out…' : 'Retry sign-out'}
+            </Button>
+          </div>
+        ) : signOutPending ? (
+          <p role="status" className="px-4 py-2 text-sm text-muted-foreground sm:px-6 xl:px-8">
+            Signing out…
+          </p>
+        ) : null}
 
         <div className="studio-navigation hidden border-b border-border-subtle bg-card lg:block">
           <nav
