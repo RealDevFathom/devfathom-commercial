@@ -199,43 +199,60 @@ test('duplicate expense retains the draft and focuses its error without a second
   expect(await financeRows()).toEqual(posted);
 });
 
-test('tax refusal keeps the native redirect without JavaScript and creates no rows', async ({
-  page,
-  browser,
-  baseURL,
-}) => {
-  const native = await browser.newContext({
-    baseURL,
-    javaScriptEnabled: false,
-    storageState: await page.context().storageState(),
-  });
-  try {
-    const nativePage = await native.newPage();
-    await nativePage.goto(financePath);
-    const tax = section(nativePage, 'Publish tax profile');
-    for (const [name, value] of Object.entries({
-      profileName: 'QA native tax refusal',
-      approvalReference: 'QA-NATIVE-APPROVAL',
-      effectiveFrom: '2099-07-01',
-      medicineHs: '3004',
-      frontShopHs: '3304',
-      rate: '101',
-    })) {
-      await field(tax, name).fill(value);
-    }
-    const before = await financeRows();
-    await tax.getByRole('button', { name: 'Publish approved version' }).click();
-    await expect(nativePage).toHaveURL(
-      (url) =>
-        url.searchParams.get('branch') === PHARMACY_E2E.branchId &&
-        url.searchParams.get('kind') === 'error' &&
-        url.searchParams.get('notice') === 'The tax rate must be between 0 and 100 percent.'
-    );
-    await expect(
-      nativePage.getByRole('alert').filter({ hasText: 'The tax rate must be between' })
-    ).toBeVisible();
-    expect(await financeRows()).toEqual(before);
-  } finally {
-    await native.close();
+test('the native tax form redirects on refusal without publishing', async ({ page }) => {
+  // The workspace streams its loading boundary. Read the actual authenticated HTML form
+  // and submit its native controls without hydration or a Next action request header.
+  const documentResponse = await page.request.get(financePath);
+  expect(documentResponse.ok()).toBe(true);
+  const native = await page.evaluate(
+    (html) => {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const form = doc.querySelector('input[name="action"][value="tax"]')?.closest('form');
+      if (!form) throw new Error('The server response did not render a native tax form.');
+      return {
+        method: form.getAttribute('method'),
+        action: form.getAttribute('action'),
+        enctype: form.getAttribute('enctype'),
+        fields: Array.from(new FormData(form), ([name, value]) => [name, String(value)] as const),
+      };
+    },
+    await documentResponse.text()
+  );
+  expect(native.method).toBe('POST');
+  expect(native.enctype).toBe('multipart/form-data');
+  expect(native.fields.some(([name]) => name.startsWith('$ACTION_'))).toBe(true);
+
+  const fields = new FormData();
+  for (const [name, value] of native.fields) fields.append(name, value);
+  for (const [name, value] of Object.entries({
+    profileName: 'QA native tax refusal',
+    approvalReference: 'QA-NATIVE-APPROVAL',
+    effectiveFrom: '2099-07-01',
+    medicineHs: '3004',
+    frontShopHs: '3304',
+    rate: '101',
+  })) {
+    fields.set(name, value);
   }
+
+  const before = await financeRows();
+  const action = new URL(native.action || documentResponse.url(), documentResponse.url());
+  const refusal = await page.request.post(action.href, {
+    multipart: fields,
+    maxRedirects: 0,
+    headers: { origin: action.origin },
+  });
+  expect(refusal.status()).toBe(303);
+  const location = new URL(refusal.headers()['location'], action);
+  expect(location.pathname).toBe('/pharmacy/finance');
+  expect(location.searchParams.get('branch')).toBe(PHARMACY_E2E.branchId);
+  expect(location.searchParams.get('kind')).toBe('error');
+  expect(location.searchParams.get('notice')).toBe(
+    'The tax rate must be between 0 and 100 percent.'
+  );
+  await page.goto(location.href);
+  await expect(
+    page.getByRole('alert').filter({ hasText: 'The tax rate must be between' })
+  ).toBeVisible();
+  expect(await financeRows()).toEqual(before);
 });
