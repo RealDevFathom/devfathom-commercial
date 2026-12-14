@@ -61,6 +61,14 @@ describe.runIf(Boolean(baseURL))('platform login Studio accessibility', () => {
             });
             await page.goto(platformLoginURL!.href);
             await page.getByLabel('Work email').waitFor();
+            expect(new URL(page.url()).pathname).toBe('/platform/login');
+            await expect(page.locator('h1').count()).resolves.toBe(1);
+            const heading = page.getByRole('heading', {
+              level: 1,
+              name: 'Open the control desk',
+            });
+            expect(await heading.count()).toBe(1);
+            expect(await heading.isVisible()).toBe(true);
             await page.waitForFunction(() =>
               document
                 .getAnimations()

@@ -221,3 +221,24 @@ export async function readPostAudit(journey: Journey, receiptId: string) {
     return result.rows;
   });
 }
+
+export async function readReceiptExceptions(journey: Journey) {
+  return tenantDatabase(journey.organizationId, async (db) => {
+    const { rows } = await db.query<{
+      id: string;
+      kind: string;
+      status: string;
+      resolutionNote: string | null;
+      resolvedByUserId: string | null;
+    }>(
+      `SELECT exception.id, exception.kind, exception.status,
+              exception."resolutionNote", exception."resolvedByUserId"
+       FROM pharmacy_receiving_exceptions exception
+       JOIN pharmacy_goods_receipts receipt ON receipt.id = exception."goodsReceiptId"
+       WHERE receipt."purchaseOrderId" = $1 AND exception."branchId" = $2
+       ORDER BY exception."raisedAt", exception.id`,
+      [journey.orderId, journey.branchId]
+    );
+    return rows;
+  });
+}

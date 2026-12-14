@@ -1177,4 +1177,154 @@ describe.skipIf(!url)('owner dashboard and reports on the same completed sale', 
       }
     });
   });
+
+  it('includes inactive and branchless stock only for an owner or a personal grant holder with financial permission', async () => {
+    const orgId = `dashboard_scope_${randomUUID()}`;
+    const { createApprovalReader } =
+      await import('../../../tests/fixtures/dashboard-approval-queues');
+    const { pharmacyReportsRouter } = await import('@/server/routers/pharmacy-reports');
+    const { postJournalEntry } = await import('@/lib/finance/journal');
+    const { branchA, branchB, branchC, assigned, holder, operational, owner } =
+      await scoped.withTenantDb(orgId, async (db) => {
+        await db.organization.create({
+          data: {
+            id: orgId,
+            slug: orgId,
+            legalName: 'Synthetic',
+            displayName: 'Synthetic',
+            vertical: 'PHARMACY',
+            status: 'ACTIVE',
+          },
+        });
+        const [branchA, branchB, branchC, inactive] = await Promise.all(
+          ['A', 'B', 'C', 'Retired'].map(
+            async (name) =>
+              (
+                await db.pharmacyBranch.create({
+                  data: {
+                    code: name,
+                    name,
+                    active: name !== 'Retired',
+                    addressLine: 'Fixture',
+                    city: 'Fixture',
+                    provinceCode: 'PB',
+                  },
+                })
+              ).id
+          )
+        );
+        const read = ['reports:operational'];
+        const money = [...read, 'reports:financial', 'finance:read'];
+        const assigned = await createApprovalReader(db, orgId, branchA!, money);
+        await db.pharmacyBranchAssignment.create({
+          data: { userId: assigned, branchId: branchB! },
+        });
+        const holder = await createApprovalReader(db, orgId, branchA!, money);
+        const operational = await createApprovalReader(db, orgId, branchA!, read);
+        const role = await db.organizationRole.create({
+          data: {
+            key: 'owner',
+            name: 'Owner',
+            isSystem: true,
+            permissions: { create: { capability: '*', effect: 'ALLOW' } },
+          },
+        });
+        const owner = (
+          await db.user.create({
+            data: {
+              email: `${orgId}@example.invalid`,
+              name: 'Synthetic owner',
+              role: 'ADMIN',
+              organizationRoleId: role.id,
+              department: 'LEADERSHIP',
+              title: 'Owner',
+            },
+          })
+        ).id;
+        for (const userId of [holder, operational]) {
+          await db.userPermissionOverride.create({
+            data: {
+              userId,
+              capability: 'pharmacy:all-branches',
+              effect: 'ALLOW',
+              reason: 'Personal scope for fixture',
+              createdById: owner,
+            },
+          });
+        }
+        for (const [branchId, amountMinor] of [
+          [branchA!, 100],
+          [branchB!, 200],
+          [branchC!, 400],
+          [inactive!, 800],
+          [null, 1600],
+        ] as const) {
+          await postJournalEntry(
+            db,
+            { organizationId: orgId, actorId: owner },
+            {
+              sourceKind: 'PHARMACY_OPENING_STOCK',
+              sourceId: `scope-${branchId ?? 'central'}`,
+              description: 'Synthetic opening stock',
+              branchId,
+              occurredAt: at,
+              idempotencyKey: `scope-${branchId ?? 'central'}`,
+              lines: [
+                { accountCode: 'INVENTORY', side: 'DEBIT', amountMinor },
+                { accountCode: 'OPENING_BALANCE_EQUITY', side: 'CREDIT', amountMinor },
+              ],
+            }
+          );
+        }
+        return {
+          branchA: branchA!,
+          branchB: branchB!,
+          branchC: branchC!,
+          assigned,
+          holder,
+          operational,
+          owner,
+        };
+      });
+
+    function caller(id: string, role = 'EMPLOYEE') {
+      return pharmacyReportsRouter.createCaller({
+        db: scoped.createTenantDb(orgId, id),
+        organization: { id: orgId, vertical: 'PHARMACY', timezone: 'Asia/Karachi' },
+        entitlements: { organizationId: orgId, enabledModules: ['pharmacy-reports'], modules: [] },
+        session: {
+          expires: 'latest',
+          user: { id, organizationId: orgId, role, status: 'ACTIVE', department: 'LEADERSHIP' },
+        },
+        support: null,
+        requestMeta: { ip: null, userAgent: null },
+        audit: { detail: {} },
+      } as unknown as Parameters<typeof pharmacyReportsRouter.createCaller>[0]);
+    }
+
+    const ownerStock = await caller(owner, 'ADMIN').ownerTrading({ section: 'stock' });
+    expect(ownerStock.at(-1)?.value).toBe(3100);
+    expect(await caller(holder).ownerTrading({ section: 'stock' })).toEqual(ownerStock);
+    expect(await caller(holder).ownerTrading({ section: 'stock', branchId: branchC })).toHaveLength(
+      30
+    );
+    expect(await caller(operational).ownerTrading({ section: 'stock' })).toEqual([]);
+    expect((await caller(assigned).ownerTrading({ section: 'stock' })).at(-1)?.value).toBe(300);
+    await expect(
+      caller(assigned).ownerTrading({ section: 'stock', branchId: branchC })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const dates = { from: '2026-10-09', to: '2026-10-09' };
+    const comparison = await caller(assigned).branchComparison({
+      ...dates,
+      branchIds: [branchA, branchB],
+    });
+    expect(comparison.rows.map((row) => row.branchId)).toEqual([branchA, branchB]);
+    await expect(
+      caller(assigned).branchComparison({ ...dates, branchIds: [branchB, branchC] })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(caller(operational).branchComparison(dates)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
 });
