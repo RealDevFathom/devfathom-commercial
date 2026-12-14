@@ -81,8 +81,11 @@ function caller(
         medicine: { findMany: mocks.medicineFindMany },
         pharmacyStockLocation: { findMany: mocks.locationFindMany },
       } as never,
-      who.kind ?? 'admin',
-      { branches: ['branch_1', 'branch_2'], assigned: who.assigned ?? ['branch_1'] }
+      who.kind ?? (role === 'ADMIN' ? 'admin' : 'staff'),
+      {
+        branches: ['branch_1', 'branch_2'],
+        assigned: who.assigned ?? (role === 'ADMIN' ? ['branch_1'] : []),
+      }
     ),
     entitlements: {
       organizationId: 'org_1',
@@ -706,6 +709,66 @@ describe('cash-flow forecast boundary', () => {
         salesCashEstimates: [{ id: 'sales', date: '2026-10-30', amountMinor: 1 }],
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+});
+
+it('reads an admitted ledger for a Finance employee and refuses an unassigned branch', async () => {
+  mocks.can.mockImplementation(async (_subject, action) =>
+    ['finance:read', 'reports:operational', 'reports:financial'].includes(action)
+  );
+  await expect(
+    caller('EMPLOYEE', {}, { assigned: [input.branchId] }).marginComparison(input)
+  ).resolves.toEqual({
+    differenceMinor: 42,
+  });
+  await expect(
+    caller('EMPLOYEE', {}, { assigned: [input.branchId] }).marginComparison({
+      ...input,
+      branchId: 'other',
+    })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Branch is outside your finance scope.' });
+  expect(mocks.comparison).toHaveBeenCalledTimes(1);
+});
+
+it('allows a Finance employee to import a bank line only for an assigned branch', async () => {
+  mocks.can.mockImplementation(async (_subject, action) =>
+    ['finance:read', 'finance:manage'].includes(action)
+  );
+  mocks.branchFindMany.mockResolvedValue([{ id: input.branchId }]);
+  const line = {
+    branchId: input.branchId,
+    statementRef: 'statement',
+    lineReference: 'line',
+    bookedAt: new Date(),
+    amountMinor: 100,
+    description: 'Deposit',
+  };
+  mocks.bankLineCreate.mockResolvedValue({ id: 'recorded' });
+  await expect(
+    caller('EMPLOYEE', {}, { assigned: [input.branchId] }).importBankLine(line)
+  ).resolves.toMatchObject({ id: 'recorded' });
+  await expect(
+    caller('EMPLOYEE', {}, { assigned: [input.branchId] }).importBankLine({
+      ...line,
+      branchId: 'other',
+    })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Branch is outside your finance scope.' });
+  expect(mocks.bankLineCreate).toHaveBeenCalledTimes(1);
+});
+
+it('reserves publishing a tax profile for administrators even at an assigned Finance branch', async () => {
+  await expect(
+    caller('EMPLOYEE', {}, { assigned: ['branch_1'] }).publishTaxProfile({
+      branchId: 'branch_1',
+      name: 'Synthetic tax',
+      effectiveFrom: '2026-11-01',
+      approvalReference: 'review',
+      idempotencyKey: 'tax1',
+      rules: [{ productClass: 'FRONT_SHOP', pctHsCode: '1234', priceMode: 'EXCLUSIVE', rate: '0' }],
+    })
+  ).rejects.toMatchObject({
+    code: 'FORBIDDEN',
+    message: 'Only an administrator can publish a tax profile.',
   });
 });
 
