@@ -12,6 +12,7 @@ import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { formatWorkspaceDate, workspaceInstantFromInput } from '@/lib/timezone';
 import { browserUuid } from '@/lib/browser-uuid';
+import { FinanceDraftForm } from './draft-form';
 import { FinancialStatements } from './financial-statements';
 import { Suspense } from 'react';
 import { MarginComparisonSection } from './margin-comparison';
@@ -224,10 +225,16 @@ export default async function PharmacyFinancePage({
     );
   }
 
-  async function perform(data: FormData) {
+  async function perform(data: FormData): Promise<void>;
+  async function perform(data: FormData, inline: true): Promise<{ message: string }>;
+  async function perform(data: FormData, inline?: true): Promise<void | { message: string }> {
     'use server';
     const branchId = field(data, 'branchId');
     const action = field(data, 'action');
+    const refused = (message: string) =>
+      inline && (action === 'post' || action === 'tax')
+        ? { message }
+        : redirect(destination(branchId || branch.id, message, 'error'));
     // DEV-942: a typed amount the shared reader refuses is explained and nothing is sent.
     const typedAmount = (amount: FinanceAmount) => {
       if (amount.status === 'REFUSED')
@@ -258,6 +265,8 @@ export default async function PharmacyFinancePage({
         const name = String(data.get('counterpartyName') ?? '');
         if (!validPayeeCharacters(name))
           redirect(destination(branchId, payeeCharacterMessage, 'error'));
+        const amount = financeAmountMinor(field(data, 'amount'));
+        if (amount.status === 'REFUSED') return refused(amount.message);
         const kind = field(data, 'transactionKind') as
           | 'SUPPLIER_PAYMENT'
           | 'CUSTOMER_RECEIPT'
@@ -272,7 +281,7 @@ export default async function PharmacyFinancePage({
           reference: field(data, 'reference'),
           kind,
           currency: field(data, 'currency') as 'USD' | 'PKR',
-          amountMinor: typedAmount(financeAmountMinor(field(data, 'amount'))),
+          amountMinor: amount.minor,
           occurredAt: localNoon('occurredAt'),
           idempotencyKey: browserUuid(),
           counterpartyName: field(data, 'counterpartyName') || undefined,
@@ -378,8 +387,7 @@ export default async function PharmacyFinancePage({
       }
       if (action === 'tax') {
         const taxRate = taxRateFromPercent(field(data, 'rate'));
-        if (taxRate.status === 'REFUSED')
-          redirect(destination(branchId || branch.id, taxRate.message, 'error'));
+        if (taxRate.status === 'REFUSED') return refused(taxRate.message);
         const common = {
           priceMode: field(data, 'priceMode') as 'INCLUSIVE' | 'EXCLUSIVE',
           rate: taxRate.rate,
@@ -405,13 +413,16 @@ export default async function PharmacyFinancePage({
       // Preserve Next.js control-flow errors without trusting a user/provider-controlled
       // `digest` property as proof that an arbitrary thrown value is a framework error.
       unstable_rethrow(error);
+      const message =
+        supplierPaymentRefusalNotice(error) ??
+        (isPharmacyActionForbidden(error)
+          ? PHARMACY_FINANCE_MANAGE_DENIED_MESSAGE
+          : pharmacyActionErrorMessage('finance'));
+      if (inline && (action === 'post' || action === 'tax')) return { message };
       redirect(
         destination(
           branchId || branch.id,
-          supplierPaymentRefusalNotice(error) ??
-            (isPharmacyActionForbidden(error)
-              ? PHARMACY_FINANCE_MANAGE_DENIED_MESSAGE
-              : pharmacyActionErrorMessage('finance')),
+          message,
           'error',
           branchId === branch.id &&
             (action === 'postSupplierDraft' || action === 'cancelOutflowDraft')
@@ -894,7 +905,11 @@ export default async function PharmacyFinancePage({
         </SectionCard>
         <div className="grid gap-6 xl:grid-cols-2">
           <SectionCard title="Record money movement" eyebrow="Cash and bank">
-            <form action={perform} className="grid gap-4 sm:grid-cols-2">
+            <FinanceDraftForm
+              key={branch.id}
+              performAction={perform}
+              className="grid gap-4 sm:grid-cols-2"
+            >
               <input type="hidden" name="action" value="post" />
               <input type="hidden" name="branchId" value={branch.id} />
               <label className="text-sm text-text-body">
@@ -995,7 +1010,7 @@ export default async function PharmacyFinancePage({
               >
                 Post transaction
               </Button>
-            </form>
+            </FinanceDraftForm>
           </SectionCard>
           <SectionCard title="Close accounting period" eyebrow="Controlled close">
             <form action={perform} className="grid gap-4 sm:grid-cols-2">
@@ -1262,7 +1277,11 @@ export default async function PharmacyFinancePage({
             Review recorded tax profile versions
           </a>
           {isAdmin && (
-            <form action={perform} className="grid gap-3 sm:grid-cols-2">
+            <FinanceDraftForm
+              key={branch.id}
+              performAction={perform}
+              className="grid gap-3 sm:grid-cols-2"
+            >
               <input type="hidden" name="action" value="tax" />
               <input type="hidden" name="branchId" value={branch.id} />
               <label className="text-sm">
@@ -1321,7 +1340,7 @@ export default async function PharmacyFinancePage({
               >
                 Publish approved version
               </Button>
-            </form>
+            </FinanceDraftForm>
           )}
           <div className="mt-5 space-y-2">
             {workspace.taxProfiles.length ? (
