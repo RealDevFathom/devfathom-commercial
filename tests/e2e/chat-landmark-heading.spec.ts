@@ -11,7 +11,9 @@ test('Chat has one main landmark and a visible page heading', async ({ page, bas
   const password = page.getByLabel('Password', { exact: true });
   await expect
     .poll(async () => {
-      await page.getByRole('button', { name: 'Show password' }).click();
+      if ((await password.getAttribute('type')) === 'password') {
+        await page.getByRole('button', { name: 'Show password' }).click();
+      }
       return password.getAttribute('type');
     })
     .toBe('text');
