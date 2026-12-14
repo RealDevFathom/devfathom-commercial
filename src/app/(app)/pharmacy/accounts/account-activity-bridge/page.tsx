@@ -1,3 +1,4 @@
+import { canOpenPharmacyFinance } from '@/lib/pharmacy/finance-access';
 import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { SHOP_SCREEN_COPY as screenCopy } from '@/lib/pharmacy/plain-language';
@@ -52,7 +53,7 @@ export default async function AccountActivityBridgePage({
         support: actor.support,
       })
     : null;
-  if (!ctx?.session?.user || ctx.session.user.role !== 'ADMIN')
+  if (!ctx?.session?.user || !(await canOpenPharmacyFinance(ctx)))
     return (
       <State title={screenCopy.accountActivity.permissionRequired}>
         {screenCopy.accountActivity.organizationAdministratorAccessIsRequired}
