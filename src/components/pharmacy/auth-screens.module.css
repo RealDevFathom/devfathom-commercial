@@ -190,3 +190,30 @@
     align-self: stretch;
   }
 }
+
+@media (min-width: 1024px) and (max-height: 479px) {
+  /* Keep the existing receipt rows and caption on the ink panel. If text
+     reflows or the window is even shorter, let the background grow with them. */
+  .pharmacy:not(.registration) :global(.studio-auth-hero) {
+    min-block-size: min-content;
+    gap: 8px;
+    padding-block: 12px;
+  }
+
+  .pharmacy:not(.registration) .introduction > p:first-child {
+    font-size: clamp(2rem, 8dvh, 2.5rem);
+  }
+
+  .sample > div {
+    padding-block: 12px;
+  }
+
+  .sampleRow {
+    margin-block-start: 4px;
+    padding-block-start: 8px;
+  }
+
+  .sample > p {
+    margin-block-start: 8px;
+  }
+}
