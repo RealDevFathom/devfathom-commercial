@@ -3,11 +3,14 @@ import { chromium } from '@playwright/test';
 import { expect, it } from 'vitest';
 
 const baseURL = process.env.BOARD_TASK_QA_BASE_URL;
+const viewports = [375, 1440].flatMap((width) =>
+  ['light', 'dark'].map((theme) => ({ width, theme }))
+);
 
 // Use the documented disposable demo seed and the normal tenant sign-in.
-it.runIf(Boolean(baseURL)).each(['light', 'dark'])(
-  'reveals both task removal buttons on Tab with the pointer outside the sheet (%s)',
-  async (theme) => {
+it.runIf(Boolean(baseURL)).each(viewports)(
+  'preserves task keyboard controls at $width px in $theme mode',
+  async ({ width, theme }) => {
     const password = process.env.SEED_PASSWORD;
     if (!baseURL || !password) throw new Error('The synthetic board fixture is required.');
     const browser = await chromium.launch({
@@ -16,7 +19,7 @@ it.runIf(Boolean(baseURL)).each(['light', 'dark'])(
     });
     try {
       const context = await browser.newContext({
-        viewport: { width: 1440, height: 900 },
+        viewport: { width, height: 900 },
         reducedMotion: 'reduce',
       });
       await context.addInitScript((value) => localStorage.setItem('theme', value), theme);
@@ -45,8 +48,9 @@ it.runIf(Boolean(baseURL)).each(['light', 'dark'])(
       expect(await page.locator('html').getAttribute('data-theme')).toBe(theme);
       const sheetRect = await sheet.boundingBox();
       if (!sheetRect) throw new Error('The task sheet did not open.');
-      const pointer = { x: 8, y: 450 };
-      expect(pointer.x).toBeLessThan(sheetRect.x);
+      // The sheet spans the phone viewport, so park the pointer away from both chips.
+      const pointer = width === 375 ? { x: 2, y: 2 } : { x: 8, y: 450 };
+      if (width === 1440) expect(pointer.x).toBeLessThan(sheetRect.x);
       await page.mouse.move(pointer.x, pointer.y);
 
       const restingOpacity = await Promise.all(
@@ -85,7 +89,7 @@ it.runIf(Boolean(baseURL)).each(['light', 'dark'])(
         );
       }
 
-      console.info(JSON.stringify({ theme, pointer, restingOpacity, focused }));
+      console.info(JSON.stringify({ width, theme, pointer, restingOpacity, focused }));
       expect(restingOpacity).toEqual(['0', '0']);
       for (const state of focused) {
         expect(state, state.name ?? '').toMatchObject({
@@ -98,6 +102,40 @@ it.runIf(Boolean(baseURL)).each(['light', 'dark'])(
         expect(parseFloat(state.outlineWidth)).toBeGreaterThanOrEqual(2);
         expect(state.outlineColor).not.toBe('rgba(0, 0, 0, 0)');
       }
+
+      const itemNames = [
+        'Set up WebSocket server',
+        'Create GPS update handler',
+        'Build map component',
+        'Add driver location markers',
+      ];
+      expect(await sheet.getByRole('checkbox').count()).toBe(itemNames.length);
+      const checkboxes = itemNames.map((name) =>
+        sheet.getByRole('checkbox', { name, exact: true })
+      );
+      for (const [index, checkbox] of checkboxes.entries()) {
+        expect(await checkbox.count(), itemNames[index]).toBe(1);
+      }
+      const checkedStates = () => Promise.all(checkboxes.map((checkbox) => checkbox.isChecked()));
+      const initial = [true, true, false, false];
+      expect(await checkedStates()).toEqual(initial);
+
+      const target = sheet.getByRole('checkbox', { name: 'Build map component', exact: true });
+      await target.focus();
+      await page.keyboard.press('Space');
+      await expect.poll(checkedStates).toEqual([true, true, true, false]);
+      expect(await target.evaluate((element) => element === document.activeElement)).toBe(true);
+      await page.keyboard.press('Space');
+      await expect.poll(checkedStates).toEqual(initial);
+
+      await page.keyboard.press('Escape');
+      await sheet.waitFor({ state: 'hidden' });
+      await expect
+        .poll(() => task.evaluate((element) => element === document.activeElement))
+        .toBe(true);
+      console.info(
+        JSON.stringify({ width, theme, itemNames, initial, afterSpace: [true, true, true, false] })
+      );
     } finally {
       await browser.close();
     }

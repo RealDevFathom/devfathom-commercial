@@ -245,6 +245,7 @@ function ChecklistBlock({
   onDeleteItem: (id: string) => void;
 }) {
   const [newItem, setNewItem] = useState('');
+  const itemLabelPrefix = useId();
   const total = cl.items.length;
   const done = cl.items.filter((i) => i.completed).length;
   const pct = total > 0 ? (done / total) * 100 : 0;
@@ -282,11 +283,13 @@ function ChecklistBlock({
           >
             <input
               type="checkbox"
+              aria-labelledby={`${itemLabelPrefix}-${item.id}`}
               checked={item.completed}
               onChange={() => onToggle(item.id, !item.completed)}
               className="h-4 w-4 rounded border-border accent-primary"
             />
             <span
+              id={`${itemLabelPrefix}-${item.id}`}
               className={cn(
                 'flex-1 text-sm',
                 item.completed ? 'text-muted-foreground line-through' : 'text-foreground'
